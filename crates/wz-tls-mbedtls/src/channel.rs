@@ -238,6 +238,41 @@ impl Identity {
     }
 }
 
+/// The bytes the base64 `token` spells, decoded by the Mbed TLS this crate links, as zenoh-pico's
+/// link decodes a TLS key's base64 value
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `static z_result_t _z_tls_decode_base64(`): line breaks, and spaces before one, are passed over;
+/// any other byte outside the alphabet, a quad left unfinished or padding before the end refuses,
+/// as `None`. Needs no [`start`]: the decoder keeps no state.
+#[cfg(feature = "alloc")]
+pub fn decode_base64(token: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    let mut len = 0;
+    // SAFETY: a null buffer of no bytes asks for the decoded length alone; `token` is read for its
+    // length and `len` is a live out-pointer.
+    let rc = unsafe {
+        ffi::mbedtls_base64_decode(ptr::null_mut(), 0, &mut len, token.as_ptr(), token.len())
+    };
+    if rc == 0 {
+        // A null buffer is answered with success only for a token that spells no byte.
+        return Some(alloc::vec::Vec::new());
+    }
+    if rc != ffi::BASE64_BUFFER_TOO_SMALL {
+        return None;
+    }
+    let mut out = alloc::vec![0u8; len];
+    // SAFETY: `out` is the `len` bytes the first call asked for; `token` and `len` as above.
+    let rc = unsafe {
+        ffi::mbedtls_base64_decode(
+            out.as_mut_ptr(),
+            out.len(),
+            &mut len,
+            token.as_ptr(),
+            token.len(),
+        )
+    };
+    (rc == 0 && len == out.len()).then_some(out)
+}
+
 /// The most bytes the certificate of a made identity is, DER: [`make_identity_der`]'s buffer.
 pub const MADE_CERT_DER_MAX: usize = 1024;
 
@@ -474,6 +509,123 @@ impl Drop for Trust {
     }
 }
 
+/// The most bytes of a pre-shared key a session holds: Mbed TLS's bound in a build whose hashes are
+/// SHA-256 alone (`MBEDTLS_PSK_MAX_LEN`, `vendor/mbedtls/include/mbedtls/ssl.h` @
+/// `#define MBEDTLS_PSK_MAX_LEN 32 /* 256 bits */`).
+#[cfg(feature = "psk")]
+pub const PSK_KEY_MAX: usize = 32;
+
+/// The most bytes of the identity a pre-shared key is named by.
+#[cfg(feature = "psk")]
+pub const PSK_IDENTITY_MAX: usize = 128;
+
+/// A pre-shared key (RFC 4279) and the identity it is named by, each held in a buffer of its own
+/// (nothing here allocates). The key's bytes are wiped when the value is dropped.
+#[cfg(feature = "psk")]
+pub struct Psk {
+    key: [u8; PSK_KEY_MAX],
+    key_len: usize,
+    identity: [u8; PSK_IDENTITY_MAX],
+    identity_len: usize,
+}
+
+#[cfg(feature = "psk")]
+impl Psk {
+    /// The key `key` named by `identity`. A key or an identity of no bytes, or one longer than
+    /// its buffer ([`PSK_KEY_MAX`], [`PSK_IDENTITY_MAX`]), is [`TlsError::NoTrust`].
+    pub fn new(key: &[u8], identity: &[u8]) -> Result<Self, TlsError> {
+        if key.is_empty()
+            || key.len() > PSK_KEY_MAX
+            || identity.is_empty()
+            || identity.len() > PSK_IDENTITY_MAX
+        {
+            return Err(TlsError::NoTrust);
+        }
+        let mut psk = Self {
+            key: [0; PSK_KEY_MAX],
+            key_len: key.len(),
+            identity: [0; PSK_IDENTITY_MAX],
+            identity_len: identity.len(),
+        };
+        psk.key[..key.len()].copy_from_slice(key);
+        psk.identity[..identity.len()].copy_from_slice(identity);
+        Ok(psk)
+    }
+
+    /// The key and its identity as the C side reads them, borrowed from this value.
+    fn raw(&self) -> ffi::PskRef {
+        ffi::PskRef {
+            key: self.key.as_ptr(),
+            key_len: self.key_len,
+            identity: self.identity.as_ptr(),
+            identity_len: self.identity_len,
+        }
+    }
+
+    /// The identity the key is named by.
+    pub fn identity(&self) -> &[u8] {
+        &self.identity[..self.identity_len]
+    }
+}
+
+#[cfg(feature = "psk")]
+impl Drop for Psk {
+    fn drop(&mut self) {
+        for byte in &mut self.key {
+            // SAFETY: a live byte of this value's own buffer; the volatile write keeps the wipe
+            // from being dropped as a store nothing reads.
+            unsafe { ptr::write_volatile(byte, 0) };
+        }
+    }
+}
+
+/// The largest datagram a DTLS session sends, UDP's and IP's headers aside: every record and every
+/// fragment of a handshake flight fits one ([`Session::dial_dtls_psk`]).
+#[cfg(feature = "dtls")]
+pub const DTLS_DATAGRAM_MAX: usize = ffi::DTLS_DATAGRAM_MAX;
+
+/// The longest transport address a DTLS server binds its cookies to ([`Session::accept_dtls_psk`]).
+#[cfg(feature = "dtls")]
+pub const DTLS_PEER_MAX: usize = ffi::DTLS_PEER_MAX;
+
+/// The key a DTLS server's cookies (RFC 6347 section 4.2.1) are made and checked with: one for a
+/// listener and every session it accepts, a fresh random key in the PSA key store, destroyed when
+/// the value is dropped. The sessions that check by it borrow it.
+#[cfg(feature = "dtls")]
+pub struct Cookies {
+    raw: NonNull<ffi::Cookies>,
+}
+
+// SAFETY: as `Identity`'s: the cookies own their C object alone, and every call that reaches it
+// holds the library's lock.
+#[cfg(all(feature = "dtls", feature = "host-lock"))]
+unsafe impl Send for Cookies {}
+// SAFETY: as `Send`; the sessions that borrow the cookies read them inside calls under the lock.
+#[cfg(all(feature = "dtls", feature = "host-lock"))]
+unsafe impl Sync for Cookies {}
+
+#[cfg(feature = "dtls")]
+impl Cookies {
+    /// A new cookie key. Before [`start`], [`TlsError::State`].
+    pub fn new() -> Result<Self, TlsError> {
+        let mut raw = ptr::null_mut();
+        // SAFETY: a live out-pointer.
+        check(unsafe { ffi::wz_tls_cookies_new(&mut raw) })?;
+        NonNull::new(raw)
+            .map(|raw| Cookies { raw })
+            .ok_or(TlsError::State)
+    }
+}
+
+#[cfg(feature = "dtls")]
+impl Drop for Cookies {
+    fn drop(&mut self) {
+        // SAFETY: these cookies' own pointer, freed once; a session borrowing them cannot outlive
+        // them (`Session<'id, _>`).
+        unsafe { ffi::wz_tls_cookies_free(self.raw.as_ptr()) }
+    }
+}
+
 /// What a transport call did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Io {
@@ -499,6 +651,22 @@ unsafe extern "C" fn send_on<T: Transport>(ctx: *mut c_void, buf: *const u8, len
     // here (`Session::with_io`), and `buf` is readable for `len` bytes.
     let (io, buf) = unsafe { (&*(ctx as *const T), core::slice::from_raw_parts(buf, len)) };
     io_result(io.send(buf))
+}
+
+/// The datagrams a DTLS session runs over: each [`Transport::send`] takes one whole datagram and
+/// each [`Transport::recv`] returns one, and the clock times the retransmission of a flight the
+/// peer did not answer.
+#[cfg(feature = "dtls")]
+pub trait Datagrams: Transport {
+    /// Milliseconds of a monotonic clock.
+    fn now_ms(&self) -> u64;
+}
+
+#[cfg(feature = "dtls")]
+unsafe extern "C" fn now_on<T: Datagrams>(ctx: *mut c_void) -> u64 {
+    // SAFETY: the library reads the clock only inside a call the session makes with `ctx` set to a
+    // live `&T` (`Session::with_io`).
+    unsafe { &*(ctx as *const T) }.now_ms()
 }
 
 unsafe extern "C" fn recv_on<T: Transport>(ctx: *mut c_void, buf: *mut u8, len: usize) -> c_int {
@@ -635,7 +803,57 @@ impl<'id, T: Transport> Session<'id, T> {
         })
     }
 
-    /// The part of opening a session the two openers share: the transport callbacks, the role,
+    /// A session of `role` whose ends prove the pre-shared key `psk` and present no certificate:
+    /// TLS 1.2 and the suite TLS_PSK_WITH_AES_128_GCM_SHA256 alone. The open copies the key and
+    /// its identity, so the session borrows neither. A client names the key by its identity and
+    /// a server requires that identity; a peer of another key or identity fails the handshake.
+    /// The peer has no zid of a key ([`Session::peer_zid`] is
+    /// [`TlsError::NoPeerCertificate`]): the key it proved is the verdict.
+    #[cfg(feature = "psk")]
+    pub fn open_psk(role: Role, psk: &Psk) -> Result<Self, TlsError> {
+        let raw = psk.raw();
+        Self::open_with(role, |out, role, io| {
+            // SAFETY: a live out-pointer, a key and an identity readable for their lengths, which
+            // the library copies, and an `Io` it copies.
+            unsafe { ffi::wz_tls_session_open_psk(out, role, &raw, io) }
+        })
+    }
+
+    /// The part of opening a session the openers share, see below; first the datagram sessions.
+    #[cfg(feature = "dtls")]
+    fn open_dtls_psk(
+        role: Role,
+        psk: &Psk,
+        server: Option<(&'id Cookies, &[u8])>,
+    ) -> Result<Self, TlsError>
+    where
+        T: Datagrams,
+    {
+        let raw = psk.raw();
+        let server = server.map(|(cookies, peer)| ffi::DtlsServer {
+            cookies: cookies.raw.as_ptr().cast_const(),
+            peer: peer.as_ptr(),
+            peer_len: peer.len(),
+        });
+        Self::open_with(role, |out, role, io| {
+            // SAFETY: a live out-pointer, a key, an identity and a peer address readable for their
+            // lengths, which the library copies, cookies (or null for a client) the session's
+            // lifetime is tied to, an `Io` it copies, and a clock it calls only inside a call
+            // that holds the transport.
+            unsafe {
+                ffi::wz_tls_dtls_open_psk(
+                    out,
+                    role,
+                    &raw,
+                    server.as_ref().map_or(ptr::null(), ptr::from_ref),
+                    io,
+                    now_on::<T>,
+                )
+            }
+        })
+    }
+
+    /// The part of opening a session the openers share: the transport callbacks, the role,
     /// and the pointer the library hands back.
     fn open_with(
         role: Role,
@@ -742,6 +960,55 @@ impl<'id, T: Transport> Session<'id, T> {
     pub fn close_notify(&mut self, io: &T) {
         // SAFETY: a live session pointed at a live transport.
         self.with_io(io, |s| unsafe { ffi::wz_tls_session_close_notify(s) });
+    }
+}
+
+/// DTLS 1.2 (RFC 6347) over datagrams, whose ends prove one pre-shared key as
+/// [`Session::open_psk`]'s do, on the same suite. Each datagram either end sends holds at most
+/// [`DTLS_DATAGRAM_MAX`] bytes, and a write of application data is one record, refused whole when
+/// it is longer than [`Session::payload_max`]: a datagram is sent whole or not at all.
+#[cfg(feature = "dtls")]
+impl<'id, T: Datagrams> Session<'id, T> {
+    /// The dialling end of a datagram session of `psk`.
+    pub fn dial_dtls_psk(psk: &Psk) -> Result<Self, TlsError> {
+        Self::open_dtls_psk(Role::Client, psk, None)
+    }
+
+    /// The accepting end of a datagram session of `psk`, for the client whose transport address
+    /// is `peer` (1 to [`DTLS_PEER_MAX`] bytes; another length is [`TlsError::Code`] of the
+    /// library's bad input). It requires a cookie made with `cookies` for `peer` of every client
+    /// hello: one without is answered with a HelloVerifyRequest and nothing more
+    /// ([`Session::cookie_requests`]), so a hello from a forged address costs the server no state
+    /// and draws no flight larger than the hello.
+    pub fn accept_dtls_psk(
+        psk: &Psk,
+        cookies: &'id Cookies,
+        peer: &[u8],
+    ) -> Result<Self, TlsError> {
+        Self::open_dtls_psk(Role::Server, psk, Some((cookies, peer)))
+    }
+
+    /// Milliseconds until the retransmission timer runs out, `Some(0)` once it has: the longest
+    /// to wait for a datagram before asking the handshake again, which then sends the flight the
+    /// peer did not answer. `None` while no timer runs.
+    pub fn timer_ms(&mut self, io: &T) -> Option<u64> {
+        // SAFETY: a live session pointed at a live transport, whose clock the call reads.
+        let left = self.with_io(io, |s| unsafe { ffi::wz_tls_dtls_timer_ms(s) });
+        u64::try_from(left).ok()
+    }
+
+    /// How many HelloVerifyRequests this server session has sent.
+    pub fn cookie_requests(&self) -> u32 {
+        // SAFETY: a live session; the call reads one counter.
+        unsafe { ffi::wz_tls_dtls_cookie_requests(self.raw.as_ptr()) }
+    }
+
+    /// The most bytes of application data one write carries, once the handshake is done: one
+    /// record of [`DTLS_DATAGRAM_MAX`] bytes at most, less what the record adds.
+    pub fn payload_max(&self) -> usize {
+        // SAFETY: a live session; the call reads its configuration.
+        let max = unsafe { ffi::wz_tls_dtls_payload_max(self.raw.as_ptr()) };
+        usize::try_from(max).unwrap_or(0)
     }
 }
 

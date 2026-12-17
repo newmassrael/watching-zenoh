@@ -3297,7 +3297,10 @@ mod tests {
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
-        feature = "storage-profile"
+        feature = "storage-profile",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-subscriber"
     ))]
     fn take(f: &mut Fixture, record: &crate::driver_loop::InPlaceRecord<'_, '_>) {
         f.observer.dispatch_record_among(
@@ -3322,7 +3325,10 @@ mod tests {
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
-        feature = "storage-profile"
+        feature = "storage-profile",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-subscriber"
     ))]
     fn take_from_member(
         f: &mut Fixture,
@@ -3358,7 +3364,10 @@ mod tests {
         feature = "codec-frame",
         feature = "codec-join",
         feature = "codec-close",
-        feature = "storage-profile"
+        feature = "storage-profile",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-subscriber"
     ))]
     fn retract(
         f: &mut Fixture,

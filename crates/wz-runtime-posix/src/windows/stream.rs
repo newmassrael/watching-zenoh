@@ -32,8 +32,8 @@ use core::net::SocketAddr;
 use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::session_drive::LinkProto;
 #[cfg(feature = "stream-socket-buffers")]
-use wz_runtime_coop::stream_link::{endpoint_buffers, DialPeer};
-use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::endpoint_buffers;
+use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::policy::TcpKeepalive;
@@ -203,10 +203,38 @@ impl WindowsTcpSocket {
         Ok(this)
     }
 
+    /// [`Self::connect_with`], waiting no longer than `wait_us` for the other end to answer: a
+    /// connect it has not answered by then is given up as timed out (`WSAETIMEDOUT`, Winsock's
+    /// own answer once its SYN retries run out), so a host that drops the SYN holds the caller
+    /// that long and not for the system's own time to give up. The stream does not block from
+    /// then on. Never inlined, so an image whose dials of every kind call it holds the wait once.
+    #[inline(never)]
+    pub fn connect_within(
+        to: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+        wait_us: u64,
+    ) -> Result<Self, WindowsNetError> {
+        let mut this = Self::connect_started_with(to, buffers, keepalive)?;
+        // `select` answers once the connect ends, made or refused, or once the wait is spent;
+        // no signal cuts a Winsock wait short.
+        this.connect_ended_within(wait_us);
+        if this.connected()? {
+            return Ok(this);
+        }
+        Err(WindowsNetError::Connect(ws::WSAETIMEDOUT))
+    }
+
     /// Whether the connection begun without waiting has ended, made or refused: `select` with no
     /// wait, which names a refused connect in its exception set on every Windows (`WSAPoll`
     /// reports one only from Windows 10 2004 on).
     fn connect_ended(&self) -> (bool, bool) {
+        self.connect_ended_within(0)
+    }
+
+    /// [`Self::connect_ended`], waiting up to `wait_us` for the connection to end; `u64::MAX`
+    /// bounds no wait, which a `TIMEVAL` cannot say.
+    fn connect_ended_within(&self, wait_us: u64) -> (bool, bool) {
         let mut made = ws::FD_SET {
             fd_count: 1,
             fd_array: [0; 64],
@@ -217,13 +245,18 @@ impl WindowsTcpSocket {
             fd_array: [0; 64],
         };
         failed.fd_array[0] = self.socket;
-        let now = ws::TIMEVAL {
-            tv_sec: 0,
-            tv_usec: 0,
+        let wait = ws::TIMEVAL {
+            tv_sec: i32::try_from(wait_us / 1_000_000).unwrap_or(i32::MAX),
+            tv_usec: i32::try_from(wait_us % 1_000_000).unwrap_or(0),
         };
-        // SAFETY: two live sets of one socket each, and a live timeout; the first argument is
-        // ignored by Winsock.
-        let ready = unsafe { ws::select(0, core::ptr::null_mut(), &mut made, &mut failed, &now) };
+        let bound: *const ws::TIMEVAL = if wait_us == u64::MAX {
+            core::ptr::null()
+        } else {
+            &wait
+        };
+        // SAFETY: two live sets of one socket each, and a live timeout or none; the first argument
+        // is ignored by Winsock.
+        let ready = unsafe { ws::select(0, core::ptr::null_mut(), &mut made, &mut failed, bound) };
         if ready <= 0 {
             return (false, false);
         }
@@ -255,7 +288,7 @@ impl WindowsTcpSocket {
 /// connection. With `stream-socket-buffers` it holds the buffers of its link kind, which every
 /// socket it opens is given beneath what that socket's endpoint states, as upstream lays an
 /// endpoint's parameters over its kind's.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowsTcpDial {
     #[cfg(feature = "stream-socket-buffers")]
     layer: StreamBuffers,
@@ -301,6 +334,21 @@ impl WindowsTcpDial {
     fn layer(&self) -> StreamBuffers {
         StreamBuffers::NONE
     }
+
+    /// The buffers a socket of this dial to `peer` is given: what its endpoint states over the
+    /// kind's layer.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn buffers_for(&self, peer: DialPeer<'_>) -> Result<StreamBuffers, LinkOpenError> {
+        Ok(endpoint_buffers(peer.endpoint())?.over(self.layer))
+    }
+
+    /// See the form of this function with `stream-socket-buffers`: a build that sizes no socket
+    /// reads no endpoint's buffers.
+    #[cfg(not(feature = "stream-socket-buffers"))]
+    fn buffers_for(&self, peer: DialPeer<'_>) -> Result<StreamBuffers, LinkOpenError> {
+        let _ = peer;
+        Ok(self.layer())
+    }
 }
 
 impl StreamDial for WindowsTcpDial {
@@ -334,6 +382,19 @@ impl StreamDial for WindowsTcpDial {
     ) -> Result<WindowsTcpSocket, LinkOpenError> {
         let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
         WindowsTcpSocket::connect_started_with(to, buffers, self.keepalive).map_err(open_refused)
+    }
+
+    // Winsock's blocking connect waits out its SYN retries; the connect is begun without waiting
+    // and given up once the session's time for an endpoint is spent.
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<WindowsTcpSocket, LinkOpenError> {
+        let buffers = self.buffers_for(peer)?;
+        WindowsTcpSocket::connect_within(to, buffers, self.keepalive, wait_ms.saturating_mul(1_000))
+            .map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -679,7 +740,7 @@ impl StreamSocket for WindowsTcpSocket {
 
     const COMPLETES_FROM_BUFFER: bool = super::Standing::POSTS;
 
-    // What Winsock has room for now is taken in the call (`Self::write`), and the rest is left
+    // As much as Winsock has room for is taken in the call (`Self::write`), and the rest is left
     // standing as an overlapped `WSASend` on the session's port, whose completion is the room a
     // wait for it ends on, so no wait polls for room while it stands
     // (docs/size/win-budget/win-io-structure.md section 4.2). A stack that refuses another

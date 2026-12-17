@@ -249,6 +249,35 @@ use wz_runtime_coop::ClockSource;
 #[derive(Clone, Copy, Default)]
 pub struct PosixClock;
 
+/// Hold the calling thread `timeout_us` microseconds, and answer the microseconds the hold took
+/// on the host's monotonic clock: the hold of a host datagram socket
+/// (`wz_runtime_coop::udp_link::DatagramSocket::hold_for`), which a sender waiting in place for
+/// room on a link that paces its fragments is held by. A sleep for the time and not a wait on the
+/// socket, which would end at each datagram queued for it that the held sender does not read.
+/// Windows sleeps in whole milliseconds, rounded up, so its hold is never shorter than asked.
+#[cfg(feature = "fragment-pacing")]
+pub(crate) fn hold_for(timeout_us: u64) -> (bool, u64) {
+    let started_ns = wz_host_sync::monotonic_ns();
+    #[cfg(unix)]
+    {
+        let ts = libc::timespec {
+            tv_sec: libc::time_t::try_from(timeout_us / 1_000_000).unwrap_or(libc::time_t::MAX),
+            tv_nsec: libc::c_long::try_from((timeout_us % 1_000_000) * 1_000).unwrap_or(0),
+        };
+        // SAFETY: `ts` is a live `timespec`; the remainder pointer may be null. An interrupted
+        // sleep is a short hold, which the measure below reports as what it took.
+        unsafe { libc::nanosleep(&ts, core::ptr::null_mut()) };
+    }
+    #[cfg(windows)]
+    {
+        let ms = u32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(u32::MAX);
+        // SAFETY: `Sleep` takes a count of milliseconds and touches no memory of the caller's.
+        unsafe { windows_sys::Win32::System::Threading::Sleep(ms) };
+    }
+    let took_ns = wz_host_sync::monotonic_ns().saturating_sub(started_ns);
+    (true, took_ns / 1_000)
+}
+
 #[cfg(unix)]
 impl ClockSource for PosixClock {
     // Out of line: the session's readers call this one body, and a stream's wait for room, which

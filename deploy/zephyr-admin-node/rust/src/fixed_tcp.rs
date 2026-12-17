@@ -429,15 +429,21 @@ fn start(net: &LwipMacNet) -> Result<Running, i32> {
         log(c"wz: FAIL - the node could not listen on its tcp port");
         return Err(3);
     }
-    let dial = LwipTcpDial::new(link, &STORAGE.connections).with_service(service_ports);
+    let policy = resolve_policy();
+    let dial = LwipTcpDial::new(link, &STORAGE.connections)
+        .with_service(service_ports)
+        .keeping_alive(policy.tcp_keepalive());
     let stack: Stack = Stack::new(
         core::net::IpAddr::from(address),
         &STORAGE.rx,
         &STORAGE.tx,
         dial,
     );
-    let acceptor =
-        stack.acceptor(LwipTcpListen::new(link, &STORAGE.listener).with_service(service_ports));
+    let acceptor = stack.acceptor(
+        LwipTcpListen::new(link, &STORAGE.listener)
+            .with_service(service_ports)
+            .keeping_alive(policy.tcp_keepalive()),
+    );
 
     let host = STORAGE
         .run
@@ -454,7 +460,6 @@ fn start(net: &LwipMacNet) -> Result<Running, i32> {
             3
         })?;
     let host: &'static Host = host;
-    let policy = resolve_policy();
     let factory = STORAGE
         .run
         .put(|| {

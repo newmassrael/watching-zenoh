@@ -449,9 +449,10 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
 
 /// A member of a group reports the messages its group's link lost in the join's life, a count the
 /// session keeps (the test's network loses none), and no frames, which the group's link counts for
-/// no member; the session counts the group's link once beside the walk of its rows. Turned red by
-/// a member read as the port's unstated facts, or an engine that answers the port's provided
-/// counts, which keep none.
+/// no member, nor a count over every life, as no face of its own holds the group's joins; the
+/// session counts the group's link once beside the walk of its rows. Turned red by a member read
+/// as the port's unstated facts, or an engine that answers the port's provided counts, which keep
+/// none, or a member that reports its group's join as a face's every life.
 #[cfg(feature = "link-facts")]
 #[test]
 fn lost_messages_of_a_group_member_are_its_group_links() {
@@ -472,6 +473,10 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
         facts.messages_lost_this_life,
         Some(0),
         "the group's link's count, kept and nothing lost"
+    );
+    assert_eq!(
+        facts.messages_lost_every_life, None,
+        "no member's count over every life"
     );
     assert_eq!(
         SessionApi::session_link_counts(&*first).groups_messages_lost_this_life,
@@ -3702,14 +3707,15 @@ mod watched {
         told
     }
 
-    /// Every reader of the members reads them in the order they came, each a peer row of the
-    /// group's face: the walk of the members by key, the faces that stand, a history of the faces
-    /// and what a watcher is told. The member that came first is read first, though its zid sorts
-    /// after the other's. Turned red by a reader that walks the members by any order but their
-    /// rows' (`Telling::face_link_at`, `Telling::announced_face_link_at`, `Telling::standing_faces`,
+    /// Every reader of the members reads them in one order, that of their rows of the group's
+    /// member table, the one record of them: the walk of the members by key, the faces that stand,
+    /// a history of the faces and what a watcher is told. Here the rows are the order the members
+    /// came in, and the member that came first is read first, though its zid sorts after the
+    /// other's. Turned red by a reader that walks the members by any order but their rows'
+    /// (`Telling::face_link_at`, `Telling::announced_face_link_at`, `Telling::standing_faces`,
     /// `wz_capi_port::SessionApi::next_group_member`).
     #[test]
-    fn every_reader_reads_the_members_in_the_order_they_came() {
+    fn every_reader_reads_the_members_in_the_order_of_their_rows() {
         let network = Arc::new(Network::default());
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
         let told = watch(&first);
@@ -3752,7 +3758,7 @@ mod watched {
     /// Each member's departure is told once: the member that left on its own, as it left, and the
     /// member that stood when the group's own link was lost, as the group's session ended, and not
     /// again when the group is joined anew and that member comes back. Turned red by an end of the
-    /// group's session that tells its members nothing (`FaceTable::peers_went` not called), whose
+    /// group's session that tells its members nothing (`GroupFace::members_went` not called), whose
     /// standing member is then never told gone and is listed twice once it comes back, or one that
     /// tells a member gone again whose departure was told.
     #[test]
@@ -7519,8 +7525,8 @@ mod member_keyexprs {
 }
 
 /// A session that joins two groups, each entity limited to a set of slots: the group in row `k`
-/// of the session's list of groups is slot `32 + k`, so a set that names slot 32 reaches the first
-/// group and not the second. The program's stack keeps what the session sends on each group, by the
+/// of the session's list of groups is the `k`-th group slot, so a set that names the first
+/// reaches the first group and not the second. The program's stack keeps what the session sends on each group, by the
 /// group's locator; no member answers, as a group's sends wait for none. The unicast slots are the
 /// subject of `tests::link_sets`.
 #[cfg(all(feature = "link-sets", feature = "multicast-beside-unicast"))]
@@ -7539,11 +7545,14 @@ mod link_slots {
     use wz_session_core::sink::SampleRef;
 
     use super::super::link_sets::{sets_policy, slots};
+
+    /// The slot of the first group the session joins, row 0 of its list.
+    const FIRST: u8 = wz_session_core::link_restriction::GROUP_SLOTS.start;
     use super::{eventually, member_config, Engine, Table, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
 
-    /// The second group the session joins, row 1 of its list: slot 33.
+    /// The second group the session joins, row 1 of its list: the next group slot.
     const SECOND: &str = "udp/239.7.7.8:7448#iface=lan7";
 
     /// What the session sent on its groups.
@@ -7603,7 +7612,7 @@ mod link_slots {
         fn close(&self, _link: LinkHandle) {}
     }
 
-    /// A member that joins [`GROUP`] (row 0, slot 32) and [`SECOND`] (row 1, slot 33) and dials
+    /// A member that joins [`GROUP`] (row 0, the first group slot) and [`SECOND`] (row 1, the next) and dials
     /// nothing, under a policy that admits a set, its read task started, and what it sends on each
     /// group.
     fn open_on_two_groups() -> (EngineHold<Engine>, Arc<Sent>) {
@@ -7625,17 +7634,17 @@ mod link_slots {
         (engine, sent)
     }
 
-    /// A publish limited to slot 32 is sent on the first group alone, not on the second, slot 33.
+    /// A publish limited to the first group slot is sent on the first group alone, not on the second, the next.
     /// The CONTROL is the publish on every link, sent after it, which both groups are sent: the
     /// limited one would have been sent on each before it. Turned red by a fan-out that tests a
-    /// group by no slot (`filter_scope::Reach::group`), or a group numbered by another slot than 32
+    /// group by no slot (`filter_scope::Reach::group`), or a group numbered by another slot than its row's
     /// and its row (`link_sets::group`).
     #[test]
-    fn a_publish_on_slot_32_is_sent_on_the_first_group_alone() {
+    fn a_publish_on_the_first_group_slot_is_sent_on_that_group_alone() {
         let (engine, sent) = open_on_two_groups();
         let remote = || PublishOptions::put().with_locality(Locality::Remote);
         for (links, payload) in [
-            (slots([32]), &b"first-group-only"[..]),
+            (slots([FIRST]), &b"first-group-only"[..]),
             (LinkRestriction::Any, &b"every-link"[..]),
         ] {
             engine
@@ -7653,21 +7662,21 @@ mod link_slots {
         );
         assert!(
             sent.on(GROUP, b"first-group-only"),
-            "slot 32 is the first group"
+            "the first group slot is the first group"
         );
         assert!(
             !sent.on(SECOND, b"first-group-only"),
-            "the second group is slot 33"
+            "the second group is the next slot"
         );
         SessionDrive::close(&*engine);
     }
 
-    /// A subscriber limited to slot 32 is announced on the first group alone, not on the second.
+    /// A subscriber limited to the first group slot is announced on the first group alone, not on the second.
     /// The CONTROL is the subscriber on every link, declared after it, announced on both groups.
     /// Turned red by a declaration told to every group whatever its set (`Replays::announce`), or
     /// to none of them.
     #[test]
-    fn a_subscriber_on_slot_32_is_announced_on_the_first_group_alone() {
+    fn a_subscriber_on_the_first_group_slot_is_announced_on_that_group_alone() {
         let (engine, sent) = open_on_two_groups();
         let subscriber_on = |key: &str, links: LinkRestriction| {
             engine
@@ -7683,7 +7692,7 @@ mod link_slots {
                 )
                 .expect("the session declares the subscriber on its set");
         };
-        subscriber_on("demo/slots/limited", slots([32]));
+        subscriber_on("demo/slots/limited", slots([FIRST]));
         subscriber_on("demo/slots/every", LinkRestriction::Any);
         eventually(
             "the subscriber on every link to be announced on both groups",
@@ -7691,11 +7700,11 @@ mod link_slots {
         );
         assert!(
             sent.on(GROUP, b"demo/slots/limited"),
-            "slot 32 is the first group"
+            "the first group slot is the first group"
         );
         assert!(
             !sent.on(SECOND, b"demo/slots/limited"),
-            "the second group is slot 33"
+            "the second group is the next slot"
         );
         SessionDrive::close(&*engine);
     }

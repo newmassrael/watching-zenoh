@@ -653,6 +653,23 @@ config WZ_CAP_TLS_MBEDTLS
 	  The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_LINK_TLS_PSK
+	bool "link-tls-psk"
+	default n
+	select WZ_CAP_TLS_MBEDTLS
+	help
+	  A tls/ endpoint whose two ends prove one pre-shared key (RFC 4279) in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.2 and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open.
+	  Exported by: pico.
+
+config WZ_CAP_LINK_DTLS
+	bool "link-dtls"
+	default n
+	select WZ_CAP_LINK_TLS_PSK
+	select WZ_CAP_UDP_LISTEN
+	help
+	  A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open. Linux and QNX only.
+	  Exported by: pico.
+
 config WZ_CAP_TRANSPORT_TLS
 	bool "transport_tls"
 	default n
@@ -1094,7 +1111,17 @@ config WZ_CAP_ENTITY_LINK_TABLE
 	default n
 	select WZ_CAP_SWITCH_DOORS
 	help
-	  A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door).
+	  A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_NAMED_LINK_SETS
+	bool "named-link-sets"
+	default n
+	select WZ_CAP_ENTITY_LINK_TABLE
+	select WZ_CAP_SESSION_GROUPS
+	select WZ_CAP_CONFIG_DOCUMENT
+	help
+	  A set of links of a config document's zext/link-sets that names group rows by their ids (groups) beside its slots, and bears a name of its own (name); the open turns each id into the slot of its row's group, and a set naming an id no row has refuses the open (wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_ENTITY_LINK_RULES
@@ -1227,6 +1254,14 @@ config WZ_CAP_ACCEPT_PENDING_CLOSE
 	select WZ_CAP_PEER
 	help
 	  A connection that arrives while as many handshakes are under way as accept_pending admits is taken and closed at once, as zenoh closes it. Off, it waits on its port until a handshake ends, as zenoh-pico's accept task leaves the next connection queued while it runs a handshake.
+	  Exported by: pico, c.
+
+config WZ_CAP_LINK_TAKEOVER
+	bool "link-takeover"
+	default n
+	select WZ_CAP_PEER
+	help
+	  The link-takeover policy's retire-held: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds.
 	  Exported by: pico, c.
 
 config WZ_CAP_CONFIG_LIMITS
@@ -1468,6 +1503,13 @@ config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
 	default n
 	help
 	  A peer session whose policy of the same name is on tells every link it meets a peer on, its first transport too, the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, that policy is off alone: the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it.
+	  Exported by: pico.
+
+config WZ_CAP_CONGESTION_CONTROL_CHECK
+	bool "congestion-control-check"
+	default n
+	help
+	  A session whose policy of the same name is on refuses a put, a delete, a get and the declaration of a publisher, a querier or an advanced publisher whose options state a congestion control zenoh-pico's enum does not name (Z_EINVAL, wz-own in the pico preset). Off, that policy is off alone: such a value is taken and sent as DROP, as zenoh-pico sends it.
 	  Exported by: pico.
 
 config WZ_CAP_LEASE_EXPIRY_CLOSE

@@ -433,6 +433,13 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `all(codec-close, ..)` (`drive.rs`); the public `note_closed_whole` and
             # `closed_whole` exist in every build and answer `false` without it.
             "transport-closed-whole",
+            # The carriers of the pace of a lost link's dials and of a peer's Close taken as final
+            # gate more than the generated domain's `cfg!`: fields of `link_life::Reconnect` (its
+            # first wait and its growth, and whether a peer's Close ends the dials), their
+            # initialisers and the private code of a link's life that reads them, never an item
+            # with a path of its own.
+            "carries-reconnect-pace",
+            "carries-peer-close-final",
         )
     } | {
         # `link-quic-datagram` (6cf6fa88d2, which added the feature and no row here) gates the
@@ -550,6 +557,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-reassembly-router",
             "carries-access-acl-multicast",
             "carries-group-tx-coalesce",
+            "carries-close-tells-peers",
+            "carries-initial-final-every-peer-link",
+            "carries-congestion-control-check",
         )
     } | {
         # The build's original (`original-zenoh-pico`, `original-zenoh-c`, `original-zenoh`): read
@@ -1269,6 +1279,22 @@ DEFERRED: dict[str, dict[str, str]] = {
         "publish-fallback": (
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD "
             "or a field, with no `module::name` path to import"
+        ),
+        # `row-name-lists` lets a row of a configuration document hold a list of names. What it
+        # gates in public is the METHOD `json5_rows::Row::names` and the variant
+        # `json5_rows::RowValue::Names`: `Row` and `RowValue` are in every build, so every path
+        # stays.
+        "row-name-lists": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD "
+            "or a variant, with no `module::name` path to import"
+        ),
+        # `carries-link-takeover` lets a link taken off a port take the place of the ones its node
+        # held. What it gates in public is the METHODS `LinkBook::take_over_links` and
+        # `LinkRegistry::taking_over`, and beside them a private field: the admission's types are
+        # in every build that has the admission, so every path stays.
+        "carries-link-takeover": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "with no `module::name` path to import"
         ),
         "initial-sn-compact": (
             "@defer cfg-not-twin -- the only path it gates has a `cfg(not(...))` "

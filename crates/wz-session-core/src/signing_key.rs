@@ -7,8 +7,8 @@
 //! The `SigningKey` newtype (zeroizing key material), its typed
 //! length-contract error `SigningKeyTooShort`, the cookie generator
 //! `generate_cookie_hmac_sha256`, and the raw HMAC-SHA256 primitive
-//! `compute_hmac_sha256_full` are pure value/crypto construction over
-//! the RustCrypto `hmac` + `sha2` stack with no `async` / `LinkDriver` /
+//! `hmac_sha256` are pure value/crypto construction, RFC 2104 over the
+//! SHA-256 the key was made with ([`Sha256Two`]), with no `async` / `LinkDriver` /
 //! tokio coupling, so they belong in the no_std core where both the
 //! tokio (AP) and lwIP (MCU) runtimes can reach the Accepting-side
 //! cookie path. Gated on `alloc` — the key is `Zeroizing<Vec<u8>>` and
@@ -31,8 +31,6 @@
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
 // `zeroize` is linked by `alloc` alone: a build that holds this module without it holds the slot
 // profile's key (`storage-profile` needs one of the two).
 #[cfg(feature = "alloc")]
@@ -68,6 +66,25 @@ pub struct SigningKey {
     bytes: KeyBlock,
     #[cfg(feature = "session-fixed-storage")]
     len: usize,
+    /// The SHA-256 the key's MACs are built on.
+    hash: Sha256Two,
+}
+
+/// SHA-256 over one input given in two parts, `head` then `tail`: what HMAC (RFC 2104) is built
+/// on, each of its two hashes a padded key block and then the text.
+///
+/// A key carries the one it was made with. An image whose secure channel's library already holds a
+/// SHA-256 makes its keys with that one ([`SigningKey::from_entropy_hashed_by`]), so the image
+/// links one compression; every other constructor takes [`sha256_two`].
+pub type Sha256Two = fn(&[u8], &[u8]) -> [u8; 32];
+
+/// SHA-256 over `head` then `tail` by the `sha2` crate.
+pub fn sha256_two(head: &[u8], tail: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(head);
+    hasher.update(tail);
+    hasher.finalize().into()
 }
 
 impl core::fmt::Debug for SigningKey {
@@ -193,13 +210,22 @@ impl SigningKey {
     pub fn from_entropy<E: crate::entropy::EntropySource + ?Sized>(
         source: &mut E,
     ) -> Result<Self, crate::entropy::EntropyUnavailable> {
+        Self::from_entropy_hashed_by(source, sha256_two)
+    }
+
+    /// A key drawn as [`Self::from_entropy`] draws one, whose MACs are built on `hash`. Any
+    /// [`Sha256Two`] makes the same MACs; the choice is which compression the image links.
+    pub fn from_entropy_hashed_by<E: crate::entropy::EntropySource + ?Sized>(
+        source: &mut E,
+        hash: Sha256Two,
+    ) -> Result<Self, crate::entropy::EntropyUnavailable> {
         // Zeroizing FIRST, so a partially-filled buffer is wiped on the `?`
         // rather than left on the heap for the allocator to hand out.
         #[cfg(not(feature = "session-fixed-storage"))]
         {
             let mut bytes = Zeroizing::new(alloc::vec![0u8; SIGNING_KEY_BYTES]);
             source.try_fill_bytes(&mut bytes)?;
-            Ok(Self { bytes })
+            Ok(Self { bytes, hash })
         }
         // The key is drawn where it is kept: the block wipes itself on the `?`.
         #[cfg(feature = "session-fixed-storage")]
@@ -209,6 +235,7 @@ impl SigningKey {
             Ok(Self {
                 bytes,
                 len: SIGNING_KEY_BYTES,
+                hash,
             })
         }
     }
@@ -232,6 +259,7 @@ impl SigningKey {
         if bytes.len() <= HMAC_BLOCK_BYTES {
             return Ok(Self {
                 bytes: Zeroizing::new(bytes),
+                hash: sha256_two,
             });
         }
         let bytes = Zeroizing::new(bytes);
@@ -250,6 +278,7 @@ impl SigningKey {
         {
             Ok(as_held(bytes, |key| Self {
                 bytes: Zeroizing::new(key.to_vec()),
+                hash: sha256_two,
             }))
         }
         #[cfg(feature = "session-fixed-storage")]
@@ -262,6 +291,7 @@ impl SigningKey {
                 Self {
                     bytes: out,
                     len: key.len(),
+                    hash: sha256_two,
                 }
             }))
         }
@@ -279,6 +309,11 @@ impl SigningKey {
     /// is never empty (the `>= 32` constructor contract).
     pub fn is_empty(&self) -> bool {
         self.as_slice().is_empty()
+    }
+
+    /// HMAC-SHA256 of `data` under this key, untruncated.
+    fn mac(&self, data: &[u8]) -> [u8; 32] {
+        hmac_sha256(self.hash, self.as_slice(), data)
     }
 
     /// Crate-internal slice view; not exposed to consumers.
@@ -303,11 +338,10 @@ impl SigningKey {
 /// the hash's block, its SHA-256 when it is longer (RFC 2104 section 2), so the key held makes
 /// the MACs the whole key makes. What every constructor of a [`SigningKey`] holds.
 fn as_held<R>(bytes: &[u8], keep: impl FnOnce(&[u8]) -> R) -> R {
-    use sha2::Digest;
     if bytes.len() <= HMAC_BLOCK_BYTES {
         keep(bytes)
     } else {
-        keep(Sha256::digest(bytes).as_slice())
+        keep(&sha256_two(bytes, &[]))
     }
 }
 
@@ -370,7 +404,7 @@ pub fn generate_cookie_hmac_sha256(
     let mut input = Vec::with_capacity(peer_zid.len().saturating_add(8));
     input.extend_from_slice(&nonce.to_le_bytes());
     input.extend_from_slice(peer_zid);
-    let full = compute_hmac_sha256_full(cookie_signing_key.as_slice(), &input);
+    let full = cookie_signing_key.mac(&input);
     full[..16].to_vec()
 }
 
@@ -386,7 +420,7 @@ pub fn generate_cookie_hmac_sha256(
 /// The truncation matches `generate_cookie_hmac_sha256`'s rather than
 /// introducing a second width; see `accept_cookie::COOKIE_TAG_BYTES`.
 pub fn cookie_payload_tag(key: &SigningKey, payload: &[u8]) -> [u8; 16] {
-    let full = compute_hmac_sha256_full(key.as_slice(), payload);
+    let full = key.mac(payload);
     let mut out = [0u8; 16];
     out.copy_from_slice(&full[..16]);
     out
@@ -394,41 +428,52 @@ pub fn cookie_payload_tag(key: &SigningKey, payload: &[u8]) -> [u8; 16] {
 
 /// R2760 — the verifying twin of [`cookie_payload_tag`], in constant time.
 ///
-/// `verify_truncated_left` is the `hmac` crate's own comparison over the
-/// leading bytes of the full tag, which is exactly the truncation above. A
+/// `tag` is compared with as many leading bytes of the full MAC, which is
+/// exactly the truncation above; an empty tag, or one longer than the MAC,
+/// verifies nothing. Every byte is compared whatever the first difference: a
 /// slice `==` would short-circuit and leak the expected tag a byte at a time
 /// to a peer willing to retry — the cookie is handed to an unauthenticated
 /// peer by construction, so that is a reachable attack rather than a
 /// theoretical one.
 pub fn cookie_payload_tag_verify(key: &SigningKey, payload: &[u8], tag: &[u8]) -> bool {
-    let mut mac = keyed(key.as_slice());
-    mac.update(payload);
-    mac.verify_truncated_left(tag).is_ok()
-}
-
-/// Pure HMAC-SHA256 primitive — used by the cookie generator and
-/// directly by the RFC 4231 test-vector cross-check. Returns the
-/// untruncated 32-byte MAC; the cookie wire-shape truncation is
-/// owned by `generate_cookie_hmac_sha256`. `key` is a key as a
-/// [`SigningKey`] holds it ([`as_held`]).
-fn compute_hmac_sha256_full(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut mac = keyed(key);
-    mac.update(data);
-    mac.finalize().into_bytes().into()
-}
-
-/// HMAC-SHA256 keyed with `key`, a key as a [`SigningKey`] holds it, no longer than the hash's
-/// block ([`as_held`]): zero-padded to the block (RFC 2104 section 2), which the keyed
-/// constructor over a block cannot refuse, where the one over a slice reports a length it never
-/// refuses. A longer key was hashed where the key was made, so a MAC hashes no key: on an
-/// acceptor's handshake that hash was the deepest frame under the cookie's check.
-fn keyed(key: &[u8]) -> Hmac<Sha256> {
-    debug_assert!(key.len() <= HMAC_BLOCK_BYTES, "a held key fits the block");
-    let mut block = hmac::digest::Key::<Hmac<Sha256>>::default();
-    for (to, from) in block.iter_mut().zip(key) {
-        *to = *from;
+    let full = key.mac(payload);
+    if tag.is_empty() || tag.len() > full.len() {
+        return false;
     }
-    <Hmac<Sha256> as Mac>::new(&block)
+    same_in_constant_time(&full, tag)
+}
+
+/// Whether `tag` is the leading bytes of `full`, read without a branch on any byte: the
+/// differences are gathered into one byte, and `black_box` keeps the compiler from turning the
+/// gathering into an early exit, as the `subtle` crate's comparison does.
+fn same_in_constant_time(full: &[u8], tag: &[u8]) -> bool {
+    let mut difference = 0u8;
+    for (expected, got) in full.iter().zip(tag) {
+        difference |= core::hint::black_box(expected ^ got);
+    }
+    core::hint::black_box(difference) == 0
+}
+
+/// The inner and outer pads of HMAC (RFC 2104 section 2).
+const IPAD: u8 = 0x36;
+const OPAD: u8 = 0x5c;
+
+/// HMAC-SHA256 of `data` under `key`, built on `hash` (RFC 2104 section 2): the untruncated
+/// 32-byte MAC; the cookie wire-shape truncation is owned by `generate_cookie_hmac_sha256`.
+/// `key` is a key as a [`SigningKey`] holds it, no longer than the hash's block ([`as_held`]),
+/// zero-padded to the block. A longer key was hashed where the key was made, so a MAC hashes no
+/// key: on an acceptor's handshake that hash was the deepest frame under the cookie's check.
+fn hmac_sha256(hash: Sha256Two, key: &[u8], data: &[u8]) -> [u8; 32] {
+    debug_assert!(key.len() <= HMAC_BLOCK_BYTES, "a held key fits the block");
+    let mut pad = [IPAD; HMAC_BLOCK_BYTES];
+    for (to, from) in pad.iter_mut().zip(key) {
+        *to ^= *from;
+    }
+    let inner = hash(&pad, data);
+    for to in pad.iter_mut() {
+        *to ^= IPAD ^ OPAD;
+    }
+    hash(&pad, &inner)
 }
 
 #[cfg(test)]
@@ -537,18 +582,65 @@ mod tests {
 
     /// A key longer than the HMAC block is held as its SHA-256 on every profile;
     /// RFC 2104 makes the two the same key, so the MAC over a payload is the one
-    /// the whole key gives, read off the `hmac` crate keyed with the whole key.
+    /// the whole key gives: RFC 4231's Test Case 6, whose key is 131 bytes.
     #[test]
     fn a_key_longer_than_the_block_macs_as_the_whole_key() {
         let long = [0xaa; 131];
         let key = SigningKey::from_slice(&long).expect("a long key is valid");
-        let payload = b"cookie payload";
-        let mut whole =
-            <Hmac<Sha256> as Mac>::new_from_slice(&long).expect("HMAC takes a key of any length");
-        whole.update(payload);
-        let full = whole.finalize().into_bytes();
-        assert_eq!(cookie_payload_tag(&key, payload)[..], full[..16]);
+        let payload = b"Test Using Larger Than Block-Size Key - Hash Key First";
+        let full: [u8; 16] = [
+            0x60, 0xe4, 0x31, 0x59, 0x1e, 0xe0, 0xb6, 0x7f, 0x0d, 0x8a, 0x26, 0xaa, 0xcb, 0xf5,
+            0xb7, 0x7f,
+        ];
+        assert_eq!(cookie_payload_tag(&key, payload), full);
+        assert!(cookie_payload_tag_verify(&key, payload, &full));
+    }
+
+    /// The SHA-256 a key's MACs are built on, counted: `sha2`'s, each call added up.
+    static HASHED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    fn counted_sha256_two(head: &[u8], tail: &[u8]) -> [u8; 32] {
+        HASHED.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        sha256_two(head, tail)
+    }
+
+    /// A key drawn with a hash of its own MACs by that one, two hashes a MAC, and makes the MACs
+    /// a key drawn with `sha2`'s makes. Turned red by a MAC that hashes by anything but the
+    /// key's own, or by a draw that drops the hash it is given.
+    #[test]
+    fn a_key_macs_with_the_hash_it_was_drawn_with() {
+        let own = SigningKey::from_entropy_hashed_by(&mut Counting(0), counted_sha256_two)
+            .expect("counting source fills");
+        let soft = SigningKey::from_entropy(&mut Counting(0)).expect("counting source fills");
+        let before = HASHED.load(core::sync::atomic::Ordering::SeqCst);
+        let tag = cookie_payload_tag(&own, b"probe");
+        assert_eq!(
+            HASHED.load(core::sync::atomic::Ordering::SeqCst) - before,
+            2
+        );
+        assert_eq!(tag, cookie_payload_tag(&soft, b"probe"));
+        assert!(cookie_payload_tag_verify(&own, b"probe", &tag));
+    }
+
+    /// A tag verifies as the leading bytes of the MAC it is checked against, from one byte to
+    /// the whole 32; an empty one, one longer than the MAC, or one a byte off verifies nothing.
+    /// Turned red by a comparison that reads fewer bytes than the tag holds, or that lets an
+    /// empty tag through.
+    #[test]
+    fn a_tag_verifies_only_as_the_leading_bytes_of_its_mac() {
+        let key = SigningKey::from_slice(&[0x0c; 32]).expect("a key of 32 bytes");
+        let payload = b"payload";
+        let full = key.mac(payload);
+        assert!(cookie_payload_tag_verify(&key, payload, &full));
         assert!(cookie_payload_tag_verify(&key, payload, &full[..16]));
+        assert!(cookie_payload_tag_verify(&key, payload, &full[..1]));
+        assert!(!cookie_payload_tag_verify(&key, payload, &[]));
+        let mut longer = [0u8; 33];
+        longer[..32].copy_from_slice(&full);
+        assert!(!cookie_payload_tag_verify(&key, payload, &longer));
+        let mut off = full;
+        off[15] ^= 0x01;
+        assert!(!cookie_payload_tag_verify(&key, payload, &off[..16]));
     }
 
     /// A key no longer than the HMAC block is held as it stands, and a longer one
@@ -606,7 +698,7 @@ mod tests {
     fn rfc4231_test_case_1_full_hmac_sha256() {
         let key = vec![0x0b; 20];
         let data = b"Hi There";
-        let mac = compute_hmac_sha256_full(&key, data);
+        let mac = hmac_sha256(sha256_two, &key, data);
         let expected: [u8; 32] = [
             0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b,
             0xf1, 0x2b, 0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26, 0xe9, 0x37, 0x6c,
@@ -626,7 +718,7 @@ mod tests {
     fn rfc4231_test_case_2_full_hmac_sha256() {
         let key = b"Jefe";
         let data = b"what do ya want for nothing?";
-        let mac = compute_hmac_sha256_full(key, data);
+        let mac = hmac_sha256(sha256_two, key, data);
         let expected: [u8; 32] = [
             0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e, 0x6a, 0x04, 0x24, 0x26, 0x08, 0x95,
             0x75, 0xc7, 0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83, 0x9d, 0xec, 0x58, 0xb9,
@@ -647,7 +739,7 @@ mod tests {
     fn rfc4231_test_case_3_full_hmac_sha256() {
         let key = vec![0xaa; 20];
         let data = vec![0xdd; 50];
-        let mac = compute_hmac_sha256_full(&key, &data);
+        let mac = hmac_sha256(sha256_two, &key, &data);
         let expected: [u8; 32] = [
             0x77, 0x3e, 0xa9, 0x1e, 0x36, 0x80, 0x0e, 0x46, 0x85, 0x4d, 0xb8, 0xeb, 0xd0, 0x91,
             0x81, 0xa7, 0x29, 0x59, 0x09, 0x8b, 0x3e, 0xf8, 0xc1, 0x22, 0xd9, 0x63, 0x55, 0x14,
@@ -668,7 +760,7 @@ mod tests {
     fn rfc4231_test_case_4_full_hmac_sha256() {
         let key: Vec<u8> = (0x01..=0x19).collect();
         let data = vec![0xcd; 50];
-        let mac = compute_hmac_sha256_full(&key, &data);
+        let mac = hmac_sha256(sha256_two, &key, &data);
         let expected: [u8; 32] = [
             0x82, 0x55, 0x8a, 0x38, 0x9a, 0x44, 0x3c, 0x0e, 0xa4, 0xcc, 0x81, 0x98, 0x99, 0xf2,
             0x08, 0x3a, 0x85, 0xf0, 0xfa, 0xa3, 0xe5, 0x78, 0xf8, 0x07, 0x7a, 0x2e, 0x3f, 0xf4,
@@ -692,7 +784,7 @@ mod tests {
     fn rfc4231_test_case_5_truncation_invariant() {
         let key = vec![0x0c; 20];
         let data = b"Test With Truncation";
-        let full = compute_hmac_sha256_full(&key, data);
+        let full = hmac_sha256(sha256_two, &key, data);
         let expected_full: [u8; 32] = [
             0xa3, 0xb6, 0x16, 0x74, 0x73, 0x10, 0x0e, 0xe0, 0x6e, 0x0c, 0x79, 0x6c, 0x29, 0x55,
             0x55, 0x2b, 0xfa, 0x6f, 0x7c, 0x0a, 0x6a, 0x8a, 0xef, 0x8b, 0x93, 0xf8, 0x60, 0xaa,
@@ -727,7 +819,7 @@ mod tests {
         let key = vec![0xaa; 131];
         let data = b"Test Using Larger Than Block-Size Key - Hash Key First";
         // The key as a `SigningKey` holds it: hashed where it is made.
-        let mac = as_held(&key, |key| compute_hmac_sha256_full(key, data));
+        let mac = as_held(&key, |key| hmac_sha256(sha256_two, key, data));
         let expected: [u8; 32] = [
             0x60, 0xe4, 0x31, 0x59, 0x1e, 0xe0, 0xb6, 0x7f, 0x0d, 0x8a, 0x26, 0xaa, 0xcb, 0xf5,
             0xb7, 0x7f, 0x8e, 0x0b, 0xc6, 0x21, 0x37, 0x28, 0xc5, 0x14, 0x05, 0x46, 0x04, 0x0f,
@@ -749,7 +841,7 @@ mod tests {
     fn rfc4231_test_case_7_full_hmac_sha256() {
         let key = vec![0xaa; 131];
         let data = b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.";
-        let mac = as_held(&key, |key| compute_hmac_sha256_full(key, data));
+        let mac = as_held(&key, |key| hmac_sha256(sha256_two, key, data));
         let expected: [u8; 32] = [
             0x9b, 0x09, 0xff, 0xa7, 0x1b, 0x94, 0x2f, 0xcb, 0x27, 0x63, 0x5f, 0xbc, 0xd5, 0xb0,
             0xe9, 0x44, 0xbf, 0xdc, 0x63, 0x64, 0x4f, 0x07, 0x13, 0x93, 0x8a, 0x7f, 0x51, 0x53,
@@ -810,8 +902,8 @@ mod tests {
         let b = SigningKey::from_entropy(&mut src).unwrap();
         // The key bytes are private by design (that is the newtype's job), so
         // the observable is the MAC each produces over one message.
-        let mac_a = compute_hmac_sha256_full(a.as_slice(), b"probe");
-        let mac_b = compute_hmac_sha256_full(b.as_slice(), b"probe");
+        let mac_a = hmac_sha256(sha256_two, a.as_slice(), b"probe");
+        let mac_b = hmac_sha256(sha256_two, b.as_slice(), b"probe");
         assert_ne!(mac_a, mac_b, "two drawn keys must not MAC alike");
     }
 

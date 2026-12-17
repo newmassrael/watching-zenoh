@@ -623,6 +623,14 @@ paths = ["profile-input/*.conf"]
 name = "session-profiles-file"
 paths = ["profile-input/*.toml"]
 
+# THE CRATE A PACKAGE HANDS ITS BUILD IN THE PLACE OF THE SLOT (docs/design/package-extension-points.md,
+# section 2): the package's own crate implementing wz-package-face, which the build patches in over
+# crates/wz-package-slot when the configuration's `CONFIG_WZ_PACKAGE_SLOT` names it. Put in this
+# checkout's git-ignored `profile-input/package-slot/`, and sent by its content to a run that names it.
+[[untracked_input]]
+name = "package-slot"
+paths = ["profile-input/package-slot/**"]
+
 # ZENOH-PICO'S PROGRAMS ON THE RELEASE DLL, ON WINDOWS: what the Platform workflow's `package-windows` and
 # `pico-upstream-windows` jobs make on a hosted runner (the package of host-peer-ext-admin without `std`,
 # its regression test, zenoh-pico's own programs on it through the stock zenohd of the pin), on the
@@ -766,6 +774,35 @@ alone = true
 only_on = ["measure"]
 network = "allow"
 keep = false
+
+# THE PICO ABI PERFORMANCE MATRIX ON WINDOWS, one command for each width a release ships, the boards
+# pico-windows-x64 and pico-windows-x86 of scripts/lib/perf_landings.py: the commit's package of zenoh-pico's
+# preset and its udp build, made on the machine that measures them, planned there, run by
+# scripts/host-bench/windows/perf_matrix.ps1 as a measured lane and judged by perf_matrix.py --gate
+# (pico_upstream_windows_run.py --run-perf). A time is read only on a measurement machine alone, as every
+# measurement here is (`only_on`); the width is the command's own. The caller states the tree, as for every
+# Windows command: `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source --clean)"`. The run
+# directory comes back (perf.json, report.txt, cells.jsonl, the programs' outputs). Two package builds one after
+# the other, each what pico-upstream-windows's build holds.
+[commands.pico-perf-windows-x64]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-perf build/pico-perf-windows-x64 --width x64"
+artifacts = ["build/pico-perf-windows-x64/work/runs"]
+alone = true
+only_on = ["measure"]
+network = "allow"
+keep = false
+memory = { floor_mb = 5120, want_mb = 6144 }
+
+[commands.pico-perf-windows-x86]
+platform = "windows"
+run = "python -I scripts/lib/pico_upstream_windows_run.py --run-perf build/pico-perf-windows-x86 --width x86"
+artifacts = ["build/pico-perf-windows-x86/work/runs"]
+alone = true
+only_on = ["measure"]
+network = "allow"
+keep = false
+memory = { floor_mb = 5120, want_mb = 6144 }
 
 [commands.verify]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on
@@ -1480,6 +1517,31 @@ inputs = [
 outputs = ["deploy/size-steps/landed.toml", "deploy/size-steps/pending/*.toml"]
 when = ["deploy/size-steps/pending/*.toml"]
 
+# THE INSTRUCTION COUNTS A LANE READ BELOW THEIR ROWS (scripts/lib/opcount_lowered.py): the lanes of
+# main that judge deploy/opcount_ratchet.json keep a receipt of each cell that cost less than its
+# row, `scripts/land.sh` carries the receipts of main's runs in the commit of a round, and the filing
+# writes them as the rows of deploy/opcount-ratchet/lowered.json, which nothing else writes, and
+# deletes them, so a saving is held from the next landing on with no person to write it down. A
+# receipt names the row it was read below and counts against no other, so the result is the same in
+# whatever order the items that carry it land. A person writes only a first row and a raised one, in
+# the table, which the filing reads. Run only where a candidate carries a receipt, and only here
+# (`BX_ACTION`); the inputs are what it reads, the last three its reader of this file and the memory
+# it is held to.
+[actions.opcount-file]
+run = "python3 -I scripts/lib/opcount_lowered.py --file-pending"
+inputs = [
+    "deploy/opcount_ratchet.json",
+    "deploy/opcount-ratchet/**",
+    "scripts/lib/opcount_lowered.py",
+    "scripts/lib/opcount_ratchet.py",
+    "scripts/host-bench/opcount_agree.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
+]
+outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pending/*.json"]
+when = ["deploy/opcount-ratchet/pending/*.json"]
+
 # THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
 # the register rendered, a function of deploy/size_register.toml and the landed rows
 # (deploy/size-steps/landed.toml, the filing's) alone, written whole on every landing. A lane commits the register and never the view, so two lanes that change different rows
@@ -1585,7 +1647,7 @@ local = "never"
 # sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
 # reads pays for it (bx RFC 0024, 4.5d).
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
-# nothing reads what it writes, so it has no order with them.
+# nothing reads what it writes, so it has no order with them; `opcount-file` has none either.
 #
 # `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
 #
@@ -1638,8 +1700,8 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["abi-file", "file-round", "test-sets", "size-file", "size-view", "regen-codegen",
-                  "crossimpl-links"]
+derive         = ["abi-file", "file-round", "test-sets", "size-file", "size-view", "opcount-file",
+                  "regen-codegen", "crossimpl-links"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"

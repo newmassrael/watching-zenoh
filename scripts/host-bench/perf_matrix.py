@@ -75,6 +75,11 @@ committed rows.
         DIR/lib-W, its log to DIR/build-wz.log, and two lines naming the build printed for the run's record.
         With --turn-on, each capability CAP turned on over that configuration (`wz_config.with_capabilities`),
         to read the instructions a build-chosen capability saves before a profile carries it
+    perf_matrix.py wz-limits
+        the limits PICO_CMP_WZ_LIMITS states (ID=value words, comma-separated, each a declared limit within its
+        range) as one line of the NAME=value words a build reads, empty for none; exit 2 refused. `wz-arm` and
+        `preset-arm` build each arm under its preset with these over it and refuse a build that does not carry
+        them: an arm's build takes no limit of the environment it is run in (`capability_cost_gate.limit_env`)
     perf_matrix.py pico-sys-include REPORT
         the include directory of the one zenoh-pico-sys build cargo's JSON REPORT names
     perf_matrix.py resident-text RESULT LIBRARY [ARM]
@@ -197,7 +202,9 @@ committed rows.
         the preset's build (its features, its conformance digest) is refused; with the figures, the
         reasons a cell is not applicable and the rules of a cell the runner applies, so the runner states
         none of its own. A package built from a commit whose inputs of that derivation differ from this
-        tree's is refused. UDP_PACKAGE is arm W's udp build (`windows_udp_plan`): PACKAGE's build with the udp/
+        tree's is refused. The plan is made in a checkout of the package's commit, or on the Windows machine
+        that built the package in a tree with no git, which `WZ_BUILD_SOURCE` states as the packager reads it
+        (`pico_windows_package.tree_source`). UDP_PACKAGE is arm W's udp build (`windows_udp_plan`): PACKAGE's build with the udp/
         listener and nothing else (`pico_windows_package.py --build OUT --preset zenoh-pico --with udp-listen`),
         from the same commit, which arm W's udp cells run on, as Wudp runs them on Linux; PACKAGE itself when
         its build has the listener. BASE and BASE_UDP, given together, are the package before and its udp build
@@ -2688,7 +2695,10 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
         if frame_pointers:
             env = frame_pointer_env(env)
             target_dir = cost.case_target(case).with_name(f"{case.id}-frame-pointers")
-        plan = cost.case_build(case, env, run_text_list=run_text_list, target_dir=target_dir)
+        stated = run_limits()
+        plan = cost.case_build(case, env, limits=arm_limits(cost.case_limits(case), stated),
+                               run_text_list=run_text_list, target_dir=target_dir)
+        refuse_untaken(arm, plan.env, stated)
         header = wz_config.pico_config_header(decl, wz_config.enabled_features(table, named),
                                               built_header_env(os.environ, plan.limits))
     except (wz_config.PresetError, KeyError, ValueError, OSError, Refused) as error:
@@ -2744,6 +2754,7 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
           f"{shape_name(engine, stdlib)} (profile {case.profile}, {list(case.cargo_configs) or 'no'} cargo "
           f"configuration, linker arguments {list(plan.link_args)}), {len(named)} feature(s) named, under "
           f"{len(plan.limits)} limit and policy value(s) of its ABI's own preset"
+          f"{f', with {stated_words(stated)} stated over it ({WZ_LIMITS_ENV})' if stated else ''}"
           f"{', its first link' if first else ''}{', with frame pointers' if frame_pointers else ''}", flush=True)
     return 0
 
@@ -3039,6 +3050,79 @@ def cmd_pair_layout(head: pathlib.Path, base: pathlib.Path, out: pathlib.Path) -
     return 0
 
 
+#: The limits a run states over the preset of each wz arm `wz-arm` and `preset-arm` build, `ID=value` words
+#: separated by commas (`asked_limits`). Every such build otherwise takes its ABI's preset alone, the limits and
+#: policies of the environment it is run in dropped (`capability_cost_gate.limit_env`), so a value a run means its
+#: arms to hold is named here and nowhere else.
+WZ_LIMITS_ENV = "PICO_CMP_WZ_LIMITS"
+
+
+def asked_limits(text: str, decl: dict) -> dict[str, str]:
+    """The limits `text` states (`WZ_LIMITS_ENV`), as the variables a build reads them by (each limit's
+    `kconfig`, `WZ_LIMIT_<ID>`): each word a limit the declaration `decl` names by its id, a whole number
+    within the limit's range, each limit named once. Any other word is refused (Refused): a build that holds
+    another value than the run states measures another library than the run says."""
+    by_id = {lim["id"]: lim for lim in decl["limits"]}
+    asked: dict[str, str] = {}
+    for word in text.split(",") if text.strip() else []:
+        name, sep, value = word.strip().partition("=")
+        lim = by_id.get(name)
+        if not sep or lim is None:
+            raise Refused(f"{WZ_LIMITS_ENV} names {word.strip()!r}, which is no ID=value of a declared limit")
+        if not value.isdigit():
+            raise Refused(f"{WZ_LIMITS_ENV} states {name}={value!r}, which is no whole number")
+        span = lim.get("range")
+        if span is not None and not span[0] <= int(value) <= span[-1]:
+            raise Refused(f"{WZ_LIMITS_ENV} states {name}={value}, outside its range {span[0]}..{span[-1]}")
+        if lim["kconfig"] in asked:
+            raise Refused(f"{WZ_LIMITS_ENV} states {name} twice")
+        asked[lim["kconfig"]] = str(int(value))
+    return asked
+
+
+def arm_limits(preset: Mapping[str, str], asked: Mapping[str, str]) -> dict[str, str]:
+    """The limits and policies a wz arm is built under: its ABI's preset (`capability_cost_gate.case_limits`)
+    with the limits the run states over it (`asked_limits`) in place of the preset's values of them."""
+    return {**preset, **asked}
+
+
+def limits_not_taken(env: Mapping[str, str], asked: Mapping[str, str]) -> list[str]:
+    """The stated limits a build's environment `env` does not carry at the stated value, as `NAME=value`
+    words: a build that would leave each of them at its preset's value."""
+    return [f"{name}={value}" for name, value in asked.items() if env.get(name) != value]
+
+
+def stated_words(asked: Mapping[str, str]) -> str:
+    """The limits a run states, as the words a record line names them by."""
+    return " ".join(f"{name}={value}" for name, value in asked.items())
+
+
+def run_limits() -> dict[str, str]:
+    """The limits this run states over its wz arms' presets (`asked_limits` of `WZ_LIMITS_ENV`)."""
+    import wz_config
+
+    return asked_limits(os.environ.get(WZ_LIMITS_ENV, ""), wz_config.load_decl())
+
+
+def refuse_untaken(arm: str, env: Mapping[str, str], asked: Mapping[str, str]) -> None:
+    """Nothing where the environment `env` arm `arm` is built in carries every limit the run states at its value;
+    refused (Refused) otherwise, before anything is built: the library would hold the preset's value."""
+    missed = limits_not_taken(env, asked)
+    if missed:
+        raise Refused(f"the build of arm {arm} does not carry {', '.join(missed)}, which {WZ_LIMITS_ENV} states")
+
+
+def cmd_wz_limits() -> int:
+    """`wz-limits`: the limits the run states (`WZ_LIMITS_ENV`), one line of `NAME=value` words (empty for
+    none), which the shell builds its own wz library under and names in each run's head; exit 2 refused."""
+    try:
+        print(stated_words(run_limits()))
+    except (Refused, KeyError, ValueError, OSError) as why:
+        print(f"perf-matrix: NOT-MEASURED, {why}", flush=True)
+        return 2
+    return 0
+
+
 def turn_on_list(text: str) -> list[str]:
     """The capabilities `--turn-on` names, comma-separated; an empty name or one named twice is refused
     (Refused), as a list the run's record would read otherwise than its build."""
@@ -3048,12 +3132,13 @@ def turn_on_list(text: str) -> list[str]:
     return names
 
 
-def preset_arm_words(shape: str, turn_on: tuple[str, ...], first: bool) -> str:
+def preset_arm_words(shape: str, turn_on: tuple[str, ...], first: bool, stated: str = "") -> str:
     """The end of the preset arm's record line: the size gate's case `shape` it is built as and how it differs from
-    that case. The two ways are apart (one picks the capabilities compiled, the other the link's layout), so an arm
-    may have both, and then the line names both."""
+    that case. The ways are apart (one picks the capabilities compiled, one the link's layout, one the limits held
+    over the preset's, `stated`), so an arm may have several, and then the line names each."""
     return (f"(the size gate's {shape}{', its first link, no run laid out' if first else ''})"
-            + (f", capabilities turned on over the preset: {','.join(turn_on)}" if turn_on else ""))
+            + (f", capabilities turned on over the preset: {','.join(turn_on)}" if turn_on else "")
+            + (f", limits stated over the preset: {stated}" if stated else ""))
 
 
 def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple[str, ...] = (),
@@ -3090,7 +3175,9 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple
         if first:
             case = cost.first_link(case)
         env, _ = cost.build_env()
-        plan = cost.case_build(case, env)
+        asked = run_limits()
+        plan = cost.case_build(case, env, limits=arm_limits(cost.case_limits(case), asked))
+        refuse_untaken("W", plan.env, asked)
     except (wz_config.PresetError, KeyError, ValueError, OSError, Refused) as error:
         print(f"perf-matrix: NOT-MEASURED, arm W of {original}: {error}", flush=True)
         return 2
@@ -3106,7 +3193,7 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple
     shutil.copy2(plan.lib, lib / plan.lib.name)
     print(f"wz_build={built_as(case)}; stdlib {stdlib}, profile {case.profile}, "
           f"cargo configuration {list(case.cargo_configs) or 'none'}, linker arguments {list(plan.link_args)} "
-          f"{preset_arm_words(shape_name(engine, stdlib), turn_on, first)}", flush=True)
+          f"{preset_arm_words(shape_name(engine, stdlib), turn_on, first, stated_words(asked))}", flush=True)
     print(f"wz_build_env={' '.join(plan.limits)}", flush=True)
     return 0
 
@@ -4231,11 +4318,6 @@ WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/9"
 #: width the manifest's `target` names). A 32-bit program runs under the 64-bit system's 32-bit layer, which every
 #: kernel entry crosses as well, so each width's rows are filled and judged by its own runs.
 WINDOWS_PLATFORMS = {"x64": "windows-x64", "x86": "windows-x86"}
-#: The files the reference's switches are derived from besides the package's feature list: the declaration,
-#: the feature table of the crate, the pinned pico and the derivation itself. A package built from a commit
-#: where one of them differs from this tree's would be paired with another build of pico than its own.
-PLAN_INPUTS = ("deploy/wz-config.toml", "crates/wz-capi-pico/Cargo.toml", "vendor/zenoh-pico",
-               "scripts/lib/wz_config.py")
 #: Why a transport is not run on Windows at all. The program transport's stream in perf_probe.c is an AF_UNIX
 #: socket in Linux's abstract namespace, read with poll and woken through pipe2, none of which Windows has.
 WINDOWS_NOT_RUN = {
@@ -4365,7 +4447,7 @@ def windows_base_plan(manifest: dict, statement: dict, base_manifest: dict, base
     its manifest states), the same engine, limits and policies (its statement's engine and digest) and, as cargo
     resolves them, the same features, so the commit's code alone moves between the two arms and arm P, built from
     arm W's features, is the reference of both. Its commit is another by design, so the tree's derivation inputs
-    (PLAN_INPUTS) are not held to it; the package measured itself, given as the one before, is the control, whose
+    (`pico_windows_package.DERIVATION_INPUTS`) are not held to it; the package measured itself, given as the one before, is the control, whose
     rows read the host's own spread. Returns the features its manifest lists (`wz_base_features`); any other
     package, and one that names no commit, is refused (Refused)."""
     import wz_config
@@ -4397,27 +4479,14 @@ def windows_base_plan(manifest: dict, statement: dict, base_manifest: dict, base
     return {"wz_base_features": sorted(base_named)}
 
 
-def plan_input_drift(commit: str) -> list[str]:
-    """The inputs of the reference's derivation (PLAN_INPUTS) that differ between `commit`, the package's,
-    and this tree as it is; a commit git does not know is refused."""
-    if not commit:
-        raise Refused("the package's manifest names no commit it was built from")
-    known = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
-    if known.returncode != 0:
-        raise Refused(f"this repository does not have the package's commit {commit[:12]}; fetch it first")
-    drift = []
-    for path in PLAN_INPUTS:
-        same = subprocess.run(["git", "-C", str(ROOT), "diff", "--quiet", commit, "--", path], capture_output=True)
-        if same.returncode != 0:
-            drift.append(path)
-    return drift
-
-
 def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: pathlib.Path,
                      base: pathlib.Path | None = None, base_udp: pathlib.Path | None = None) -> int:
     """The plan of a run on Windows, from the package zip `package` and arm W's udp build `udp_package`
     (`windows_udp_plan`), written to `out`; with `base` and `base_udp`, the package before and its udp build,
-    the plan carries arm B beside the two (`windows_base_plan`)."""
+    the plan carries arm B beside the two (`windows_base_plan`). The tree, whether it has changes and the pico it
+    pins are the packager's reading of it (`pico_windows_package.tree_source`), so a plan is made alike in a checkout
+    and in a tree with no git a Windows machine was sent, which `WZ_BUILD_SOURCE` states; the inputs arm P's switches
+    are derived from are held to the package's commit by the packager's own rule (`derivation_drift`)."""
     import pico_windows_package as pwp
     import wz_config
 
@@ -4438,7 +4507,8 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
         if udp_commit != commit:
             raise Refused(f"the udp package was built from {udp_commit[:12]} and the package from {commit[:12]}: "
                           "arm W's two builds are of one commit")
-        drift = plan_input_drift(commit)
+        source = pwp.tree_source()
+        drift = pwp.derivation_drift(commit)
         if drift:
             raise Refused(f"the package was built from {commit[:12]}, and this tree differs from it in "
                           f"{', '.join(drift)}, from which arm P's switches are derived: make the plan in a "
@@ -4477,12 +4547,10 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, pwp.Refusal, Refused, wz_config.PresetError) as why:
         print(f"perf-matrix: windows-plan refused: {why}", file=sys.stderr, flush=True)
         return 2
-    status = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"],
-                            capture_output=True, text=True)
     doc = {
         "schema": WINDOWS_PLAN_SCHEMA,
-        "tree": first_line(["git", "-C", str(ROOT), "rev-parse", "HEAD"]),
-        "tree_dirty": bool(status.stdout.strip()) if status.returncode == 0 else None,
+        "tree": source.commit,
+        "tree_dirty": not source.clean,
         "package": {"name": name, "zip": package.name, "sha256": sha256_of(package), "commit": commit,
                     "profile": manifest.get("profile"), "preset": manifest.get("preset"),
                     "form": manifest.get("form"), "libraries": manifest.get("libraries"),
@@ -4492,7 +4560,7 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
                         "commit": udp_commit, "with": udp_manifest.get("with", []),
                         "libraries": udp_manifest.get("libraries"),
                         "statement_digest": udp_manifest.get("statement_digest")},
-        "reference_pin": first_line(["git", "-C", str(ROOT / "vendor" / "zenoh-pico"), "rev-parse", "HEAD"]),
+        "reference_pin": source.pico,
         **plan,
         **udp_plan,
         **base_plan,
@@ -5610,6 +5678,37 @@ def cmd_selftest() -> int:
     expect("the standard libraries a run names are the ones a bench builds, and a package states one of them",
            STDLIBS == wz_config.PICO_STDLIBS and set(pwp.STDLIBS) <= set(STDLIBS)
            and set(pwp.RELEASE_STDLIBS) <= set(pwp.STDLIBS))
+    limit_decl = {"limits": [{"id": "A", "kconfig": "WZ_LIMIT_A", "range": [1, 64]},
+                             {"id": "B", "kconfig": "WZ_LIMIT_B"}]}
+    expect("PICO_CMP_WZ_LIMITS states each declared limit once, by its id, as the variable its build reads; none "
+           "is no limit",
+           asked_limits("A=8, B=3", limit_decl) == {"WZ_LIMIT_A": "8", "WZ_LIMIT_B": "3"}
+           and asked_limits("", limit_decl) == {} and asked_limits(" ", limit_decl) == {})
+    expect("PICO_CMP_WZ_LIMITS refuses a word that is no ID=value of a declared limit, a value outside the limit's "
+           "range or no whole number, a limit named twice and an empty word",
+           all(refused_call(lambda text=text: asked_limits(text, limit_decl))
+               for text in ("A", "C=1", "WZ_LIMIT_A=8", "A=0", "A=65", "A=x", "A=-1", "A=1,A=2", "A=8,", ",")))
+    expect("the batch counts of a link's rings and buffers are limits a run may state",
+           asked_limits("LINK_TX_BATCHES=8,LINK_RX_BATCHES=8", wz_config.load_decl())
+           == {"WZ_LIMIT_LINK_TX_BATCHES": "8", "WZ_LIMIT_LINK_RX_BATCHES": "8"})
+    # The fault this door closes: a value in the shell's environment never reached an arm's build, whose
+    # environment takes the preset's alone, so a run built the preset and named another value.
+    limit_preset = {"WZ_LIMIT_A": "1", "WZ_POLICY_P": "on"}
+    limit_stated = arm_limits(limit_preset, {"WZ_LIMIT_A": "8"})
+    expect("a stated limit replaces the preset's value of it and leaves the rest of the preset, and the build's "
+           "environment carries it though the shell's limits are dropped",
+           limit_stated == {"WZ_LIMIT_A": "8", "WZ_POLICY_P": "on"}
+           and cost.limit_env({"WZ_LIMIT_A": "1", "WZ_LIMIT_B": "5", "PATH": "/bin"}, limit_stated)
+           == {"PATH": "/bin", "WZ_LIMIT_A": "8", "WZ_POLICY_P": "on"})
+    expect("a build environment that does not carry a stated limit at its value is named, and one that does is not",
+           limits_not_taken({"WZ_LIMIT_A": "1"}, {"WZ_LIMIT_A": "8", "WZ_LIMIT_B": "3"})
+           == ["WZ_LIMIT_A=8", "WZ_LIMIT_B=3"]
+           and limits_not_taken({"WZ_LIMIT_A": "8"}, {"WZ_LIMIT_A": "8"}) == []
+           and refused_call(lambda: refuse_untaken("W", {}, {"WZ_LIMIT_A": "8"})))
+    expect("the preset arm's record line names the limits stated over the preset, and a line of none names none",
+           preset_arm_words("pico-client-coop-nostd", (), False, "WZ_LIMIT_A=8").endswith(
+               ", limits stated over the preset: WZ_LIMIT_A=8")
+           and "limits stated" not in preset_arm_words("pico-client-coop-nostd", (), False))
     # -- arm X ------------------------------------------------------------------------------------------
     expect("arm X runs every transport but the program's, from a probe of its own, whatever arm W's build is",
            all(binary_name("X", "udp", absent) == "perf_probe_X" and binary_name("X", "tcp", absent) == "perf_probe_X"
@@ -6872,6 +6971,8 @@ def main(argv: list[str]) -> int:
         asked = lay.parse_args(argv[2:])
         laying = cmd_lay_out if argv[1] == "lay-out" else cmd_lay_out_external
         return laying(pathlib.Path(asked.out), pathlib.Path(asked.store), asked.client_cpus, asked.server_cpus)
+    if argv[1:] == ["wz-limits"]:
+        return cmd_wz_limits()
     if len(argv) >= 2 and argv[1] == "preset-arm":
         preset = argparse.ArgumentParser(prog="perf_matrix.py preset-arm")
         preset.add_argument("--out", required=True)

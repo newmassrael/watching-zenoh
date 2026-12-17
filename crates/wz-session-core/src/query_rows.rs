@@ -19,8 +19,9 @@ use crate::wire_id::RequestId;
 
 /// One query the session answers, from its Request's arrival until its Final leaves: held by the
 /// dispatch it arrived by, by each queryable's call and by each keep of a program, owing its Final
-/// once its dispatch says so, which leaves when the last of them lets go. Sixteen bytes: what a
-/// reply to a kept query is built from is the keeper's to carry, not the row's.
+/// once its dispatch says so, which leaves when the last of them lets go. Sixteen bytes, what each
+/// reply to the query is built from among them, so a reply finds it by the query's own id from
+/// whichever thread makes it ([`FinalHolds::answer_of`]).
 pub struct FinalHold {
     /// The generation of the link the Request came on, as its low bits ([`generation_key`]).
     generation: u32,
@@ -34,8 +35,75 @@ pub struct FinalHold {
     /// Where the query stands: held by the dispatch it arrived by, by its calls and keeps alone,
     /// or past them with its Final owed to its link.
     stage: Stage,
+    /// The query's QoS, which each reply to it takes, written as its queryables are about to be
+    /// asked ([`FinalHolds::answering`]).
+    qos: QosLevel,
+    /// The QoS of the Final the query owes, where `marks` says it owes one.
+    due: QosLevel,
+    /// What else the row tells of its query, a bit each.
+    marks: Marks,
+}
+
+impl FinalHold {
     /// The QoS of the Final the query owes, once it owes one.
-    due: Option<QosLevel>,
+    fn owed(&self) -> Option<QosLevel> {
+        self.marks.has(Marks::OWES).then_some(self.due)
+    }
+
+    /// The query owes its Final, of `due`, or, with `None`, owes none.
+    fn owe(&mut self, due: Option<QosLevel>) {
+        self.due = due.unwrap_or(QosLevel::DEFAULT);
+        self.marks.set(Marks::OWES, due.is_some());
+    }
+}
+
+/// The bits a row keeps beside its counts and its QoS, so the row stays sixteen bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Marks(u8);
+
+impl Marks {
+    /// The query owes its Final, of the row's `due`.
+    const OWES: u8 = 1;
+    /// The query's parameters accept a reply on any key ([`ReplyKeyExpr::Any`]).
+    const ANY_KEY: u8 = 1 << 1;
+    /// A reply made while a call of the query ran raised the hold on its link's replies, which the
+    /// end of that call lets go of ([`FinalHolds::take_raised`]). Set only with [`Self::CALLING`].
+    const RAISED: u8 = 1 << 2;
+    /// A call of a queryable runs on the query now ([`FinalHolds::calling`]), up to its end
+    /// ([`FinalHolds::take_raised`]): the end that lets go of a hold a reply marks
+    /// ([`FinalHolds::raise`]).
+    const CALLING: u8 = 1 << 3;
+
+    const fn has(self, bit: u8) -> bool {
+        self.0 & bit != 0
+    }
+
+    fn set(&mut self, bit: u8, on: bool) {
+        if on {
+            self.0 |= bit;
+        } else {
+            self.0 &= !bit;
+        }
+    }
+}
+
+/// What a reply to a query is built from, read where its row keeps it ([`FinalHolds::answer_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowAnswer {
+    /// The replies the query's parameters accept.
+    pub accept: ReplyKeyExpr,
+    /// The query's QoS, which its replies take.
+    pub qos: QosLevel,
+    /// The place of the engine the query came by, which its replies go to
+    /// ([`FinalHolds::place_of`]).
+    pub at: usize,
+    /// Whether a call of a queryable or the dispatch the query arrived by holds it: a reply then
+    /// joins the turn of the call that runs, whose end lets go of a hold the reply raised on its
+    /// link's replies ([`FinalHolds::raise`]), or, with none running, lets go of it itself. A
+    /// reply made under a keep alone is a turn of its own.
+    pub in_call: bool,
+    /// Whether a reply of the call that runs raised the hold on the link's replies already.
+    pub raised: bool,
 }
 
 /// Where a query's row stands. A row whose Final is owed is held by nothing else and is no longer
@@ -120,23 +188,20 @@ const fn generation_key(generation: u64) -> u32 {
     generation as u32
 }
 
-/// What a reply to a kept query is built from beside its key: the replies it accepts and its QoS.
-pub type KeptAnswer = (ReplyKeyExpr, QosLevel);
-
-/// The answers of the queries programs keep past their callbacks, apart from the queries' rows: a
+/// The keeps of the queries programs keep past their callbacks, apart from the queries' rows: a
 /// column an engine whose programs may keep a query lends ([`Kept`]), and none elsewhere
-/// ([`NoKeeps`]), so a row stays sixteen bytes and only such an engine reserves the room. A column
-/// has one cell for each row of its table, at the row's place: its table puts and takes the two
-/// together (`FinalHolds::put_row`, `FinalHolds::take_row`), so a cell is found where its row is,
-/// with no search of its own.
+/// ([`NoKeeps`]), which tells a keep's hold of a row from a call's, so a keep given back twice lets
+/// go of no call's hold and only a row a call holds takes a keep. A column has one cell for each
+/// row of its table, at the row's place: its table puts and takes the two together
+/// (`FinalHolds::put_row`, `FinalHolds::take_row`), so a cell is found where its row is, with no
+/// search of its own.
 pub trait KeptAnswers: Default {
-    /// The answer kept for the query of the row at `at`, if a program keeps it.
-    fn answer(&self, at: usize) -> Option<KeptAnswer>;
-    /// One keep more of the query of the row at `at`: its kept answer, `answer` kept at its first
-    /// keep. `None`, keeping nothing, with no cell for the row or past the count.
-    fn keep(&mut self, at: usize, answer: KeptAnswer) -> Option<KeptAnswer>;
-    /// One keep less of the query of the row at `at`, its answer let go of with its last keep:
-    /// whether it was kept.
+    /// How many of the holds of the query of the row at `at` are keeps of programs.
+    fn keeps(&self, at: usize) -> u16;
+    /// One keep more of the query of the row at `at`: `false`, keeping nothing, with no cell for
+    /// the row or past the count.
+    fn keep(&mut self, at: usize) -> bool;
+    /// One keep less of the query of the row at `at`: whether it was kept.
     fn let_go(&mut self, at: usize) -> bool;
     /// A row was put at the end of the table: whether the column took a cell for it, which keeps
     /// nothing yet.
@@ -147,18 +212,17 @@ pub trait KeptAnswers: Default {
     fn unput_row(&mut self);
 }
 
-/// No column of kept answers: an engine whose programs keep no query, or keep what a reply is built
-/// from themselves.
+/// No column of keeps: an engine whose programs keep no query.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NoKeeps;
 
 impl KeptAnswers for NoKeeps {
-    fn answer(&self, _: usize) -> Option<KeptAnswer> {
-        None
+    fn keeps(&self, _: usize) -> u16 {
+        0
     }
 
-    fn keep(&mut self, _: usize, _: KeptAnswer) -> Option<KeptAnswer> {
-        None
+    fn keep(&mut self, _: usize) -> bool {
+        false
     }
 
     fn let_go(&mut self, _: usize) -> bool {
@@ -174,29 +238,22 @@ impl KeptAnswers for NoKeeps {
     fn unput_row(&mut self) {}
 }
 
-/// The cell of one row in the column of kept answers: what a reply to its query is built from, and
-/// how many of its row's holds are keeps, none for a query no program keeps. Four bytes, whose it
-/// is being its row's.
+/// The cell of one row in the column of keeps: how many of its row's holds are keeps, none for a
+/// query no program keeps. Two bytes, whose it is being its row's.
 #[derive(Clone, Copy)]
 pub struct KeptRow {
-    accept: ReplyKeyExpr,
-    qos: QosLevel,
     keeps: u16,
 }
 
 impl KeptRow {
     /// The cell of a row no program keeps.
-    const UNKEPT: Self = Self {
-        accept: ReplyKeyExpr::MatchingQuery,
-        qos: QosLevel::DEFAULT,
-        keeps: 0,
-    };
+    const UNKEPT: Self = Self { keeps: 0 };
 }
 
-/// The cells kept answers lie in, of the policy `P`.
+/// The cells of the keeps, of the policy `P`.
 pub type KeptRows<P> = BoundedVec<KeptRow, { caps::MAX_PENDING_FINALS }, P>;
 
-/// The answers of the queries programs keep, one cell for each row of the queries the session
+/// The keeps of the queries programs keep, one cell for each row of the queries the session
 /// answers at once.
 pub struct Kept<P: Storage> {
     rows: KeptRows<P>,
@@ -219,20 +276,19 @@ impl<P: Storage> Kept<P> {
 }
 
 impl<P: SeqsGrow> KeptAnswers for Kept<P> {
-    fn answer(&self, at: usize) -> Option<KeptAnswer> {
-        self.rows
-            .get(at)
-            .filter(|cell| cell.keeps > 0)
-            .map(|cell| (cell.accept, cell.qos))
+    fn keeps(&self, at: usize) -> u16 {
+        self.rows.get(at).map_or(0, |cell| cell.keeps)
     }
 
-    fn keep(&mut self, at: usize, answer: KeptAnswer) -> Option<KeptAnswer> {
-        let cell = self.rows.get_mut(at)?;
-        if cell.keeps == 0 {
-            (cell.accept, cell.qos) = answer;
-        }
-        cell.keeps = cell.keeps.checked_add(1)?;
-        Some((cell.accept, cell.qos))
+    fn keep(&mut self, at: usize) -> bool {
+        let Some(cell) = self.rows.get_mut(at) else {
+            return false;
+        };
+        let Some(keeps) = cell.keeps.checked_add(1) else {
+            return false;
+        };
+        cell.keeps = keeps;
+        true
     }
 
     fn let_go(&mut self, at: usize) -> bool {
@@ -487,7 +543,9 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
                 at: u16::try_from(at).unwrap_or(u16::MAX),
                 holds: 0,
                 stage: Stage::Arriving,
-                due: None,
+                qos: QosLevel::DEFAULT,
+                due: QosLevel::DEFAULT,
+                marks: Marks::default(),
             });
         if !taken {
             self.refused = self.refused.saturating_add(1);
@@ -503,12 +561,97 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         self.holds.get(at).map(|row| usize::from(row.at))
     }
 
+    /// The query of `rid` on link `generation` is about to be asked of its queryables: what each
+    /// reply to it is built from, the replies its parameters accept (`accept`) and its QoS, is
+    /// kept in its row for every thread that answers it ([`Self::answer_of`]). The place it came
+    /// by, as [`Self::place_of`] reads it: `None` for a query that holds no row.
+    pub fn answering(
+        &mut self,
+        generation: u64,
+        rid: RequestId,
+        accept: ReplyKeyExpr,
+        qos: QosLevel,
+    ) -> Option<usize> {
+        let row = self.row(generation, rid)?;
+        row.qos = qos;
+        row.marks
+            .set(Marks::ANY_KEY, matches!(accept, ReplyKeyExpr::Any));
+        Some(usize::from(row.at))
+    }
+
+    /// What a reply to the query of `rid` on link `generation` is built from, as its row keeps it
+    /// ([`Self::answering`]), and the turn the reply joins: read the same by every thread, as
+    /// zenoh's query and zenoh-pico's answer from wherever they are held. A row is held while
+    /// anything holds its query (its dispatch, a call, a keep), so `None`, for a query that holds
+    /// no row, names one whose Final began to leave, or a link generation or request id the session
+    /// never answered: a row left from an earlier session of the link, or made up.
+    pub fn answer_of(&self, generation: u64, rid: RequestId) -> Option<RowAnswer> {
+        let at = self.at(generation, rid)?;
+        let row = self.holds.get(at)?;
+        Some(RowAnswer {
+            accept: if row.marks.has(Marks::ANY_KEY) {
+                ReplyKeyExpr::Any
+            } else {
+                ReplyKeyExpr::MatchingQuery
+            },
+            qos: row.qos,
+            at: usize::from(row.at),
+            in_call: self.in_call(at),
+            raised: row.marks.has(Marks::RAISED),
+        })
+    }
+
+    /// Whether the query of the row at `at` is held by more than the keeps of programs: by the
+    /// dispatch it arrived by, which holds it through the calls of a link's query, or by a call,
+    /// which holds the session's own get's. Its callbacks may run while it is.
+    fn in_call(&self, at: usize) -> bool {
+        self.holds
+            .get(at)
+            .is_some_and(|row| row.stage == Stage::Arriving || row.holds > self.kept.keeps(at))
+    }
+
+    /// A call of a queryable begins on the query of `rid` on link `generation`, which its
+    /// dispatch holds: a reply made until the call ends joins it ([`Self::raise`]).
+    pub fn calling(&mut self, generation: u64, rid: RequestId) {
+        if let Some(row) = self.row(generation, rid) {
+            row.marks.set(Marks::CALLING, true);
+        }
+    }
+
+    /// A reply to the query of `rid` on link `generation` raised the hold on its link's replies:
+    /// `true` when a call of the query runs ([`Self::calling`]), whose end lets the hold go
+    /// ([`Self::take_raised`]), so the call's replies and its Final leave in one send. `false`,
+    /// marking nothing, when none runs, as after the call whose row the reply was made by returned
+    /// or past the last call: no end is left to let the hold go, so its reply lets go of it. Read
+    /// and marked under one lock, so a call that ends between the reply's read of its row and its
+    /// raise leaves no mark behind it.
+    pub fn raise(&mut self, generation: u64, rid: RequestId) -> bool {
+        self.row(generation, rid).is_some_and(|row| {
+            let calling = row.marks.has(Marks::CALLING);
+            row.marks.set(Marks::RAISED, calling);
+            calling
+        })
+    }
+
+    /// The call of a queryable on the query of `rid` on link `generation` ends
+    /// ([`Self::calling`]): whether a reply made while it ran raised the hold on the replies of
+    /// the query's link ([`Self::raise`]), which its caller lets go of. Read and cleared with the
+    /// call's mark, so the hold is let go of once and a reply made after the end marks nothing.
+    pub fn take_raised(&mut self, generation: u64, rid: RequestId) -> bool {
+        self.row(generation, rid).is_some_and(|row| {
+            let raised = row.marks.has(Marks::RAISED);
+            row.marks.set(Marks::RAISED, false);
+            row.marks.set(Marks::CALLING, false);
+            raised
+        })
+    }
+
     /// The query of `rid` on link `generation` owes its Final, of `qos`: it leaves when the last
     /// hold lets go. A query that holds no row owes nothing here.
     pub fn owe(&mut self, generation: u64, rid: RequestId, qos: QosLevel) {
         let qos = self.dialect.final_qos(qos);
         if let Some(row) = self.row(generation, rid) {
-            row.due = Some(qos);
+            row.owe(Some(qos));
         }
     }
 
@@ -520,7 +663,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         };
         if let Some(row) = self.holds.get_mut(at) {
             row.stage = Stage::Held;
-            row.due = None;
+            row.owe(None);
         }
         let _ = self.settle(at);
     }
@@ -540,36 +683,36 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         true
     }
 
-    /// A program keeps the query of `rid` on link `generation`, whose callback holds its row: one
-    /// hold more of the row, and what a reply to it is built from, `answer` kept at its first keep
-    /// and the one kept answered at each later one. `None`, keeping nothing, when no row holds the
-    /// query, its holds are as many as a count holds, or no room is left to keep its answer.
-    pub fn keep(
-        &mut self,
-        generation: u64,
-        rid: RequestId,
-        answer: KeptAnswer,
-    ) -> Option<KeptAnswer> {
-        let at = self.at(generation, rid)?;
-        if self.holds.get(at).is_none_or(|row| row.holds == u16::MAX) {
+    /// A program keeps the query of `rid` on link `generation` while its callbacks may run
+    /// ([`RowAnswer::in_call`]), from whichever thread, so the keep is taken before the Final can
+    /// leave: one hold more of the row, `Some(true)`. `Some(false)`, keeping nothing, for a query
+    /// that holds no row or that only keeps hold, whose callbacks all returned, as a keep taken
+    /// then could come after the Final it was meant to hold; `None` when its holds are as many as
+    /// a count holds or its engine keeps no query.
+    pub fn keep(&mut self, generation: u64, rid: RequestId) -> Option<bool> {
+        let Some(at) = self.at(generation, rid) else {
+            return Some(false);
+        };
+        if !self.in_call(at) {
+            return Some(false);
+        }
+        if self.holds.get(at).is_none_or(|row| row.holds == u16::MAX) || !self.kept.keep(at) {
             return None;
         }
-        let kept = self.kept.keep(at, answer)?;
         let row = self.holds.get_mut(at)?;
         row.holds = row.holds.saturating_add(1);
-        Some(kept)
+        Some(true)
     }
 
-    /// What a reply to the query of `rid` on link `generation` is built from while a program keeps
-    /// it: read where its keep keeps it, taking no hold, as the reply is made under a keep its
-    /// caller holds. `None` for a query not kept.
-    pub fn kept_answer(&self, generation: u64, rid: RequestId) -> Option<KeptAnswer> {
-        self.kept.answer(self.at(generation, rid)?)
+    /// Whether a program keeps the query of `rid` on link `generation`.
+    pub fn is_kept(&self, generation: u64, rid: RequestId) -> bool {
+        self.at(generation, rid)
+            .is_some_and(|at| self.kept.keeps(at) > 0)
     }
 
     /// Whether a program keeps one of the queries past its callback.
     pub fn keeps_a_query(&self) -> bool {
-        (0..self.holds.len()).any(|at| self.kept.answer(at).is_some())
+        (0..self.holds.len()).any(|at| self.kept.keeps(at) > 0)
     }
 
     /// Let go of one keep of the query of `rid` on link `generation`, which a program keeps: as
@@ -663,7 +806,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         let at = self.holds.iter().position(|h| {
             h.generation == generation_key(generation)
                 && h.stage == Stage::Arriving
-                && h.due.is_some()
+                && h.owed().is_some()
         })?;
         let hold = self.holds.get_mut(at)?;
         hold.stage = Stage::Held;
@@ -705,7 +848,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         if hold.holds > 0 || hold.stage != Stage::Held {
             return None;
         }
-        let due = hold.due;
+        let due = hold.owed();
         if keeps && due.is_some() {
             hold.stage = Stage::Owed;
             return due;
@@ -735,16 +878,8 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
                 generation: row.generation,
                 rid: row.rid,
                 at: row.at,
-                qos: row.due.unwrap_or(QosLevel::DEFAULT),
+                qos: row.owed().unwrap_or(QosLevel::DEFAULT),
             })
-    }
-
-    /// The first place from `from` on that a Final is owed to, in the order of the places.
-    pub fn owed_place(&self, from: usize) -> Option<usize> {
-        self.owed()
-            .map(|h| usize::from(h.at))
-            .filter(|at| *at >= from)
-            .min()
     }
 
     /// The Final `unsent` ([`Self::owed_at`]) left its row: its link took it, or its place holds
@@ -754,11 +889,6 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             h.stage == Stage::Owed && h.generation == unsent.generation && h.rid == unsent.rid
         });
         row.is_some_and(|row| self.take_row(row))
-    }
-
-    /// Whether a Final is owed to place `at` ([`Self::owed_at`]).
-    pub fn owes_at(&self, at: usize) -> bool {
-        self.owed().any(|h| usize::from(h.at) == at)
     }
 
     /// The rows whose Final is owed.

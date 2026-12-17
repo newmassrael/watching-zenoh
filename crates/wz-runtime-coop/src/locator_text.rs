@@ -94,6 +94,9 @@ pub enum NamedLink {
     /// A QUIC link that carries its frames so.
     #[cfg(feature = "quic")]
     Quic(QuicCarriage),
+    /// A DTLS link.
+    #[cfg(feature = "dtls")]
+    Dtls,
 }
 
 impl NamedLink {
@@ -110,6 +113,9 @@ impl NamedLink {
             // Its TLS handshake is handed the name written, as a `tls/` channel's is.
             #[cfg(feature = "quic")]
             NamedLink::Quic(_) => false,
+            // Its keys are its endpoint's and name no host.
+            #[cfg(feature = "dtls")]
+            NamedLink::Dtls => false,
         }
     }
 
@@ -121,6 +127,8 @@ impl NamedLink {
             NamedLink::Ws => Locator::ws(at),
             #[cfg(feature = "quic")]
             NamedLink::Quic(carriage) => Locator::quic_carrying(at, carriage),
+            #[cfg(feature = "dtls")]
+            NamedLink::Dtls => Locator::dtls(at),
         }
     }
 }
@@ -419,6 +427,11 @@ fn reading(endpoint: &str) -> Reading<'_> {
         // none, so a `#` part is refused (`reads_config`).
         #[cfg(feature = "ws")]
         Scheme::Ws => NamedLink::Ws,
+        // A DTLS link is reached at a socket address as a UDP one is. Its keys are its endpoint's
+        // config, read by the host that opens its sessions and not by this reader, which takes no
+        // `#` part of it (`reads_config`).
+        #[cfg(feature = "dtls")]
+        Scheme::Dtls => NamedLink::Dtls,
         #[cfg(feature = "serial")]
         Scheme::Serial => return Reading::Read(serial_endpoint(endpoint)),
         #[cfg(feature = "unixpipe")]
@@ -499,6 +512,8 @@ fn reads_config(config: &str, link: NamedLink) -> bool {
         NamedLink::Ws => false,
         #[cfg(feature = "quic")]
         NamedLink::Quic(_) => false,
+        #[cfg(feature = "dtls")]
+        NamedLink::Dtls => false,
     }
 }
 
@@ -961,8 +976,8 @@ mod tests {
     /// honours; a scheme that only opens with a link's name, or a text whose locator names none,
     /// refused as no link here; a missing port refused as no address; an address and a host name
     /// each read as before, the dial's reading of a name the same with and without the reader of
-    /// addresses. Turned red by a reader that keeps a tail in the address, takes an empty tail, or
-    /// reads a scheme past the locator.
+    /// addresses, and with zenoh-pico's link timeout taken off as without it. Turned red by a reader
+    /// that keeps a tail in the address, takes an empty tail, or reads a scheme past the locator.
     #[test]
     fn the_readers_of_an_ip_text_answer_through_the_one_grammar() {
         for (text, why) in [
@@ -972,7 +987,6 @@ mod tests {
                 "udp/127.0.0.1:7447?rel=1#iface=lo;tout=",
                 DialRefused::Unsupported,
             ),
-            ("tcp/host.example:7447#tout=5", DialRefused::Unsupported),
             ("tcpx/127.0.0.1:7447", DialRefused::Unsupported),
             ("tcp127.0.0.1:7447", DialRefused::Unsupported),
             ("tcp?/127.0.0.1:7447", DialRefused::Unsupported),
@@ -991,18 +1005,24 @@ mod tests {
         );
         let loopback = SocketAddr::from((core::net::Ipv6Addr::LOCALHOST, 7447));
         std::assert_eq!(parse_locator("tls/[::1]:7447"), Ok(Locator::tls(loopback)));
-        std::assert_eq!(
-            parse_locator("tcp/host.example:7447"),
-            Err(DialRefused::BadAddress)
-        );
-        let Ok(DialTarget::Named(name)) = read_dial_target("tcp/host.example:7447", true) else {
-            panic!("a dial reads a host name");
-        };
-        std::assert_eq!((name.host(), name.port()), ("host.example", 7447));
-        std::assert_eq!(
-            read_dial_target("tcp/host.example:7447", false),
-            Err(DialRefused::NoResolver)
-        );
+        // A host name with zenoh-pico's link timeout taken off reads as the text without it.
+        for text in ["tcp/host.example:7447", "tcp/host.example:7447#tout=5"] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::BadAddress), "{text}");
+            std::assert_eq!(
+                parse_listen_locator(text),
+                Err(DialRefused::BadAddress),
+                "{text}"
+            );
+            let Ok(DialTarget::Named(name)) = read_dial_target(text, true) else {
+                panic!("a dial reads a host name: {text}");
+            };
+            std::assert_eq!((name.host(), name.port()), ("host.example", 7447), "{text}");
+            std::assert_eq!(
+                read_dial_target(text, false),
+                Err(DialRefused::NoResolver),
+                "{text}"
+            );
+        }
     }
 
     /// A dial's text is an address where the address reader reads one, and a host name and port
@@ -1792,6 +1812,36 @@ mod tests {
             parse_locator_for("quic/[::1]:7447", false),
             Err(DialRefused::Unsupported)
         );
+    }
+
+    /// A `dtls/` locator is read at a socket address, writes back a text that reads to it again,
+    /// and is no IP locator; a config part, whose keys are the host's that opens the sessions and
+    /// which it takes off before the engine reads the text, is refused here, as a dial to port 0
+    /// is. Turned red by a `dtls/` text read as `udp/`, or by a reader that opens a link with a
+    /// config part it does not read.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn a_dtls_locator_is_read_at_its_address_and_written_back() {
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let read = parse_locator("dtls/127.0.0.1:7447");
+        std::assert_eq!(read, Ok(Locator::dtls(at)));
+        let read = read.expect("a dtls locator");
+        std::assert_eq!(read.text().finish(), Ok("dtls/127.0.0.1:7447"));
+        std::assert_eq!(read.as_ip(), None);
+        std::assert_eq!(read.kind(), crate::session_drive::LocatorKind::Dtls);
+        std::assert_eq!(
+            parse_listen_locator("dtls/[::1]:0"),
+            Ok(Locator::dtls(SocketAddr::from((
+                core::net::Ipv6Addr::LOCALHOST,
+                0
+            ))))
+        );
+        for (text, why) in [
+            ("dtls/127.0.0.1:7447#psk=00", DialRefused::Unsupported),
+            ("dtls/127.0.0.1:0", DialRefused::BadAddress),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(why), "{text}");
+        }
     }
 
     /// A `quic/` text that names what this engine's QUIC links do not carry is refused, never

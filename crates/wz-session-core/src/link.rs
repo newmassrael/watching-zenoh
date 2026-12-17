@@ -55,7 +55,8 @@ pub use interface_names::{InterfaceBounds, InterfaceNames};
 /// their own parsed types.
 ///
 /// R2794 (open-debt item 814) — EXACTLY UPSTREAM'S NINE, and no longer a
-/// superset. This enum used to carry a tenth value, `QuicDatagram`, on the stated
+/// superset; a build that carries wz's own DTLS link (`link-dtls`) adds `dtls` beside them,
+/// a protocol upstream has no link of. This enum used to carry a tenth value, `QuicDatagram`, on the stated
 /// ground that "zenoh has no such transport". It has one
 /// (`io/zenoh-links/zenoh-link-quic_datagram`, locator prefix `"quic"`), and it
 /// files it under `Quic` on this axis, because upstream reads the axis off the
@@ -91,6 +92,11 @@ pub enum InterceptorLink {
     Vsock,
     /// `ws/...` — WebSocket over TCP, one batch per BINARY message.
     Ws,
+    /// `dtls/...` — datagrams sealed by DTLS, a protocol of wz's beside upstream's nine, which a
+    /// rule names `dtls` where the build carries the link (`link-dtls`): a rule written for
+    /// `udp` does not govern a sealed link, as one written for `tcp` does not govern `tls`.
+    #[cfg(feature = "link-dtls")]
+    Dtls,
 }
 
 impl InterceptorLink {
@@ -110,6 +116,8 @@ impl InterceptorLink {
             InterceptorLink::UnixsockStream => "unixsock-stream",
             InterceptorLink::Vsock => "vsock",
             InterceptorLink::Ws => "ws",
+            #[cfg(feature = "link-dtls")]
+            InterceptorLink::Dtls => "dtls",
         }
     }
 
@@ -135,6 +143,8 @@ impl InterceptorLink {
         InterceptorLink::UnixsockStream,
         InterceptorLink::Vsock,
         InterceptorLink::Ws,
+        #[cfg(feature = "link-dtls")]
+        InterceptorLink::Dtls,
     ];
 
     /// The variant upstream spells `text`, or `None`.
@@ -207,9 +217,69 @@ pub enum LinkKind {
     Vsock,
     /// `ws/...` — WebSocket over TCP, one batch per BINARY message.
     Ws,
+    /// `dtls/...` — datagrams sealed by DTLS 1.2 (RFC 6347), one record per datagram, over the
+    /// datagram link's own framing (`link-dtls`).
+    #[cfg(feature = "link-dtls")]
+    Dtls,
+}
+
+/// One row of [`LinkKind::facts`]: what a kind of link is to its locators, to a rule and to a
+/// reader of the link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KindFacts {
+    /// The scheme a locator of the kind opens with, before its `/`.
+    scheme: &'static str,
+    /// The metadata a locator of the kind carries after its address's `?`, empty for none.
+    metadata: &'static str,
+    /// The protocol a rule sees the link as.
+    protocol: InterceptorLink,
+    /// Whether the link carries a byte stream rather than framed datagrams.
+    streamed: bool,
+    /// Whether the link delivers reliably.
+    reliable: bool,
+    /// Whether the link names its peer by the certificate the peer proved.
+    certified: bool,
+}
+
+/// The kinds whose row of [`LinkKind::facts`] answers yes to one question, a bit each at the kind's
+/// place in the enum: the answer of any kind is a shift of one word, where a match over the rows
+/// would keep a byte of the image for each kind.
+#[derive(Clone, Copy)]
+struct KindSet(u32);
+
+impl KindSet {
+    /// Whether the kind's row answers yes.
+    const fn holds(self, kind: LinkKind) -> bool {
+        (self.0 >> kind as u32) & 1 != 0
+    }
+}
+
+/// The [`KindSet`] of one yes-or-no column of [`LinkKind::facts`], read off the rows as the crate
+/// is compiled.
+macro_rules! kinds_where {
+    ($column:ident) => {{
+        let mut set = 0;
+        let mut kinds = LinkKind::ALL;
+        while let [kind, rest @ ..] = kinds {
+            if kind.facts().$column {
+                set |= 1 << *kind as u32;
+            }
+            kinds = rest;
+        }
+        KindSet(set)
+    }};
 }
 
 impl LinkKind {
+    /// The kinds that carry a byte stream.
+    const STREAMED: KindSet = kinds_where!(streamed);
+
+    /// The kinds that deliver reliably.
+    const RELIABLE: KindSet = kinds_where!(reliable);
+
+    /// The kinds that name their peer by the certificate it proved.
+    const CERTIFIED: KindSet = kinds_where!(certified);
+
     /// Every kind. Its completeness is held by
     /// `every_link_kind_is_listed_in_all`, whose exhaustive `match` stops
     /// compiling when a kind is added -- the same device `InterceptorLink::ALL`
@@ -226,28 +296,140 @@ impl LinkKind {
         LinkKind::UnixsockStream,
         LinkKind::Vsock,
         LinkKind::Ws,
+        #[cfg(feature = "link-dtls")]
+        LinkKind::Dtls,
     ];
+
+    /// What the kind is, one row per kind: the scheme its locators open with, the metadata after
+    /// their address, the protocol a rule sees it as, whether it carries a byte stream and delivers
+    /// reliably, and whether it names its peer by the certificate the peer proved. Every answer a
+    /// kind gives of itself is read here, and the match is wildcard-free, so a new kind is one row
+    /// that states each of them.
+    const fn facts(self) -> KindFacts {
+        match self {
+            LinkKind::Tcp => KindFacts {
+                scheme: "tcp",
+                metadata: "",
+                protocol: InterceptorLink::Tcp,
+                streamed: true,
+                reliable: true,
+                certified: false,
+            },
+            LinkKind::Udp => KindFacts {
+                scheme: "udp",
+                metadata: "",
+                protocol: InterceptorLink::Udp,
+                streamed: false,
+                reliable: false,
+                certified: false,
+            },
+            // `udp` to a rule, as upstream files every variant of its udp link; `rel=1` makes it
+            // dialable as itself, since a peer reading `udp/{address}` alone dials the datagram
+            // link, which cannot talk to a reliable listener. Upstream gives it the UDP auth id
+            // although it runs over QUIC, so it names no certificate.
+            LinkKind::UdpReliable => KindFacts {
+                scheme: "udp",
+                metadata: "rel=1",
+                protocol: InterceptorLink::Udp,
+                streamed: true,
+                reliable: true,
+                certified: false,
+            },
+            LinkKind::Tls => KindFacts {
+                scheme: "tls",
+                metadata: "",
+                protocol: InterceptorLink::Tls,
+                streamed: true,
+                reliable: true,
+                certified: true,
+            },
+            LinkKind::Quic => KindFacts {
+                scheme: "quic",
+                metadata: "",
+                protocol: InterceptorLink::Quic,
+                streamed: true,
+                reliable: true,
+                certified: true,
+            },
+            // `quic` to a rule, as upstream files both its QUIC links, and told apart from the
+            // stream link by `rel=0`.
+            LinkKind::QuicDatagram => KindFacts {
+                scheme: "quic",
+                metadata: "rel=0",
+                protocol: InterceptorLink::Quic,
+                streamed: false,
+                reliable: false,
+                certified: true,
+            },
+            LinkKind::Serial => KindFacts {
+                scheme: "serial",
+                metadata: "",
+                protocol: InterceptorLink::Serial,
+                streamed: false,
+                reliable: false,
+                certified: false,
+            },
+            LinkKind::Unixpipe => KindFacts {
+                scheme: "unixpipe",
+                metadata: "",
+                protocol: InterceptorLink::Unixpipe,
+                streamed: true,
+                reliable: true,
+                certified: false,
+            },
+            LinkKind::UnixsockStream => KindFacts {
+                scheme: "unixsock-stream",
+                metadata: "",
+                protocol: InterceptorLink::UnixsockStream,
+                streamed: true,
+                reliable: true,
+                certified: false,
+            },
+            LinkKind::Vsock => KindFacts {
+                scheme: "vsock",
+                metadata: "",
+                protocol: InterceptorLink::Vsock,
+                streamed: true,
+                reliable: true,
+                certified: false,
+            },
+            // Unstreamed and reliable: discrete binary messages over a TCP connection.
+            LinkKind::Ws => KindFacts {
+                scheme: "ws",
+                metadata: "",
+                protocol: InterceptorLink::Ws,
+                streamed: false,
+                reliable: true,
+                certified: false,
+            },
+            // A datagram link as `udp` is, sealed with a key both ends hold: it proves no
+            // certificate, and a rule names it apart from `udp`.
+            #[cfg(feature = "link-dtls")]
+            LinkKind::Dtls => KindFacts {
+                scheme: "dtls",
+                metadata: "",
+                protocol: InterceptorLink::Dtls,
+                streamed: false,
+                reliable: false,
+                certified: false,
+            },
+        }
+    }
 
     /// The protocol a RULE sees this link as -- upstream's reading of the axis,
     /// which it takes from the link's auth id
     /// (`zenoh/src/net/routing/interceptor/mod.rs` @ `LinkAuthId::Quic(_) => Self(InterceptorLink::Quic),`).
     ///
-    /// Wildcard-free: a new kind must state which protocol it is to a rule, which
-    /// is exactly the decision the old single enum let a new link skip.
-    pub fn interceptor_protocol(self) -> InterceptorLink {
-        match self {
-            LinkKind::Tcp => InterceptorLink::Tcp,
-            // Both UDP kinds are `udp` to a rule, as upstream files them.
-            LinkKind::Udp | LinkKind::UdpReliable => InterceptorLink::Udp,
-            LinkKind::Tls => InterceptorLink::Tls,
-            // Both QUIC kinds are `quic` to a rule, as upstream files them.
-            LinkKind::Quic | LinkKind::QuicDatagram => InterceptorLink::Quic,
-            LinkKind::Serial => InterceptorLink::Serial,
-            LinkKind::Unixpipe => InterceptorLink::Unixpipe,
-            LinkKind::UnixsockStream => InterceptorLink::UnixsockStream,
-            LinkKind::Vsock => InterceptorLink::Vsock,
-            LinkKind::Ws => InterceptorLink::Ws,
-        }
+    /// Every kind states it in its row of [`Self::facts`], which is exactly the decision the old
+    /// single enum let a new link skip.
+    pub const fn interceptor_protocol(self) -> InterceptorLink {
+        self.facts().protocol
+    }
+
+    /// Whether the link names its peer by the common name of the leaf certificate the peer
+    /// proved: a TLS or a QUIC link, upstream's `LinkAuthId::Tls` and `LinkAuthId::Quic`.
+    pub const fn names_peer_by_certificate(self) -> bool {
+        Self::CERTIFIED.holds(self)
     }
 
     /// R2259 (open-debt item 593) — whether this protocol carries a BYTE STREAM
@@ -264,7 +446,7 @@ impl LinkKind {
     ///
     /// The table below is TRANSCRIBED from each link's own `LinkUnicastTrait`
     /// impl at the pin and is held to it by `scripts/lib/upstream_link_axis_gate.py`,
-    /// which reads these two `matches!` bodies and this table and grades both
+    /// which reads the rows of [`Self::facts`] and this table and grades both
     /// against the pinned upstream links, so it cannot drift back into prose.
     /// (R2794: this line used to name a test,
     /// `crates/wz-integration-tests/tests/upstream_link_axis_oracle.rs`, that does
@@ -283,6 +465,7 @@ impl LinkKind {
     /// | unixsock-stream  | true     | true     |
     /// | vsock            | true     | true     |
     /// | ws               | false    | TRUE     |
+    /// | dtls             | false    | false    |
     ///
     /// ⚠ `udp` is upstream's one CONDITIONAL: its impl matches on a variant and
     /// answers `true` only for the reliable-UDP one, `false` for the connected
@@ -290,11 +473,8 @@ impl LinkKind {
     /// [`LinkKind::UdpReliable`] (row `udp-reliable`), so the conditional is two
     /// rows here and the gate grades each against the upstream ARM it stands
     /// for rather than skipping the link.
-    pub fn is_streamed(&self) -> bool {
-        !matches!(
-            self,
-            LinkKind::Udp | LinkKind::QuicDatagram | LinkKind::Serial | LinkKind::Ws
-        )
+    pub const fn is_streamed(&self) -> bool {
+        Self::STREAMED.holds(*self)
     }
 
     /// R2259 (open-debt item 593) — whether this protocol delivers RELIABLY,
@@ -313,11 +493,8 @@ impl LinkKind {
     /// method body (except `udp`, which matches on its variant like its
     /// streamed twin) — `io/zenoh-links/zenoh-link-ws/src/lib.rs`
     /// @ `IS_RELIABLE`. The table on `is_streamed` carries both columns.
-    pub fn is_reliable(&self) -> bool {
-        !matches!(
-            self,
-            LinkKind::Udp | LinkKind::QuicDatagram | LinkKind::Serial
-        )
+    pub const fn is_reliable(&self) -> bool {
+        Self::RELIABLE.holds(*self)
     }
 
     /// R311y473 — the DIALABLE LOCATOR for this protocol at `address`: the string
@@ -335,7 +512,7 @@ impl LinkKind {
     /// This is the ONE table. `BoundListener::advertised_locator` (the R311y470
     /// site) delegates here rather than carrying a second copy, so a new
     /// transport's scheme is stated once and every emitter inherits it. The match
-    /// is wildcard-free for the same reason it is there: a new variant must state
+    /// is the kind's row of [`Self::facts`] for the same reason: a new variant must state
     /// its scheme rather than inherit a plausible-looking neighbour's.
     ///
     /// Heap profile only: the locator is built as a `String`.
@@ -347,20 +524,10 @@ impl LinkKind {
     }
 
     /// The scheme a locator of this kind opens with, before its `/`: the table
-    /// `Self::locator_for` and [`LinkEnds`] write every locator with. Wildcard-free, so a
-    /// new kind states its scheme.
+    /// `Self::locator_for` and [`LinkEnds`] write every locator with, from the kind's row of
+    /// [`Self::facts`].
     pub const fn scheme(self) -> &'static str {
-        match self {
-            LinkKind::Tcp => "tcp",
-            LinkKind::Udp | LinkKind::UdpReliable => "udp",
-            LinkKind::Tls => "tls",
-            LinkKind::Quic | LinkKind::QuicDatagram => "quic",
-            LinkKind::Serial => "serial",
-            LinkKind::Unixpipe => "unixpipe",
-            LinkKind::UnixsockStream => "unixsock-stream",
-            LinkKind::Vsock => "vsock",
-            LinkKind::Ws => "ws",
-        }
+        self.facts().scheme
     }
 
     /// The metadata a locator of this kind carries after its address's `?`, empty for none. The
@@ -370,19 +537,7 @@ impl LinkKind {
     /// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `endpoint.metadata(),`); the QUIC
     /// datagram link is told apart from the stream one by `rel=0` likewise.
     pub const fn locator_metadata(self) -> &'static str {
-        match self {
-            LinkKind::UdpReliable => "rel=1",
-            LinkKind::QuicDatagram => "rel=0",
-            LinkKind::Tcp
-            | LinkKind::Udp
-            | LinkKind::Tls
-            | LinkKind::Quic
-            | LinkKind::Serial
-            | LinkKind::Unixpipe
-            | LinkKind::UnixsockStream
-            | LinkKind::Vsock
-            | LinkKind::Ws => "",
-        }
+        self.facts().metadata
     }
 
     /// The locator of a link of this kind whose end is `end`, `<scheme>/<address>[?<metadata>]`,
@@ -1199,6 +1354,35 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
+    /// Pace the fragments the link writes as `pacer` says, the `datagram-fragment-pacing`
+    /// policy of its established session being on: whether the link does. A link that does keeps
+    /// a fragment that is not due yet in its own queue, behind which every later frame waits, and
+    /// writes it once the session tells it a time at or past its due ([`Self::pace_to`]); a
+    /// sender waits only while that queue is full. The default paces nothing: a link whose writer
+    /// keeps a clock of its own paces by its own snapshot, and a link that is not a datagram link
+    /// has no datagram to pace. A driver that WRAPS another must forward this and the two below.
+    #[cfg(feature = "fragment-pacing")]
+    fn pace_fragments(&self, pacer: crate::fragment_pacing::FragmentPacer) -> bool {
+        let _ = pacer;
+        false
+    }
+
+    /// The session's clock reads `now_us` (microseconds): a link that paces its fragments
+    /// writes what of its queue has come due by then, and judges the frames handed to it and the
+    /// room asked of it after this call at that time.
+    #[cfg(feature = "fragment-pacing")]
+    fn pace_to(&self, now_us: u64) {
+        let _ = now_us;
+    }
+
+    /// When the first frame a link that paces its fragments keeps is due, on the session's clock
+    /// in microseconds: `None` where it keeps none, or where what it keeps waits behind a frame
+    /// its session has not handed it yet, whose hand-over tells the link the time.
+    #[cfg(feature = "fragment-pacing")]
+    fn paced_due_us(&self) -> Option<u64> {
+        None
+    }
+
     /// Give the link's receive memory the pool its established session keeps
     /// ([`RxPoolShape`]), told beside [`Self::shape_tx_queue`]: upstream makes a link's pool when
     /// its receive task starts on the established transport. A driver whose receive memory is
@@ -1807,6 +1991,23 @@ pub trait BoxedLinkDriver {
     ) -> LinkSendOutcome {
         let grant = record.lent.grant;
         self.tx_slot_send(grant.slot, grant.headroom, len, reliability, priority)
+    }
+
+    /// [`Self::ring_commit`] of a batch a window filled, which may wait in the link's ring for the
+    /// batches behind it: a link whose ring holds several batches leaves it there unwritten while
+    /// it has room for another, and writes what it holds in one write once it has not, or once a
+    /// frame that may not wait is committed behind it. The outcome is [`Self::tx_slot_send`]'s.
+    ///
+    /// The default commits the record as any other, written as the link writes every frame.
+    #[cfg(wz_link_parks)]
+    fn ring_park(
+        &self,
+        record: RingRecord,
+        len: usize,
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+    ) -> LinkSendOutcome {
+        self.ring_commit(record, len, reliability, priority)
     }
 
     /// Give `record` back unwritten: the batch was let go, or the session is unwinding.
@@ -3702,22 +3903,38 @@ pub enum LostCause {
     /// ([`crate::caps::LINK_CLOSE_LINGER_US`]), so this is how a close that gave up is told apart
     /// from one its peer ended.
     CloseExpired,
+    /// THIS side ended the link on a unit of its framing it cannot read: a length past its receive
+    /// buffer, as zenoh-pico's stream read refuses one
+    /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_NO_SPACE;`), or a
+    /// frame its framing refuses. Not [`Self::PeerClosed`]: the peer ended nothing, and its link
+    /// still takes bytes, so the session's `loss-close` policy decides whether a Close tells it,
+    /// as for a read that failed.
+    Unreadable,
     /// The stack that carries the link said why it went: a transport the program supplies, which
-    /// names the kind and its own number (`zext_transport_failed`).
+    /// names the kind and its own number (`zext_transport_failed`), or which says the link closed
+    /// or a send on it failed, told with the kind of the event. The statement ends the link on that
+    /// stack, which takes no more bytes over it.
     Stated(LinkCause),
 }
 
 impl LostCause {
     /// Whether this end let go of the link while it could still write to it, so the session's
     /// `loss-close` policy may have a Close written first: a link the peer ended, whose read or
-    /// send failed, or that the stack said went, and not one the network reset, which takes no
-    /// more bytes, nor one this side tore down for a cause of its own (a certificate's deadline,
-    /// a frame it refused, a close that gave up), which upstream ends with nothing written.
+    /// send failed, or whose read met a unit it cannot read, and not one the network reset, nor one
+    /// its stack said went (`Self::Stated`), neither of which takes more bytes, nor one this side
+    /// tore down for a cause of its own (a certificate's deadline, a frame it refused, a close that
+    /// gave up), which upstream ends with nothing written.
     pub fn may_tell_peer(self) -> bool {
         match self {
-            Self::PeerClosed | Self::Timeout | Self::OsError(_) | Self::Stated(_) => {
+            Self::PeerClosed | Self::Timeout | Self::OsError(_) => {
                 self.link_cause().kind != LinkCauseKind::Reset
             }
+            // The stack ended the link as it said so, whatever the kind: a Close staged for it has
+            // no link to go over, and the session would stand closing on it.
+            Self::Stated(_) => false,
+            // zenoh-pico's read task fails on such a unit as on any read that fails, so the
+            // policy decides for it as it decides for those.
+            Self::Unreadable => true,
             Self::CertificateExpired
             | Self::UnknownPriority
             | Self::ReliableGap
@@ -3727,8 +3944,9 @@ impl LostCause {
 
     /// What a face's departure tells a program of the loss: the peer's close, a timeout, the
     /// host's number read by its kind ([`LinkCause::of_os_error`]), what the stack stated, and a
-    /// teardown of this side's own (a certificate's deadline, a frame the session refused, a close
-    /// that gave up on its peer) as `Other`, there being no number of a stack for it.
+    /// teardown of this side's own (a certificate's deadline, a frame the session refused, a unit
+    /// the link could not read, a close that gave up on its peer) as `Other`, there being no
+    /// number of a stack for it.
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
@@ -3738,7 +3956,8 @@ impl LostCause {
             Self::CertificateExpired
             | Self::UnknownPriority
             | Self::ReliableGap
-            | Self::CloseExpired => LinkCause::new(LinkCauseKind::Other, 0),
+            | Self::CloseExpired
+            | Self::Unreadable => LinkCause::new(LinkCauseKind::Other, 0),
             Self::Stated(cause) => cause,
         }
     }
@@ -3924,11 +4143,55 @@ mod tests {
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
             LostCause::CloseExpired,
+            LostCause::Unreadable,
         ] {
             assert_eq!(own.link_cause(), LinkCause::new(LinkCauseKind::Other, 0));
         }
         let stated = LinkCause::new(LinkCauseKind::Refused, -7);
         assert_eq!(LostCause::Stated(stated).link_cause(), stated);
+    }
+
+    /// A link this side ended on a unit it cannot read still takes bytes, so the session's
+    /// `loss-close` policy may have a Close tell the peer, as for a read that failed; a frame the
+    /// session refused, and a reset link, end quiet. Turned red by `LostCause::may_tell_peer`
+    /// answering `false` for `Unreadable`, which ends every such link with nothing written.
+    #[test]
+    fn a_link_ended_on_a_unit_it_cannot_read_may_tell_its_peer() {
+        assert!(LostCause::Unreadable.may_tell_peer());
+        assert!(
+            LostCause::OsError(0).may_tell_peer(),
+            "CONTROL: a failed read"
+        );
+        assert!(
+            !LostCause::UnknownPriority.may_tell_peer(),
+            "CONTROL: a frame the session refused"
+        );
+        assert!(
+            !LostCause::Stated(LinkCause::new(LinkCauseKind::Reset, 0)).may_tell_peer(),
+            "CONTROL: a reset link takes no bytes"
+        );
+    }
+
+    /// A link its stack said went is ended on that stack, so no Close is owed over it whatever
+    /// kind the stack named, while the same kind read off a link this end still holds may tell.
+    /// Turned red by `LostCause::may_tell_peer` judging a stated end by its kind, which stages a
+    /// Close on a link the program already ended and keeps its session closing past the step.
+    #[test]
+    fn a_link_its_stack_said_went_tells_its_peer_nothing() {
+        for kind in LinkCauseKind::ALL {
+            assert!(
+                !LostCause::Stated(LinkCause::new(kind, 5)).may_tell_peer(),
+                "{kind:?}"
+            );
+        }
+        assert!(
+            LostCause::Timeout.may_tell_peer(),
+            "CONTROL: a timeout read here"
+        );
+        assert!(
+            LostCause::PeerClosed.may_tell_peer(),
+            "CONTROL: a peer's end read here"
+        );
     }
 
     /// The locator a reader writes from a link's ends is the one the kind's table gives for the
@@ -4482,12 +4745,14 @@ mod tests {
                 | InterceptorLink::UnixsockStream
                 | InterceptorLink::Vsock
                 | InterceptorLink::Ws => {}
+                #[cfg(feature = "link-dtls")]
+                InterceptorLink::Dtls => {}
             }
         }
         // R2794 — 10 -> 9: exactly upstream's set, which has no `QuicDatagram`.
         assert_eq!(
             InterceptorLink::ALL.len(),
-            9,
+            9 + usize::from(cfg!(feature = "link-dtls")),
             "a variant was added: list it in ALL and move this count"
         );
 
@@ -4542,11 +4807,13 @@ mod tests {
                 | LinkKind::UnixsockStream
                 | LinkKind::Vsock
                 | LinkKind::Ws => {}
+                #[cfg(feature = "link-dtls")]
+                LinkKind::Dtls => {}
             }
         }
         assert_eq!(
             LinkKind::ALL.len(),
-            11,
+            11 + usize::from(cfg!(feature = "link-dtls")),
             "a kind was added: list it in ALL and move this count"
         );
 
@@ -4630,6 +4897,44 @@ mod tests {
             assert!(subject.matches_protocols(&[InterceptorLink::Quic]));
             assert!(!subject.matches_protocols(&[InterceptorLink::Udp]));
         }
+    }
+
+    /// Each kind's answer is its own row's, whatever place it holds in the enum. Turned red by a
+    /// set that leaves a kind out, reads another column, or puts a kind's bit at another's place.
+    #[test]
+    fn each_kind_answers_its_own_row() {
+        for &kind in LinkKind::ALL {
+            let row = kind.facts();
+            assert_eq!(kind.is_streamed(), row.streamed, "{kind:?}");
+            assert_eq!(kind.is_reliable(), row.reliable, "{kind:?}");
+            assert_eq!(kind.names_peer_by_certificate(), row.certified, "{kind:?}");
+        }
+    }
+
+    /// A DTLS link is a datagram link to itself, unstreamed and unreliable, which names no
+    /// certificate, writes `dtls/` locators with no metadata, and is `dtls` to a rule, a name a
+    /// build without the link refuses. Turned red by any field of the kind's row of
+    /// `LinkKind::facts` changed, or by `InterceptorLink::Dtls` left out of `ALL`.
+    #[test]
+    fn a_dtls_link_is_an_unreliable_datagram_link_and_its_own_protocol_to_a_rule() {
+        #[cfg(feature = "link-dtls")]
+        {
+            let kind = LinkKind::Dtls;
+            assert_eq!(kind.scheme(), "dtls");
+            assert_eq!(kind.locator_metadata(), "");
+            assert!(!kind.is_streamed());
+            assert!(!kind.is_reliable());
+            assert!(!kind.names_peer_by_certificate());
+            assert_eq!(kind.interceptor_protocol(), InterceptorLink::Dtls);
+            assert_eq!(
+                InterceptorLink::from_config_str("dtls"),
+                Some(InterceptorLink::Dtls)
+            );
+            #[cfg(feature = "alloc")]
+            assert_eq!(kind.locator_for("127.0.0.1:7447"), "dtls/127.0.0.1:7447");
+        }
+        #[cfg(not(feature = "link-dtls"))]
+        assert_eq!(InterceptorLink::from_config_str("dtls"), None);
     }
 
     /// A home of two slots that counts their references and records which slot

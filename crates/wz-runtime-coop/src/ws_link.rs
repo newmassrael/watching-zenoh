@@ -232,14 +232,15 @@ impl WsFraming {
 
     /// Unmask the frames `..end` of `held` that make one message and join their payloads behind
     /// its first header, answering a control frame that came between them: the batch, or
-    /// [`Front::Closed`] when a Close was among them.
+    /// [`Front::Closed`] when a Close was among them; a frame no stream this framing reads is
+    /// refused ([`Front::Refused`]).
     fn join(&self, held: &mut [u8], end: usize) -> Front {
         let mut read = 0usize;
         let mut first_head = None;
         let mut write = 0usize;
         while read < end {
             let HeadRead::Frame(head) = read_head(held.get(read..end).unwrap_or_default()) else {
-                return Front::Closed;
+                return Front::Refused;
             };
             let start = read.saturating_add(head.head_len);
             let stop =
@@ -247,7 +248,7 @@ impl WsFraming {
             // The receive read these frames whole inside `..end` before it asked for the join; a
             // frame that says otherwise is no stream this framing reads.
             if stop > end {
-                return Front::Closed;
+                return Front::Refused;
             }
             if let (Some(key), Some(payload)) = (head.mask, held.get_mut(start..stop)) {
                 apply_mask(payload, key);
@@ -325,11 +326,13 @@ impl WsFraming {
         loop {
             let head = match read_head(held.get(at..).unwrap_or_default()) {
                 HeadRead::Partial => return partial(held, capacity),
-                HeadRead::Refused => return Front::Closed,
+                HeadRead::Refused => return Front::Refused,
                 HeadRead::Frame(head) => head,
             };
+            // A frame masked the wrong way for this end is this end's refusal, as any head it
+            // cannot read is; only the peer's Close is the peer's end.
             if head.mask.is_some() == self.keys.is_some() {
-                return Front::Closed;
+                return Front::Refused;
             }
             let Ok(len) = usize::try_from(head.payload_len) else {
                 return Front::TooLong;
@@ -381,7 +384,7 @@ impl WsFraming {
                 }
                 // A Text message ends the link, as it ends zenoh's; a continuation with no
                 // message begun, or a message begun inside another, is no stream RFC 6455 allows.
-                _ => return Front::Closed,
+                _ => return Front::Refused,
             }
             at = end;
         }
@@ -444,7 +447,8 @@ impl WsFraming {
     /// [`Self::front`] answers one. Where the message's bytes then end, and where the bytes not
     /// read yet (part of a head, or of a control frame) start. A frame RFC 6455 refuses, one
     /// masked the wrong way or longer than a batch, and a control frame that does not fit
-    /// `region`, end the link ([`Front::Closed`]), as a Close does.
+    /// `region`, end the link by this end's refusal ([`Front::Refused`]); a Close ends it as the
+    /// peer's end ([`Front::Closed`]).
     #[cfg(feature = "handshake-sieve")]
     pub(crate) fn unwrap(
         &self,
@@ -463,7 +467,7 @@ impl WsFraming {
                 }
                 let end = raw.saturating_add(n);
                 if end > region.len() {
-                    return Err(Front::Closed);
+                    return Err(Front::Refused);
                 }
                 region.copy_within(raw..end, out);
                 if let (Some(key), Some(payload)) = (
@@ -485,18 +489,18 @@ impl WsFraming {
             }
             let head = match read_head(region.get(raw..held).unwrap_or_default()) {
                 HeadRead::Partial => break,
-                HeadRead::Refused => return Err(Front::Closed),
+                HeadRead::Refused => return Err(Front::Refused),
                 HeadRead::Frame(head) => head,
             };
             if head.mask.is_some() == self.keys.is_some() {
-                return Err(Front::Closed);
+                return Err(Front::Refused);
             }
-            let len = usize::try_from(head.payload_len).map_err(|_| Front::Closed)?;
+            let len = usize::try_from(head.payload_len).map_err(|_| Front::Refused)?;
             let body = raw.saturating_add(head.head_len);
             match head.opcode {
                 OP_CONTINUATION => {
-                    through.left = u16::try_from(len).map_err(|_| Front::Closed)?;
-                    sieve.extend(len).map_err(|_| Front::Closed)?;
+                    through.left = u16::try_from(len).map_err(|_| Front::Refused)?;
+                    sieve.extend(len).map_err(|_| Front::Refused)?;
                     through.key = head.mask;
                     through.fin = head.fin;
                     raw = body;
@@ -505,7 +509,7 @@ impl WsFraming {
                     let stop = body.saturating_add(len);
                     if stop > held {
                         if stop > region.len() {
-                            return Err(Front::Closed);
+                            return Err(Front::Refused);
                         }
                         break;
                     }
@@ -518,7 +522,7 @@ impl WsFraming {
                     }
                     raw = stop;
                 }
-                _ => return Err(Front::Closed),
+                _ => return Err(Front::Refused),
             }
         }
         Ok((out, raw))

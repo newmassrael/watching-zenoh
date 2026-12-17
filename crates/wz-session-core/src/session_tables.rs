@@ -1120,6 +1120,11 @@ impl KeyexprRules {
             KeyexprStage::OnWire
         }
     }
+
+    /// Whether a told declaration whose last holder goes is kept, `Retired`.
+    fn retires(self) -> bool {
+        self.retire_at_close || self.close_begun
+    }
 }
 
 /// A key expression the session declares. `Len` is the integer its key's length is kept in
@@ -1179,7 +1184,7 @@ impl<Key: KeyBacking, Len> KeyexprRow<Key, Len> {
 /// The count is the declaration's one count: the table's own declarations and entities take and
 /// give back holds of it under the session's lock, and a holder that keeps the row's address takes
 /// and gives back its own at its count ([`KeyexprCount`]), by the row it holds. The last hold is let go of only by the table
-/// ([`SessionTables::undeclare_keyexpr`]), which removes the row and has the declaration retracted.
+/// ([`SessionTables::let_go_of_keyexpr`]), which removes the row and has the declaration retracted.
 ///
 /// A holder names the row by its address, so the count's word carries only what tells the row's
 /// declarations apart: the generation of the row's slot, which moves each time a row leaves it.
@@ -1410,7 +1415,7 @@ impl KeyexprCount {
     /// Let go of one hold of the declaration in `row` when it is not the last: `false`, taking
     /// nothing, when it is the last, or the row holds no declaration at `row`'s generation. The
     /// last is let go of by the table, under the session's lock
-    /// ([`SessionTables::undeclare_keyexpr`]), which removes the row: a count that reached none
+    /// ([`SessionTables::let_go_of_keyexpr`]), which removes the row: a count that reached none
     /// here would leave a row no one removes.
     pub fn release_shared(&self, row: KeyexprHandle) -> bool {
         let generation = Self::generation_of(row);
@@ -2486,7 +2491,7 @@ const ENDED_LEFT: u64 = 1 << 32;
 
 /// The gets one hold ended, taken under it ([`SessionTables::take_ended_gets`]) for the thread that
 /// held it to hand out once the tables are let go: no other walk of the ended gets picks them
-/// ([`SessionTables::next_claimed`]), so what a get held is handed by the thread that ended it, whatever gets
+/// ([`SessionTables::get_end_step`]), so what a get held is handed by the thread that ended it, whatever gets
 /// another thread ends meanwhile. The claim's number, which each row of it keeps, over two bits that
 /// say whether it holds one get or more.
 #[must_use = "the gets named are handed out by no one else"]
@@ -3399,7 +3404,7 @@ pub struct Refused<C> {
     /// declaration's last as it was given back: every other holder let go of it meanwhile, which a
     /// holder outside the session's lock may, and only the table lets go of a declaration's last
     /// hold. The caller lets it go as a holder's last hold goes, through the session, which
-    /// retracts the declaration ([`SessionTables::undeclare_keyexpr`] and the retraction on the
+    /// retracts the declaration ([`SessionTables::let_go_of_keyexpr`] and the retraction on the
     /// wire), so a refusal leaves no declaration held by no one. None otherwise.
     pub kept: HeldKeyexprs,
 }
@@ -3850,7 +3855,7 @@ pub struct FilterUnwatched {
     pub spent: Option<EntityId>,
     /// The declaration the row held that the entity's key is named by ([`WriteFilterRow::own`]),
     /// `None` for none: the row's hold of it is the caller's from here on, given back as any
-    /// holder's is ([`SessionTables::undeclare_keyexpr`]), so a key's last hold is let go of, and
+    /// holder's is ([`SessionTables::let_go_of_keyexpr`]), so a key's last hold is let go of, and
     /// its retraction sent, by one body whoever held it.
     pub held: Option<KeyexprHandle>,
 }
@@ -3867,7 +3872,7 @@ pub struct Unwatched<R> {
     pub spent: Option<EntityId>,
     /// The declaration the row held that the entity's key is named by ([`WriteFilterRow::own`]),
     /// `None` for none: the row's hold of it is the caller's from here on, given back as any
-    /// holder's is ([`SessionTables::undeclare_keyexpr`]), so a key's last hold is let go of, and
+    /// holder's is ([`SessionTables::let_go_of_keyexpr`]), so a key's last hold is let go of, and
     /// its retraction sent, by one body whoever held it.
     pub held: Option<KeyexprHandle>,
 }
@@ -3883,6 +3888,12 @@ pub enum LegSettle<'m> {
     },
     /// The leg of the face at `at` went out to nobody and is taken back whole; ends nothing.
     Unsent { at: usize },
+    /// A leg asked of each face whose bit `links` sets, one Final each; ends nothing.
+    OweLinks { links: &'m [u64] },
+    /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
+    /// group's whole count among them, and the get's end is read: the hold that asked or took back
+    /// the get's legs is done with them.
+    TakeBack { links: &'m [u64] },
     /// A Final came from the face at `at`, from `member` of a group where the engine names one.
     Final { at: usize, member: Option<&'m [u8]> },
     /// The face at `at` lost its link: what it owed is taken, standing or ended.
@@ -4272,16 +4283,26 @@ pub struct KeyexprGone {
     pub told: bool,
 }
 
+/// How the last hold of a declaration goes ([`SessionTables::let_go_of_keyexpr`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyGoes {
+    /// As the session rules it: a told declaration its `declared-key-retire` or a begun close
+    /// keeps stays, `Retired`, under its id.
+    AsRuled,
+    /// With its row whatever the session rules: what a declaration no link took, one the session
+    /// refused, or a hold given back on a session a step ended, is let go of by.
+    WithRow,
+}
+
 /// Take one hold of the declaration `handle` names off it: what its retraction is told by
 /// ([`KeyexprGone`]) when that was the last, and the declaration is gone. A told declaration
-/// whose last holder goes under `rules` that retire it at the close stays, `Retired`, and
-/// nothing is told.
+/// whose last holder goes where the rules `retire` it stays, `Retired`, and nothing is told.
 // Out of line: each undeclaration inlined the release of its prefix's hold.
 #[inline(never)]
 fn release_keyexpr<P: Storage>(
     keyexprs: KeyexprsMut<'_, P>,
     handle: KeyexprHandle,
-    rules: KeyexprRules,
+    retires: bool,
 ) -> Option<KeyexprGone> {
     let mut entry = keyexprs.into_entry(handle)?;
     let row = entry.get()?;
@@ -4294,7 +4315,7 @@ fn release_keyexpr<P: Storage>(
         links: row.links(),
         told: row.told(),
     };
-    if (rules.retire_at_close || rules.close_begun) && row.stage == KeyexprStage::OnWire {
+    if retires && row.stage == KeyexprStage::OnWire {
         if let Some(row) = entry.get_mut() {
             row.stage = KeyexprStage::Retired;
         }
@@ -4395,8 +4416,10 @@ fn undeclare_slot<P: Storage>(
     };
     Some(SlotUndeclared {
         freed,
-        keyexpr: prefix.and_then(|prefix| release_keyexpr::<P>(keyexprs.reborrow(), prefix, rules)),
-        named: named.and_then(|named| release_keyexpr::<P>(keyexprs.reborrow(), named, rules)),
+        keyexpr: prefix
+            .and_then(|prefix| release_keyexpr::<P>(keyexprs.reborrow(), prefix, rules.retires())),
+        named: named
+            .and_then(|named| release_keyexpr::<P>(keyexprs.reborrow(), named, rules.retires())),
     })
 }
 
@@ -5508,31 +5531,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
-    /// Let go of one hold of the declaration `handle` names: its id when that was the last and
-    /// the peers were told it, for its retraction to go on the wire. The last hold's going takes
-    /// the row whatever the session's `declared-key-retire` says: what a declaration no link took,
-    /// or one the session refused, is let go of by.
-    // Out of line: a release on a session a step ended and a key a client's one link refused
-    // each inlined it, the table's lookup of its row with it.
+    /// Let go of one hold of the declaration `handle` names, the one exit of every hold: what its
+    /// retraction is told by ([`KeyexprGone`]) when that was the last and the row went, the
+    /// retraction owed to the faces it was told to. A told declaration whose last hold goes
+    /// [`KeyGoes::AsRuled`] where the session's `declared-key-retire` or a begun close keeps it
+    /// stays, `Retired`, and nothing is answered.
+    // Out of line: a holder's release, a release on a session a step ended and a key a client's
+    // one link refused each inlined it, the table's lookup of its row with it.
     #[inline(never)]
-    pub fn undeclare_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
-        let rules = KeyexprRules {
-            retire_at_close: false,
-            close_begun: false,
-            ..self.keyexpr_rules
-        };
-        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
-        self.owe_keyexpr_retraction(&gone);
-        gone.told.then_some(gone.id)
-    }
-
-    /// Let go of one hold of the declaration `handle` names, as its holder does: what its
-    /// retraction is told by ([`KeyexprGone`]) when that was the last and the row went. A told
-    /// declaration the session's `declared-key-retire` keeps to the close stays, `Retired`, and
-    /// nothing is answered.
-    pub fn let_go_of_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprGone> {
-        let rules = self.keyexpr_rules;
-        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
+    pub fn let_go_of_keyexpr(
+        &mut self,
+        handle: KeyexprHandle,
+        goes: KeyGoes,
+    ) -> Option<KeyexprGone> {
+        let retires = goes == KeyGoes::AsRuled && self.keyexpr_rules.retires();
+        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, retires)?;
         self.owe_keyexpr_retraction(&gone);
         Some(gone)
     }
@@ -7568,10 +7581,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ended get held and its timeout are handed to its callback by such calls before it is
     /// retired. See [`Self::begin_entity`].
     pub fn begin_reply(&self, handle: PendingGetHandle) -> Option<RowCall<ReplyCallback<F>>> {
+        Self::begin_on(self.kept_pending_get(handle)?)
+    }
+
+    /// [`Self::begin_reply`] on the get's row `row`, found already.
+    fn begin_on(row: &PendingGet<F, P>) -> Option<RowCall<ReplyCallback<F>>> {
         const {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        self.kept_pending_get(handle)?.callback.begin()
+        row.callback.begin()
     }
 
     /// Let go of the get `handle` named, retired while a call of it ran, once that call ended
@@ -7588,67 +7606,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .release_over(at.as_ptr().cast_const())
     }
 
-    /// The next get at or after `cursor` whose callback `picks` names, standing or ended, and how it
-    /// stands: what a walk that ends the gets of one asker, or every one, reads, one get at a time,
-    /// letting go of the session between two. A walk from cursor `0` to `None` finds each such get
-    /// once, and a get retired on the way is not found again.
-    // Out of line: a cancellation of an asker's gets and the close walk the table by this one body.
-    #[inline(never)]
-    pub fn next_get(
-        &self,
-        cursor: &mut usize,
-        picks: &dyn Fn(&F::Reply) -> bool,
-    ) -> Option<(PendingGetHandle, GetEnd)> {
-        loop {
-            let (handle, row) = self.next_kept_pending_get(cursor)?;
-            if picks(&row.callback) {
-                return Some((handle, row.end));
-            }
-        }
-    }
-
-    /// The next get of `claim` at or after `cursor`, still to be handed out and retired, and how it
-    /// ended: what the hand-out of a hold's ends walks as [`Self::next_get`] is walked. A walk of a
-    /// claim of one get reads no row past it.
-    // Apart from `next_get`, whose test is one a walk names: the hand-out of every get's end makes no
-    // call for it.
-    #[inline(never)]
-    pub fn next_claimed(
-        &self,
-        cursor: &mut usize,
-        claim: EndedGets,
-    ) -> Option<(PendingGetHandle, GetEnd)> {
-        let word = claim.0.get();
-        loop {
-            let (handle, row) = self.next_kept_pending_get(cursor)?;
-            if row.end != GetEnd::Standing && row.until == EndedGets::number(word) {
-                if word & EndedGets::COUNT == 1 {
-                    *cursor = usize::MAX;
-                }
-                return Some((handle, row.end));
-            }
-        }
-    }
-
-    /// Retire the next get at or after `cursor` whose callback `picks` names, standing or ended,
-    /// `mark` run on its callback first, under the same hold, so that no call of it made after
-    /// reads it unmarked (a cancellation's mark): its handle and how its row left
-    /// ([`Self::cancel_get`]), for a caller that ends every get of one asker (a cancellation) or
-    /// of the session (its close), letting go of the session between two. A walk from cursor `0`
-    /// to `None` retires each such get once and ends: the cursor moves past every get it reads,
-    /// so a get is never read twice, whatever its retirement answered.
-    pub fn retire_next_get_of(
-        &mut self,
-        cursor: &mut usize,
-        picks: impl Fn(&F::Reply) -> bool,
-        mark: impl Fn(&ReplyCallback<F>),
-    ) -> Option<(PendingGetHandle, Removal<PendingGet<F, P>>)> {
-        loop {
-            let (handle, _) = self.next_get(cursor, &picks)?;
-            if let Some(removal) = self.cancel_get(handle, &mark) {
-                return Some((handle, removal));
-            }
-        }
+    /// Whether the tables hold a get, standing or ended and not retired yet.
+    pub fn holds_a_get(&self) -> bool {
+        self.next_kept_pending_get(&mut 0).is_some()
     }
 
     /// Retire the get `handle` names, standing or ended (its end handed out, or its asker
@@ -7735,6 +7695,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             LegSettle::Unsent { at } => {
                 return (row.owed.take(at) > 0).then_some(LegEnded::Owed);
             }
+            LegSettle::OweLinks { links } => {
+                row.owed.owe_links(links);
+                return Some(LegEnded::Owed);
+            }
+            LegSettle::TakeBack { links } => {
+                row.owed.take_links(links);
+                true
+            }
             LegSettle::Final { at, member } => row.answered_by(member) && row.owed.answer(at),
             LegSettle::Whole => true,
         };
@@ -7769,6 +7737,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> bool {
         self.settle_leg(handle, LegSettle::Owe { at, leg })
             .is_some()
+    }
+
+    /// The legs of the standing get `handle` names asked of every face whose bit `links` sets,
+    /// one Final each, in one write: what its issue owes once the hold that begins it knows the
+    /// faces it asks, before anything the hold sends can be answered. Whether the get stood.
+    /// [`Self::settle_leg`]'s [`LegSettle::OweLinks`].
+    pub fn owe_legs(&mut self, handle: PendingGetHandle, links: &[u64]) -> bool {
+        self.settle_leg(handle, LegSettle::OweLinks { links })
+            .is_some()
+    }
+
+    /// A hold of the issue of the get `handle` names is done with its legs: what the faces whose
+    /// bit `links` sets owe is taken back, their legs having gone out to nobody, and the get's end
+    /// is read once. What is left of the get, `None` for one that no longer stands.
+    /// [`Self::settle_leg`]'s [`LegSettle::TakeBack`].
+    pub fn settle_get_issue(
+        &mut self,
+        handle: PendingGetHandle,
+        links: &[u64],
+    ) -> Option<LegEnded> {
+        self.settle_leg(handle, LegSettle::TakeBack { links })
     }
 
     /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names
@@ -7891,15 +7880,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         handle: PendingGetHandle,
     ) -> Option<crate::reply_sink::ReplyRef<'static>> {
-        let row = self.kept_pending_get(handle)?;
-        if row.end != GetEnd::TimedOut {
-            return None;
-        }
-        row.told.reply(request_of(handle))
+        self.kept_pending_get(handle)?.timeout_reply(handle)
     }
 
     /// Take the gets that ended since the last claim, for the caller to hand out once it lets go of
-    /// the tables ([`Self::next_claimed`]): called by every hold that may have ended one, so a claim
+    /// the tables ([`Self::get_end_step`]): called by every hold that may have ended one, so a claim
     /// holds what its own hold ended. `None` where none ended. No row is read: each get that ends
     /// keeps the number of the claim it ended under, and the gets that end after this are of the next.
     // Out of line: every hold that may end a get takes its ends through this one body.
@@ -10026,10 +10011,12 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
 
 #[cfg(feature = "entity-change")]
 pub mod change;
+mod get_end;
 pub mod own_key;
 mod plans;
 mod row_fact;
 
+pub use get_end::{EndsGets, GetEndStep, GetEndWalk, GetsPicked, RetiredGet};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

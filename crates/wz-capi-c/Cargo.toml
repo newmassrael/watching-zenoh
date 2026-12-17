@@ -354,6 +354,15 @@ accept-pending-close = [
     "wz-capi-coop?/accept-pending-close",
     "wz-session-core/carries-accept-pending-close",
 ]
+# `link-takeover`: a link taken off a port from a node the session holds an established link from,
+# taken off a port too, takes that link's place once its handshake is done, for a session whose
+# policy of the same name is `retire-held`. No original does it, so it is off in every preset; the
+# tokio engine keeps the held link whatever is named, so it does not forward to it.
+link-takeover = [
+    "peer",
+    "wz-capi-coop?/link-takeover",
+    "wz-session-core/carries-link-takeover",
+]
 # The session's policies of the same names over the certificate material of the `tls/` and
 # `quic/` links, which `transport_tls` and `transport_quic` provide (`deploy/wz-config.toml`):
 # each puts `on` in its policy's domain, and the plan reads both.
@@ -664,6 +673,7 @@ switch-doors = [
     "queryable",
     "liveliness",
     "wz-session-core/publish-statements",
+    "wz-session-core/carries-switch-doors",
     "wz-capi-coop?/link-sets",
     "wz-capi-coop?/admission-retry",
     "wz-capi-coop?/publish-target",

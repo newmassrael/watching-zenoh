@@ -827,12 +827,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let faces = &held.0.faces;
             for (at, _) in self.direct.group_rows() {
-                routers.extend(
-                    faces
-                        .peers_of(at)
-                        .filter(|(_, facts)| facts.whatami == wz_session_core::WhatAmI::Router)
-                        .map(|(_, facts)| facts.zid.as_slice().to_vec()),
-                );
+                if let Some(group) = super::group_at(faces, &held.0.engine.groups, at) {
+                    routers.extend(
+                        group
+                            .members()
+                            .filter(|(_, facts)| facts.whatami == wz_session_core::WhatAmI::Router)
+                            .map(|(_, facts)| facts.zid.as_slice().to_vec()),
+                    );
+                }
                 if let Some(place) = faces.get(at) {
                     subs.extend(
                         place
@@ -1753,19 +1755,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Keep the query the router handed that `row` names, whose callback this thread runs: one
-    /// hold more of it, so its Final waits for the program's release. `None`, holding nothing,
-    /// when `row` is not the query this thread's innermost callback answers on this engine.
+    /// Keep the query the router handed that `row` names while the router answers it, from
+    /// whichever thread makes the keep: one hold more of it, so its Final waits for the program's
+    /// release. `None`, holding nothing, for a query the router no longer answers.
     #[cfg(feature = "queryable")]
     pub(super) fn keep_routed(
         &self,
         row: wz_capi_port::QueryRow,
     ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
-        let me = core::ptr::from_ref(self) as usize;
-        let answers = super::query::answering::HEADS
-            .with_innermost(|answer| answer.names(me, ROUTED_QUERY, row.rid))
-            .unwrap_or(false);
-        let Some(role) = self.router.get().filter(|_| answers) else {
+        let Some(role) = self.router.get() else {
             return Ok(None);
         };
         match role.local.keep_answer(row.rid) {

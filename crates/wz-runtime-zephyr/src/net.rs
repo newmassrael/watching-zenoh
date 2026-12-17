@@ -82,7 +82,12 @@ extern "C" {
 
     /// The calling thread's `errno`, read right after the call that set it, in the numbers of
     /// `zephyr_sys::errno`. `errno` is a macro Rust cannot read, so the board answers it from C.
-    fn wz_net_errno() -> c_int;
+    pub(crate) fn wz_net_errno() -> c_int;
+
+    /// Have the socket `fd` wait in no call (`on` not 0), or wait again (`on` 0): 0 on success,
+    /// -1 when the stack refuses. A board serves it from C because `zsock_fcntl` is a syscall
+    /// wrapper Rust cannot name.
+    pub(crate) fn wz_net_set_nonblocking(fd: c_int, on: c_int) -> c_int;
 }
 
 #[cfg(wz_net_ipv4)]
@@ -250,6 +255,14 @@ pub enum ZephyrNetError {
     /// A stream's `connect` returned this: the other end did not take the
     /// connection, or the image has no TCP (`CONFIG_NET_TCP`).
     Connect(c_int),
+    /// A stream's connect begun without waiting ended with this error (`SO_ERROR`), or the
+    /// `getsockopt` that reads it returned this.
+    ConnectEnded(c_int),
+    /// A stream's connect begun without waiting was not made within the time its dial was given.
+    ConnectTimedOut,
+    /// The board refused to switch a stream's socket to wait in no call, or back
+    /// (`wz_net_set_nonblocking`).
+    Blocking(c_int),
     /// A stream's `setsockopt(TCP_NODELAY)` returned this.
     NoDelay(c_int),
     /// A stream's `getpeername` returned this.

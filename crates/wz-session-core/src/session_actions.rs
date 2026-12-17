@@ -304,26 +304,10 @@ use crate::declare::local_token::build_token_reply;
     feature = "alloc"
 ))]
 use crate::declare_build::*;
-// A lend-only session writes every interest it originates from its parts (`lent_control`), so
-// there the builders are named only by the reconnect replay.
-#[cfg(all(
-    feature = "declare-interest",
-    any(
-        not(all(feature = "alloc", feature = "tx-lend-only")),
-        feature = "session-reconnect",
-        feature = "routing-namespace"
-    )
-))]
-use crate::interest_build::*;
-// R311y771 — `InterestKinds` named explicitly, not left to the glob above.
-// The glob is gated on `declare-interest`; the type appears in the SIGNATURE
-// of `send_interest_kinds`, and a cfg'd import behind a signature gated on a
-// DIFFERENT cfg compiles in every lane that happens to carry both and breaks
-// the ones that do not. Layer C1bz caught it as `cannot find type
-// InterestKinds` while building the docs of nine downstream crates, none of
-// which name the type — the first lane in this tree to build that subset.
-// `alloc` is the honest gate: `interest_build` carries exactly that one,
-// because an Interest is an `InterestOwned`.
+// What an interest asks, which the one send of every interest (`send_interest`) takes: gated on
+// `alloc` alone, as that send's signature names it in a build with no `declare-interest` too.
+#[cfg(feature = "alloc")]
+pub use crate::interest_build::InterestAsk;
 #[cfg(feature = "alloc")]
 use crate::interest_build::InterestKinds;
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -595,6 +579,10 @@ const SYNC_BEGUN: u8 = 2;
 /// `SessionLinkActions::peer_sync_bits`: a quiet window settled the sync as empty.
 #[cfg(feature = "alloc")]
 const SYNC_QUIET: u8 = 4;
+/// `SessionLinkActions::peer_sync_bits`: the peer's Init said it is no peer (a router or a
+/// client), whose initial declarations are not a peer's to sync.
+#[cfg(feature = "alloc")]
+const SYNC_NOT_PEER: u8 = 8;
 
 /// The longest establishment answer a `session-slot` session holds for
 /// `handshake-stray-message = ignore-and-replay`: an InitAck with the widest cookie this node
@@ -1065,7 +1053,9 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// [`SYNC_ACCEPTED`] this node answered the link's InitSyn (it accepted the link, where a
     /// dialled one sent it), [`SYNC_BEGUN`] the peer sent a declaration of its initial interest,
     /// [`SYNC_QUIET`] a quiet window passed on an accepted link whose peer began none, which
-    /// settles the sync as one with nothing in it. Reset with the flag above.
+    /// settles the sync as one with nothing in it, [`SYNC_NOT_PEER`] the peer's Init said it is no
+    /// peer. Read under no lock, so the lease's wake reads the watch with the stamps alone. Reset
+    /// with the flag above.
     #[cfg(feature = "alloc")]
     peer_sync_bits: AtomicU8,
     /// What this session transmits with: the conduits its sends are framed in, whose locks are
@@ -2832,22 +2822,6 @@ enum Dispatched {
     /// (`crate::transport_tx::Pushed::ChainPutDown`).
     #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
     Chain,
-}
-
-/// What an interest asks of its peer ([`SessionLinkActions::send_interest_kinds`]): which kinds
-/// of declaration, whether those that stand now (`current`) and those to come (`future`), and
-/// whether as one aggregated reply (R2962).
-#[cfg(feature = "alloc")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InterestAsk {
-    /// The kinds of declaration asked for.
-    pub kinds: InterestKinds,
-    /// The declarations that stand now.
-    pub current: bool,
-    /// The declarations to come.
-    pub future: bool,
-    /// Answered as one aggregated reply.
-    pub aggregate: bool,
 }
 
 /// How a publication is sent ([`SessionLinkActions::send_plain_put_qos`] and its twins): on
@@ -5733,6 +5707,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             own: &self.link.tx,
             #[cfg(feature = "transport-multilink")]
             links: &self.links,
+            #[cfg(feature = "fragment-pacing")]
+            pacing: self
+                .link
+                .tx
+                .is_paced()
+                .then_some(crate::transport_tx::RoutePacing {
+                    clock: &self.clock,
+                    state: &self.link,
+                }),
         }
     }
 
@@ -6090,6 +6073,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // each inlined the encode and the hand-over whole.
     #[inline(never)]
     fn hand_close(&self, reason: u8, message: crate::transport_tx::Unframed) {
+        // Closed before the Close is handed over and not once the link goes: between the two the
+        // link drains, and a message sent then would leave behind the Close, to a peer that let
+        // the link go as it read it. An aggregate's sends go over the links that stand.
+        self.link.tx.transport_available.close();
         #[cfg(not(feature = "tx-lend-only"))]
         {
             let bytes = encode_close(reason, self.close_scope_is_session());
@@ -6352,6 +6339,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             link.shape_tx_queue(shape);
             link.shape_rx_pool(self.params.link_rx.pool_shape(shape.batch_bytes));
             link.set_lease(self.adopted_lease_ms());
+            // The link paces only under the policy, and only a link that paces by the time it is
+            // told says it does.
+            #[cfg(feature = "fragment-pacing")]
+            self.link.tx.set_paced(
+                self.params.policy.datagram_fragment_pacing()
+                    && link.pace_fragments(crate::fragment_pacing::FragmentPacer::of_limits(
+                        &self.params.limits,
+                    )),
+            );
         }
     }
 
@@ -7578,6 +7574,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             f.handshake.inbound_peer_zid = zid;
             f.handshake.remote_peer_zid = zid;
             f.handshake.peer_whatami = whatami;
+            #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
+            self.note_peer_role(whatami);
             // The node the cookie names is answered by its statement again, as at its InitSyn;
             // a release lets go of it with the zid.
             #[cfg(feature = "link-settings")]
@@ -8350,6 +8348,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// with the Final decides it alike.
     pub fn meets_remote_as_peer_hat(&self) -> Option<bool> {
         self.meets_as_peer_hat(&self.peer_facts())
+    }
+
+    /// Whether this link carries an interest of this node's, or the end of one, to its peer: not to
+    /// one this node stands north of ([`crate::extbound::stands_north_of`]), read off this node's
+    /// role and the one the handshake told it the peer has. Asked in the one send of both
+    /// (`Self::send_interest`).
+    pub fn carries_interest(&self) -> bool {
+        !crate::extbound::stands_north_of(
+            self.params.whatami,
+            self.peer_whatami_wire().and_then(crate::WhatAmI::from_wire),
+        )
     }
 
     /// [`Self::meets_remote_as_peer_hat`] of the peer's facts `peer`, read already.
@@ -10032,7 +10041,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Everything the OpenAck its step awaits does to the initiator: the session takes the
     /// acceptor's `initial_sn`, its lease and its bound. The mirror of [`Self::admit_open_syn`],
     /// and applied only once the machine's step has taken the message
-    /// (`drive::judge_handshake_step`), since a replay after `Established` applied as it is read
+    /// ([`crate::link_step`]), since a replay after `Established` applied as it is read
     /// resets the RX SN baseline. The initiator's caps come off the InitAck and are held, so its
     /// seed has nothing to wait for but admission.
     ///
@@ -10117,19 +10126,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         facts: &crate::inbound::ControlFacts<'_>,
         receipt: X,
     ) {
-        // Under `handshake-stray-message = ignore` an Init or Open that reaches an established
-        // session belongs to an establishment that is over: it records no handshake fact and is
-        // no sign of the peer's life, so it neither overwrites what the session negotiated nor
-        // keeps a silent peer's lease alive. The dispatch drops it after this.
-        #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
-        if facts.handshake_message().is_some()
-            && crate::handshake_stray::established_drops_silently(
-                self.params.policy.handshake_stray_message(),
-            )
-            && self.is_established()
-        {
-            return;
-        }
         match facts {
             // An Init's facts are the admission's (`Self::admit_init`), recorded once the session's
             // step has taken the message, so an Init the step drops takes nothing.
@@ -10220,6 +10216,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Init (a face may be opened from either side); the routing boundary maps wire -> the
         // graph's API-form role. The gossip-policy prerequisite ("F1").
         f.handshake.peer_whatami = Some(init.whatami);
+        #[cfg(feature = "alloc")]
+        self.note_peer_role(Some(init.whatami));
         // An InitAck's cookie, echoed on the OpenSyn.
         if let Some(cookie) = init.cookie.filter(|_| init.is_ack) {
             crate::session_init_params::store_session_bytes(
@@ -12107,8 +12105,36 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
     /// so since, and nothing in a build whose links' places keep no batch.
     pub fn offer_kept(&self) {
+        #[cfg(feature = "fragment-pacing")]
+        self.pace_link();
         #[cfg(wz_link_keeps)]
         self.route().offer_kept();
+    }
+
+    /// Tell the link the time, where it paces its fragments
+    /// ([`crate::link::BoxedLinkDriver::pace_to`]): it writes what it keeps that has come due. What
+    /// each turn of the drive does before it offers its kept batches, and the link's timers at its
+    /// due.
+    #[cfg(feature = "fragment-pacing")]
+    pub fn pace_link(&self) {
+        if !self.link.tx.is_paced() {
+            return;
+        }
+        if let Some(link) = self.link.tx.hold() {
+            link.pace_to(self.clock.now_monotonic_us());
+        }
+    }
+
+    /// When the first frame the link keeps for its pacing is due, in the session's milliseconds
+    /// rounded up, so a turn at that millisecond finds it due: `None` where it keeps none, or the
+    /// link does not pace.
+    #[cfg(feature = "fragment-pacing")]
+    pub(crate) fn link_pace_due_ms(&self) -> Option<u64> {
+        if !self.link.tx.is_paced() {
+            return None;
+        }
+        let due_us = self.link.tx.hold()?.paced_due_us()?;
+        Some(due_us.div_ceil(1_000))
     }
 
     /// R311jq — typed chokepoint entries: each hands its per-type body
@@ -17236,95 +17262,158 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
-        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
-        if self.interest_refused(history, true, true, keyexpr_mapping_id, keyexpr_suffix) {
-            return Ok(());
-        }
-        // A lend-only session writes it from its parts: the token interest with the declare
-        // `ext_qos` the owned builder stamps.
-        #[cfg(all(
-            feature = "declare-interest",
-            feature = "alloc",
-            feature = "tx-lend-only"
-        ))]
+        #[cfg(feature = "alloc")]
         {
-            // A namespace decorates the key, which is done to the owned interest.
-            #[cfg(feature = "routing-namespace")]
-            if self.rewrites_originated_keys() {
-                return self.send_owned_liveliness_subscriber_interest(
-                    interest_id,
-                    history,
-                    keyexpr_mapping_id,
-                    keyexpr_suffix,
-                );
-            }
-            let interest =
-                crate::lent_control::interest_propagated(crate::lent_control::interest_exact(
-                    interest_id,
-                    crate::interest_build::liveliness_interest_kinds(
-                        self.params.policy.liveliness_interest_keyexprs(),
-                    ),
-                    history,
-                    /*future=*/ true,
-                    Some((keyexpr_mapping_id, keyexpr_suffix)),
-                )?);
-            self.declare_subscriber_interest_recorded(
+            self.send_interest(
                 interest_id,
-                history,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || self.dispatch_interest_lent(&interest, crate::declare_ext_qos::QOS_DECLARE),
-            )
-        }
-        #[cfg(all(
-            feature = "declare-interest",
-            not(all(feature = "alloc", feature = "tx-lend-only"))
-        ))]
-        {
-            self.send_owned_liveliness_subscriber_interest(
-                interest_id,
-                history,
+                InterestAsk::tokens(history, true),
                 keyexpr_mapping_id,
                 keyexpr_suffix,
             )
         }
-        #[cfg(not(feature = "declare-interest"))]
+        #[cfg(not(feature = "alloc"))]
         {
             let _ = (interest_id, history, keyexpr_mapping_id, keyexpr_suffix);
             Err(SendWireError::FeatureDisabled)
         }
     }
 
-    /// The liveliness subscriber's interest by its owned message: the heap form's send, and a
-    /// lend-only session's where a namespace decorates the key. Recorded for the reconnect replay
-    /// (pico caches the liveliness Interest via `_z_send_declare`, `net/liveliness.c:209`) with
-    /// the key as the session holds it, and sent decorated
-    /// ([`Self::dispatch_originated_interest`]).
+    /// Send the interest `ask` is on `(keyexpr_mapping_id, keyexpr_suffix)` under `interest_id`,
+    /// or, for [`InterestAsk::FINAL`], the end of the interest `interest_id`, which names no key:
+    /// the one send of every interest this session originates, so what a link may carry is asked
+    /// once ([`Self::carries_interest`]), and after it the link's egress gate.
+    ///
+    /// One the link does not carry, or its gate refuses, is answered as one that was sent, its
+    /// peer being nobody to ask, but for a liveliness get's, whose sender waits for the peer's
+    /// answer ([`InterestAsk::is_snapshot`]): `SendWireError::NotCarried` and
+    /// `SendWireError::EgressRefused`. One sent is recorded for the reconnect replay, with the key
+    /// as the session holds it, and a Final takes the recorded one out
+    /// ([`Self::retract_interest_recorded`]).
+    ///
+    /// Without `declare-interest` an interest is `SendWireError::FeatureDisabled` and a Final,
+    /// which then ends nothing, is `Ok`.
+    // Out of line: the sends that name their own parts (`Self::send_interest_kinds` and the
+    // liveliness ones) are each a call of this one body.
+    #[cfg(feature = "alloc")]
+    #[inline(never)]
+    pub fn send_interest(
+        &self,
+        interest_id: u64,
+        ask: InterestAsk,
+        keyexpr_mapping_id: crate::wire_id::ExprId,
+        keyexpr_suffix: Option<&str>,
+    ) -> Result<(), SendWireError> {
+        #[cfg(feature = "declare-interest")]
+        {
+            let unsent = |why| if ask.is_snapshot() { Err(why) } else { Ok(()) };
+            if !self.carries_interest() {
+                return unsent(SendWireError::NotCarried);
+            }
+            #[cfg(wz_egress_gate)]
+            if !ask.ends()
+                && self.interest_refused(
+                    ask.current,
+                    ask.future,
+                    ask.asks_tokens(),
+                    keyexpr_mapping_id,
+                    keyexpr_suffix,
+                )
+            {
+                return unsent(SendWireError::EgressRefused);
+            }
+            #[cfg(not(feature = "tx-lend-only"))]
+            {
+                self.send_owned_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix)
+            }
+            // A lend-only session writes it from its parts.
+            #[cfg(feature = "tx-lend-only")]
+            {
+                // A namespace decorates the key, which is done to the owned interest.
+                #[cfg(feature = "routing-namespace")]
+                if self.rewrites_originated_keys() {
+                    return self.send_owned_interest(
+                        interest_id,
+                        ask,
+                        keyexpr_mapping_id,
+                        keyexpr_suffix,
+                    );
+                }
+                let mut interest = crate::lent_control::interest_or_final(
+                    interest_id,
+                    ask.wire_kinds(self.params.policy.liveliness_interest_keyexprs()),
+                    ask.current,
+                    ask.future,
+                    ask.aggregate,
+                    keyexpr_mapping_id,
+                    keyexpr_suffix,
+                )?;
+                let mut qos = crate::sample::QosLevel::DEFAULT;
+                if ask.carries_qos() {
+                    interest = crate::lent_control::interest_propagated(interest);
+                    qos = crate::declare_ext_qos::QOS_DECLARE;
+                }
+                self.record_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix, || {
+                    self.dispatch_interest_lent(&interest, qos)
+                })
+            }
+        }
+        #[cfg(not(feature = "declare-interest"))]
+        {
+            let _ = (interest_id, keyexpr_mapping_id, keyexpr_suffix);
+            if ask.ends() {
+                Ok(())
+            } else {
+                Err(SendWireError::FeatureDisabled)
+            }
+        }
+    }
+
+    /// The interest `ask` by its owned message: the heap form's send ([`Self::send_interest`]),
+    /// and a lend-only session's where a namespace decorates the key, which is recorded as the
+    /// session holds it and sent decorated ([`Self::dispatch_originated_interest`]).
     #[cfg(all(
         feature = "declare-interest",
         any(not(feature = "tx-lend-only"), feature = "routing-namespace")
     ))]
-    fn send_owned_liveliness_subscriber_interest(
+    fn send_owned_interest(
         &self,
         interest_id: u64,
-        history: bool,
+        ask: InterestAsk,
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
-        let interest = crate::interest_build::build_interest_liveliness_subscriber_asking(
+        let interest = crate::interest_build::build_interest_asked(
             interest_id,
-            history,
+            ask,
             self.params.policy.liveliness_interest_keyexprs(),
             keyexpr_mapping_id,
             keyexpr_suffix,
         )?;
-        self.declare_subscriber_interest_recorded(
-            interest_id,
-            history,
-            keyexpr_mapping_id,
-            keyexpr_suffix,
-            || self.dispatch_originated_interest(interest),
-        )
+        self.record_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix, || {
+            self.dispatch_originated_interest(interest)
+        })
+    }
+
+    /// Run `emit`, the send of the interest `ask`, as the reconnect replay's record of it says: an
+    /// interest is recorded and sent ([`Self::declare_interest_recorded`]), and a Final takes the
+    /// recorded one out and is sent where the peer was told of it.
+    #[cfg(feature = "declare-interest")]
+    #[inline(always)]
+    fn record_interest(
+        &self,
+        interest_id: u64,
+        ask: InterestAsk,
+        keyexpr_mapping_id: crate::wire_id::ExprId,
+        keyexpr_suffix: Option<&str>,
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Result<(), SendWireError> {
+        #[cfg(feature = "session-reconnect")]
+        if ask.ends() {
+            return self
+                .retract_interest_recorded(interest_id, emit)
+                .unwrap_or(Ok(()));
+        }
+        self.declare_interest_recorded(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix, emit)
     }
 
     /// Send `interest`, one this session originates, under the session's routing namespace
@@ -17345,17 +17434,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.dispatch_interest(interest, /*reliable=*/ true)
     }
 
-    /// R311mw/R311mx — record a liveliness subscriber Interest for reconnect replay and send it, as
-    /// one step (`record_and_send`). The session-level counterpart to the
-    /// `Session::declare_liveliness_subscriber` seam emit — shared by the
-    /// `send_interest_liveliness_subscriber` wrapper and the seam-routed declare so the cache is
-    /// authored once. Signature-stable: without `session-reconnect` this is `emit()` per R311g1,
-    /// mirroring `Self::declare_token_recorded`.
+    /// Record the interest `ask` on `(keyexpr_mapping_id, keyexpr_suffix)` for the reconnect replay
+    /// and send it by `emit`, as one step (`record_and_send`), whichever kind it asks for: a
+    /// liveliness subscriber's, a one-shot liveliness get's (zenoh-pico caches both,
+    /// `vendor/zenoh-pico/src/net/liveliness.c` @ `ret = _z_send_declare(zn, &n_msg);`) and a write filter's or a
+    /// matching listener's. A reconnect gives the session a new face and zenoh keeps the interests
+    /// it was sent by face, so without the replay the peer stops feeding what still listens.
+    ///
+    /// Shared by [`Self::send_interest`] and the sends a session makes through its own seam. Its
+    /// matching drop is [`Self::retract_interest_recorded`], and for a get that ended
+    /// [`Self::prune_liveliness_get_interest`]. Without `session-reconnect` this is `emit()`.
     #[cfg(feature = "declare-interest")]
-    pub fn declare_subscriber_interest_recorded<E: From<SendWireError>>(
+    pub fn declare_interest_recorded<E: From<SendWireError>>(
         &self,
         interest_id: u64,
-        history: bool,
+        ask: InterestAsk,
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
         emit: impl FnOnce() -> Result<(), E>,
@@ -17363,9 +17456,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "session-reconnect")]
         {
             self.record_and_send(
-                CachedDeclaration::LivelinessSubscriberInterest {
+                CachedDeclaration::Interest {
                     interest_id,
-                    history,
+                    ask,
                     mapping_id: keyexpr_mapping_id,
                     suffix: keyexpr_suffix.map(ToString::to_string),
                 },
@@ -17374,7 +17467,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
-            let _ = (interest_id, history, keyexpr_mapping_id, keyexpr_suffix);
+            let _ = (interest_id, ask, keyexpr_mapping_id, keyexpr_suffix);
             emit()
         }
     }
@@ -17405,112 +17498,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
         // Its asker waits for the peer's answer, which a refused Interest never gets.
-        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
-        if self.interest_refused(true, false, true, keyexpr_mapping_id, keyexpr_suffix) {
-            return Err(SendWireError::EgressRefused);
-        }
-        // A lend-only session writes it from its parts: CURRENT alone, no `ext_qos`.
-        #[cfg(all(
-            feature = "declare-interest",
-            feature = "alloc",
-            feature = "tx-lend-only"
-        ))]
+        #[cfg(feature = "alloc")]
         {
-            // A namespace decorates the key, which is done to the owned interest.
-            #[cfg(feature = "routing-namespace")]
-            if self.rewrites_originated_keys() {
-                return self.send_owned_liveliness_get_interest(
-                    interest_id,
-                    keyexpr_mapping_id,
-                    keyexpr_suffix,
-                );
-            }
-            let interest = crate::lent_control::interest_exact(
+            self.send_interest(
                 interest_id,
-                crate::interest_build::liveliness_interest_kinds(
-                    self.params.policy.liveliness_interest_keyexprs(),
-                ),
-                /*current=*/ true,
-                /*future=*/ false,
-                Some((keyexpr_mapping_id, keyexpr_suffix)),
-            )?;
-            self.declare_get_interest_recorded(
-                interest_id,
+                InterestAsk::tokens(true, false),
                 keyexpr_mapping_id,
                 keyexpr_suffix,
-                || self.dispatch_interest_lent(&interest, crate::sample::QosLevel::DEFAULT),
             )
         }
-        #[cfg(all(
-            feature = "declare-interest",
-            not(all(feature = "alloc", feature = "tx-lend-only"))
-        ))]
-        {
-            self.send_owned_liveliness_get_interest(interest_id, keyexpr_mapping_id, keyexpr_suffix)
-        }
-        #[cfg(not(feature = "declare-interest"))]
+        #[cfg(not(feature = "alloc"))]
         {
             let _ = (interest_id, keyexpr_mapping_id, keyexpr_suffix);
             Err(SendWireError::FeatureDisabled)
-        }
-    }
-
-    /// The one-shot liveliness interest by its owned message: the heap form's send, and a
-    /// lend-only session's where a namespace decorates the key. Recorded for the reconnect replay
-    /// (pico caches the one-shot CURRENT Interest via `_z_send_declare`, `net/liveliness.c:355`,
-    /// and never prunes it: the replay is a harmless re-snapshot whose replies find no pending
-    /// query) and sent decorated ([`Self::dispatch_originated_interest`]).
-    #[cfg(all(
-        feature = "declare-interest",
-        any(not(feature = "tx-lend-only"), feature = "routing-namespace")
-    ))]
-    fn send_owned_liveliness_get_interest(
-        &self,
-        interest_id: u64,
-        keyexpr_mapping_id: crate::wire_id::ExprId,
-        keyexpr_suffix: Option<&str>,
-    ) -> Result<(), SendWireError> {
-        let interest = crate::interest_build::build_interest_liveliness_get_asking(
-            interest_id,
-            self.params.policy.liveliness_interest_keyexprs(),
-            keyexpr_mapping_id,
-            keyexpr_suffix,
-        )?;
-        self.declare_get_interest_recorded(interest_id, keyexpr_mapping_id, keyexpr_suffix, || {
-            self.dispatch_originated_interest(interest)
-        })
-    }
-
-    /// R311mw/R311mx — record a one-shot CURRENT liveliness get Interest for reconnect replay and
-    /// send it, as one step. The session-level counterpart to the `Session::liveliness_get` seam
-    /// emit — shared by the `send_interest_liveliness_get` wrapper and the seam-routed get.
-    /// Signature-stable: without `session-reconnect` this is `emit()` per R311g1, mirroring
-    /// `Self::declare_token_recorded`. The matching drop is
-    /// [`Self::prune_liveliness_get_interest`] (registry-fed at get termination), NOT an
-    /// undeclare-emit prune.
-    #[cfg(feature = "declare-interest")]
-    pub fn declare_get_interest_recorded<E: From<SendWireError>>(
-        &self,
-        interest_id: u64,
-        keyexpr_mapping_id: crate::wire_id::ExprId,
-        keyexpr_suffix: Option<&str>,
-        emit: impl FnOnce() -> Result<(), E>,
-    ) -> Result<(), E> {
-        #[cfg(feature = "session-reconnect")]
-        {
-            self.record_and_send(
-                CachedDeclaration::LivelinessGetInterest {
-                    interest_id,
-                    mapping_id: keyexpr_mapping_id,
-                    suffix: keyexpr_suffix.map(ToString::to_string),
-                },
-                emit,
-            )
-        }
-        #[cfg(not(feature = "session-reconnect"))]
-        {
-            let _ = (interest_id, keyexpr_mapping_id, keyexpr_suffix);
-            emit()
         }
     }
 
@@ -17636,14 +17636,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`crate::interest_build::build_interest_kinds`]): a caller wanting
     /// both planes should spend ONE interest id and ONE Final, not two.
     ///
-    /// Deliberately NOT extended to the token kind. `TOKENS` is expressible
-    /// through this door and will encode correctly, but the two liveliness
-    /// wrappers own their own reconnect-cache shapes
-    /// (`LivelinessSubscriberInterest` / `LivelinessGetInterest`) which carry
-    /// the `history` flag this one does not; routing a token interest here
-    /// would cache it under the wrong variant and replay it with the wrong
-    /// mode. The type cannot forbid it, so it is stated.
-    ///
     /// `alloc`-gated rather than signature-stable, and that is a deliberate
     /// exception to R311g1: the signature NAMES `InterestKinds`, which lives
     /// in the `alloc`-gated `interest_build` because an Interest IS an
@@ -17664,159 +17656,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
-        let InterestAsk {
-            kinds,
-            current,
-            future,
-            aggregate,
-        } = ask;
-        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
-        if self.interest_refused(
-            current,
-            future,
-            kinds.bits() & crate::interest_build::InterestKinds::TOKENS.bits() != 0,
-            keyexpr_mapping_id,
-            keyexpr_suffix,
-        ) {
-            return Ok(());
+        // With neither CURRENT nor FUTURE it is the Final form, which carries no key: one asked on
+        // a key is no message.
+        if ask.ends() {
+            return Err(SendWireError::Codec(
+                sce_forge_runtime::codec::CodecError::PresentIfMismatch,
+            ));
         }
-        // A lend-only session writes it from its parts. An interest with neither CURRENT nor
-        // FUTURE is the Final form, which carries no keyexpr: the owned builder refuses it, and
-        // so does this.
-        #[cfg(all(feature = "declare-interest", feature = "tx-lend-only"))]
-        {
-            // A namespace decorates the key, which is done to the owned interest.
-            #[cfg(feature = "routing-namespace")]
-            if self.rewrites_originated_keys() {
-                return self.send_owned_kinds_interest(
-                    interest_id,
-                    ask,
-                    keyexpr_mapping_id,
-                    keyexpr_suffix,
-                );
-            }
-            let interest = crate::lent_control::interest(
-                interest_id,
-                kinds,
-                current,
-                future,
-                aggregate,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-            )?;
-            self.declare_matching_interest_recorded(
-                interest_id,
-                ask,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-                || self.dispatch_interest_lent(&interest, crate::sample::QosLevel::DEFAULT),
-            )
-        }
-        #[cfg(all(feature = "declare-interest", not(feature = "tx-lend-only")))]
-        {
-            let _ = (kinds, current, future, aggregate);
-            self.send_owned_kinds_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix)
-        }
-        #[cfg(not(feature = "declare-interest"))]
-        {
-            let _ = (
-                interest_id,
-                kinds,
-                current,
-                future,
-                aggregate,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-            );
-            Err(SendWireError::FeatureDisabled)
-        }
-    }
-
-    /// R311y771 — record a subscriber / queryable Interest for reconnect replay and send it, as one
-    /// step. The session-level counterpart to the matching-listener seam emit, mirroring
-    /// [`Self::declare_subscriber_interest_recorded`]. Signature-stable: without
-    /// `session-reconnect` this is `emit()` per R311g1.
-    ///
-    /// A reconnect gives us a NEW face and zenoh keeps `remote_interests`
-    /// PER FACE, so without this replay the peer stops feeding the registry
-    /// while every matching listener stays registered — the silent half-dead
-    /// state.
-    /// The subscriber or queryable interest `ask` by its owned message: the heap form's send, and
-    /// a lend-only session's where a namespace decorates the key. Recorded for the reconnect
-    /// replay with the key as the session holds it, and sent decorated
-    /// ([`Self::dispatch_originated_interest`]).
-    #[cfg(all(
-        feature = "declare-interest",
-        any(not(feature = "tx-lend-only"), feature = "routing-namespace")
-    ))]
-    fn send_owned_kinds_interest(
-        &self,
-        interest_id: u64,
-        ask: InterestAsk,
-        keyexpr_mapping_id: crate::wire_id::ExprId,
-        keyexpr_suffix: Option<&str>,
-    ) -> Result<(), SendWireError> {
-        let interest = build_interest_kinds_with_aggregate(
-            interest_id,
-            ask.kinds,
-            ask.current,
-            ask.future,
-            ask.aggregate,
-            keyexpr_mapping_id,
-            keyexpr_suffix,
-        )?;
-        self.declare_matching_interest_recorded(
-            interest_id,
-            ask,
-            keyexpr_mapping_id,
-            keyexpr_suffix,
-            || self.dispatch_originated_interest(interest),
-        )
-    }
-
-    #[cfg(all(feature = "declare-interest", feature = "alloc"))]
-    pub fn declare_matching_interest_recorded<E: From<SendWireError>>(
-        &self,
-        interest_id: u64,
-        ask: InterestAsk,
-        keyexpr_mapping_id: crate::wire_id::ExprId,
-        keyexpr_suffix: Option<&str>,
-        emit: impl FnOnce() -> Result<(), E>,
-    ) -> Result<(), E> {
-        let InterestAsk {
-            kinds,
-            current,
-            future,
-            aggregate,
-        } = ask;
-        #[cfg(feature = "session-reconnect")]
-        {
-            self.record_and_send(
-                CachedDeclaration::MatchingInterest {
-                    interest_id,
-                    kinds,
-                    current,
-                    future,
-                    aggregate,
-                    mapping_id: keyexpr_mapping_id,
-                    suffix: keyexpr_suffix.map(ToString::to_string),
-                },
-                emit,
-            )
-        }
-        #[cfg(not(feature = "session-reconnect"))]
-        {
-            let _ = (
-                interest_id,
-                kinds,
-                current,
-                future,
-                aggregate,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-            );
-            emit()
-        }
+        self.send_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix)
     }
 
     /// R279 — encode + dispatch an `Interest(Final)` (no C, no F)
@@ -17844,37 +17691,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Final of an interest a paced replay never told; the link's refusal
     /// otherwise, `SendWireError::NoRoom` for a link with no room for it now.
     pub fn send_interest_final(&self, interest_id: u64) -> Result<(), SendWireError> {
-        // A lend-only session writes it from its parts.
-        #[cfg(all(
-            feature = "declare-interest",
-            feature = "alloc",
-            feature = "tx-lend-only"
-        ))]
+        #[cfg(feature = "alloc")]
         {
-            let interest = crate::lent_control::interest_final(interest_id);
-            self.retract_interest_recorded(interest_id, || {
-                self.dispatch_interest_lent(&interest, crate::sample::QosLevel::DEFAULT)
-            })
-            .unwrap_or(Ok(()))
+            self.send_interest(interest_id, InterestAsk::FINAL, 0, None)
         }
-        #[cfg(all(
-            feature = "declare-interest",
-            not(all(feature = "alloc", feature = "tx-lend-only"))
-        ))]
-        {
-            let interest = build_interest_final(interest_id);
-            // A4 — drop the matching replay entry (first-match; pico's interest prune filter
-            // matches any cached `_Z_N_INTEREST` by `_id`, so the subscriber, get and matching
-            // forms all retract here) and send the final, as one step: the final of an interest a
-            // paced replay had not yet reached is not sent, the peer never having heard of it.
-            // The seam-routed teardown of a `LivelinessSubscriber` goes through
-            // [`Self::retract_interest_recorded`] too, so the rule is authored once.
-            self.retract_interest_recorded(interest_id, || {
-                self.dispatch_interest(interest, /*reliable=*/ true)
-            })
-            .unwrap_or(Ok(()))
-        }
-        #[cfg(not(feature = "declare-interest"))]
+        #[cfg(not(feature = "alloc"))]
         {
             let _ = interest_id;
             Ok(())
@@ -18894,17 +18715,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "session-reconnect")]
     fn final_expected_for(entry: &CachedDeclaration) -> Option<u64> {
         match entry {
-            CachedDeclaration::LivelinessSubscriberInterest {
-                interest_id,
-                history: true,
-                ..
-            }
-            | CachedDeclaration::LivelinessGetInterest { interest_id, .. }
-            | CachedDeclaration::MatchingInterest {
-                interest_id,
-                current: true,
-                ..
-            } => Some(*interest_id),
+            CachedDeclaration::Interest {
+                interest_id, ask, ..
+            } if ask.current => Some(*interest_id),
             _ => None,
         }
     }
@@ -19113,14 +18926,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     Ok(())
                 }
             }
-            CachedDeclaration::LivelinessSubscriberInterest { interest_id, .. }
-            | CachedDeclaration::LivelinessGetInterest { interest_id, .. }
-            | CachedDeclaration::MatchingInterest { interest_id, .. } => {
+            CachedDeclaration::Interest { interest_id, .. } => {
                 let _ = names_key;
                 #[cfg(feature = "declare-interest")]
                 {
                     self.dispatch_interest(
-                        build_interest_final(*interest_id),
+                        crate::interest_build::build_interest_final(*interest_id),
                         /*reliable=*/ true,
                     )
                 }
@@ -19259,9 +19070,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// F3 — terminated-get prune: drop exactly the
-    /// `LivelinessGetInterest` cache entry for `interest_id`
-    /// (variant-precise — fresh-allocated ids cannot collide across
+    /// F3 — terminated-get prune: drop exactly the cache entry of the
+    /// liveliness get `interest_id`
+    /// (precise by what it asks — fresh-allocated ids cannot collide across
     /// kinds, but the filter encodes the intent: a live subscriber
     /// Interest must never be collateral). The requester emits no
     /// interest-FINAL for a one-shot get, so this drain — fed by the
@@ -19284,8 +19095,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             cache.retract(|entry| {
                 matches!(
                     entry,
-                    CachedDeclaration::LivelinessGetInterest { interest_id: id, .. }
-                        if *id == interest_id
+                    CachedDeclaration::Interest { interest_id: id, ask, .. }
+                        if *id == interest_id && ask.is_snapshot()
                 )
             })
         });
@@ -19698,6 +19509,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Note the role the peer's Init stated (`None`: none yet) where the sync's readers take it
+    /// under no lock, beside the fact the handshake keeps under the facts' lock.
+    #[cfg(all(feature = "alloc", feature = "codec-init-body"))]
+    fn note_peer_role(&self, whatami: Option<u8>) {
+        use core::sync::atomic::Ordering;
+        if whatami.is_some_and(|said| said != crate::WhatAmI::Peer.to_wire()) {
+            self.peer_sync_bits
+                .fetch_or(SYNC_NOT_PEER, Ordering::AcqRel);
+        } else {
+            self.peer_sync_bits
+                .fetch_and(!SYNC_NOT_PEER, Ordering::AcqRel);
+        }
+    }
+
     /// Whether this node accepted the link, as the establishment it ran says
     /// (`note_link_role`); `false` for a dialled link and before an establishment.
     #[cfg(feature = "alloc")]
@@ -19735,10 +19560,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if bits & SYNC_QUIET != 0 {
                 return true;
             }
-            let peer = crate::WhatAmI::Peer.to_wire();
-            if bits & SYNC_ACCEPTED == 0
-                && self.peer_whatami_wire().is_some_and(|said| said != peer)
-            {
+            if bits & SYNC_ACCEPTED == 0 && bits & SYNC_NOT_PEER != 0 {
                 return true;
             }
         }
@@ -19998,42 +19820,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(not(feature = "declare-token"))]
                 let _ = (token_id, mapping_id, suffix);
             }
-            CachedDeclaration::LivelinessSubscriberInterest {
+            CachedDeclaration::Interest {
                 interest_id,
-                history,
+                ask,
                 mapping_id,
                 suffix,
             } => {
                 #[cfg(feature = "declare-interest")]
                 {
-                    let interest =
-                        crate::interest_build::build_interest_liveliness_subscriber_asking(
-                            interest_id,
-                            history,
-                            self.params.policy.liveliness_interest_keyexprs(),
-                            mapping_id,
-                            suffix.as_deref(),
-                        )
-                        .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
-                    #[cfg(feature = "routing-namespace")]
-                    let interest = self
-                        .namespace_egress_interest(interest)
-                        .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
-                    self.dispatch_interest(interest, /*reliable=*/ true)
-                        .map_err(ReplayDeclarationsError::Interest)?;
-                }
-                #[cfg(not(feature = "declare-interest"))]
-                let _ = (interest_id, history, mapping_id, suffix);
-            }
-            CachedDeclaration::LivelinessGetInterest {
-                interest_id,
-                mapping_id,
-                suffix,
-            } => {
-                #[cfg(feature = "declare-interest")]
-                {
-                    let interest = crate::interest_build::build_interest_liveliness_get_asking(
+                    let interest = crate::interest_build::build_interest_asked(
                         interest_id,
+                        ask,
                         self.params.policy.liveliness_interest_keyexprs(),
                         mapping_id,
                         suffix.as_deref(),
@@ -20047,46 +19844,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         .map_err(ReplayDeclarationsError::Interest)?;
                 }
                 #[cfg(not(feature = "declare-interest"))]
-                let _ = (interest_id, mapping_id, suffix);
-            }
-            CachedDeclaration::MatchingInterest {
-                interest_id,
-                kinds,
-                current,
-                future,
-                aggregate,
-                mapping_id,
-                suffix,
-            } => {
-                #[cfg(feature = "declare-interest")]
-                {
-                    let interest = build_interest_kinds_with_aggregate(
-                        interest_id,
-                        kinds,
-                        current,
-                        future,
-                        aggregate,
-                        mapping_id,
-                        suffix.as_deref(),
-                    )
-                    .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
-                    #[cfg(feature = "routing-namespace")]
-                    let interest = self
-                        .namespace_egress_interest(interest)
-                        .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
-                    self.dispatch_interest(interest, /*reliable=*/ true)
-                        .map_err(ReplayDeclarationsError::Interest)?;
-                }
-                #[cfg(not(feature = "declare-interest"))]
-                let _ = (
-                    interest_id,
-                    kinds,
-                    current,
-                    future,
-                    aggregate,
-                    mapping_id,
-                    suffix,
-                );
+                let _ = (interest_id, ask, mapping_id, suffix);
             }
         }
         Ok(())

@@ -115,29 +115,17 @@ impl RepeatedPush {
         self.front_len != 0
     }
 
-    /// The payload of the record at the front of `rest`, where it is the Push kept with another
-    /// payload, on the frame of `reliable` and `priority`, and how many bytes the record lies in.
+    /// The Push kept as the records of one frame, of `reliable` and `priority`, are known by: `None`
+    /// where nothing is kept, or the frame's channel or priority is not the one it was kept on.
+    /// Asked once for a frame's records, which all share them.
     #[inline]
-    pub fn read<'f>(
-        &self,
-        rest: &'f [u8],
-        reliable: bool,
-        priority: Priority,
-    ) -> Option<(&'f [u8], usize)> {
+    pub fn on_frame(&self, reliable: bool, priority: Priority) -> Option<FrameRepeat<'_>> {
         if self.front_len == 0 || self.reliable != reliable || self.priority != priority {
             return None;
         }
-        let after = rest.strip_prefix(self.front.get(..self.front_len)?)?;
-        let (len, width) = match *after.first()? {
-            short if short < 0x80 => (usize::from(short), 1),
-            _ => {
-                let (len, width) = crate::vle::read_vle_u64(after)?;
-                (usize::try_from(len).ok()?, width)
-            }
-        };
-        let payload = after.get(width..)?.get(..len)?;
-        let read = self.front_len.saturating_add(width).saturating_add(len);
-        Some((payload, read))
+        Some(FrameRepeat {
+            front: self.front.get(..self.front_len)?,
+        })
     }
 
     /// The sample of the Push kept, its payload `payload`.
@@ -148,6 +136,30 @@ impl RepeatedPush {
             payload,
             ..self.sample
         }
+    }
+}
+
+/// A Push kept, as the records of a frame it may repeat are known by ([`RepeatedPush::on_frame`]):
+/// the bytes before its payload's length, never none.
+#[derive(Clone, Copy)]
+pub struct FrameRepeat<'k> {
+    front: &'k [u8],
+}
+
+impl FrameRepeat<'_> {
+    /// The payload of the record at the front of `rest`, where it is the Push kept with another
+    /// payload, and the bytes of `rest` after the record.
+    #[inline]
+    pub fn read<'f>(&self, rest: &'f [u8]) -> Option<(&'f [u8], &'f [u8])> {
+        let after = rest.strip_prefix(self.front)?;
+        let (len, width) = match *after.first()? {
+            short if short < 0x80 => (usize::from(short), 1),
+            _ => {
+                let (len, width) = crate::vle::read_vle_u64(after)?;
+                (usize::try_from(len).ok()?, width)
+            }
+        };
+        after.get(width..)?.split_at_checked(len)
     }
 }
 
@@ -246,6 +258,18 @@ mod tests {
         kept.note(&record, sample)
     }
 
+    /// The payload of the record at the front of `rest` where it repeats the Push `kept` keeps, on
+    /// a frame of `reliable` and `priority`, and how many bytes the record lies in.
+    fn read_at<'f>(
+        kept: &RepeatedPush,
+        rest: &'f [u8],
+        reliable: bool,
+        priority: Priority,
+    ) -> Option<(&'f [u8], usize)> {
+        let (payload, after) = kept.on_frame(reliable, priority)?.read(rest)?;
+        Some((payload, rest.len() - after.len()))
+    }
+
     fn plain<'r>(payload: &'r [u8]) -> SampleRef<'r> {
         SampleRef::new("demo/a", payload, SampleKind::Put, Reliability::Reliable)
     }
@@ -260,12 +284,12 @@ mod tests {
         let first = put(b"one");
         let mut kept = RepeatedPush::new();
         assert!(
-            kept.read(&first, true, Priority::DataHigh).is_none(),
+            read_at(&kept, &first, true, Priority::DataHigh).is_none(),
             "nothing is kept yet"
         );
         assert!(note(&mut kept, &first, &plain(b"one")));
         assert!(
-            kept.read(&first, true, Priority::DataHigh).is_none(),
+            read_at(&kept, &first, true, Priority::DataHigh).is_none(),
             "its bytes are not told yet"
         );
         assert!(kept.keep(&first));
@@ -274,9 +298,8 @@ mod tests {
         for payload in [&b"one"[..], b"four", b"", &long[..127], &long[..128], &long] {
             let wire = put(payload);
             let rest = [wire.as_slice(), &first].concat();
-            let (read, len) = kept
-                .read(&rest, true, Priority::DataHigh)
-                .expect("the same Push");
+            let (read, len) =
+                read_at(&kept, &rest, true, Priority::DataHigh).expect("the same Push");
             assert_eq!(read, payload);
             assert_eq!(len, wire.len(), "{} bytes", payload.len());
             let sample = kept.sample(read);
@@ -286,17 +309,16 @@ mod tests {
         }
 
         assert!(
-            kept.read(&first[..first.len() - 1], true, Priority::DataHigh)
-                .is_none(),
+            read_at(&kept, &first[..first.len() - 1], true, Priority::DataHigh).is_none(),
             "a cut record is the walk's to refuse"
         );
-        assert!(kept.read(&[], true, Priority::DataHigh).is_none());
+        assert!(read_at(&kept, &[], true, Priority::DataHigh).is_none());
         assert!(
-            kept.read(&first, false, Priority::DataHigh).is_none(),
+            read_at(&kept, &first, false, Priority::DataHigh).is_none(),
             "another channel's frame"
         );
         assert!(
-            kept.read(&first, true, Priority::Data).is_none(),
+            read_at(&kept, &first, true, Priority::Data).is_none(),
             "another priority's frame"
         );
         let other = crate::push_build::build_push_aliased(6, None, b"one")
@@ -305,11 +327,49 @@ mod tests {
             .expect("a view")
             .encode_to_vec();
         assert!(
-            kept.read(&other, true, Priority::DataHigh).is_none(),
+            read_at(&kept, &other, true, Priority::DataHigh).is_none(),
             "another key's"
         );
         kept.forget();
-        assert!(kept.read(&first, true, Priority::DataHigh).is_none());
+        assert!(read_at(&kept, &first, true, Priority::DataHigh).is_none());
+    }
+
+    /// The Push kept is asked of a frame once, and the records of the frame are then read one after
+    /// another off what each leaves: a frame of another channel or priority is refused, as is one
+    /// read when nothing is kept. Red on a frame read that leaves its record's bytes, or that takes
+    /// a frame another channel or priority carries.
+    #[test]
+    fn a_frame_of_repeats_is_read_off_what_each_record_leaves() {
+        let mut kept = RepeatedPush::new();
+        assert!(
+            kept.on_frame(true, Priority::DataHigh).is_none(),
+            "nothing kept"
+        );
+        let first = put(b"one");
+        assert!(note(&mut kept, &first, &plain(b"one")));
+        assert!(kept.keep(&first));
+        assert!(
+            kept.on_frame(false, Priority::DataHigh).is_none(),
+            "another channel"
+        );
+        assert!(
+            kept.on_frame(true, Priority::Data).is_none(),
+            "another priority"
+        );
+        let frame = kept
+            .on_frame(true, Priority::DataHigh)
+            .expect("the frame it was kept on");
+        let long = [9u8; 200];
+        let records = [put(b"two"), put(&long), put(b"")];
+        let bytes = records.concat();
+        let mut rest = bytes.as_slice();
+        for payload in [&b"two"[..], &long[..], b""] {
+            let (read, after) = frame.read(rest).expect("a repeat");
+            assert_eq!(read, payload);
+            rest = after;
+        }
+        assert!(rest.is_empty(), "each record's bytes are left behind");
+        assert!(frame.read(rest).is_none());
     }
 
     /// A Put that says more than its key, its QoS and its payload is not kept, nor one whose key

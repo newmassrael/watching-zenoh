@@ -216,7 +216,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         log(c"wz: FAIL - listen on 127.0.0.1:7470");
         return 1;
     };
-    let accepting = TlsDial::new(ZephyrTcpDial, server_id).with_accept(AcceptBudget {
+    let accepting = TlsDial::new(ZephyrTcpDial::DEFAULT, server_id).with_accept(AcceptBudget {
         clock: clock_ms,
         timeout_ms: ACCEPT_TIMEOUT_MS,
     });

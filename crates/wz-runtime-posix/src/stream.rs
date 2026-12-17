@@ -35,8 +35,8 @@ wz_runtime_coop::with_heap_link_seams! {
     use wz_runtime_coop::session_drive::WaitOn;
 }
 #[cfg(feature = "stream-socket-buffers")]
-use wz_runtime_coop::stream_link::{endpoint_buffers, DialPeer};
-use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::endpoint_buffers;
+use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::policy::TcpKeepalive;
@@ -101,6 +101,10 @@ pub(crate) const SEND_FLAGS: c_int = libc::MSG_NOSIGNAL;
 /// See the form of this constant for the other hosts.
 #[cfg(target_os = "macos")]
 pub(crate) const SEND_FLAGS: c_int = 0;
+
+/// The most buffers one gathered write hands the stack, within every host's `IOV_MAX`: a link
+/// whose ring has published more writes the rest with its next write.
+const GATHER_PARTS: usize = 64;
 
 /// A failed open of a stream socket as the stack's refusal of the link: a family the kernel has
 /// no socket of is permanent for the locator, no descriptor left is worth a later try, a port
@@ -214,6 +218,34 @@ impl PosixTcpSocket {
         Ok(this)
     }
 
+    /// [`Self::connect_with`], waiting no longer than `wait_us` for the other end to answer: a
+    /// connect it has not answered by then is given up as timed out (`ETIMEDOUT`, the kernel's
+    /// own answer once its SYN retries run out), so a host that drops the SYN holds the caller that
+    /// long and not for the kernel's minutes. The stream does not block from then on. Never
+    /// inlined, so an image whose dials of every kind call it holds the wait once.
+    #[inline(never)]
+    pub fn connect_within(
+        to: SocketAddr,
+        buffers: StreamBuffers,
+        keepalive: TcpKeepalive,
+        wait_us: u64,
+    ) -> Result<Self, PosixNetError> {
+        let mut this = Self::connect_started_with(to, buffers, keepalive)?;
+        let started = crate::PosixClock.now_us();
+        loop {
+            if this.connected()? {
+                return Ok(this);
+            }
+            let spent = crate::PosixClock.now_us().saturating_sub(started);
+            match wait_us.checked_sub(spent) {
+                Some(left) if left > 0 => {
+                    poll_writable(this.fd, left);
+                }
+                _ => return Err(PosixNetError::Connect(libc::ETIMEDOUT)),
+            }
+        }
+    }
+
     /// The error a connection begun without waiting ended with (`SO_ERROR`), 0 when it was made.
     fn connect_error(&self) -> Result<c_int, PosixNetError> {
         let mut error: c_int = 0;
@@ -239,7 +271,7 @@ impl PosixTcpSocket {
 /// connection. With `stream-socket-buffers` it holds the buffers of its link kind, which every
 /// socket it opens is given beneath what that socket's endpoint states, as upstream lays an
 /// endpoint's parameters over its kind's.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PosixTcpDial {
     #[cfg(feature = "stream-socket-buffers")]
     layer: StreamBuffers,
@@ -285,6 +317,21 @@ impl PosixTcpDial {
     fn layer(&self) -> StreamBuffers {
         StreamBuffers::NONE
     }
+
+    /// The buffers a socket of this dial to `peer` is given: what its endpoint states over the
+    /// kind's layer.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn buffers_for(&self, peer: DialPeer<'_>) -> Result<StreamBuffers, LinkOpenError> {
+        Ok(endpoint_buffers(peer.endpoint())?.over(self.layer))
+    }
+
+    /// See the form of this function with `stream-socket-buffers`: a build that sizes no socket
+    /// reads no endpoint's buffers.
+    #[cfg(not(feature = "stream-socket-buffers"))]
+    fn buffers_for(&self, peer: DialPeer<'_>) -> Result<StreamBuffers, LinkOpenError> {
+        let _ = peer;
+        Ok(self.layer())
+    }
 }
 
 impl StreamDial for PosixTcpDial {
@@ -317,6 +364,19 @@ impl StreamDial for PosixTcpDial {
     ) -> Result<PosixTcpSocket, LinkOpenError> {
         let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
         PosixTcpSocket::connect_started_with(to, buffers, self.keepalive).map_err(open_refused)
+    }
+
+    // The kernel's blocking connect waits out its SYN retries, minutes; the connect is begun
+    // without waiting and given up once the session's time for an endpoint is spent.
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<PosixTcpSocket, LinkOpenError> {
+        let buffers = self.buffers_for(peer)?;
+        PosixTcpSocket::connect_within(to, buffers, self.keepalive, wait_ms.saturating_mul(1_000))
+            .map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -595,6 +655,40 @@ impl StreamSocket for PosixTcpSocket {
         }
     }
 
+    // One `sendmsg` of the parts, up to `GATHER_PARTS` of them, as `write`'s one `send`: the
+    // stack takes what its buffer has room for of them in order, and the link hands the rest again.
+    fn write_gather(&self, parts: &[&[u8]]) -> Result<usize, PosixNetError> {
+        let mut iov = [libc::iovec {
+            iov_base: core::ptr::null_mut(),
+            iov_len: 0,
+        }; GATHER_PARTS];
+        let mut count = 0usize;
+        for (slot, part) in iov.iter_mut().zip(parts) {
+            slot.iov_base = part.as_ptr().cast_mut().cast();
+            slot.iov_len = part.len();
+            count = count.saturating_add(1);
+        }
+        // SAFETY: a `msghdr` of zeroes names no address, no control data and no buffer; the
+        // buffers are set below.
+        let mut message: libc::msghdr = unsafe { core::mem::zeroed() };
+        message.msg_iov = iov.as_mut_ptr();
+        // `size_t` or `int` by the host's C library; `count` is at most `GATHER_PARTS`.
+        message.msg_iovlen = count as _;
+        loop {
+            // SAFETY: `message` names `count` live iovecs, each over a part that is live and
+            // readable for its length; `sendmsg` only reads them.
+            let sent = unsafe { libc::sendmsg(self.fd, &message, SEND_FLAGS) };
+            if sent >= 0 {
+                return Ok(sent as usize);
+            }
+            match errno() {
+                libc::EINTR => continue,
+                libc::EAGAIN => return Ok(0),
+                other => return Err(PosixNetError::Write(other)),
+            }
+        }
+    }
+
     // A connect under way reports room once it ends, made or refused, and `SO_ERROR` says which.
     fn connected(&mut self) -> Result<bool, PosixNetError> {
         if !poll_writable(self.fd, 0) {
@@ -744,6 +838,20 @@ mod tests {
         };
         assert!(!v6, "a connection over the IPv4 loopback");
         assert!(mss > 0, "the stack's MSS, got {mss}");
+    }
+
+    /// The parts of a gathered write reach the peer as one run of bytes, in order, and the write
+    /// answers every byte of them taken; no part answers none. Turned red by a write that sends
+    /// the first part alone, or the parts out of order.
+    #[test]
+    fn a_gathered_write_sends_its_parts_in_order() {
+        let (near, mut far) = pair();
+        let parts: [&[u8]; 3] = [b"one", b"", b"three"];
+        assert_eq!(near.write_gather(&parts), Ok(8));
+        let mut got = [0u8; 8];
+        far.read_exact(&mut got).expect("the peer reads both parts");
+        assert_eq!(&got, b"onethree");
+        assert_eq!(near.write_gather(&[]), Ok(0), "no part, no byte");
     }
 
     /// This end's address and the peer's, of a stream over IP.
@@ -1553,6 +1661,88 @@ mod tests {
             Err(other) => panic!("a different error: {other:?}"),
             Ok(_) => panic!("nothing listens there"),
         }
+    }
+
+    /// A loopback port that answers no SYN for as long as the value lives, as a host that drops a
+    /// dial: a listener of backlog 0 whose accept queue its own connections fill, after which Linux
+    /// drops every SYN it is sent, with no reset. Linux only: on macOS a listener of backlog 0
+    /// kept completing connections past sixteen, as the tokio crate's candidate walk test reads.
+    #[cfg(target_os = "linux")]
+    struct SilentPort {
+        fd: c_int,
+        _queued: std::vec::Vec<TcpStream>,
+        at: SocketAddr,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl SilentPort {
+        fn hold() -> Self {
+            let fd = open_socket(libc::AF_INET, libc::SOCK_STREAM).expect("a TCP socket");
+            call_at(fd, at(0), libc::bind).expect("bound");
+            // SAFETY: `fd` is this value's own bound socket.
+            assert_eq!(unsafe { libc::listen(fd, 0) }, 0, "listening");
+            let mut port_at = at(0);
+            name_of(fd, libc::getsockname, &mut port_at).expect("its port");
+            let mut queued = std::vec::Vec::new();
+            let fill = std::time::Duration::from_millis(300);
+            while let Ok(stream) = TcpStream::connect_timeout(&port_at, fill) {
+                queued.push(stream);
+                assert!(queued.len() < 16, "the accept queue never filled");
+            }
+            Self {
+                fd,
+                _queued: queued,
+                at: port_at,
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for SilentPort {
+        fn drop(&mut self) {
+            // SAFETY: `fd` is this value's own descriptor, closed exactly once.
+            unsafe { libc::close(self.fd) };
+        }
+    }
+
+    /// A dial held to a bound gives up on a port that answers no SYN once the bound is spent,
+    /// refused as a port that did not take it is, and a dial to a port that answers is made under
+    /// the same bound. Turned red by `PosixTcpDial::dial_within_for` left at the provided form,
+    /// a blocking connect that waits out the kernel's SYN retries, minutes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dial_held_to_a_bound_gives_up_on_a_port_that_answers_no_syn() {
+        use std::time::{Duration, Instant};
+        const BOUND_MS: u64 = 300;
+        let silent = SilentPort::hold();
+        let to = silent.at;
+        let (told, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let began = Instant::now();
+            let dialled = PosixTcpDial::DEFAULT
+                .dial_within_for(to, DialPeer::NONE, BOUND_MS)
+                .map(|_| ());
+            let _ = told.send((dialled, began.elapsed()));
+        });
+        let (dialled, took) = heard
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the dial gave up at its bound, not after the kernel's SYN retries");
+        assert_eq!(dialled, Err(LinkOpenError::Refused));
+        assert!(
+            took >= Duration::from_millis(BOUND_MS),
+            "CONTROL: the bound was waited out, took {took:?}"
+        );
+        let live = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let made = PosixTcpDial::DEFAULT
+            .dial_within_for(
+                live.local_addr().expect("its port"),
+                DialPeer::NONE,
+                BOUND_MS,
+            )
+            .expect("a port that answers is dialled under the bound");
+        let (far, _) = live.accept().expect("the far end");
+        assert_eq!(ip_ends(&made).0, far.peer_addr().expect("its peer"));
+        drop(silent);
     }
 
     #[test]

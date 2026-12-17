@@ -250,8 +250,10 @@ scouting, where wz places the same work, so a job compares like with like.
 Each case prints its jobs and families on both sides with their ratio, ceiling and target. A case
 the ledger's `ceilings` names is held: each job's and family's wz bytes at most its ceiling, with no
 tolerance (the wz build is reproducible, so a byte more is a byte a change brought); a reading
-under it prints the lower ceilings to commit; a null ceiling is unfilled and fails with the value
-this run reads. The ceilings this run reads are printed in every mode, never above the ledger's.
+under it prints the lower ceilings to commit, unless a job of the case reads over its own: a
+reading with a job over its ceiling lowers none (`lowered`); a null ceiling is unfilled and fails
+with the value this run reads. The ceilings this run reads are printed in every mode, never above
+the ledger's.
 `--check` also compares the ledger's ceilings with the ledger at `WZ_SIZE_LEDGER_BASE`
 (`origin/main` when unset) and fails a ceiling raised, unfilled or dropped there
 (`raised_ceilings`), so a ceiling only moves down; a base git cannot read is said and compares
@@ -3608,14 +3610,28 @@ def name_rows(case_id: str, side: str, rows: Sequence[JobRow],
     return findings, [said]
 
 
+def over_ceilings(at_most: Mapping[str, object], reading: Mapping[str, int]) -> list[str]:
+    """The keys of `reading` over their ceiling in `at_most`; an unfilled ceiling is none."""
+    return [key for key, value in reading.items()
+            if type(at_most.get(key)) is int and value > at_most[key]]
+
+
 def lowered(at_most: Mapping[str, object], reading: Mapping[str, int]) -> dict[str, int]:
     """Each key of `reading` at the lower of its ceiling and its reading, the reading where the
     ceiling is unfilled: the one rule a ceiling moves down by, which a run prints and the
-    postsubmit sheriff commits (module doc, "The ratchet at every landing")."""
+    postsubmit sheriff commits (module doc, "The ratchet at every landing"). A reading with a job
+    over its ceiling lowers none and only fills the unfilled ones: the ceilings are the last
+    reading at which every job passed (docs/design/twin-reading-per-landing.md 3.3), and a ceiling
+    lowered from a red one holds main to a tree no passing reading judged, so the landings that
+    went in after that tree, inside the ceilings they landed under, read red at once."""
+    red = bool(over_ceilings(at_most, reading))
     out: dict[str, int] = {}
     for key, value in reading.items():
         bound = at_most.get(key)
-        out[key] = min(bound, value) if type(bound) is int else value
+        if type(bound) is not int:
+            out[key] = value
+        else:
+            out[key] = bound if red else min(bound, value)
     return out
 
 
@@ -3628,6 +3644,7 @@ def grade_jobs(case_id: str, ceiling: Mapping[str, object], wz: Mapping[str, int
     where = LEDGER.relative_to(ROOT)
     findings: list[str] = []
     lower: list[str] = []
+    red = over_ceilings(at_most, wz)
     for key, reading in wz.items():
         bound = at_most.get(key)
         if type(bound) is not int:
@@ -3647,8 +3664,14 @@ def grade_jobs(case_id: str, ceiling: Mapping[str, object], wz: Mapping[str, int
     for kept in ("targets", "rebases"):
         if kept in ceiling:
             row[kept] = ceiling[kept]
-    notes = ([f"{case_id}: jobs under their ceilings ({', '.join(lower)}); commit the lower "
-              f"ceilings this run prints"] if lower else [])
+    notes: list[str] = []
+    if lower and red:
+        notes.append(f"{case_id}: jobs under their ceilings ({', '.join(lower)}) keep them: "
+                     f"{len(red)} job(s) read over theirs, and a reading with a job over its "
+                     f"ceiling lowers none (`lowered`)")
+    elif lower:
+        notes.append(f"{case_id}: jobs under their ceilings ({', '.join(lower)}); commit the lower "
+                     f"ceilings this run prints")
     return findings, notes, row
 
 
@@ -8569,12 +8592,25 @@ def cmd_selftest() -> int:
            and any(f.startswith("c: job other:") for f in graded_)
            and any(f.startswith("c: job doors/other:") and "unfilled" in f for f in graded_)
            and not any(f.startswith(("c: job heap:", "c: job doors/payload:")) for f in graded_))
-    expect("a job under its ceiling passes and the ceilings printed are each the lower of the "
-           "ceiling and the reading (the reading where unfilled), its targets kept",
-           any("doors/payload 6 -> 5" in n for n in said_)
+    expect("a reading with a job over its ceiling lowers none: the ceilings printed are the "
+           "ledger's, the unfilled filled with the reading, its targets kept, and the jobs under "
+           "theirs are said kept",
+           any("doors/payload 6 -> 5" in n and "keep them: 2 job(s) read over" in n for n in said_)
+           and not any("commit the lower" in n for n in said_)
            and set_ == {"date": "2026-12-01", "targets": {"doors": 9},
-                        "wz_at_most": {"doors": 10, "doors/payload": 5, "doors/other": 6,
+                        "wz_at_most": {"doors": 10, "doors/payload": 6, "doors/other": 6,
                                        "heap": 4, "other": 0}})
+    passed_, passed_said_, passed_set_ = grade_jobs(
+        "c", ceiling_, {"doors": 9, "doors/payload": 5, "doors/other": 6, "heap": 4, "other": 0},
+        "2026-12-01")
+    expect("a reading with every job within its ceiling prints each ceiling at the lower of it "
+           "and the reading (the reading where unfilled), its targets kept",
+           [f for f in passed_ if "unfilled" not in f] == []
+           and any("doors 10 -> 9" in n and "doors/payload 6 -> 5" in n
+                   and "commit the lower" in n for n in passed_said_)
+           and passed_set_ == {"date": "2026-12-01", "targets": {"doors": 9},
+                               "wz_at_most": {"doors": 9, "doors/payload": 5, "doors/other": 6,
+                                              "heap": 4, "other": 0}})
     expect("a case's jobs print one line each, a family under its job",
            len(job_lines(job_keys_, by_job_, dict.fromkeys(job_keys_, 0), ceiling_))
            == len(job_keys_) + 1
@@ -8596,8 +8632,12 @@ def cmd_selftest() -> int:
 
     # The ratchet at every landing (module doc).
     expect("a ceiling is lowered to its reading, filled where unfilled, and never raised",
-           lowered({"a": 10, "b": None, "c": 5}, {"a": 8, "b": 3, "c": 7})
+           lowered({"a": 10, "b": None, "c": 5}, {"a": 8, "b": 3, "c": 5})
            == {"a": 8, "b": 3, "c": 5})
+    expect("a reading with a job over its ceiling lowers none, fills the unfilled and raises none",
+           lowered({"a": 10, "b": None, "c": 5}, {"a": 8, "b": 3, "c": 7})
+           == {"a": 10, "b": 3, "c": 5}
+           and over_ceilings({"a": 10, "b": None, "c": 5}, {"a": 8, "b": 3, "c": 7}) == ["c"])
     change_id = "Change-Id: I" + "0" * 40
     said_ = size_trailers([
         f"feat: x\n\n- y\n\nSize-Move: c doors/payload -> session 40\nSize-Profile: c\n{change_id}\n",
@@ -8690,7 +8730,7 @@ def cmd_selftest() -> int:
     small = with_ceilings(blank_ledger, {"c": {"date": "2026-12-01", "wz_at_most": {"a": 10, "b": 10},
                                               "targets": {"a": 4}}})
     lower_text_, lower_said_ = lowered_text(small, {"c": {"case": "c", "date": "2026-12-08",
-                                                          "jobs": {"a": 8, "b": 12}}})
+                                                          "jobs": {"a": 8, "b": 10}}})
     expect("the sheriff's lowering writes each ceiling at the lower of it and the reading, with "
            "the reading's day, and changes nothing else; a reading under none changes nothing",
            lower_said_ == ["c: job a 10 -> 8"]
@@ -8698,7 +8738,9 @@ def cmd_selftest() -> int:
                "date": "2026-12-08", "wz_at_most": {"a": 8, "b": 10}, "targets": {"a": 4}}}
            and lower_text_.startswith('{\n  "about": "x",\n  "jobs": {\n    "ceilings": {\n')
            and lowered_text(small, {"c": {"case": "c", "date": "2026-12-08",
-                                          "jobs": {"a": 10, "b": 11}}}) == (small, []))
+                                          "jobs": {"a": 10, "b": 11}}}) == (small, [])
+           and lowered_text(small, {"c": {"case": "c", "date": "2026-12-08",
+                                          "jobs": {"a": 8, "b": 12}}}) == (small, []))
     expect("a landing that lowers ceilings and changes nothing else lowers only; a raise, a target "
            "moved or a line outside the ceilings does not",
            lowers_only(small, lower_text_) and not lowers_only(lower_text_, small)

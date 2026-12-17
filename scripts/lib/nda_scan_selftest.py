@@ -97,8 +97,9 @@ def scan_files(terms: str, first: dict[str, str], second: dict[str, str | None])
         return run.returncode, run.stdout + run.stderr
 
 
-def scan_located(in_repo: str | None, in_home: str | None, added: str) -> tuple[int, str]:
-    """`wz_nda_scan base..head` with no `WZ_NDA_TERMS`: the list is found where the
+def scan_located(in_repo: str | None, in_home: str | None, added: str,
+                 message: str = "change") -> tuple[int, str]:
+    """`wz_nda_scan base..head` with no `WZ_NDA_TERMS`: the lists are found where the
     resolver looks, in the repository's `.git/` and in the account's home."""
     with tempfile.TemporaryDirectory() as tmp:
         repo = Path(tmp) / "repo"
@@ -106,7 +107,7 @@ def scan_located(in_repo: str | None, in_home: str | None, added: str) -> tuple[
         git(repo, "init", "-q")
         commit(repo, "a\n", "base")
         git(repo, "tag", "base")
-        commit(repo, "a\n" + added, "change")
+        commit(repo, "a\n" + added, message)
         if in_repo is not None:
             (repo / ".git" / "wz-nda-terms.txt").write_text(in_repo, encoding="utf-8")
         home = Path(tmp) / "home"
@@ -142,6 +143,25 @@ def scan_item(terms: str, base: str, branch: str, item: str) -> tuple[int, str]:
         run = subprocess.run(["bash", "-c", script, "_", str(REFS), str(SCAN)],
                              cwd=repo, env={"PATH": "/usr/bin:/bin", "HOME": tmp, "WZ_NDA_TERMS": str(listing)},
                              capture_output=True, text=True)
+        return run.returncode, run.stdout + run.stderr
+
+
+def scan_range(terms: str, rng: str) -> tuple[int, str]:
+    """`wz_nda_scan <rng>` over a two-commit repository whose second commit adds a term,
+    for a range git may not be able to read."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp) / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        commit(repo, "a\n", "base")
+        git(repo, "tag", "base")
+        commit(repo, "a\nhas secretword here\n", "about secretword")
+        listing = Path(tmp) / "terms.txt"
+        listing.write_text(terms, encoding="utf-8")
+        run = subprocess.run(
+            ["bash", "-c", 'source "$1" && wz_nda_scan "$2"', "_", str(SCAN), rng],
+            cwd=repo, env={"PATH": "/usr/bin:/bin", "HOME": tmp, "WZ_NDA_TERMS": str(listing)},
+            capture_output=True, text=True)
         return run.returncode, run.stdout + run.stderr
 
 
@@ -188,16 +208,39 @@ def main() -> int:
     expect("shape: glued prefix passes", scan(shape, "a\n", "a\nXTKT-12 is not one\n"), 0)
     expect("shape: other prefix passes", scan(shape, "a\n", "a\nABC-1234\n"), 0)
 
-    # Where the list is found. An integrator account receives it in its home (the fleet
-    # registry's hook_files); the repository's own list wins where both exist; neither is
-    # the refusal, and it names both places. The control: the home list is read at all.
+    # Where the lists are found. An integrator account receives one in its home (the fleet
+    # registry's hook_files) and its clone may keep another in `.git/`: the scan reads every
+    # list there is and matches the terms of all of them, so neither list can take a term out
+    # of the other's, not by lacking it and not by declaring itself empty. Neither list is the
+    # refusal, and it names both places. The control: the home list is read at all.
+    other = "otherword\n"
     expect("home list blocks", scan_located(None, word, "has secretword here\n"), 1, "BLOCKED")
-    expect("repo list wins over the home list",
-           scan_located("!acknowledged-empty\n", word, "has secretword here\n"), 0)
+    expect("home list blocks a message in a clone with no list",
+           scan_located(None, word, "plain\n", message="about secretword"), 1, "commit message")
+    expect("a declared-empty repo list does not hide the home list's term",
+           scan_located("!acknowledged-empty\n", word, "has secretword here\n"), 1, "BLOCKED")
+    expect("a repo list lacking the home list's term still blocks",
+           scan_located(other, word, "has secretword here\n"), 1, "BLOCKED")
+    expect("a repo list lacking the home list's term still blocks a message",
+           scan_located(other, word, "plain\n", message="about secretword"), 1, "commit message")
     expect("repo list blocks beside a home list",
            scan_located(word, "!acknowledged-empty\n", "has secretword here\n"), 1, "BLOCKED")
+    expect("both lists declared empty pass",
+           scan_located("!acknowledged-empty\n", "!acknowledged-empty\n", "plain\n"), 0,
+           "DECLARED EMPTY")
     expect("no list refuses and names the home place",
            scan_located(None, None, "plain\n"), 2, ".config/watching-zenoh/nda-terms.txt")
+    # What the verdict read is said with it, each list by where it was found and its count,
+    # and never by its path or a digest, which a public log could carry.
+    both = scan_located(other, word, "plain\n")
+    expect("the clean line names the lists it read", both, 0, "lists: git 1 term(s), home 1 term(s)")
+    if "sha256" in both[1] or "nda-terms.txt" in both[1]:
+        FAILURES.append(f"a clean line names a list's path or digest\n{both[1]}")
+
+    # A range git cannot read gives no diff and no messages, which reads as clean: refused.
+    expect("a range git cannot read refuses",
+           scan_range(word, "base.." + "0" * 39 + "1"), 2, "cannot read the range")
+    expect("a readable range still blocks", scan_range(word, "base..HEAD"), 1, "BLOCKED")
 
     # A diff that only DELETES the vocabulary is a scrub and must go through.
     expect("deleting an id passes", scan(shape, "a\nsee TKT-1234\n", "a\nsee the round\n"), 0)
@@ -257,7 +300,7 @@ def main() -> int:
     expect("bad pattern among good refuses", scan(word + "re:(\n", "a\n", "a\nb\n"), 2, "not a valid")
 
     # The list itself: absent refuses, declared-empty passes -- as before.
-    expect("declared empty passes", scan("!acknowledged-empty\n", "a\n", "a\nTKT-1\n"), 0)
+    expect("declared empty passes", scan("!acknowledged-empty\n", "a\n", "a\nTKT-1\n"), 0, "DECLARED EMPTY")
     expect("comments only refuses", scan("# nothing\n", "a\n", "a\nb\n"), 2)
 
     # The message door the commit-msg hook calls, so the refusal comes at commit

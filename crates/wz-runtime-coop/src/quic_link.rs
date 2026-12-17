@@ -341,6 +341,13 @@ where
 
     const IPV6: bool = S::IPV6;
 
+    // The links of the stack beneath, and its groups, are this stack's.
+    #[cfg(feature = "fragment-pacing")]
+    const DATAGRAMS_HOLD: bool = S::DATAGRAMS_HOLD;
+
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = S::GROUPS_HOLD;
+
     // A name is resolved by the network the stack's IP links are opened on, a `quic/` one's too.
     const RESOLVES: bool = S::RESOLVES;
 
@@ -413,6 +420,10 @@ where
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         self.links.dial_in_flight(in_flight);
+    }
+
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        self.links.hold_dials_to(wait_ms);
     }
 
     // The stack's own stream links and those of the links it wraps are told alike.

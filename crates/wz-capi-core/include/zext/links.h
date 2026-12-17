@@ -95,17 +95,37 @@ typedef uint8_t zext_link_role_t;
 /* ================================================ the links an entity may use
  *
  * A set of the session's links, one bit per slot: bit n names slot n. The
- * library numbers the links: the link the session dialled is slot 0, the port
- * in row n of the list the session listens on is slot n + 1 (the links that
- * port takes share it), and the multicast group in row k of the list of
- * groups the session joins is slot 32 + k. A link no slot names (a port past
- * row 30, a group past row 31) is used by an entity that states no set only.
- * The 64 slots are fixed: a set of more links is a new type with functions of
- * its own, as a stream's slot rows are, and this one keeps its size and
- * meaning. */
+ * library numbers the links by the row they came from, the kind of a link
+ * read off its slot: the link to the endpoint in row r of the list the
+ * session connects to is ZEXT_LINK_SLOT_DIAL(r), whichever row of the list a
+ * walk of it reached; the port in row n of the list the session listens on is
+ * ZEXT_LINK_SLOT_LISTENER(n) (the links that port takes share it); and the
+ * multicast group in row k of the list of groups the session joins is
+ * ZEXT_LINK_SLOT_GROUP(k). Each kind's slots are as many as the build's limit
+ * on its rows (MAX_STATIC_CONNECT, MAX_ADMIN_LOCATORS, MAX_SESSION_GROUPS),
+ * one kind after the other from slot 0, so a program names a slot by these
+ * macros and never by its number, which moves with the limits. A link no slot
+ * names (a row past its kind's limit, a link to an endpoint of no row) is used
+ * by an entity that states no set only. The 64 slots are fixed: a set of more
+ * links is a new type with functions of its own, as a stream's slot rows are,
+ * and this one keeps its size and meaning. The macros read the limits a
+ * rendered zenoh-pico config.h states (ZEXT_LIMIT_*).
+ * Since revision @abi-revision(link-slot-rows): the slots by row and the
+ * macros; before it the dialled links shared slot 0, a port was slot n + 1
+ * and a group slot 32 + k. */
 typedef struct zext_link_set_t {
   uint64_t slots;
 } zext_link_set_t;
+
+#if defined(ZEXT_LIMIT_MAX_STATIC_CONNECT) && defined(ZEXT_LIMIT_MAX_ADMIN_LOCATORS)
+/* The slot of connect row r, of listen row n and of group k, as above. */
+#define ZEXT_LINK_SLOT_DIAL(r) ((uint8_t)(r))
+#define ZEXT_LINK_SLOT_LISTENER(n) \
+  ((uint8_t)(ZEXT_LIMIT_MAX_STATIC_CONNECT + (n)))
+#define ZEXT_LINK_SLOT_GROUP(k)                                            \
+  ((uint8_t)(ZEXT_LIMIT_MAX_STATIC_CONNECT + ZEXT_LIMIT_MAX_ADMIN_LOCATORS + \
+             (k)))
+#endif
 
 /* Write into out the set of the count slots slots names; a slot named twice
  * is named once. Z_OK; ZEXT_ERR_NULL for a NULL out, or a NULL slots with a
@@ -262,46 +282,59 @@ zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
 
 /* ================================================ a config's table of sets
  *
- * A table of a config that gives an entity its set when the call that
- * declares it states none (its upstream call, or a function whose options
- * state no set): the set of the FIRST row whose key expression includes the
- * entity's key; no such row leaves it with none. A publisher, a subscriber, a
- * queryable, a querier, a liveliness token and a liveliness subscriber; a put,
- * a get and a key expression declaration state their own sets.
+ * A table of a config that numbers sets of links, which the entities of its
+ * closed key set (zext_config_set_key_set) name: set n, from 1, is sets[n - 1],
+ * and an entity's row names its set by that number in
+ * zext_key_set_entity_t::link_set, 0 naming none. The set is a property of the
+ * entity, not of its key: a publisher on a pattern and a publisher on a key the
+ * pattern includes are two rows of the key set and keep sets of their own. An
+ * entity declared by a call that states no set (its upstream call, or a
+ * function whose options state no set) takes the set its own row names, the
+ * row of its kind on exactly its key; an entity whose row names none, and one
+ * the key set does not declare, is declared on every link, as zenoh-pico
+ * declares it. A publisher, a subscriber, a queryable, a querier and a
+ * liveliness token; a liveliness subscriber, which no row of a key set
+ * declares, a put, a get and a key expression declaration state their own
+ * sets. An advanced publisher and an advanced subscriber take their own row's
+ * set, and each part of them takes it too.
  *
- * The rows are borrowed, not copied: they stay readable and unchanged in the
+ * The sets are borrowed, not copied: they stay readable and unchanged in the
  * program's memory while the config or a session opened from it stands (a
  * static const array). A count of 0 takes the table back; a second call
- * replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL rows with a
- * count, or a NULL key; Z_EINVAL for a key that is not a canonical key
- * expression, a set that names no slot and a reserved member set. A refused
- * call leaves the config as it was. z_open refuses with
- * ZEXT_ERR_CONFIG_INVALID_VALUE a config with rows whose session resolves
- * entity-link-restriction off.
+ * replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config or a NULL sets
+ * with a count; Z_EINVAL for a set that names no slot and for more than 255
+ * sets. A refused call leaves the config as it was. z_open refuses with
+ * ZEXT_ERR_CONFIG_INVALID_VALUE a config whose session resolves
+ * entity-link-restriction off and that states sets or an entity naming one, a
+ * config with an entity naming a set past its table, and a config with sets
+ * and no closed key set.
  *
- * The config's document may state the same rows (zext_config_apply_document, in a
- * build with the config-document capability) as zext/entity-links, a list of
- * { key, links } whose links are the slots of the set as whole numbers:
- * { key: "lab/rig", links: [0, 2] }. A row this call would refuse, a slot past
- * 63 or named twice refuse the document. The config owns the rows it reads;
- * rows this call lends replace them, as a function's statement replaces the
- * document's, and z_open refuses the document's rows under the policy off as
- * it refuses lent ones.
+ * The config's document may state the same sets (zext_config_apply_document,
+ * in a build with the config-document capability) as zext/link-sets, a list of
+ * { links } whose links are the slots of the set as whole numbers, numbered in
+ * the list's order: [ { links: [0, 2] }, { links: [1] } ]. A set this call
+ * would refuse, a slot past 63 or named twice refuse the document. The config
+ * owns the sets it reads; sets this call lends replace them, as a function's
+ * statement replaces the document's, and z_open judges the document's sets as
+ * it judges lent ones.
+ *
+ * In a build with the named-link-sets capability (since revision
+ * @abi-revision(named-link-sets)) a set of zext/link-sets may name group rows
+ * by their ids, { groups: ["cell", "site"] }, beside its links or in their
+ * place, and bear a name no other set bears, { name: "near" }; both follow the
+ * rule of a link's name, and a set that names neither a slot nor a row, an id
+ * named twice or a name borne twice refuse the document. z_open reads each id
+ * as the slot of the group its row joins, in the order the session joins its
+ * groups (the group the listen key names, the rows of zext/groups, then the
+ * rows zext_config_group adds), and refuses with
+ * ZEXT_ERR_CONFIG_INVALID_VALUE a set that names an id no row has. A build
+ * without it refuses name and groups as members a set does not have.
+ * Since revision @abi-revision(entity-link-sets).
  * Requires: entity-link-table. Stable. */
-typedef struct zext_entity_links_row_t {
-  const char *keyexpr;
-#if UINTPTR_MAX == 0xFFFFFFFFu
-  uint32_t reserved_keyexpr; /* zero; keyexpr takes 8 bytes on every target */
-#endif
-  zext_link_set_t links;
-} zext_entity_links_row_t;
-
-/* Lend config the table of count rows at rows, as stated above: a count of 0
- * takes the table back, a second call replaces the first. */
 #if defined(ZEXT_FEATURE_ENTITY_LINK_TABLE) && ZEXT_FEATURE_ENTITY_LINK_TABLE == 1
 ZEXT_API z_result_t ZEXT_CALL
-zext_config_set_entity_links(z_loaned_config_t *config,
-                             const zext_entity_links_row_t *rows, size_t count);
+zext_config_set_link_sets(z_loaned_config_t *config,
+                          const zext_link_set_t *sets, size_t count);
 #endif
 
 /* ================================================ a config's table of peers
@@ -319,7 +352,7 @@ zext_config_set_entity_links(z_loaned_config_t *config,
  * A row: zid holds the node's zid in its first zid_len bytes (1 to 16, not all
  * zero), compared as the handshake reads it with the rest zero; slot is below
  * 64; reserved is zero. The rows are borrowed, not copied, as
- * zext_config_set_entity_links borrows its rows. A count of 0 takes the table
+ * zext_config_set_link_sets borrows its sets. A count of 0 takes the table
  * back; a second call replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config
  * or a NULL rows with a count; Z_EINVAL for a row as above that is not one, and
  * for two rows naming one node. A refused call leaves the config as it was.
@@ -620,7 +653,7 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * session joins, in this order, the group the listen key names, the rows of
  * zext/groups (a zext_config_group row with one's id in its place), the other
  * group entries of listen/endpoints, then the other zext_config_group rows;
- * the k-th of them takes the link slot 32 + k. The rows change nothing of
+ * the k-th of them takes the link slot ZEXT_LINK_SLOT_GROUP(k). The rows change nothing of
  * what the keys open: a session
  * that dials or listens joins its rows beside those links, and does not
  * forward between its groups.
@@ -820,14 +853,16 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
 /* Sized by the program: a program compiled before lost_frames sized it to
  * end at reserved, one compiled before messages_lost_this_life to end at
  * lost_frames, one compiled before dispatch_lost to end at
- * messages_lost_this_life, and the function writes no further than its
+ * messages_lost_this_life, one compiled before messages_lost_every_life to
+ * end at dispatch_lost, and the function writes no further than its
  * struct_size.
  * messages_lost_this_life counts the network messages the session accepted
  * for the link and did not put on the wire in the link's current life, for
  * any cause on its own side: every message of a frame the link did not write
  * or of a batch given up, one dropped for want of room, one sent in fragments
- * once. A link that comes back is a new link and starts at 0; a group's member
- * reports its group's link. */
+ * once. A link that comes back is a new link and starts at 0, and
+ * messages_lost_every_life goes on across the links one dial brought up; a
+ * group's member reports its group's link. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -846,6 +881,18 @@ typedef struct zext_link_facts_t {
                              link of the path reporting its path's lane;
                              ZEXT_DISPATCH_LOST_UNREAD for a link whose path
                              runs no dispatch task */
+  uint64_t messages_lost_every_life; /* since revision
+                                        @abi-revision(face-loss-lives):
+                                        messages_lost_this_life of this link
+                                        and of each link before it that the
+                                        same dial of the session brought up,
+                                        summed, saturating: a link dialled
+                                        again goes on from the count the one
+                                        before it ended at, an accepted link
+                                        counts its own life alone;
+                                        ZEXT_LINK_LOST_MESSAGES_UNREAD for a
+                                        count the session does not keep, a
+                                        group's member's among them */
 } zext_link_facts_t;
 
 /* Sized as zext_link_facts_t is: the base ends at accepted_synced. */
@@ -987,9 +1034,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_token_get_link_set_t)(
     const z_loaned_liveliness_token_t *token, zext_entity_links_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_keyexpr_get_link_set_t)(
     const z_loaned_keyexpr_t *keyexpr, zext_entity_links_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_entity_links_t)(
-    z_loaned_config_t *config, const zext_entity_links_row_t *rows,
-    size_t count);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_link_sets_t)(
+    z_loaned_config_t *config, const zext_link_set_t *sets, size_t count);
 typedef void (ZEXT_CALL *zext_pfn_link_settings_default_t)(
     zext_link_settings_t *settings);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_link_settings_t)(

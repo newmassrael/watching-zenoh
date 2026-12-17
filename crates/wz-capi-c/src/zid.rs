@@ -249,6 +249,7 @@ pub unsafe extern "C" fn z_closure_zid_drop(closure_: *mut z_moved_closure_zid_t
         drop z_owned_closure_zid_t,
         z_moved_closure_zid_t,
         z_internal_closure_zid_null,
+        z_internal_closure_zid_check,
         z_closure_zid_drop,
     );
     let _ = guarded(|| {
@@ -267,7 +268,7 @@ pub unsafe extern "C" fn z_closure_zid_drop(closure_: *mut z_moved_closure_zid_t
 pub unsafe extern "C" fn z_internal_closure_zid_check(this_: *const z_owned_closure_zid_t) -> bool {
     guard_val(false, || {
         // SAFETY: the caller's contract.
-        !this_.is_null() && unsafe { (*this_).call }.is_some()
+        unsafe { crate::abi::check_owned(this_) }
     })
 }
 

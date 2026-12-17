@@ -80,6 +80,10 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
     // the session's links' kind lends.
     type Transport = HostGroupTransport<S, L>;
 
+    // The host's group transport sleeps the time it is asked (`HostGroupTransport::hold_for`).
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = true;
+
     /// A group on the port of another the session joined, where the sockets tell no groups apart,
     /// is refused, and a buffer of the group's own the heap refuses is exhausted, before any
     /// socket is made; a group's own buffer reads the largest UDP payload whole where the session

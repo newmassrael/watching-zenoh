@@ -1101,6 +1101,150 @@ read again before it: it is worth doing only if the walk's lines still say so.
 carry `concurrent-reads`, so K1 moves none of them; the release library's own bytes are reported. K1
 is accepted where one Push a frame is received in no more than 3,450 instructions, measured as above.
 
+### 8.12 The receive's bodies on main, and the next one to delete
+
+Read 2026-12-17 from callgrind of `c37e188d8b`, the package of `host-peer-ext-admin`, 8 B, TCP, one
+key, `push-runs` on: 60,000 reads of one frame, of 3.33 and of 20 messages, less the idle run. Each
+function's own instructions; what grows with the messages is a message's, the rest a read's. A read
+brought one frame in these runs, so a read's and a frame's are told apart by the function, not by the
+runs. Net is a message's part and a twentieth of a read's.
+
+| part | a message | a read | net | its bodies, a read unless said |
+|---|---:|---:|---:|---|
+| the Push handed, in a stretch | 83 | 468 | 106.4 | `DirectSink::walk_lent` 83 a message and 402; `in_use` 29, `begin_repeat` 24, `entity_call_ended` 13 |
+| the callback | 86 | 3 | 86.1 | a message: `run_thin` 30, `PicoSample::hand` 29, `InCallback::call` 15, the body 6, the program's 3, the thread's word 3 |
+| whether the read stops for room | 25 | 0 | 25.0 | `Session::reads_stop_for_room` |
+| the bytes compared | 19 | 0 | 19.0 | `memcmp` |
+| the reader's pass | 1.3 | 418 | 22.3 | `lead_read` 400, the face's row 18 |
+| the face's turn | 0.9 | 397 | 20.8 | `walk` 280, `due_ms` 49, `send_answers_owed` 28, `holds_input` 25, `waits_for_buffer` 16 |
+| the link's receive | 0.4 | 378 | 19.3 | `receive` 246, its caller 57, the read and its system call 49, `claim` 19, `owes_held` 7 |
+| the wait | 0.9 | 291 | 15.5 | `poll_on` 155, `wait_ready` 82, `IdleWait::wait` 32, `poll` 22 |
+| the frame's head and gates | 0 | 284 | 14.2 | the unit's walk 232, its VLE 52 |
+| the clock, twice | 0 | 73 | 3.7 | |
+| the C library's cancellation points | 0.2 | 60 | 3.2 | |
+| the rest | 0.1 | 20 | 1.0 | |
+| **all** | **216.8** | **2,393** | **336.5** | |
+
+**The body to delete** is the asking of what a face owes, K3 of 8.11, which reaches further than it
+was drawn. The answer is the same for every message of a stream with no query, and it is asked at
+three places:
+
+| where | asks | counted |
+|---|---|---:|
+| between two Pushes of a run | `reads_stop_for_room`, out of line: 16 of its 25 save and restore registers for the walk of the kept Requests it does not take | 25 a message |
+| the face's turn, before its input and after | the marks of the replies and the Finals (`owes_of`, `finals_owed_at`) three times, `send_answers_owed` twice, the Requests kept twice, then the link's input, its buffer and its send half, and the facts written again | about 150 a read |
+| the reader's next pass | the facts just written, read again by `pass_on_kept` and by `kept_face`, with the face's row looked up twice | about 45 a read |
+
+The first is the largest body of the receive outside the program's callback, and it is a question a
+Push has no part in. The stop it asks for keeps room for the next Request and for the one refused
+Final a link's place holds (`docs/design/reader-stops-for-room.md`, "Where the read stops"). A Push
+takes neither. The walk asks the same before the first Push of a run and before the record after
+its last, so the run's own asking decides nothing a Request would see.
+
+**Step E1, built: a run asks no room.** The walk of the records is the one place that asks
+(`EventSink::takes_another`); `RepeatSink::take_repeats` is told of no stop. What changes is when a
+link that comes to owe under a run stops: at the run's end and not at the next Push, so at most one
+frame later. Deleted: the run's question of the
+room and of the Interest's answer, and the stop handed down to it. Estimated, not measured: 25 a
+message, so a per of about 192 and a net of about 311 in these runs. The images held against
+zenoh-pico name no `push-runs` and do not move.
+
+**Step E2, built: one word of what the face owes.** The face's mark (`owed::OwesMark`) holds a
+bit a debt: a refused Request's Final its place keeps (`FINAL`), replies held (`REPLIES`),
+declarations not told (`TOLD`, the declarations' lane), a Final left in its query's row (`ROW`)
+and Requests kept undispatched (`KEPT`). Who comes to owe sets its bit after it wrote the debt: the
+read that left a Final in a row (`DirectSink::mark_left_unsent`) or a turn of an answer that did
+(`Session::end_answer`), and the read that kept a Request. The sender of a place's answers takes
+`ROW` with the place held before it reads the rows and sets it again for a Final it leaves; the
+read clears `KEPT` and asks the store again after, so a Request another read of the face kept
+meanwhile sets it again. The walk reads the word once before its input and once after
+(`owed::Debts`); a record's stop and a Request's keep read it once each.
+
+Deleted by E2: `Session::owes_of` and `Session::finals_owed_at`, the plane's note of unsent
+Finals (`QueryPlane::unsent`, `note_unsent`, `unsent_noted`, `take_unsent_note`), which was the
+session's where the bit is the face's, the rows' own walk for the places owed
+(`FinalHolds::owed_place`, `FinalHolds::owes_at`) beside the walk of the marks, the store's
+question of the Requests kept in the walk (`KeptRequests::holds_at` twice a read) and
+`OwesMark::holds_final` as a question of its own. The second `send_answers_owed` stays: with no
+face marked it is one load of the count, and it sends what the step's own writes made room for.
+Estimated, not measured: 100 to 170 a read.
+
+**Tests of E2**: `owed::tests::a_final_left_in_a_row_is_owed_counted_once_and_taken_once` and
+`a_request_kept_is_no_answer_owed_and_is_cleared_once_none_is_held`, beside the room tests of the
+queries, which a Final left in its row and Requests kept are served by.
+
+**After them**, in order of what is left a read: the stretch's 468 (the kept sample copied for each
+stretch, 41; the delivery entered and left), the link's 378 (K4), the wait's 291, where `poll_on` and
+`wait_ready` turn the kept set into the system's form and back on every wait. E1 and E2 reach about
+305; the 300 the receive is held to needs one of these too.
+
+### 8.13 The stretch and the callback by source line, and the library's six times
+
+Read 2026-12-17 from the same callgrind files as 8.12 (`c37e188d8b`, the package of
+`host-peer-ext-admin`), each function's own instructions split by the source line they came from,
+inlined lines under the line of their own file. The library's are of the same tree, in the form the
+size gate holds (`pico-client-coop-nostd`), from the same runs as the second column of
+`docs/design/rx-route-table-1215.md`.
+
+**The Push handed in a stretch, 83 a message and 468 a read.** What a message pays, and whether it
+can be paid once a stretch:
+
+| a message | where | what | once a stretch |
+|---:|---|---|---|
+| 19 | `memcmp` | the kept Push's bytes before its payload, compared through the C library | no: each Push is known by its own bytes; a compare of the kept front as whole words, inline, pays the call's dispatch once |
+| 17 | integer helpers | the cursor and the length moved with overflow checks, and each Push's front sliced again (`rest.get(*read..)`) | yes: the stretch's bounds are read once and its Pushes walked by one cursor over the slice |
+| 10 | `PushRun`, `repeated_push` | the frame's reliability and priority compared again for each Push, and its payload's length read | the frame's two: yes, they are the frame's; the length: no |
+| 9 | `hand_stretch` | the session's end, the rows' moves, the let-goes owed (a sequentially consistent load) and the run's stop, asked after each Push | one word that each of them moves, read once a Push in their place: three loads become one |
+| 7 | `Session::reads_stop_for_room` and its closure | the run's question of room | deleted by E1 (8.12), with the 25 of its own body |
+| 7 | `hand_subscriber`, `column_route`, `PicoCallbacks::hand` | which hand the row's sink is (a column, a closure, a C call) matched for each Push | yes: the row is the stretch's, so its hand is |
+| 3 | `hand_stretch` | the sample's payload and its cell | no |
+| 30 | the rest | lines of no one owner: the slice compare's own 5, options, atomics' loads | |
+
+Of the 468 a read: the kept sample copied for the stretch (`RepeatedPush`'s `SampleRef`) 41, the
+first Push's search 34 and 43 of the file's own lines, the delivery entered and left
+(`Deliveries::hand`) 12, the call begun and ended on the row (`begin_repeat`,
+`entity_call_ended`) 20, and the pool's count of its buffers in use (`in_use`) 29, which walks each
+buffer's cell to count them: a count kept as buffers are taken and given back pays it once.
+
+**The callback, 86 a message.** Four bodies wrap the program's 3:
+
+| a message | body | what | once a stretch |
+|---:|---|---|---|
+| 30 | `InCallback::run_thin` | the thread marked inside a callback and unmarked (`callback_depth`), its word read through `pthread_self` and compared with the set's owner | yes: the callbacks of a stretch run one after another on the reader's thread, and nothing between them calls the program; the mark is set before the first and cleared after the last |
+| 29 | `PicoSample::hand` | the loaned sample built, its key buffer zeroed, its key, encoding and kind written | the payload only is the message's; the rest is the stretch's |
+| 15 | `InCallback::call` | the call's arguments handed to `run` | with the mark, once |
+| 6 | `catch` | the call guarded | with the mark, once |
+| 3 | `pthread_self` | | with the mark, once |
+
+What can be paid once a stretch is up to about 100 a message of the 181 the stretch and the callback
+take besides E1's: the mark and its wrapping (54), the sample's fixed fields and the closure's
+dispatch (25 of `PicoSample::hand`'s 29), the sink's hand (7), the frame's two fields (7), the four
+questions as one (6 of 9), and half the walk's bounds (8 of 17). Estimated from these lines, not
+measured: with E1's 32, a per near 85 and a net near 205 in these runs, at most.
+
+**The library, 2,014.7 net, is six times the package for one reason: it hands no Push as a run.**
+Its build names no `push-runs`, so each Push walks the whole record path, under the session's hold:
+
+| a message | the library | the package |
+|---|---:|---:|
+| the record decoded (`read_push`, `read_with`, `take_record_apart`, `lend_view`, the VLE) | 640 | 83, the stretch's walk |
+| the key resolved and the rows walked (`walk_chain_with`, `resolve_rows`, `next_row`, `reaches`, `place_of_id`, the key copied) | 347 | 0 |
+| the Push handed under the hold, its rows pinned, called and let go of (`hand_lent_push_held`, `pin_walk`, `call_pinned`, `pin_and_call`, the drops) | 665 | 0 |
+| the sample shown and noted, the payload copied (`show`, `note`, `memcpy`) | 209 | 0 |
+| the callback | 52 | 86 |
+| the bytes compared | 19 | 19 |
+| the run's question of room | 0 | 25 |
+| **all**, a message | **1,932** | **216.8** |
+| a read | 1,652 | 2,393 |
+
+The library's read is cheaper (one face, `pump`, no seat); its message is nine times dearer. What
+would bring it to the package's is `push-runs` in its form, which needs a read task beside the
+program's calls (`multi-thread`, which it has) and a face place or the send lock, and costs the
+image the run's bodies: that is a size question for the form's owner, not the receive's. Inside the
+record path, the three largest are one each per record and none of them per stretch: the decode, the
+key's resolution, and the pin of the rows, so the run is the structure that removes them, not a
+diet of each.
+
 ## 9. Documents it amends, and why
 
 Brought in line at D1.8: each section named below opens with a note of what this design replaced

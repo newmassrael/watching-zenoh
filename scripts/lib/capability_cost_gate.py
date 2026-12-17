@@ -619,8 +619,10 @@ REFUSAL_EXCLUDES = v0_body("wz_capi_coop::engine", "exclude_refusing")
 # The replay's turns before the lap and the paced turn were one transfer (D4.2, aade02ba9d): the
 # turn of a replay, the paced turn it ran and the initial Interest's Final it ended with. The
 # step-driven client and the session core keep a `replay_turn` of their own, so the definition is
-# read in the engine's crate alone.
-TURN_BODIES = v0_body("wz_capi_coop::engine", "tell_turn|replay_turn|end_initial_interest")
+# read in the engine's crate alone. The name `tell_turn` is no longer the removed turn's: it is the
+# counted form of the one walk of the rows (`replay::at_once`, `walk_rows` with the count a pace
+# reads, 84ff2104e7), a namesake and not a second body of the turn, so it is not among these.
+TURN_BODIES = v0_body("wz_capi_coop::engine", "replay_turn|end_initial_interest")
 # The telling of one declaration to one face and its retraction at one place, which the one walk
 # of the faces replaced (D4.1, b4709c13a0). The tokio engine keeps an `announce_on` of its own, so
 # the definition is read in the engine's crate alone.
@@ -684,7 +686,7 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     HELD_REPLY: Removed("pico-client-coop-query", r"\bfn\s+(?:reply|release)_held\b",
                         within="crates/wz-capi-port/src"),
     TURN_BODIES: Removed("pico-api-coop-nostd",
-                         r"\bfn\s+(?:tell_turn|replay_turn|end_initial_interest)\b",
+                         r"\bfn\s+(?:replay_turn|end_initial_interest)\b",
                          within="crates/wz-capi-coop/src"),
     ANNOUNCE_ON: Removed("pico-client-coop-nostd", r"\bfn\s+announce_on\b",
                          within="crates/wz-capi-coop/src"),
@@ -1313,7 +1315,10 @@ CASES: tuple[Case, ...] = (
     # drops the unwind tables). The dated notes above read the same client built with `std`, a form
     # the crate no longer has; its row went with it, and this case is the client's own ceiling row.
     # Its threading arm is stated (`single-thread`), so the host's locks are built in their form
-    # of one thread, as zenoh-pico's single-threaded build has no lock.
+    # of one thread, as zenoh-pico's single-threaded build has no lock. Every cooperative case
+    # states its arm, the one its zenoh-pico reference is built in (`Z_FEATURE_MULTI_THREAD` is on
+    # exactly with `multi-thread`, deploy/wz-config.toml): a case that states neither is built over
+    # the host's threaded locks, a contended path and a wait its reference has not.
     Case("pico-client-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so",
          "os-host,link-udp,link-tcp,single-thread",
          # 2026-11-28 -- set from its reading at `ce63a0f7bd` (GNU ld 2.42), 237,978 against
@@ -1382,7 +1387,9 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,680 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,159,413 hosted, +9,488 on one machine.
-         "os-host,link-udp,link-tcp,unstable-api", 1_172_500,
+         # Its threading arm is stated (`single-thread`), as pico-client-coop-nostd's is: the arm its
+         # zenoh-pico reference is built in, and the one whose doors it requires.
+         "os-host,link-udp,link-tcp,unstable-api,single-thread", 1_172_500,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1407,7 +1414,9 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,524 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,054,174 hosted, +9,592 on one machine.
-         "os-host,link-udp,link-tcp,locality-options-sub", 1_067_300,
+         # Its threading arm is stated (`single-thread`), as pico-client-coop-nostd's is: the arm its
+         # zenoh-pico reference is built in, and the one whose doors it requires.
+         "os-host,link-udp,link-tcp,locality-options-sub,single-thread", 1_067_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1430,7 +1439,9 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,572 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,229,265 hosted, +9,580 on one machine.
-         "os-host,link-udp,link-tcp,unstable-api,connectivity", 1_242_400,
+         # Its threading arm is stated (`single-thread`), as pico-client-coop-nostd's is: the arm its
+         # zenoh-pico reference is built in, and the one whose doors it requires.
+         "os-host,link-udp,link-tcp,unstable-api,connectivity,single-thread", 1_242_400,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, MULTICAST,
                  TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1454,7 +1465,9 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,429 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,420,192 hosted, +10,054 on one machine.
-         "os-host,link-udp,link-tcp,admin-space", 1_433_800,
+         # Its threading arm is stated (`single-thread`), as pico-client-coop-nostd's is: the arm its
+         # zenoh-pico reference is built in, and the one whose doors it requires.
+         "os-host,link-udp,link-tcp,admin-space,single-thread", 1_433_800,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1494,7 +1507,9 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,868 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,373,248 hosted, +10,300 on one machine.
-         "os-host,link-udp,link-tcp,query,queryable", 1_387_100,
+         # Its threading arm is stated (`single-thread`), as pico-client-coop-nostd's is: the arm its
+         # zenoh-pico reference is built in, and the one whose doors it requires.
+         "os-host,link-udp,link-tcp,query,queryable,single-thread", 1_387_100,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1525,7 +1540,9 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,304 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,389,476 hosted, +10,324 on one machine.
-         "os-host,link-udp,link-tcp,query,queryable,locality-options-query", 1_403_300,
+         # Its threading arm is stated (`single-thread`), as pico-client-coop-nostd's is: the arm its
+         # zenoh-pico reference is built in, and the one whose doors it requires.
+         "os-host,link-udp,link-tcp,query,queryable,locality-options-query,single-thread", 1_403_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1552,7 +1569,9 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,660 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,131,749 hosted, +9,444 on one machine.
-         "os-host,link-udp,link-tcp,scout", 1_144_700,
+         # Its threading arm is stated (`single-thread`), as pico-client-coop-nostd's is: the arm its
+         # zenoh-pico reference is built in, and the one whose doors it requires.
+         "os-host,link-udp,link-tcp,scout,single-thread", 1_144_700,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1581,7 +1600,9 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,788 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,195,275 hosted, +9,544 on one machine.
-         "os-host,link-udp,link-tcp,peer,scout", 1_208_400,
+         # Its threading arm is stated (`single-thread`), as pico-client-coop-nostd's is: the arm its
+         # zenoh-pico reference is built in, and the one whose doors it requires.
+         "os-host,link-udp,link-tcp,peer,scout,single-thread", 1_208_400,
          # The listening role without `accept-cookie`, as the zenoh-pico preset's peer listens:
          # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
@@ -4306,9 +4327,11 @@ def cmd_selftest() -> int:
            and config_rustflags(nostd, "aarch64-unknown-linux-gnu", linux_arm64)
            == ["-C", "force-unwind-tables=no", "-C", "panic=abort"]
            and config_linker(nostd, "x86_64-unknown-linux-gnu") is None)
-    expect("the configuration without std links a Windows library by the toolchain's own linker",
+    expect("the configuration without std links a Windows library by the toolchain's own linker, "
+           "with Control Flow Guard",
            all(config_rustflags(nostd, t, cfg)
-               == ["-C", "linker-flavor=lld-link", "-C", "panic=abort", "-C", NOSTD_LOOP_ALIGNMENT]
+               == ["-C", "linker-flavor=lld-link", "-C", "control-flow-guard=checks",
+                   "-C", "panic=abort", "-C", NOSTD_LOOP_ALIGNMENT]
                and config_linker(nostd, t) == "rust-lld"
                for t, cfg in ((win, windows_msvc), ("i686-pc-windows-msvc", windows_msvc_x86))))
 
@@ -4576,6 +4599,10 @@ def cmd_selftest() -> int:
            at_reference_level(f"a\n  {PICO_RELEASE_LEVEL}\n  {PICO_RELEASE_LEVEL}\n", "-Os")
            == "a\n  add_compile_options(-pipe -Os)\n  add_compile_options(-pipe -Os)\n"
            and moved_refused)
+    # A level no profile names is refused by argparse, whose words are held and read here rather
+    # than printed among the selftest's own.
+    with contextlib.redirect_stderr(io.StringIO()) as level_said:
+        level_refused = check_args(["g", "--measure", "--level", "9", "pico-client-coop-nostd"])
     expect("a level is measured of pico cases of a level's profile named, and graded or measured of no "
            "other",
            all(check_refusal(*asked) is not None for asked in (
@@ -4584,7 +4611,7 @@ def cmd_selftest() -> int:
                (True, ["pico-client-small"], None, "size"), (True, ["no-such-case"], None, None)))
            and check_refusal(True, ["pico-client-coop-nostd"], None, "size") is None
            and check_refusal(False, ["capic-client"], None, None) is None
-           and check_args(["g", "--measure", "--level", "9", "pico-client-coop-nostd"]) == 2
+           and level_refused == 2 and "invalid choice: '9'" in level_said.getvalue()
            and check_args(["g", "--measure", "--level", "size", "pico-client-coop-nostd"])
            == (True, ["pico-client-coop-nostd"], None, "size"))
     # A case that reads its features from a profile is planned only where the profile resolves
@@ -4856,7 +4883,7 @@ def cmd_selftest() -> int:
         (TRANSFER, "<wz_session_core::session_state::SessionState<wz_capi_coop::engine::CoopSession<"
                    "R, A, E, H>> as wz_capi_coop::engine::replay::Replays<L, C, A>>::transfer"),
         (REFUSAL_EXCLUDES, "wz_capi_coop::engine::replay::exclude_refusing::<F>"),
-        (TURN_BODIES, "<wz_capi_coop::engine::Session<L, C>>::tell_turn"),
+        (TURN_BODIES, "<wz_capi_coop::engine::Session<L, C>>::replay_turn"),
         (ANNOUNCE_ON, "wz_capi_coop::engine::replay::announce_on"),
         (RETRACT_AT, "<wz_capi_coop::engine::Session<L, C>>::retract_at"),
         (TELL_LAP, "wz_capi_coop::engine::replay::declared_at"),
@@ -4899,6 +4926,7 @@ def cmd_selftest() -> int:
                (GROUP_DECLARATION_ARMS, "<wz_capi_coop::engine::Session<L, C>>::ask_liveliness_subscriber"),
                (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_member"),
                (TURN_BODIES, "<wz_session_core::step_client::StepClient<C>>::replay_turn"),
+               (TURN_BODIES, "wz_capi_coop::engine::replay::at_once::tell_turn::<L, C, Abi>"),
                (ANNOUNCE_ON, "wz_runtime_tokio::faces::announce_on"),
                (FAN_OUT, "<wz_capi_coop::engine::Session<L, C, A>>::fan_out"),
                (DOOR_CLOSURE_WAIT, "<wz_capi_pico::ffi::OpenClosures>::wait_some"))))

@@ -427,15 +427,21 @@ fn start() -> Running {
     {
         fail("the node could not listen on its tcp port");
     }
-    let dial = LwipTcpDial::new(link, &STORAGE.connections).with_service(service);
+    let policy = resolve_policy();
+    let dial = LwipTcpDial::new(link, &STORAGE.connections)
+        .with_service(service)
+        .keeping_alive(policy.tcp_keepalive());
     let stack: Stack = Stack::new(
         core::net::IpAddr::from(ADDRESS),
         &STORAGE.rx,
         &STORAGE.tx,
         dial,
     );
-    let acceptor =
-        stack.acceptor(LwipTcpListen::new(link, &STORAGE.listener).with_service(service));
+    let acceptor = stack.acceptor(
+        LwipTcpListen::new(link, &STORAGE.listener)
+            .with_service(service)
+            .keeping_alive(policy.tcp_keepalive()),
+    );
 
     let Some(host) = STORAGE.run.put(|| {
         SessionHost::new(
@@ -448,7 +454,6 @@ fn start() -> Running {
         fail("the node's arena was used before");
     };
     let host: &'static Host = host;
-    let policy = resolve_policy();
     let Some(factory) = STORAGE.run.put(|| {
         RefCell::new(Factory {
             key,

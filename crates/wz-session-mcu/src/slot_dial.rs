@@ -258,13 +258,16 @@ where
     F: SessionFactory<C, T::Driver>,
 {
     /// A dialler over `host`, whose sockets `bind` opens, making its sessions through `factory`
-    /// with the handshake deadlines `timeouts`.
+    /// with the handshake deadlines `timeouts`; a stream dial `bind` makes in its call is held to
+    /// the time those give a link to open.
     pub fn new(
         host: &'a SessionHost<C, T, F::Entropy, S, P>,
-        bind: B,
+        mut bind: B,
         factory: &'a RefCell<F>,
         timeouts: SessionTimeouts,
     ) -> Self {
+        // A stream dial made in the call waits no longer than the session would for its link.
+        bind.hold_dials_to(timeouts.link_open_ms);
         Self {
             host,
             bind,

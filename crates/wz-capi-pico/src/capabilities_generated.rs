@@ -172,6 +172,11 @@ capabilities! {
     167 "task-deadlines"
     168 "reconnect-pace"
     169 "peer-close-final"
+    170 "link-takeover"
+    171 "named-link-sets"
+    172 "link-dtls"
+    173 "link-tls-psk"
+    174 "congestion-control-check"
 }
 
 retired_capabilities! {

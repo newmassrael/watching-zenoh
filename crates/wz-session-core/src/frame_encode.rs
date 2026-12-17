@@ -1642,14 +1642,16 @@ pub fn write_fragment_head(
     drop_marker: bool,
     ext_qos: Option<Priority>,
 ) -> Result<(), CodecError> {
-    write_fragment_head_to(
+    // Laid out over the session's one sink and stored by its one store: a buffer that hands out
+    // no window (a count of the transmit buffer) is written in turn.
+    crate::lent_layout::store_tx(
         &mut TxSink::new(buf),
-        sn,
-        reliable,
-        more,
-        first,
-        drop_marker,
-        ext_qos,
+        true,
+        &|out: &mut crate::lent_layout::Layout<'_>| {
+            let Ok(()) =
+                write_fragment_head_to(out, sn, reliable, more, first, drop_marker, ext_qos);
+            Ok(())
+        },
     )
 }
 

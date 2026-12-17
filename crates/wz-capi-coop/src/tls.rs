@@ -34,12 +34,23 @@ use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsList
 use wz_runtime_coop::ClockSource;
 use wz_session_core::transport_refusal::LinkOpenError;
 
+// The `dtls/` link, of Mbed TLS's datagram sessions under its endpoint's pre-shared key.
+#[cfg(feature = "link-dtls")]
+pub mod dtls;
 #[cfg(feature = "tls-mbedtls")]
 mod mbedtls;
 #[cfg(feature = "tls-mbedtls")]
 pub use mbedtls::{
     place_arena, provide_arena, release_arena, ArenaRefused, ArenaSource, MbedTls, HOST_ARENA,
 };
+/// The base64 decoder of the Mbed TLS the channel runs, for the edge that reads a config's
+/// base64-wrapped material: a build with this channel carries no other.
+#[cfg(feature = "tls-mbedtls")]
+pub use wz_tls_mbedtls::channel::decode_base64;
+/// The SHA-256 of the Mbed TLS the channel runs, which a session's cookie key is drawn with
+/// (`CookieKey::draw_hashed_by`): a build with this channel carries no other compression for it.
+#[cfg(feature = "tls-mbedtls")]
+pub use wz_tls_mbedtls::sha256::sha256_two;
 #[cfg(feature = "tls-rustls")]
 mod rustls;
 #[cfg(feature = "tls-rustls")]
@@ -149,6 +160,17 @@ pub trait HostChannel: 'static {
         verify_name: bool,
     ) -> Result<Self::Policy, ChannelError<Self>>;
 
+    /// The policy whose two ends prove the pre-shared key `key`, named by `identity`, in place of
+    /// certificates (RFC 4279), its key made once for each distinct pair and lent for the program.
+    /// A library with no such key exchange refuses it, as the default does: rustls has none.
+    #[cfg(feature = "link-tls-psk")]
+    fn psk(key: &[u8], identity: &[u8]) -> Result<Self::Policy, ChannelError<Self>> {
+        let _ = (key, identity);
+        Err(HostTlsError::Config(
+            "this secure channel has no pre-shared key exchange",
+        ))
+    }
+
     /// State the time of a dial or an accept about to verify a chain against `roots`.
     fn state_the_time(roots: &'static Self::Roots);
 
@@ -210,8 +232,9 @@ type RoleDial<D, H> = TlsDial<D, <H as HostChannel>::Policy>;
 /// The roots of the channel `H`, lent for the program.
 type RootsOf<H> = &'static <H as HostChannel>::Roots;
 
-/// A dialer's half of the channel and the roots it verifies the server against.
-type OwnDial<D, H> = (RoleDial<D, H>, RootsOf<H>);
+/// A dialer's half of the channel and the roots it verifies the server against: none for a dial
+/// of a pre-shared key, which verifies no chain.
+type OwnDial<D, H> = (RoleDial<D, H>, Option<RootsOf<H>>);
 
 /// The dial a config states and the roots it verifies against, each `None` without roots.
 type DialHalf<D, H> = (Option<RoleDial<D, H>>, Option<RootsOf<H>>);
@@ -222,8 +245,8 @@ struct EndpointDial<D, H: HostChannel> {
     row: usize,
     /// The endpoint's text as the engine is handed it.
     endpoint: String,
-    /// The dial its material makes: `None` when that material has no roots, so the dial is
-    /// refused as the session's is.
+    /// The dial its material makes: `None` when that material has neither roots nor a pre-shared
+    /// key, so the dial is refused as the session's is.
     dial: Option<OwnDial<D, H>>,
 }
 
@@ -296,6 +319,10 @@ type HeldDial<'a, D, H> = (&'a RoleDial<D, H>, Option<RootsOf<H>>);
 
 /// Whether `config` states any material the library has to be started for.
 fn has_material(config: &CapiTlsConfig) -> bool {
+    #[cfg(feature = "link-tls-psk")]
+    if config.psk.get().is_some() {
+        return true;
+    }
     config.root_ca_pem.is_some()
         || config.listen_cert_pem.is_some()
         || config.listen_key_pem.is_some()
@@ -390,16 +417,23 @@ where
     ) -> Result<Self, ChannelError<H>> {
         let mut made = Self::from_config(inner.clone(), &tls.session, accept_timeout_ms, clock)?;
         for own in &tls.endpoints {
+            // A `dtls/` endpoint's key is its own link's (`dtls::HostDtls`): no `tls/` dial or
+            // listener takes it, as none of another scheme's address would.
+            #[cfg(feature = "link-dtls")]
+            if dtls::is_dtls(&own.endpoint) {
+                continue;
+            }
             if has_material(&own.tls) {
                 ensure_started::<H>()?;
             }
             match own.role {
                 TlsRole::Dial => {
                     // An endpoint with no roots has no dial, as a session without them has none:
-                    // its dial is refused, never made with another endpoint's roots.
+                    // its dial is refused, never made with another endpoint's roots. One of a
+                    // pre-shared key has a dial and no roots.
                     let dial = match Self::dial_of(inner.clone(), &own.tls)? {
-                        (Some(dial), Some(roots)) => Some((dial, roots)),
-                        _ => None,
+                        (Some(dial), roots) => Some((dial, roots)),
+                        (None, _) => None,
                     };
                     made.own_dials.push(EndpointDial {
                         row: own.row,
@@ -422,6 +456,13 @@ where
 
     /// The dial `config` states and the roots it verifies against; none without roots.
     fn dial_of(inner: D, config: &CapiTlsConfig) -> Result<DialHalf<D, H>, ChannelError<H>> {
+        // A pre-shared key is the whole of the link's material: no chain is verified or
+        // presented, so no roots are asked for.
+        #[cfg(feature = "link-tls-psk")]
+        if let Some(psk) = config.psk.get() {
+            let dial = TlsDial::new(inner, H::psk(&psk.key, &psk.identity)?);
+            return Ok((Some(dial), None));
+        }
         let mutual = config.require_client_auth;
 
         // The dial verifies the server against the roots the config names, or the library's own
@@ -457,6 +498,16 @@ where
         accept_timeout_ms: u64,
         clock: &C,
     ) -> Result<Option<OwnListen<D, C, H>>, ChannelError<H>> {
+        // A listener of a pre-shared key presents no chain and verifies none.
+        #[cfg(feature = "link-tls-psk")]
+        if let Some(psk) = config.psk.get() {
+            let dial =
+                TlsDial::new(inner, H::psk(&psk.key, &psk.identity)?).with_accept(ClockedAccept {
+                    clock: clock.clone(),
+                    timeout_ms: accept_timeout_ms,
+                });
+            return Ok(Some((dial, None)));
+        }
         let mutual = config.require_client_auth;
 
         // The listen presents the `listen_*` pair; under mutual TLS it also requires a client
@@ -497,7 +548,7 @@ where
     fn material_of(&self, peer: DialPeer<'_>) -> Result<HeldDial<'_, D, H>, LinkOpenError> {
         if let Some(own) = self.own_dials.iter().find(|own| own.is_of(peer)) {
             let (dial, roots) = own.dial.as_ref().ok_or(LinkOpenError::Unsupported)?;
-            return Ok((dial, Some(*roots)));
+            return Ok((dial, *roots));
         }
         let dialer = self.dialer.as_ref().ok_or(LinkOpenError::Unsupported)?;
         Ok((dialer, self.dial_roots))
@@ -540,6 +591,17 @@ where
         let (dialer, roots) = self.material_of(peer)?;
         state_the_time::<H>(roots);
         dialer.dial_for(to, peer)
+    }
+
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<Self::Stream, LinkOpenError> {
+        let (dialer, roots) = self.material_of(peer)?;
+        state_the_time::<H>(roots);
+        dialer.dial_within_for(to, peer, wait_ms)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {

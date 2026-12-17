@@ -58,8 +58,30 @@ pub(crate) fn publication_of(
 }
 
 /// The Request of id `rid` that carries what `push` carries, a Put or a Del, written as a sender
-/// that asks its publication be answered writes it: what a test hands a node.
-#[cfg(all(test, feature = "alloc"))]
+/// that asks its publication be answered writes it: what a test hands a node. Compiled where a
+/// test hands one, in the tests of `pubsub` or of `slot_observer`, under each module's own
+/// conditions on top of this module's.
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "pubsub-put",
+    any(
+        all(
+            feature = "codec-response-final",
+            feature = "pubsub-delete",
+            feature = "pubsub-attachment",
+            feature = "pubsub-timestamp"
+        ),
+        all(
+            feature = "codec-frame",
+            any(feature = "session-unicast", wz_group_frames),
+            feature = "declare-subscriber",
+            feature = "rx-push",
+            feature = "storage-profile"
+        )
+    )
+))]
 pub(crate) fn request_of(
     rid: crate::wire_id::RequestId,
     push: crate::wire::PushOwned,

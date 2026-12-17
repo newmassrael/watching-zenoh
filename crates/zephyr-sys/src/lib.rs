@@ -77,6 +77,9 @@ pub mod socket {
     /// `ZSOCK_SO_KEEPALIVE`, at level [`SOL_SOCKET`]: probe a connection while it idles. The
     /// image takes it only with `CONFIG_NET_TCP_KEEPALIVE`.
     pub const SO_KEEPALIVE: c_int = 9;
+    /// `ZSOCK_SO_ERROR`, at level [`SOL_SOCKET`]: read (and clear) the error a socket's last
+    /// call left under way ended with, the end of a connect begun without waiting.
+    pub const SO_ERROR: c_int = 4;
     /// `ZSOCK_TCP_NODELAY`, at level [`IPPROTO_TCP`]: send a segment without
     /// waiting to join it with the next write.
     pub const TCP_NODELAY: c_int = 1;
@@ -285,6 +288,8 @@ pub mod errno {
     pub const ENOBUFS: c_int = 105;
     /// `EMSGSIZE`: a message longer than the socket sends in one.
     pub const EMSGSIZE: c_int = 122;
+    /// `EINPROGRESS`: a connect on a socket that does not wait was begun and goes on.
+    pub const EINPROGRESS: c_int = 119;
 }
 
 use core::ffi::c_void;

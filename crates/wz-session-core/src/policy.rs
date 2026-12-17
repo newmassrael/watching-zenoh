@@ -298,6 +298,32 @@ const fn same(a: &str, b: &str) -> bool {
     true
 }
 
+/// A select of the generated walk [`SessionPolicy::select_original_values`]: where it lands a policy.
+#[cfg(test)]
+pub(crate) type Select<P> =
+    fn(&mut SessionPolicy, P) -> Result<(), crate::policy_binding::OutsideDomain<P>>;
+
+/// What [`SessionPolicy::select_original_values`] asks of each policy it walks: the value to
+/// select of it.
+#[cfg(test)]
+pub(crate) trait OriginalPick {
+    /// The value of `P` to select, where `stated` is whether the build's environment states the
+    /// policy (its `STATED`).
+    fn pick<P: crate::policy_binding::PolicyValue>(&mut self, stated: bool) -> P;
+
+    /// Selects in `policy`, through `select`, the value [`Self::pick`] gives `P`; `Err` names the
+    /// policy where the build's domain does not hold it.
+    fn select<P: crate::policy_binding::PolicyValue>(
+        &mut self,
+        policy: &mut SessionPolicy,
+        select: Select<P>,
+        stated: bool,
+    ) -> Result<(), &'static str> {
+        let value = self.pick::<P>(stated);
+        select(policy, value).map_err(|_| P::POLICY)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,16 +525,15 @@ mod tests {
     #[test]
     fn selecting_one_policy_leaves_the_others_at_their_build_default() {
         let mut policy = SessionPolicy::defaults();
-        let other = if LinkTieOrder::DEFAULT == LinkTieOrder::ZidNumber {
-            LinkTieOrder::ZidBytes
-        } else {
-            LinkTieOrder::ZidNumber
+        let other = match CrossingLinks::DEFAULT {
+            CrossingLinks::TieByZid => CrossingLinks::KeepEach,
+            CrossingLinks::KeepEach => CrossingLinks::TieByZid,
         };
-        if policy.select_link_tie_order(other).is_err() || LinkTieOrder::DOMAIN.is_singleton() {
-            // The build allows one order: there is no other to select.
+        if policy.select_crossing_links(other).is_err() || CrossingLinks::DOMAIN.is_singleton() {
+            // The build allows one value: there is no other to select.
             return;
         }
-        assert_eq!(policy.link_tie_order(), other);
+        assert_eq!(policy.crossing_links(), other);
         assert_ne!(policy, SessionPolicy::defaults());
         assert_eq!(policy.sn_resolution(), SnResolution::DEFAULT);
         assert_eq!(policy.multicast_loopback(), MulticastLoopback::DEFAULT);
@@ -695,6 +720,28 @@ mod tests {
         carried!(
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"
+        );
+        carried!(CongestionControlCheck, "carries-congestion-control-check");
+        carried!(EntityLinkRestriction, "carries-switch-doors");
+        // A choice whose first value, `keep-held`, runs none of its capability's code.
+        let carried = cfg!(feature = "carries-link-takeover");
+        assert_eq!(
+            LinkTakeover::DOMAIN.contains(LinkTakeover::RetireHeld),
+            carried && LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::RetireHeld),
+            "carries-link-takeover: retire-held is admitted exactly where the build carries it"
+        );
+        assert_eq!(
+            LinkTakeover::DOMAIN.contains(LinkTakeover::KeepHeld),
+            !carried || LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::KeepHeld),
+            "carries-link-takeover: keep-held is the whole domain where the build does not carry it"
+        );
+        assert_eq!(
+            POLICIES
+                .iter()
+                .any(|entry| entry.id() == <LinkTakeover as PolicyValue>::POLICY),
+            carried,
+            "carries-link-takeover: a reader that names the policy by its id finds it exactly \
+             where the build carries it"
         );
     }
 
@@ -940,120 +987,17 @@ mod tests {
                 "{}: an expiry keeps the session as the original's does",
                 original.id()
             );
-            // The rest of the table's policies, each at the original's value where the build
-            // states none and its domain holds it: a leg with `policy-selection` opens zenoh's
-            // and zenoh-c's sessions with their local and interest values on.
+            // Every policy the table gives an original's own value, each at that value where the
+            // build states none and its domain holds it, walked from the declaration's rows: a leg
+            // with `policy-selection` opens zenoh's and zenoh-c's sessions with their local and
+            // interest values on.
+            let mut pick = OwnOrBuild {
+                original,
+                walked: std::vec::Vec::new(),
+            };
             let mut build = SessionPolicy::defaults();
             build
-                .select_handshake_cookie(value)
-                .expect("inside the domain");
-            build
-                .select_tx_expiry_keeps_session(keeps)
-                .expect("inside the domain");
-            build
-                .select_local_subscriber(own_or_build(original, LocalSubscriber::STATED))
-                .expect("inside the domain");
-            build
-                .select_local_queryable(own_or_build(original, LocalQueryable::STATED))
-                .expect("inside the domain");
-            build
-                .select_scout_wildcard_ask(own_or_build(original, ScoutWildcardAsk::STATED))
-                .expect("inside the domain");
-            build
-                .select_interest_future(own_or_build(original, InterestFuture::STATED))
-                .expect("inside the domain");
-            build
-                .select_interest_answer(own_or_build(original, InterestAnswer::STATED))
-                .expect("inside the domain");
-            build
-                .select_lookup_after_loss(own_or_build(original, LookupAfterLoss::STATED))
-                .expect("inside the domain");
-            build
-                .select_listen_in_background(own_or_build(original, ListenInBackground::STATED))
-                .expect("inside the domain");
-            build
-                .select_accept_pending_close(own_or_build(original, AcceptPendingClose::STATED))
-                .expect("inside the domain");
-            build
-                .select_tls_material_at_link(own_or_build(original, TlsMaterialAtLink::STATED))
-                .expect("inside the domain");
-            build
-                .select_tls_empty_roots_refused(own_or_build(
-                    original,
-                    TlsEmptyRootsRefused::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_link_admission(own_or_build(original, LinkAdmission::STATED))
-                .expect("inside the domain");
-            build
-                .select_concurrent_reads(own_or_build(original, ConcurrentReads::STATED))
-                .expect("inside the domain");
-            build
-                .select_querier_matching_includes(own_or_build(
-                    original,
-                    QuerierMatchingIncludes::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_declare_qos_ext(own_or_build(original, DeclareQosExt::STATED))
-                .expect("inside the domain");
-            build
-                .select_aggregate_filter_match(own_or_build(original, AggregateFilterMatch::STATED))
-                .expect("inside the domain");
-            build
-                .select_held_replies_at_deadline(own_or_build(
-                    original,
-                    HeldRepliesAtDeadline::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_redeclared_key_announce(own_or_build(
-                    original,
-                    RedeclaredKeyAnnounce::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_initial_push_interest_id(own_or_build(
-                    original,
-                    InitialPushInterestId::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_reply_err_key(own_or_build(original, ReplyErrKey::STATED))
-                .expect("inside the domain");
-            build
-                .select_retraction_naming(own_or_build(original, RetractionNaming::STATED))
-                .expect("inside the domain");
-            build
-                .select_entity_key_declaration(own_or_build(original, EntityKeyDeclaration::STATED))
-                .expect("inside the domain");
-            build
-                .select_link_refusal(own_or_build(original, LinkRefusal::STATED))
-                .expect("inside the domain");
-            build
-                .select_establishment_failure(own_or_build(original, EstablishmentFailure::STATED))
-                .expect("inside the domain");
-            build
-                .select_multicast_link_requires_iface(own_or_build(
-                    original,
-                    MulticastLinkRequiresIface::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_handshake_sieve(own_or_build(original, HandshakeSieve::STATED))
-                .expect("inside the domain");
-            build
-                .select_crossing_links(own_or_build(original, CrossingLinks::STATED))
-                .expect("inside the domain");
-            build
-                .select_group_tx_coalesce(own_or_build(original, GroupTxCoalesce::STATED))
-                .expect("inside the domain");
-            build
-                .select_held_publish_drop(own_or_build(original, HeldPublishDrop::STATED))
-                .expect("inside the domain");
-            build
-                .select_lease_expiry(own_or_build(original, LeaseExpiry::STATED))
+                .select_original_values(&mut pick)
                 .expect("inside the domain");
             assert_eq!(
                 opened,
@@ -1061,50 +1005,29 @@ mod tests {
                 "{}: every other policy is the build's",
                 original.id()
             );
+            // A policy the table gives an original's own value that the walk does not select
+            // would read as `of_original` dropping it.
+            for (policy, of, _) in ORIGINAL_DEFAULTS {
+                assert!(
+                    pick.walked.contains(policy),
+                    "{policy} of {}: an original's value the walk does not select",
+                    of.id()
+                );
+            }
         }
-        // A policy the table gives an original's own value that the snapshot above does not
-        // select would read as `of_original` dropping it.
-        for (policy, original, _) in ORIGINAL_DEFAULTS {
-            assert!(
-                [
-                    "handshake-cookie",
-                    "tx-expiry-keeps-session",
-                    "local-subscriber",
-                    "local-queryable",
-                    "scout-wildcard-ask",
-                    "interest-future",
-                    "interest-answer",
-                    "lookup-after-loss",
-                    "listen-in-background",
-                    "accept-pending-close",
-                    "tls-material-at-link",
-                    "tls-empty-roots-refused",
-                    "link-admission",
-                    "concurrent-reads",
-                    "querier-matching-includes",
-                    "declare-qos-ext",
-                    "aggregate-filter-match",
-                    "held-replies-at-deadline",
-                    "redeclared-key-announce",
-                    "initial-push-interest-id",
-                    "reply-err-key",
-                    "retraction-naming",
-                    "entity-key-declaration",
-                    "close-tells-peers",
-                    "initial-final-every-peer-link",
-                    "link-refusal",
-                    "establishment-failure",
-                    "multicast-link-requires-iface",
-                    "handshake-sieve",
-                    "crossing-links",
-                    "group-tx-coalesce",
-                    "held-publish-drop",
-                    "lease-expiry",
-                ]
-                .contains(policy),
-                "{policy} of {}: an original's value this test does not expect",
-                original.id()
-            );
+    }
+
+    /// The pick of `a_session_of_an_original_opens_at_that_originals_own_values`: each policy at
+    /// [`own_or_build`]'s value, and each one walked named.
+    struct OwnOrBuild {
+        original: Original,
+        walked: std::vec::Vec<&'static str>,
+    }
+
+    impl OriginalPick for OwnOrBuild {
+        fn pick<P: PolicyValue>(&mut self, stated: bool) -> P {
+            self.walked.push(P::POLICY);
+            own_or_build(self.original, stated)
         }
     }
 

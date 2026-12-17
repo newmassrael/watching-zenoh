@@ -133,6 +133,42 @@ mod os_host {
         wz_capi_coop::quic::with_quic(links, (), tls)
     }
 
+    /// The sockets a `dtls/` link holds, in the place of the links it wraps: a dial's session and
+    /// a port's, each over a socket of the host's, timed on `C`.
+    #[cfg(feature = "link-dtls")]
+    pub(crate) type DtlsSockets<C> =
+        wz_capi_coop::tls::dtls::DtlsSockets<wz_runtime_posix::host::UdpSocket, C>;
+
+    /// The links `S` with `dtls/` links over the host's UDP sockets beside them.
+    #[cfg(feature = "link-dtls")]
+    pub(crate) type WithDtls<S, C> =
+        wz_capi_coop::tls::dtls::WithDtls<S, wz_runtime_posix::host::UdpSocket, C>;
+
+    /// `links`, and `dtls/` links beside them over the host's UDP sockets, each made of the key
+    /// its endpoint states in `tls`, a dial bound on every interface of the peer's family and a
+    /// handshake given up once `handshake_ms` passed on `clock`. `None` when the library
+    /// refused a key.
+    #[cfg(feature = "link-dtls")]
+    pub(crate) fn with_dtls<S, C>(
+        links: S,
+        tls: &wz_platform::tls_material::SessionTls,
+        handshake_ms: u64,
+        clock: &C,
+    ) -> Option<WithDtls<S, C>>
+    where
+        C: wz_capi_coop::ClockSource + Clone + 'static,
+    {
+        let dtls = wz_capi_coop::tls::dtls::HostDtls::from_session(
+            (),
+            core::net::IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED),
+            tls,
+            handshake_ms,
+            clock.clone(),
+        )
+        .ok()?;
+        Some(wz_capi_coop::tls::dtls::with_dtls(links, dtls))
+    }
+
     /// The groups `G` joins with the `reth/` groups beside them, joined on the host's raw packet
     /// sockets.
     #[cfg(all(feature = "raweth-transport", not(windows)))]
@@ -217,7 +253,7 @@ mod zephyr_host {
     #[cfg(not(feature = "link-tcp"))]
     type TcpDial = wz_capi_coop::ip_links::NoDial;
     #[cfg(feature = "link-tcp")]
-    const TCP_DIAL: TcpDial = wz_runtime_zephyr::stream::ZephyrTcpDial;
+    const TCP_DIAL: TcpDial = wz_runtime_zephyr::stream::ZephyrTcpDial::DEFAULT;
     #[cfg(not(feature = "link-tcp"))]
     const TCP_DIAL: TcpDial = wz_capi_coop::ip_links::NoDial;
     /// The kernel's tick count.
@@ -229,12 +265,23 @@ mod zephyr_host {
     pub(crate) type Epoch = wz_runtime_zephyr::ZephyrEpoch;
 
     /// Links bound on every interface of the node, as pico's Zephyr links bind (the stack picks
-    /// the source address of each dial), whose `tcp/` dial is Zephyr's stream socket. Its sockets
-    /// keep the build's `tcp-keepalive` whatever the session's `policy` selects: Zephyr's dial
-    /// holds no value of its own.
-    pub(crate) fn links(_policy: &wz_session_core::policy::SessionPolicy) -> Links {
-        Made::new(core::net::Ipv4Addr::UNSPECIFIED, TCP_DIAL)
+    /// the source address of each dial), whose `tcp/` dial is Zephyr's stream socket, its sockets
+    /// kept alive as the session's `policy` states `tcp-keepalive`.
+    pub(crate) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
+        Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy))
             .counted_by::<wz_capi_coop::LinkCount>()
+    }
+
+    /// Zephyr's `tcp/` dial, its sockets kept alive as the session's `tcp-keepalive` states.
+    #[cfg(feature = "link-tcp")]
+    fn tcp_dial(policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+        TCP_DIAL.keeping_alive(policy.tcp_keepalive())
+    }
+
+    /// No stream dial in a build without `link-tcp`, and so nothing to keep alive.
+    #[cfg(not(feature = "link-tcp"))]
+    fn tcp_dial(_policy: &wz_session_core::policy::SessionPolicy) -> TcpDial {
+        TCP_DIAL
     }
 
     pub(crate) fn clock() -> Clock {

@@ -240,7 +240,7 @@ where
                 let Ok(turn) = engine.lease_turn() else {
                     break;
                 };
-                turns.leased(host.now_us(), turn.next_in_ms);
+                turns.leased(host.now_us(), turn.next_in_us);
             }
             BesideNext::BatchTurn => {
                 host.lower_batch();

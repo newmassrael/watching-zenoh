@@ -169,13 +169,6 @@ impl wz_capi_port::KeyHolds for SharedSession {
         SharedSession::release_keyexpr(self, row)
     }
 
-    fn retain_keyexpr(
-        &self,
-        row: wz_session_core::session_tables::KeyexprHandle,
-    ) -> Result<(), wz_capi_port::HoldRefused> {
-        SharedSession::retain_keyexpr(self, row)
-    }
-
     fn declared_prefix(
         &self,
         row: wz_session_core::session_tables::KeyexprHandle,
@@ -965,8 +958,10 @@ impl wz_capi_port::SessionApi for SharedSession {
             Ok((session, row)) => {
                 let actions = session.actions();
                 // Of the facts an engine that keeps none says (`LinkFacts::unstated`), this
-                // engine says all but the detail of a loss, which it keeps no count of, and the
-                // losses of a path's dispatch lane, as it runs no path's dispatch task.
+                // engine says all but the detail of a loss, which it keeps no count of, the
+                // messages lost over every life, as a reconnect starts its link's count again
+                // with nothing kept of the life before, and the losses of a path's dispatch lane,
+                // as it runs no path's dispatch task.
                 let mut facts = LinkFacts::unstated(&row);
                 facts.role = if actions.link_accepted() {
                     LinkRole::Accepted

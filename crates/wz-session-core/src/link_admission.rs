@@ -17,9 +17,9 @@
 //!   "The first up" is then decided differently at the two ends (each keeps the link that
 //!   completed first on ITS side, and each closes the link the other kept, which leaves none), so
 //!   the rule reads only what both ends read alike: the two zids. The link kept is the one the
-//!   node with the LOWER zid dialled, lower in the order the build's `link-tie-order` policy
-//!   states (zenoh's number by default, or zenoh-pico's byte-by-byte order), which both ends
-//!   must state alike.
+//!   node with the LOWER zid dialled, lower in the order the node's `link-tie-order` policy
+//!   states (zenoh's number, or the order of the package the build links), which both ends must
+//!   state alike.
 //!
 //! The function takes the zids and the directions and nothing of an engine, which is what lets the
 //! cooperative engine's face table (`wz-capi-coop`) and a registry of another engine call the one
@@ -33,12 +33,14 @@
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
+use core::cmp::Ordering;
+use wz_package_face::{Package, Zid};
 #[cfg(feature = "alloc")]
 use wz_runtime_core::Runtime;
 
-use crate::credential_identity::zid_from_wire;
 #[cfg(feature = "alloc")]
-use crate::credential_identity::{canonical_zid, CREDENTIAL_ZID_BYTES};
+use crate::credential_identity::canonical_zid;
+use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
 #[cfg(feature = "alloc")]
 use crate::limit_binding::Quota;
 #[cfg(feature = "alloc")]
@@ -82,22 +84,15 @@ use generated::link_state::LinkState;
 /// declared by `sources/algorithms/second_link.scxml`.
 pub use generated::second_link::SecondLink;
 
-/// A zid as the key the build's `link-tie-order` policy orders it by, so that two nodes that state
-/// the same value read the same order of two zids. An id that spells no zid reads as 0.
-///
-/// The zid is first written in its sixteen-byte form, the wire's bytes followed by the zeros the
-/// wire trimmed ([`zid_from_wire`]). `zid-number` reads those bytes as zenoh's number, the first
-/// the least significant; `zid-bytes` reads them as a number whose first byte is the MOST
-/// significant, which is the order of a byte-by-byte comparison from the first byte.
-fn zid_order_key(order: LinkTieOrder, zid: &[u8]) -> u128 {
-    zid_from_wire(zid).map_or(0, |bytes| match order {
-        LinkTieOrder::ZidNumber => u128::from_le_bytes(bytes),
-        LinkTieOrder::ZidBytes => u128::from_be_bytes(bytes),
-    })
+/// A zid in its sixteen-byte form, the wire's bytes followed by the zeros the wire trimmed
+/// ([`zid_from_wire`]), so that every spelling of one zid is ranked alike. Zeros for bytes that
+/// spell no zid.
+fn zid_bytes(zid: &[u8]) -> [u8; CREDENTIAL_ZID_BYTES] {
+    zid_from_wire(zid).unwrap_or([0; CREDENTIAL_ZID_BYTES])
 }
 
-/// The ranks of a node's own zid and of a remote's, each [`zid_order_key`] in the two halves the
-/// SCE documents compare, the high half first: what both ends of a link read alike.
+/// The ranks of a node's own zid and of a remote's, each in the two halves the SCE documents
+/// compare, the high half first: what both ends of a link read alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ranks {
     local_high: u64,
@@ -107,15 +102,41 @@ struct Ranks {
 }
 
 impl Ranks {
+    /// The ranks under `order` in this build, whose package is the slot's.
     fn of(order: LinkTieOrder, local_zid: &[u8], remote_zid: &[u8]) -> Self {
-        let local = zid_order_key(order, local_zid);
-        let remote = zid_order_key(order, remote_zid);
+        Self::by::<wz_package_slot::Selected>(order, local_zid, remote_zid)
+    }
+
+    /// The ranks under `order` in a build that links the package `P`: the zids as zenoh's numbers,
+    /// their first byte the least significant, or in the order `P` gives them. A build whose domain
+    /// holds `package` links one that gives it, so a build that links none has the number alone.
+    fn by<P: Package>(order: LinkTieOrder, local_zid: &[u8], remote_zid: &[u8]) -> Self {
+        let local = zid_bytes(local_zid);
+        let remote = zid_bytes(remote_zid);
+        match (P::ZID_ORDER, order) {
+            (Some(ordering_of), LinkTieOrder::Package) => {
+                Self::ordered(ordering_of(&Zid::new(local), &Zid::new(remote)))
+            }
+            _ => Self::numbers(u128::from_le_bytes(local), u128::from_le_bytes(remote)),
+        }
+    }
+
+    const fn numbers(local: u128, remote: u128) -> Self {
         // The shifts keep the high half and the casts the low one: no bit is lost between them.
         Self {
             local_high: (local >> 64) as u64,
             local_low: local as u64,
             remote_high: (remote >> 64) as u64,
             remote_low: remote as u64,
+        }
+    }
+
+    /// Two ranks that stand to each other as the node's own zid stands to the remote's.
+    const fn ordered(own_to_remote: Ordering) -> Self {
+        match own_to_remote {
+            Ordering::Less => Self::numbers(0, 1),
+            Ordering::Equal => Self::numbers(0, 0),
+            Ordering::Greater => Self::numbers(1, 0),
         }
     }
 }
@@ -521,6 +542,11 @@ fn rival_says(
 /// established from then on. The initiator's reservation (at the InitAck) is a claim that the
 /// rival acceptor of the same node respects, and it is established at [`LinkBook::confirm`].
 ///
+/// A node whose `link-takeover` is `retire-held` admits a link taken off a port over the
+/// established links taken off a port from its node, and supersedes them
+/// (`LinkBook::take_over_links`, in a build that carries the capability): the node opened a new
+/// session, its end of the held one gone with no word that reached this one.
+///
 /// A node whose `link-admission` policy is off judges none of this ([`LinkBook::judge_links`]):
 /// each link is admitted as it comes, but the one its dial role dials, which is refused at its
 /// InitAck where a link to the same node is established. The dial role dials for a session with
@@ -541,8 +567,8 @@ fn rival_says(
 #[cfg(feature = "alloc")]
 #[derive(Debug)]
 pub struct LinkBook {
-    /// The node's own zid in its sixteen-byte form, zeros for bytes that spell none: either
-    /// orders as the bytes it was made of do (`zid_order_key`).
+    /// The node's own zid in its sixteen-byte form, ranked as the bytes it was made of are
+    /// (`zid_bytes`).
     local_zid: [u8; CREDENTIAL_ZID_BYTES],
     /// How two zids are ordered when two links in their handshakes cross: the node's
     /// `link-tie-order`, fixed when the table is made.
@@ -556,6 +582,10 @@ pub struct LinkBook {
     /// off, only the dial role's link is asked about, and refused by an established link to its
     /// node alone ([`Self::judge_links`]).
     judges: bool,
+    /// Whether a link taken off a port takes the place of the established ones taken from the
+    /// same node, the node's `link-takeover` policy `retire-held` ([`Self::take_over_links`]).
+    #[cfg(feature = "carries-link-takeover")]
+    takes_over: bool,
 }
 
 #[cfg(feature = "alloc")]
@@ -582,12 +612,14 @@ impl LinkBook {
     /// The table with none of its rows reserved yet.
     fn unreserved(local_zid: &[u8], order: LinkTieOrder, rows: Quota) -> Self {
         Self {
-            local_zid: zid_from_wire(local_zid).unwrap_or([0; CREDENTIAL_ZID_BYTES]),
+            local_zid: zid_bytes(local_zid),
             order,
             next_token: 1,
             rows,
             links: Vec::new(),
             judges: true,
+            #[cfg(feature = "carries-link-takeover")]
+            takes_over: false,
         }
     }
 
@@ -597,6 +629,16 @@ impl LinkBook {
     /// node it reaches ([`Self::open_dial_role`]). A table judges every link until told.
     pub fn judge_links(&mut self, judges: bool) {
         self.judges = judges;
+    }
+
+    /// Have a link taken off a port take the place of the established links taken off a port from
+    /// the same node where `takes_over`, the node's `link-takeover` `retire-held`: where the
+    /// table judges every link, those are no rivals of it, and are superseded once it is admitted
+    /// ([`Self::reserve`]), their faces ended by the engine as the new link comes up. A table
+    /// takes nothing over until told.
+    #[cfg(feature = "carries-link-takeover")]
+    pub fn take_over_links(&mut self, takes_over: bool) {
+        self.takes_over = takes_over;
     }
 
     /// The bytes each row the table reserves takes.
@@ -677,17 +719,31 @@ impl LinkBook {
         if self.judges {
             let ranks = Ranks::of(self.order, &self.local_zid, remote_zid);
             let says = |rival: &LinkRow| rival_says(ranks, rival, token, way, &key);
+            // A link taken off a port, where the node takes over, is no rival's to refuse of the
+            // established links taken off a port from its node: it takes their place.
+            #[cfg(feature = "carries-link-takeover")]
+            let takes_over = self.takes_over && !dialled;
+            #[cfg(not(feature = "carries-link-takeover"))]
+            let takes_over = false;
+            let taken_over = |rival: &LinkRow| {
+                takes_over
+                    && rival.token != token
+                    && !rival.dialled
+                    && rival.zid.as_ref() == Some(&key)
+                    && rival.state == LinkState::Established
+                    && !(way.1 && joins(rival))
+            };
             // Every rival is read before any is superseded: a link that is refused changes
             // nothing.
             if self
                 .links
                 .iter()
-                .any(|rival| says(rival) == Some(SecondLink::Refuse))
+                .any(|rival| !taken_over(rival) && says(rival) == Some(SecondLink::Refuse))
             {
                 return false;
             }
             for rival in self.links.iter_mut() {
-                if says(rival) == Some(SecondLink::Replace) {
+                if taken_over(rival) || says(rival) == Some(SecondLink::Replace) {
                     rival.state = LinkState::Superseded;
                 }
             }
@@ -804,6 +860,15 @@ impl<R: Runtime> LinkRegistry<R> {
     /// otherwise asking only the dial role's link ([`LinkBook::judge_links`]).
     pub fn judging(self, judges: bool) -> Self {
         R::with_mutex_mut(&self.book, |book| book.judge_links(judges));
+        self
+    }
+
+    /// The admission with a link taken off a port taking the place of the established links taken
+    /// off a port from the same node where `takes_over`, the node's `link-takeover`
+    /// `retire-held` ([`LinkBook::take_over_links`]).
+    #[cfg(feature = "carries-link-takeover")]
+    pub fn taking_over(self, takes_over: bool) -> Self {
+        R::with_mutex_mut(&self.book, |book| book.take_over_links(takes_over));
         self
     }
 
@@ -938,9 +1003,10 @@ mod tests {
         }
     }
 
-    /// Two zids the two orders rank oppositely: `[0x01, 0x02]` is the number 0x0201 and `[0x02]`
-    /// the number 0x02, so by number the second is lower, but byte by byte the first is (0x01 <
-    /// 0x02 at the first byte). The second spelling is trimmed, as the wire trims trailing zeros.
+    /// Two zids that a number and a comparison from the first byte rank oppositely: `[0x01, 0x02]`
+    /// is the number 0x0201 and `[0x02]` the number 0x02, so by number the second is lower, but
+    /// from the first byte the first is. The second spelling is trimmed, as the wire trims trailing
+    /// zeros.
     const BY_NUMBER_HIGHER: &[u8] = &[0x01, 0x02];
     const BY_NUMBER_LOWER: &[u8] = &[0x02];
 
@@ -959,18 +1025,6 @@ mod tests {
             order,
             BY_NUMBER_HIGHER,
             BY_NUMBER_LOWER
-        ));
-    }
-
-    #[test]
-    fn zid_bytes_keeps_the_link_of_the_zid_that_is_lower_from_the_first_byte() {
-        let order = LinkTieOrder::ZidBytes;
-        assert_eq!(order.id(), "zid-bytes");
-        assert!(keeps_its_own_dial(order, BY_NUMBER_HIGHER, BY_NUMBER_LOWER));
-        assert!(!keeps_its_own_dial(
-            order,
-            BY_NUMBER_LOWER,
-            BY_NUMBER_HIGHER
         ));
     }
 
@@ -997,26 +1051,67 @@ mod tests {
         assert!(!keeps_its_own_dial(order, &c, &a));
     }
 
+    /// A package whose order is the comparison of two zids' bytes from the first.
+    struct FromTheFirstByte;
+    impl Package for FromTheFirstByte {
+        const FACE_MAJOR: u16 = wz_package_face::MAJOR;
+        const FACE_REVISION: u32 = wz_package_face::REVISION;
+        const ZID_ORDER: Option<wz_package_face::ZidOrder> =
+            Some(|own, remote| own.bytes().cmp(remote.bytes()));
+    }
+
+    /// The ranks of `local` and `remote` under `order` in a build that links `P`, as the order they
+    /// stand in.
+    fn ranked<P: Package>(order: LinkTieOrder, local: &[u8], remote: &[u8]) -> Ordering {
+        let ranks = Ranks::by::<P>(order, local, remote);
+        (ranks.local_high, ranks.local_low).cmp(&(ranks.remote_high, ranks.remote_low))
+    }
+
+    /// Under `package` the zids stand as the package's item orders them, at each end the reverse of
+    /// the other, and every spelling of a zid alike. Turned red by an answer ranked the wrong way
+    /// round, by the number read under `package`, or by the item handed the wire's trimmed bytes.
     #[test]
-    fn each_order_has_both_ends_keep_one_link_and_the_two_orders_keep_different_ones() {
-        for order in [LinkTieOrder::ZidNumber, LinkTieOrder::ZidBytes] {
-            // Exactly one of the two nodes keeps the link it dialled: one link survives.
-            let a = keeps_its_own_dial(order, BY_NUMBER_HIGHER, BY_NUMBER_LOWER);
-            let b = keeps_its_own_dial(order, BY_NUMBER_LOWER, BY_NUMBER_HIGHER);
-            assert_ne!(
-                a,
-                b,
-                "{}: both ends must name the same one link",
+    fn package_ranks_two_zids_as_the_packages_item_orders_them() {
+        type Linked = FromTheFirstByte;
+        let order = LinkTieOrder::Package;
+        assert_eq!(order.id(), "package");
+        assert_eq!(
+            ranked::<Linked>(order, BY_NUMBER_HIGHER, BY_NUMBER_LOWER),
+            Ordering::Less
+        );
+        assert_eq!(
+            ranked::<Linked>(order, BY_NUMBER_LOWER, BY_NUMBER_HIGHER),
+            Ordering::Greater
+        );
+        // One zid spelled with the zeros the wire trims and without them.
+        assert_eq!(
+            ranked::<Linked>(order, &[0x02, 0x00, 0x00], BY_NUMBER_LOWER),
+            Ordering::Equal
+        );
+        // Bytes that spell no zid are its zeros, below every zid in this order.
+        assert_eq!(
+            ranked::<Linked>(order, &[], BY_NUMBER_HIGHER),
+            Ordering::Less
+        );
+    }
+
+    /// The package's item is asked for by the value alone: a session at `zid-number` in a build
+    /// that links one reads the number, and so does a build whose package states no order.
+    #[test]
+    fn the_packages_order_is_read_for_the_value_package_alone() {
+        let number = Ordering::Greater;
+        assert_eq!(
+            ranked::<FromTheFirstByte>(LinkTieOrder::ZidNumber, BY_NUMBER_HIGHER, BY_NUMBER_LOWER),
+            number
+        );
+        for order in [LinkTieOrder::ZidNumber, LinkTieOrder::Package] {
+            assert_eq!(
+                ranked::<wz_package_slot::Selected>(order, BY_NUMBER_HIGHER, BY_NUMBER_LOWER),
+                number,
+                "{}",
                 order.id()
             );
         }
-        // Two ends stating different orders each keep their own dial: each closes the link the
-        // other kept, and neither link survives. This is why both ends must state one value.
-        let a_by_bytes =
-            keeps_its_own_dial(LinkTieOrder::ZidBytes, BY_NUMBER_HIGHER, BY_NUMBER_LOWER);
-        let b_by_number =
-            keeps_its_own_dial(LinkTieOrder::ZidNumber, BY_NUMBER_LOWER, BY_NUMBER_HIGHER);
-        assert!(a_by_bytes && b_by_number);
     }
 }
 
@@ -1076,6 +1171,74 @@ mod book_tests {
         }
     }
 
+    /// Where the table takes over, a link taken off a port is admitted over the established one
+    /// taken off a port from its node, which is superseded. Refused as before, superseding
+    /// nothing: a new link this node dialled; a new link taken off a port where the node holds an
+    /// established link it dialled beside the one taken; and, the CONTROL, every new link of a
+    /// table that takes nothing over. Turned red by a reserve that reads no takeover, or that
+    /// supersedes a link before another refuses the new one.
+    #[cfg(feature = "carries-link-takeover")]
+    #[test]
+    fn taking_over_a_link_taken_off_a_port_supersedes_the_one_its_node_held() {
+        let state = |node: &LinkBook, token: u64| {
+            node.links
+                .iter()
+                .find(|link| link.token == token)
+                .map(|link| link.state)
+        };
+        for takes_over in [true, false] {
+            let mut node = book(&LOW);
+            node.take_over_links(takes_over);
+            let held = node.open(false);
+            assert!(node.reserve(held, &HIGH));
+            let dialled = node.open(true);
+            assert!(
+                !node.reserve(dialled, &HIGH),
+                "taking over {takes_over}: a link this node dialled takes nothing over"
+            );
+            let new = node.open(false);
+            let want = if takes_over {
+                (
+                    true,
+                    Some(LinkState::Superseded),
+                    Some(LinkState::Established),
+                )
+            } else {
+                (
+                    false,
+                    Some(LinkState::Established),
+                    Some(LinkState::Handshaking),
+                )
+            };
+            assert_eq!(
+                (
+                    node.reserve(new, &HIGH),
+                    state(&node, held),
+                    state(&node, new)
+                ),
+                want,
+                "taking over {takes_over}: a link taken off a port after the held one"
+            );
+        }
+        // A node that holds an established link it dialled beside the one it took, as one whose
+        // admission judged neither: the dialled one refuses the new link, which supersedes nothing.
+        let mut node = book(&LOW);
+        node.take_over_links(true);
+        let held = node.open(false);
+        assert!(node.reserve(held, &HIGH));
+        node.judge_links(false);
+        let mine = node.open(true);
+        assert!(node.reserve(mine, &HIGH));
+        assert!(node.confirm(mine));
+        node.judge_links(true);
+        let new = node.open(false);
+        assert_eq!(
+            (node.reserve(new, &HIGH), state(&node, held)),
+            (false, Some(LinkState::Established)),
+            "an established link this node dialled refuses the new one first"
+        );
+    }
+
     #[test]
     fn two_links_in_handshake_that_went_the_same_way_keep_the_first() {
         for dialled in [true, false] {
@@ -1088,38 +1251,18 @@ mod book_tests {
         }
     }
 
-    /// A table judges two crossing links by the order it was built with, not the build's: the
-    /// two zids below are ranked oppositely by the two orders, so the same crossing keeps this
-    /// node's own dial under one and the inbound link under the other.
+    /// A table ranks this node's zid against the other's as the rule does: by number `[0x01, 0x02]`
+    /// is 0x0201, above `[0x02]`, so the link the other node dialled is the one kept, though the
+    /// first byte alone says otherwise.
     #[test]
-    fn a_table_judges_crossing_links_by_the_order_it_was_built_with() {
-        // By number `[0x01, 0x02]` is 0x0201 and `[0x02]` is 0x02; byte by byte the first is
-        // lower.
-        const LOCAL: &[u8] = &[0x01, 0x02];
-        const REMOTE: &[u8] = &[0x02];
-        let crossing = |order: LinkTieOrder| {
-            let mut node = LinkBook::with_order(LOCAL, order, Quota::at_most(ROWS));
-            let own_dial = node.open(true);
-            assert!(node.reserve(own_dial, REMOTE));
-            let inbound = node.open(false);
-            let inbound_admitted = node.reserve(inbound, REMOTE);
-            let own_dial_confirmed = node.confirm(own_dial);
-            assert_ne!(
-                inbound_admitted,
-                own_dial_confirmed,
-                "{}: exactly one of the two links survives",
-                order.id()
-            );
-            own_dial_confirmed
-        };
-        assert!(
-            crossing(LinkTieOrder::ZidBytes),
-            "byte by byte this node is the lower: its own dial is kept"
-        );
-        assert!(
-            !crossing(LinkTieOrder::ZidNumber),
-            "by number this node is the higher: the inbound link is kept"
-        );
+    fn a_table_judges_crossing_links_by_the_number_of_the_two_zids() {
+        let mut node =
+            LinkBook::with_order(&[0x01, 0x02], LinkTieOrder::ZidNumber, Quota::at_most(ROWS));
+        let own_dial = node.open(true);
+        assert!(node.reserve(own_dial, &[0x02]));
+        let inbound = node.open(false);
+        assert!(node.reserve(inbound, &[0x02]), "the inbound link is kept");
+        assert!(!node.confirm(own_dial), "this node's own dial is not");
     }
 
     #[test]

@@ -32,6 +32,8 @@ struct Net {
     inbox: RefCell<VecDeque<u8>>,
     outbox: RefCell<Vec<u8>>,
     clock: Clock,
+    /// The bound the last dial of a connection over it was asked to connect within.
+    dial_wait: Cell<Option<u64>>,
 }
 
 impl Net {
@@ -40,6 +42,7 @@ impl Net {
             inbox: RefCell::new(VecDeque::new()),
             outbox: RefCell::new(Vec::new()),
             clock: Rc::clone(clock),
+            dial_wait: Cell::new(None),
         })
     }
 
@@ -107,6 +110,16 @@ impl<const V6: bool> StreamDial for Dial<V6> {
             return Err(LinkOpenError::Refused);
         }
         Ok(Conn(Rc::clone(&self.0), to))
+    }
+
+    fn dial_within_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+        wait_ms: u64,
+    ) -> Result<Conn, LinkOpenError> {
+        self.0.dial_wait.set(Some(wait_ms));
+        self.dial_for(to, peer)
     }
 }
 
@@ -242,8 +255,64 @@ fn a_ws_dial_returns_at_once_and_its_link_reads_the_upgrade_on_its_turns() {
     assert_eq!(DIAL_TX.in_use(), 1);
 }
 
+static HELD_RX: ByteCells<512, 1> = ByteCells::new();
+static HELD_TX: ByteCells<64, 1> = ByteCells::new();
+
+/// A `ws/` dial waits for its connection no longer than its dialler gave a link to open
+/// (`Bind::hold_dials_to`), and as long as the stack's dial waits where it was given none
+/// (`u64::MAX`). Turned red by a `ws/` dial that connects through `StreamDial::dial`.
+#[test]
+fn a_ws_dial_is_held_to_the_time_its_dialler_gives() {
+    let clock = Clock::default();
+    let net = Net::new(&clock);
+    let mut stack =
+        IpStack::<NoDatagram, Dial>::new(NODE, &HELD_RX, &HELD_TX, Dial(Rc::clone(&net)))
+            .with_ws(Source(Rc::clone(&clock)));
+    let link: Link = stack
+        .bind(Locator::ws(ROUTER))
+        .expect("the connection was taken");
+    assert_eq!(
+        net.dial_wait.get(),
+        Some(u64::MAX),
+        "told nothing: as long as the dial waits"
+    );
+    drop(link);
+    stack.hold_dials_to(2_500);
+    let link: Link = stack
+        .bind(Locator::ws(ROUTER))
+        .expect("the connection was taken");
+    assert_eq!(net.dial_wait.get(), Some(2_500));
+    drop(link);
+}
+
 static REFUSED_RX: ByteCells<512, 1> = ByteCells::new();
 static REFUSED_TX: ByteCells<64, 1> = ByteCells::new();
+
+static LONG_RX: ByteCells<512, 1> = ByteCells::new();
+static LONG_TX: ByteCells<64, 1> = ByteCells::new();
+
+/// An answer longer than the receive buffer ends the link by this end's refusal
+/// (`LostCause::Unreadable`), which its session may tell the server, and not as the server's end;
+/// its buffers go back with it. Turned red by `StreamFlow::open` ending such a link as
+/// `LostCause::PeerClosed`.
+#[test]
+fn an_answer_longer_than_the_buffer_ends_the_link_as_this_ends_refusal() {
+    let clock = Clock::default();
+    let net = Net::new(&clock);
+    net.send(b"HTTP/1.1 101 Switching Protocols\r\nX-Pad: ");
+    net.send(&[b'a'; 600]);
+    let mut stack =
+        IpStack::<NoDatagram, Dial>::new(NODE, &LONG_RX, &LONG_TX, Dial(Rc::clone(&net)))
+            .with_ws(Source(Rc::clone(&clock)));
+    let link: Link = stack
+        .bind(Locator::ws(ROUTER))
+        .expect("the connection was taken");
+    assert_eq!(received(&link), None);
+    assert_eq!(link.lost(), Some(LostCause::Unreadable));
+    drop(link);
+    assert_eq!(LONG_RX.in_use(), 0);
+    assert_eq!(LONG_TX.in_use(), 0);
+}
 
 /// A server that answers with anything but the upgrade ends the link at its first read: nothing
 /// is handed over, nothing it was handed is written, and its buffers go back with it. Turned red by

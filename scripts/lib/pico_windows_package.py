@@ -49,6 +49,21 @@ is set), under `pico-nostd` and `pico-split`; one whose deepest path, a CMake ch
 of a crate that builds C with CMake, would pass Windows' limit of 260 characters is refused before
 it starts (`path_budget_refusal`), naming the directory: set `CARGO_TARGET_DIR` to a shorter one.
 
+The manifest's `input_digest` (`sha256:<hex>`) is what a verdict on the package is keyed by: the
+digest of exactly what its build read (`build_inputs.py`), taken from the build's own records and
+no list kept here: rustc's dep-info of every unit of every cargo command that builds what the
+package ships (the stable linker's too), its build scripts' `rerun-if-changed` and
+`rerun-if-env-changed` declarations, the manifests, lock and configuration files cargo reads, what
+this program opens and lists while it makes the package (`build_inputs.ReadLog`), the Rust and
+C toolchains (`input_tools`) and the settings of the environment cargo and the compilers read. Every
+path is named by the directory of the build it lies under, so a tree built in two places has one
+digest; a commit that changes only what the build does not read (a document) leaves it as it was.
+A file a unit's dep-info or a build script names that the digest leaves out refuses the package
+(`input_record`), and so does a unit no dep-info names a file of. The record the
+digest is made of is kept beside the package, in `OUT/inputs/<name>.inputs.json`, so the digest of
+another tree is read with no build (`build_inputs.recheck`). `core.commit` and `built_from` stay
+as the package's provenance, the commit it was made from, and key nothing.
+
 `--rust-toolchain RELEASE` builds the package with that release of the Rust toolchain (`1.97.1`) in the
 place of the one `rust-toolchain.toml` pins, to judge a library of another compiler. It must be
 installed, with the standard library of each width built, and one that is not is refused by its name:
@@ -284,8 +299,8 @@ finding, and so is a package whose manifest's name, directory or zip is not the 
 makes it (`name_findings`), and one whose files do not say one threading arm of zenoh-pico's: its
 build statement's `multi-thread` capability, its config.h's `Z_FEATURE_MULTI_THREAD` and the door of
 that arm each build's library exports (`package_findings`), since the libraries of the two arms have
-one file name and a DLL carries no ABI stamp, and one whose licence grants are not as its build judged
-them (`grant_findings`), against the file `--license-grants` names when it is given. `--test` is the regression test of a zip on a Windows host: it
+one file name and a DLL carries no ABI stamp, one whose manifest states no `input_digest`, and one whose
+licence grants are not as its build judged them (`grant_findings`), against the file `--license-grants` names when it is given. `--test` is the regression test of a zip on a Windows host: it
 extracts and verifies it (both checks), then compiles `crates/wz-capi-pico/csrc/pico_layout_pins.c` (whose static assertions hold the words
 the library writes into each type a program allocates to what the package's headers give it), every
 example and `crates/wz-capi-pico/tests/c/package_check.c` against the package's own `include/` and
@@ -472,12 +487,14 @@ from profile_input import PRESETS, PROFILE_ID_RE, preset_word  # noqa: E402
 import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the ceiling table)
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
+import instrumentation  # noqa: E402  (what an image shows of a build that is no product)
 import pe_facts  # noqa: E402  (the one reader of a PE image's section table)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each revision of the ABI says, which no shipped text holds)
 import capi_headers  # noqa: E402  (a header as a package ships it, each note's revision written in)
+import build_inputs  # noqa: E402  (what a build reads, and the digest a package is keyed by)
 import jobs as wz_jobs  # noqa: E402  (the count every pool of the tools takes, from what a run was given)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -498,9 +515,12 @@ ARM_READS = {
         "crates/**/Cargo.toml",
         "crates/.cargo/*.toml",
         ".github/actions/pico-windows-package/action.yml",
+        "crates/wz-app-frame/catalog/synthetic.json5",
+        "crates/wz-capi-c/include/wz_capi_c.h",
         "crates/wz-capi-c/src/lib.rs",
+        "crates/wz-capi-core/include/**",
         "crates/wz-capi-core/src/lib.rs",
-        "crates/wz-capi-pico/examples/c/*.c",
+        "crates/wz-capi-pico/examples/c/*",
         "crates/wz-capi-pico/link/*",
         "crates/wz-capi-pico/package/**",
         "crates/wz-capi-pico/src/lib.rs",
@@ -512,8 +532,11 @@ ARM_READS = {
         "crates/wz-msvc-runtime/src/symbols.rs",
         "crates/wz-tls-mbedtls/build.rs",
         "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+        "deploy/message-catalog.schema.json",
+        "deploy/no_heap_ratchet.json",
         "deploy/pico_host_ceiling.json",
-        "docs/abi/capi-pico/register.toml",
+        "deploy/wz-config.schema.json",
+        "docs/abi/*/register.toml",
         "scripts/host-bench/windows/size_ceiling.ps1",
         "scripts/lib/ucrt_apiset_exports.json",
         "vendor/zenoh-pico",
@@ -984,7 +1007,9 @@ FORMAT = "pico-windows-package"
 # its import library.
 # 10: `product_version` joined it, stated when the DLL is named by the product's version; a version-9
 # manifest's DLL is always named by its ABI major.
-FORMAT_VERSION = 10
+# 11: `input_digest` joined it, the digest of what the build read; a version-10 manifest names only
+# the commit it was made from.
+FORMAT_VERSION = 11
 # The symbols kept apart from a package, in a directory of the output of their own, so the
 # package's zip and its sums are the only zips beside it.
 SYMBOLS_DIR = "symbols"
@@ -993,6 +1018,12 @@ SYMBOLS_FORMAT = "pico-windows-symbols"
 # 3: the debug build's symbols left with that build; a version-2 archive keeps them.
 SYMBOLS_FORMAT_VERSION = 3
 MANIFEST = "manifest.json"
+# The record of what a package's build read (`build_inputs.record`), kept apart from the package in a
+# directory of the output of its own, as its symbols are, by the package's name.
+INPUTS_DIR = "inputs"
+INPUTS_SUFFIX = ".inputs.json"
+# How the manifest states the digest of what its build read (`build_inputs.digest_of`).
+INPUT_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 STATEMENT = "build-statement.json"
 
 # Full debug information in the build a package ships (`NOSTD_BUILDS`): the symbols are in the PDB,
@@ -2335,6 +2366,9 @@ def verify_findings(directory: pathlib.Path) -> list[str]:
         return [f"{MANIFEST} is not of format {FORMAT} {FORMAT_VERSION}"]
     present = {row["path"]: row for row in file_rows(directory)}
     out = []
+    if not isinstance(manifest.get("input_digest"), str) or not INPUT_DIGEST_RE.match(manifest["input_digest"]):
+        out.append(f"{MANIFEST} states no digest of what its build read (input_digest), which the package "
+                   f"is keyed by: {manifest.get('input_digest')!r}")
     for rel in sorted(listed.keys() - present.keys()):
         out.append(f"{rel}: the manifest names it and the package does not have it")
     for rel in sorted(present.keys() - listed.keys()):
@@ -2494,7 +2528,7 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
     configuration document of a capability the build lacks or one missing of a capability it has
     (`fixed_file_findings`), a file its notes name that it does not carry (`reference_findings`), the core's names in what it ships
     (`package_core_name_findings`), a library of a build no package ships
-    (`unshipped_library_findings`), and its licence grants as its build judged them, against
+    (`unshipped_library_findings`) or one built instrumented (`instrumented_findings`), and its licence grants as its build judged them, against
     `grants` when given (`grant_findings`)."""
     findings = verify_findings(directory)
     if findings:
@@ -2521,6 +2555,8 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
         return [str(err)]
     try:
         exports = {rel: pe_exports(path.read_bytes()) for rel, path in dlls.items()}
+        instrumented = [f"{rel} {finding}" for rel, path in dlls.items()
+                        for finding in instrumented_findings(path.read_bytes())]
     except (ValueError, Refusal) as err:
         return [f"its threading arm cannot be read: {err}"]
     return (thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
@@ -2532,7 +2568,8 @@ def package_findings(directory: pathlib.Path, grants: Grants | None = None) -> l
             + package_core_name_findings(directory, manifest)
             + unshipped_library_findings([path.relative_to(directory).as_posix()
                                           for path in directory.rglob("*") if path.is_file()],
-                                         libraries, named))
+                                         libraries, named)
+            + instrumented)
 
 
 def unshipped_library_findings(files: list[str], libraries: tuple[str, ...] | list[str],
@@ -3516,6 +3553,13 @@ def unnamed_import_findings(image: bytes) -> list[str]:
             if dll.lower() in NAMED_SYSTEM_IMPORTS and name not in NAMED_SYSTEM_IMPORTS[dll.lower()]]
 
 
+def instrumented_findings(image: bytes) -> list[str]:
+    """What the DLL `image` holds of a build under coverage, a fuzzer's counters or a sanitizer
+    (`instrumentation.marks`), which no package ships: its counters and checks are no part of the library."""
+    held = instrumentation.marks(row.name for row in pe_facts.sections(image))
+    return [f"was built instrumented (it holds {', '.join(held)}), and a package ships the library alone"] if held else []
+
+
 def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     """What keeps the DLL `image` of the C library from loading on a machine that has the system
     and its own package alone: a DLL it imports that is neither one of `SYSTEM_IMPORTS`, nor one of
@@ -3524,7 +3568,8 @@ def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     runtime, `VCRUNTIME140.dll`, above all, which a machine has only with Visual Studio's
     redistributable; a function it imports from an API set of the C runtime by a name the set does
     not export (`import_name_findings`); and a name of the C runtime it exports, which a program
-    linking its import library would take in place of its own C runtime's."""
+    linking its import library would take in place of its own C runtime's; or an instrumented build
+    (`instrumented_findings`)."""
     beside = {dll.lower() for dll in package}
     findings = [f"imports {dll}, which is no DLL of the system a machine has without Visual Studio "
                 f"({', '.join(sorted(SYSTEM_IMPORTS))})"
@@ -3536,7 +3581,7 @@ def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     findings += [f"exports {name}, a name of the C runtime, which a program linking the library would "
                  f"take in place of its own" for name in pe_exports(image)
                  if name.lstrip("@").split("@")[0] in RUNTIME_SYMBOLS]
-    return findings
+    return findings + instrumented_findings(image)
 
 
 def guard_findings(image: bytes) -> list[str]:
@@ -4533,22 +4578,27 @@ def toolchain_selection(options: list[str]) -> tuple[list[str], str | None]:
     return rest, named
 
 
-def rustup_run(release: str, words: list[str]) -> tuple[int, str]:
-    """The exit status and the output of `words` run by the toolchain `release`, which rustup is kept from
-    installing."""
+def rustup_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The environment `environ` with rustup kept from installing a toolchain, a component or a target."""
+    return {**environ, "RUSTUP_AUTO_INSTALL": "0"}
+
+
+def rustup_run(release: str, words: list[str], environ: Mapping[str, str]) -> tuple[int, str]:
+    """The exit status and the output of `words` run by the toolchain `release` in the environment
+    `environ` its caller runs under, which rustup is kept from installing (`rustup_env`)."""
     try:
         done = subprocess.run(["rustup", "run", release, *words], cwd=CRATES, encoding="utf-8", errors="replace",
-                              env={**os.environ, "RUSTUP_AUTO_INSTALL": "0"},
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                              env=rustup_env(environ), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except FileNotFoundError as err:
         raise Refusal(f"no rustup is found, which `{TOOLCHAIN_OPTION}` is run by") from err
     return done.returncode, done.stdout
 
 
 def toolchain_refusal(release: str, arches: list[str],
-                      runs: Callable[[str, list[str]], tuple[int, str]] = rustup_run) -> str | None:
+                      runs: Callable[[str, list[str]], tuple[int, str]]) -> str | None:
     """Why the toolchain `release` cannot build a package of each width of `arches`, or None: it is not
-    installed, is not that release, or lacks a width's standard library."""
+    installed, is not that release, or lacks a width's standard library. `runs` runs a toolchain's
+    command (`rustup_run` in the environment of the build that asks)."""
     targets = [ARCHES[arch][0] for arch in arches]
     install = (f"rustup toolchain install {release} --profile minimal "
                + " ".join(f"--target {target}" for target in targets))
@@ -5266,19 +5316,70 @@ def ship_rule(crates: tuple[tuple[str, dict], ...], target: str, directory: path
     in, read for the target; one configuration maps the files and the directories of every one of
     them, since each build reads it. The toolchain's virtual root is mapped and not refused: its
     library sources are the toolchain's public names (`shipped_names.py`)."""
-    sysroot, commit = build_normalization.rustc_facts(CRATES)
     sources = list(dict.fromkeys(source for crate_name, metadata in crates
                                  for source in build_normalization.ship_sources(metadata, crate_name)))
-    prefixes = list(dict.fromkeys(prefix for _, metadata in crates
-                                  for prefix in build_normalization.ship_prefixes(metadata, os.environ, sysroot,
-                                                                                  commit)))
-    maps = build_normalization.ship_mappings(sources, prefixes)
+    maps = build_normalization.ship_mappings(sources, build_prefixes(crates))
     config = build_normalization.write_ship_config(maps, directory, target)
     args = build_normalization.write_ship_args(maps, directory)
     internal = sorted({found for crate_name, metadata in crates
                        for found in shipped_names.internal_names(metadata, crate_name)})
     return config, args, shipped_names.Rule(forbidden=tuple(src for src, _ in maps if not src.startswith("/rustc/")),
                                       internal=tuple(internal), own=tuple(libraries))
+
+
+def build_prefixes(crates: tuple[tuple[str, dict], ...]) -> list[tuple[str, str]]:
+    """The directories of the build of the libraries of `crates` (each with `cargo metadata` of the
+    workspace it is built in), each with its role (`build_normalization.ship_prefixes`): the ones the
+    ship rule maps and the input digest names its reads by (`build_inputs.Roots`)."""
+    sysroot, commit = build_normalization.rustc_facts(CRATES)
+    return list(dict.fromkeys(prefix for _, metadata in crates
+                              for prefix in build_normalization.ship_prefixes(metadata, os.environ, sysroot, commit)))
+
+
+def input_roots(crates: tuple[tuple[str, dict], ...], products: tuple[pathlib.Path, ...] = ()) -> build_inputs.Roots:
+    """The directories the reads of the build of `crates` are named by (`build_prefixes`), with the
+    directories `products` it writes beside cargo's, and the system's directory of temporary files."""
+    return build_inputs.Roots.of(build_prefixes(crates), (*(str(p) for p in products), tempfile.gettempdir()))
+
+
+def input_tools(target: str, c_compiler: Mapping[str, str]) -> dict[str, str]:
+    """What builds a library for `target`, as the input digest states it: the Rust toolchain's own
+    words (`rustc -vV`, `cargo -vV`, run where the toolchain file pins them), the target, and the C
+    compiler and CMake a build script runs (`c_compiler`, empty where none runs)."""
+    return {"rustc": run(["rustc", "-vV"], CRATES).strip(), "cargo": run(["cargo", "-vV"], CRATES).strip(),
+            "target": target, **c_compiler}
+
+
+def c_compiler_identity(instances: list[dict], cmake_said: str | None) -> dict[str, str]:
+    """The C compiler a crate's build script compiles with on a Windows host, by the MSVC toolset of the
+    pinned installation (`pinned_instance`), which `toolset_env` holds cc to, and the first line of what
+    its cmake printed (`host_toolchain`)."""
+    chosen = pinned_instance(instances)
+    lines = (cmake_said or "").strip().splitlines()
+    return {"msvc": f"MSVC {chosen['toolset']}" if chosen else "none", "cmake": lines[0].strip() if lines else "none"}
+
+
+def input_record(runs: list[build_inputs.CargoRun], roots: build_inputs.Roots, more: build_inputs.Reads,
+                 env: Mapping[str, str], tools: Mapping[str, str]) -> dict:
+    """The record of a build that ran the cargo commands `runs` and read `more` beside them, in the
+    environment `env`, with `tools` (`build_inputs.record`). A file the build's dep-info or build
+    scripts name that the record does not hold refuses it (`build_inputs.misses`), and so does a
+    unit no dep-info names a file of (`build_inputs.DepInfos`)."""
+    reads = build_inputs.Reads()
+    try:
+        for made in runs:
+            reads.merge(build_inputs.run_reads(made, roots))
+        reads.merge(more)
+        reads.env.update(build_inputs.reaching_env(env))
+        held = build_inputs.record(reads, roots, tools)
+    except build_inputs.InputError as err:
+        raise Refusal(f"what the build read is not known: {err}") from err
+    missed = [miss for made in runs for miss in build_inputs.misses(build_inputs.dep_info_reads(made, roots.windows),
+                                                                    held, roots)]
+    if missed:
+        raise Refusal("the input digest leaves out what the build read: " + "; ".join(missed[:8])
+                      + (f" and {len(missed) - 8} more" if len(missed) > 8 else ""))
+    return held
 
 
 def merged_metadata(*metadatas: dict) -> dict:
@@ -5435,9 +5536,11 @@ TARGET_BUILD_VARS = ("CARGO_BUILD_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS
 @dataclass(frozen=True)
 class StableLink:
     """The linker program `program` a DLL is linked through, and the ship rule's argument file
-    `roots` it reads the directories of the build from, each with its token."""
+    `roots` it reads the directories of the build from, each with its token; and the cargo command
+    that built the program, whose reads are the build's too (`built`, None for a program given)."""
     program: pathlib.Path
     roots: pathlib.Path
+    built: build_inputs.CargoRun | None = None
 
     def config(self, target: str) -> str:
         """The configuration that has `target`'s DLL linked through the program. Given after the
@@ -5456,9 +5559,10 @@ class StableLink:
 
 def stable_link_command(target_root: pathlib.Path) -> list[str]:
     """The build of the program for the host, in `STABLE_LINK_DIR` of the target directory
-    `target_root`, held to the workspace's lock."""
+    `target_root`, held to the workspace's lock, its report in JSON (the input digest reads its units)."""
     return ["cargo", "build", "--manifest-path", str(ROOT / "Cargo.toml"), "-p", STABLE_LINK_CRATE,
-            "--bin", STABLE_LINK_PROGRAM, "--release", "--locked", "--target-dir", str(target_root / STABLE_LINK_DIR)]
+            "--bin", STABLE_LINK_PROGRAM, "--release", "--locked", "--target-dir", str(target_root / STABLE_LINK_DIR),
+            "--message-format=json-render-diagnostics"]
 
 
 def stable_link_program(target_root: pathlib.Path, windows: bool) -> pathlib.Path:
@@ -5470,12 +5574,13 @@ def stable_link(target_root: pathlib.Path, roots: pathlib.Path, env: Mapping[str
     """The link through the program with the ship rule's argument file `roots`, the program built
     first (`stable_link_command`, which cargo answers from its build when nothing moved) in the
     environment `env` less what it sets for the package's target (`TARGET_BUILD_VARS`)."""
-    run(stable_link_command(target_root), CRATES,
-        {key: value for key, value in env.items() if key not in TARGET_BUILD_VARS})
+    command = stable_link_command(target_root)
+    host_env = {key: value for key, value in env.items() if key not in TARGET_BUILD_VARS}
+    report = run(command, CRATES, host_env)
     program = stable_link_program(target_root, sys.platform == "win32")
     if not program.is_file():
         raise Refusal(f"the build of {STABLE_LINK_PROGRAM} wrote no {program}")
-    return StableLink(program, roots)
+    return StableLink(program, roots, build_inputs.CargoRun(report, tuple(command), str(CRATES), host_env, str(ROOT)))
 
 
 def release_link_commands(features: list[str], env: dict[str, str], target: str, target_dir: pathlib.Path,
@@ -5636,16 +5741,22 @@ def arm_fragment(profile_text: str, symbols: tuple[str, ...]) -> str:
 
 def dll_check_link(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
                    ship_config: pathlib.Path, stable: StableLink, at: int,
-                   where: str) -> tuple[LinkedLibrary, pathlib.Path]:
+                   where: str) -> tuple[LinkedLibrary, pathlib.Path, build_inputs.CargoRun]:
     """The files of the link `at` of `dll_check_commands` of the one library of `features` and `env`
-    for `target`, the `where` build, and the directory that holds its map (`linked_with`)."""
+    for `target`, the `where` build, the directory that holds its map (`linked_with`), and the cargo
+    command that made the link, whose units the input digest reads."""
+    made: list[build_inputs.CargoRun] = []
+
     def link(directory: pathlib.Path) -> str:
         _, cmd, link_env = dll_check_commands(features, env, target, target_root, ship_config,
                                               directory / FIRST_LINK_MAP, stable)[at]
-        return run(cmd, CRATES, {**os.environ, **link_env})
+        run_env = {**os.environ, **link_env}
+        report = run(cmd, CRATES, run_env)
+        made.append(build_inputs.CargoRun(report, tuple(cmd), str(CRATES), run_env, str(ROOT)))
+        return report
     report, place = linked_with(link, (FIRST_LINK_MAP,), lambda made: dll_key(made, LIBRARY),
                                 target_root / DLL_CHECK_DIR / "first", lambda made: cargo_link_sources(made, LIBRARY))
-    return reported_link(report, LIBRARY, f"{where} build"), place
+    return reported_link(report, LIBRARY, f"{where} build"), place, made[-1]
 
 
 def dll_check(profiles: list[str], arches: list[str]) -> int:
@@ -5662,7 +5773,9 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
     of another check, is not linked, and says so; one that does not resolve with no row is a
     failure. Each link has its verdict line, an arm's with the seconds its link took; 1 when any
     failed. A link that fails is refused (exit 2). The profile is resolved as `build` resolves it, and an environment
-    that states a limit or a policy is refused as there."""
+    that states a limit or a policy is refused as there. Each link of a release profile is a build
+    the input digest is held to: one that leaves out a file the link's units or build scripts name
+    is a failure of that link (`input_record`)."""
     stated = stated_in_environment(dict(os.environ))
     if stated:
         raise Refusal(f"the environment states {', '.join(stated)}; the package's build is its profile's "
@@ -5682,6 +5795,8 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
         ship_config, ship_roots, ship_check = ship_rule(((LIB_CRATE, lib_crate.metadata),), target,
                                                         target_root / DLL_CHECK_DIR, (LIBRARY,))
         stable = stable_link(target_root, ship_roots, os.environ)
+        roots = input_roots(((LIB_CRATE, lib_crate.metadata),))
+        tools = input_tools(target, {})
         released: dict[str, tuple[list[str], set[str]]] = {}
         digests: set[str] = set()
         for name in profiles:
@@ -5693,9 +5808,17 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
             released[name] = (features, declared)
             digests.add(build_digest(plan))
             for at, (where, _) in enumerate(NOSTD_BUILDS):
-                linked, place = dll_check_link(features, plan["env"], target, target_root, ship_config, stable, at,
-                                               where)
+                linked, place, made = dll_check_link(features, plan["env"], target, target_root, ship_config, stable,
+                                                     at, where)
                 found = linked_findings(linked, ship_check, own)
+                # The build's own reads held to the digest made of them, on a build of the library.
+                try:
+                    digest = input_record([made, *([stable.built] if stable.built else [])], roots,
+                                          build_inputs.Reads(), made.env, tools)["digest"]
+                    say(f"pico-dll-check: {name} {arch} {where}: its input digest {digest} holds every file "
+                        f"the build read: OK")
+                except Refusal as err:
+                    found.append(str(err))
                 try:
                     ordered_link(target, RUN_TEXT_LIST, place / FIRST_LINK_MAP, place)
                 except Refusal as err:
@@ -5743,8 +5866,8 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
                     continue
                 for at, (where, _) in enumerate(NOSTD_BUILDS):
                     started = time.monotonic()
-                    linked, _ = dll_check_link(arm_features, arm["env"], target, target_root, ship_config, stable,
-                                               at, where)
+                    linked, _, _ = dll_check_link(arm_features, arm["env"], target, target_root, ship_config,
+                                                  stable, at, where)
                     found = header_export_findings(declared, defined,
                                                    {linked.dll.name: pe_exports(linked.dll.read_bytes())}, switches)
                     for finding in found:
@@ -6061,12 +6184,15 @@ def dll_repro(profiles: list[str], arches: list[str]) -> int:
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
           licensing: Licensing, run_text_list: pathlib.Path = RUN_TEXT_LIST,
-          grants: Grants | None = None, rust_toolchain: str | None = None) -> pathlib.Path:
+          grants: Grants | None = None, rust_toolchain: str | None = None,
+          logs: tuple[build_inputs.ReadLog, ...]) -> pathlib.Path:
     """The package of the build `option` and `name` give (`resolve_build`, with the features `--with` adds
     to a preset) for `arch` in `form`, named as `naming` says, under the licence `licensing` gives,
     the packages `grants` cover under their agreements (`grant_contracts`), the one library's code
     laid out by `run_text_list`, written to `out`; its zip. `rust_toolchain` is the release the caller
-    named, which the commands here are run by already (`main`), None for the pinned one."""
+    named, which the commands here are run by already (`main`), None for the pinned one. `logs` are
+    what this process read for the package (`build_inputs.ReadLog`), which its input digest counts
+    beside what its cargo commands read (`input_record`)."""
     if sys.platform != "win32":
         raise Refusal("the package is built on a Windows host: its DLL, import library and symbols are "
                       "the MSVC toolchain's")
@@ -6236,6 +6362,14 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # no directory of the build (`StableLink`), so two builds of the commit give the same bytes.
     stable = stable_link(pathlib.Path(metadata["target_directory"]), ship_roots, env)
     env = {**env, **stable.env()}
+    # Every cargo command that builds what the package ships, kept with its report for the input digest.
+    cargo_runs = [stable.built] if stable.built is not None else []
+
+    def cargo(cmd: list[str], cwd: pathlib.Path, run_env: dict[str, str], root: str) -> str:
+        report = run(cmd, cwd, run_env)
+        cargo_runs.append(build_inputs.CargoRun(report, tuple(cmd), str(cwd), run_env, root))
+        return report
+
     for where, profile_args in NOSTD_BUILDS:
         # The library's one build command (`capi_library_build.cargo_command`), by `cargo rustc` for
         # the link arguments of the DLL alone: the profile the build names, the configuration by its
@@ -6244,10 +6378,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG, ship_config, stable.config(target)]
         if form == "single":
             def single(extra: tuple[str, ...], configs=tuple(configs), profile=profile) -> str:
-                return run(capi_library_build.cargo_command(
+                return cargo(capi_library_build.cargo_command(
                     naming.manifest, naming.crate, target, list(configs), lib_args, profile=profile,
                     tool="rustc", target_dir=nostd_dir, message_format="json-render-diagnostics",
-                    rustc_args=tuple(LINK_ARGS) + extra), workspace, env)
+                    rustc_args=tuple(LINK_ARGS) + extra), workspace, env, metadata["workspace_root"])
             # Linked once as cargo names it, its map written, and again under the name it ships as
             # (`named_link`), its code laid out by the names of that map.
             scratch = nostd_dir / "named-link" / where
@@ -6262,10 +6396,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             continue
         configs.append(APART_CONFIG)
         # The split form's core keeps its link's name (`dll_file`), which its crate's target is.
-        report = run(capi_library_build.cargo_command(
+        report = cargo(capi_library_build.cargo_command(
             naming.manifest, naming.crate, target, configs, lib_args, profile=profile, tool="rustc",
             target_dir=split_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
-            workspace, env)
+            workspace, env, metadata["workspace_root"])
         packaged(reported_link(report, naming.library, f"{where} build"), naming.library, where)
         # The additional library's imports name the core's DLL themselves (`raw-dylib`), by the name
         # its build is given (`CORE_NAME_ENV`), so its link needs no import library of the core. It
@@ -6274,10 +6408,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                    **plan["ext_env"], CORE_NAME_ENV: naming.library}
 
         def ext_link(extra: tuple[str, ...], configs=tuple(configs), profile=profile, ext_env=ext_env) -> str:
-            return run(capi_library_build.cargo_command(
+            return cargo(capi_library_build.cargo_command(
                 ROOT / "Cargo.toml", EXT_CRATE, target, list(configs), ext_args, profile=profile,
                 tool="rustc", target_dir=ext_dir, message_format="json-render-diagnostics",
-                rustc_args=tuple(LINK_ARGS) + extra), CRATES, ext_env)
+                rustc_args=tuple(LINK_ARGS) + extra), CRATES, ext_env, ext_metadata["workspace_root"])
         # Linked as cargo names it, and again under the name the package gives it when that is another.
         report = ext_link(())
         linked = (reported_link(report, EXT_LIBRARY, f"{where} build") if naming.ext_library == EXT_LIBRARY
@@ -6327,6 +6461,16 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
              **({"product_version": naming.product_version.text} if naming.product_version else {})}
     (stage / "RELEASE-NOTES.md").write_text(release_notes(release_notes_template(multi, licensing), facts), encoding="utf-8", newline="\n")
 
+    # What the package's build read, by the build's own records, and the digest of it, which the
+    # package is keyed by; the record is kept beside the package, as its symbols are.
+    roots = input_roots(tuple((crate_name, crate_metadata) for crate_name, crate_metadata, _ in built), (out,))
+    packager = build_inputs.Reads()
+    for log in logs:
+        packager.merge(log.reads(roots))
+    inputs = input_record(cargo_runs, roots, packager, env, input_tools(target, c_compiler_identity(*host_toolchain())))
+    (out / INPUTS_DIR).mkdir(exist_ok=True)
+    (out / INPUTS_DIR / f"{name}{INPUTS_SUFFIX}").write_text(render_json(inputs), encoding="utf-8", newline="\n")
+
     manifest = {
         "format": FORMAT,
         "format_version": FORMAT_VERSION,
@@ -6358,6 +6502,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             "covered": [{"name": n, "version": v, "contract": c} for (n, v), c in sorted(covered.items())],
         }} if grants is not None else {}),
         "built_from": {"commit": commit, "tree_clean": tree_clean},
+        # What a verdict on the package is keyed by: the digest of what its build read
+        # (`build_inputs`), which a commit that changes nothing the build reads leaves as it was.
+        "input_digest": inputs["digest"],
         "toolchain": toolchain,
         "statement_digest": plan["statement"]["digest"],
         "features": features,
@@ -6381,7 +6528,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     write_zip(stage, archive, epoch)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     (out / f"{name}.zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
-    print(f"pico-package: {archive.name} sha256 {digest}, {len(manifest['files'])} files")
+    print(f"pico-package: {archive.name} sha256 {digest}, {len(manifest['files'])} files, "
+          f"input digest {inputs['digest']}")
 
     kept = {"format": SYMBOLS_FORMAT, "format_version": SYMBOLS_FORMAT_VERSION, "package": name,
             "built_from": {"commit": commit, "tree_clean": tree_clean}, "files": file_rows(symbols)}
@@ -8197,9 +8345,45 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
     expect("the program is built for the host, held to the lock, in a target directory of its own",
            stable_link_command(pathlib.Path("/t")) == [
                "cargo", "build", "--manifest-path", str(ROOT / "Cargo.toml"), "-p", "wz-cdylib-build", "--bin",
-               "wz-stable-link", "--release", "--locked", "--target-dir", str(pathlib.Path("/t") / "wz-stable-link")]
+               "wz-stable-link", "--release", "--locked", "--target-dir", str(pathlib.Path("/t") / "wz-stable-link"),
+               "--message-format=json-render-diagnostics"]
            and stable_link_program(pathlib.Path("/t"), True).name == "wz-stable-link.exe"
            and stable_link_program(pathlib.Path("/t"), False) == pathlib.Path("/t/wz-stable-link/release/wz-stable-link"))
+    pinned = {"path": "C:/VS/18", "version": "18.0.1", "toolset": MSVC_TOOLSET}
+    expect("the C compiler a package's input digest states is the pinned installation's toolset and the "
+           "first line its cmake printed, none where there is none",
+           c_compiler_identity([pinned, {**pinned, "toolset": "14.0.1"}], f"cmake version {CMAKE_VERSION}\n\nmore\n")
+           == {"msvc": f"MSVC {MSVC_TOOLSET}", "cmake": f"cmake version {CMAKE_VERSION}"}
+           and c_compiler_identity([{**pinned, "toolset": "14.0.1"}], None) == {"msvc": "none", "cmake": "none"})
+    with tempfile.TemporaryDirectory() as tmp:
+        place = pathlib.Path(tmp).resolve() / "w"
+        # The library as cargo 1.100 leaves it: linked in its unit's directory beside rustc's dep-info,
+        # which names it, and copied up into the profile's directory, which the report names.
+        built = place / "target" / "release" / "build" / "l" / "0123456789abcdef" / "out"
+        built.mkdir(parents=True)
+        (place / "src").mkdir()
+        (place / "src" / "lib.rs").write_text("// l\n", encoding="utf-8")
+        (built / "l.dll").write_bytes(b"MZ")
+        (built / "l.d").write_text(f"{built / 'l.d'}: src/lib.rs\n\n{built / 'l.dll'}: src/lib.rs\n\nsrc/lib.rs:\n\n"
+                                   "# env-dep:WZ_LIMIT_X=3\n", encoding="utf-8")
+        os.link(built / "l.dll", place / "target" / "release" / "l.dll")
+        unit = json.dumps({"reason": "compiler-artifact", "package_id": "l",
+                           "target": {"name": "l", "kind": ["cdylib"]}, "manifest_path": str(place / "Cargo.toml"),
+                           "filenames": [str(place / "target" / "release" / "l.dll")]})
+        made = build_inputs.CargoRun(unit, ("cargo",), str(place), {}, str(place))
+        roots = build_inputs.Roots.of([("checkout", str(place)), ("target", str(place / "target"))])
+        held = input_record([made], roots, build_inputs.Reads(), {"RUSTFLAGS": "-C x", "WZ_JOBS": "2"},
+                            {"rustc": "r"})
+        expect("a package's input record holds what its cargo commands read, the settings that reach the code "
+               "and its tools, and no variable that only says how the run is made",
+               "checkout/src/lib.rs" in held["files"] and held["env"] == {"WZ_LIMIT_X": "3", "RUSTFLAGS": "-C x"}
+               and held["tools"] == {"rustc": "r"} and INPUT_DIGEST_RE.match(held["digest"]) is not None)
+        (built / "l.d").unlink()
+        try:
+            input_record([made], roots, build_inputs.Reads(), {}, {})
+            expect("a build whose unit no dep-info names a file of is refused its record", False)
+        except Refusal as err:
+            expect("a build whose unit no dep-info names a file of is refused its record", "dep-info" in str(err))
     def artifact(name: str, kind: str, src: str | None) -> str:
         return json.dumps({"reason": "compiler-artifact", "filenames": [f"/t/release/{name}.dll"],
                            "target": {"name": name, "kind": [kind], **({"src_path": src} if src else {})}})
@@ -8873,10 +9057,16 @@ def selftest() -> int:
         (stage / "include" / "zenoh-pico").mkdir(parents=True)
         (stage / "include" / "zenoh-pico" / "config.h").write_text("#define X 1\n", encoding="utf-8")
         (stage / "README.md").write_text("read me\n", encoding="utf-8")
-        manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "files": file_rows(stage)}
-        (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8")
+        manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "input_digest": "sha256:" + "0" * 64,
+                    "files": file_rows(stage)}
         expect("the manifest lists every file but itself, in path order",
                [r["path"] for r in manifest["files"]] == ["README.md", "include/zenoh-pico/config.h"])
+        # Red when `verify_findings` stops holding the manifest to its input digest.
+        for digest in (None, "", "sha256:" + "0" * 63, "0" * 64, 7):
+            (stage / MANIFEST).write_text(render_json({**manifest, "input_digest": digest}), encoding="utf-8")
+            expect(f"a manifest that states no input digest of its build is a finding ({digest!r})",
+                   len(verify_findings(stage)) == 1 and "input_digest" in verify_findings(stage)[0])
+        (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8")
         expect("a package as written verifies", verify_findings(stage) == [])
 
         first = pathlib.Path(tmp) / "a.zip"
@@ -8977,7 +9167,7 @@ def selftest() -> int:
                and (staged / "release" / "lib" / f"{LIBRARY}.lib").read_bytes() == b".dll.lib"
                and (kept / "release" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
     expect("the symbols are kept in a directory of their own, so the package's zip is the only one "
-           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 10)
+           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 11)
     expect("a library the report does not name has no files", artifact_files(report, "absent") == [])
     template = "// h\n#define ZENOH_PICO \"@ZENOH_PICO@\"\n#define ZENOH_PICO_MAJOR @ZENOH_PICO_MAJOR@\n" \
         "#define ZENOH_PICO_MINOR @ZENOH_PICO_MINOR@\n#define ZENOH_PICO_PATCH @ZENOH_PICO_PATCH@\n" \
@@ -10005,6 +10195,8 @@ def selftest() -> int:
         linked = toolchain_refusal("1.97.1", ["x64"], lambda _release, _words: (0, "release: 1.97.0\n"))
         expect(f"a toolchain of that name that is another release is refused ({linked})",
                linked == "the toolchain is rustc 1.97.0, and the build asks for 1.97.1")
+        expect("a toolchain's command runs in the environment it is handed, rustup kept from installing",
+               rustup_env({"PATH": "p", "RUSTUP_AUTO_INSTALL": "1"}) == {"PATH": "p", "RUSTUP_AUTO_INSTALL": "0"})
     with tempfile.TemporaryDirectory() as tmp:
         try:
             ordered_link("x86_64-pc-windows-msvc", RUN_TEXT_LIST, pathlib.Path(tmp) / "none.map", pathlib.Path(tmp))
@@ -10302,6 +10494,16 @@ def selftest() -> int:
            pe_imports(clean) == system and pe_exports(clean) == ["z_open", "z_close"])
     expect("a DLL that imports the system's DLLs alone, of any case, and exports the C ABI is no finding",
            library_findings(clean) == [])
+
+    def with_section(image: bytes, name: bytes) -> bytes:
+        """`image`, its code section named `name`: what is read of an instrumented DLL is a section's name."""
+        return image.replace(b".text\0\0\0", name.ljust(8, b"\0"), 1)
+
+    marked = {name: library_findings(with_section(clean, name)) for name in (b".lcovmap", b".lprfc", b".SCOV", b".ASAN")}
+    expect(f"a DLL built under coverage, a fuzzer's counters or a sanitizer is a finding, named by the section it "
+           f"holds ({marked})",
+           all(len(found) == 1 and "instrumented" in found[0] and name.decode() in found[0]
+               for name, found in marked.items()))
     # Control Flow Guard: a DLL as a `/guard:cf` link leaves it is no finding, at either width; one as
     # the link without it leaves it (no GUARD_CF, no load configuration) is a finding of each.
     expect(f"a DLL that takes part in Control Flow Guard is no finding, x64 and x86 "
@@ -12066,9 +12268,11 @@ def selftest() -> int:
                 for where, _ in NOSTD_BUILDS:
                     dll = stage / shipped_dll(where, differs.get("dll_library", libraries[0]), named)
                     dll.parent.mkdir(parents=True)
-                    dll.write_bytes(pe_with_tables([], [THREAD_EXPORTS[differs.get("exports_multi", multi)]]))
+                    dll.write_bytes(with_section(pe_with_tables([], [THREAD_EXPORTS[differs.get("exports_multi", multi)]]),
+                                                 differs.get("dll_section", b".text")))
                 named = differs.get("statement_digest", statement["digest"])
                 manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "name": name, "version": version,
+                            "input_digest": "sha256:" + "1" * 64,
                             **({"product_version": product} if product else {}),
                             "profile": profile if preset is None else None, "preset": preset,
                             "target": ARCHES[arch][0], "form": form, "stdlib": stdlib,
@@ -12088,6 +12292,7 @@ def selftest() -> int:
         lacking = pathlib.Path(tempfile.mkdtemp(dir=tmp)) / "lacking"
         lacking.mkdir()
         (lacking / MANIFEST).write_text(render_json({"format": FORMAT, "format_version": FORMAT_VERSION,
+                                                     "input_digest": "sha256:" + "2" * 64,
                                                      "form": "single", "core": {"abi_major": 1},
                                                      "files": []}), encoding="utf-8")
         expect("a package with no statement, config.h or DLL to read its threading arm from is a finding "
@@ -12230,6 +12435,17 @@ def selftest() -> int:
                    f"its place in the release is missing ({word}: {findings})",
                    any(word in f for f in findings)
                    and f"no package of {last['profile']} {last_arch} {last_form}" in findings)
+        instrumented = release_dir(every[:-1] + [(last_arch, last_form, {**last, "dll_section": b".lprfc"})])
+        findings, _ = release_in_major(instrumented, commit, "v0.1.0")
+        expect(f"a package whose DLL was built under coverage is a finding, and no package of a release ({findings})",
+               any("instrumented" in f and ".lprfc" in f for f in findings)
+               and f"no package of {last['profile']} {last_arch} {last_form}" in findings)
+        try:
+            read_package(next(release_dir([("x64", "single", {"dll_section": b".lprfc"})]).glob("*.zip")))
+            expect("a package whose DLL was built under coverage is not weighed", False)
+        except Refusal as err:
+            expect(f"a package whose DLL was built under coverage is not weighed, saying why ({err})",
+                   "instrumented" in str(err) and ".lprfc" in str(err))
         # A package as `--build` lays it out: the manifest names its build statement by digest and
         # does not hold it, and the statement is the package's own file beside it.
         laid_out = next(release_dir([("x64", "single", {})]).glob("*.zip"))
@@ -12438,17 +12654,21 @@ def main(argv: list[str]) -> int:
         if len(argv) == 2 and argv[1] == "--selftest":
             return selftest()
         if len(argv) >= 5 and argv[1] == "--build" and argv[3] in BUILD_OPTIONS:
-            options, added = with_selection(argv[5:])
-            options, naming = naming_selection(options)
-            options, run_text_list = run_text_selection(options)
-            options, licensing = licensing_selection(options)
-            options, grants = grants_selection(options)
-            options, rust_toolchain = toolchain_selection(options)
+            # What the options name is read for every package of the run, and each package's build
+            # reads the rest under a log of its own (`build`).
+            with build_inputs.ReadLog() as given:
+                options, added = with_selection(argv[5:])
+                options, naming = naming_selection(options)
+                options, run_text_list = run_text_selection(options)
+                options, licensing = licensing_selection(options)
+                options, grants = grants_selection(options)
+                options, rust_toolchain = toolchain_selection(options)
             if argv[3] == "--preset" and naming != Naming():
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
             arches, forms = build_selection(options, RELEASE_FORMS if argv[3] == "--preset" else tuple(FORMS))
             if rust_toolchain is not None:
-                refused = toolchain_refusal(rust_toolchain, arches)
+                refused = toolchain_refusal(rust_toolchain, arches,
+                                            functools.partial(rustup_run, environ=os.environ))
                 if refused:
                     raise Refusal(refused)
                 # Every command of the build is one of this process's, and rustup takes this variable
@@ -12458,8 +12678,10 @@ def main(argv: list[str]) -> int:
             out.mkdir(parents=True, exist_ok=True)
             for arch in arches:
                 for form in forms:
-                    build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing,
-                          run_text_list=run_text_list, grants=grants, rust_toolchain=rust_toolchain)
+                    with build_inputs.ReadLog() as log:
+                        build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing,
+                              run_text_list=run_text_list, grants=grants, rust_toolchain=rust_toolchain,
+                              logs=(given, log))
             return 0
         if len(argv) >= 3 and argv[1] == "--type-check":
             names, arches, forms = type_check_selection(argv[2:])

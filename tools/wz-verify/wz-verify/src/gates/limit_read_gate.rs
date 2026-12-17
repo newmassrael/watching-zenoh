@@ -87,8 +87,23 @@ pub const ALLOWED: &[Site] = &[
     ),
     Site::new(
         "crates/wz-capi-coop/src/held_memory.rs",
-        "parts",
+        "build_rows",
         "the report of the bytes a session's block holds, which holds the key arena at the size the constant gives its storage whatever fewer bytes a session's limits let it fill",
+    ),
+    Site::new(
+        "crates/wz-capi-pico/src/process_pool.rs",
+        "BUILT_TOKENS",
+        "a constant that sizes the process's pool of cancellation tokens from the gets each session's tables hold at most, as TOKEN_PLACES sizes a kernel's table; the pool is reserved for the process, apart from any session's limits",
+    ),
+    Site::new(
+        "crates/wz-capi-pico/src/session.rs",
+        "REGION_DIALS",
+        "a constant that sizes the rows a region the build lays out holds the endpoints a session dials in; a session that dials more than its limits allow is refused at its open by that limit",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/link_settings.rs",
+        "state_path",
+        "the refusal of a delivery path whose dispatch lane states more events than a lane holds, a lane being storage the constant sizes (each runtime's lane of the build's events); a statement may ask fewer, never more",
     ),
     Site::new(
         "crates/wz-capi-pico/src/process_pool.rs",

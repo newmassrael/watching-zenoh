@@ -24,6 +24,7 @@ use std::sync::Arc;
 // R294: lease deadline arithmetic migrated to u64 ms
 
 use wz_runtime_core::TimeSource;
+use wz_runtime_tokio::policy::LeaseExpiry;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
@@ -32,7 +33,9 @@ use wz_runtime_tokio::session_glue::{
     check_lease_deadline, new_session_actions, new_session_engine, BoxedLinkDriver, CloseReason,
     LeaseCheckOutcome, SessionActionsBinding, SessionLinkActions,
 };
-use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
+use wz_runtime_tokio_test_support::{
+    drive_to_established, fixture_session_init_params, NoopOutboundDriver,
+};
 use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
 
 fn fresh_setup() -> (
@@ -58,14 +61,6 @@ fn assert_ended_by_the_lease(
     } else {
         assert!(engine.is_in_final_state());
     }
-}
-
-fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
-    engine.process_event(E::OutboundStart);
-    engine.process_event(E::LinkOpened);
-    engine.process_event(E::InitAckReceived);
-    engine.process_event(E::OpenAckReceived);
-    assert_eq!(engine.get_current_state(), S::Established);
 }
 
 // ── Scenario 1: pre-Established → NotMonitored, state unchanged. The
@@ -337,13 +332,36 @@ fn r77_expired_drives_established_to_closing() {
     );
 }
 
-// ── Scenario 4: boundary — the first reading at which the whole lease
-//                has passed → Expired, the one before → WithinLease;
-//                the comparator is `>=`. A stamp is a millisecond
-//                reading, and the receipt may have come anywhere in that
-//                millisecond, so the lease counts from its end: the
-//                boundary is stamp + 1 + lease, the first reading no
-//                receipt the stamp stands for is a lease or less before.
+/// The first reading at which the session's `lease-expiry` loses a peer last heard at `stamp`
+/// under a lease of `lease_ms`, held to what that rule says: one past the whole lease, counted
+/// from the end of the stamp's millisecond, under `after-last-receipt`; under `once-a-lease` the
+/// judgment that ends the lease the receipt fell in, a lease or more and less than two after it.
+fn lost_at(actions: &SessionLinkActions, stamp: u64, lease_ms: u64) -> u64 {
+    let established = actions
+        .link
+        .fact_established_at(|slot| *slot)
+        .expect("an established link holds its stamp");
+    let rule = actions.params.policy.lease_expiry();
+    let lost = rule.lost_at(established, stamp.max(established), lease_ms);
+    match rule {
+        LeaseExpiry::AfterLastReceipt => assert_eq!(
+            lost,
+            stamp + 1 + lease_ms,
+            "a reading of stamp + lease can be less than a lease after a receipt late in the \
+             stamp's millisecond"
+        ),
+        LeaseExpiry::OnceALease => assert!(
+            (stamp + lease_ms..stamp + 2 * lease_ms).contains(&lost),
+            "the judgment that ends the receipt's lease, {lost}, is a lease or more and less \
+             than two after it, {stamp}"
+        ),
+    }
+    lost
+}
+
+// ── Scenario 4: boundary — the first reading at which the session's
+//                `lease-expiry` loses the peer → Expired, the one before
+//                → WithinLease; the comparator is `>=`.
 #[test]
 fn r77_expired_at_exact_lease_boundary() {
     let (actions, mut engine) = fresh_setup();
@@ -352,16 +370,15 @@ fn r77_expired_at_exact_lease_boundary() {
     actions
         .link
         .fact_last_inbound_at(|slot| *slot = Some(stamp));
+    let lost = lost_at(&actions, stamp, 10_000);
 
-    let outcome = check_lease_deadline(&actions, &mut engine, stamp + 10_000);
+    let outcome = check_lease_deadline(&actions, &mut engine, lost - 1);
     assert_eq!(
         outcome,
         LeaseCheckOutcome::WithinLease,
-        "a reading of stamp + lease can be less than a lease after a receipt late in the \
-         stamp's millisecond"
+        "the reading before the boundary keeps the peer"
     );
-    let now = stamp + 1 + 10_000;
-    let outcome = check_lease_deadline(&actions, &mut engine, now);
+    let outcome = check_lease_deadline(&actions, &mut engine, lost);
     assert_eq!(
         outcome,
         LeaseCheckOutcome::Expired,
@@ -383,11 +400,11 @@ fn r311kv_shorter_peer_lease_governs_deadline() {
         .fact_last_inbound_at(|slot| *slot = Some(stamp));
     // Peer advertised 2s in its OPEN; local window is the fixture 10s.
     actions.fact_peer_open_lease_ms(|slot| *slot = Some(2_000));
+    let lost = lost_at(&actions, stamp, 2_000);
 
-    // The window counts from the end of the stamp's millisecond (Scenario 4).
-    let outcome = check_lease_deadline(&actions, &mut engine, stamp + 2_000);
+    let outcome = check_lease_deadline(&actions, &mut engine, lost - 1);
     assert_eq!(outcome, LeaseCheckOutcome::WithinLease, "inside 2s window");
-    let outcome = check_lease_deadline(&actions, &mut engine, stamp + 1 + 2_000);
+    let outcome = check_lease_deadline(&actions, &mut engine, lost);
     assert_eq!(
         outcome,
         LeaseCheckOutcome::Expired,
@@ -409,8 +426,8 @@ fn r311kv_local_cap_bounds_longer_peer_lease() {
         .fact_last_inbound_at(|slot| *slot = Some(stamp));
     actions.fact_peer_open_lease_ms(|slot| *slot = Some(60_000));
 
-    // The window counts from the end of the stamp's millisecond (Scenario 4).
-    let outcome = check_lease_deadline(&actions, &mut engine, stamp + 1 + 10_000);
+    let lost = lost_at(&actions, stamp, 10_000);
+    let outcome = check_lease_deadline(&actions, &mut engine, lost);
     assert_eq!(
         outcome,
         LeaseCheckOutcome::Expired,

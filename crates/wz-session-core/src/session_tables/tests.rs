@@ -28,6 +28,44 @@ called_while_held!(u32);
 #[cfg(feature = "alloc")]
 called_while_held!(FrameEnds);
 
+/// A walk's ender of a test: it picks the gets whose callback is `owner`'s, each one where it names
+/// none, and notes how each it marks stood.
+#[derive(Default)]
+struct Ender {
+    owner: Option<u32>,
+    marks: Vec<GetEnd>,
+}
+
+impl EndsGets<Calls> for Ender {
+    fn picks(&self, callback: &u32) -> bool {
+        self.owner.is_none_or(|owner| *callback == owner)
+    }
+
+    fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetEnd) {
+        self.marks.push(end);
+    }
+}
+
+impl EndsGets<Latched> for Ender {
+    fn picks(&self, _: &CClosure<u32>) -> bool {
+        true
+    }
+
+    fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetEnd) {
+        self.marks.push(end);
+    }
+}
+
+/// The gets of `owner` a walk finds, each with how it stands.
+fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetEnd)> {
+    let ender = Ender {
+        owner: Some(owner),
+        ..Ender::default()
+    };
+    let mut cursor = 0;
+    core::iter::from_fn(|| tables.next_to_end(GetsPicked::Each, &mut cursor, &ender)).collect()
+}
+
 /// A C closure whose call is the number `n`, with no context and no drop.
 fn latched(n: u32) -> CClosure<u32> {
     // SAFETY: neither the call, a number, nor the absent drop reads the context.
@@ -230,6 +268,15 @@ type Tables = SessionTables<Calls, Built>;
 
 /// What the tests read the tables by apart from what the session asks of them.
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// The one exit of a hold taken with its row whatever the session rules
+    /// ([`KeyGoes::WithRow`]), as the tests read it: the id to retract when that was the last
+    /// hold of a told declaration.
+    pub(super) fn undeclare_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
+        self.let_go_of_keyexpr(handle, KeyGoes::WithRow)
+            .filter(|gone| gone.told)
+            .map(|gone| gone.id)
+    }
+
     /// The key expressions the session declared, as the id space a peer's key is resolved in.
     #[cfg(all(feature = "alloc", feature = "storage-profile"))]
     fn declared_space(&self) -> crate::wireexpr_resolve::OwnSpace<'_, P> {
@@ -3633,21 +3680,23 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     };
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
-    let mut found = Vec::new();
-    let mut cursor = 0;
-    while let Some((handle, _)) = tables.next_get(&mut cursor, &|callback| *callback == 7) {
-        found.push(handle);
-    }
-    assert_eq!(found.len(), 2, "each once");
-    assert!(found.contains(&first));
-    assert!(found.contains(&last), "the ended get too");
-    assert!(!found.contains(&other));
+    assert_eq!(
+        gets_of(&tables, 7),
+        [(first, GetEnd::Standing), (last, GetEnd::Answered)],
+        "each once, the ended get too, and not the other asker's"
+    );
+    assert_eq!(gets_of(&tables, 8), [(other, GetEnd::Standing)]);
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 7),
-        Some((last, GetEnd::Answered)),
+        gets_of(&tables, 7),
+        [(last, GetEnd::Answered)],
         "a retired get is not found again"
     );
+    assert!(tables.holds_a_get());
+    for get in [other, last] {
+        assert!(tables.cancel_get(get, |_| {}).is_some());
+    }
+    assert!(!tables.holds_a_get(), "the last get left");
 }
 
 /// A walk that retires the gets its pick names retires each once, marking each before it leaves,
@@ -3676,25 +3725,51 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     let claim = tables.take_ended_gets().expect("a get ended");
-    let marked = core::cell::Cell::new(0u32);
+    let mut ender = Ender {
+        owner: Some(7),
+        ..Ender::default()
+    };
     let mut retired = Vec::new();
-    let mut cursor = 0;
-    while let Some((handle, removal)) = tables.retire_next_get_of(
-        &mut cursor,
-        |callback| *callback == 7,
-        |_| marked.set(marked.get().saturating_add(1)),
-    ) {
-        assert!(matches!(removal, Removal::Taken(_)), "no call runs");
-        retired.push(handle);
+    let mut walk = GetEndWalk::new(GetsPicked::Each);
+    while walk.goes_on() {
+        let step = tables.get_end_step(
+            &mut walk,
+            crate::policy::HeldRepliesAtDeadline::Deliver,
+            &mut ender,
+        );
+        let Some(GetEndStep::Retired(get)) = step else {
+            panic!("a walk of a pick hands nothing held and finds a get each step it takes");
+        };
+        assert!(
+            matches!(get.removal, Some(Removal::Taken(_))),
+            "no call runs"
+        );
+        assert!(get.timeout.is_none(), "a pick's walk begins no timeout");
+        retired.push(get.handle);
     }
     assert_eq!(retired, [first, last], "each once, the ended get too");
-    assert_eq!(marked.get(), 2, "each marked before it left");
+    assert_eq!(
+        ender.marks,
+        [GetEnd::Standing, GetEnd::Answered],
+        "each marked before it left, with how it stood"
+    );
     assert_eq!(claimed(&tables, claim), [], "the ended get is retired");
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 8),
-        Some((other, GetEnd::Standing)),
+        gets_of(&tables, 8),
+        [(other, GetEnd::Standing)],
         "CONTROL: another asker's get stands"
     );
+    let mut one = GetEndWalk::new(GetsPicked::One(other));
+    let step = tables.get_end_step(
+        &mut one,
+        crate::policy::HeldRepliesAtDeadline::Deliver,
+        &mut Ender::default(),
+    );
+    assert!(
+        matches!(step, Some(GetEndStep::Retired(RetiredGet { handle, .. })) if handle == other),
+        "a cancel of one get retires it with no walk"
+    );
+    assert!(!one.goes_on(), "and takes no further step");
 
     let mut held = latched_tables();
     let get = held
@@ -3710,15 +3785,18 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
         )
         .unwrap();
     let call = held.begin_reply(get.handle).unwrap();
-    let mut cursor = 0;
-    let (handle, removal) = held
-        .retire_next_get_of(&mut cursor, |_| true, |_| {})
-        .expect("a get a call of which runs is retired, not refused");
-    assert_eq!(handle, get.handle);
-    assert!(matches!(removal, Removal::AfterCalls));
-    assert!(held
-        .retire_next_get_of(&mut cursor, |_| true, |_| {})
-        .is_none());
+    let mut walk = GetEndWalk::new(GetsPicked::Each);
+    let step = held.get_end_step(
+        &mut walk,
+        crate::policy::HeldRepliesAtDeadline::Deliver,
+        &mut Ender::default(),
+    );
+    let Some(GetEndStep::Retired(retired)) = step else {
+        panic!("a get a call of which runs is retired, not refused");
+    };
+    assert_eq!(retired.handle, get.handle);
+    assert!(matches!(retired.removal, Some(Removal::AfterCalls)));
+    assert!(!walk.goes_on(), "no other get stands");
     assert!(ended(call), "the last call of a retired get");
     assert!(held.release_get(get.handle).is_some());
 }
@@ -3771,13 +3849,13 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
         "the stale handle reaches no later get"
     );
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 9),
-        Some((later, GetEnd::Standing)),
+        gets_of(&tables, 9),
+        [(later, GetEnd::Standing)],
         "the later get stands"
     );
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 8),
-        Some((other, GetEnd::Standing)),
+        gets_of(&tables, 8),
+        [(other, GetEnd::Standing)],
         "CONTROL: the other get stands"
     );
 }
@@ -3932,6 +4010,117 @@ fn a_retired_get_hands_back_every_row_it_held() {
     assert_eq!(taken, keys.len());
 }
 
+/// A walk of a claim hands each ended get what it held, one reply a step with a call begun on the
+/// get's row, gives each row back at its next step, and then retires the get: the deadline's call
+/// begun first for a get told by reply, none for one told silently, each get marked once with how
+/// it stood. The CONTROL is the rows the get holds before the walk. Turned red by a step that
+/// retires a get before what it held (`GetEnd::hands_held` unread in
+/// `SessionTables::get_end_step`), one that keeps a lent row past the next step, or one that
+/// begins a timeout's call for a get told silently.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_claims_walk_hands_what_each_get_held_then_retires_it_with_its_timeout() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    fn held(tables: &mut LatchedTables) -> usize {
+        let lend = tables.held_lend();
+        tables.held.lend(lend).len()
+    }
+    let mut tables = latched_tables();
+    let mut begin = |told, n| {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::Latest,
+                    deadline: 10,
+                    told,
+                },
+                latched(n),
+            )
+            .unwrap()
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+        get
+    };
+    let replied = begin(DeadlineTold::Reply, 1);
+    let silent = begin(DeadlineTold::Silent, 2);
+    for key in ["k/0", "k/1"] {
+        let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
+        assert!(matches!(
+            tables.admit_reply(
+                replied,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                &reply
+            ),
+            ReplyAdmitted::Held
+        ));
+    }
+    assert_eq!(held(&mut tables), 2, "CONTROL: a row a key held");
+    assert!(tables.time_out_get(replied));
+    assert!(tables.time_out_get(silent));
+    let claim = tables.take_ended_gets().expect("both gets ended");
+    let mut walk = GetEndWalk::new(GetsPicked::Claim(claim));
+    let mut ender = Ender::default();
+    let mut handed = Vec::new();
+    let mut retired = Vec::new();
+    while walk.goes_on() {
+        let step = tables.get_end_step(
+            &mut walk,
+            crate::policy::HeldRepliesAtDeadline::Deliver,
+            &mut ender,
+        );
+        match step.expect("a step for each held reply and each get") {
+            GetEndStep::Held(call) => {
+                let lent = walk.lent().expect("the reply handed is lent out");
+                // SAFETY: the row lies apart from the tables, which stand, and is lent out.
+                handed.push(std::string::String::from(
+                    unsafe { lent.reply() }.record().keyexpr,
+                ));
+                assert!(call.is_some(), "no call of the get runs");
+                if let Some(call) = call {
+                    assert!(!ended(call), "a get that stands is let go of by no call");
+                }
+            }
+            GetEndStep::Retired(get) => {
+                let timeout = get.timeout.map(|(reply, call)| {
+                    assert_eq!(reply.payload, b"Timeout");
+                    ended(call)
+                });
+                if timeout == Some(true) {
+                    assert!(tables.release_get(get.handle).is_some());
+                }
+                retired.push((get.handle, get.end, get.told, timeout));
+            }
+        }
+    }
+    assert_eq!(handed, ["k/0", "k/1"], "what the get held, in order");
+    assert_eq!(
+        retired,
+        [
+            (
+                replied,
+                GetEnd::TimedOut,
+                Some(DeadlineTold::Reply),
+                Some(true)
+            ),
+            (silent, GetEnd::TimedOut, Some(DeadlineTold::Silent), None),
+        ],
+        "the timeout's call begun for the get told by reply alone, and retired after it"
+    );
+    assert_eq!(
+        ender.marks,
+        [GetEnd::TimedOut, GetEnd::TimedOut],
+        "each marked once"
+    );
+    assert!(
+        walk.take_lent().is_none(),
+        "the last lent row was given back"
+    );
+    assert_eq!(held(&mut tables), 0, "every row the gets held is free");
+}
+
 /// A reply lent out for a get's call stays its walk's until that walk gives it back, though another
 /// walk of the same get lends its next reply, and the get is retired, meanwhile, with a call of it
 /// running or none: a later get's replies fill other rows. The CONTROL is the rows held before the
@@ -4067,7 +4256,9 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         assert_eq!(held(&mut tables), 1, "CONTROL: the get holds its reply");
         assert!(tables.time_out_get(get));
         let claim = tables.take_ended_gets().expect("the get ended");
-        let (ended, end) = tables.next_claimed(&mut 0, claim).expect("the get ended");
+        let (ended, end) = tables
+            .next_to_end(GetsPicked::Claim(claim), &mut 0, &Ender::default())
+            .expect("the get ended");
         assert_eq!((ended, end), (get, GetEnd::TimedOut));
         let mut taken = 0;
         while end.hands_held(at_deadline) {
@@ -11123,8 +11314,9 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
 
 /// The gets of `claim` as a hand-out walks them.
 fn claimed(tables: &Tables, claim: EndedGets) -> Vec<(PendingGetHandle, GetEnd)> {
-    let mut cursor = 0;
-    core::iter::from_fn(|| tables.next_claimed(&mut cursor, claim)).collect()
+    let (mut cursor, ender) = (0, Ender::default());
+    core::iter::from_fn(|| tables.next_to_end(GetsPicked::Claim(claim), &mut cursor, &ender))
+        .collect()
 }
 
 /// A hold takes the gets that ended under it and no other: a claim names each of its gets once, the
@@ -11173,8 +11365,8 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     assert!(tables.cancel_get(gets[3], |_| {}).is_some());
     assert_eq!(claimed(&tables, second), []);
     assert_eq!(
-        tables.next_get(&mut 0, &|_| true),
-        Some((gets[1], GetEnd::Standing)),
+        gets_of(&tables, 1),
+        [(gets[1], GetEnd::Standing)],
         "CONTROL: the get that stood stands"
     );
 }
@@ -12819,6 +13011,54 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
     assert_eq!(tables.settle_get(get.handle), None, "read once");
 }
 
+/// An issue owes its links' legs in one write and, done with a hold, takes back in one write those
+/// that went to nobody, a group's whole count among them, reading the get's end with it: a hold
+/// that leaves a leg owed ends nothing, the one that leaves none ends the get answered, once, and
+/// a get no longer standing takes neither. A bit past the column owes nothing. Turned red by an
+/// `owe_links` that owes a place its bits do not set, a `take_links` that leaves a group's count,
+/// or a `LegSettle::TakeBack` that reads no end.
+#[test]
+fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
+    use crate::get_legs::LegOwes;
+    let mut tables = of_build::<Calls>();
+    let get = begun_get(&mut tables, GetKind::Query, 1);
+    let legs = |tables: &Tables| {
+        tables
+            .pending_get(get.request)
+            .map(|(_, row)| owed_finals(row.owed()))
+    };
+    // Faces 1, 3 and 5, and a bit past the one word of the column.
+    assert!(tables.owe_legs(get.handle, &[0b10_1010, 1]));
+    assert_eq!(legs(&tables), Some(3), "a Final of each face its bits set");
+    assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2)));
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[(1 << 3) | (1 << 9)]),
+        Some(LegEnded::Owed),
+        "a face and a group taken back, two faces still owed"
+    );
+    assert_eq!(legs(&tables), Some(2), "the group's whole count went");
+    assert_eq!(
+        tables.answer_leg(get.handle, 9),
+        None,
+        "the group owes nothing"
+    );
+    assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Owed));
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[1 << 5]),
+        Some(LegEnded::Over),
+        "the last leg taken back, the end read in the same write"
+    );
+    assert_eq!(
+        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        Some(GetEnd::Answered)
+    );
+    assert_eq!(tables.settle_get_issue(get.handle, &[]), None, "read once");
+    assert!(
+        !tables.owe_legs(get.handle, &[1 << 2]),
+        "an ended get takes none"
+    );
+}
+
 /// A face's loss ends its leg of every standing get, the last ending a get answered, and a
 /// group's loss ends exactly its own count, another group's left standing; a face that left
 /// keeps no bit, so the next face at its place is owed nothing. Turned red by `lose_face_legs`
@@ -13561,7 +13801,7 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
     );
     let held = tables.declare_keyexpr("demo/held").unwrap();
     let gone = tables
-        .let_go_of_keyexpr(held.handle)
+        .let_go_of_keyexpr(held.handle, KeyGoes::AsRuled)
         .expect("the last hold");
     assert_eq!((gone.id, gone.told), (held.id, false));
     assert!(tables.keyexprs().is_empty());
@@ -13577,7 +13817,7 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
     let told = tables.declare_keyexpr("demo/told").unwrap();
     assert!(tables.tell_keyexpr(KeyexprRef::by_id(told.id)).is_some());
     let gone = tables
-        .let_go_of_keyexpr(told.handle)
+        .let_go_of_keyexpr(told.handle, KeyGoes::AsRuled)
         .expect("the last hold");
     assert_eq!((gone.id, gone.told), (told.id, true));
 }
@@ -13593,7 +13833,10 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
     let mut tables = ruled(DeclaredKeyAnnounce::AtDeclare, DeclaredKeyRetire::AtClose);
     let declared = tables.declare_keyexpr("demo/kept").unwrap();
-    assert_eq!(tables.let_go_of_keyexpr(declared.handle), None);
+    assert_eq!(
+        tables.let_go_of_keyexpr(declared.handle, KeyGoes::AsRuled),
+        None
+    );
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::Retired);
     assert_eq!(tables.keyexprs().len(), 1, "the row stays");
     assert_eq!(tables.keyexpr_by_id(declared.id), Some(declared.handle));
@@ -13610,7 +13853,7 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
         .declare_subscriber("demo/kept/x", Locality::Any, form, 1)
         .unwrap();
     assert_eq!(
-        tables.let_go_of_keyexpr(again.handle),
+        tables.let_go_of_keyexpr(again.handle, KeyGoes::AsRuled),
         None,
         "the subscriber holds it"
     );
@@ -13626,7 +13869,9 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
     // CONTROL: upstream's rule retracts with the last holder.
     let mut upstream = of_build::<Calls>();
     let told = upstream.declare_keyexpr("demo/kept").unwrap();
-    let gone = upstream.let_go_of_keyexpr(told.handle).expect("retracted");
+    let gone = upstream
+        .let_go_of_keyexpr(told.handle, KeyGoes::AsRuled)
+        .expect("retracted");
     assert_eq!((gone.id, gone.told), (told.id, true));
 }
 
@@ -13646,7 +13891,7 @@ fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
     );
     let control = tables.declare_keyexpr("demo/close/control").unwrap();
     let gone = tables
-        .let_go_of_keyexpr(control.handle)
+        .let_go_of_keyexpr(control.handle, KeyGoes::AsRuled)
         .expect("CONTROL: retracted before the close");
     assert_eq!((gone.id, gone.told), (control.id, true));
 
@@ -13656,7 +13901,7 @@ fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
         .declare_subscriber("demo/close/x", Locality::Any, form, 1)
         .unwrap();
     assert_eq!(
-        tables.let_go_of_keyexpr(declared.handle),
+        tables.let_go_of_keyexpr(declared.handle, KeyGoes::AsRuled),
         None,
         "the subscriber holds it"
     );
@@ -13681,7 +13926,7 @@ fn a_close_begun_retracts_no_key_whose_last_holder_goes() {
     let again = tables.declare_keyexpr("demo/close").unwrap();
     assert_eq!(again.id, declared.id, "still declared under its id");
     let gone = tables
-        .let_go_of_keyexpr(again.handle)
+        .let_go_of_keyexpr(again.handle, KeyGoes::AsRuled)
         .expect("a close that stopped retracts again");
     assert_eq!((gone.id, gone.told), (declared.id, true));
 }
@@ -13705,7 +13950,10 @@ fn a_full_table_makes_room_of_a_retired_declaration() {
         Err(RegisterError::TableFull)
     );
     assert_eq!(tables.evict_retired_keyexpr(), None, "none is retired");
-    assert_eq!(tables.let_go_of_keyexpr(first.handle), None);
+    assert_eq!(
+        tables.let_go_of_keyexpr(first.handle, KeyGoes::AsRuled),
+        None
+    );
     let gone = tables.evict_retired_keyexpr().expect("the retired row");
     assert_eq!((gone.id, gone.told), (first.id, true));
     assert_eq!(tables.keyexpr_by_id(first.id), None);
@@ -13743,7 +13991,10 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
         (Err(Unnamed::Table(RegisterError::TableFull)), None),
         "none is retired"
     );
-    assert_eq!(tables.let_go_of_keyexpr(first.handle), None);
+    assert_eq!(
+        tables.let_go_of_keyexpr(first.handle, KeyGoes::AsRuled),
+        None
+    );
     let (made, told) = own_declared(&mut tables, "other", any);
     made.expect("the retired row's room");
     let evicted = told.evicted.expect("the retired row");
@@ -13884,7 +14135,7 @@ fn let_go_of_all<F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     holds: [Option<KeyexprHandle>; 3],
 ) -> [Option<KeyexprGone>; 3] {
-    holds.map(|hold| hold.and_then(|hold| tables.let_go_of_keyexpr(hold)))
+    holds.map(|hold| hold.and_then(|hold| tables.let_go_of_keyexpr(hold, KeyGoes::AsRuled)))
 }
 
 /// A declaration made: its row and what its key step took.
@@ -14231,7 +14482,11 @@ fn a_refused_id_retires_a_revived_declaration_again() {
     let (made, told) = own_declared(&mut tables, "demo/r", |_| true);
     let handle = made.expect("a key with room").handle;
     assert_eq!(told.rows[0], Some(handle), "CONTROL: told as it is made");
-    assert_eq!(tables.let_go_of_keyexpr(handle), None, "retired, not gone");
+    assert_eq!(
+        tables.let_go_of_keyexpr(handle, KeyGoes::AsRuled),
+        None,
+        "retired, not gone"
+    );
     let stage =
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).map(|row| row.stage());
     assert_eq!(stage(&tables), Some(KeyexprStage::Retired));

@@ -91,6 +91,8 @@ fn main() {
         "cargo:quic_datagram={}",
         u8::from(on("CARGO_FEATURE_LINK_QUIC_DATAGRAM"))
     );
+    // Whether the scheme of the DTLS link is a tag of the grammar (`link-dtls`), likewise.
+    println!("cargo:dtls={}", u8::from(on("CARGO_FEATURE_LINK_DTLS")));
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(
@@ -165,14 +167,17 @@ fn main() {
 
     // Whether a Request whose body is a Put or a Del is handed to the subscribers
     // (`network_message::Publication::Request`): a build that reads such a body and reads a Push
-    // off the wire, whose delivery the publication goes through.
+    // off the wire, whose delivery the publication goes through, and that hands its subscribers a
+    // Put or a Del (`pubsub-put`, `pubsub-delete`), the condition of that delivery's
+    // `Publication`: a build that hands neither has nothing to lend such a body to.
     println!("cargo:rustc-check-cfg=cfg(wz_request_publication)");
     let request_publication = on("CARGO_FEATURE_CODEC_REQUEST")
         && on("CARGO_FEATURE_RX_REQUEST")
         && on("CARGO_FEATURE_REQUEST_PUT_DEL")
         && on("CARGO_FEATURE_CODEC_PUSH")
         && on("CARGO_FEATURE_RX_PUSH")
-        && on("CARGO_FEATURE_STORAGE_PROFILE");
+        && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && (on("CARGO_FEATURE_PUBSUB_PUT") || on("CARGO_FEATURE_PUBSUB_DELETE"));
     if request_publication {
         println!("cargo:rustc-cfg=wz_request_publication");
     }
@@ -286,33 +291,57 @@ fn main() {
     // and that routes each conduit to the one link its binding holds, so the link the room is asked
     // of is the link the frame leaves by. An aggregating build records the slot, which a conduit
     // routed to another link meanwhile finds by it.
-    // A link's ring holds one record: the build lends every frame, its arena gives each link one
-    // batch, and one conduit writes at a time, so the batch the session writes is the one its link
-    // writes out.
-    println!("cargo:rustc-check-cfg=cfg(wz_one_record)");
-    let one_record = lend_only
+    // A link's ring holds the session's batches alone (`tx_ring::RING_RECORDS`): the build lends
+    // every frame and one conduit writes at a time, so the ring holds as many records as the
+    // batches the build names for it (`LINK_TX_BATCHES`, read here as `caps` reads it). At one,
+    // the batch the session writes is the one its link writes out.
+    println!("cargo:rustc-check-cfg=cfg(wz_ring_of_batches)");
+    println!("cargo:rerun-if-env-changed=WZ_LIMIT_LINK_TX_BATCHES");
+    let link_batches = std::env::var("WZ_LIMIT_LINK_TX_BATCHES")
+        .ok()
+        .and_then(|batches| batches.trim().parse::<usize>().ok())
+        .unwrap_or(1);
+    let batch_ring = lend_only
         && on("CARGO_FEATURE_ALLOC")
         && !on("CARGO_FEATURE_SESSION_SLOT")
         && !on("CARGO_FEATURE_TRANSPORT_QOS")
         && !on("CARGO_FEATURE_LINK_PIPELINE");
-    if one_record {
-        println!("cargo:rustc-cfg=wz_one_record");
+    if batch_ring {
+        println!("cargo:rustc-cfg=wz_ring_of_batches");
     }
 
-    // Whether a link's send place writes its batch in its link's one ring record
-    // (`transport_tx::RingLend`): a build of one record whose conduits each route to the binding's
+    // Whether a link's send place writes its batch in a record of its link's ring
+    // (`transport_tx::RingLend`): a build of one ring whose conduits each route to the binding's
     // one link, so the record a batch is written in is always that link's.
     let one_link =
         lend_only && data_send && !(on("CARGO_FEATURE_TRANSPORT_MULTILINK") && session_unicast);
-    let ring_place = one_record && one_link;
+    let ring_place = batch_ring && one_link;
     println!("cargo:rustc-check-cfg=cfg(wz_ring_place)");
     if ring_place {
         println!("cargo:rustc-cfg=wz_ring_place");
     }
 
+    // Whether a batch a window filled is left in its link's ring for a later write
+    // (`BatchLend::offer_parked`): a ring place whose ring holds more than one batch, so the
+    // batches a window fills leave together, in one write of the stream, once the ring is full, the
+    // window ends, or a frame that may not wait is handed over behind them.
+    // Said to the runtime crates (`links`) too, whose stream links write what was left for later
+    // in one gathered write only where something is; and whether a ring keeps more than one
+    // record, which their tests of such a write ask.
+    println!("cargo:rustc-check-cfg=cfg(wz_link_parks)");
+    let link_parks = ring_place && link_batches > 1;
+    if link_parks {
+        println!("cargo:rustc-cfg=wz_link_parks");
+    }
+    println!("cargo:link_parks={}", u8::from(link_parks));
+    println!(
+        "cargo:many_records={}",
+        u8::from(!(batch_ring && link_batches <= 1))
+    );
+
     // Whether a Put written from its publisher's head is sent in one step on a conduit at rest
     // (`SessionLinkActions::push_in_one_step`), where `rest-puts` is named: over links that each
-    // lend their one ring record, which the step writes and hands over in one call.
+    // lend a record of their ring, which the step writes and hands over in one call.
     println!("cargo:rustc-check-cfg=cfg(wz_rest_puts)");
     if ring_place
         && unicast_runtime_items
@@ -406,16 +435,17 @@ fn main() {
     build_profiles();
 }
 
-/// The profiles the build declares (`src/profile_table.rs`): the `[[profile]]` rows of the file
+/// The profiles the build declares (`src/profile_table.rs`): the `[[profile]]` rows of what
 /// `WZ_SESSION_PROFILES_FILE` names, written as Rust into `build_profiles.rs` of the output
-/// directory, or none where it names no file. A relative path is read from this crate's directory,
-/// as `WZ_STATIC_KEY_IDS` is. The cfg `wz_profile_limits` says a row states a limit, which a
-/// resolution then reads as a layer of its own, `wz_profile_when_built` that a row states a policy
-/// for a build that has it, whose statements this build leaves out a profile reads back, and
-/// `wz_build_profiles` that a file was named,
-/// whose path is handed to the crate as `WZ_SESSION_PROFILES_PATH`, which its test of the rows
-/// reads them back from. A file that cannot be read, or a row that is none, stops the build with
-/// the line it is on.
+/// directory, or none where it names nothing. It names a file, or a directory whose files of
+/// profiles are each file in it whose name ends in `.toml`, read in the byte order of their names
+/// (`profile_rows::profile_files`), so a package hands the build its profiles in as many files as
+/// it keeps them in. A relative path is read from this crate's directory, as `WZ_STATIC_KEY_IDS`
+/// is. The cfg `wz_profile_limits` says a row states a limit, which a resolution then reads as a
+/// layer of its own, `wz_profile_when_built` that a row states a policy for a build that has it,
+/// whose statements this build leaves out a profile reads back, and `wz_build_profiles` that
+/// something was named. A file that cannot be read, a row that is none, a profile two files
+/// declare and a directory with no file of profiles stop the build, naming the file and the line.
 fn build_profiles() {
     println!("cargo:rerun-if-changed=src/profile_rows.rs");
     println!("cargo:rerun-if-env-changed=WZ_SESSION_PROFILES_FILE");
@@ -431,32 +461,77 @@ fn build_profiles() {
                 std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default(),
             );
             // `join` keeps an absolute path as it is.
-            let file = crate_dir.join(named);
-            println!("cargo:rerun-if-changed={}", file.display());
-            let source = file.display().to_string();
-            let read = std::fs::read_to_string(&file).unwrap_or_else(|error| {
-                panic!("WZ_SESSION_PROFILES_FILE names {source}, which cannot be read: {error}")
-            });
-            let rows = profile_rows::read(&read)
-                .unwrap_or_else(|why| panic!("the profiles of {source} are refused: {why}"));
+            let named = crate_dir.join(named);
+            // Cargo looks at every file under a directory it is told of, so a file of profiles
+            // added to one builds again.
+            println!("cargo:rerun-if-changed={}", named.display());
+            let files: Vec<profile_rows::File> = profile_paths(&named)
+                .iter()
+                .map(|path| {
+                    let source = path.display().to_string();
+                    let read = std::fs::read_to_string(path).unwrap_or_else(|error| {
+                        panic!("WZ_SESSION_PROFILES_FILE names {source}, which cannot be read: {error}")
+                    });
+                    let rows = profile_rows::read(&read)
+                        .unwrap_or_else(|why| panic!("the profiles of {source} are refused: {why}"));
+                    profile_rows::File { source, rows }
+                })
+                .collect();
             let most = match std::env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() {
                 Ok("16") => u64::from(u16::MAX),
                 Ok("32") => u64::from(u32::MAX),
                 _ => u64::MAX,
             };
-            let text = profile_rows::emit(&rows, &source, most)
-                .unwrap_or_else(|why| panic!("the profiles of {source} are refused: {why}"));
+            let text = profile_rows::emit(&files, most).unwrap_or_else(|why| {
+                panic!("the profiles of {} are refused: {why}", named.display())
+            });
             println!("cargo:rustc-cfg=wz_build_profiles");
-            if rows.iter().any(|row| !row.limits.is_empty()) {
+            let mut rows = files.iter().flat_map(|file| &file.rows);
+            if rows.clone().any(|row| !row.limits.is_empty()) {
                 println!("cargo:rustc-cfg=wz_profile_limits");
             }
-            if rows.iter().any(|row| !row.when_built.is_empty()) {
+            if rows.any(|row| !row.when_built.is_empty()) {
                 println!("cargo:rustc-cfg=wz_profile_when_built");
             }
-            println!("cargo:rustc-env=WZ_SESSION_PROFILES_PATH={source}");
             text
         }
     };
     std::fs::write(&written, text)
         .unwrap_or_else(|error| panic!("{} cannot be written: {error}", written.display()));
+}
+
+/// The files of profiles `named` holds: itself where it is no directory, and otherwise each
+/// file in it whose name ends in `.toml`, in the byte order of the names. A directory that holds
+/// none stops the build, as does a file of it whose name is no UTF-8 and ends in `.toml`.
+fn profile_paths(named: &std::path::Path) -> Vec<std::path::PathBuf> {
+    if !named.is_dir() {
+        return vec![named.to_path_buf()];
+    }
+    let place = named.display();
+    let entries = std::fs::read_dir(named).unwrap_or_else(|error| {
+        panic!("WZ_SESSION_PROFILES_FILE names {place}, which cannot be read: {error}")
+    });
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| {
+            panic!("WZ_SESSION_PROFILES_FILE names {place}, which cannot be read: {error}")
+        });
+        // A link to a file is a file of the directory, as the reader of the file follows it.
+        if !entry.path().is_file() {
+            continue;
+        }
+        match entry.file_name().into_string() {
+            Ok(name) => names.push(name),
+            Err(name) => assert!(
+                !name.to_string_lossy().ends_with(".toml"),
+                "{place} holds {name:?}, a file of profiles whose name is no UTF-8"
+            ),
+        }
+    }
+    let names = profile_rows::profile_files(names);
+    assert!(
+        !names.is_empty(),
+        "WZ_SESSION_PROFILES_FILE names {place}, a directory that holds no `.toml` file of profiles"
+    );
+    names.iter().map(|name| named.join(name)).collect()
 }

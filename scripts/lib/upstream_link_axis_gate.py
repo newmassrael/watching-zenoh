@@ -42,7 +42,7 @@ wearing a rationale. This gate is what makes that checkable instead of stated.
 
 ## Two arms, and only one of them needs a checkout
 
-  * The AGREEMENT arm reads wz's two `matches!` bodies and wz's own doc TABLE
+  * The AGREEMENT arm reads the rows of wz's `LinkKind::facts` and wz's own doc TABLE
     and refuses any disagreement. It needs nothing but this tree, so it runs
     everywhere — including in the hook. It is NOT the oracle: R2259's table and
     R2259's code agreed with each other perfectly while both were wrong.
@@ -94,12 +94,14 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-#: wz's link module, whose two functions and doc table this grades.
+#: wz's link module, whose table of kinds and doc table this grades.
 WZ_LINK = "crates/wz-session-core/src/link.rs"
 
 #: The upstream answer a wz kind stands for: which link crate (its directory
 #: suffix, with `-` for `_`) and, where that crate answers with a `match` on its
-#: variant, WHICH arms. `None` means the crate answers with a constant.
+#: variant, WHICH arms. `None` means the crate answers with a constant. A crate
+#: of `None` is a link of wz's own that upstream has no link of (`dtls`): no
+#: upstream answer specifies it, so the agreement arm alone grades it.
 #:
 #: This mapping is knowledge — nothing in either tree says which upstream crate a
 #: wz kind mirrors — but it is not the POPULATION. The population is read off
@@ -111,7 +113,7 @@ WZ_LINK = "crates/wz-session-core/src/link.rs"
 #: carries a datagram value (upstream files that link under `quic`). The kind
 #: still does, and it has to: `quic-datagram` answers unstreamed and unreliable,
 #: which `quic` does not.
-KINDS: dict[str, tuple[str, str, tuple[str, ...] | None]] = {
+KINDS: dict[str, tuple[str, str | None, tuple[str, ...] | None]] = {
     "Tcp": ("tcp", "tcp", None),
     "Udp": ("udp", "udp", ("Connected", "Unconnected")),
     "UdpReliable": ("udp-reliable", "udp", ("Reliable",)),
@@ -123,13 +125,16 @@ KINDS: dict[str, tuple[str, str, tuple[str, ...] | None]] = {
     "UnixsockStream": ("unixsock-stream", "unixsock-stream", None),
     "Vsock": ("vsock", "vsock", None),
     "Ws": ("ws", "ws", None),
+    "Dtls": ("dtls", None, None),
 }
 
 ENUM = re.compile(r"pub enum LinkKind \{(.*?)\n\}", re.S)
-MATCHES = re.compile(
-    r"pub fn (is_streamed|is_reliable)\(&self\) -> bool \{\s*!matches!\((.*?)\)\s*\}",
+FACTS = re.compile(r"fn facts\(self\) -> KindFacts \{")
+FACT_ROW = re.compile(
+    r"(?:([A-Za-z_][A-Za-z0-9_]*)::)?([A-Za-z_][A-Za-z0-9_]*)\s*=>\s*KindFacts\s*\{([^{}]*)\}",
     re.S,
 )
+FIELD = re.compile(r"\b(streamed|reliable)\s*:\s*(true|false)\b")
 ROW = re.compile(
     r"^\s*///\s*\|\s*([a-z][a-z-]*)\s*\|\s*(true|false)\s*\|\s*(true|false|TRUE|FALSE)\s*\|",
     re.M | re.I,
@@ -150,7 +155,7 @@ def wz_kinds(text: str) -> list[str]:
 
 
 def population_findings(
-    kinds: list[str], mapping: dict[str, tuple[str, str, tuple[str, ...] | None]]
+    kinds: list[str], mapping: dict[str, tuple[str, str | None, tuple[str, ...] | None]]
 ) -> list[str]:
     """The mapping must cover the enum exactly, and the enum must be read."""
     if not kinds:
@@ -172,10 +177,24 @@ def population_findings(
     return findings
 
 
+def facts_body(text: str) -> str | None:
+    """The body of `fn facts(self) -> KindFacts { ... }`, braces balanced."""
+    m = FACTS.search(text)
+    if not m:
+        return None
+    depth, i = 1, m.end()
+    while i < len(text):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            return text[m.end() : i]
+        i += 1
+    return None
+
+
 def wz_axes(
-    text: str, mapping: dict[str, tuple[str, str, tuple[str, ...] | None]]
+    text: str, mapping: dict[str, tuple[str, str | None, tuple[str, ...] | None]]
 ) -> tuple[dict[str, bool], dict[str, bool], list[str]]:
-    """(streamed, reliable) per KIND, from wz's two `matches!` bodies.
+    """(streamed, reliable) per KIND, from the rows of wz's `LinkKind::facts`.
 
     Read from the CODE, never from the table: the table is the other half this
     gate compares against, and deriving both from one of them is the shape that
@@ -183,34 +202,49 @@ def wz_axes(
     """
     kinds = wz_kinds(text)
     findings = population_findings(kinds, mapping)
-    axes: dict[str, dict[str, bool]] = {}
-    for name, body in MATCHES.findall(text):
-        negated = set(re.findall(r"LinkKind::([A-Za-z]+)", body))
-        # R2794 -- a body read as naming NO variant is a failure, not an answer.
-        # Every link would then grade streamed and reliable, which is how an
-        # extractor whose pattern stopped matching the enum's name reports: the
-        # R2794 rename did exactly that to this line before it was updated. No
-        # real body is empty, so zero names can only mean the reading failed.
-        if not negated:
-            findings.append(
-                f"`{name}`'s `!matches!` body names no `LinkKind` variant -- the "
-                f"reading found nothing to grade, which is not the same as every "
-                f"link being streamed and reliable"
-            )
-        unknown = negated - set(kinds)
-        if unknown:
-            findings.append(
-                f"`{name}` names {sorted(unknown)}, which `LinkKind` does not "
-                f"declare -- the body and the enum disagree about what exists"
-            )
-        axes[name] = {kind: kind not in negated for kind in kinds}
-    for want in ("is_streamed", "is_reliable"):
-        if want not in axes:
-            findings.append(
-                f"`{want}` was not found as a `!matches!` body in {WZ_LINK}; this "
-                f"gate reads the arms out of that shape and cannot grade another"
-            )
-    return axes.get("is_streamed", {}), axes.get("is_reliable", {}), findings
+    streamed: dict[str, bool] = {}
+    reliable: dict[str, bool] = {}
+    body = facts_body(text)
+    if body is None:
+        findings.append(
+            f"`LinkKind::facts` was not found as a table of `KindFacts` rows in "
+            f"{WZ_LINK}; this gate reads the answers out of that shape and cannot "
+            f"grade another"
+        )
+        return streamed, reliable, findings
+    rows = [r for r in FACT_ROW.finditer(body)]
+    named = [r.group(2) for r in rows if r.group(1) == "LinkKind"]
+    # A table read as naming no kind is a failed reading, not an answer: every
+    # link would then grade nothing, which is how an extractor whose pattern
+    # stopped matching the enum reports.
+    if not named:
+        findings.append(
+            "`facts` names no `LinkKind` variant -- the reading found nothing to "
+            "grade, which is not the same as every link being graded"
+        )
+    unknown = [v for v in named if v not in kinds]
+    if unknown:
+        findings.append(
+            f"`facts` names {unknown}, which `LinkKind` does not declare -- the "
+            f"table and the enum disagree about what exists"
+        )
+    for row in rows:
+        if row.group(1) != "LinkKind":
+            continue
+        kind = row.group(2)
+        answers = {f.group(1): f.group(2) == "true" for f in FIELD.finditer(row.group(3))}
+        for axis, out in (("streamed", streamed), ("reliable", reliable)):
+            if axis in answers:
+                out[kind] = answers[axis]
+            else:
+                findings.append(
+                    f"`facts`'s row of `{kind}` states no `{axis}` literal; this "
+                    f"gate reads `true` or `false` there and cannot grade another"
+                )
+    rowless = [k for k in kinds if k not in named]
+    if named and rowless:
+        findings.append(f"`LinkKind` has {rowless}, which `facts` has no row of")
+    return streamed, reliable, findings
 
 
 def wz_table(text: str) -> dict[str, tuple[bool, bool]]:
@@ -224,7 +258,7 @@ def wz_table(text: str) -> dict[str, tuple[bool, bool]]:
 
 
 def agreement_findings(
-    text: str, mapping: dict[str, tuple[str, str, tuple[str, ...] | None]] = KINDS
+    text: str, mapping: dict[str, tuple[str, str | None, tuple[str, ...] | None]] = KINDS
 ) -> list[str]:
     """wz's code and wz's table must say the same thing, for every kind."""
     streamed, reliable, findings = wz_axes(text, mapping)
@@ -378,7 +412,7 @@ def upstream_axes(root: pathlib.Path) -> tuple[dict[str, tuple[Answer, Answer]],
 def oracle_findings(
     text: str,
     root: pathlib.Path,
-    mapping: dict[str, tuple[str, str, tuple[str, ...] | None]] = KINDS,
+    mapping: dict[str, tuple[str, str | None, tuple[str, ...] | None]] = KINDS,
 ) -> list[str]:
     streamed, reliable, findings = wz_axes(text, mapping)
     if findings:
@@ -390,6 +424,8 @@ def oracle_findings(
     covered: dict[str, set[str]] = {}
     for kind in sorted(streamed):
         row, crate, arms = mapping[kind]
+        if crate is None:
+            continue
         if crate not in up:
             findings.append(
                 f"`{row}` stands for upstream `{crate}`, which has no link crate at "
@@ -499,11 +535,13 @@ def check(require: bool) -> int:
         return 1
     kinds = wz_kinds(text)
     by_arm = sum(1 for k in kinds if KINDS[k][2] is not None)
+    own = sum(1 for k in kinds if KINDS[k][1] is None)
     where = "code and table agree" if root is None else f"graded against {root}"
     print(
         f"  upstream-link-axis: wz's {len(kinds)} link kind(s), read off "
         f"`pub enum LinkKind`, carry a streamed / reliable answer each, {where}; "
-        f"{by_arm} graded per upstream `match` arm"
+        f"{by_arm} graded per upstream `match` arm, {own} of wz's own by the "
+        f"agreement arm alone"
     )
     return 0
 
@@ -522,12 +560,10 @@ TRUTH = {
     "unixsock-stream": (True, True),
     "vsock": (True, True),
     "ws": (False, True),
+    "dtls": (False, False),
 }
-GOOD_S = (
-    "LinkKind::Udp | LinkKind::QuicDatagram | "
-    "LinkKind::Serial | LinkKind::Ws"
-)
-GOOD_R = "LinkKind::Udp | LinkKind::QuicDatagram | LinkKind::Serial"
+#: The kinds' true answers, by the rows of `TRUTH`.
+GOOD = {kind: TRUTH[row] for kind, (row, _, _) in KINDS.items()}
 
 
 def _enum(kinds: list[str]) -> str:
@@ -535,17 +571,26 @@ def _enum(kinds: list[str]) -> str:
     return f"pub enum LinkKind {{\n{lines}}}\n"
 
 
-def _fixture(streamed: str, reliable: str, table: str, kinds: list[str] | None = None) -> str:
+def _facts(answers: dict[str, tuple[bool, bool]], enum: str = "LinkKind") -> str:
+    rows = "".join(
+        f"            {enum}::{kind} => KindFacts {{\n"
+        f"                scheme: \"x\",\n"
+        f"                streamed: {str(s).lower()},\n"
+        f"                reliable: {str(r).lower()},\n"
+        f"            }},\n"
+        for kind, (s, r) in answers.items()
+    )
+    return f"    const fn facts(self) -> KindFacts {{\n        match self {{\n{rows}        }}\n    }}\n"
+
+
+def _fixture(
+    answers: dict[str, tuple[bool, bool]], table: str, kinds: list[str] | None = None
+) -> str:
     return (
         _enum(list(KINDS) if kinds is None else kinds)
         + "impl LinkKind {\n"
         f"{table}"
-        "    pub fn is_streamed(&self) -> bool {\n"
-        f"        !matches!(self, {streamed})\n"
-        "    }\n"
-        "    pub fn is_reliable(&self) -> bool {\n"
-        f"        !matches!(self, {reliable})\n"
-        "    }\n"
+        f"{_facts(answers)}"
         "}\n"
     )
 
@@ -613,7 +658,7 @@ def _refused(label: str, got: list[str], needle: str) -> bool:
 
 
 def selftest() -> int:
-    good = _fixture(GOOD_S, GOOD_R, _table(TRUTH))
+    good = _fixture(GOOD, _table(TRUTH))
     if agreement_findings(good):
         print(
             f"upstream-link-axis: SELFTEST FAIL -- the CONTROL must pass and it "
@@ -623,42 +668,52 @@ def selftest() -> int:
     drifted = dict(TRUTH)
     drifted["ws"] = (True, True)
     cases = {
-        "table-drift": (_fixture(GOOD_S, GOOD_R, _table(drifted)), "doc table says"),
-        "no-table": (_fixture(GOOD_S, GOOD_R, ""), "no `| link"),
+        "table-drift": (_fixture(GOOD, _table(drifted)), "doc table says"),
+        # A kind of wz's own has no upstream answer, so the table is all that
+        # holds its code.
+        "own-kind-table-drift": (
+            _fixture(GOOD, _table({**TRUTH, "dtls": (True, True)})),
+            "doc table says",
+        ),
+        "no-table": (_fixture(GOOD, ""), "no `| link"),
         "missing-row": (
-            _fixture(GOOD_S, GOOD_R, _table({k: v for k, v in TRUTH.items() if k != "vsock"})),
+            _fixture(GOOD, _table({k: v for k, v in TRUTH.items() if k != "vsock"})),
             "does not list",
         ),
         "unknown-variant": (
-            _fixture(GOOD_S + " | LinkKind::Carrier", GOOD_R, _table(TRUTH)),
+            _fixture({**GOOD, "Carrier": (True, True)}, _table(TRUTH)),
             "does not declare",
         ),
-        "not-a-matches": (
+        "kind-without-a-row": (
+            _fixture({k: v for k, v in GOOD.items() if k != "Vsock"}, _table(TRUTH)),
+            "which `facts` has no row of",
+        ),
+        "row-without-a-literal": (
+            _fixture(GOOD, _table(TRUTH)).replace("streamed: true", "streamed: Self::STREAMED", 1),
+            "states no `streamed` literal",
+        ),
+        "not-a-table": (
             _enum(list(KINDS))
             + "impl LinkKind {\n"
             "    pub fn is_streamed(&self) -> bool { true }\n"
             "    pub fn is_reliable(&self) -> bool { true }\n}\n",
-            "was not found as a `!matches!` body",
+            "was not found as a table",
         ),
-        # R2794 -- well-formed bodies naming a DIFFERENT enum; the all-true table
-        # makes only the empty-read guard able to object (see the history of
-        # this case: with the real table the table arm refused it regardless).
+        # Well-formed rows of a DIFFERENT enum; the all-true table makes only
+        # the empty-read guard able to object.
         "names-another-enum": (
-            _fixture(
-                GOOD_S.replace("LinkKind::", "InterceptorLink::"),
-                GOOD_R.replace("LinkKind::", "InterceptorLink::"),
-                _table({link: (True, True) for link in TRUTH}),
-            ),
+            _enum(list(KINDS))
+            + "impl LinkKind {\n"
+            + _table({link: (True, True) for link in TRUTH})
+            + _facts({k: (True, True) for k in GOOD}, enum="InterceptorLink")
+            + "}\n",
             "names no `LinkKind` variant",
         ),
-        # R2810 -- THE DEFECT THIS ROUND FOUND: a kind the enum has and the
-        # mapping does not. It names no variant in either body, so every reading
-        # the pre-R2810 gate made passed over it. The table even carries a row
-        # for it, so nothing but the population check can object.
+        # R2810 -- a kind the enum has and the mapping does not. The table even
+        # carries a row for it, so nothing but the population check can object.
         "enum-grew-past-the-mapping": (
             _fixture(
-                GOOD_S,
-                GOOD_R,
+                {**GOOD, "Carrier": (True, True)},
                 _table({**TRUTH, "carrier": (True, True)}),
                 kinds=list(KINDS) + ["Carrier"],
             ),
@@ -666,7 +721,7 @@ def selftest() -> int:
         ),
         # R2810 -- population zero is a failed reading, not a clean grade.
         "no-enum": (
-            _fixture(GOOD_S, GOOD_R, _table(TRUTH)).replace("pub enum LinkKind", "enum Other"),
+            _fixture(GOOD, _table(TRUTH)).replace("pub enum LinkKind", "enum Other"),
             "population is ZERO",
         ),
     }
@@ -683,8 +738,7 @@ def selftest() -> int:
             return 1
         # R2259's ACTUAL defect, as the fixture: wz calls ws and serial streamed.
         r2259 = _fixture(
-            "LinkKind::Udp | LinkKind::QuicDatagram",
-            "LinkKind::Udp | LinkKind::QuicDatagram",
+            {**GOOD, "Serial": (True, True), "Ws": (True, True)},
             _table({**TRUTH, "serial": (True, True), "ws": (True, True)}),
         )
         got = oracle_findings(r2259, root)
@@ -694,8 +748,7 @@ def selftest() -> int:
         # against upstream's `Reliable(_)` arm, it must be refused; the old
         # gate skipped the whole udp crate as conditional and could not.
         wrong_arm = _fixture(
-            GOOD_S + " | LinkKind::UdpReliable",
-            GOOD_R + " | LinkKind::UdpReliable",
+            {**GOOD, "UdpReliable": (False, False)},
             _table({**TRUTH, "udp-reliable": (False, False)}),
         )
         if not _refused("reliable-udp-graded-per-arm", oracle_findings(wrong_arm, root), "udp::Reliable"):
@@ -704,8 +757,7 @@ def selftest() -> int:
         # `is_reliable` for the datagram arms is `super::IS_RELIABLE` INSIDE the
         # match, so this is also the control that the constant is resolved there.
         wrong_datagram = _fixture(
-            "LinkKind::QuicDatagram | LinkKind::Serial | LinkKind::Ws",
-            "LinkKind::QuicDatagram | LinkKind::Serial",
+            {**GOOD, "Udp": (True, True)},
             _table({**TRUTH, "udp": (True, True)}),
         )
         got = oracle_findings(wrong_datagram, root)
@@ -751,13 +803,15 @@ def selftest() -> int:
             return 1
     print(
         "upstream-link-axis: selftest OK -- the agreement arm refuses a table "
-        "that drifts from the code, a missing table, a missing row, a body naming "
-        "a variant the enum lacks, a body that is not a `matches!`, a body naming "
-        "another enum, an enum grown past the mapping, and an unreadable enum; the "
+        "that drifts from the code (one of wz's own kinds too), a missing table, a missing row, a row naming "
+        "a variant the enum lacks, a kind with no row, a row with no literal "
+        "answer, code that is no table of rows, rows naming another enum, an enum "
+        "grown past the mapping, and an unreadable enum; the "
         "oracle arm reproduces R2259's defect on both links, grades each udp kind "
         "against its own upstream arm in both directions, refuses an undeclared "
         "match, arms named on a constant, an upstream arm no kind stands for, and "
-        "an empty upstream tree -- past two clean controls"
+        "an empty upstream tree -- past two clean controls, whose kinds include "
+        "one of wz's own that no upstream crate is read for"
     )
     return 0
 

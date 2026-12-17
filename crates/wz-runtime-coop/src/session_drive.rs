@@ -146,6 +146,13 @@ pub trait LinkReadiness {
     /// [`SessionDatagramLink::write_owed_now`].
     fn fact_write_owed_now(&self);
 
+    /// [`SessionDatagramLink::wake_on_input`]. The provided form is a link's that is told of
+    /// nothing.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    fn fact_wake_on_input(&self, waker: &core::task::Waker) {
+        let _ = waker;
+    }
+
     /// [`SessionDatagramLink::close_turn`], taken by the drain of a session's links side by side
     /// alone: a build whose every table holds one face has no drain
     /// (`crate::faces::FacePlaces::closes_side_by_side`), and no entry here for it.
@@ -164,6 +171,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
 
     fn fact_write_owed_now(&self) {
         self.write_owed_now();
+    }
+
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    fn fact_wake_on_input(&self, waker: &core::task::Waker) {
+        self.wake_on_input(waker);
     }
 
     #[cfg(any(test, feature = "listen", feature = "group"))]
@@ -195,9 +207,10 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// whose input runs on its own thread or ISR does nothing.
     fn service(&self);
 
-    /// [`Self::service`], told how long the loop can do without it: `max_wait_ms` is the time
+    /// [`Self::service`], told how long the loop can do without it: `max_wait_us` is the time
     /// until anything the session or its runtime has to do falls due (a handshake, lease or
-    /// keep-alive deadline, a registered timer), and `u64::MAX` when nothing does. A link that
+    /// keep-alive deadline, a registered timer), in microseconds, and `u64::MAX` when nothing
+    /// does. A link that
     /// can sleep until then (a socket that blocks) may wait up to that long for a datagram
     /// instead of for one tick, and the loop wakes for no more than what is due.
     ///
@@ -207,8 +220,8 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// waits on: another session's socket is not looked at while this one blocks, so a link
     /// takes the permission to wait from its image (the stack's idle wait) and not from this
     /// number alone.
-    fn service_within(&self, max_wait_ms: u64) {
-        let _ = max_wait_ms;
+    fn service_within(&self, max_wait_us: u64) {
+        let _ = max_wait_us;
         self.service();
     }
 
@@ -377,6 +390,16 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// `false`, which a link whose buffer its stack may write at any time answers too.
     fn lends_until_next_receive(&self) -> bool {
         false
+    }
+
+    /// Have `waker` woken as a reader of another link takes input of this one off a stack the two
+    /// share (a `udp/` port's one socket), where no wait on this link's input ([`Self::input_wait`])
+    /// ends for it: the link holds that input from then on ([`Self::holds_input`]). Woken at once
+    /// where such input waits already. The provided form wakes none: a link whose input nobody else
+    /// reads.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        let _ = waker;
     }
 
     /// What the link's OWNER waits on for its next input ([`LinkWaits::wait`]), from any thread
@@ -779,8 +802,8 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).service()
     }
 
-    fn service_within(&self, max_wait_ms: u64) {
-        (**self).service_within(max_wait_ms)
+    fn service_within(&self, max_wait_us: u64) {
+        (**self).service_within(max_wait_us)
     }
 
     fn uses_wake_budget(&self) -> bool {
@@ -847,6 +870,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
 
     fn lends_until_next_receive(&self) -> bool {
         (**self).lends_until_next_receive()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        (**self).wake_on_input(waker);
     }
 
     #[cfg(feature = "alloc")]
@@ -880,8 +908,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).service()
     }
 
-    fn service_within(&self, max_wait_ms: u64) {
-        (**self).service_within(max_wait_ms)
+    fn service_within(&self, max_wait_us: u64) {
+        (**self).service_within(max_wait_us)
     }
 
     fn uses_wake_budget(&self) -> bool {
@@ -948,6 +976,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn lends_until_next_receive(&self) -> bool {
         (**self).lends_until_next_receive()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        (**self).wake_on_input(waker);
     }
 
     #[cfg(feature = "alloc")]
@@ -981,8 +1014,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).service()
     }
 
-    fn service_within(&self, max_wait_ms: u64) {
-        (**self).service_within(max_wait_ms)
+    fn service_within(&self, max_wait_us: u64) {
+        (**self).service_within(max_wait_us)
     }
 
     fn uses_wake_budget(&self) -> bool {
@@ -1049,6 +1082,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn lends_until_next_receive(&self) -> bool {
         (**self).lends_until_next_receive()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        (**self).wake_on_input(waker);
     }
 
     #[cfg(feature = "alloc")]
@@ -1160,6 +1198,9 @@ pub enum Locator {
     /// A QUIC connection: `quic/` to an address and a port, with the streams it offers.
     #[cfg(feature = "quic")]
     Quic(QuicLocator),
+    /// A DTLS session over UDP: `dtls/` to an address and a port.
+    #[cfg(feature = "dtls")]
+    Dtls(DtlsLocator),
 }
 
 /// The kind of link a [`Locator`] names, with none of the end it reaches: what a reader that answers
@@ -1181,6 +1222,8 @@ pub enum LocatorKind {
     Vsock,
     /// A QUIC connection over UDP.
     Quic,
+    /// A DTLS session over UDP.
+    Dtls,
 }
 
 /// The locator of a link over IP: a protocol and the end it reaches, an IPv4 or an IPv6 address
@@ -1230,6 +1273,29 @@ impl WsLocator {
     fn write<W: TextOut>(&self, out: &mut W) {
         wz_session_core::link::LinkEnds::ip(wz_session_core::link::LinkKind::Ws, self.at, self.at)
             .write_src(out);
+    }
+}
+
+/// The locator of a DTLS link: `dtls/<address>:<port>`, the socket address its datagrams are sent
+/// to, under its own scheme. The keys a session of it proves are its endpoint's, no part of the
+/// locator, so a locator holds the end alone.
+#[cfg(feature = "dtls")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtlsLocator {
+    /// The end the link reaches.
+    pub at: SocketAddr,
+}
+
+#[cfg(feature = "dtls")]
+impl DtlsLocator {
+    /// Write the text of the locator into `out`: the IP form under the `dtls` scheme.
+    fn write<W: TextOut>(&self, out: &mut W) {
+        wz_session_core::link::LinkEnds::ip(
+            wz_session_core::link::LinkKind::Dtls,
+            self.at,
+            self.at,
+        )
+        .write_src(out);
     }
 }
 
@@ -1632,6 +1698,12 @@ impl Locator {
         Self::Quic(QuicLocator { at, carriage })
     }
 
+    /// A DTLS locator.
+    #[cfg(feature = "dtls")]
+    pub const fn dtls(at: SocketAddr) -> Self {
+        Self::Dtls(DtlsLocator { at })
+    }
+
     /// The kind of link this locator names, with none of the end it reaches.
     pub const fn kind(self) -> LocatorKind {
         match self {
@@ -1648,6 +1720,8 @@ impl Locator {
             Self::Vsock(_) => LocatorKind::Vsock,
             #[cfg(feature = "quic")]
             Self::Quic(_) => LocatorKind::Quic,
+            #[cfg(feature = "dtls")]
+            Self::Dtls(_) => LocatorKind::Dtls,
         }
     }
 
@@ -1668,6 +1742,8 @@ impl Locator {
             Self::Vsock(_) => None,
             #[cfg(feature = "quic")]
             Self::Quic(_) => None,
+            #[cfg(feature = "dtls")]
+            Self::Dtls(_) => None,
         }
     }
 
@@ -1725,6 +1801,15 @@ impl Locator {
         }
     }
 
+    /// The locator of a DTLS link, or `None` for a link of another kind.
+    #[cfg(feature = "dtls")]
+    pub const fn as_dtls(self) -> Option<DtlsLocator> {
+        match self {
+            Self::Dtls(dtls) => Some(dtls),
+            _ => None,
+        }
+    }
+
     /// zenoh's text of the locator, the [`Display`](core::fmt::Display) text, written without
     /// `core::fmt` into text that holds the longest locator of every kind the build carries.
     pub fn text(&self) -> FixedText<LONGEST_LOCATOR_LEN> {
@@ -1743,6 +1828,8 @@ impl Locator {
             Self::Vsock(vsock) => vsock.write(&mut text),
             #[cfg(feature = "quic")]
             Self::Quic(quic) => quic.write(&mut text),
+            #[cfg(feature = "dtls")]
+            Self::Dtls(dtls) => dtls.write(&mut text),
         }
         text
     }
@@ -1815,7 +1902,14 @@ pub const LONGEST_LOCATOR_LEN: usize = longest(&[
     LONGEST_VSOCK_LOCATOR_LEN,
     #[cfg(feature = "quic")]
     LONGEST_QUIC_LOCATOR_LEN,
+    #[cfg(feature = "dtls")]
+    LONGEST_DTLS_LOCATOR_LEN,
 ]);
+
+/// The longest DTLS locator text: the longest IP end under a scheme one letter longer than the
+/// three of [`LONGEST_IP_LOCATOR_LEN`].
+#[cfg(feature = "dtls")]
+pub const LONGEST_DTLS_LOCATOR_LEN: usize = LONGEST_IP_LOCATOR_LEN + 1;
 
 /// The largest of `lens`, for the constants above.
 const fn longest(lens: &[usize]) -> usize {
@@ -2138,6 +2232,21 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// for that reason, as `Bind::IPV6` is on the slot profile.
     const IPV6: bool = true;
 
+    /// Whether every datagram link the stack opens can hold a sender that waits in place for its
+    /// room on a link that paces its fragments (`udp_link::DatagramSocket::HOLDS`): `true` for a
+    /// stack that opens no datagram link, which holds no sender back. A build whose senders wait in
+    /// place refuses the `datagram-fragment-pacing` policy over a stack that answers `false`.
+    #[cfg(feature = "fragment-pacing")]
+    const DATAGRAMS_HOLD: bool = true;
+
+    /// Whether every group the stack joins holds a sender that waits on its socket for a group
+    /// that paces its fragments (`group_transport::GroupJoiner::HOLDS`): `true` for a stack that
+    /// joins no group. A session whose group's sends wait on the socket (its
+    /// `multicast-send-hold` policy off) refuses the `datagram-fragment-pacing` policy over a
+    /// stack that answers `false`.
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = true;
+
     /// Whether the stack's network answers a host name with its addresses ([`Self::resolve`]).
     /// `false`, the default, for a network without a resolver: the dial of a name over it is
     /// refused before any link is begun (`wz_session_core::transport_refusal::DialRefused::NoResolver`).
@@ -2270,6 +2379,17 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         let _ = in_flight;
+    }
+
+    /// The longest, in milliseconds, a stream dial the stack makes in the call that begins it
+    /// waits for its connection from now on: the time the session the links serve gives one
+    /// endpoint, told before the session dials, so a host that drops the dial holds the call no
+    /// longer than the session would wait for it, in a build without `dial-in-flight` and under
+    /// that policy off alike. A dial left under way is held to the same time by the session that
+    /// asks it. A stack told nothing waits as its dial does. The default ignores it, as a stack
+    /// whose dials do not wait does.
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        let _ = wait_ms;
     }
 
     /// Whether every stream link the stack makes from now on, dialled or taken off a port, reads a
@@ -3669,22 +3789,21 @@ impl<
 
     /// The link's service of a loop that waits in its link ([`Self::step`]): for a link that
     /// makes use of it, bounded by how long nothing is due, the session's due and the next timer
-    /// of the runtime, whose pass waits for this one; `u64::MAX` where neither stands.
+    /// of the runtime, whose pass waits for this one, to the microsecond; `u64::MAX` where
+    /// neither stands.
     fn wait_in_link<R>(&mut self, transport: &mut UnicastTransport<R>) {
         if !self.link.uses_wake_budget() {
             self.link.service();
             return;
         }
-        let now_ms = self.clock.now_monotonic_ms();
-        let session_ms = self
-            .due_ms(transport, now_ms)
-            .map_or(u64::MAX, |due_ms| due_ms.saturating_sub(now_ms));
-        // Rounded up, so the wait never ends before the timer it was read from.
-        let runtime_ms = self
-            .runtime
-            .time_to_next_timer_us()
-            .map_or(u64::MAX, |timer_us| timer_us.div_ceil(1000));
-        self.link.service_within(session_ms.min(runtime_ms));
+        let now_us = self.clock.now_monotonic_us();
+        let session_us = self
+            .due_ms(transport, now_us / 1000)
+            .map_or(u64::MAX, |due_ms| {
+                due_ms.saturating_mul(1000).saturating_sub(now_us)
+            });
+        let runtime_us = self.runtime.time_to_next_timer_us().unwrap_or(u64::MAX);
+        self.link.service_within(session_us.min(runtime_us));
     }
 
     /// Hand the session one unit of input through `turn`, and when the link had none and is gone
@@ -4335,6 +4454,14 @@ pub trait Bind<D> {
         let _ = peer;
         self.bind_in(to, out)
     }
+
+    /// The longest, in milliseconds, a stream dial the stack makes from now on waits for its
+    /// connection: the time the dialler gives a link to open, told before it dials, as
+    /// [`SessionLinks::hold_dials_to`] tells the heap profile's links. A stack told nothing waits
+    /// as its dial does. The default ignores it, as a stack whose dials do not wait does.
+    fn hold_dials_to(&mut self, wait_ms: u64) {
+        let _ = wait_ms;
+    }
 }
 
 /// How a stack takes the link of a session the other end opened: the listening half of [`Bind`].
@@ -4379,8 +4506,8 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.service();
     }
 
-    fn service_within(&self, max_wait_ms: u64) {
-        self.0.service_within(max_wait_ms);
+    fn service_within(&self, max_wait_us: u64) {
+        self.0.service_within(max_wait_us);
     }
 
     fn uses_wake_budget(&self) -> bool {
@@ -4830,8 +4957,8 @@ mod wake_budget_tests {
 
     impl SessionDatagramLink for Recording {
         fn service(&self) {}
-        fn service_within(&self, max_wait_ms: u64) {
-            self.budgets.borrow_mut().push(max_wait_ms);
+        fn service_within(&self, max_wait_us: u64) {
+            self.budgets.borrow_mut().push(max_wait_us);
         }
         fn uses_wake_budget(&self) -> bool {
             true
@@ -5602,15 +5729,84 @@ mod wake_budget_tests {
         let free = waited(None);
         let bounded = waited(Some(7));
         assert!(
-            bounded <= 7,
-            "a deadline 7 ms away allows at most 7 ms, and the link was told {bounded}"
+            bounded <= 7_000,
+            "a deadline 7 ms away allows at most 7,000 us, and the link was told {bounded}"
         );
         assert!(
-            free > 7,
+            free > 7_000,
             "without the layer's deadline the same session may wait longer, and was told {free}"
         );
         // A deadline that is now is a wait of nothing.
         assert_eq!(waited(Some(0)), 0);
+    }
+
+    /// A clock the test moves.
+    struct Moving(alloc::sync::Arc<core::sync::atomic::AtomicU64>);
+    impl ClockSource for Moving {
+        fn now_us(&self) -> u64 {
+            self.0.load(core::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// What the second step of an acceptor pump tells its link it may wait, its clock moved
+    /// `moved_us` after the first: with the application layer's deadline `in_ms` stated at the
+    /// first step's reading, and a timer of the runtime `timer_ms` away registered then.
+    fn waited_moved(in_ms: Option<u64>, timer_ms: Option<u64>, moved_us: u64) -> u64 {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        let now_us = alloc::sync::Arc::new(AtomicU64::new(1_000_000));
+        let runtime = CoopRuntime::try_new(Moving(alloc::sync::Arc::clone(&now_us)))
+            .expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let timers = clock.clone();
+        let (actions, _hold, _key) = held(Null, clock.clone());
+        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
+        let now_ms = clock.now_monotonic_ms();
+        let link = Rc::new(Recording::default());
+        let config = SessionDriveConfig {
+            timeouts: SessionTimeouts::from_build(),
+            role: SessionRole::Acceptor,
+            max_iters: None,
+        };
+        let mut pump = SessionPump::try_new(
+            runtime,
+            link.clone(),
+            actions.clone(),
+            entropy,
+            clock,
+            config,
+        )
+        .expect("the heap has room");
+        let mut sleep = core::pin::pin!(timers.sleep(timer_ms.unwrap_or(u64::MAX / 1000)));
+        if timer_ms.is_some() {
+            let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+            assert!(
+                core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending(),
+                "CONTROL: the timer stands in the runtime's queue"
+            );
+        }
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        actions.set_app_wake_deadline_ms(in_ms.map(|ms| now_ms + ms));
+        now_us.fetch_add(moved_us, Ordering::SeqCst);
+        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
+        let waited = *link.budgets.borrow().last().expect("the link was serviced");
+        waited
+    }
+
+    /// A deadline of the application layer read half a millisecond after it was stated is that
+    /// much nearer: the link is told the time left to the microsecond, so its wait ends at the
+    /// deadline and not half a millisecond after it. Turned red by a wait read off the session's
+    /// millisecond clock, which tells the link a whole 2.
+    #[test]
+    fn the_links_wait_ends_at_a_deadline_read_off_a_whole_millisecond() {
+        assert_eq!(waited_moved(Some(2), None, 500), 1_500);
+    }
+
+    /// A timer of the runtime is told to the link as the time left to it, in microseconds:
+    /// rounding it up to the millisecond ends the wait after the timer is due. Turned red by a
+    /// wait that rounds the timer's time up to a whole millisecond, which tells the link 3.
+    #[test]
+    fn the_links_wait_ends_at_a_timer_of_the_runtime_read_off_a_whole_millisecond() {
+        assert_eq!(waited_moved(None, Some(3), 500), 2_500);
     }
 
     /// The session machine the pump makes takes every event a path of the receive, the timers or
@@ -5794,7 +5990,7 @@ mod wake_budget_tests {
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
         let first = link.budgets.borrow().first().copied();
         assert!(
-            first.is_some_and(|ms| ms > 0 && ms <= window + 1),
+            first.is_some_and(|us| us > 0 && us <= (window + 1) * 1000),
             "the first wait is bounded by the handshake's {window} ms, and was {first:?}"
         );
     }
@@ -5813,7 +6009,7 @@ mod wake_budget_tests {
         assert_eq!(*link.budgets.borrow(), [0, 0], "the driver is the wait");
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
         assert!(
-            link.budgets.borrow().last().is_some_and(|ms| *ms > 0),
+            link.budgets.borrow().last().is_some_and(|us| *us > 0),
             "CONTROL: the loop's step waits in its link"
         );
     }
@@ -5850,7 +6046,7 @@ mod wake_budget_tests {
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
         assert_eq!(
             link.budgets.borrow().last().copied(),
-            Some(3),
+            Some(3_000),
             "the link's wait ends as the timer falls due"
         );
     }
@@ -5932,7 +6128,7 @@ mod wake_budget_tests {
         );
         let _ = control.step(&mut |_event: IterationEvent<'_, '_>| {});
         assert!(
-            plain.budgets.borrow().last().is_some_and(|&ms| ms > 5),
+            plain.budgets.borrow().last().is_some_and(|&us| us > 5_000),
             "CONTROL: and may wait longer than 5 ms"
         );
         assert_eq!(
@@ -5953,7 +6149,7 @@ mod wake_budget_tests {
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
         assert_eq!(
             link.budgets.borrow().last().copied(),
-            Some(5),
+            Some(5_000),
             "the link may wait until the look and no longer"
         );
         assert_eq!(link.expiry_asks.get(), asks, "not asked before the look");
@@ -6625,6 +6821,33 @@ mod locator_kind_tests {
         assert_eq!(Locator::udp(at).kind(), LocatorKind::Ip(LinkProto::Udp));
         assert_eq!(Locator::tcp(at).kind(), LocatorKind::Ip(LinkProto::Tcp));
         assert_eq!(Locator::tls(at).kind(), LocatorKind::Ip(LinkProto::Tls));
+    }
+
+    /// A DTLS locator is its own kind and no IP locator, written under its own scheme, and its
+    /// widest text, the widest IPv6 end, is the bound it is written in, whole. Turned red by a
+    /// bound one letter short (`LONGEST_DTLS_LOCATOR_LEN`) or by the locator read as `udp/`.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn a_dtls_locator_is_its_own_kind_and_its_widest_text_is_written_whole() {
+        use super::LONGEST_DTLS_LOCATOR_LEN;
+        use core::net::{Ipv6Addr, SocketAddrV6};
+        let at = SocketAddr::from(([192, 0, 2, 1], 7447));
+        let dtls = Locator::dtls(at);
+        assert_eq!(dtls.kind(), LocatorKind::Dtls);
+        assert_eq!(dtls.as_ip(), None);
+        assert_eq!(dtls.as_dtls().map(|d| d.at), Some(at));
+        assert_eq!(dtls.text().finish(), Ok("dtls/192.0.2.1:7447"));
+        let widest = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(
+                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+            ),
+            65535,
+            0,
+            u32::MAX,
+        ));
+        let text = Locator::dtls(widest).text();
+        assert_eq!(text.demanded(), LONGEST_DTLS_LOCATOR_LEN);
+        assert!(text.finish().is_ok());
     }
 
     #[cfg(feature = "ws")]

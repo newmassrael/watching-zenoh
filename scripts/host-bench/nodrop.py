@@ -45,7 +45,6 @@ import json
 import os
 import random
 import re
-import resource
 import select
 import shlex
 import statistics
@@ -147,6 +146,10 @@ def foreign_tasks(before: dict[int, tuple[str, int, float]], after: dict[int, tu
 
 
 def children_seconds() -> float:
+    # Imported here: perf_matrix.py imports this module on Windows too, to plan and judge a run there, and
+    # Windows has no `resource` and reaps no child through this.
+    import resource
+
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     return usage.ru_utime + usage.ru_stime
 

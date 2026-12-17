@@ -30,6 +30,9 @@ pub(crate) struct RowsMoved {
     moves: AtomicUsize,
     /// The reads counted in to begin a call on a row they reached ([`Self::read`]).
     readers: AtomicUsize,
+    /// The events a run of Pushes ends at before its next Push: each move of `moves`, and what
+    /// the session tells besides ([`Self::cut`]).
+    cuts: AtomicUsize,
 }
 
 impl RowsMoved {
@@ -37,7 +40,19 @@ impl RowsMoved {
         Self {
             moves: AtomicUsize::new(0),
             readers: AtomicUsize::new(0),
+            cuts: AtomicUsize::new(0),
         }
+    }
+
+    /// How many events a run of Pushes ends at were told by now ([`Self::cut`]).
+    #[inline]
+    pub(in crate::engine) fn cuts(&self) -> usize {
+        self.cuts.load(Ordering::SeqCst)
+    }
+
+    /// Tell a run of Pushes to end before its next Push, told after what it ends for is written.
+    pub(in crate::engine) fn cut(&self) {
+        self.cuts.fetch_add(1, Ordering::SeqCst);
     }
 
     /// The count, read with or without the session held.
@@ -61,6 +76,7 @@ impl RowsMoved {
 
     fn moved(&self) {
         self.moves.fetch_add(1, Ordering::SeqCst);
+        self.cut();
     }
 
     /// Wait until no read is counted in. Spun first, then paused between looks: the caller holds
@@ -322,5 +338,20 @@ mod host_tests {
         });
         assert!(gone.load(Ordering::SeqCst));
         assert_eq!(moved.readers.load(Ordering::SeqCst), 0, "counted out");
+    }
+
+    /// Each move of the rows cuts a run of Pushes, and a cut told besides moves no row, so the run
+    /// after it stands on the rows it reached. Red on a move that cuts no run, or on a cut that
+    /// moves the rows.
+    #[test]
+    fn every_move_cuts_a_run_and_a_cut_moves_no_row() {
+        let moved = RowsMoved::new();
+        let mut told = moved.told();
+        <MovedTo as RowsPublished<u8>>::written(&mut told, 0, NonNull::from(&0u8));
+        <MovedTo as RowsPublished<u8>>::gated(&mut told, true);
+        <MovedTo as RowsPublished<u8>>::withdrawn(&mut told, 0);
+        assert_eq!((moved.now(), moved.cuts()), (3, 3));
+        moved.cut();
+        assert_eq!((moved.now(), moved.cuts()), (3, 4));
     }
 }
