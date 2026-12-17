@@ -359,6 +359,9 @@ impl Order {
     }
 
     /// Hold a change of the cell `seat` names; the watchers are then owed it.
+    // Out of line: every arrival and departure of a face, a link or a member holds its change
+    // here, and the ring's push and the mark are one body for all of them rather than one in each.
+    #[inline(never)]
     fn hold(&mut self, seat: Seat) {
         self.push(seat);
         self.marks.set(Marks::OWED, true);
