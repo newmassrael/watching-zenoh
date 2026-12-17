@@ -7670,6 +7670,105 @@
       "carry_forward_bullets": [
         "DW-N after the SCE pin with SR23; clippy after item 2659."
       ]
+    },
+    "Round 6184": {
+      "decision_summary": "Replacement WW-ROW, R3b design: one body place a row, written only once the previous parts are gone; a refused try is woken by L5's one NEXT_TELL.",
+      "changes_bullets": [
+        "ww-u-row.md 6.1 R3b; register WW-ROW-R3b.toml after l3-W1-L5, deletes RowCell, PartsMade::held, LinkCells::_held."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check and row_table --check ok.",
+        "Kind: structural replacement WW-ROW, design note."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R3b code after R3a and L5."
+      ]
+    },
+    "Round 6185": {
+      "decision_summary": "Replacement lease-one, step LO-1: every KeepAlive is written by one out-of-line body.",
+      "changes_bullets": [
+        "send_keep_alive is inline(never); the tick judge, the owed retry and the control plane call it.",
+        "Deleted old bodies: the two copies inside read_due and the copy inside send_to."
+      ],
+      "verification_bullets": [
+        "link_stamps keepalive test 1 passed; clippy session-core default and test form rc0 with 2616 and 2635 beside it; static gates rc0.",
+        "Kind: structural replacement lease-one, step LO-1."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LO-2."
+      ]
+    },
+    "Round 6186": {
+      "decision_summary": "Repay the eager-drop defect class: a gate refuses an eager argument that builds a holder, and two posix doors no longer build one from a refused fd.",
+      "changes_bullets": [
+        "wz-verify eager_drop_gate: then_some, or, xor, and, unwrap_or, ok_or, map_or first argument, get_or_insert building a Drop type of the workspace, or an unsafe block, is a finding; C0s lane runs selftest and --check.",
+        "runtime-posix: a refused eventfd builds no wake (1fef583c47); a refused fd builds no netlink Socket."
+      ],
+      "verification_bullets": [
+        "eager_drop_gate --check rc0 (3337 files, 4459 calls, 837 holders, 0 findings) run by the coordinator; selftest rc0; posix tests 1 and 1 passed; clippy rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a closure fixture; dylint promotion if a miss appears."
+      ]
+    },
+    "Round 6187": {
+      "decision_summary": "Replacement L3-1, step b5: the tables answer an entity's facts; the engine stops reading them ahead of the take.",
+      "changes_bullets": [
+        "SessionTables::declare returns Made::listener (ListenerFacts); DeclareSide asks router peer and aggregate inside the tables; name_key is one out-of-line body.",
+        "Deleted old bodies: the engine listener fn, declare_row pre-reads, the aggregate lookup and entity match under the take, interest_named."
+      ],
+      "verification_bullets": [
+        "session_tables 249/249, aggregation 1/1, coop 28, 72 and 9 passed; router, router+queryable, liveliness checks rc0.",
+        "Kind: structural replacement L3-1, step b5; b3..b5 nostd +1,660, pdef +1,784, api +1,948, RAM 0; completion target in the L3-1 row."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "b6, b7, c1, c2."
+      ]
+    },
+    "Round 6188": {
+      "decision_summary": "Repay the red arena preset test: a table's record row is compared with the record its own entries row names.",
+      "changes_bullets": [
+        "tests::arena: the record grows a free-list link per entry, so a peer's transmit record is not a client's; the assertion names its row."
+      ],
+      "verification_bullets": [
+        "the test by name red on main in the link-slots form, green after in that form and the listen form; static gates rc0.",
+        "Kind: defect fix (test only, image 0 B)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6189": {
+      "decision_summary": "Hold in the eager-drop gate's selftest that a holder built inside a closure or an async block is no finding.",
+      "changes_bullets": [
+        "two selftest fixtures (a closure argument, an async block), each named none; calls 25 to 27."
+      ],
+      "verification_bullets": [
+        "wz-verify eager_drop_gate test 1 passed (selftest and check rc0); emptying the closure or async visit turns both fixtures red; clippy rc0; static gates rc0.",
+        "Kind: defect fix (test only)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
     }
   },
   "inventory_entries": {
