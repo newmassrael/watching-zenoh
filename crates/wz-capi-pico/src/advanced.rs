@@ -68,16 +68,18 @@ use wz_session_core::WhatAmI;
 
 use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
+use crate::door_links::DoorRetry;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{declared_of, joined_wire_key_of, keyexpr_str, wire_key_on, DeclaredKeyexpr};
 use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
+use crate::publication::WriteStatements;
 use crate::pubsub::{
     z_closure_drop_callback_t, z_moved_closure_sample_t, z_owned_closure_sample_t,
-    z_owned_subscriber_t, CClosure,
+    z_owned_subscriber_t, CClosure, WriteOf, WriteSource,
 };
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    Z_OK,
 };
 use crate::session::{engine_held, z_loaned_session_t, EngineHold, PicoSessionHandle};
 use crate::write_filter::PicoSession;
@@ -411,8 +413,8 @@ impl ze_owned_advanced_publisher_t {
 /// retracts the block's parts in pico's order ([`free_advanced_publisher`]), so an implicit
 /// `z_drop` and an explicit `ze_undeclare_advanced_publisher` take the identical path.
 pub(crate) struct AdvPubState {
-    publisher: crate::pubsub::PlainPublisher,
-    block: Block,
+    pub(crate) publisher: crate::pubsub::PlainPublisher,
+    pub(crate) block: Block,
 }
 
 impl AdvPubState {}
@@ -820,69 +822,22 @@ crate::abi::retire_doors! {
         -> ZResult;
 }
 
-/// The advanced publisher a loaned block names and its session's engine, held for the call, or
-/// the code a write answers: `Z_ERR_SESSION_CLOSED` for a block its undeclaration or its drop left
-/// null and for a publisher whose session went, as zenoh-pico's put answers one it finds no open
-/// session by, and `Z_ERR_NULL` for a null pointer.
-///
-/// # Safety
-/// `pub_` is null or a live loaned advanced publisher, standing for `'a`.
-unsafe fn publisher_on<'a>(
-    pub_: *const ze_loaned_advanced_publisher_t,
-) -> Result<(&'a AdvPubState, EngineHold), ZResult> {
-    // SAFETY: the caller's.
-    match unsafe { reach_block::<AdvPubState>(pub_.cast()) } {
-        Reached::Vacant => Err(crate::abi::vacant_code(pub_, Z_ERR_SESSION_CLOSED)),
-        Reached::Gone => Err(Z_ERR_SESSION_CLOSED),
-        // SAFETY: the engine held keeps the state's place standing for the call.
-        Reached::Live(state, engine) => Ok((unsafe { &*state }, engine)),
-    }
-}
-
-/// Publish through an advanced publisher (pico `ze_advanced_publisher_put`).
-/// Consumes the moved payload on EVERY path, as pico does.
+/// Publish through an advanced publisher (pico `ze_advanced_publisher_put`): the plain write's
+/// one body ([`crate::pubsub::write_family`]) with the publisher's block handed in, which spends
+/// the moved payload, encoding and attachment on every path, as pico does.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_put(
     pub_: *const ze_loaned_advanced_publisher_t,
     payload: *mut z_moved_bytes_t,
     options: *mut ze_advanced_publisher_put_options_t,
 ) -> ZResult {
-    guarded(|| {
-        // Consume the moved payload, attachment and encoding FIRST, so every
-        // early return below still honours the C side's ownership transfer.
-        let buf = crate::pubsub::take_moved_bytes(payload);
-        // The moved attachment and encoding are held here for as long as the put reads them and
-        // lent to it, as a plain put's are: the put copies them only into its cache's record.
-        let mut attachment = None;
-        let mut encoding = None;
-        if !options.is_null() {
-            let embedded = &(*options).put_options;
-            attachment = crate::pubsub::read_moved_bytes(embedded.attachment);
-            encoding = crate::encoding::take_moved_encoding(embedded.encoding);
-            // The timestamp and the source info are NOT read: pico overwrites
-            // both with the publisher's own sequencing before it sends
-            // (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
-            // `opt.put_options.timestamp = &timestamp;`), so a caller's value
-            // never reaches the wire there and must not here.
-        }
-        let buf = match buf {
-            Ok(Some(buf)) => buf,
-            Ok(None) => return Z_ERR_NULL,
-            Err(no_room) => return no_room.code(),
-        };
-        let (state, engine) = match publisher_on(pub_) {
-            Ok(on) => on,
-            Err(code) => return code,
-        };
-        state.block.publish(
-            &state.publisher,
-            &engine,
-            &buf,
-            encoding.as_ref().map(|encoding| encoding.view()),
-            attachment.as_ref().map(|attachment| attachment.as_slice()),
-            wz_session_core::sample::SampleKind::Put,
-        )
-    })
+    crate::pubsub::write_family(
+        WriteSource::Advanced(pub_),
+        payload,
+        WriteOf::advanced_put(options),
+        DoorRetry::NONE,
+        &WriteStatements::none(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -2550,37 +2505,28 @@ const _: () = {
 
 // --- R311y559: the advanced plane's remaining exports -----------------------
 
-/// Publish a DELETE through an advanced publisher (pico
-/// `ze_advanced_publisher_delete`).
+/// Publish a DELETE through an advanced publisher (pico `ze_advanced_publisher_delete`): the plain
+/// write's one body with the publisher's block handed in, answering the underlying send's result
+/// as upstream returns it from both entry points (`src/api/advanced_publisher.c:407,423`, one
+/// `_z_publisher_*_impl` call each). A delete with no peer to hear it is `Z_OK`, as a put with
+/// none is: the write filter holds it back and the send that follows is not an error.
 ///
 /// # Safety
-/// `pub_` must be null or a live loaned advanced publisher; `options` must be
-/// null or a valid delete-options struct.
+/// `pub_` must be null or a live loaned advanced publisher; `options` must be null or a valid
+/// delete-options struct, of which nothing is read.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_delete(
     pub_: *const ze_loaned_advanced_publisher_t,
     options: *const ze_advanced_publisher_delete_options_t,
 ) -> ZResult {
     let _ = options;
-    crate::ffi::guarded(|| {
-        let (state, engine) = match publisher_on(pub_) {
-            Ok(on) => on,
-            Err(code) => return code,
-        };
-        // The underlying send's result, as upstream returns it from BOTH entry
-        // points (`src/api/advanced_publisher.c:407,423` — one
-        // `_z_publisher_*_impl` call each). A delete with no peer to hear it is
-        // `Z_OK`, as a put with none is: the write filter holds it back and the
-        // send that follows is not an error.
-        state.block.publish(
-            &state.publisher,
-            &engine,
-            &[],
-            None,
-            None,
-            wz_session_core::sample::SampleKind::Del,
-        )
-    })
+    crate::pubsub::write_family(
+        WriteSource::Advanced(pub_),
+        core::ptr::null_mut(),
+        WriteOf::advanced_delete(),
+        DoorRetry::NONE,
+        &WriteStatements::none(),
+    )
 }
 
 /// Whether any subscriber currently matches an advanced publisher (pico
@@ -3652,6 +3598,26 @@ mod tests {
         publisher
     }
 
+    /// One put of a byte through the door of the advanced publisher `publisher`, with its default
+    /// options, and what the door answered.
+    #[cfg(feature = "peer")]
+    fn put_through_door(publisher: &ze_owned_advanced_publisher_t) -> ZResult {
+        let mut owned = crate::abi::z_owned_bytes_t::null_value();
+        // SAFETY: `owned` is writable and the byte readable.
+        let copied = unsafe { crate::bytes::z_bytes_copy_from_buf(&mut owned, b"x".as_ptr(), 1) };
+        assert_eq!(copied, Z_OK);
+        let mut payload = z_moved_bytes_t { _this: owned };
+        // SAFETY: the loan names the live publisher, the payload is moved once, and null options
+        // are pico's defaults.
+        unsafe {
+            ze_advanced_publisher_put(
+                ze_advanced_publisher_loan(publisher),
+                &mut payload,
+                core::ptr::null_mut(),
+            )
+        }
+    }
+
     /// Options with miss detection on, and a heartbeat of `mode` an hour apart, so no run of its
     /// job falls inside a test.
     #[cfg(feature = "peer")]
@@ -3689,23 +3655,11 @@ mod tests {
         );
         let state = publisher.handle.cast::<AdvPubState>();
         // SAFETY: the publisher is live and its place stands until its undeclare below.
-        let engine = &unsafe { block_engine(&publisher) };
-        // SAFETY: as above.
         let held = unsafe { &*state };
         assert_eq!(held.block.next_number(), Some(0));
         assert!(!held.block.has_job(), "no heartbeat asked, no job");
         for _ in 0..2 {
-            assert_eq!(
-                held.block.publish(
-                    &held.publisher,
-                    engine,
-                    b"x",
-                    None,
-                    None,
-                    wz_session_core::sample::SampleKind::Put
-                ),
-                Z_OK
-            );
+            assert_eq!(put_through_door(&publisher), Z_OK);
         }
         // SAFETY: the loan names the live publisher; null options are pico's defaults.
         let code = unsafe {
@@ -3761,22 +3715,11 @@ mod tests {
                 declared_advanced_publisher(loaned, c"demo/adv/beacon", &sequenced_options(mode));
             let state = publisher.handle.cast::<AdvPubState>();
             // SAFETY: the publisher is live and its place stands until its undeclare below.
-            let engine = &unsafe { block_engine(&publisher) };
-            // SAFETY: as above.
             let held = unsafe { &*state };
             assert!(held.block.has_job(), "the heartbeat's job stands");
             // SAFETY: as above.
             let beat = || unsafe { crate::advanced_block::beat_at(state) };
-            let put = || {
-                held.block.publish(
-                    &held.publisher,
-                    engine,
-                    b"x",
-                    None,
-                    None,
-                    wz_session_core::sample::SampleKind::Put,
-                )
-            };
+            let put = || put_through_door(&publisher);
             assert_eq!(beat(), !sporadic, "nothing published yet");
             assert_eq!(put(), Z_OK);
             assert!(beat(), "a sample was published (sporadic: {sporadic})");
@@ -3892,16 +3835,7 @@ mod tests {
         let state = publisher.handle.cast::<AdvPubState>();
         // SAFETY: the publisher is live and its place stands until its undeclare below.
         let held = unsafe { &*state };
-        let put = || {
-            held.block.publish(
-                &held.publisher,
-                &engine,
-                b"x",
-                None,
-                None,
-                wz_session_core::sample::SampleKind::Put,
-            )
-        };
+        let put = || put_through_door(&publisher);
         assert_eq!(put(), Z_OK);
         assert_eq!(put(), Z_OK);
         assert_eq!(
@@ -4298,21 +4232,7 @@ mod tests {
         let code =
             unsafe { zext_session_set_history_clock(loaned, Some(at_ten), core::ptr::null_mut()) };
         assert_eq!(code, Z_OK);
-        let state = publisher.handle.cast::<AdvPubState>();
-        // SAFETY: the publisher is live and its place stands until its undeclare below.
-        let engine = &unsafe { block_engine(&publisher) };
-        // SAFETY: as above.
-        let held = unsafe { &*state };
-        let put = || {
-            held.block.publish(
-                &held.publisher,
-                engine,
-                b"x",
-                None,
-                None,
-                wz_session_core::sample::SampleKind::Put,
-            )
-        };
+        let put = || put_through_door(&publisher);
         assert_eq!(put(), Z_OK);
         assert_eq!(
             handle.ext.time.give(0),

@@ -37,7 +37,7 @@ use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::sample::{EncodingRef, SampleKind};
+use wz_session_core::sample::SampleKind;
 use wz_session_core::session_init_params::OutboundKeyGate;
 
 use crate::advanced::AdvPubState;
@@ -909,75 +909,6 @@ impl Block {
         Ok(())
     }
 
-    /// Publish one sample of `kind` through `publisher` on `engine`, its session, by the one put
-    /// body every host's advanced publisher takes ([`publish_sample`]): the plain publisher's
-    /// `publish` with the block's stamps, the time ordered by the session's times, and the sample
-    /// kept in the cache's rows.
-    ///
-    /// Answers what the plain publisher's door answered where the sample reached it, as zenoh-pico's
-    /// advanced put returns its plain one's
-    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
-    /// `return _z_publisher_put_impl(z_publisher_loan(&pub->_publisher), payload, &opt.put_options, pub->_cache);`):
-    /// `Z_OK` when the write filter held the sample back as well as when it went out, and a refusal
-    /// by its own cause, a closed session, a link that is not up, a link with no room or a message
-    /// none could carry. A sample refused before it was sent answers [`unsent_code`].
-    // Out of line: the put and the delete are one body, as zenoh-pico's are one
-    // `_z_publisher_put_impl`; inlined, each door carried a copy of the stamps and the retention.
-    #[inline(never)]
-    pub(crate) fn publish(
-        &self,
-        publisher: &PlainPublisher,
-        engine: &EngineHold,
-        payload: &[u8],
-        encoding: Option<EncodingRef<'_>>,
-        attachment: Option<&[u8]>,
-        kind: SampleKind,
-    ) -> ZResult {
-        let options = AdvancedPutOptions::lent(encoding, attachment);
-        let zid = engine.session_zid();
-        let clock = self.clock.view(EngineHold::as_ref(engine));
-        let mut wire = PublishOptions::put();
-        pico_publish(&mut wire);
-        let mut sent = Z_OK;
-        let published = publish_sample(
-            &OnePut {
-                keyexpr: publisher.keyexpr(engine),
-                payload: SamplePayload::Bytes(payload),
-                options,
-                kind,
-            },
-            SampleStamps {
-                zid: zid.as_slice(),
-                eid: publisher.entity_id(engine),
-                counter: self.next.as_ref().map(KeptCounter::get),
-                order: NUMBER_ORDER,
-            },
-            self.cache.as_ref().map(|cache| &cache.store),
-            || self.time.history_stamp(clock),
-            &mut wire,
-            |options| {
-                sent = publisher.publish(engine, payload, Some(options));
-                // Whatever the cause, which `sent` keeps: nothing went out, so nothing is kept.
-                if sent == Z_OK {
-                    Ok(payload.len())
-                } else {
-                    Err(PublishError::TransportUnavailable)
-                }
-            },
-        );
-        if let Err(refused) = published {
-            return if sent == Z_OK {
-                unsent_code(refused)
-            } else {
-                sent
-            };
-        }
-        if let Some(cache) = &self.cache {
-            cache.key_cached.store(true, Ordering::Relaxed);
-        }
-        Z_OK
-    }
-
     /// Retract `publisher` and everything the block declared on `engine`, their session, in
     /// zenoh-pico's order (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
     /// `z_result_t _ze_undeclare_advanced_publisher_clear(_ze_advanced_publisher_t *pub) {`): the
@@ -1026,6 +957,84 @@ impl Block {
     pub(crate) fn has_job(&self) -> bool {
         self.ticker.is_some()
     }
+}
+
+/// Publish one sample of `kind` through the advanced publisher `pub_`: the plain write's send for
+/// an advanced publisher ([`crate::pubsub::write_family`]), its block's cache and stamps handed in,
+/// as zenoh-pico's advanced put is its plain put with its cache handed in
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `return _z_publisher_put_impl(z_publisher_loan(&pub->_publisher), payload, &opt.put_options, pub->_cache);`).
+/// The one put body every host's advanced publisher takes ([`publish_sample`]) stamps the sample,
+/// its time ordered by the session's times, sends it through the plain publisher's `publish` and
+/// keeps it in the cache's rows.
+///
+/// Answers what the plain publisher's door answered where the sample reached it: `Z_OK` when the
+/// write filter held the sample back as well as when it went out, and a refusal by its own cause,
+/// a closed session, a link that is not up, a link with no room or a message none could carry. A
+/// sample refused before it was sent answers [`unsent_code`]; a null publisher `Z_ERR_NULL`, one
+/// whose session closed `Z_ERR_SESSION_CLOSED`.
+///
+/// # Safety
+/// `pub_` must be null or a live loaned advanced publisher.
+// Out of line: the put and the delete are one body, as zenoh-pico's are one
+// `_z_publisher_put_impl`.
+#[inline(never)]
+pub(crate) unsafe fn send_on_advanced(
+    pub_: *const crate::advanced::ze_loaned_advanced_publisher_t,
+    kind: SampleKind,
+    payload: &[u8],
+    options: AdvancedPutOptions<'_>,
+) -> ZResult {
+    let Some(state) =
+        crate::abi::handle_at::<crate::advanced::ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
+    else {
+        return crate::abi::vacant_code(pub_, crate::result::Z_ERR_SESSION_CLOSED);
+    };
+    // A live loaned publisher names a live state in its place, whose lender holds the engine.
+    let engine = crate::object_slot::entity_engine(state);
+    let AdvPubState { publisher, block } = &*state;
+    let zid = engine.session_zid();
+    let clock = block.clock.view(EngineHold::as_ref(engine));
+    let mut wire = PublishOptions::put();
+    pico_publish(&mut wire);
+    let mut sent = Z_OK;
+    let published = publish_sample(
+        &OnePut {
+            keyexpr: publisher.keyexpr(engine),
+            payload: SamplePayload::Bytes(payload),
+            options,
+            kind,
+        },
+        SampleStamps {
+            zid: zid.as_slice(),
+            eid: publisher.entity_id(engine),
+            counter: block.next.as_ref().map(KeptCounter::get),
+            order: NUMBER_ORDER,
+        },
+        block.cache.as_ref().map(|cache| &cache.store),
+        || block.time.history_stamp(clock),
+        &mut wire,
+        |options| {
+            sent = publisher.publish(engine, payload, Some(options));
+            // Whatever the cause, which `sent` keeps: nothing went out, so nothing is kept.
+            if sent == Z_OK {
+                Ok(payload.len())
+            } else {
+                Err(PublishError::TransportUnavailable)
+            }
+        },
+    );
+    if let Err(refused) = published {
+        return if sent == Z_OK {
+            unsent_code(refused)
+        } else {
+            sent
+        };
+    }
+    if let Some(cache) = &block.cache {
+        cache.key_cached.store(true, Ordering::Relaxed);
+    }
+    Z_OK
 }
 
 /// Run the heartbeat's job of the advanced publisher whose state is at `state` once, as the engine

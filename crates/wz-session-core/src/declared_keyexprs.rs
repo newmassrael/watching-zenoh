@@ -148,7 +148,12 @@ pub(crate) enum LinkKeyexprs {
     /// keeps them on the session (`session-keeps-keyexprs`), where no link would ever hold one
     /// and the growable table would be carried for nothing.
     #[cfg(not(feature = "session-keeps-keyexprs"))]
-    Held(DeclaredKeyexprs<crate::bounded::Heap>),
+    Held {
+        keys: DeclaredKeyexprs<crate::bounded::Heap>,
+        /// Whether the link's peer was told every one of `keys`: not from the loss of a link
+        /// until the replay on the next one ended, as that peer holds none of them.
+        told: bool,
+    },
     /// The session keeps them for every link it has and records them itself; the link records
     /// nothing and reads nothing of them.
     Session,
@@ -161,7 +166,10 @@ impl LinkKeyexprs {
     pub(crate) fn new() -> Self {
         #[cfg(not(feature = "session-keeps-keyexprs"))]
         {
-            Self::Held(DeclaredKeyexprs::default())
+            Self::Held {
+                keys: DeclaredKeyexprs::default(),
+                told: true,
+            }
         }
         #[cfg(feature = "session-keeps-keyexprs")]
         {
@@ -175,8 +183,8 @@ impl LinkKeyexprs {
         match self {
             // The growable policy refuses no key and no row.
             #[cfg(not(feature = "session-keeps-keyexprs"))]
-            Self::Held(table) => {
-                let _ = table.record(id, literal);
+            Self::Held { keys, .. } => {
+                let _ = keys.record(id, literal);
             }
             Self::Session => {
                 let _ = (id, literal);
@@ -189,8 +197,8 @@ impl LinkKeyexprs {
     pub(crate) fn sent_retraction(&mut self, id: ExprId) {
         match self {
             #[cfg(not(feature = "session-keeps-keyexprs"))]
-            Self::Held(table) => {
-                table.forget(id);
+            Self::Held { keys, .. } => {
+                keys.forget(id);
             }
             Self::Session => {
                 let _ = id;
@@ -198,11 +206,33 @@ impl LinkKeyexprs {
         }
     }
 
+    /// The link's peer holds every declaration of the session's, or may hold fewer (`told` false).
+    #[cfg(feature = "session-reconnect")]
+    pub(crate) fn note_told(&mut self, all: bool) {
+        match self {
+            #[cfg(not(feature = "session-keeps-keyexprs"))]
+            Self::Held { told, .. } => *told = all,
+            Self::Session => {
+                let _ = all;
+            }
+        }
+    }
+
+    /// The declarations the link's peer was told, which a message may name a key by: none while it
+    /// may not have been told all of them.
+    pub(crate) fn told(&self) -> Option<&dyn OwnMappingSpace> {
+        match self {
+            #[cfg(not(feature = "session-keeps-keyexprs"))]
+            Self::Held { told: false, .. } => None,
+            _ => self.space(),
+        }
+    }
+
     /// The table the link keeps, when it keeps one.
     pub(crate) fn held(&self) -> Option<&DeclaredKeyexprs<crate::bounded::Heap>> {
         match self {
             #[cfg(not(feature = "session-keeps-keyexprs"))]
-            Self::Held(table) => Some(table),
+            Self::Held { keys, .. } => Some(keys),
             Self::Session => None,
         }
     }
@@ -211,7 +241,7 @@ impl LinkKeyexprs {
     pub(crate) fn space(&self) -> Option<&dyn OwnMappingSpace> {
         match self {
             #[cfg(not(feature = "session-keeps-keyexprs"))]
-            Self::Held(table) => Some(table),
+            Self::Held { keys, .. } => Some(keys),
             Self::Session => None,
         }
     }
@@ -327,6 +357,27 @@ mod tests {
         assert!(kept.space().is_none(), "nor reads the session's");
         kept.sent_retraction(9);
         assert!(kept.held().is_none());
+    }
+
+    /// A link whose peer may not hold every declaration names none of them to it and still resolves
+    /// each, and names them again once it was told. Turned red by `told` read as `space` is.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "declare-keyexpr",
+        feature = "session-reconnect",
+        not(feature = "session-keeps-keyexprs")
+    ))]
+    #[test]
+    fn a_link_whose_peer_was_not_told_names_no_declaration() {
+        let mut link = LinkKeyexprs::new();
+        link.sent_declaration(5, "home/temp");
+        assert!(link.told().is_some(), "CONTROL: told as it was sent");
+        link.note_told(false);
+        assert!(link.told().is_none());
+        assert_eq!(link.held().and_then(|t| t.literal(5)), Some("home/temp"));
+        assert!(link.space().is_some(), "a received key still resolves");
+        link.note_told(true);
+        assert!(link.told().is_some());
     }
 
     /// A new link keeps a table of what it declares unless the engine of the build keeps the

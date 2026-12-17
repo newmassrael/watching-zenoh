@@ -183,9 +183,9 @@ pub trait TransportState<R: SessionRuntime, T: TimeSource>: sealed::Sealed {
 
     /// `keyexpr`, which the caller names by the declaration `mapping_id` (`0` for none), as this
     /// transport sends a plain Put on it ([`Self::send_plain_put_qos`]): named by the declaration
-    /// while the transport's table holds it. `None` for a transport with no plain Put, whose
-    /// caller takes the owned publish.
-    #[cfg(feature = "codec-push")]
+    /// while the transport's table holds it, as a get's query is named too. `None` for a
+    /// transport with no plain Put, whose caller takes the owned publish.
+    #[cfg(any(feature = "codec-push", feature = "query-get"))]
     fn named_by<'k>(
         payload: &Self::Payload,
         keyexpr: &'k str,
@@ -531,7 +531,7 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Unicast {
     }
 
     // The unicast bundle names the key from its own record of the session's declarations.
-    #[cfg(feature = "codec-push")]
+    #[cfg(any(feature = "codec-push", feature = "query-get"))]
     fn named_by<'k>(
         payload: &Self::Payload,
         keyexpr: &'k str,

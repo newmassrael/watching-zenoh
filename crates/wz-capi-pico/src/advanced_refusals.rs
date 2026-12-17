@@ -188,7 +188,7 @@ fn both_heard(world: &World, both: &Both, heard: &AtomicUsize) {
 /// application drives is under way, taken once the link is up (the CONTROL), and refused as closed
 /// (`Z_ERR_SESSION_CLOSED`) once the session is. An advanced declaration on the closed session
 /// answers what the plain one answers too. Turned red by an advanced write or declaration that
-/// answers one code for every refusal (`Block::publish`, `Block::begin`).
+/// answers one code for every refusal (`advanced_block::send_on_advanced`, `Block::begin`).
 #[test]
 fn an_advanced_call_answers_what_the_plain_one_answers_around_its_link() {
     let world = World::new();
