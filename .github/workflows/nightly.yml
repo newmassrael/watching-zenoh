@@ -152,7 +152,7 @@ jobs:
     outputs:
       # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
       # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","measurements","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream","z8c-upstream"]' }}
+      jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","measurements","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-opcount","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream","z8c-upstream"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
       # The census's shards, read from the commit this run judges by a step of its own before the
@@ -958,6 +958,110 @@ jobs:
       - name: Layer C1pl — a pinning repository's C library, built by reference
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pinned-library/C1pl') }}
         run: bash scripts/run-ci.sh --layer C1pl
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
+  # Layers Irg, Irs and Ird, in a job of their own: the instructions one operation of the pico library
+  # costs, held to the least they were read at (deploy/opcount_ratchet.json, docs/pico-perf-matrix.md
+  # section 3.3). After the landing and gating none: the change run asks it at each commit of main, so a
+  # cell that rose is named with the few commits it can be of. One job for the three because each reads
+  # two release libraries, the one of the commit the table's rows are of and this tree's, and the lanes
+  # of one job build each once.
+  #
+  # Its apt list: valgrind, whose callgrind is the count; the rest is what builds the two libraries and
+  # zenoh-pico, whose headers the counted programs are compiled over. The cmake is the image's.
+  #
+  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the measurement.
+  # 60 minutes is what a change run's job may take.
+  pico-opcount:
+    name: the instructions an operation of the pico library costs (Layers Irg, Irs and Ird)
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-opcount')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      # The preset both libraries are built for is the build configuration reader's, whose profile
+      # resolution needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer Irg — a get and the queryable that answers it
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-opcount/Irg') }}
+        run: bash scripts/run-ci.sh --layer Irg
+
+      - name: Layer Irs — a put and the paced loop
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-opcount/Irs') }}
+        run: bash scripts/run-ci.sh --layer Irs
+
+      - name: Layer Ird — the declarations and the open
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-opcount/Ird') }}
+        run: bash scripts/run-ci.sh --layer Ird
+
+      # A cell below its row: the next landing carries its receipt and its filing lowers the row
+      # (scripts/lib/opcount_lowered.py). A run with none keeps no artifact of this name.
+      - name: Keep the receipts of the cells below their rows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opcount-lowered
+          path: target/opcount-ratchet/lowered/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Keep the runs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opcount-ratchet
+          path: target/opcount-ratchet/
+          retention-days: 30
+          if-no-files-found: ignore
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()

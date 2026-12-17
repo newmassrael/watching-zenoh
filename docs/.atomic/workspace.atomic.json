@@ -13026,6 +13026,68 @@
       "carry_forward_bullets": [
         "The hosted Windows DLL job is to be read on this landing's run, including whether the package check treats the _libpath token in the PDB like the _link token."
       ]
+    },
+    "Round 5994": {
+      "decision_summary": "A carried policy that only the build decides keeps its codeless value allowed where its carrier capability is off, so its value domain is never empty.",
+      "changes_bullets": [
+        "scripts/lib/wz_config.py: policy_domain_kconfig gives a codeless build-only value \"default y if <chosen> || !<carrier>\"",
+        "selftest row for the carried codeless value where the carrier is off"
+      ],
+      "verification_bullets": [
+        "without the fix: --selftest rc 1, 1004/1005, the new row fails",
+        "with the fix on 01397011e9: --selftest 996/996, --check rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5995": {
+      "decision_summary": "Land the opcount ratchet (inherited from opcount-ratchet-1214, rebuilt on main): the per-operation instruction counts of the pico comparison are held by a ratchet the nightly measures.",
+      "changes_bullets": [
+        "inherit-opcount-ratchet tip 9599eb7f69 on 01397011e9: nine commits of opcount-ratchet-1214 by cherry-pick and ec426cfaed (hosted() takes its clock as an argument; a system-layer row for the derive the selftest runs). Ratchet section moved to pico-perf-matrix 3.3 with its four citations; nightly and bx.toml derive lists hold both sides of the merge."
+      ],
+      "verification_bullets": [
+        "Scripts and docs only, no image changes. Selftests opcount_lowered 25/25, opcount_ratchet 103/103, opcount_waits 9/9, land_flow_stats 53/53; --check opcount_ratchet, derive_outputs_gate (8 derives), apt_package_census rc 0; 14 static gates rc 0 on the lane. prose_feature_gate and facade_forward_gate run at landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5996": {
+      "decision_summary": "The unit, link and row steps are read against the code: the unit step becomes one pulled receive that lends units instead of calling back, the row-layer step folds into it, the link step joins the two flows field by field, and a new step makes a link's transport one row record.",
+      "changes_bullets": [
+        "docs/size/win-design/win-wire.md sections 5.1 to 5.3; deploy/size_register.toml rows WW-U, WW-L, WW-RL, WW-ROW."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates and size_register_gate --check pass on the lane tip; prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-L is built on the ring lane's tip."
+      ]
+    },
+    "Round 5997": {
+      "decision_summary": "Every policy is selected through one row of numbers, so the generated selectors are data read by one body instead of a body per policy.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/policy_generated.rs and its generator scripts/lib/wz_config.py."
+      ],
+      "verification_bullets": [
+        "Size verdict of 37e316c925 against a4c604bc48: nostd 0, pico-default 0, pico-api 0, Windows ship image -2,304 bytes; RAM 0 on all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

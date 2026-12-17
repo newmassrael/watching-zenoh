@@ -6528,6 +6528,17 @@ layer_c0hb_host_bench_gates() {
     # cells read, the settings that refuse, the tolerance and its floor, over synthetic runs. The runs are any
     # build host's, under callgrind.
     _runci_leg opcount_agree.selftest -- python3 scripts/host-bench/opcount_agree.py --selftest
+    # What an operation costs outside its waits, the figure the ratchet below holds (scripts/lib/opcount_waits.py):
+    # two runs that waited a different number of times read alike, over synthetic callgrind files.
+    _runci_leg opcount_waits.selftest -- python3 scripts/lib/opcount_waits.py --selftest
+    # The instructions an operation of the pico C library executes, each held to the least it was read at
+    # (scripts/lib/opcount_ratchet.py, deploy/opcount_ratchet.json): the judgement over synthetic runs, and the
+    # committed table with no figure raised unsaid. No run.
+    _runci_leg opcount_ratchet.selftest -- python3 scripts/lib/opcount_ratchet.py --selftest
+    _runci_leg opcount_ratchet --after opcount_ratchet.selftest -- python3 scripts/lib/opcount_ratchet.py --check
+    # The road of a cell read below its row, from a lane's receipt to the landing that files it
+    # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees, the hosted runs a literal.
+    _runci_leg opcount_lowered.selftest -- python3 scripts/lib/opcount_lowered.py --selftest
     # What main's landings owe in time and instructions, read after they landed (scripts/lib/perf_landings.py,
     # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed and
     # the sheriff over a made-up repository, and the committed register with every board's command. No run.
@@ -14067,6 +14078,46 @@ layer_z8c_upstream_suite_coop() {
     # shellcheck disable=SC2086
     _runci_leg measure -- python3 scripts/lib/z8_upstream_suite.py measure --engine coop $names
     _runci_leg expectation --after measure -- python3 scripts/lib/z8_expectation_gate.py --engine coop --check "${Z8_OUT:-$WZ_ARTIFACTS/target/z8-suite-coop}/report.tsv"
+    _runci_legs_close
+}
+
+# ─── Layers Irg, Irs and Ird — the instructions an operation costs do not grow ──────────
+#
+# The ratchet of deploy/opcount_ratchet.json, judged on main after a landing: a get and the queryable
+# that answers it (Irg), a put and the paced loop (Irs), the declarations and the open (Ird). Each
+# builds the pico library of the commit its rows are of and of this tree and counts both under
+# callgrind in one run (scripts/opcount-ratchet.sh), so a host whose compilers or valgrind are not the
+# table's judges it as well as the one that wrote it, and no figure of another machine is compared.
+# The lanes of one job build each library once. A cell that rose is red, and so is one that could not
+# be judged. Opt-in on a machine: each builds two release libraries and counts for minutes; the change
+# run's job `pico-opcount` names them.
+layer_irg_opcount_get() {
+    if [[ "$ONLY_LAYER" != "Irg" && "${WZ_RUN_LAYER_IRG:-0}" -ne 1 ]]; then
+        _runci_skip not-asked "Layer Irg SKIP (opt-in: needs valgrind and builds two releases; --layer Irg or WZ_RUN_LAYER_IRG=1)"
+        return 0
+    fi
+    _runci_legs_open Irg || return 1
+    _runci_leg pair -- bash scripts/opcount-ratchet.sh get
+    _runci_legs_close
+}
+
+layer_irs_opcount_send() {
+    if [[ "$ONLY_LAYER" != "Irs" && "${WZ_RUN_LAYER_IRS:-0}" -ne 1 ]]; then
+        _runci_skip not-asked "Layer Irs SKIP (opt-in: needs valgrind and builds two releases; --layer Irs or WZ_RUN_LAYER_IRS=1)"
+        return 0
+    fi
+    _runci_legs_open Irs || return 1
+    _runci_leg pair -- bash scripts/opcount-ratchet.sh send
+    _runci_legs_close
+}
+
+layer_ird_opcount_declare() {
+    if [[ "$ONLY_LAYER" != "Ird" && "${WZ_RUN_LAYER_IRD:-0}" -ne 1 ]]; then
+        _runci_skip not-asked "Layer Ird SKIP (opt-in: needs valgrind and builds two releases; --layer Ird or WZ_RUN_LAYER_IRD=1)"
+        return 0
+    fi
+    _runci_legs_open Ird || return 1
+    _runci_leg pair -- bash scripts/opcount-ratchet.sh declare
     _runci_legs_close
 }
 
@@ -31163,6 +31214,9 @@ run_layer C1uw layer_c1uw_unwind_frames_in_the_debug_file || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
 run_layer Z8c layer_z8c_upstream_suite_coop || overall=1
+run_layer Irg layer_irg_opcount_get || overall=1
+run_layer Irs layer_irs_opcount_send || overall=1
+run_layer Ird layer_ird_opcount_declare || overall=1
 run_layer Zpu layer_zpu_pico_upstream_linux || overall=1
 run_layer C1co layer_c1co_pico_client_dials_a_listener || overall=1
 run_layer C1p32 layer_c1p32_pico_i686 || overall=1

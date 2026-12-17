@@ -24,7 +24,7 @@
 use super::{build_policy_defaults_only, policy_bool, policy_choice, policy_defaults_only};
 
 use crate::policy_binding::{
-    default_is_allowed, held_at, select_at, Binding, Bound, Domain, FieldAt, Mutability,
+    default_is_allowed, field_held, Binding, Bound, Domain, FieldAt, HeldAt, Mutability,
     OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,
 };
 use crate::policy_document::{PolicySet, Profile, Statement};
@@ -15940,298 +15940,199 @@ impl SnapshotField {
         }
     }
 
-    /// Selects the value at `index` of the policy's values in `policy`; false where the
-    /// build's domain refuses it or `index` is past the last value.
-    pub(crate) fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {
+    /// Where the snapshot holds the policy's value, a row of numbers made when the build is
+    /// compiled, which the one reader and writer of every policy's field reads.
+    pub(crate) const fn held_at(self) -> HeldAt {
         match self {
-            Self::MulticastLoopback => select_at::<MulticastLoopback>(policy, index),
-            Self::TcpKeepalive => select_at::<TcpKeepalive>(policy, index),
-            Self::TxNoProgressDeadline => select_at::<TxNoProgressDeadline>(policy, index),
-            Self::TxExpiryKeepsSession => select_at::<TxExpiryKeepsSession>(policy, index),
-            Self::DeclarationSyncPacing => select_at::<DeclarationSyncPacing>(policy, index),
+            Self::MulticastLoopback => field_held!(MulticastLoopback, multicast_loopback),
+            Self::TcpKeepalive => field_held!(TcpKeepalive, tcp_keepalive),
+            Self::TxNoProgressDeadline => {
+                field_held!(TxNoProgressDeadline, tx_no_progress_deadline)
+            }
+            Self::TxExpiryKeepsSession => {
+                field_held!(TxExpiryKeepsSession, tx_expiry_keeps_session)
+            }
+            Self::DeclarationSyncPacing => {
+                field_held!(DeclarationSyncPacing, declaration_sync_pacing)
+            }
             Self::DeclarationSyncFinalInBurst => {
-                select_at::<DeclarationSyncFinalInBurst>(policy, index)
+                field_held!(DeclarationSyncFinalInBurst, declaration_sync_final_in_burst)
             }
-            Self::DatagramFragmentPacing => select_at::<DatagramFragmentPacing>(policy, index),
+            Self::DatagramFragmentPacing => {
+                field_held!(DatagramFragmentPacing, datagram_fragment_pacing)
+            }
             Self::MulticastLinkRequiresIface => {
-                select_at::<MulticastLinkRequiresIface>(policy, index)
+                field_held!(MulticastLinkRequiresIface, multicast_link_requires_iface)
             }
-            Self::ReliableGapReconnect => select_at::<ReliableGapReconnect>(policy, index),
-            Self::EntityLinkRestriction => select_at::<EntityLinkRestriction>(policy, index),
-            Self::TargetedQuery => select_at::<TargetedQuery>(policy, index),
-            Self::TargetedPublication => select_at::<TargetedPublication>(policy, index),
-            Self::PublisherAdmissionRetry => select_at::<PublisherAdmissionRetry>(policy, index),
-            Self::MultiRouteAtomicTx => select_at::<MultiRouteAtomicTx>(policy, index),
-            Self::EntityTimestampOptIn => select_at::<EntityTimestampOptIn>(policy, index),
-            Self::ReplyAutoTimestamp => select_at::<ReplyAutoTimestamp>(policy, index),
-            Self::SubscriberOverload => select_at::<SubscriberOverload>(policy, index),
-            Self::KeySet => select_at::<KeySet>(policy, index),
-            Self::SnResolution => select_at::<SnResolution>(policy, index),
-            Self::JoinSnResolution => select_at::<JoinSnResolution>(policy, index),
-            Self::OpenInitialSn => select_at::<OpenInitialSn>(policy, index),
-            Self::LinkLease => select_at::<LinkLease>(policy, index),
-            Self::Droppable => select_at::<Droppable>(policy, index),
-            Self::SupervisionAfterExpiry => select_at::<SupervisionAfterExpiry>(policy, index),
-            Self::E2eSupervisionNotify => select_at::<E2eSupervisionNotify>(policy, index),
-            Self::ReplayReplyShape => select_at::<ReplayReplyShape>(policy, index),
-            Self::ReplayServeHoldsSends => select_at::<ReplayServeHoldsSends>(policy, index),
-            Self::ReplayLiveBeforeAnswer => select_at::<ReplayLiveBeforeAnswer>(policy, index),
-            Self::EventRingFull => select_at::<EventRingFull>(policy, index),
-            Self::ClockQualityStamping => select_at::<ClockQualityStamping>(policy, index),
-            Self::RoutingFaceDrive => select_at::<RoutingFaceDrive>(policy, index),
-            Self::RoutingTableSharing => select_at::<RoutingTableSharing>(policy, index),
-            Self::ReassemblyPoolOverflow => select_at::<ReassemblyPoolOverflow>(policy, index),
-            Self::FragmentFirstAfterGap => select_at::<FragmentFirstAfterGap>(policy, index),
-            Self::StaleSnChain => select_at::<StaleSnChain>(policy, index),
-            Self::LinkTieOrder => select_at::<LinkTieOrder>(policy, index),
-            Self::CrossingLinks => select_at::<CrossingLinks>(policy, index),
-            Self::QueryUnanswerableFinal => select_at::<QueryUnanswerableFinal>(policy, index),
-            Self::ZidDerivation => select_at::<ZidDerivation>(policy, index),
-            Self::HandshakeStrayMessage => select_at::<HandshakeStrayMessage>(policy, index),
-            Self::HandshakeCookie => select_at::<HandshakeCookie>(policy, index),
-            Self::KeyWireForm => select_at::<KeyWireForm>(policy, index),
-            Self::HeldPublishDrop => select_at::<HeldPublishDrop>(policy, index),
-            Self::WriteFilterScope => select_at::<WriteFilterScope>(policy, index),
-            Self::QuerierMatchingIncludes => select_at::<QuerierMatchingIncludes>(policy, index),
-            Self::AggregateFilterMatch => select_at::<AggregateFilterMatch>(policy, index),
+            Self::ReliableGapReconnect => field_held!(ReliableGapReconnect, reliable_gap_reconnect),
+            Self::EntityLinkRestriction => {
+                field_held!(EntityLinkRestriction, entity_link_restriction)
+            }
+            Self::TargetedQuery => field_held!(TargetedQuery, targeted_query),
+            Self::TargetedPublication => field_held!(TargetedPublication, targeted_publication),
+            Self::PublisherAdmissionRetry => {
+                field_held!(PublisherAdmissionRetry, publisher_admission_retry)
+            }
+            Self::MultiRouteAtomicTx => field_held!(MultiRouteAtomicTx, multi_route_atomic_tx),
+            Self::EntityTimestampOptIn => {
+                field_held!(EntityTimestampOptIn, entity_timestamp_opt_in)
+            }
+            Self::ReplyAutoTimestamp => field_held!(ReplyAutoTimestamp, reply_auto_timestamp),
+            Self::SubscriberOverload => field_held!(SubscriberOverload, subscriber_overload),
+            Self::KeySet => field_held!(KeySet, key_set),
+            Self::SnResolution => field_held!(SnResolution, sn_resolution),
+            Self::JoinSnResolution => field_held!(JoinSnResolution, join_sn_resolution),
+            Self::OpenInitialSn => field_held!(OpenInitialSn, open_initial_sn),
+            Self::LinkLease => field_held!(LinkLease, link_lease),
+            Self::Droppable => field_held!(Droppable, droppable),
+            Self::SupervisionAfterExpiry => {
+                field_held!(SupervisionAfterExpiry, supervision_after_expiry)
+            }
+            Self::E2eSupervisionNotify => field_held!(E2eSupervisionNotify, e2e_supervision_notify),
+            Self::ReplayReplyShape => field_held!(ReplayReplyShape, replay_reply_shape),
+            Self::ReplayServeHoldsSends => {
+                field_held!(ReplayServeHoldsSends, replay_serve_holds_sends)
+            }
+            Self::ReplayLiveBeforeAnswer => {
+                field_held!(ReplayLiveBeforeAnswer, replay_live_before_answer)
+            }
+            Self::EventRingFull => field_held!(EventRingFull, event_ring_full),
+            Self::ClockQualityStamping => field_held!(ClockQualityStamping, clock_quality_stamping),
+            Self::RoutingFaceDrive => field_held!(RoutingFaceDrive, routing_face_drive),
+            Self::RoutingTableSharing => field_held!(RoutingTableSharing, routing_table_sharing),
+            Self::ReassemblyPoolOverflow => {
+                field_held!(ReassemblyPoolOverflow, reassembly_pool_overflow)
+            }
+            Self::FragmentFirstAfterGap => {
+                field_held!(FragmentFirstAfterGap, fragment_first_after_gap)
+            }
+            Self::StaleSnChain => field_held!(StaleSnChain, stale_sn_chain),
+            Self::LinkTieOrder => field_held!(LinkTieOrder, link_tie_order),
+            Self::CrossingLinks => field_held!(CrossingLinks, crossing_links),
+            Self::QueryUnanswerableFinal => {
+                field_held!(QueryUnanswerableFinal, query_unanswerable_final)
+            }
+            Self::ZidDerivation => field_held!(ZidDerivation, zid_derivation),
+            Self::HandshakeStrayMessage => {
+                field_held!(HandshakeStrayMessage, handshake_stray_message)
+            }
+            Self::HandshakeCookie => field_held!(HandshakeCookie, handshake_cookie),
+            Self::KeyWireForm => field_held!(KeyWireForm, key_wire_form),
+            Self::HeldPublishDrop => field_held!(HeldPublishDrop, held_publish_drop),
+            Self::WriteFilterScope => field_held!(WriteFilterScope, write_filter_scope),
+            Self::QuerierMatchingIncludes => {
+                field_held!(QuerierMatchingIncludes, querier_matching_includes)
+            }
+            Self::AggregateFilterMatch => field_held!(AggregateFilterMatch, aggregate_filter_match),
             #[cfg(feature = "carries-multicast-declarations")]
-            Self::MulticastDeclarations => select_at::<MulticastDeclarations>(policy, index),
-            #[cfg(feature = "carries-local-subscriber")]
-            Self::LocalSubscriber => select_at::<LocalSubscriber>(policy, index),
-            #[cfg(feature = "carries-local-queryable")]
-            Self::LocalQueryable => select_at::<LocalQueryable>(policy, index),
-            #[cfg(feature = "carries-advanced-source-retention")]
-            Self::AdvancedSourceRetention => select_at::<AdvancedSourceRetention>(policy, index),
-            #[cfg(feature = "carries-advanced-node-clock")]
-            Self::AdvancedNodeClock => select_at::<AdvancedNodeClock>(policy, index),
-            #[cfg(feature = "carries-advanced-time-grammar")]
-            Self::AdvancedTimeGrammar => select_at::<AdvancedTimeGrammar>(policy, index),
-            #[cfg(feature = "carries-scout-group-socket")]
-            Self::ScoutGroupSocket => select_at::<ScoutGroupSocket>(policy, index),
-            #[cfg(feature = "carries-scout-wildcard-ask")]
-            Self::ScoutWildcardAsk => select_at::<ScoutWildcardAsk>(policy, index),
-            #[cfg(feature = "carries-scout-rx-verdicts")]
-            Self::ScoutRxVerdicts => select_at::<ScoutRxVerdicts>(policy, index),
-            #[cfg(feature = "carries-scouting-ext-read-past")]
-            Self::ScoutingExtReadPast => select_at::<ScoutingExtReadPast>(policy, index),
-            #[cfg(feature = "carries-tx-fragment-credit")]
-            Self::TxFragmentCredit => select_at::<TxFragmentCredit>(policy, index),
-            #[cfg(feature = "carries-tx-held-wait")]
-            Self::TxHeldWait => select_at::<TxHeldWait>(policy, index),
-            #[cfg(feature = "carries-dial-in-flight")]
-            Self::DialInFlight => select_at::<DialInFlight>(policy, index),
-            #[cfg(feature = "carries-dial-address-reader")]
-            Self::DialAddressReader => select_at::<DialAddressReader>(policy, index),
-            #[cfg(feature = "carries-handshake-sieve")]
-            Self::HandshakeSieve => select_at::<HandshakeSieve>(policy, index),
-            #[cfg(feature = "carries-interest-future")]
-            Self::InterestFuture => select_at::<InterestFuture>(policy, index),
-            #[cfg(feature = "carries-interest-answer")]
-            Self::InterestAnswer => select_at::<InterestAnswer>(policy, index),
-            Self::LookupAfterLoss => select_at::<LookupAfterLoss>(policy, index),
-            #[cfg(feature = "carries-reconnect-pace")]
-            Self::Reconnect => select_at::<Reconnect>(policy, index),
-            #[cfg(feature = "carries-peer-close-final")]
-            Self::PeerCloseIsFinal => select_at::<PeerCloseIsFinal>(policy, index),
-            Self::LossClose => select_at::<LossClose>(policy, index),
-            #[cfg(feature = "carries-listen-in-background")]
-            Self::ListenInBackground => select_at::<ListenInBackground>(policy, index),
-            #[cfg(feature = "carries-accept-pending-close")]
-            Self::AcceptPendingClose => select_at::<AcceptPendingClose>(policy, index),
-            #[cfg(feature = "carries-concurrent-reads")]
-            Self::ConcurrentReads => select_at::<ConcurrentReads>(policy, index),
-            #[cfg(feature = "carries-query-replies-with-final")]
-            Self::QueryRepliesWithFinal => select_at::<QueryRepliesWithFinal>(policy, index),
-            #[cfg(feature = "carries-reassembly-router")]
-            Self::ReassemblyRouter => select_at::<ReassemblyRouter>(policy, index),
-            #[cfg(feature = "carries-multicast-send-hold")]
-            Self::MulticastSendHold => select_at::<MulticastSendHold>(policy, index),
-            #[cfg(feature = "carries-group-tx-coalesce")]
-            Self::GroupTxCoalesce => select_at::<GroupTxCoalesce>(policy, index),
-            #[cfg(feature = "carries-access-acl-multicast")]
-            Self::GovernMulticast => select_at::<GovernMulticast>(policy, index),
-            #[cfg(feature = "carries-link-admission")]
-            Self::LinkAdmission => select_at::<LinkAdmission>(policy, index),
-            #[cfg(feature = "carries-link-takeover")]
-            Self::LinkTakeover => select_at::<LinkTakeover>(policy, index),
-            #[cfg(feature = "carries-handshake-regions")]
-            Self::HandshakeRegions => select_at::<HandshakeRegions>(policy, index),
-            #[cfg(feature = "carries-ext-body-rules")]
-            Self::ExtBodyRules => select_at::<ExtBodyRules>(policy, index),
-            Self::ReplyExtChain => select_at::<ReplyExtChain>(policy, index),
-            #[cfg(feature = "carries-outbound-key-canon")]
-            Self::OutboundKeyCanon => select_at::<OutboundKeyCanon>(policy, index),
-            #[cfg(feature = "carries-tls-material-at-link")]
-            Self::TlsMaterialAtLink => select_at::<TlsMaterialAtLink>(policy, index),
-            #[cfg(feature = "carries-tls-empty-roots-refused")]
-            Self::TlsEmptyRootsRefused => select_at::<TlsEmptyRootsRefused>(policy, index),
-            Self::DeclareQosExt => select_at::<DeclareQosExt>(policy, index),
-            Self::HeldRepliesAtDeadline => select_at::<HeldRepliesAtDeadline>(policy, index),
-            Self::RedeclaredKeyAnnounce => select_at::<RedeclaredKeyAnnounce>(policy, index),
-            Self::ReplyErrKey => select_at::<ReplyErrKey>(policy, index),
-            Self::ReplyErrQos => select_at::<ReplyErrQos>(policy, index),
-            Self::LivelinessInterestKeyexprs => {
-                select_at::<LivelinessInterestKeyexprs>(policy, index)
+            Self::MulticastDeclarations => {
+                field_held!(MulticastDeclarations, multicast_declarations)
             }
-            Self::DeclaredKeyAnnounce => select_at::<DeclaredKeyAnnounce>(policy, index),
-            Self::DeclaredKeyRetire => select_at::<DeclaredKeyRetire>(policy, index),
-            Self::RetractionNaming => select_at::<RetractionNaming>(policy, index),
-            Self::EntityKeyDeclaration => select_at::<EntityKeyDeclaration>(policy, index),
+            #[cfg(feature = "carries-local-subscriber")]
+            Self::LocalSubscriber => field_held!(LocalSubscriber, local_subscriber),
+            #[cfg(feature = "carries-local-queryable")]
+            Self::LocalQueryable => field_held!(LocalQueryable, local_queryable),
+            #[cfg(feature = "carries-advanced-source-retention")]
+            Self::AdvancedSourceRetention => {
+                field_held!(AdvancedSourceRetention, advanced_source_retention)
+            }
+            #[cfg(feature = "carries-advanced-node-clock")]
+            Self::AdvancedNodeClock => field_held!(AdvancedNodeClock, advanced_node_clock),
+            #[cfg(feature = "carries-advanced-time-grammar")]
+            Self::AdvancedTimeGrammar => field_held!(AdvancedTimeGrammar, advanced_time_grammar),
+            #[cfg(feature = "carries-scout-group-socket")]
+            Self::ScoutGroupSocket => field_held!(ScoutGroupSocket, scout_group_socket),
+            #[cfg(feature = "carries-scout-wildcard-ask")]
+            Self::ScoutWildcardAsk => field_held!(ScoutWildcardAsk, scout_wildcard_ask),
+            #[cfg(feature = "carries-scout-rx-verdicts")]
+            Self::ScoutRxVerdicts => field_held!(ScoutRxVerdicts, scout_rx_verdicts),
+            #[cfg(feature = "carries-scouting-ext-read-past")]
+            Self::ScoutingExtReadPast => field_held!(ScoutingExtReadPast, scouting_ext_read_past),
+            #[cfg(feature = "carries-tx-fragment-credit")]
+            Self::TxFragmentCredit => field_held!(TxFragmentCredit, tx_fragment_credit),
+            #[cfg(feature = "carries-tx-held-wait")]
+            Self::TxHeldWait => field_held!(TxHeldWait, tx_held_wait),
+            #[cfg(feature = "carries-dial-in-flight")]
+            Self::DialInFlight => field_held!(DialInFlight, dial_in_flight),
+            #[cfg(feature = "carries-dial-address-reader")]
+            Self::DialAddressReader => field_held!(DialAddressReader, dial_address_reader),
+            #[cfg(feature = "carries-handshake-sieve")]
+            Self::HandshakeSieve => field_held!(HandshakeSieve, handshake_sieve),
+            #[cfg(feature = "carries-interest-future")]
+            Self::InterestFuture => field_held!(InterestFuture, interest_future),
+            #[cfg(feature = "carries-interest-answer")]
+            Self::InterestAnswer => field_held!(InterestAnswer, interest_answer),
+            Self::LookupAfterLoss => field_held!(LookupAfterLoss, lookup_after_loss),
+            #[cfg(feature = "carries-reconnect-pace")]
+            Self::Reconnect => field_held!(Reconnect, reconnect),
+            #[cfg(feature = "carries-peer-close-final")]
+            Self::PeerCloseIsFinal => field_held!(PeerCloseIsFinal, peer_close_is_final),
+            Self::LossClose => field_held!(LossClose, loss_close),
+            #[cfg(feature = "carries-listen-in-background")]
+            Self::ListenInBackground => field_held!(ListenInBackground, listen_in_background),
+            #[cfg(feature = "carries-accept-pending-close")]
+            Self::AcceptPendingClose => field_held!(AcceptPendingClose, accept_pending_close),
+            #[cfg(feature = "carries-concurrent-reads")]
+            Self::ConcurrentReads => field_held!(ConcurrentReads, concurrent_reads),
+            #[cfg(feature = "carries-query-replies-with-final")]
+            Self::QueryRepliesWithFinal => {
+                field_held!(QueryRepliesWithFinal, query_replies_with_final)
+            }
+            #[cfg(feature = "carries-reassembly-router")]
+            Self::ReassemblyRouter => field_held!(ReassemblyRouter, reassembly_router),
+            #[cfg(feature = "carries-multicast-send-hold")]
+            Self::MulticastSendHold => field_held!(MulticastSendHold, multicast_send_hold),
+            #[cfg(feature = "carries-group-tx-coalesce")]
+            Self::GroupTxCoalesce => field_held!(GroupTxCoalesce, group_tx_coalesce),
+            #[cfg(feature = "carries-access-acl-multicast")]
+            Self::GovernMulticast => field_held!(GovernMulticast, govern_multicast),
+            #[cfg(feature = "carries-link-admission")]
+            Self::LinkAdmission => field_held!(LinkAdmission, link_admission),
+            #[cfg(feature = "carries-link-takeover")]
+            Self::LinkTakeover => field_held!(LinkTakeover, link_takeover),
+            #[cfg(feature = "carries-handshake-regions")]
+            Self::HandshakeRegions => field_held!(HandshakeRegions, handshake_regions),
+            #[cfg(feature = "carries-ext-body-rules")]
+            Self::ExtBodyRules => field_held!(ExtBodyRules, ext_body_rules),
+            Self::ReplyExtChain => field_held!(ReplyExtChain, reply_ext_chain),
+            #[cfg(feature = "carries-outbound-key-canon")]
+            Self::OutboundKeyCanon => field_held!(OutboundKeyCanon, outbound_key_canon),
+            #[cfg(feature = "carries-tls-material-at-link")]
+            Self::TlsMaterialAtLink => field_held!(TlsMaterialAtLink, tls_material_at_link),
+            #[cfg(feature = "carries-tls-empty-roots-refused")]
+            Self::TlsEmptyRootsRefused => {
+                field_held!(TlsEmptyRootsRefused, tls_empty_roots_refused)
+            }
+            Self::DeclareQosExt => field_held!(DeclareQosExt, declare_qos_ext),
+            Self::HeldRepliesAtDeadline => {
+                field_held!(HeldRepliesAtDeadline, held_replies_at_deadline)
+            }
+            Self::RedeclaredKeyAnnounce => {
+                field_held!(RedeclaredKeyAnnounce, redeclared_key_announce)
+            }
+            Self::ReplyErrKey => field_held!(ReplyErrKey, reply_err_key),
+            Self::ReplyErrQos => field_held!(ReplyErrQos, reply_err_qos),
+            Self::LivelinessInterestKeyexprs => {
+                field_held!(LivelinessInterestKeyexprs, liveliness_interest_keyexprs)
+            }
+            Self::DeclaredKeyAnnounce => field_held!(DeclaredKeyAnnounce, declared_key_announce),
+            Self::DeclaredKeyRetire => field_held!(DeclaredKeyRetire, declared_key_retire),
+            Self::RetractionNaming => field_held!(RetractionNaming, retraction_naming),
+            Self::EntityKeyDeclaration => field_held!(EntityKeyDeclaration, entity_key_declaration),
             #[cfg(feature = "carries-close-tells-peers")]
-            Self::CloseTellsPeers => select_at::<CloseTellsPeers>(policy, index),
+            Self::CloseTellsPeers => field_held!(CloseTellsPeers, close_tells_peers),
             #[cfg(feature = "carries-initial-final-every-peer-link")]
             Self::InitialFinalEveryPeerLink => {
-                select_at::<InitialFinalEveryPeerLink>(policy, index)
+                field_held!(InitialFinalEveryPeerLink, initial_final_every_peer_link)
             }
-            Self::InitialPushInterestId => select_at::<InitialPushInterestId>(policy, index),
-            Self::InitialPushRemote => select_at::<InitialPushRemote>(policy, index),
-            Self::LinkRefusal => select_at::<LinkRefusal>(policy, index),
-            Self::EstablishmentFailure => select_at::<EstablishmentFailure>(policy, index),
-            Self::LinkActivation => select_at::<LinkActivation>(policy, index),
-            Self::LeaseExpiry => select_at::<LeaseExpiry>(policy, index),
-        }
-    }
-
-    /// The place among the policy's values of the one `policy` holds.
-    pub(crate) fn held(self, policy: &SessionPolicy) -> usize {
-        match self {
-            Self::MulticastLoopback => held_at::<MulticastLoopback>(policy),
-            Self::TcpKeepalive => held_at::<TcpKeepalive>(policy),
-            Self::TxNoProgressDeadline => held_at::<TxNoProgressDeadline>(policy),
-            Self::TxExpiryKeepsSession => held_at::<TxExpiryKeepsSession>(policy),
-            Self::DeclarationSyncPacing => held_at::<DeclarationSyncPacing>(policy),
-            Self::DeclarationSyncFinalInBurst => held_at::<DeclarationSyncFinalInBurst>(policy),
-            Self::DatagramFragmentPacing => held_at::<DatagramFragmentPacing>(policy),
-            Self::MulticastLinkRequiresIface => held_at::<MulticastLinkRequiresIface>(policy),
-            Self::ReliableGapReconnect => held_at::<ReliableGapReconnect>(policy),
-            Self::EntityLinkRestriction => held_at::<EntityLinkRestriction>(policy),
-            Self::TargetedQuery => held_at::<TargetedQuery>(policy),
-            Self::TargetedPublication => held_at::<TargetedPublication>(policy),
-            Self::PublisherAdmissionRetry => held_at::<PublisherAdmissionRetry>(policy),
-            Self::MultiRouteAtomicTx => held_at::<MultiRouteAtomicTx>(policy),
-            Self::EntityTimestampOptIn => held_at::<EntityTimestampOptIn>(policy),
-            Self::ReplyAutoTimestamp => held_at::<ReplyAutoTimestamp>(policy),
-            Self::SubscriberOverload => held_at::<SubscriberOverload>(policy),
-            Self::KeySet => held_at::<KeySet>(policy),
-            Self::SnResolution => held_at::<SnResolution>(policy),
-            Self::JoinSnResolution => held_at::<JoinSnResolution>(policy),
-            Self::OpenInitialSn => held_at::<OpenInitialSn>(policy),
-            Self::LinkLease => held_at::<LinkLease>(policy),
-            Self::Droppable => held_at::<Droppable>(policy),
-            Self::SupervisionAfterExpiry => held_at::<SupervisionAfterExpiry>(policy),
-            Self::E2eSupervisionNotify => held_at::<E2eSupervisionNotify>(policy),
-            Self::ReplayReplyShape => held_at::<ReplayReplyShape>(policy),
-            Self::ReplayServeHoldsSends => held_at::<ReplayServeHoldsSends>(policy),
-            Self::ReplayLiveBeforeAnswer => held_at::<ReplayLiveBeforeAnswer>(policy),
-            Self::EventRingFull => held_at::<EventRingFull>(policy),
-            Self::ClockQualityStamping => held_at::<ClockQualityStamping>(policy),
-            Self::RoutingFaceDrive => held_at::<RoutingFaceDrive>(policy),
-            Self::RoutingTableSharing => held_at::<RoutingTableSharing>(policy),
-            Self::ReassemblyPoolOverflow => held_at::<ReassemblyPoolOverflow>(policy),
-            Self::FragmentFirstAfterGap => held_at::<FragmentFirstAfterGap>(policy),
-            Self::StaleSnChain => held_at::<StaleSnChain>(policy),
-            Self::LinkTieOrder => held_at::<LinkTieOrder>(policy),
-            Self::CrossingLinks => held_at::<CrossingLinks>(policy),
-            Self::QueryUnanswerableFinal => held_at::<QueryUnanswerableFinal>(policy),
-            Self::ZidDerivation => held_at::<ZidDerivation>(policy),
-            Self::HandshakeStrayMessage => held_at::<HandshakeStrayMessage>(policy),
-            Self::HandshakeCookie => held_at::<HandshakeCookie>(policy),
-            Self::KeyWireForm => held_at::<KeyWireForm>(policy),
-            Self::HeldPublishDrop => held_at::<HeldPublishDrop>(policy),
-            Self::WriteFilterScope => held_at::<WriteFilterScope>(policy),
-            Self::QuerierMatchingIncludes => held_at::<QuerierMatchingIncludes>(policy),
-            Self::AggregateFilterMatch => held_at::<AggregateFilterMatch>(policy),
-            #[cfg(feature = "carries-multicast-declarations")]
-            Self::MulticastDeclarations => held_at::<MulticastDeclarations>(policy),
-            #[cfg(feature = "carries-local-subscriber")]
-            Self::LocalSubscriber => held_at::<LocalSubscriber>(policy),
-            #[cfg(feature = "carries-local-queryable")]
-            Self::LocalQueryable => held_at::<LocalQueryable>(policy),
-            #[cfg(feature = "carries-advanced-source-retention")]
-            Self::AdvancedSourceRetention => held_at::<AdvancedSourceRetention>(policy),
-            #[cfg(feature = "carries-advanced-node-clock")]
-            Self::AdvancedNodeClock => held_at::<AdvancedNodeClock>(policy),
-            #[cfg(feature = "carries-advanced-time-grammar")]
-            Self::AdvancedTimeGrammar => held_at::<AdvancedTimeGrammar>(policy),
-            #[cfg(feature = "carries-scout-group-socket")]
-            Self::ScoutGroupSocket => held_at::<ScoutGroupSocket>(policy),
-            #[cfg(feature = "carries-scout-wildcard-ask")]
-            Self::ScoutWildcardAsk => held_at::<ScoutWildcardAsk>(policy),
-            #[cfg(feature = "carries-scout-rx-verdicts")]
-            Self::ScoutRxVerdicts => held_at::<ScoutRxVerdicts>(policy),
-            #[cfg(feature = "carries-scouting-ext-read-past")]
-            Self::ScoutingExtReadPast => held_at::<ScoutingExtReadPast>(policy),
-            #[cfg(feature = "carries-tx-fragment-credit")]
-            Self::TxFragmentCredit => held_at::<TxFragmentCredit>(policy),
-            #[cfg(feature = "carries-tx-held-wait")]
-            Self::TxHeldWait => held_at::<TxHeldWait>(policy),
-            #[cfg(feature = "carries-dial-in-flight")]
-            Self::DialInFlight => held_at::<DialInFlight>(policy),
-            #[cfg(feature = "carries-dial-address-reader")]
-            Self::DialAddressReader => held_at::<DialAddressReader>(policy),
-            #[cfg(feature = "carries-handshake-sieve")]
-            Self::HandshakeSieve => held_at::<HandshakeSieve>(policy),
-            #[cfg(feature = "carries-interest-future")]
-            Self::InterestFuture => held_at::<InterestFuture>(policy),
-            #[cfg(feature = "carries-interest-answer")]
-            Self::InterestAnswer => held_at::<InterestAnswer>(policy),
-            Self::LookupAfterLoss => held_at::<LookupAfterLoss>(policy),
-            #[cfg(feature = "carries-reconnect-pace")]
-            Self::Reconnect => held_at::<Reconnect>(policy),
-            #[cfg(feature = "carries-peer-close-final")]
-            Self::PeerCloseIsFinal => held_at::<PeerCloseIsFinal>(policy),
-            Self::LossClose => held_at::<LossClose>(policy),
-            #[cfg(feature = "carries-listen-in-background")]
-            Self::ListenInBackground => held_at::<ListenInBackground>(policy),
-            #[cfg(feature = "carries-accept-pending-close")]
-            Self::AcceptPendingClose => held_at::<AcceptPendingClose>(policy),
-            #[cfg(feature = "carries-concurrent-reads")]
-            Self::ConcurrentReads => held_at::<ConcurrentReads>(policy),
-            #[cfg(feature = "carries-query-replies-with-final")]
-            Self::QueryRepliesWithFinal => held_at::<QueryRepliesWithFinal>(policy),
-            #[cfg(feature = "carries-reassembly-router")]
-            Self::ReassemblyRouter => held_at::<ReassemblyRouter>(policy),
-            #[cfg(feature = "carries-multicast-send-hold")]
-            Self::MulticastSendHold => held_at::<MulticastSendHold>(policy),
-            #[cfg(feature = "carries-group-tx-coalesce")]
-            Self::GroupTxCoalesce => held_at::<GroupTxCoalesce>(policy),
-            #[cfg(feature = "carries-access-acl-multicast")]
-            Self::GovernMulticast => held_at::<GovernMulticast>(policy),
-            #[cfg(feature = "carries-link-admission")]
-            Self::LinkAdmission => held_at::<LinkAdmission>(policy),
-            #[cfg(feature = "carries-link-takeover")]
-            Self::LinkTakeover => held_at::<LinkTakeover>(policy),
-            #[cfg(feature = "carries-handshake-regions")]
-            Self::HandshakeRegions => held_at::<HandshakeRegions>(policy),
-            #[cfg(feature = "carries-ext-body-rules")]
-            Self::ExtBodyRules => held_at::<ExtBodyRules>(policy),
-            Self::ReplyExtChain => held_at::<ReplyExtChain>(policy),
-            #[cfg(feature = "carries-outbound-key-canon")]
-            Self::OutboundKeyCanon => held_at::<OutboundKeyCanon>(policy),
-            #[cfg(feature = "carries-tls-material-at-link")]
-            Self::TlsMaterialAtLink => held_at::<TlsMaterialAtLink>(policy),
-            #[cfg(feature = "carries-tls-empty-roots-refused")]
-            Self::TlsEmptyRootsRefused => held_at::<TlsEmptyRootsRefused>(policy),
-            Self::DeclareQosExt => held_at::<DeclareQosExt>(policy),
-            Self::HeldRepliesAtDeadline => held_at::<HeldRepliesAtDeadline>(policy),
-            Self::RedeclaredKeyAnnounce => held_at::<RedeclaredKeyAnnounce>(policy),
-            Self::ReplyErrKey => held_at::<ReplyErrKey>(policy),
-            Self::ReplyErrQos => held_at::<ReplyErrQos>(policy),
-            Self::LivelinessInterestKeyexprs => held_at::<LivelinessInterestKeyexprs>(policy),
-            Self::DeclaredKeyAnnounce => held_at::<DeclaredKeyAnnounce>(policy),
-            Self::DeclaredKeyRetire => held_at::<DeclaredKeyRetire>(policy),
-            Self::RetractionNaming => held_at::<RetractionNaming>(policy),
-            Self::EntityKeyDeclaration => held_at::<EntityKeyDeclaration>(policy),
-            #[cfg(feature = "carries-close-tells-peers")]
-            Self::CloseTellsPeers => held_at::<CloseTellsPeers>(policy),
-            #[cfg(feature = "carries-initial-final-every-peer-link")]
-            Self::InitialFinalEveryPeerLink => held_at::<InitialFinalEveryPeerLink>(policy),
-            Self::InitialPushInterestId => held_at::<InitialPushInterestId>(policy),
-            Self::InitialPushRemote => held_at::<InitialPushRemote>(policy),
-            Self::LinkRefusal => held_at::<LinkRefusal>(policy),
-            Self::EstablishmentFailure => held_at::<EstablishmentFailure>(policy),
-            Self::LinkActivation => held_at::<LinkActivation>(policy),
-            Self::LeaseExpiry => held_at::<LeaseExpiry>(policy),
+            Self::InitialPushInterestId => {
+                field_held!(InitialPushInterestId, initial_push_interest_id)
+            }
+            Self::InitialPushRemote => field_held!(InitialPushRemote, initial_push_remote),
+            Self::LinkRefusal => field_held!(LinkRefusal, link_refusal),
+            Self::EstablishmentFailure => field_held!(EstablishmentFailure, establishment_failure),
+            Self::LinkActivation => field_held!(LinkActivation, link_activation),
+            Self::LeaseExpiry => field_held!(LeaseExpiry, lease_expiry),
         }
     }
 }

@@ -55,9 +55,13 @@
 #                                             opprofile's counts on a machine shared with other work: the same runs,
 #                                             with a run whose count ended past its time tried again and never
 #                                             taken (THE COUNT ON ANY MACHINE, opprofile below); the run's record,
-#                                             per-op.tsv and report also left under
+#                                             per-op.tsv, waits.tsv and report also left under
 #                                             target/pico-compare/opcount-last/<host>/, which
 #                                             scripts/host-bench/opcount_agree.py reads two of
+#   scripts/pico-compare.sh opcount-pair <commit> [ops] [size]
+#                                             opcount over two wz libraries and no zenoh-pico: B, the library of
+#                                             <commit>, beside W, this tree's, under the same probes in one run (THE
+#                                             PAIR OF COUNTS, opprofile below)
 #   scripts/pico-compare.sh selftest          the helpers the modes lean on (selftest below), on no build and no pinning
 #   scripts/pico-compare.sh parity <pico|c|rust> [boots] [sizes]
 #                                             the host side of the parity matrix (docs/upstream-parity.md section 5b):
@@ -255,9 +259,20 @@ server_cpus=""
 layout_json=""
 pin_sides() {
     local client_role="$1" client_var="$2" server_role="$3" server_var="$4" out how harness
-    out="$(python3 -I "$root/scripts/host-bench/cpu_layout.py" pair "$client_role:$client_var=${!client_var:-}" \
-        "$server_role:$server_var=${!server_var:-}")" \
-        || { echo "pico-compare: NOT-MEASURED, no layout on this host (cpu_layout.py said why above)"; exit 2; }
+    if ! out="$(python3 -I "$root/scripts/host-bench/cpu_layout.py" pair "$client_role:$client_var=${!client_var:-}" \
+        "$server_role:$server_var=${!server_var:-}")"; then
+        if [ "$OPPROF_ANY_MACHINE" = 1 ] && [ -z "${!client_var:-}${!server_var:-}" ]; then
+            # A count is of instructions, so two sides on the same CPUs read what two on their own do; what they lose is
+            # time, which opcount judges by itself (THE COUNT ON ANY MACHINE). A hosted runner has two cores.
+            client_cpus="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
+            server_cpus="$client_cpus"
+            layout_json="none, both sides on every CPU of a host with no core for each"
+            echo "pico-compare: no core for each side on this host; opcount runs both on $client_cpus"
+            return 0
+        fi
+        echo "pico-compare: NOT-MEASURED, no layout on this host (cpu_layout.py said why above)"
+        exit 2
+    fi
     { read -r client_cpus server_cpus harness; read -r how; read -r layout_json; } <<<"$out"
     echo "pico-compare: pinning $client_var=$client_cpus $server_var=$server_cpus, harness $harness ($how)"
 }
@@ -265,9 +280,28 @@ pin_sides() {
 # opcount is opprofile read off a machine that other work shares (THE COUNT ON ANY MACHINE, opprofile below): the
 # same build, the same runs and the same reading, so every step below takes it as opprofile.
 OPPROF_ANY_MACHINE=0
+# The arms opprofile runs, the reference first, and the commit arm B is of (THE PAIR OF COUNTS): none but in a pair.
+OPPROF_ARMS=(P W)
+OPPROF_BASE=""
 if [ "${1:-}" = opcount ]; then
     OPPROF_ANY_MACHINE=1
     set -- opprofile "${@:2}"
+elif [ "${1:-}" = opcount-pair ]; then
+    OPPROF_ANY_MACHINE=1
+    OPPROF_ARMS=(B W)
+    OPPROF_BASE="$(git rev-parse --verify --quiet "${2:-}^{commit}" || echo "${2:-}")"
+    if ! [[ "$OPPROF_BASE" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "pico-compare: NOT-MEASURED, opcount-pair pairs this tree with a commit, and '${2:-}' names none"
+        exit 2
+    fi
+    # Arm B is built as its commit's release, so a setting that makes arm W another library pairs two things.
+    for pair_setting in PICO_CMP_PACKAGE_PROFILE PICO_CMP_WZ_TURN_ON PICO_CMP_LEVEL PICO_CMP_STDLIB PICO_CMP_NO_BUILD; do
+        if [ -n "${!pair_setting:-}" ] && [ "${!pair_setting}" != 0 ]; then
+            echo "pico-compare: NOT-MEASURED, $pair_setting does not go with opcount-pair, whose two arms are releases built now"
+            exit 2
+        fi
+    done
+    set -- opprofile "${@:3}"
 fi
 ping_cpus=""
 pong_cpus=""
@@ -739,6 +773,10 @@ build_bench() {
     if [ "$variant" = P ]; then
         lib="$pico_lib"
         libname=zenohpico
+    elif [ "$variant" = B ]; then
+        lib="$opcount_base_dir/lib-B"
+        libname=wz_capi_pico
+        [ ! -d "$opcount_base_dir/include-B" ] || own=(-I"$opcount_base_dir/include-B")
     else
         lib="${wz_bench_lib:-$wz_pico_lib}"
         libname=wz_capi_pico
@@ -759,6 +797,70 @@ build_programs() {
             "$builder" "$program" "$variant"
         done
     done
+}
+
+# THE BASE ARM OF A PAIR OF COUNTS (opcount-pair). Arm B is the library of the commit $OPPROF_BASE, built in a checkout
+# of that commit by its own perf_matrix.py preset-arm, the build arm W is of this tree, on this machine and with its
+# toolchain; its programs are this tree's, so the library alone differs between the two. They are compiled over the
+# zenoh-pico headers arm W's are, unless the commit pins another zenoh-pico: then over its own, the ones of its
+# reference build, since a program over another tree's headers allocates the structs of another library. It is kept
+# under opcount-base/<commit>/ by what it is made of (opcount_base_key), so the runs of one job build it once.
+opcount_base_dir=""
+if [ -n "$OPPROF_BASE" ]; then
+    opcount_base_dir="$out/opcount-base/$OPPROF_BASE"
+    # shellcheck source=scripts/lib/base-checkout.sh
+    source "$root/scripts/lib/base-checkout.sh"
+fi
+
+# opcount_base_key <standard library>: what arm B is made of besides its commit.
+opcount_base_key() {
+    echo "stdlib $1; $(rustc -V 2>/dev/null); $(cc --version 2>/dev/null | sed -n 1p); zenoh-pico $(git rev-parse HEAD:vendor/zenoh-pico 2>/dev/null)"
+}
+
+# build_base_arm: arm B in $opcount_base_dir, and the pair's programs against it.
+build_base_arm() {
+    local stdlib key program
+    stdlib="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" bench-stdlib)" \
+        || { echo "pico-compare: NOT-MEASURED, the standard library of arm B did not resolve"; exit 2; }
+    key="$(opcount_base_key "$stdlib")"
+    if [ "$(cat "$opcount_base_dir/key" 2>/dev/null)" != "$key" ]; then
+        rm -rf "$opcount_base_dir"
+        mkdir -p "$opcount_base_dir"
+        opcount_base_build "$opcount_base_dir" "$stdlib" || exit 2
+        printf '%s\n' "$key" >"$opcount_base_dir/key"
+    fi
+    for program in op_probe count_sub; do
+        build_bench "$program" B
+    done
+}
+
+# opcount_base_build <dir> <standard library>: the library of $OPPROF_BASE in <dir>/lib-B and its build line in
+# <dir>/build.txt, the checkout it was built in gone when this ends. The body is a subshell in braces, so that the trap is its own.
+opcount_base_build() {
+    (
+        dir="$1"
+        work="$(mktemp -d "${TMPDIR:-/tmp}/opcount-base.XXXXXX")" \
+            || { echo "pico-compare: NOT-MEASURED, no directory for the checkout of $OPPROF_BASE"; exit 2; }
+        trap 'base_checkout_remove "$root" "$work/tree"; rm -rf -- "$work"' EXIT
+        base_checkout "$root" "$OPPROF_BASE" "$work/tree" \
+            || { echo "pico-compare: NOT-MEASURED, the tree of $OPPROF_BASE was not had (base-checkout said why above)"; exit 2; }
+        cd "$work/tree" || exit 2
+        # Its products stay in it, not in this tree's mirror under an artifact root.
+        unset WZ_ARTIFACT_ROOT
+        python3 -I scripts/host-bench/perf_matrix.py preset-arm --out "$dir" --original zenoh-pico --stdlib "$2" \
+            >"$dir/build.txt" \
+            || { cat "$dir/build.txt"; grep -m 5 -A 12 -E '^error' "$dir/build-wz.log"
+                 echo "pico-compare: NOT-MEASURED, the library of $OPPROF_BASE did not build (see $dir/build-wz.log)"; exit 2; }
+        mv "$dir/lib-W" "$dir/lib-B" || exit 2
+        if ! diff -rq vendor/zenoh-pico/include "$root/vendor/zenoh-pico/include" >/dev/null; then
+            mkdir -p "$work/reference"
+            resolve_wz_engine
+            python3 -I scripts/host-bench/perf_matrix.py reference --out "$work/reference" --engine "$wz_engine" \
+                --stdlib "$2" >"$dir/build-reference.log" 2>&1 \
+                || { echo "pico-compare: NOT-MEASURED, the zenoh-pico headers of $OPPROF_BASE were not had (see $dir/build-reference.log)"; exit 2; }
+            mv "$work/reference/include-P" "$dir/include-B" || exit 2
+        fi
+    )
 }
 
 # build_get_relay: the get's link of opprofile, which uses no zenoh library.
@@ -812,6 +914,7 @@ case "${1:-}" in
         ;;
     opprofile)
         bench_build programs-opprofile build_programs build_bench op_probe count_sub
+        [ -z "$OPPROF_BASE" ] || bench_build_locked build_base_arm
         # The get's link (opprofile_trial), the same program for both arms: it uses no zenoh library.
         bench_build get-relay build_get_relay
         ;;
@@ -835,7 +938,7 @@ compose() {
     local variant="$1" cpus="$2" words=()
     shift 2
     CMD=()
-    if [ "$variant" = W ] && [ -n "$wz_env" ]; then
+    if [ "$variant" != P ] && [ -n "$wz_env" ]; then
         read -r -a words <<<"$wz_env"
         CMD+=(env "${words[@]}")
     fi
@@ -2246,12 +2349,13 @@ subprofile_c() {
 # cost every other paced operation carries and which the summary takes off the op role ("net"; declare-recv runs no
 # loop, so its net is its line). The peer of every operation but get is count_sub of the same library, listening and
 # not counted. [ops] is a comma list (all of them), [size] the payload of a put and of a reply (8). The counts:
-# PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (200 and
-# 1200), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and _DECL_COUNT (16 and
-# 80). put-batched (op_probe.c), the put in the session's batch window of PICO_CMP_OPPROF_WINDOW (16) puts, is
-# measured only where [ops] names it (OPPROF_NAMED_OPS), its counts whole windows. Each run's span begins at one
-# instant every counted
+# PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (400 and
+# 1200; THE WAITS below), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and
+# _DECL_COUNT (16 and 80). put-batched (op_probe.c), the put in the session's batch window of PICO_CMP_OPPROF_WINDOW
+# (16) puts, is measured only where [ops] names it (OPPROF_NAMED_OPS), its counts whole windows. Each run's span
+# begins at one instant every counted
 # process is given (-a -, scripts/host-bench/bench_window.h) once each has said it is ready, an event and not a
+
 # time: the instant is written to their standard input then, so a slow start of a process under valgrind delays
 # the run and cannot make it miss its instant (opprofile_trial). The peer is ready once its entity is declared,
 # and the operation once its session knows the peer's entity, by the matching status of a querier or a publisher;
@@ -2323,6 +2427,16 @@ subprofile_c() {
 # thread started in; then each thread's top functions, and the stages of each thread and of all of them as one
 # where the operation has stages. Left as threads-<op>-<arm>.tsv and in report.txt.
 #
+# THE WAITS. A session's read task waits for its link at most Z_CONFIG_SOCKET_TIMEOUT (100 ms) at a time, so a run
+# holds some 260 waits that found nothing, and how many is the life of the process and the host's scheduling. For a
+# wz arm whose run is one file, scripts/lib/opcount_waits.py reads each cell's two files again with every wait taken
+# out: what an operation executes outside them, the waits of an operation and what one wait executes, left as
+# waits.tsv, which scripts/lib/opcount_ratchet.py judges. It moves no line above. The turn the read task makes after
+# a wait that found nothing stays in both figures, so the runs of a cell are paced to have as many of them: a get
+# every 100 ms raced the wait's own end, and 200 gets in 20 s waited 274 times in one run and 300 in another of the
+# same library. The smaller count of the get is 400 for that, a get every 50 ms, so that no wait of its span ends by
+# its time.
+#
 # THE COUNT ON ANY MACHINE (opcount). callgrind counts the instructions a program executed and not the time they
 # took: valgrind runs the program's threads one at a time and gives it a CPUID of its own, one of a few fixed tables
 # chosen by flags of the host (valgrind_cpuid in record.txt), so a neighbour on the machine moves no count by being
@@ -2339,8 +2453,16 @@ subprofile_c() {
 # what the tolerance of scripts/host-bench/opcount_agree.py is for, which reads two runs of one tree, on two
 # machines, against each other cell by cell. record.txt names the instrument a count depends on besides the tree:
 # the C library, valgrind, the CPUID class, the compilers and each counted binary's SHA-256. opcount leaves the
-# run's record.txt, per-op.tsv and report.txt under target/pico-compare/opcount-last/<host>/ as well, emptied at
-# its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
+# run's record.txt, per-op.tsv, waits.tsv and report.txt under target/pico-compare/opcount-last/<host>/ as well,
+# emptied at its start, which `bx --command pico-opcount` brings back beside the other machines' runs.
+#
+# THE PAIR OF COUNTS (opcount-pair). A count says what a change cost only beside one read with the same instrument, and
+# the instrument moves: valgrind, the compilers, the C library, the probes, this script. So opcount-pair reads the
+# library of an earlier commit (arm B, THE BASE ARM OF A PAIR OF COUNTS above) and this tree's (W) in one run with the
+# instrument at hand, the two under the same programs, and the difference is the libraries'. zenoh-pico is not run.
+# What a figure of B's is read by is arm W's: its functions are looked for by the names this tree gives them, and a
+# commit that named one otherwise is NOT-MEASURED for the cell that counts it. record.txt names the arms (arms=), the
+# commit (base=) and B's build (wz_base=); scripts/lib/opcount_ratchet.py judges the run.
 
 OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,declare-recv,open,none
 
@@ -2540,7 +2662,7 @@ opprofile_declares() {
 # opprofile_counts <op>: the smaller and the larger count of <op>.
 opprofile_counts() {
     case "$1" in
-        get) echo "${PICO_CMP_OPPROF_GET_BASE:-200} ${PICO_CMP_OPPROF_GET_COUNT:-1200}" ;;
+        get) echo "${PICO_CMP_OPPROF_GET_BASE:-400} ${PICO_CMP_OPPROF_GET_COUNT:-1200}" ;;
         open) echo "${PICO_CMP_OPPROF_OPEN_BASE:-20} ${PICO_CMP_OPPROF_OPEN_COUNT:-120}" ;;
         declare-recv) echo "${PICO_CMP_OPPROF_DECL_BASE:-16} ${PICO_CMP_OPPROF_DECL_COUNT:-80}" ;;
         *) echo "${PICO_CMP_OPPROF_BASE:-2000} ${PICO_CMP_OPPROF_COUNT:-12000}" ;;
@@ -2725,9 +2847,22 @@ opprofile_role() {
         opprofile_threads "$op" "$variant" "$lo" "$hi" "$ops" "$base" "$count" "$run"
         return 0
     fi
+    opprofile_waits "$op" "$variant" op "$ops" "$lo.callgrind" "$hi.callgrind" "$run"
     echo "  op=$op arm=$variant role=op: top 20 functions by Ir per operation, self (inclusive=no):"
     opprofile_tables "$ops" "$lo" "$hi" "$lo.callgrind" "$hi.callgrind"
     return 0
+}
+
+# opprofile_waits <op> <variant> <role> <ops> <lo file> <hi file> <run>: the cell of a wz arm with its waits taken out
+# (THE WAITS above), appended to <run>/waits.tsv; nothing for zenoh-pico's, whose executor waits in functions of its
+# own. A read the reader refuses is said and changes no exit status: the line stands, and the ratchet, which judges
+# this figure, has none of the cell to judge.
+opprofile_waits() {
+    local op="$1" variant="$2" role="$3" ops="$4" lo="$5" hi="$6" run="$7"
+    [ "$variant" != P ] || return 0
+    python3 -I "$root/scripts/lib/opcount_waits.py" --lo "$lo" --hi "$hi" --ops "$ops" --op "$op" --arm "$variant" \
+        --role "$role" --tsv "$run/waits.tsv" 2>&1 \
+        || echo "  op=$op arm=$variant role=$role: its waits were not read, so it has no row in waits.tsv"
 }
 
 # opprofile_threads <op> <variant> <lo stem> <hi stem> <ops> <base> <count> <run>: the op role's line of one arm by
@@ -2758,7 +2893,7 @@ opprofile_executor_fn() {
     case "$1-$2" in
         turn-P) echo "${PICO_CMP_OPPROF_TURN_P:-_z_executor_spin}" ;;
         read-P) echo "${PICO_CMP_OPPROF_READ_P:-$(opprofile_read_task)}" ;;
-        turn-W) echo "${PICO_CMP_OPPROF_TURN_W:-<wz_runtime_coop::executor::ExecutorState>::run_among}" ;;
+        turn-*) echo "${PICO_CMP_OPPROF_TURN_W:-<wz_runtime_coop::executor::ExecutorState>::run_among}" ;;
         *) echo "${PICO_CMP_OPPROF_READ_W:-}" ;;
     esac
 }
@@ -2817,6 +2952,7 @@ opprofile_peer() {
     net="$(awk -v a="$ir_0" -v b="$ir_hi" -v m="$((in_hi - in_0))" 'BEGIN { printf "%.1f", (b - a) / m }')"
     echo "  op=get arm=$variant role=peer: Ir in the window n=0 $ir_0, n=$base $ir_lo, n=$count $ir_hi; per query $per (over $((in_hi - in_lo))); net $net (n=$count past the idle run, over $((in_hi - in_0)))"
     printf '%s\t%s\t%s\t%s\t%s\n' get "$variant" peer "$per" "$net" >>"$run/per-op.tsv"
+    opprofile_waits get "$variant" peer "$((in_hi - in_lo))" "$cg_lo" "$cg_hi" "$run"
     opprofile_turns "$variant" "$cg_0" "$cg_lo" "$cg_hi" "$in_0" "$in_hi" "$base" "$count"
     echo "  op=get arm=$variant role=peer: top 20 functions by Ir per query, self (inclusive=no):"
     opprofile_tables "$((in_hi - in_lo))" "$lo.peer" "$hi.peer" "$cg_lo" "$cg_hi"
@@ -2941,25 +3077,26 @@ opprofile_stages() {
             *) tsv="$run/stages-$op-thread-$thread.tsv" ;;
         esac
         python3 -I "$root/scripts/host-bench/op_stages.py" read --run "$run" --op "$op" --base "$base" --count "$count" \
-            --thread "$thread" --tsv "$tsv" >"$run/stages.txt" 2>&1 || rc=$?
+            --arms "${OPPROF_ARMS[0]},${OPPROF_ARMS[1]}" --thread "$thread" --tsv "$tsv" >"$run/stages.txt" 2>&1 || rc=$?
         [ "$rc" = 0 ] || echo "  op=$op stages${thread:+ thread=$thread}: op_stages.py exit $rc (1: functions no row of $table names, listed above; 2: refused)" >>"$run/stages.txt"
         tee -a "$run/report.txt" <"$run/stages.txt"
         rm -f "$run/stages.txt"
     done
 }
 
-# opprofile_summary <per-op.tsv>: each operation's instructions for P and W, W over P, and net: for the op role
+# opprofile_summary <per-op.tsv>: each operation's instructions for P (B in a pair) and W, W over it, and net: for the op role
 # its figure less the paced loop's (op=none, of the same arm), or the figure itself for an operation that runs no
 # loop (declare-recv), for the peer role the larger run past the idle run.
 opprofile_summary() {
-    python3 -I - "$1" <<'PY'
+    python3 -I - "$1" "${OPPROF_ARMS[0]}" <<'PY'
 import sys
 
 rows = {}
+A = sys.argv[2]
 for line in open(sys.argv[1], encoding="utf-8"):
     op, arm, role, per, net = line.rstrip("\n").split("\t")
     rows[(op, role, arm)] = (float(per), None if net == "-" else float(net))
-loop = {arm: rows[("none", "op", arm)][0] if ("none", "op", arm) in rows else None for arm in "PW"}
+loop = {arm: rows[("none", "op", arm)][0] if ("none", "op", arm) in rows else None for arm in (A, "W")}
 # The operations op_probe does without the paced loop, so nothing of the loop's is in their figure.
 UNPACED = {"declare-recv"}
 
@@ -2974,12 +3111,12 @@ def ratio(a, b, width):
 
 print("  summary, Ir per operation (net: the op role less the paced loop, op=none, of the same arm, declare-recv")
 print("  running none; the peer role the larger run past the idle run of the same window):")
-print(f"    {'operation':<16} {'role':<5} {'P':>12} {'W':>12} {'W/P':>7} {'P net':>12} {'W net':>12} {'W/P net':>8}")
+print(f"    {'operation':<16} {'role':<5} {A:>12} {'W':>12} {'W/' + A:>7} {A + ' net':>12} {'W net':>12} {'W/' + A + ' net':>8}")
 for op, role in sorted({(op, role) for op, role, _ in rows}):
     if op == "none":
         continue
     per, net = {}, {}
-    for arm in "PW":
+    for arm in (A, "W"):
         value, over_idle = rows.get((op, role, arm), (None, None))
         per[arm] = value
         if role == "op" and op in UNPACED:
@@ -2988,8 +3125,8 @@ for op, role in sorted({(op, role) for op, role, _ in rows}):
             net[arm] = value - loop[arm] if value is not None and loop[arm] is not None else None
         else:
             net[arm] = over_idle
-    print(f"    {op:<16} {role:<5} {show(per['P'], 12)} {show(per['W'], 12)} {ratio(per['P'], per['W'], 7)} "
-          f"{show(net['P'], 12)} {show(net['W'], 12)} {ratio(net['P'], net['W'], 8)}")
+    print(f"    {op:<16} {role:<5} {show(per[A], 12)} {show(per['W'], 12)} {ratio(per[A], per['W'], 7)} "
+          f"{show(net[A], 12)} {show(net['W'], 12)} {ratio(net[A], net['W'], 8)}")
 PY
 }
 
@@ -3033,6 +3170,7 @@ opprofile() {
     bench_keep_last opprofile "$run"
     mkdir -p "$run"
     : >"$run/per-op.tsv"
+    : >"$run/waits.tsv"
     last="$WZ_ARTIFACTS/target/pico-compare/opcount-last/$(hostname)"
     if opprofile_count_only; then
         rm -rf "$last"
@@ -3052,6 +3190,13 @@ opprofile() {
             echo "machine=any (opcount: a run whose count ended past its time tried again)"
         else
             echo "machine=held alone (opprofile)"
+        fi
+        echo "arms=${OPPROF_ARMS[*]}"
+        if [ -n "$OPPROF_BASE" ]; then
+            echo "base=$OPPROF_BASE"
+            echo "wz_base=$(tr '\n' ' ' <"$opcount_base_dir/build.txt")"
+            echo "sha256 op_probe_B=$(sha256sum "$out/bin/op_probe_B" 2>/dev/null | cut -d ' ' -f 1)"
+            echo "sha256 lib-B/libwz_capi_pico.so=$(sha256sum "$opcount_base_dir/lib-B/libwz_capi_pico.so" 2>/dev/null | cut -d ' ' -f 1)"
         fi
         for bin in "$out/bin/op_probe_P" "$out/bin/op_probe_W" "$pico_lib/libzenohpico.so" \
             "$wz_bench_lib/libwz_capi_pico.so"; do
@@ -3078,7 +3223,7 @@ opprofile() {
         counts=("$base" "$count")
         # The queryable's idle run: the same window with no query in it.
         [ "$op" = get ] && counts=(0 "$base" "$count")
-        for variant in P W; do
+        for variant in "${OPPROF_ARMS[@]}"; do
             for n in "${counts[@]}"; do
                 opprofile_trial "$op" "$variant" "$n" "$size" "$seconds" "$guard" "$run/$op-$variant-$n"
             done
@@ -3090,10 +3235,10 @@ opprofile() {
         opprofile_queryable_alone "$op" || opprofile_stages "$op" "$base" "$count" "$run"
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
-    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, each run's files)"
+    echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, each run's files)"
     if opprofile_count_only; then
-        cp "$run/record.txt" "$run/per-op.tsv" "$run/report.txt" "$last/"
-        echo "pico-compare: opcount: record.txt, per-op.tsv and report.txt also in $last"
+        cp "$run/record.txt" "$run/per-op.tsv" "$run/waits.tsv" "$run/report.txt" "$last/"
+        echo "pico-compare: opcount: record.txt, per-op.tsv, waits.tsv and report.txt also in $last"
     fi
     return "$status"
 }
@@ -4493,6 +4638,21 @@ selftest_group_ops() {
     selftest_check "opprofile_read_task: over tcp zenoh-pico's read is its unicast task" "$held" \
         _zp_unicast_read_task_fn/_zp_unicast_read_task_fn
 }
+# What opprofile does for arm B of a pair (THE PAIR OF COUNTS): arm W's names, and the summary over it.
+selftest_pair_arm() {
+    local tsv="$1" what
+    for what in executor_fn:turn thread_turn declare_fns; do
+        case "$what" in
+            executor_fn:turn) selftest_check "opprofile_executor_fn: arm B turns as arm W" \
+                "$(opprofile_executor_fn turn B)" "$(opprofile_executor_fn turn W)" ;;
+            *) selftest_check "opprofile_$what: arm B is read by arm W's names" "$("opprofile_$what" B)" "$("opprofile_$what" W)" ;;
+        esac
+    done
+    printf 'put\tB\top\t1100.0\t-\nput\tW\top\t1650.0\t-\nnone\tB\top\t100.0\t-\nnone\tW\top\t150.0\t-\n' >"$tsv"
+    selftest_check "opprofile_summary: a pair reads W over B" \
+        "$(OPPROF_ARMS=(B W); opprofile_summary "$tsv" | awk '$1 == "put" { print $3, $4, $5, $6, $7, $8 }')" \
+        "1100.0 1650.0 1.50 1000.0 1500.0 1.50"
+}
 selftest() {
     local dir port held p q
     selftest_failed=0
@@ -4544,6 +4704,19 @@ selftest() {
         "$held" "42/"
     selftest_check "opprofile_calls: a function's calls are summed over a run's threads kept apart" \
         "$(PICO_CMP_SEPARATE_THREADS=1 opprofile_calls "$dir/threads" recv)" 3
+    for n in 10 14; do
+        printf '%s\n' 'events: Ir' "summary: $((100 * n + 30))" 'fn=(1) pump' "0 $((90 * n + 10))" \
+            'cfn=(2) wz_runtime_posix::net::poll_on' "calls=$((n / 2)) 0" "0 $((10 * n + 20))" 'fn=(2)' \
+            "0 $((10 * n + 20))" >"$dir/waits-$n.callgrind"
+    done
+    held="$(opprofile_waits get W op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
+    selftest_check "opprofile_waits: an operation outside its waits, its waits and one of them" \
+        "$(tr '\t' ' ' <"$dir/waits.tsv")" "get W op 180.0 1.000 22.86"
+    held="$(opprofile_waits get P op 2 "$dir/waits-10.callgrind" "$dir/waits-14.callgrind" "$dir")"
+    selftest_check "opprofile_waits: zenoh-pico's arm has none" "$held/$(wc -l <"$dir/waits.tsv")" "/1"
+    held="$(opprofile_waits get W op 2 "$dir/calls.callgrind" "$dir/waits-14.callgrind" "$dir" | tail -n 1)"
+    selftest_check "opprofile_waits: a run that does not read is said and leaves no row" \
+        "$held/$(wc -l <"$dir/waits.tsv")" "  op=get arm=W role=op: its waits were not read, so it has no row in waits.tsv/1"
     printf '%s\n' 'op_probe: ready' 'op_probe op=get done=3' '==7== I   refs:      12' >"$dir/said"
     selftest_check "bench_said reads a program's own last line past valgrind's" \
         "$(bench_said "$dir/said")" "op_probe op=get done=3"
@@ -4593,6 +4766,7 @@ echo "count_sub: heard a member of the group 9 ms after the start of the program
     selftest_check "bench_heard: on a group a ready line is not a member heard" "$held" \
         "1 count_sub ended before it heard a member of the group"
     selftest_group_ops
+    selftest_pair_arm "$dir/pair.tsv"
     bench_transport="$q"
     selftest_check "bench_tree_digest: the same tree reads as the same digest" "$(bench_tree_digest)" \
         "$(bench_tree_digest)"
@@ -4882,7 +5056,7 @@ case "$mode" in
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-calls <run> [top] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-calls <run> [top] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | opcount-pair COMMIT [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac
