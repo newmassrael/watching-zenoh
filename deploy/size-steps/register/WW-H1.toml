@@ -8,4 +8,5 @@ families = ["heap"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "session-open-s1c-1216"
 estimate = [300, 700]
+measured = ["pico-client-coop-nostd=+864", "pico-api-coop-nostd=+968"]
 deletes = ["LentByteCells::claim_cell", "byte_cells::CellRecord", "byte_cells::shape_of"]
