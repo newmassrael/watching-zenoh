@@ -253,10 +253,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "query")]
             Walk::Reply(..) | Walk::Ended(_) => return true,
             #[cfg(not(feature = "query"))]
-            Walk::Unbuilt(never, _) => {
-                let never: core::convert::Infallible = *never;
-                match never {}
-            }
+            Walk::Unbuilt(..) => return true,
         };
         // One pin for every record, so the one body begins every kind's call. A query's takes no
         // hold of its Final: the query arrived, or it would not be walked, and its arrival holds the
@@ -563,8 +560,13 @@ pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r, A
     /// A get an end of gets took out of the tables, handed what it held, then its timeout.
     #[cfg(feature = "query")]
     Ended(&'w mut EndedGet<'r, Abi>),
-    /// No get's walk in a build without gets: the ABI names no call of one.
+    /// No get's walk in a build without gets: the ABI names no call of one, and no value of it is
+    /// ever made.
     #[cfg(not(feature = "query"))]
+    #[expect(
+        dead_code,
+        reason = "names the ABI a get's walk carries, in a build of no get"
+    )]
     Unbuilt(core::convert::Infallible, core::marker::PhantomData<Abi>),
 }
 
