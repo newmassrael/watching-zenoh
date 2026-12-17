@@ -1821,13 +1821,13 @@ id = "GKN-4"
 title = "a group's transmit state framed by the link's one framer"
 design = "docs/size/steps/group-face-kind.md"
 section = "6.1"
-status = "withdrawn"
+status = "folded"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "size"
 estimate = [1500, 2400]
 after = ["GK3"]
-reason = "moving the group onto the link's transmit deletes about 600 B and adds 2,500 to 4,500 B (the link body's arms, eight conduit send places a group, a compare on every unicast message): G0 keeps the group's transmit below the face's push"
+into = ["G0-L"]
 
 [[step]]
 id = "GKN-5"
@@ -1847,38 +1847,36 @@ id = "G0-a"
 title = "one writer of a change for every face: a group told through the link's writer over the face's push"
 design = "docs/size/steps/group-one-face.md"
 section = "2.2"
-status = "not-started"
+status = "folded"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "l3-group"
 estimate = [1100, 1500]
-deletes = ["group::tell_group", "Replays::tell_groups", "Replays::tell_groups_declared", "Legs::tell_group"]
+into = ["G0-L"]
 
 [[step]]
 id = "G0-b"
 title = "one answer of an Interest for every face: a member's answer the link's visitor over the face's push"
 design = "docs/size/steps/group-one-face.md"
 section = "2.2"
-status = "not-started"
+status = "folded"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "l3-group"
 estimate = [1700, 2300]
-deletes = ["GroupNotes::answer_owed", "GroupNotes::answer_member", "DirectSink::answer_member", "MemberAnswer"]
-after = ["G0-a"]
+into = ["G0-L"]
 
 [[step]]
 id = "G0-c"
 title = "one reply sink for every face: a group's replies written by the face's sink over its push"
 design = "docs/size/steps/group-one-face.md"
 section = "2.2"
-status = "not-started"
+status = "folded"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "l3-group"
 estimate = [800, 1100]
-deletes = ["StageReplies", "MemberReplies"]
-after = ["G0-a"]
+into = ["G0-L"]
 
 [[step]]
 id = "G0-d"
@@ -1891,7 +1889,6 @@ cases = ["pico-api-coop-nostd"]
 owner = "l3-group"
 estimate = [1500, 2300]
 deletes = ["Session::settle_groups", "Session::open_groups", "Session::first_group_steps"]
-after = ["G0-b", "G0-c"]
 
 [[step]]
 id = "G0-e"
@@ -1931,6 +1928,18 @@ owner = "l3-group"
 estimate = [600, 1100]
 deletes = ["MulticastDispatcher::find_by_src", "MulticastDispatcher::depart", "MulticastDispatcher::session_duties", "MulticastDispatcher::peer_zid", "PeerSlot::leave"]
 after = ["G0-f"]
+
+[[step]]
+id = "G0-L"
+title = "the link's writers of each kind lifted above the face's push, a group told, answered and replied by them"
+design = "docs/size/steps/group-one-face.md"
+section = "2.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "l3-group"
+deletes = ["group::tell_group", "Replays::tell_groups", "Replays::tell_groups_declared", "Legs::tell_group", "GroupNotes::answer_owed", "GroupNotes::answer_member", "MemberAnswer", "StageReplies"]
+after = ["G0-g"]
 
 [[step]]
 id = "D3-left"

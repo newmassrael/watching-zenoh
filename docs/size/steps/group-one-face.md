@@ -74,6 +74,19 @@ plane (a declaration, an answer's row, a reply), none on a put, which keeps its 
 (`Session::group_leg`, `put_on_faces`). The receive Ir of a member's Frame and the put Ir are not
 moved by any step below; the declare and query paths gain that call.
 
+Read at the start of G0-a (2026-12-17), the push alone deletes no writer. A link's writer of each
+kind is a method of `SessionLinkActions` over the link's runtime (`send_declare_entity_in`,
+`send_undeclare_kexpr`, `send_interest_final`, ...), with the link's policy around the shared
+encoder; the group's is an arm of `tell_group` with the group's policy around the same encoder. Over
+a push the group's arms would move into the group's side of it, not go: about -200 to -600 B, and
+`send_change` over a trait object would put an indirect call on every image's link declarations.
+zenoh-pico has one sender of each message for both transports (the `_z_send_n_msg` family), so the
+two writers are a cell with no counterpart all the same. The step that makes them one is G0-L: the
+link's writers of each kind lifted above the face's push, so a group face is told by them; it
+reopens GKN-4's question at the writer, not at the transmit. It is designed, with measurement,
+once G0-g is done, and asks first whether one face type (a generic face, or an enum of the link's
+and the group's sends) gives the writers one monomorphic body with no indirect call.
+
 ### 2.2 The steps
 
 Bytes are `api` / `pdef` / `ship` whole symbols at `80538a862c`. "Goes" is what the step
@@ -82,33 +95,31 @@ part estimated from the bodies it is folded into.
 
 | step | goes | bytes now | adds | estimate (`api`) |
 |---|---|---:|---|---:|
-| G0-a one writer of a change for every face | `group::tell_group`, `Replays::tell_groups`, `Replays::tell_groups_declared`, `Legs::tell_group`, the group's walk of a change apart from the faces' | 1,791 / 1,792 / 2,225 | the face's push implemented by a link's actions; the group's naming as a face fact read by `send_change` | -1,100 to -1,500 |
-| G0-b one answer of an Interest | `GroupNotes::answer_owed`, `GroupNotes::answer_member`, `DirectSink::answer_member`, `MemberAnswer` beside `answer_link`, the `LendTx` calls of `answer_member` and `answer_owed` | 1,684 + 955 / 1,653 + 945 / 1,157 + 1,043 | one visitor of `answer_interest` over the face's push; the owed answer kept where a link's is | -1,700 to -2,300 |
-| G0-c one reply sink | `MulticastReplySink`'s use by the engine, `StageReplies`, `MemberReplies` | 1,451 / 1,425 / 1,580 | the reply of a query to a group face written by the face's `ResponseSink` over its push; the group's staging of a reply made inside its read stays below the push | -800 to -1,100 |
+| G0-L the link's writers of each kind lifted above the face's push (GKN-4 reopened at the writer; G0-a to G0-c folded into it) | `group::tell_group`, `Replays::tell_groups`, `Replays::tell_groups_declared`, `Legs::tell_group`, `GroupNotes::answer_owed`, `GroupNotes::answer_member`, `MemberAnswer`, `StageReplies` | 1,791 + 2,639 + 1,451 / about 5,800 / about 6,000 | the link's writers over a face's push, the group's policy a face fact | designed after G0-g, with measurement |
 | G0-d the open's groups in the open's one walk of rows | `Session::settle_groups` (`open_groups`, `first_group_steps` inlined) | 2,844 / 2,953 / 3,608 | the group's row made and joined by the open's placing of rows, its first turn the walk's | -1,500 to -2,300 |
 | G0-e a group's join placed as a link's | `GroupPump::seat`, `GroupRow::place`, the `LendTx` call of `group_last`, the group arms of `Session::look` (`group_after`, `group_last`) | 2,561 / 1,526 / 3,217, and the arms inlined in the look | the join's send part placed by the look's one placing of a link (`owe_placing`, `begin_handshake`) | -1,500 to -2,500 |
 | G0-f a group's step the walk's | `Session::group_step` (`step_group`, `answer_owed` inlined), `GroupStep::stop`, `GroupPlace::stop`, `perform_link_duties`'s group copy | 4,806 / 4,626 / 6,375 (`ship`'s `GroupStep::read_one` apart, which stays) | the group's pump stepped by `Session::walk` as a face's receive (`face_read::walk::FaceRx` over `GroupStep`), its wait in the receive a face's wait | -2,000 to -3,000 |
 | G0-g the member table as the face's peers (GKN-5 (a)) | `MulticastDispatcher`'s `find_by_src`, `depart`, `session_duties`, `peer_zid`, `PeerSlot::leave` as named bodies | 1,087 / 1,316 / 1,070 | one body of the member's peer row | -600 to -1,100 |
 
-Sum of the estimates: `api` -9,200 to -13,800 of the 17,490 that have no counterpart, with
-`join_group` (the group's join, zenoh-pico's `_z_multicast_transport_create`), the member reports
-told to the program (`next_group_member`, `DirectSink::retract_member`) and `GroupFace::due_us`
-kept. `pdef` moves as `api` does; `ship` by the same bodies and its two stacks' opens (G2 below).
+Sum of the estimates of G0-d to G0-g: `api` -5,600 to -8,900; G0-L is estimated by its own
+design. Kept: `join_group` (the group's join, zenoh-pico's `_z_multicast_transport_create`), the
+member reports told to the program (`next_group_member`, `DirectSink::retract_member`) and
+`GroupFace::due_us`. `pdef` moves as `api` does; `ship` by the same bodies and its two stacks'
+opens (G2 below).
 
 ### 2.3 Order, each step at or below base
 
 Each step is judged alone at its tip, against the main it merged, on `nostd`, `pdef`, `api`,
 `ship` and the two MCU images (`deploy/mcu-multicast-e2e` on both triples,
-`mcu-freertos-two-session`): none may grow. The order puts the seam first, in the step that
-deletes the most beside it:
+`mcu-freertos-two-session`): none may grow. The order takes the choreography first, where the
+duplicated bodies are, and the writers last:
 
-1. G0-a: makes the face's push (the seam's cost) and pays it with `tell_group`.
-2. G0-b and G0-c: the answer and the reply over the same push; no new seam.
-3. G0-d: the open, which no step above touches.
-4. G0-e: the placing, after G0-d, as the open places the group's first send part through it.
-5. G0-f: the step, after G0-e, as the step's try of the place and its owed sends go through the
+1. G0-d: the open, which no other step touches.
+2. G0-e: the placing, after G0-d, as the open places the group's first send part through it.
+3. G0-f: the step, after G0-e, as the step's try of the place and its owed sends go through the
    placing G0-e made the link's.
-6. G0-g: the member table, last, as G0-f decides where the member's row is reached from.
+4. G0-g: the member table, as G0-f decides where the member's row is reached from.
+5. G0-L: its design and measurement, then its steps.
 
 The MCU images build neither `wz-capi-coop` nor its engine: their group is
 `wz-session-mcu`'s `MulticastPump` and `wz-session-lwip`'s `multicast_drive`, with
@@ -118,17 +129,16 @@ The MCU images build neither `wz-capi-coop` nor its engine: their group is
 
 ## 3. The withdrawn steps, judged again under G0
 
-- GKN-4 (the group's transmit state a `TxRoute` over a `LinkBody`): its reasons still hold. G0's
-  seam lies above the transmit, at a written message handed to the face's send; the group's
-  transmit state (`GroupTxCore`, one send place, its held datagram, coalescing, the reply quota,
-  its counters) stays below it. None of the five reasons (the `LinkBody::Added` arms, eight conduit
-  send places a group, a compare on every unicast message, a room-wait flag in the shared path, the
-  kept batch built again) is reached by a step of G0, so GKN-4 stays withdrawn.
+- GKN-4 (the group's transmit state a `TxRoute` over a `LinkBody`): its five reasons (the
+  `LinkBody::Added` arms, eight conduit send places a group, a compare on every unicast message, a
+  room-wait flag in the shared path, the kept batch built again) still hold against moving the
+  transmit, and G0-d to G0-g reach none of them. Its question is reopened one layer up as G0-L: the
+  link's writers of each kind over a face's push, the group's transmit state (`GroupTxCore`, its
+  held datagram, coalescing, the reply quota, its counters) left below the push.
 - group-declare-writer (one out-of-line writer of every declaration a group is told, +128): its
-  reason does not hold under G0. It added a group-only writer over encoders already written once and
-  deleted nothing; G0-a deletes the group's writer, `tell_group`, and tells a group through the
-  link's one writer, `send_change`, whose encoders both already share. What G0-a adds is the
-  push's indirect call and the group's naming as a face fact, which its own tip is judged by.
+  reason still holds for any writer over the group's own arms. A writer shared by a link and a group
+  arises only where the link's writers of each kind are lifted off the link's runtime (G0-L), which
+  that step did not do.
 
 ## 4. After G0
 
@@ -142,7 +152,7 @@ The MCU images build neither `wz-capi-coop` nor its engine: their group is
 
 - Whether a link's record of its declarations for the replay (`declare_*_recorded`, the heap form)
   is a face fact a group states as "keeps none" or stays above the push in the link's hand: read at
-  G0-a's start; it moves no byte of the `api` image, which keeps no record.
+  G0-L's design; it moves no byte of the `api` image, which keeps no record.
 - Whether G0-f's group pump is a `FaceRx` or a `HandedRx` (`face_read::walk`): the group reads a
   datagram at a time from its socket, which `HandedRx::walk_datagram` states, but its run of reads
   bounded by `GROUP_READS_PER_MOVE` and its wait in the receive are its own; read at G0-f's start.
