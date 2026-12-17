@@ -518,6 +518,48 @@ fn an_mcu_build_draws_from_a_drbg_over_the_entropy_its_platform_injects() {
     }
 }
 
+/// The functions of `csrc/wz_tls.c` that call `callee`, by the name of the definition each call
+/// stands in; comment lines are not calls.
+fn channel_functions_calling(callee: &str) -> std::collections::BTreeSet<&'static str> {
+    const CHANNEL: &str = include_str!("../csrc/wz_tls.c");
+    let mut function = "";
+    let mut calling = std::collections::BTreeSet::new();
+    for line in CHANNEL.lines() {
+        // A definition starts in the first column with its type, its name and its parameters; a
+        // declaration ends at its semicolon.
+        if line.starts_with(|c: char| c.is_ascii_alphabetic()) && !line.ends_with(';') {
+            if let Some((head, _)) = line.split_once('(') {
+                function = head.rsplit([' ', '*']).next().unwrap_or(head);
+            }
+        }
+        let code = line.trim_start();
+        if !code.starts_with("/*") && !code.starts_with('*') && code.contains(callee) {
+            calling.insert(function);
+        }
+    }
+    calling
+}
+
+/// The channel writes DER only where it makes an identity: a key is named by the zid of the
+/// SubjectPublicKeyInfo its certificate holds, read in place, and the public half of a PKCS#8 RSA
+/// key is set by reading again the PKCS#1 key it holds, so an image that makes no identity links
+/// no key or certificate writer. Turned red by a writer called from any other function of
+/// `csrc/wz_tls.c` (CONTROL: the two makers are found, each by the writer it calls).
+#[test]
+fn only_the_making_of_an_identity_writes_der() {
+    assert_eq!(
+        channel_functions_calling("mbedtls_x509write_"),
+        std::collections::BTreeSet::from(["write_self_signed"]),
+        "CONTROL: the certificate a generated identity is self-signed in is written"
+    );
+    assert_eq!(
+        channel_functions_calling("mbedtls_pk_write_"),
+        std::collections::BTreeSet::from(["wz_tls_identity_make_der"]),
+        "CONTROL: a made identity's key is written for its owner's file"
+    );
+    assert!(channel_functions_calling("mbedtls_asn1_write_").is_empty());
+}
+
 /// ES256 by the library's PSA Crypto against signatures `ring` made: a genuine one verifies, and a
 /// changed message, a changed signature, another key and a point off the curve verify nothing.
 #[cfg(feature = "es256")]

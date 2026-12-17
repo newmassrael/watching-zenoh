@@ -20,6 +20,8 @@
 #include <mbedtls/pk.h>
 #include <mbedtls/platform.h>
 #if defined(WZ_TLS_RSA)
+#include <mbedtls/asn1.h>
+#include <mbedtls/pem.h>
 #include <mbedtls/platform_util.h>
 #endif
 #include <mbedtls/ssl.h>
@@ -32,13 +34,6 @@
 #include <mbedtls/memory_buffer_alloc.h>
 #endif
 
-/* The largest DER SubjectPublicKeyInfo of a key this channel takes: P-256 is 91 bytes, and with
- * RSA (a host's, `WZ_TLS_RSA`) a 2048-bit key is 294 and a 4096-bit one 550. */
-#if defined(WZ_TLS_RSA)
-#define SPKI_MAX 600
-#else
-#define SPKI_MAX 160
-#endif
 /* The largest certificate this file writes: a self-signed P-256 one is under 400 bytes. */
 #define CERT_MAX 1024
 
@@ -162,21 +157,22 @@ void wz_tls_key_store(size_t *slots, size_t *keys)
 	*slots = stats.MBEDTLS_PRIVATE(empty_slots) + *keys;
 }
 
-/* ── The zid of a key: the first 16 bytes of SHA-256 over its DER SubjectPublicKeyInfo (D1). ── */
+/* ── The zid of a key: the first 16 bytes of SHA-256 over its DER SubjectPublicKeyInfo (D1). ──
+ *
+ * Read from the certificate that carries the key, as the certificate holds it: the bytes a rustls
+ * end hashes (`wz-tls-rustls`, `trust::zid_of`), and no key is written to name it, so an image
+ * that makes no identity links no key writer. */
 
-static int zid_of(const mbedtls_pk_context *pk, uint8_t zid[WZ_TLS_ZID_BYTES])
+static int zid_of(const mbedtls_x509_crt *crt, uint8_t zid[WZ_TLS_ZID_BYTES])
 {
-	unsigned char der[SPKI_MAX];
 	uint8_t digest[PSA_HASH_LENGTH(PSA_ALG_SHA_256)];
 	size_t digest_len = 0;
-	/* Mbed TLS writes DER backwards, from the end of the buffer. */
-	int n = mbedtls_pk_write_pubkey_der(pk, der, sizeof(der));
 
-	if (n <= 0) {
-		return n == 0 ? PSA_ERROR_INVALID_ARGUMENT : n;
+	if (crt->pk_raw.len == 0) {
+		return PSA_ERROR_INVALID_ARGUMENT;
 	}
-	psa_status_t st = psa_hash_compute(PSA_ALG_SHA_256, der + sizeof(der) - n, (size_t)n,
-					   digest, sizeof(digest), &digest_len);
+	psa_status_t st = psa_hash_compute(PSA_ALG_SHA_256, crt->pk_raw.p, crt->pk_raw.len, digest,
+					   sizeof(digest), &digest_len);
 	if (st != PSA_SUCCESS) {
 		return (int)st;
 	}
@@ -262,7 +258,7 @@ int wz_tls_identity_generate(struct wz_tls_identity **out, const char *subject)
 		rc = write_self_signed(id, subject);
 	}
 	if (rc == 0) {
-		rc = zid_of(&id->pk, id->zid);
+		rc = zid_of(&id->crt, id->zid);
 	}
 	if (rc != 0) {
 		wz_tls_identity_free(id);
@@ -342,41 +338,58 @@ void wz_tls_identity_cert(const struct wz_tls_identity *id, const uint8_t **der,
 }
 
 #if defined(WZ_TLS_RSA)
-/* The largest RSA-4096 private key in PKCS#1 DER is about 2350 bytes. */
-#define RSA_PRIV_DER_MAX 2560
-
 /* A PKCS#8 `BEGIN PRIVATE KEY` RSA key (what OpenSSL 3 writes by default) comes out of
  * `mbedtls_pk_parse_key` without its public half: the library's PKCS#8 branch for RSA never
- * calls `mbedtls_pk_set_pubkey_from_prv`, which its PKCS#1 branches do, so nothing can write the
- * key's SubjectPublicKeyInfo and the zid cannot be derived (`mbedtls_pk_check_pair` refuses it
- * with PSA's invalid-argument code). Writing the key out as PKCS#1 DER and reading that back takes
- * the branch that sets it. Whether the half is set cannot be asked through the public API, and
- * `mbedtls_pk_write_pubkey_der` answers with an empty key's wrapper, so every RSA key goes round
- * once, at load. */
-static int pk_complete_public(mbedtls_pk_context *pk)
+ * calls `mbedtls_pk_set_pubkey_from_prv`, which its PKCS#1 branches do, so
+ * `mbedtls_pk_check_pair` refuses the pair with PSA's invalid-argument code. A PKCS#8 key holds
+ * the PKCS#1 RSAPrivateKey whole, as its privateKey OCTET STRING (RFC 5208, section 5), so that
+ * inner key is read again, which takes the branch that sets the half, and nothing is written. A
+ * key under another PEM label (PKCS#1's own) has the half already. */
+static int pk_complete_public(mbedtls_pk_context *pk, const unsigned char *key)
 {
-	unsigned char *der;
-	int n;
+	mbedtls_pem_context pem;
+	unsigned char *p;
+	const unsigned char *end;
+	size_t used = 0;
+	size_t len = 0;
+	int version = 0;
 	int rc;
 
 	if (mbedtls_pk_get_key_type(pk) != PSA_KEY_TYPE_RSA_KEY_PAIR) {
 		return 0;
 	}
-	der = mbedtls_calloc(1, RSA_PRIV_DER_MAX);
-	if (der == NULL) {
-		return MBEDTLS_ERR_PK_ALLOC_FAILED;
+	mbedtls_pem_init(&pem);
+	rc = mbedtls_pem_read_buffer(&pem, "-----BEGIN PRIVATE KEY-----",
+				     "-----END PRIVATE KEY-----", key, NULL, 0, &used);
+	if (rc == MBEDTLS_ERR_PEM_NO_HEADER_FOOTER_PRESENT) {
+		mbedtls_pem_free(&pem);
+		return 0;
 	}
-	n = mbedtls_pk_write_key_der(pk, der, RSA_PRIV_DER_MAX);
-	if (n > 0) {
-		/* DER is written backwards, from the end of the buffer. */
+	if (rc == 0) {
+		/* The decoded key is this context's own buffer, read in place. */
+		p = (unsigned char *)mbedtls_pem_get_buffer(&pem, &len);
+		end = p + len;
+		/* PrivateKeyInfo ::= SEQUENCE { version, privateKeyAlgorithm, privateKey, ... } */
+		rc = mbedtls_asn1_get_tag(&p, end, &len,
+					  MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+	}
+	if (rc == 0) {
+		rc = mbedtls_asn1_get_int(&p, end, &version);
+	}
+	if (rc == 0) {
+		rc = mbedtls_asn1_get_tag(&p, end, &len,
+					  MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+	}
+	if (rc == 0) {
+		p += len;
+		rc = mbedtls_asn1_get_tag(&p, end, &len, MBEDTLS_ASN1_OCTET_STRING);
+	}
+	if (rc == 0) {
 		mbedtls_pk_free(pk);
 		mbedtls_pk_init(pk);
-		rc = mbedtls_pk_parse_key(pk, der + RSA_PRIV_DER_MAX - n, (size_t)n, NULL, 0);
-	} else {
-		rc = n == 0 ? MBEDTLS_ERR_PK_BAD_INPUT_DATA : n;
+		rc = mbedtls_pk_parse_key(pk, p, len, NULL, 0);
 	}
-	mbedtls_platform_zeroize(der, RSA_PRIV_DER_MAX);
-	mbedtls_free(der);
+	mbedtls_pem_free(&pem);
 	return rc;
 }
 #endif
@@ -412,7 +425,7 @@ int wz_tls_identity_from_pem(struct wz_tls_identity **out, const unsigned char *
 	}
 #if defined(WZ_TLS_RSA)
 	if (rc == 0) {
-		rc = pk_complete_public(&id->pk);
+		rc = pk_complete_public(&id->pk, key);
 	}
 #endif
 	if (rc == 0) {
@@ -421,7 +434,7 @@ int wz_tls_identity_from_pem(struct wz_tls_identity **out, const unsigned char *
 		rc = mbedtls_pk_check_pair(&id->crt.pk, &id->pk);
 	}
 	if (rc == 0) {
-		rc = zid_of(&id->pk, id->zid);
+		rc = zid_of(&id->crt, id->zid);
 	}
 	if (rc != 0) {
 		wz_tls_identity_free(id);
@@ -1038,7 +1051,7 @@ int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_Z
 	if (peer == NULL) {
 		return WZ_TLS_E_NO_PEER_CERT;
 	}
-	return zid_of(&peer->pk, zid);
+	return zid_of(peer, zid);
 }
 
 int wz_tls_session_peer_end(const struct wz_tls_session *s, const unsigned char **der, size_t *len)
@@ -1166,10 +1179,9 @@ static int es256_key(const struct wz_tls_identity *id)
 int wz_tls_identity_es256_point(const struct wz_tls_identity *id, uint8_t point[65])
 {
 	/* A P-256 SubjectPublicKeyInfo is 91 bytes and ends in the uncompressed point (RFC 5480,
-	 * section 2.2): the same DER the zid is the hash of. */
-	unsigned char der[SPKI_MAX];
+	 * section 2.2): the same DER the zid is the hash of, as the identity's certificate holds it. */
+	const mbedtls_x509_buf *spki = &id->crt.pk_raw;
 	int rc;
-	int n;
 
 	if (!started) {
 		return WZ_TLS_E_STATE;
@@ -1178,15 +1190,10 @@ int wz_tls_identity_es256_point(const struct wz_tls_identity *id, uint8_t point[
 	if (rc != 0) {
 		return rc;
 	}
-	/* Mbed TLS writes DER backwards, from the end of the buffer. */
-	n = mbedtls_pk_write_pubkey_der(&id->pk, der, sizeof(der));
-	if (n < 0) {
-		return n;
-	}
-	if (n != 91 || der[sizeof(der) - 65] != 0x04) {
+	if (spki->len != 91 || spki->p[spki->len - 65] != 0x04) {
 		return MBEDTLS_ERR_PK_TYPE_MISMATCH;
 	}
-	memcpy(point, der + sizeof(der) - 65, 65);
+	memcpy(point, spki->p + spki->len - 65, 65);
 	return 0;
 }
 
