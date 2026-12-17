@@ -42,7 +42,8 @@ use wz_session_core::bounded::{BoundedVec, KeyBacking};
 use wz_session_core::bounded::{Lent, Placer, UnmadeTable};
 use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
-use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::driver_loop::{EventSink, IterationEvent};
+use wz_session_core::face_read::{FaceRead, ReadInput};
 use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
@@ -86,7 +87,7 @@ use {
     crate::atomic::{AtomicBool, Ordering},
     wz_runtime_coop::CoopTime,
     wz_session_core::due_word::DueLend,
-    wz_session_core::group_step::{GroupChains, GroupHost, OwnSends, RunReader, StepParts},
+    wz_session_core::group_step::{GroupChains, GroupHost, OwnSends, StepClock, StepParts},
     wz_session_core::multicast_reply_sink::{Enqueued, MulticastReply, MulticastReplyEnqueue},
     wz_session_core::multicast_rx::GroupResume,
     wz_session_core::multicast_stats::MulticastStatsRecorder,
@@ -1249,7 +1250,7 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
     }
 
     // The session's step waits in the half's receive between two datagrams of one run
-    // (`StepReads::run`), as the read waited in it before the step.
+    // (`GroupStep::waits_until`), as the read waited in it before the step.
     fn await_input(
         &mut self,
         timeout_us: u64,
@@ -3508,30 +3509,31 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// `transport/link/rx/max_message_size`, as a link's receive bounds it at each fragment. What
     /// the step sends of its own leaves through `host` ([`RowSends`]), which is told once those
     /// sends are made, before anything the step reads is handed out. The step is made at
-    /// `now_us`, the read's reading of the clock of `clock`, the session's epoch, and its reads
-    /// are one run for `reader` up to `deadline_us`, `most` datagrams after each wait
-    /// (`StepReads::run`); then it is ended with its departures told the reader's hand. What the
-    /// session reads of the group's row is `run`'s.
+    /// `now_us`, the read's reading of `clock`, the session's clock and epoch, and its reads are
+    /// one run walked into `hand` up to `deadline_us`, `most` datagrams after each wait
+    /// (`GroupStep::waits_until`), as a face's reads are walked; the walk's end ends the step, its
+    /// departures told `hand`. What the session reads of the group's row is `run`'s. Whether the
+    /// session ended, and the datagrams the walk read.
     ///
     /// A stop the session's close asked in the join's cells is the step's (`GroupStep::begin`):
     /// what the stage holds back and, where the session tells its peers, the Close leave through
     /// `host`, nothing is read, the members' chains end, and the end is left in the join's cells.
     #[allow(clippy::too_many_arguments)]
-    fn step<C: ClockSource + 'static, X, H, D>(
+    fn step<C: ClockSource + 'static, X, H, E>(
         &mut self,
-        clock: &CoopTime<C>,
+        clock: GroupClock<'_, C>,
         most: core::num::NonZeroUsize,
         now_us: u64,
         deadline_us: u64,
         host: &mut H,
         chains: &mut X,
-        reader: &mut D,
+        hand: &mut E,
         run: RunRow<'_>,
-    ) -> bool
+    ) -> (bool, usize)
     where
         X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
-        D: RunReader,
+        E: EventSink,
     {
         let Self {
             transport,
@@ -3539,14 +3541,14 @@ impl<T: GroupTransport> GroupPlace<T> {
             fresh,
         } = self;
         let (Some(transport), Some(step)) = (transport.as_mut(), step.as_mut()) else {
-            return true;
+            return (true, 0);
         };
-        // SAFETY: every reader of the member table reads it under the session's lock, which the
-        // hand of `reader` the step's reads are walked into takes as it is asked to hold
+        // SAFETY: every reader of the member table reads it under the session's lock, which
+        // `hand`, the step's reads are walked into, takes as it is asked to hold
         // (`DirectSink::hold`).
         let Some(mut dispatcher) = (unsafe { run.table.handle() }) else {
             run.cells.write_end(MulticastOutcome::Stopped);
-            return true;
+            return (true, 0);
         };
         if core::mem::take(fresh) {
             chains.let_go_every();
@@ -3568,7 +3570,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         let tapped = wz_session_core::multicast_stats::IntervalTap::new(
             stats,
             Some(run.cells.meter()),
-            || wz_runtime_core::TimeSource::now_monotonic_us(clock) as u32,
+            || wz_runtime_core::TimeSource::now_monotonic_us(clock.epoch) as u32,
         );
         #[cfg(feature = "resource-snapshot")]
         let stats = &tapped;
@@ -3579,21 +3581,19 @@ impl<T: GroupTransport> GroupPlace<T> {
             host,
             chains: &mut *chains,
         };
-        step.reading(
-            clock.ms_at(now_us),
-            most,
-            &*parts.link,
-            run.cells.stop.get(),
-        );
-        let mut reads = step.reads(run.params, &mut parts, stats);
-        reads.run(reader, now_us, deadline_us);
-        reads.settle(reader.hand());
+        let now_ms = clock.ms_at(now_us);
+        step.reading(now_ms, most, &*parts.link, run.cells.stop.get());
+        step.waits_until(now_us, deadline_us);
+        let mut reads = step.reads(run.params, &mut parts, stats, Some(&clock));
+        let mut read = FaceRead::over(&mut reads);
+        read.walk(ReadInput::Due, now_ms, hand);
+        let units = read.taken();
         let Some(outcome) = reads.ended() else {
-            return false;
+            return (false, units);
         };
         chains.let_go_every();
         run.cells.write_end(outcome);
-        true
+        (true, units)
     }
 }
 
@@ -3798,8 +3798,7 @@ impl<
 
 /// What a group's pump lends for one step ([`GroupPump::lend`]), each part apart: the step, and
 /// what the read's sink holds while the step runs, the notes its events are noted against and the
-/// records they are handed out with, and the session's clock, which a run of the step's reads in
-/// the group's receive reads after each wait (`StepReads::run`).
+/// records they are handed out with.
 pub(super) struct GroupLent<
     'a,
     K: ?Sized + DynSink,
@@ -3810,11 +3809,11 @@ pub(super) struct GroupLent<
     pub(super) step: GroupStep<'a, K, C, G, Abi>,
     pub(super) notes: GroupNotes<'a, K, C, G, Abi>,
     pub(super) records: &'a mut GroupRecords<K, C, G, Abi>,
-    pub(super) clock: GroupClock<'a, C>,
 }
 
-/// The session's clock as the read of a group's step reads it between two of its datagrams: its
-/// source, read in microseconds, and the session's epoch, which the step counts milliseconds from.
+/// The session's clock as the read of a group's step reads it between two of its datagrams
+/// (`GroupStep::waits_until`): its source, read in microseconds, and the session's epoch, which
+/// the step counts milliseconds from.
 pub(super) struct GroupClock<'a, C: ClockSource + 'static> {
     source: &'a C,
     epoch: &'a CoopTime<C>,
@@ -3828,15 +3827,12 @@ impl<C: ClockSource + 'static> Clone for GroupClock<'_, C> {
 
 impl<C: ClockSource + 'static> Copy for GroupClock<'_, C> {}
 
-impl<C: ClockSource + 'static> GroupClock<'_, C> {
-    /// A reading of the session's clock, in microseconds.
-    pub(super) fn now_us(&self) -> u64 {
+impl<C: ClockSource + 'static> StepClock for GroupClock<'_, C> {
+    fn now_us(&self) -> u64 {
         self.source.now_us()
     }
 
-    /// The reading `now_us` in the milliseconds of the session's epoch, which the step's reads are
-    /// stamped with.
-    pub(super) fn ms_at(&self, now_us: u64) -> u64 {
+    fn ms_at(&self, now_us: u64) -> u64 {
         self.epoch.ms_at(now_us)
     }
 }
@@ -3850,7 +3846,7 @@ pub(super) struct GroupStep<
     G: SplitGroup,
     Abi: EngineCallbacks,
 > {
-    clock: &'a CoopTime<C>,
+    clock: GroupClock<'a, C>,
     place: &'a mut GroupPlace<SessionLink<G>>,
     slot: &'a SlotRef<K, C, G, Abi>,
 }
@@ -3863,24 +3859,24 @@ impl<
     > GroupStep<'_, K, C, G, Abi>
 {
     /// One step of the group's session at the read's reading `now_us` of the session's clock,
-    /// reading the group's datagrams for `reader` by one run up to `deadline_us`, `most` after
-    /// each wait (`StepReads::run`), so each datagram's records are handed out before the next is
-    /// received. The group's mark of input (`GroupFace::took_input`) is left where the reads ended on `most`,
+    /// reading the group's datagrams into `hand` by one run up to `deadline_us`, `most` after
+    /// each wait (`GroupStep::waits_until`), so each datagram's records are handed out before the
+    /// next is received. The group's mark of input (`GroupFace::took_input`) is left where the reads ended on `most`,
     /// the socket then maybe holding more, and cleared where they ended on a receive that found
-    /// none. Whether the session ended at this step, its end left for the session to read. The
-    /// members' chains are staged in `reasm`, the Router of the group's face
+    /// none. Whether the session ended at this step, its end left for the session to read, and the
+    /// datagrams the step read. The members' chains are staged in `reasm`, the Router of the group's face
     /// (`reassembly-router`, its policy on), or else in the members' own buffers in the group's
     /// row. The step's own sends leave through `held`, the hold of the group's row's send place
     /// the read took for them, let go of once they are made; with none, the step sends nothing.
-    pub(super) fn run<H: HeldRow, D: RunReader>(
+    pub(super) fn run<H: HeldRow, E: EventSink>(
         self,
-        reader: &mut D,
+        hand: &mut E,
         #[cfg(feature = "reassembly-router")] reasm: Option<&mut SessionReassembly>,
         most: core::num::NonZeroUsize,
         now_us: u64,
         deadline_us: u64,
         held: Option<H>,
-    ) -> bool {
+    ) -> (bool, usize) {
         let Self { clock, place, slot } = self;
         let mut rejoin = slot.member_rejoin();
         let mut host = RowSends {
@@ -3889,7 +3885,7 @@ impl<
         };
         let run = slot.run();
         #[cfg(feature = "reassembly-router")]
-        let ended = {
+        let (ended, units) = {
             let mut chains = match reasm {
                 Some(reasm) => ChosenChains::Router(reasm),
                 // SAFETY: the buffers lie in the group's row, which outlives the step, apart from
@@ -3904,12 +3900,12 @@ impl<
                 deadline_us,
                 &mut host,
                 &mut chains,
-                reader,
+                hand,
                 run,
             )
         };
         #[cfg(not(feature = "reassembly-router"))]
-        let ended = {
+        let (ended, units) = {
             // SAFETY: as above.
             let rejoin = unsafe { rejoin.as_mut() };
             place.step(
@@ -3919,16 +3915,15 @@ impl<
                 deadline_us,
                 &mut host,
                 rejoin,
-                reader,
+                hand,
                 run,
             )
         };
         // An ended session's step left its end in the join's cells for the face to read.
-        if ended {
-            return true;
+        if !ended {
+            slot.row().cells().took.set(place.read_to_bound());
         }
-        slot.row().cells().took.set(place.read_to_bound());
-        false
+        (ended, units)
     }
 }
 
@@ -4253,20 +4248,27 @@ impl<
             stepped: _,
         } = self;
         let slot = &*slot;
-        let clock = &*clock;
         GroupLent {
             step: GroupStep {
-                clock,
+                clock: GroupClock {
+                    source: runtime.clock(),
+                    epoch: clock,
+                },
                 // SAFETY: as `Self::place_mut`, the place's field borrowed alone for the lend.
                 place: unsafe { place.as_mut() },
                 slot,
             },
             notes: GroupNotes { slot },
             records,
-            clock: GroupClock {
-                source: runtime.clock(),
-                epoch: clock,
-            },
+        }
+    }
+
+    /// The session's clock and epoch, as a step of the group's session reads them.
+    #[cfg(all(test, feature = "std", feature = "threads", feature = "app-transport"))]
+    pub(super) fn clock(&self) -> GroupClock<'_, C> {
+        GroupClock {
+            source: self.row.runtime.clock(),
+            epoch: &self.row.clock,
         }
     }
 
@@ -4287,15 +4289,12 @@ impl<
         }
         self.row.slot.row().cells().stop.set(true);
         let most = self.row.most;
-        let GroupLent { step, clock, .. } = self.lend();
-        let now_us = clock.now_us();
+        let GroupLent { step, .. } = self.lend();
+        let now_us = step.clock.now_us();
         // The stop leaves the end in the join's cells, where the face takes it
-        // (`GroupFace::take_outcome`).
+        // (`GroupFace::take_outcome`). It reads nothing, so its hand lets every event go.
         step.run(
-            &mut Leaving {
-                hand: wz_session_core::driver_loop::Unread,
-                clock,
-            },
+            &mut wz_session_core::driver_loop::Unread,
             #[cfg(feature = "reassembly-router")]
             reasm,
             most,
@@ -4304,33 +4303,6 @@ impl<
             held,
         );
         self.take_due_back();
-    }
-}
-
-/// What the stop of a group's session (`GroupPump::leave`) is read for: it reads nothing, so its
-/// hand lets every event go, and it owes no turn of its own.
-struct Leaving<'a, C: ClockSource + 'static> {
-    hand: wz_session_core::driver_loop::Unread,
-    clock: GroupClock<'a, C>,
-}
-
-impl<C: ClockSource + 'static> RunReader for Leaving<'_, C> {
-    type Hand = wz_session_core::driver_loop::Unread;
-
-    fn hand(&mut self) -> &mut Self::Hand {
-        &mut self.hand
-    }
-
-    fn now_us(&self) -> u64 {
-        self.clock.now_us()
-    }
-
-    fn ms_at(&self, now_us: u64) -> u64 {
-        self.clock.ms_at(now_us)
-    }
-
-    fn owed(&mut self, _now_us: u64) -> bool {
-        true
     }
 }
 
@@ -4823,7 +4795,7 @@ pub(super) struct GroupPut<'a> {
 pub(super) const WAKE_LEFT_MOST_MS: u32 = 100;
 
 /// How long a read's wait `on`, bounded at `us` microseconds, waits in a group's receive
-/// (`StepReads::run`), or `None` where it is made on its entries: its one link input is a group's
+/// (`GroupStep::waits_until`), or `None` where it is made on its entries: its one link input is a group's
 /// whose receive `awaits` it, and nothing lies beside it but the session's wake `wake`, which then
 /// leaves the wait, whose bound is then at most [`WAKE_LEFT_MOST_MS`]. A read that waited on both
 /// would make two system calls a datagram, the wait and the receive, and turn the whole session
@@ -5342,31 +5314,6 @@ mod place_tests {
 
         fn takes_another(&mut self) -> bool {
             self.0.takes_another()
-        }
-    }
-
-    // A step of these tests has no time to wait: its run reads no clock and waits for nothing.
-    impl RunReader for SinkHand<'_> {
-        type Hand = Self;
-
-        fn hand(&mut self) -> &mut Self {
-            self
-        }
-
-        fn now_us(&self) -> u64 {
-            unreachable!("a run of no wait reads no clock")
-        }
-
-        fn ms_at(&self, _now_us: u64) -> u64 {
-            unreachable!("a run of no wait goes on at no other reading")
-        }
-
-        fn waiting(&mut self) {
-            unreachable!("a run of no wait waits for nothing")
-        }
-
-        fn owed(&mut self, _now_us: u64) -> bool {
-            false
         }
     }
 
@@ -5954,8 +5901,13 @@ mod place_tests {
             X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         {
             let Placed { place, row } = placed;
-            let ended = place.step(
-                &self.clock,
+            // A step of these tests has no time to wait: its run reads no clock and waits for
+            // nothing.
+            let (ended, _) = place.step(
+                GroupClock {
+                    source: &Frozen,
+                    epoch: &self.clock,
+                },
                 core::num::NonZeroUsize::MIN,
                 self.now_us.get(),
                 self.now_us.get(),

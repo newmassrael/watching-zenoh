@@ -6663,7 +6663,7 @@ mod in_place {
     }
 
     /// A read that does not wait in the group's receive steps the group by the run of no wait
-    /// (`StepReads::run` with no time to wait), whose outcome is the step of a burst: the one
+    /// (`GroupStep::waits_until` with no time to wait), whose outcome is the step of a burst: the one
     /// read takes every datagram the group holds, up to the pump's bound, each a unit of the walk,
     /// and waits in the group's receive for none. CONTROL: every frame's sample, by the one read.
     /// Turned red by a run of no wait that waits (`Takes::group_run_waits` moved), that reads

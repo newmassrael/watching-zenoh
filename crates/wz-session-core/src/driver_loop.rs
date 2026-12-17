@@ -1761,6 +1761,18 @@ pub trait EventSink {
     /// its host keeping nothing. Defaults to nothing.
     fn takes_units(&mut self, _begun: bool) {}
 
+    /// The walk waits next in a receive no other holder of the session reaches (a group's,
+    /// `group_step::StepReads`): what this sink holds that others wait for is let go of here, and
+    /// taken again where the walk next reaches it ([`Self::hold`]). Defaults to nothing.
+    fn waits(&mut self) {}
+
+    /// Whether the reader this sink hands to owes the session a turn of its own at `now_us`, on
+    /// the session's clock in microseconds, which only a later step takes: a walk that would wait
+    /// in a receive again ends instead. Defaults to `false`.
+    fn owes_turn(&mut self, _now_us: u64) -> bool {
+        false
+    }
+
     /// Walk the records of a payload lent where it lies (`walk`) into this sink, each handed
     /// before the next is decoded: how far the walk read, and whether it stopped before a record
     /// this sink took no further (`walk` allowing it). What every lent `Frame` and rejoined
