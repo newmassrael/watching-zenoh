@@ -97,6 +97,10 @@ VERDICT_MAX_LEN = 6
 
 ENTITY_KEYS = {"kind", "key"}
 GENERATED_NOTE = "scripts/lib/wz_key_set.py --write"
+#: The landing's derive of the two files (bx.toml `[actions.wz-key-set-write]`).
+WRITE_RUN = "python3 -I scripts/lib/wz_key_set.py --write"
+#: What a stale or missing file is told: the landing writes it, a lane need not.
+DERIVED_BY = "the landing derives it ([actions.wz-key-set-write] of bx.toml); --write writes it here to build before then"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -577,7 +581,7 @@ def check(decl: dict) -> int:
     bad = 0
     for path, text in files.items():
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
-            print(f"  wz-key-set FAIL: {path.name} is missing or stale: regenerate it with --write", file=sys.stderr)
+            print(f"  wz-key-set FAIL: {path.name} is missing or stale: {DERIVED_BY}", file=sys.stderr)
             bad += 1
     print(f"wz-key-set: the fixture and its {len(files)} derived file(s), {len(files) - bad} current")
     return 1 if bad else 0

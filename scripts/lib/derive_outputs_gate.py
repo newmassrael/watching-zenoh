@@ -53,6 +53,13 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/sce_feature_model.py --write
       the feature model of each crate whose state machines are gated (sce_feature_model.MODELS),
       each whole, one path each.
+  python3 -I scripts/lib/wz_key_set.py --write
+      the closed key set's table and matcher corpus (wz_key_set.FIXTURE_RS, CORPUS_RS), each whole.
+  python3 -I scripts/lib/message_catalog.py --write
+      the fixture catalog's tables (message_catalog.FIXTURE_RS), whole.
+  python3 -I scripts/lib/wz_node.py --write
+      the generated file of each registered node declaration (wz_node.generated_path of each
+      deploy/nodes/*.toml of the tree), each whole, one path each.
 
 --check reads `[land] derive` and each action it names and holds the action's `outputs` EQUAL, as
 a set of patterns, to what its code writes. A written path no pattern names is a finding (bx
@@ -102,10 +109,13 @@ import capi_abi_baseline_gate  # noqa: E402
 import crossimpl_links  # noqa: E402
 import derived_merge  # noqa: E402
 import gate_provenance_lint  # noqa: E402
+import message_catalog  # noqa: E402
 import opcount_lowered  # noqa: E402
 import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
+import wz_key_set  # noqa: E402
+import wz_node  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -125,10 +135,15 @@ OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 GENERATE_RUN = derived_merge.GENERATE_RUN
 MODEL_RUN = sce_feature_model.WRITE_RUN
+KEY_SET_RUN = wz_key_set.WRITE_RUN
+CATALOG_RUN = message_catalog.WRITE_RUN
+NODES_RUN = wz_node.WRITE_RUN
 
 Read = Callable[[Path], str]
 #: The files the generators of a tree write, from its root (derived_merge.generated_paths).
 Generated = Callable[[], Iterable[str]]
+#: The names of a tree's registered node declarations (deploy/nodes/<name>.toml).
+Nodes = Callable[[], Iterable[str]]
 
 #: How an action writes a path its code names. WHOLE: the file is the action's product, a
 #: function of the tree, which no item edits. CONSUMED: a pending input an item writes and the
@@ -280,9 +295,9 @@ def regen_writes(script: str, xtask: str) -> Writes:
     return writes([(f"{m.group(1)}/**", WHOLE)])
 
 
-def writes_of(run: str, read: Read, generated: Generated | None = None) -> Writes:
-    """What the action whose command is 'run' writes, and how, its scripts read with 'read' and the
-    generated files given by 'generated'."""
+def writes_of(run: str, read: Read, generated: Generated | None = None, nodes: Nodes | None = None) -> Writes:
+    """What the action whose command is 'run' writes, and how, its scripts read with 'read', the
+    generated files given by 'generated' and the node declarations by 'nodes'."""
     if run.strip() == FILE_ROUND_RUN:
         return file_round_writes(read(Path("scripts/file-round.sh")))
     if run.strip() == ABI_FILE_RUN:
@@ -306,13 +321,22 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
         return writes([(path, WHOLE) for path in generated()])
     if run.strip() == MODEL_RUN:
         return writes([(path, WHOLE) for path in sce_feature_model.MODELS.values()])
+    if run.strip() == KEY_SET_RUN:
+        return writes([(rel(wz_key_set.FIXTURE_RS), WHOLE), (rel(wz_key_set.CORPUS_RS), WHOLE)])
+    if run.strip() == CATALOG_RUN:
+        return writes([(rel(message_catalog.FIXTURE_RS), WHOLE)])
+    if run.strip() == NODES_RUN:
+        if nodes is None:
+            raise Unreadable("the node declarations of the tree were not read, so what their generator writes cannot be")
+        return writes([(rel(wz_node.generated_path(name)), WHOLE) for name in nodes()])
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
 
 
-def check(bx_text: str, read: Read, segments: list[str], generated: Generated | None = None) -> list[str]:
+def check(bx_text: str, read: Read, segments: list[str], generated: Generated | None = None,
+          nodes: Nodes | None = None) -> list[str]:
     """The findings of a bx.toml text, the scripts and registers read with 'read'; 'segments' are
-    the ledger segments the store lists, from the repository's root, and 'generated' gives the files
-    the tree's generators write."""
+    the ledger segments the store lists, from the repository's root, 'generated' gives the files
+    the tree's generators write and 'nodes' the names of its node declarations."""
     try:
         decl = read_decl_toml(bx_text)
     except ValueError as err:
@@ -332,7 +356,7 @@ def check(bx_text: str, read: Read, segments: list[str], generated: Generated | 
             continue
         declared = action.get("outputs") or []
         try:
-            want = writes_of(str(action.get("run") or ""), read, generated)
+            want = writes_of(str(action.get("run") or ""), read, generated, nodes)
         except Unreadable as err:
             findings.append(f"[actions.{name}]: {err}")
             continue
@@ -403,7 +427,8 @@ def run_check(root: Path) -> int:
     except (OSError, ValueError, atomic_ledger.LedgerRefused) as err:
         print(f"derive-outputs: FAIL its input cannot be read: {err}", file=sys.stderr)
         return 1
-    findings = check(bx_text, tree_read(root), segments, lambda: derived_merge.generated_paths(root))
+    findings = check(bx_text, tree_read(root), segments, lambda: derived_merge.generated_paths(root),
+                     lambda: sorted(p.stem for p in (root / rel(wz_node.NODES)).glob("*.toml")))
     if findings:
         print("derive-outputs: FAIL", file=sys.stderr)
         for f in findings:
@@ -616,6 +641,30 @@ def selftest() -> int:
     models = writes_of(MODEL_RUN, read)
     expect("the models' derive writes each model whole, by its path",
            models == {path: WHOLE for path in sce_feature_model.MODELS.values()} and models, models)
+    # Red if a table is read as written in part, or one of the two files is left out.
+    key_set = writes_of(KEY_SET_RUN, read)
+    expect("the key set's derive writes its table and its corpus whole",
+           key_set == {"crates/wz-session-core/tests/key_set_data/fixture.rs": WHOLE,
+                       "crates/wz-session-core/tests/key_set_data/corpus.rs": WHOLE}, key_set)
+    catalog = writes_of(CATALOG_RUN, read)
+    expect("the catalog's derive writes the fixture's tables whole",
+           catalog == {"crates/wz-app-frame/catalog/synthetic_tables.rs": WHOLE}, catalog)
+    # Red if a node's file is named by a pattern, or a declaration's file is left out.
+    nodes = writes_of(NODES_RUN, read, nodes=lambda: ["slot-a", "slot-b"])
+    expect("the nodes' derive writes each declaration's file whole, by its path",
+           nodes == {"deploy/nodes/generated/slot-a.rs": WHOLE, "deploy/nodes/generated/slot-b.rs": WHOLE}, nodes)
+    try:
+        writes_of(NODES_RUN, read)
+        expect("the nodes' derive with no declarations read is refused", False)
+    except Unreadable:
+        expect("the nodes' derive with no declarations read is refused", True)
+    node_bx = ('[actions.nodes]\nrun = "' + NODES_RUN + '"\noutputs = ["deploy/nodes/generated/slot-a.rs"]\n'
+               'cache = true\n\n[land]\nderive = ["nodes"]\n')
+    found = check(node_bx, read, [], nodes=lambda: ["slot-a", "slot-b"])
+    # Red if a declaration added to the tree passes with the action's outputs left as they were.
+    expect("a node declaration whose file the derive does not name is a finding",
+           found == ["[actions.nodes] outputs: its code writes 'deploy/nodes/generated/slot-b.rs' and no output "
+                     "names it"], found)
     gen_bx = ('[actions.gen]\nrun = "' + GENERATE_RUN + '"\noutputs = ["deploy/Kconfig"]\ncache = true\n\n'
               '[land]\nderive = ["gen"]\n')
     found = check(gen_bx, read, [], lambda: ["deploy/Kconfig", "deploy/Kconfig.limits"])

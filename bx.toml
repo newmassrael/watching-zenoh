@@ -1928,6 +1928,313 @@ inputs = [
 outputs = ["sources/features/wz-session-core.scxml"]
 cache = true
 
+# THE CLOSED KEY SET'S TABLE AND MATCHER CORPUS (scripts/lib/wz_key_set.py): the two files the session
+# core's key catalogue tests read are a function of the fixture declaration beside them and of the
+# declaration's key limit. A lane commits the fixture and never the files; the landing writes them on
+# every candidate that changes what they are made of, and the merge keeps the tip's copy
+# (`merge=wz-derived`), so two lanes that each changed the fixture do not meet in its table.
+#
+# `cache = true`: bx keys the run by its inputs and runs it twice, comparing the bytes, so a
+# generator that is not a function of its inputs is refused where it lands and never served.
+# The inputs are those of [actions.wz-config-write] (the generator's modules are those
+# wz_config.py imports, and the declaration's reader reads what that action's trace measured) and the
+# files the generator reads beyond them, read off its code: what a run reads is a subset, so the run
+# is never refused for a read outside them, and a change to any of them derives the file again.
+[actions.wz-key-set-write]
+run = "python3 -I scripts/lib/wz_key_set.py --write"
+inputs = [
+    ".cargo/config.toml",
+    "Cargo.toml",
+    "bx.toml",
+    "crates/*/Cargo.toml",
+    "crates/*/benches/**",
+    "crates/*/build.rs",
+    "crates/*/examples/**",
+    "crates/*/src/bin/**",
+    "crates/*/src/lib.rs",
+    "crates/*/src/main.rs",
+    "crates/*/tests/*/main.rs",
+    "crates/.cargo/**",
+    "crates/Cargo.toml",
+    "crates/rust-toolchain.toml",
+    "crates/wz-analyze/README",
+    "crates/wz-session-core/src/static_key_ids/fixture.json",
+    "crates/wz-session-core/tests/key_set_data/fixture.toml",
+    "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+    "deploy/fixtures/manifests/measured/**",
+    "deploy/host-slot-node/.cargo/**",
+    "deploy/nodes/**",
+    "deploy/wz-config.toml",
+    "rust-toolchain.toml",
+    "scripts/lib/abi_register.py",
+    "scripts/lib/abi_stamp_gate.py",
+    "scripts/lib/artifact_root.py",
+    "scripts/lib/build_inputs.py",
+    "scripts/lib/build_normalization.py",
+    "scripts/lib/build_tools.py",
+    "scripts/lib/capability_cost_gate.py",
+    "scripts/lib/capi_c_abi_pin.py",
+    "scripts/lib/capi_c_wz_door_header.py",
+    "scripts/lib/capi_headers.py",
+    "scripts/lib/capi_library_build.py",
+    "scripts/lib/census_shard_plan.py",
+    "scripts/lib/changed_gate_selftests.py",
+    "scripts/lib/elf_facts.py",
+    "scripts/lib/ensure_zenohd_at_pin.py",
+    "scripts/lib/gate_reason_claims.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/instrumentation.py",
+    "scripts/lib/jobs.py",
+    "scripts/lib/kit_compare.py",
+    "scripts/lib/lane_graph.py",
+    "scripts/lib/no_heap_ratchet_gate.py",
+    "scripts/lib/nondefault_feature_legs_gate.py",
+    "scripts/lib/oracle_pin_gate.py",
+    "scripts/lib/oracle_store.py",
+    "scripts/lib/pe_facts.py",
+    "scripts/lib/pico_header_arms.toml",
+    "scripts/lib/pico_host_ceiling.py",
+    "scripts/lib/pico_windows_package.py",
+    "scripts/lib/pinning_layout.py",
+    "scripts/lib/plan_store.py",
+    "scripts/lib/profile_input.py",
+    "scripts/lib/router_pin_warm.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/run_text.py",
+    "scripts/lib/rust_comments.py",
+    "scripts/lib/ship_image.py",
+    "scripts/lib/shipped_names.py",
+    "scripts/lib/stack_frame_gate.py",
+    "scripts/lib/test_sources.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/unwind_debug_frame.py",
+    "scripts/lib/upstream_citation_anchor_gate.py",
+    "scripts/lib/upstream_feature_census.py",
+    "scripts/lib/upstream_release_distance.py",
+    "scripts/lib/upstream_switch_map.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/wz_key_set.py",
+    "scripts/lib/wz_keyexpr.py",
+    "scripts/lib/wz_node.py",
+    "scripts/lib/wz_package.py",
+    "scripts/lib/z8_expectation_gate.py",
+    "scripts/lib/z8_upstream_suite.py",
+    "scripts/lib/zenoh_c_archive_arm.py",
+    "scripts/requirements-kconfig.txt",
+    "vendor/zenoh-pico/**",
+]
+outputs = ["crates/wz-session-core/tests/key_set_data/corpus.rs",
+           "crates/wz-session-core/tests/key_set_data/fixture.rs"]
+cache = true
+
+# THE MESSAGE CATALOG'S FIXTURE TABLES (scripts/lib/message_catalog.py): the static tables of the
+# synthetic catalog the reader's tests include, a function of the catalog, the schema the generator
+# interprets and the declaration's limits. Written by the landing as the key set's files are.
+# The inputs are those of [actions.wz-config-write] (the generator's modules are those
+# wz_config.py imports, and the declaration's reader reads what that action's trace measured) and the
+# files the generator reads beyond them, read off its code: what a run reads is a subset, so the run
+# is never refused for a read outside them, and a change to any of them derives the file again.
+[actions.message-catalog-write]
+run = "python3 -I scripts/lib/message_catalog.py --write"
+inputs = [
+    ".cargo/config.toml",
+    "Cargo.toml",
+    "bx.toml",
+    "crates/*/Cargo.toml",
+    "crates/*/benches/**",
+    "crates/*/build.rs",
+    "crates/*/examples/**",
+    "crates/*/src/bin/**",
+    "crates/*/src/lib.rs",
+    "crates/*/src/main.rs",
+    "crates/*/tests/*/main.rs",
+    "crates/.cargo/**",
+    "crates/Cargo.toml",
+    "crates/rust-toolchain.toml",
+    "crates/wz-analyze/README",
+    "crates/wz-app-frame/catalog/synthetic.json5",
+    "crates/wz-session-core/src/static_key_ids/fixture.json",
+    "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+    "deploy/fixtures/manifests/measured/**",
+    "deploy/host-slot-node/.cargo/**",
+    "deploy/message-catalog.schema.json",
+    "deploy/nodes/**",
+    "deploy/wz-config.toml",
+    "rust-toolchain.toml",
+    "scripts/lib/abi_register.py",
+    "scripts/lib/abi_stamp_gate.py",
+    "scripts/lib/artifact_root.py",
+    "scripts/lib/build_inputs.py",
+    "scripts/lib/build_normalization.py",
+    "scripts/lib/build_tools.py",
+    "scripts/lib/capability_cost_gate.py",
+    "scripts/lib/capi_c_abi_pin.py",
+    "scripts/lib/capi_c_wz_door_header.py",
+    "scripts/lib/capi_headers.py",
+    "scripts/lib/capi_library_build.py",
+    "scripts/lib/census_shard_plan.py",
+    "scripts/lib/changed_gate_selftests.py",
+    "scripts/lib/elf_facts.py",
+    "scripts/lib/ensure_zenohd_at_pin.py",
+    "scripts/lib/gate_reason_claims.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/instrumentation.py",
+    "scripts/lib/jobs.py",
+    "scripts/lib/kit_compare.py",
+    "scripts/lib/lane_graph.py",
+    "scripts/lib/message_catalog.py",
+    "scripts/lib/no_heap_ratchet_gate.py",
+    "scripts/lib/nondefault_feature_legs_gate.py",
+    "scripts/lib/oracle_pin_gate.py",
+    "scripts/lib/oracle_store.py",
+    "scripts/lib/pe_facts.py",
+    "scripts/lib/pico_header_arms.toml",
+    "scripts/lib/pico_host_ceiling.py",
+    "scripts/lib/pico_windows_package.py",
+    "scripts/lib/pinning_layout.py",
+    "scripts/lib/plan_store.py",
+    "scripts/lib/profile_input.py",
+    "scripts/lib/router_pin_warm.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/run_text.py",
+    "scripts/lib/rust_comments.py",
+    "scripts/lib/ship_image.py",
+    "scripts/lib/shipped_names.py",
+    "scripts/lib/stack_frame_gate.py",
+    "scripts/lib/test_sources.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/unwind_debug_frame.py",
+    "scripts/lib/upstream_citation_anchor_gate.py",
+    "scripts/lib/upstream_feature_census.py",
+    "scripts/lib/upstream_release_distance.py",
+    "scripts/lib/upstream_switch_map.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/wz_key_set.py",
+    "scripts/lib/wz_keyexpr.py",
+    "scripts/lib/wz_node.py",
+    "scripts/lib/wz_package.py",
+    "scripts/lib/z8_expectation_gate.py",
+    "scripts/lib/z8_upstream_suite.py",
+    "scripts/lib/zenoh_c_archive_arm.py",
+    "scripts/requirements-kconfig.txt",
+    "vendor/zenoh-pico/**",
+]
+outputs = ["crates/wz-app-frame/catalog/synthetic_tables.rs"]
+cache = true
+
+# THE NODES' GENERATED CONSTANTS (scripts/lib/wz_node.py): the file under deploy/nodes/generated/ of
+# each registered declaration, a function of the declaration, the declaration of the tree and the
+# target image the node is built in (its cargo configuration and manifest, which `cargo metadata`
+# reads). The outputs are one path each, so the merge keeps the tip's copy of each and the landing
+# writes it again; a declaration added or removed changes this list, which
+# scripts/lib/derive_outputs_gate.py holds to the declarations. A lane that builds a node before it
+# lands runs `wz_node.py --write` in its own tree; the landing writes the same bytes.
+#
+# The node declarations are read under `deploy/nodes/*.toml` and not `deploy/nodes/**`, which
+# would cover the outputs; [actions.wz-config-write] reads `deploy/nodes/**`, so bx runs this action
+# before it (bx RFC 0029, 4.8).
+# The inputs are those of [actions.wz-config-write] (the generator's modules are those
+# wz_config.py imports, and the declaration's reader reads what that action's trace measured) and the
+# files the generator reads beyond them, read off its code: what a run reads is a subset, so the run
+# is never refused for a read outside them, and a change to any of them derives the file again.
+[actions.wz-node-write]
+run = "python3 -I scripts/lib/wz_node.py --write"
+inputs = [
+    ".cargo/config.toml",
+    "Cargo.toml",
+    "bx.toml",
+    "crates/*/Cargo.toml",
+    "crates/*/benches/**",
+    "crates/*/build.rs",
+    "crates/*/examples/**",
+    "crates/*/src/bin/**",
+    "crates/*/src/lib.rs",
+    "crates/*/src/main.rs",
+    "crates/*/tests/*/main.rs",
+    "crates/.cargo/**",
+    "crates/Cargo.toml",
+    "crates/rust-toolchain.toml",
+    "crates/wz-analyze/README",
+    "crates/wz-session-core/src/static_key_ids/fixture.json",
+    "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+    "deploy/fixtures/manifests/measured/**",
+    "deploy/host-slot-node/**",
+    "deploy/nodes/*.toml",
+    "deploy/wz-config.toml",
+    "rust-toolchain.toml",
+    "scripts/lib/abi_register.py",
+    "scripts/lib/abi_stamp_gate.py",
+    "scripts/lib/artifact_root.py",
+    "scripts/lib/build_inputs.py",
+    "scripts/lib/build_normalization.py",
+    "scripts/lib/build_tools.py",
+    "scripts/lib/capability_cost_gate.py",
+    "scripts/lib/capi_c_abi_pin.py",
+    "scripts/lib/capi_c_wz_door_header.py",
+    "scripts/lib/capi_headers.py",
+    "scripts/lib/capi_library_build.py",
+    "scripts/lib/census_shard_plan.py",
+    "scripts/lib/changed_gate_selftests.py",
+    "scripts/lib/elf_facts.py",
+    "scripts/lib/ensure_zenohd_at_pin.py",
+    "scripts/lib/gate_reason_claims.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/instrumentation.py",
+    "scripts/lib/jobs.py",
+    "scripts/lib/kit_compare.py",
+    "scripts/lib/lane_graph.py",
+    "scripts/lib/no_heap_ratchet_gate.py",
+    "scripts/lib/nondefault_feature_legs_gate.py",
+    "scripts/lib/oracle_pin_gate.py",
+    "scripts/lib/oracle_store.py",
+    "scripts/lib/pe_facts.py",
+    "scripts/lib/pico_header_arms.toml",
+    "scripts/lib/pico_host_ceiling.py",
+    "scripts/lib/pico_windows_package.py",
+    "scripts/lib/pinning_layout.py",
+    "scripts/lib/plan_store.py",
+    "scripts/lib/profile_input.py",
+    "scripts/lib/router_pin_warm.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/run_text.py",
+    "scripts/lib/rust_comments.py",
+    "scripts/lib/ship_image.py",
+    "scripts/lib/shipped_names.py",
+    "scripts/lib/stack_frame_gate.py",
+    "scripts/lib/test_sources.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/unwind_debug_frame.py",
+    "scripts/lib/upstream_citation_anchor_gate.py",
+    "scripts/lib/upstream_feature_census.py",
+    "scripts/lib/upstream_release_distance.py",
+    "scripts/lib/upstream_switch_map.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/wz_key_set.py",
+    "scripts/lib/wz_keyexpr.py",
+    "scripts/lib/wz_node.py",
+    "scripts/lib/wz_package.py",
+    "scripts/lib/z8_expectation_gate.py",
+    "scripts/lib/z8_upstream_suite.py",
+    "scripts/lib/zenoh_c_archive_arm.py",
+    "scripts/requirements-kconfig.txt",
+    "vendor/zenoh-pico/**",
+]
+outputs = [
+    "deploy/nodes/generated/slot-answerer.rs",
+    "deploy/nodes/generated/slot-asker.rs",
+    "deploy/nodes/generated/slot-beacon.rs",
+    "deploy/nodes/generated/slot-commander.rs",
+    "deploy/nodes/generated/slot-group.rs",
+    "deploy/nodes/generated/slot-recorder.rs",
+    "deploy/nodes/generated/slot-reporter.rs",
+    "deploy/nodes/generated/slot-server.rs",
+    "deploy/nodes/generated/slot-subject.rs",
+]
+cache = true
+
 # THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
 # tests is a row of docs/crossimpl/links.toml, and a row no test gives is Layer A4's failure. The
 # filing adds the rows a candidate's tests bring, so no item writes one, and refuses a candidate that
@@ -2001,19 +2308,26 @@ local = "never"
 # the whole gate (`checks = "ci"`) waits on kept verdicts; docs/verdicts-in-the-fleet.md, stage 4,
 # says why.
 #
-# `derive = ["abi-file", "file-round"]`: the C ABIs' pending records and the ledger round are
-# filed on the candidate, with the numbers the register and the store give them there, and the
-# derived commit carries the fixed message below. The message states no number because the register
-# and the store are the places that know them; nothing here reads a number from a commit subject.
-# The two write disjoint files. `file-round` writes the gate headers under scripts/lib, which
-# `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
-# `abi-file` writes, so the order has one direction. `regen-codegen` derives `out/**` from the SCXML
-# sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
-# reads pays for it (bx RFC 0024, 4.5d).
-# `size-view` writes the size register's view whole; it reads nothing another derive writes and
-# nothing reads what it writes, so it has no order with them; `opcount-file` has none either.
+# `derive`: what a landing writes from the candidate's other files, so no lane writes it and two
+# lanes never meet in it (docs/design/land-derive-generators.md, which classifies every generator a
+# gate used to send a person to). Each action's own entry says what it reads and writes. bx orders
+# them by its action graph and not by this list (bx RFC 0029, 4.8): an action runs after every action
+# whose outputs its inputs meet or that its `deps` name, and an action the candidate's change does not
+# reach is left out. The edges this list holds: `wz-node-write` writes under deploy/nodes, which
+# `wz-config-write`, `wz-key-set-write` and `message-catalog-write` read; `sce-model-write` writes the
+# feature model under sources/, which `regen-codegen` reads; each of those writes under crates/ or
+# deploy/, which `abi-file` reads. `file-round`, `test-sets`, `size-file`, `size-view`,
+# `opcount-file` and `crossimpl-links` read nothing another derive writes. The list is written in that
+# order, the ledger round last, for the reader. The derived commit is one for the whole set and
+# carries the fixed message below, which states no number because the register and the store are the
+# places that know them; nothing here reads a number from a commit subject. A failed action returns
+# the candidate unjudged. An action run on every candidate whose inputs moved (no `when`) is
+# `cache = true`, so bx runs it twice and refuses one whose two results differ: a derivation is a
+# function of its inputs, and no gate here asks that again.
 #
-# `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
+# `regen-codegen` is derived (owner decision 2026-12-17, cost aside): `out/**` is a function of the
+# SCXML sources and the pinned SCE, so a lane carries the sources alone, and only a candidate that
+# changes what it reads pays for the regeneration (bx RFC 0024, 4.5d).
 #
 # `window_max` is 1, so the integrator does not speculate: the hook is heavy and the workstation's
 # cores are shared, and a window above 1 runs several hook runs at once. Raise it when the queue
@@ -2064,8 +2378,9 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["wz-config-write", "sce-model-write", "abi-file", "file-round", "test-sets", "size-file",
-                  "size-view", "opcount-file", "regen-codegen", "crossimpl-links"]
+derive         = ["wz-node-write", "wz-config-write", "wz-key-set-write", "message-catalog-write",
+                  "sce-model-write", "regen-codegen", "abi-file", "test-sets", "size-file", "size-view",
+                  "opcount-file", "crossimpl-links", "file-round"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
@@ -2235,6 +2550,7 @@ paths  = [
     "conformance/differential/Cargo.lock",
     "conformance/patch-control/Cargo.lock",
     "conformance/patch-scenario/Cargo.lock",
+    "crates/wz-app-frame/catalog/synthetic_tables.rs",
     "crates/wz-conformance-build/src/items_generated.rs",
     "crates/wz-fuzz/Cargo.lock",
     "crates/wz-msvc-asan-probe/Cargo.lock",
@@ -2246,6 +2562,8 @@ paths  = [
     "crates/wz-session-core/src/policy_generated.rs",
     "crates/wz-session-core/src/static_key_ids/fixture_generated.rs",
     "crates/wz-session-core/src/static_key_ids/none_generated.rs",
+    "crates/wz-session-core/tests/key_set_data/corpus.rs",
+    "crates/wz-session-core/tests/key_set_data/fixture.rs",
     "deploy/Kconfig",
     "deploy/Kconfig.axes",
     "deploy/Kconfig.capabilities",
@@ -2384,6 +2702,15 @@ paths  = [
     "deploy/mcu-noheap-probe/Cargo.lock",
     "deploy/mcu-qemu-demo/Cargo.lock",
     "deploy/mcu-session-acceptor/Cargo.lock",
+    "deploy/nodes/generated/slot-answerer.rs",
+    "deploy/nodes/generated/slot-asker.rs",
+    "deploy/nodes/generated/slot-beacon.rs",
+    "deploy/nodes/generated/slot-commander.rs",
+    "deploy/nodes/generated/slot-group.rs",
+    "deploy/nodes/generated/slot-recorder.rs",
+    "deploy/nodes/generated/slot-reporter.rs",
+    "deploy/nodes/generated/slot-server.rs",
+    "deploy/nodes/generated/slot-subject.rs",
     "deploy/wz-config.schema.json",
     "deploy/zephyr-admin-loopback/rust/Cargo.lock",
     "deploy/zephyr-admin-node/Kconfig.axes",

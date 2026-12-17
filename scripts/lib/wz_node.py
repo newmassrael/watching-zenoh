@@ -172,6 +172,10 @@ from wz_keyexpr import ZID_RE, key_problem, rust_string  # noqa: E402,F401
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 NODES = ROOT / "deploy" / "nodes"
+#: The landing's derive of the generated files (bx.toml `[actions.wz-node-write]`).
+WRITE_RUN = "python3 -I scripts/lib/wz_node.py --write"
+#: What a stale or missing generated file is told: the landing writes it, a lane need not.
+DERIVED_BY = "the landing derives it ([actions.wz-node-write] of bx.toml); --write writes it here to build before then"
 
 # The schema of a declaration: the number a declaration states as its top-level `schema`. A reader
 # refuses a number it does not know; a key is never given another meaning within one number, and a
@@ -1780,7 +1784,7 @@ def resolve(name: str, decl: dict, directory: pathlib.Path = NODES) -> dict:
     sha = digest(name, directory)
     generated = generated_path(name, directory)
     if not generated.is_file() or generated.read_text(encoding="utf-8") != emit(name, data, sha):
-        raise ValueError(f"{name}: {generated.name} is missing or stale: regenerate it with --write")
+        raise ValueError(f"{name}: {generated.name} is missing or stale: {DERIVED_BY}")
     source = (directory / f"{name}.toml").read_bytes()
     if hashlib.sha256(source).hexdigest() != sha:
         raise ValueError(f"{name}: the declaration changed while it was read")
@@ -1968,7 +1972,7 @@ def check(decl: dict, directory: pathlib.Path = NODES) -> int:
             continue
         out = generated_path(path.stem, directory)
         if not out.is_file() or out.read_text(encoding="utf-8") != emit(path.stem, data, digest(path.stem, directory)):
-            print(f"  wz-node FAIL: {out.name} is missing or stale: regenerate it with --write", file=sys.stderr)
+            print(f"  wz-node FAIL: {out.name} is missing or stale: {DERIVED_BY}", file=sys.stderr)
             bad += 1
     expected = {generated_path(p.stem, directory).name for p in files}
     gen = directory / "generated"

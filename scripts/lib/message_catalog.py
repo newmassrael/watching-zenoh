@@ -66,6 +66,11 @@ FIXTURE = DATA / "synthetic.json5"
 FIXTURE_RS = DATA / "synthetic_tables.rs"
 CORPUS = DATA / "refusals.json5"
 GENERATED_NOTE = "scripts/lib/message_catalog.py --write"
+#: The landing's derive of the fixture's tables (bx.toml `[actions.message-catalog-write]`).
+WRITE_RUN = "python3 -I scripts/lib/message_catalog.py --write"
+#: What a stale or missing table is told: the landing writes it, a lane need not.
+DERIVED_BY = ("the landing derives it ([actions.message-catalog-write] of bx.toml); --write writes it here "
+              "to build before then")
 TYPES = "wz_app_frame::message_catalog_table"
 
 # `message_catalog::MAX_CATALOG_JSON_DEPTH`: a profile document's depth (`e2e_profile::MAX_JSON_DEPTH`,
@@ -973,8 +978,7 @@ def check(decl: dict) -> int:
         print(f"  message-catalog FAIL: {err}", file=sys.stderr)
         return 1
     if not FIXTURE_RS.is_file() or FIXTURE_RS.read_text(encoding="utf-8") != text:
-        print(f"  message-catalog FAIL: {FIXTURE_RS.name} is missing or stale: regenerate it "
-              "with --write", file=sys.stderr)
+        print(f"  message-catalog FAIL: {FIXTURE_RS.name} is missing or stale: {DERIVED_BY}", file=sys.stderr)
         return 1
     print(f"message-catalog: the fixture catalog validates and {FIXTURE_RS.name} is current")
     return 0
