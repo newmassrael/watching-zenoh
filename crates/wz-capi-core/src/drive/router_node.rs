@@ -596,8 +596,6 @@ async fn join_group(
                 req_id_res: join.profile.req_id_res,
                 batch_size: join.profile.batch_size,
             },
-            // The rule of the preset that opened the node.
-            join_rule: join.profile.join_rule,
             max_sessions: join.profile.max_sessions,
             policy: link_conf.policy,
             limits: link_conf.limits,
@@ -1239,7 +1237,6 @@ mod tests {
                 ..TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD)
             },
             link_rx: Default::default(),
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
             max_sessions: None,
             policy,
             limits: SessionLimits::BUILD,

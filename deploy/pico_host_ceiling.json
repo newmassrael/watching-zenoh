@@ -189,6 +189,10 @@
         "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
     },
+    "pico-api-coop-nostd-key-interest": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-release-windows-x64": {
       "target": "ratchet",
       "ratio_at_most": 4.5661,

@@ -332,6 +332,7 @@ fn poll_for(
 
 impl StreamSocket for ZephyrTcpSocket {
     type Error = ZephyrNetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {

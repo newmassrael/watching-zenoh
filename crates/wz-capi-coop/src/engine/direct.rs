@@ -242,6 +242,17 @@ pub(crate) trait RecordActions {
     /// own rule, so a group's records note nothing.
     fn note_peer_final(&self, record: InPlaceRecord<'_, '_>);
 
+    /// Whether the face's link keeps its peer's Interests in key expressions, under
+    /// `south-on-interest` to a node the session stands north of
+    /// (`SessionLinkActions::keeps_key_interests`). A group keeps none.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn keeps_peer_key_interests(&self) -> bool;
+
+    /// Keep on the face's link what `interest` says of the key expressions its peer asks for
+    /// (`SessionLinkActions::note_key_interest`).
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn note_peer_key_interest(&self, interest: wz_session_core::shared_key_ids::KeyInterest<'_>);
+
     /// The peer the face's records come from, as a declaration watch hears it.
     #[cfg(any(
         feature = "remote-declaration-watch",
@@ -283,6 +294,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[inline(always)]
     fn note_peer_final(&self, record: InPlaceRecord<'_, '_>) {
         self.note_peer_final_in(record);
+    }
+
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn keeps_peer_key_interests(&self) -> bool {
+        self.keeps_key_interests()
+    }
+
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn note_peer_key_interest(&self, interest: wz_session_core::shared_key_ids::KeyInterest<'_>) {
+        let _ = self.note_key_interest(interest);
     }
 
     #[cfg(any(
@@ -350,6 +371,21 @@ where
     fn note_peer_final(&self, record: InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
             link.note_peer_final(record);
+        }
+    }
+
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn keeps_peer_key_interests(&self) -> bool {
+        match self {
+            FaceSink::Link(link) => link.keeps_peer_key_interests(),
+            FaceSink::Group(_) => false,
+        }
+    }
+
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn note_peer_key_interest(&self, interest: wz_session_core::shared_key_ids::KeyInterest<'_>) {
+        if let FaceSink::Link(link) = self {
+            link.note_peer_key_interest(interest);
         }
     }
 
@@ -1480,11 +1516,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     // Inlined in each kind's hand, where the matches on `kind` leave its arm alone.
     #[inline(always)]
     fn on_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
-        // The end of the peer's initial declarations is noted on its link's session before the
-        // Declare is dispatched: the gate of the link's next frame reads it. A build that reacts
-        // to no gap reads nothing of it.
-        if wz_session_core::sn::GAPS_ARE_REACTED_TO && kind == RecordKind::Declare {
+        // The end of the peer's initial declarations, and each declaration before it, is noted on
+        // its link's session before the Declare is dispatched: the gate of the link's next frame
+        // and the `lose-link` time read it. A build that reads neither notes nothing.
+        if wz_session_core::sn::PEER_SYNC_IS_READ && kind == RecordKind::Declare {
             self.records.answer.note_peer_final(*record);
+        }
+        // Kept before anything answers it, so the declarations its answer names are told to the
+        // link as the Interest asks.
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        if kind == RecordKind::Interest && self.records.answer.keeps_peer_key_interests() {
+            self.note_key_interest(record);
         }
         match kind {
             // A mesh's topology is the routing host's, which reads it beside the session; a build
@@ -1845,6 +1887,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let engine = self.engine;
         if let Some(mut held) = self.take_session() {
             engine.keep_client_interest(&mut held, &self.records, record);
+        }
+    }
+
+    /// A peer's Interest in key expressions read into what its link keeps of them
+    /// (`Dispatch::note_key_interest`), under the session's lock alone, since nothing of it is
+    /// written to the link; the lock is let go of after, and taken again by what answers the
+    /// Interest. A closed session keeps nothing.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    #[inline(never)]
+    fn note_key_interest(&mut self, record: &InPlaceRecord<'_, '_>) {
+        let engine = self.engine;
+        if let Some(mut held) = self.take_session() {
+            engine.note_key_interest(&mut held, &self.records, record);
         }
     }
 
@@ -5771,22 +5826,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 
     /// Give the group's row's send place, empty, the parts of the join's send part `tx`: with the
     /// session let go of and the row's read slot held, in the order a link's parts are placed, so
-    /// a send that holds the place waits for the session, never for that slot.
-    fn place_group_tx(&self, key: PlaceKey<'_>, tx: GroupTxOf<L, C>) {
+    /// a send that holds the place waits for the session, never for that slot. `seated` reads the
+    /// part under the same hold, before the place holds it: what a holder of the place writes
+    /// before it takes the place is read there, and what it writes after finds the part placed.
+    fn place_group_tx(
+        &self,
+        key: PlaceKey<'_>,
+        tx: GroupTxOf<L, C>,
+        seated: impl FnOnce(&GroupTxOf<L, C>),
+    ) {
         let carried = OnThisThread(tx);
-        drop(self.site.hold_under(
-            key,
-            FaceHeld::gather(move || DirectParts::group(carried.get())),
-        ));
+        self.site.fill_under(key, move || {
+            seated(&carried.0);
+            FaceHeld::gather(move || DirectParts::group(carried.get()))
+        });
     }
 
     /// Give the group's row's send place the send part `tx` where it holds none yet, as its parts
     /// ([`Self::place_group_tx`]): a part a join before placed stays, as it reaches the group
     /// through its row, whichever join the row holds (`group::GroupFace::send_part`).
-    #[cfg(wz_one_lock)]
+    #[cfg(not(wz_place_waits))]
     fn seat_group_tx(&self, key: PlaceKey<'_>, tx: GroupTxOf<L, C>) {
         if self.group_place(key).is_none() {
-            self.place_group_tx(key, tx);
+            // The session's lock is the place's here, under which the caller read the window.
+            self.place_group_tx(key, tx, |_| ());
         }
     }
 }
@@ -6039,7 +6102,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 
     /// Whether the face is owed changes of the declarations its link had no room for
     /// (`owed::OwesMark::owes_told`), read with no lock.
-    #[cfg(not(wz_told_at_once))]
+    ///
+    /// Its readers: a plan's write (`told_owes`), a put appended to the window's frame
+    /// (`wz_window_joins`), and the tests that hold the face's word to the session's marks. A
+    /// build of one lock and no window has none: its sends read what each face is owed under the
+    /// session's lock.
+    #[cfg(all(not(wz_told_at_once), any(wz_plans, wz_window_joins, test)))]
     #[inline(always)]
     pub(super) fn owes_told(&self) -> bool {
         self.owes.owes_told()
@@ -10819,13 +10887,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a join again, which places the next join's transport in the row, and a join the stack
     /// answered, whose session opens it) is changed with the place held, in the order a face's look
     /// takes it (`s1-link-life-owner.md` 8.11-3): the read slot, the place, then the session's
-    /// lock. In the one-lock form the session's lock keeps the place, and nothing is taken here.
+    /// lock. Where no other thread's send waits for the place (the one-lock form, and a build of
+    /// one thread), the session's lock keeps the place, and nothing is taken here.
     #[cfg(feature = "group")]
     fn group_first<'h>(
         &'h self,
         face: &'h DirectFace<L, C, Abi>,
         slot: &RowRead<L, C, Abi>,
-        #[cfg(not(wz_one_lock))] row: &mut Option<GroupRowHold<'h, L, C, Abi>>,
+        #[cfg(wz_place_waits)] row: &mut Option<GroupRowHold<'h, L, C, Abi>>,
     ) -> GroupLook {
         #[cfg(test)]
         self.takes.group_looks.fetch_add(1, Ordering::Relaxed);
@@ -10845,7 +10914,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let placed = ended;
         // A session that ended lets its link go: the send half of its transport is the row's send
         // place's, closed under that place.
-        #[cfg(not(wz_one_lock))]
+        #[cfg(wz_place_waits)]
         if placed {
             *row = self.group_row_place(face);
             if ended {
@@ -10854,7 +10923,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        #[cfg(wz_one_lock)]
+        #[cfg(not(wz_place_waits))]
         let _ = face;
         GroupLook { after, placed }
     }
@@ -10863,9 +10932,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `slot` the row's read slot, `after` what the step before it left (`GroupLook::after`):
     /// where that step ended the group's session, the session let go of, its transport going
     /// before the group is joined again, a join that takes what the transport held of the stack's.
-    /// What the row shares with the group's face is let go of under that lock, closed or not; in
-    /// the one-lock form the link is closed first, under that lock, which keeps the row's send
-    /// place. Then what the group's life is brought is noted on the group's face, read where the
+    /// What the row shares with the group's face is let go of under that lock, closed or not;
+    /// where no other thread's send waits for the place, the link is closed first, under that
+    /// lock, which keeps the row's send place. Then what the group's life is brought is noted on the group's face, read where the
     /// row's pump column is not (`DirectFace::next_input`): where the join the column holds
     /// unbuilt stands, and whether the look follows a step that ran on.
     #[cfg(feature = "group")]
@@ -10879,7 +10948,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.group_look_locks.fetch_add(1, Ordering::Relaxed);
         if after == Some(true) {
-            #[cfg(wz_one_lock)]
+            #[cfg(not(wz_place_waits))]
             {
                 let key = PlaceKey::under(state);
                 let _ = super::group::GroupRowPlace::try_tx(
@@ -10911,8 +10980,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// judged before its life moves (`Groups::judge_group`), and the end of its last session is
     /// read before the life is told it (`Groups::read_group_end`). A look that changes the row's
     /// send half and holds no place leaves the place owed to the next look, which its turn makes
-    /// at once (`Self::face_look`), and changes nothing; on one thread the place is taken here,
-    /// under the lock, as a face's parts go in there: no take on one thread waits.
+    /// at once (`Self::face_look`), and changes nothing, where another thread's send may hold the
+    /// place; elsewhere the session's lock keeps it.
     // Inlined whole: the look is its one caller.
     #[cfg(feature = "group")]
     #[inline(always)]
@@ -10923,7 +10992,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         now_us: u64,
         input: LinkInput,
         look: GroupLook,
-        #[cfg(not(any(wz_one_lock, wz_place_waits)))] row: &mut Option<GroupRowHold<'h, L, C, Abi>>,
     ) -> GroupInput {
         let place = face.at();
         let over = group_at(&state.faces, &state.engine.groups, place)
@@ -10942,12 +11010,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 owed: true,
             };
         }
-        #[cfg(not(any(wz_one_lock, wz_place_waits)))]
-        if took_row && !look.placed {
-            *row = self.group_row_place(face);
-        }
-        // In the one-lock form the session's lock keeps the place, which the look holds.
-        #[cfg(wz_one_lock)]
+        // Where no other thread's send waits for the place, the session's lock keeps it, and the
+        // look holds that lock.
+        #[cfg(not(wz_place_waits))]
         let _ = look.placed;
         if input == LinkInput::Ended {
             state.read_group_end(place, now_us);
@@ -10976,9 +11041,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and an arm lowers the timers' bound for good until a walk settles it, so a due of the step
     /// about to be made would end the next wait at once. What the step left is read here
     /// (`group::GroupPump::looked`). The join's send part, for the caller to place with the session
-    /// let go of (placed here, under that lock, in the one-lock form), and whether the group is
-    /// owed its asks, made by a look after a step, once the join's first JOIN has left, so no ask
-    /// leaves ahead of it.
+    /// let go of (placed here, under that lock, where no other thread's send waits for the place),
+    /// and whether the group is owed its asks, made by a look after a step, once the join's first
+    /// JOIN has left, so no ask leaves ahead of it.
     // Inlined whole: the look is its one caller.
     #[cfg(feature = "group")]
     #[inline(always)]
@@ -11026,8 +11091,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.arm_pump(face, due_us.unwrap_or(u64::MAX));
         }
         let asks = after.is_some() && group.is_some_and(|group| group.owes_asks());
-        #[cfg(wz_one_lock)]
+        #[cfg(not(wz_place_waits))]
         if let Some(tx) = joined.take() {
+            // The session's lock is the place's here.
+            self.open_group_window(&tx);
             face.seat_group_tx(PlaceKey::under(state), tx);
         }
         (joined, asks)
@@ -11049,10 +11116,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: &mut RowRead<L, C, Abi>,
         seated: Option<(Option<GroupTxOf<L, C>>, bool)>,
         ended: bool,
-        #[cfg(not(wz_one_lock))] row: Option<GroupRowHold<'_, L, C, Abi>>,
+        #[cfg(wz_place_waits)] row: Option<GroupRowHold<'_, L, C, Abi>>,
     ) -> Option<()> {
         if ended {
-            #[cfg(not(wz_one_lock))]
+            #[cfg(wz_place_waits)]
             drop(row);
             self.leave_group_row(face, slot);
             return None;
@@ -11062,15 +11129,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A part a join before placed stays where the look holds the place: it reaches the group
         // through its row, whichever join the row holds (`group::GroupFace::send_part`).
-        #[cfg(not(wz_one_lock))]
+        #[cfg(wz_place_waits)]
         {
-            if let (None, Some(tx)) = (&row, joined) {
-                let turn = self.place_turn();
-                face.place_group_tx(turn.key(), tx);
+            if let Some(tx) = joined {
+                if row.is_some() {
+                    // The look holds the place, and the part placed before reaches this join
+                    // through the row, as `tx` does.
+                    self.open_group_window(&tx);
+                } else {
+                    let turn = self.place_turn();
+                    face.place_group_tx(turn.key(), tx, |tx| self.open_group_window(tx));
+                }
             }
             drop(row);
         }
-        #[cfg(wz_one_lock)]
+        #[cfg(not(wz_place_waits))]
         let _ = joined;
         if asks {
             let mut turn = self.place_turn();
@@ -11241,52 +11314,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// `step` on the batch window of each group the session joined, where the read steps each
-    /// group itself: through each group's row's send place, the one reach of the group's transmit
-    /// state, with the session's lock not taken, for a group whose link is open (a join seated, its
-    /// session not ended). How many groups' windows took it.
+    /// `send` on the send part of each group the session joined, through the group's row's send
+    /// place, the one reach of the group's transmit state, waited for with the session's lock not
+    /// taken, for a group whose link is open (a join seated, its session not ended): a step of the
+    /// batch window (`Self::batch_all`) and a JOIN sent now (`Self::send_join_on_groups`). Each
+    /// send is ended as every holder of the place ends one (`group::GroupTx::left`). How many
+    /// groups it reached.
     #[cfg(feature = "group")]
-    pub(super) fn batch_group_rows(&self, step: wz_capi_port::BatchStep) -> usize {
+    pub(super) fn on_group_rows(&self, send: &mut dyn FnMut(&GroupTxOf<L, C>)) -> usize {
         if !self.joins_groups {
             return 0;
         }
-        let mut stepped = 0usize;
-        for (_, row) in self.direct.group_rows() {
-            if self.closed.load(Ordering::Acquire) {
-                break;
-            }
-            let turn = self.place_turn();
-            // A row whose place holds no send part is a group no join was seated in yet.
-            let Some(mut place) = row.group_place(turn.key()) else {
-                continue;
-            };
-            #[cfg(test)]
-            self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-            let Some(tx) = place.tx().filter(|tx| tx.is_live()) else {
-                continue;
-            };
-            match step {
-                wz_capi_port::BatchStep::Start => tx.batch_start(),
-                wz_capi_port::BatchStep::Flush => tx.batch_flush(),
-                wz_capi_port::BatchStep::Stop => tx.batch_stop(),
-            }
-            tx.left();
-            stepped = stepped.saturating_add(1);
-        }
-        stepped
-    }
-
-    /// Send each group the session joined its JOIN now (`Session::send_join_on_groups`): through
-    /// each group's row's send place, waited for, with the session's lock not taken, for a group
-    /// whose link is open (a join seated, its session not ended). A JOIN the socket had no room for
-    /// is owed to the row (`group::GroupTx::join_or_owe`) and the row marked due, so its next turn
-    /// sends it. How many groups were sent or owed one.
-    #[cfg(feature = "group")]
-    pub(super) fn join_group_rows(&self) -> usize {
-        if !self.joins_groups {
-            return 0;
-        }
-        let mut asked = 0usize;
+        let mut reached = 0usize;
         for (_, row) in self.direct.group_rows() {
             if self.closed.load(Ordering::Acquire) {
                 break;
@@ -11298,13 +11337,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut place) = row.group_place(turn.key()) else {
                 continue;
             };
+            #[cfg(test)]
+            self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
             let Some(tx) = place.tx().filter(|tx| tx.is_live()) else {
                 continue;
             };
-            tx.join_now();
-            asked = asked.saturating_add(1);
+            send(tx);
+            tx.left();
+            reached = reached.saturating_add(1);
         }
-        asked
+        reached
+    }
+
+    /// Open the program's batch window on the group's send part `tx` of a join just seated, where
+    /// the program holds one open (`Session::batching`), as a link brought up takes it
+    /// (`DirectIo::bring_up`). Read with the row's send place held, which a step of the window
+    /// takes after it writes the window: a step before this hold is read here, and one after it
+    /// finds the part in the place.
+    #[cfg(feature = "group")]
+    fn open_group_window(&self, tx: &GroupTxOf<L, C>) {
+        if self.batching.load(Ordering::SeqCst) {
+            tx.batch(BatchStep::Start);
+        }
     }
 
     /// One step of a group's session, `pump` in `face`'s row, whose slot the read holds, reading
@@ -11929,14 +11983,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut placing = None;
         // A group's row: what its last step left, and the row's send place where the look takes it
         // before the session's lock (`Self::group_first`), which a face's placing does not take.
-        #[cfg(all(feature = "group", not(wz_one_lock)))]
+        #[cfg(all(feature = "group", wz_place_waits))]
         let mut row = None;
         #[cfg(feature = "group")]
         let group = (face.read.marks.kind() == RowKind::Group).then(|| {
             self.group_first(
                 face,
                 slot,
-                #[cfg(not(wz_one_lock))]
+                #[cfg(wz_place_waits)]
                 &mut row,
             )
         });
@@ -11960,7 +12014,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A read that finds the session closed leaves the group whose row it holds.
             #[cfg(feature = "group")]
             if group.is_some() {
-                #[cfg(not(wz_one_lock))]
+                #[cfg(wz_place_waits)]
                 drop(row);
                 self.leave_group_row(face, slot);
             }
@@ -12016,17 +12070,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ),
         };
         #[cfg(feature = "group")]
-        let group_read = group.map(|look| {
-            self.group_input(
-                face,
-                core,
-                now_us,
-                input,
-                look,
-                #[cfg(not(any(wz_one_lock, wz_place_waits)))]
-                &mut row,
-            )
-        });
+        let group_read = group.map(|look| self.group_input(face, core, now_us, input, look));
         // The life moves on only by what the link brings or at its own time: a link that is up
         // and brings nothing is not looked at for the rest of the bookkeeping. A group's life
         // moves as its group's reading says (`Self::group_input`).
@@ -12211,7 +12255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 slot,
                 group_seated,
                 ended,
-                #[cfg(not(wz_one_lock))]
+                #[cfg(wz_place_waits)]
                 row,
             );
             // The gets the look ended, the row's send place let go of.
@@ -13148,84 +13192,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         owing
     }
 
-    /// Whether the face at `at` may be sent a message that names the key expression declaration
-    /// `id` (`Replays::names_on`), under the session's lock `core` is held by, its link reached as
-    /// `reach` says: a face whose link was not told it yet is written what it is owed first, as a
-    /// replay's turn writes it (`Replays::tell_owed`), each change asked for room once, and holds
-    /// it once that write reached it. One that does not hold it still, its link with no room for
-    /// the declaration or its replay waiting for the time of its next turn, is sent nothing that
-    /// names it: a message that may not be dropped waits for it as for room, and one that may is
-    /// not taken on that link. Every form's leg asks this one body.
-    #[cfg(any(
-        all(feature = "push", not(wz_told_at_once), not(wz_one_link)),
-        all(wz_send_lock, wz_send_legs, not(wz_in_place))
-    ))]
-    fn declare_first_on(
-        &self,
-        core: &mut EngineState<L, C, Abi>,
-        at: usize,
-        id: wz_session_core::wire_id::ExprId,
-        reach: &super::replay::Reach<'_, C, L>,
-    ) -> bool {
-        if core.names_on(at, id) {
-            return true;
-        }
-        let _ = core.tell_owed(at, None, reach, None);
-        let _ = self.note_owing(core);
-        core.names_on(at, id)
-    }
-
-    /// [`Self::declare_first_on`] through the hold of the face's send place `tx`.
-    #[cfg(all(
-        feature = "push",
-        not(wz_told_at_once),
-        not(wz_send_lock),
-        not(wz_one_link)
-    ))]
-    pub(super) fn declare_first(
-        &self,
-        core: &mut EngineState<L, C, Abi>,
-        at: usize,
-        id: wz_session_core::wire_id::ExprId,
-        tx: LinkTxOf<'_, C, L>,
-    ) -> bool {
-        let reach = super::replay::Reach::Held {
-            tx,
-            #[cfg(not(wz_plans))]
-            waits: false,
-        };
-        self.declare_first_on(core, at, id, &reach)
-    }
-
-    /// [`Self::declare_first_on`] over the link `actions` lent under the session's send lock the
-    /// caller holds, under a take of the session's lock of its own (`Self::legs_after_take`). A
-    /// closed session holds nothing back: the send finds it closed.
-    #[cfg(all(wz_send_lock, wz_send_legs, not(wz_in_place)))]
-    pub(super) fn declared_first_lent(
-        &self,
-        at: usize,
-        id: wz_session_core::wire_id::ExprId,
-        actions: &LinkHandle<C, SinkOf<L>>,
-    ) -> bool {
-        self.live().is_none_or(|mut live| {
-            self.declare_first_on(&mut live.0, at, id, &super::replay::Reach::Lent(actions))
-        })
-    }
-
-    /// [`Self::declare_first`] under a take of the session's lock of its own, for a leg sent with
-    /// nothing of the session held (`Self::legs_unheld`). A closed session holds nothing back: the
-    /// send finds it closed.
-    #[cfg(all(feature = "push", wz_face_places))]
-    pub(super) fn declared_first(
-        &self,
-        at: usize,
-        id: wz_session_core::wire_id::ExprId,
-        tx: LinkTxOf<'_, C, L>,
-    ) -> bool {
-        self.live()
-            .is_none_or(|mut live| self.declare_first(&mut live.0, at, id, tx))
-    }
-
     /// Write the face at place `at` what it is owed of the declarations, under its own send place
     /// and then the session's lock, as a plan's leg is written, each change asked for room once
     /// (`Self::tell_owed_on`). A place another send holds is waited for where `wait` says so, and
@@ -13807,6 +13773,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// A peer's Interest of the face `records` reads, read under the hold `held` into what the
+    /// face's link keeps of the key expressions its peer asks for (`Dispatch::note_key_interest`).
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    fn note_key_interest<X: RecordActions>(
+        &self,
+        held: &mut LiveCore<'_, L, C, Abi>,
+        records: &RecordsLent<'_, X, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+    ) {
+        held.0
+            .hand()
+            .note_key_interest(records.face, record, &mut |interest| {
+                records.answer.note_peer_key_interest(interest)
+            });
+    }
+
     /// What a look at the life of `face` reads at `now_us` (`DirectFace::next_input`); where a
     /// placement owed the made link its handshake, the handshake begun now through the face's read
     /// slot held as `slot`, under `placing`, the hold of the face's send place the read took
@@ -14018,6 +14000,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reads_key_ids: false,
             #[cfg(feature = "shared-key-ids")]
             limits: resolve_limits(&state.engine.config),
+            #[cfg(feature = "keyexpr-declare-on-interest")]
+            key_interests: key_interests_kept(&state.engine.policy, &state.engine.config),
             #[cfg(feature = "routing-namespace")]
             namespace: state.engine.config.link_namespace(&state.engine.namespace),
             #[cfg(feature = "interceptors")]
@@ -16796,11 +16780,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.0.set(self.0.get() + 1);
                 LegSent::of(Ok(0), LegFate::Took)
             }
-
-            #[cfg(not(wz_in_place))]
-            fn names(&self) -> wz_session_core::wire_id::ExprId {
-                0
-            }
         }
         let legs = core::cell::Cell::new(0);
         let _send = self.send_held();
@@ -17125,6 +17104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pump = column.group_mut().filter(|pump| pump.holds_session())?;
         let now_us = pump.lend().clock.now_us();
         super::group::GROUP_WAIT.set(Some(alloc::boxed::Box::new(wait)));
+        let mut took = Took::NONE;
         self.step_group(
             row,
             pump,
@@ -17133,6 +17113,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core::num::NonZeroUsize::MIN,
             now_us,
             now_us.saturating_add(5_000_000),
+            &mut took,
         );
         super::group::GROUP_WAIT.set(None);
         Some(())

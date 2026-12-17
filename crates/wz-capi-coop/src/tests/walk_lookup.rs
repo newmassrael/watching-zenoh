@@ -378,7 +378,6 @@ fn a_port_passed_over_at_the_open_leaves_the_look_to_open() {
 fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
     use crate::OpenPersistence;
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
-    use wz_session_core::multicast_params::GroupJoinRule;
 
     let open = |listen_required| {
         let sim = Sim::new(SEED);
@@ -397,7 +396,6 @@ fn a_group_passed_over_at_the_open_leaves_the_look_to_open() {
                     batch_size: 2_048,
                     is_qos: false,
                     compression: false,
-                    join_rule: GroupJoinRule::Pico,
                 },
                 is_shm: false,
                 declarations: GroupDeclarations::Entities,

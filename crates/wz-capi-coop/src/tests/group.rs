@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::{
     BatchStep, FanoutError, FilterPlane, PeerLists, SessionDrive, SubscriberSink, WireKey,
 };
+use wz_runtime_coop::group_transport::UDP_GROUP_DATAGRAM;
 use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -25,7 +26,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
 use super::group_stack::{
-    member_config, open_member, profile, source, Engine, MemberStack, Network, Table, GROUP,
+    member_config, open_member, open_member_under, profile, source, Engine, MemberStack, Network,
+    Table, GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -57,17 +59,20 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 #[test]
 fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not() {
     use wz_session_core::multicast_params::GroupJoinRule;
+    use wz_session_core::policy::SessionPolicy;
     use wz_session_core::wire_const::T_MID_KEEP_ALIVE;
 
+    // The group's rule is its snapshot's, and a rule the build's domain leaves out opens no group.
     let quiet = |member: u8, join_rule: GroupJoinRule| {
+        let mut policy = SessionPolicy::defaults();
+        policy.select_group_join_rule(join_rule).ok()?;
         let network = Arc::new(Network::default());
         let mut config = member_config(member, GROUP);
         config.groups[0].profile.lease_ms = 1_500;
         config.groups[0].profile.join_interval_ms = 600_000;
-        config.groups[0].profile.join_rule = join_rule;
-        let engine = open_member(&network, member, config).expect("the member joins");
+        let engine = open_member_under(&network, member, config, policy).expect("the member joins");
         SessionDrive::start_read_task(&*engine).expect("the read task starts");
-        (network, engine)
+        Some((network, engine))
     };
     let keep_alives = |network: &Network, member: u8| {
         network
@@ -78,23 +83,37 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
             .filter(|(from, datagram)| *from == member && datagram.as_slice() == [T_MID_KEEP_ALIVE])
             .count()
     };
-    let (pico_network, pico) = quiet(1, GroupJoinRule::Pico);
-    let (zenoh_network, zenoh) = quiet(2, GroupJoinRule::Zenoh);
-    eventually("two KeepAlives of the quiet pico group", || {
-        keep_alives(&pico_network, 1) >= 2
-    });
-    assert_eq!(
-        keep_alives(&zenoh_network, 2),
-        0,
-        "a zenoh group keeps no tick"
+    let pico = quiet(1, GroupJoinRule::Pico);
+    let zenoh = quiet(2, GroupJoinRule::Zenoh);
+    if let Some((pico_network, _)) = &pico {
+        eventually("two KeepAlives of the quiet pico group", || {
+            keep_alives(pico_network, 1) >= 2
+        });
+        assert_eq!(
+            pico_network.beacons_of(1),
+            1,
+            "CONTROL: the first JOIN alone"
+        );
+    }
+    if let Some((zenoh_network, _)) = &zenoh {
+        assert_eq!(
+            keep_alives(zenoh_network, 2),
+            0,
+            "a zenoh group keeps no tick"
+        );
+        assert_eq!(
+            zenoh_network.beacons_of(2),
+            1,
+            "CONTROL: the first JOIN alone"
+        );
+    }
+    assert!(
+        pico.is_some() || zenoh.is_some(),
+        "the build's domain holds a rule"
     );
-    assert_eq!(
-        (pico_network.beacons_of(1), zenoh_network.beacons_of(2)),
-        (1, 1),
-        "CONTROL: the first JOINs alone"
-    );
-    SessionDrive::close(&*pico);
-    SessionDrive::close(&*zenoh);
+    for (_, engine) in pico.iter().chain(zenoh.iter()) {
+        SessionDrive::close(&**engine);
+    }
 }
 
 #[test]
@@ -585,8 +604,8 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
 }
 
 /// A member's stack that joins [`GROUP`] as [`MemberStack`] does and, once it has joined, has the
-/// heap refuse the join's batch (the bytes of the group's send place, one datagram of the profile's
-/// batch, `group_drive::ReadyDriver::over`): the session's join is refused after the stack joined
+/// heap refuse the join's batch (the bytes of the group's send place, one datagram of it,
+/// `group_drive::ReadyDriver::over`): the session's join is refused after the stack joined
 /// the group and before the group's face is made. The first allocation of the batch's layout after
 /// the stack joined is the batch's: the transport's record of the link the stack answered (the
 /// `Rc` of the link's hold that `AppGroupTransport::join_bounded` makes) is of another layout.
@@ -598,7 +617,7 @@ impl AppPort for BatchRefusedAtJoin {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
         let opened = self.0.open(link, kind, locator);
         if opened == ProgramOpen::Up {
-            let batch = usize::from(profile().batch_size);
+            let batch = usize::from(profile().batch_size.min(UDP_GROUP_DATAGRAM));
             let layout = std::alloc::Layout::array::<u8>(batch).expect("a batch's layout");
             super::redial_heap::refuse_after(layout, 0);
         }
@@ -1452,7 +1471,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 /// A batch step reaches each group through the group row's send place, as a put's leg does:
 /// held once for the one group before the session is taken, and the group's window counted.
 /// Turned red by a step written through the join's stage with the row's place not held
-/// (`Session::batch_group_rows`).
+/// (`Session::on_group_rows`).
 #[test]
 fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -1614,15 +1633,17 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 
 /// A member whose session tells its peers nothing of a close leaves its group with no Close on
 /// it, as zenoh-pico's close of a group writes nothing, and one whose session tells them leaves it
-/// with one Close (CONTROL). Turned red by a group's stop that writes its Close whatever the
-/// session's queue says (`GroupStep::stop`).
+/// with one Close (CONTROL). Both speak zenoh-pico's dialect, whose queue tells nothing unless its
+/// ABI says so (`close-tells-peers`), so only the queue's tell differs between them. Turned red by a
+/// group's stop that writes its Close whatever the session's queue says (`GroupStep::stop`).
 #[cfg(not(feature = "tx-lend-only"))]
 #[test]
 fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
     use wz_session_core::wire_const::T_MID_CLOSE;
+    use wz_session_core::wire_dialect::WireDialect;
     for tells in [true, false] {
         let network = Arc::new(Network::default());
-        let mut config = member_config(1, GROUP);
+        let mut config = member_config(1, GROUP).spoken_in(WireDialect::Pico);
         config.tx_queue.tells_its_end = tells;
         let member = open_member(&network, 1, config).expect("the member joins");
         SessionDrive::close(&*member);
@@ -2471,6 +2492,67 @@ fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
         "the retraction names the key the row held"
     );
     SessionDrive::close(&*member);
+}
+
+/// A close tells the group no retraction of what the member declared, only its Close: neither
+/// upstream undeclares at a close. zenoh's drops its entities' state and sends its close
+/// (`zenoh/src/api/session.rs` @ `primitives.send_close();`), and zenoh-pico's flushes its own
+/// tables (`vendor/zenoh-pico/src/session/utils.c` @ `_z_flush_subscriptions(zn);`); the group's
+/// members drop what the departed member declared at its Close, or at its lease's end where the
+/// Close is lost. No read task runs, so each datagram is written on this thread before the call
+/// returns. CONTROL: the announcement and the Close left. Turned red by a close that retracts
+/// each entity on the group.
+#[test]
+fn a_close_tells_the_group_no_retraction_of_what_it_declared() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let sent = || -> Vec<Vec<u8>> {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, _)| *from == 1)
+            .map(|(_, datagram)| datagram.clone())
+            .collect()
+    };
+    let names_key = |datagram: &Vec<u8>| {
+        datagram
+            .windows(b"demo/group/kept".len())
+            .any(|at| at == b"demo/group/kept")
+    };
+    let is_close = |datagram: &Vec<u8>| {
+        datagram
+            .first()
+            .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+    };
+    let before = sent().len();
+    member
+        .declare_entity_on_wire(
+            "demo/group/kept",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("a session with ids left declares");
+    let announced = sent().len();
+    assert_eq!(announced - before, 1, "CONTROL: the announcement left");
+    SessionDrive::close(&*member);
+    let after: Vec<Vec<u8>> = sent().split_off(announced);
+    assert_eq!(
+        after.iter().filter(|datagram| is_close(datagram)).count(),
+        1,
+        "CONTROL: the Close left"
+    );
+    assert!(
+        !after.iter().any(names_key),
+        "no retraction of the subscriber left at the close"
+    );
 }
 
 /// A group told zenoh's declarations (`GroupDeclarations::Subscribers`) is told no retraction,
@@ -5169,7 +5251,7 @@ mod cut {
     /// seat, leaves at once: the call sends it through the group's row's send place, and not at
     /// the next beacon a minute away. CONTROL: the open's JOIN alone has left once the reader
     /// waits. Turned red by a call that leaves the JOIN to a step of the group's session
-    /// (`Session::join_group_rows` asking the session's cells, or `GroupTx::join_or_owe` with
+    /// (`Session::send_join_on_groups` asking the session's cells, or `GroupTx::join_or_owe` with
     /// no `join_at_once`), the reader then asleep until the beacon.
     #[test]
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
@@ -5952,7 +6034,7 @@ mod woken {
     /// Puts of one size inside a batch window leave as full frames, as zenoh-pico's overflow sends
     /// its batch: each frame is written by the putting thread in the put it has no room for, before
     /// that put returns, with one take of the session a put and no read; a put that finds room
-    /// writes nothing. N puts are N over what a frame of the group's batch holds, rounded up,
+    /// writes nothing. N puts are N over what a frame of the group's datagram holds, rounded up,
     /// datagrams, where each put alone was a datagram of its own.
     #[test]
     fn inside_a_batch_window_puts_on_the_group_leave_one_datagram_a_full_frame() {
@@ -5960,7 +6042,7 @@ mod woken {
         let sent = || stack.sent.lock().unwrap().clone();
         let payload = |at: usize| format!("{at:08}").into_bytes();
         let key = "demo/group/thr";
-        let budget = usize::from(profile().batch_size);
+        let budget = usize::from(profile().batch_size.min(UDP_GROUP_DATAGRAM));
         assert_eq!(
             member.batch_all(BatchStep::Start),
             1,
@@ -6042,7 +6124,7 @@ mod in_place {
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::locality::Locality;
     use wz_session_core::multicast_join::encode_join;
-    use wz_session_core::multicast_params::{GroupJoinRule, MulticastParams};
+    use wz_session_core::multicast_params::MulticastParams;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::push_build::build_push_literal;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
@@ -6066,7 +6148,6 @@ mod in_place {
             compression: false,
             tx_queue: TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD),
             link_rx: LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy,
             limits: SessionLimits::BUILD,
@@ -6849,7 +6930,7 @@ mod in_place {
     /// A JOIN asked of a session no read is under way on leaves inside the call, through the group's
     /// row's send place, with no read: no face and no group's row is turned for it. CONTROL: the
     /// open's first turn of the row sent the first JOIN. Turned red by a call that leaves the JOIN
-    /// to a read (`Session::join_group_rows` asking the session's next step), or that reads to
+    /// to a read (`Session::send_join_on_groups` asking the session's next step), or that reads to
     /// send it.
     #[test]
     fn a_join_asked_with_no_read_under_way_leaves_inside_the_call_by_the_rows_place() {
