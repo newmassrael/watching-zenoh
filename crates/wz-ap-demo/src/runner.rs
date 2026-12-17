@@ -7115,7 +7115,6 @@ async fn run_router_hat_until(
                     req_id_res: 0x02,
                     batch_size: 2_048,
                 },
-                join_rule: wz::runtime_tokio::multicast_glue::GroupJoinRule::Pico,
                 // `--multicast-max-sessions`, which a document's `transport/multicast/max_sessions`
                 // expands to.
                 max_sessions: multicast_max_sessions,
