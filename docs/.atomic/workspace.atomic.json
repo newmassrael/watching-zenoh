@@ -8535,6 +8535,23 @@
       "carry_forward_bullets": [
         "The DLL measure once size-ship reads its pinned compiler."
       ]
+    },
+    "Round 6235": {
+      "decision_summary": "Size register: the lease-one replacement LO is complete; LO-1 to LO-4 are filed late, read together in one verdict.",
+      "changes_bullets": [
+        "Pending late filings for LO-1 to LO-4 with their change and commit, unmeasured as one verdict read together.",
+        "Register rows carry their change and a note of the bodies that fell short of the estimate."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; register only.",
+        "Kind: size register record; LO total nostd -160, pdef -64, api -144, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The DLL measure once size-ship reads its pinned compiler."
+      ]
     }
   },
   "inventory_entries": {

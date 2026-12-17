@@ -1,4 +1,0 @@
-step = "LO-3"
-change = "I668f703e56cc74196217c4efe318852af2be43ec"
-commit = "83c1849616"
-unmeasured = "read with LO-1 to LO-4 in one verdict, the four reverted on main 5fba0f26e4: nostd -160, pdef -64, api -144, RAM 0 in each; ship not read, its action stops at the import of pinned_cc.py"
