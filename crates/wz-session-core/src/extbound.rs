@@ -306,8 +306,8 @@ pub const INITIAL_INTEREST_ID: u64 = 0;
 /// hands every token to every liveliness subscriber whatever the id
 /// (`vendor/zenoh-pico/src/session/liveliness.c` @ `_z_liveliness_process_remote_token_declare(`);
 /// zenoh's peer hat answers them on the session's behalf, so its session is told them as live
-/// declarations. No session mints the id for an interest of its own (`crate::wire_id::next_interest_id`
-/// starts at 1).
+/// declarations. No session of a node numbers an interest of its own 0: the node's ids start at 1
+/// (`crate::session_tables::SessionTables::take_entity_id`).
 pub const fn answers_current_interest(interest_id: Option<u64>) -> bool {
     match interest_id {
         Some(id) => id != INITIAL_INTEREST_ID,

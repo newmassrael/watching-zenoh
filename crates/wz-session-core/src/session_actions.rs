@@ -53,17 +53,6 @@ fn take_u32_id(counter: &AtomicU64) -> Option<u32> {
     ))
 }
 
-/// Take the next Interest id from `counter`, below the snapshots' ids
-/// ([`crate::wire_id::SNAPSHOT_INTERESTS`]): `None` once those below are spent, the counter left
-/// where it stands.
-fn take_interest_id(counter: &AtomicU64) -> Option<crate::wire_id::InterestId> {
-    crate::wire_id::u32_id_taken(counter.try_update(
-        Ordering::Relaxed,
-        Ordering::Relaxed,
-        crate::wire_id::next_interest_id,
-    ))
-}
-
 #[cfg(feature = "shared-application-half")]
 use crate::entity_ids::NodeIds;
 
@@ -86,41 +75,6 @@ mod take_u32_id_tests {
         let counter = AtomicU64::new(1);
         assert_eq!(take_u32_id(&counter), Some(1));
         assert_eq!(take_u32_id(&counter), Some(2));
-    }
-
-    /// On one link, every Interest id the link's counter hands out lies below the snapshots' ids
-    /// and every snapshot's lies in them, so a subscriber's Interest and a snapshot never share one;
-    /// the counter hands out the last id below and then refuses, staying spent, and refuses a
-    /// counter already in the snapshots' range. Red on an `alloc_next_interest_id` that takes
-    /// through `take_u32_id`, which hands out `SNAPSHOT_INTERESTS` next.
-    #[test]
-    fn a_links_interests_and_its_snapshots_never_share_an_id() {
-        use crate::wire_id::{request_id_at, snapshot_interest_id, SNAPSHOT_INTERESTS};
-        let counter = AtomicU64::new(0);
-        let first = take_interest_id(&counter).expect("the first id");
-        counter.store(u64::from(SNAPSHOT_INTERESTS) - 1, Ordering::Relaxed);
-        let last = take_interest_id(&counter).expect("the last id below the snapshots'");
-        assert_eq!((first, last), (0, SNAPSHOT_INTERESTS - 1));
-        assert_eq!(
-            take_interest_id(&counter),
-            None,
-            "the snapshots' range is refused"
-        );
-        assert_eq!(take_interest_id(&counter), None, "and stays refused");
-        assert_eq!(
-            counter.load(Ordering::Relaxed),
-            u64::from(SNAPSHOT_INTERESTS)
-        );
-        for rid in [0, request_id_at(1, 0), last, u32::MAX] {
-            let snapshot = snapshot_interest_id(rid);
-            assert!(snapshot != first && snapshot != last, "rid {rid:#x}");
-        }
-        counter.store(u64::from(u32::MAX), Ordering::Relaxed);
-        assert_eq!(
-            take_interest_id(&counter),
-            None,
-            "no id of the range is handed"
-        );
     }
 }
 
@@ -14223,18 +14177,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// @ `pub fn next_id(&self) -> u32 {`): `None` once every one has been
     /// handed out, where a wrapped id could name an Interest still standing
     /// on the peer.
-    ///
-    /// The ids from [`crate::wire_id::SNAPSHOT_INTERESTS`] up are the session's liveliness
-    /// snapshots', each named by its get's request id ([`crate::wire_id::snapshot_interest_id`]),
-    /// so this hands out none of them: `None` once the ids below are spent. A peer's Interest ids
-    /// are not held to that split: Interest ids are the declarer's, the peer's Interests answered
-    /// under its ids and the session's under its own, so the two spaces never meet on a link.
     pub fn alloc_next_interest_id(&self) -> Option<crate::wire_id::InterestId> {
         #[cfg(feature = "shared-application-half")]
         if let Some(ids) = self.shared_node_ids() {
-            return ids.take_interest();
+            return ids.take();
         }
-        take_interest_id(&self.next_outbound_interest_id)
+        take_u32_id(&self.next_outbound_interest_id)
     }
 
     /// Take this link's token, interest and entity ids from `ids`, its node's, from now on: a

@@ -5740,8 +5740,10 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
         "CONTROL: the snapshot stands for its face's Final"
     );
     assert_eq!(
-        tables.snapshot_get(snapshot_interest_of(snapshot)),
-        Ok(snapshot),
+        tables
+            .snapshot_interest(snapshot)
+            .and_then(|id| tables.snapshot_get(id)),
+        Some(snapshot),
         "its Interest's id names it"
     );
     assert_eq!(tables.answer_leg(snapshot, face), Some(LegEnded::Over));
@@ -13332,63 +13334,88 @@ fn a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owe
     assert_eq!(tables.answer_leg(owed.handle, 5), Some(LegEnded::Over));
 }
 
-/// A snapshot's Interest id is a bijection of its get's slot and generation: a live get's id
-/// maps back to it, two live gets' ids differ, an id whose get was retired, or whose slot a later
-/// get holds, is stale, and an id below the snapshots' range is no snapshot's. Turned red by an
-/// id that drops the generation (the slot's later get answers the old id), or by
+/// A snapshot's Interest id is the next of the session's entity ids, which the session's other
+/// Interests take theirs from: a live get's id names it, two live gets' ids differ from each other
+/// and from an entity's taken before them, a retired get's id names nothing, and no later get is
+/// asked under it. A query's row is asked under none and spends no id. Turned red by a snapshot
+/// id drawn from a count of its own (the first snapshot and the first entity then share id 1),
+/// by one read off the row's place (a later get in the row answers the old id), or by
 /// `snapshot_get` reading a query's row as a snapshot.
 #[cfg(feature = "liveliness-get")]
 #[test]
-fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
+fn a_snapshots_interest_id_is_an_entity_id_of_its_own() {
     let mut tables = of_build::<Calls>();
+    let entity = tables.take_entity_id().expect("an entity id");
     let first = begun_get(&mut tables, GetKind::Snapshot, 1);
     let second = begun_get(&mut tables, GetKind::Snapshot, 2);
-    let (one, two) = (
-        snapshot_interest_of(first.handle),
-        snapshot_interest_of(second.handle),
-    );
-    assert_ne!(one, two, "two live gets, two ids");
-    assert_ne!(one & SNAPSHOT_INTERESTS, 0);
-    assert_eq!(tables.snapshot_get(one), Ok(first.handle));
-    assert_eq!(tables.snapshot_get(two), Ok(second.handle));
+    let one = tables
+        .snapshot_interest(first.handle)
+        .expect("a snapshot's id");
+    let two = tables
+        .snapshot_interest(second.handle)
+        .expect("a snapshot's id");
     assert_eq!(
-        tables.snapshot_get(one & !SNAPSHOT_INTERESTS),
-        Err(NotPending::NotOurs)
+        (entity, one, two),
+        (1, 2, 3),
+        "one count for entities and snapshots"
+    );
+    assert_eq!(tables.snapshot_get(one), Some(first.handle));
+    assert_eq!(tables.snapshot_get(two), Some(second.handle));
+    assert_eq!(
+        tables.snapshot_get(entity),
+        None,
+        "an entity's id names no snapshot"
     );
     assert!(matches!(
         tables.cancel_get(first.handle, |_| {}),
         Some(Removal::Taken(_))
     ));
-    assert_eq!(
-        tables.snapshot_get(one),
-        Err(NotPending::Stale),
-        "a retired get"
-    );
+    assert_eq!(tables.snapshot_get(one), None, "a retired get");
+    assert_eq!(tables.snapshot_interest(first.handle), None);
     let later = begun_get(&mut tables, GetKind::Snapshot, 3);
-    assert_ne!(
-        snapshot_interest_of(later.handle),
-        one,
-        "the slot's next get, another id"
-    );
-    assert_eq!(
-        tables.snapshot_get(one),
-        Err(NotPending::Stale),
-        "the old id stays stale"
-    );
-    assert_eq!(
-        tables.snapshot_get(snapshot_interest_of(later.handle)),
-        Ok(later.handle)
-    );
-    assert!(matches!(
-        tables.cancel_get(later.handle, |_| {}),
-        Some(Removal::Taken(_))
-    ));
+    assert_eq!(tables.snapshot_interest(later.handle), Some(4), "a new id");
+    assert_eq!(tables.snapshot_get(one), None, "the old id stays retired");
+    assert_eq!(tables.snapshot_get(4), Some(later.handle));
     let query = begun_get(&mut tables, GetKind::Query, 4);
     assert_eq!(
-        tables.snapshot_get(snapshot_interest_of(query.handle)),
-        Err(NotPending::Stale),
-        "a query's row answers no snapshot"
+        tables.snapshot_interest(query.handle),
+        None,
+        "a query's row is asked under no Interest"
     );
+    assert_eq!(tables.next_entity_id(), Some(5), "a query spends no id");
+}
+
+/// A session whose entity ids are spent refuses a snapshot whole, its callback handed back and no
+/// row held, as it refuses an entity; a query, which takes no id, is still held. The CONTROL is the
+/// snapshot begun while the last id is free. Turned red by a snapshot that wraps or reuses an id
+/// once the count is spent.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_snapshot_is_refused_once_the_entity_ids_are_spent() {
+    let mut tables = of_build::<Calls>();
+    tables.entity_ids_from(Some(u32::MAX));
+    let last = begun_get(&mut tables, GetKind::Snapshot, 1);
+    assert_eq!(
+        tables.snapshot_interest(last.handle),
+        Some(u32::MAX),
+        "CONTROL: the last id is free"
+    );
+    let refused = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Snapshot,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
+            2,
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::IdsExhausted);
+    assert_eq!(refused.callback, 2);
+    let query = begun_get(&mut tables, GetKind::Query, 3);
+    assert_eq!(tables.snapshot_interest(query.handle), None);
 }
 
 /// The tables' one-call reads (`keyexpr`, `subscriber`, `write_filter`, `matching_listener`)

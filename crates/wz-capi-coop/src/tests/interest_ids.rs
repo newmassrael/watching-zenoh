@@ -152,6 +152,10 @@ fn a_snapshots_exchange_carries_its_id_in_every_message() {
             })
             .collect();
         let id = rows[0].3;
+        assert_eq!(
+            id, 1,
+            "seed {seed:#x}: the session's first id, as its first entity's would be"
+        );
         assert!(
             rows.iter().all(|row| row.3 == id && row.1 == rows[0].1),
             "seed {seed:#x}: the first snapshot of a world is asked alike: {rows:?}"
