@@ -8569,6 +8569,23 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6237": {
+      "decision_summary": "Defect fix: the DLL size image is built again, its action given the pinned compiler module it imports; the sibling import gate now checks every bx action's inputs.",
+      "changes_bullets": [
+        "bx.toml size-ship inputs add pinned_cc.py; test-sets inputs add tool_memory.py and tool_budgets.toml.",
+        "sibling_import_path_gate checks that a bx action's inputs hold every scripts/lib module its run imports."
+      ],
+      "verification_bullets": [
+        "sibling_import_path_gate --selftest and --check rc0 (18 action input lists); static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The DLL figures of DW-B, DW-N, LO and OL-8d1 filed late."
+      ]
     }
   },
   "inventory_entries": {
