@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the multi-thread integration target red: pico's no-transport code is a test constant only the one-thread tests read.
+'''
+changes = '''
+- TRANSPORT_NOT_AVAILABLE in tests/it session_check.rs is gated on link-tcp and not multi-thread, as RX_FAILED and TX_FAILED are.
+'''
+verification = '''
+- wz-capi-pico default form clippy --all-targets rc0 including the it target; static gates rc0.
+- Kind: defect fix (attributed to fdc9835674).
+'''
+carry = '''
+- none.
+'''
