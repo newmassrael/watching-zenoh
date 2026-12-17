@@ -770,8 +770,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/sync.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/test_alloc.rs` | excluded: test | Allocation counter of the lib test binary, reached only by `#[cfg(all(test, feature = "advanced-recovery"))] mod test_alloc` (`lib.rs:65`). |
 | `crates/wz-ext-pubsub/src/time_range.rs` | S6, S10 | |
+| `crates/wz-heap/src/atomic.rs` | excluded: test | The crate's names for the atomics of the words threads share with no lock: `core`'s, or the model checker's (`wz-host-sync`) in a test build with `model`, re-exported; no logic of its own. |
 | `crates/wz-heap/src/block.rs` | S9 | |
 | `crates/wz-heap/src/chunks.rs` | S3 | |
+| `crates/wz-heap/src/chunks/shared.rs` | S3 | |
 | `crates/wz-heap/src/late_commit.rs` | S3 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
 | `crates/wz-heap/src/pool.rs` | S9 | |
