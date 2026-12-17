@@ -851,9 +851,9 @@ mod tests {
 
         sub.gone(B, 1, Some(102));
         assert_eq!(
-            sub.appeared(A, 1, Some(102)),
-            Ok(None),
-            "the id is the declaring node's own: B's undeclaration of 1 is not A's"
+            sub.appeared(&[0xc1, 0x0c], 9, Some(102)),
+            Err(AppearRefused::Full),
+            "the id is the declaring node's own: B's undeclaration of 1 left A's row held"
         );
         sub.gone(A, 1, Some(102));
         assert_eq!(sub.appeared(A, 3, Some(103)), Ok(Some(0)), "A came back");
