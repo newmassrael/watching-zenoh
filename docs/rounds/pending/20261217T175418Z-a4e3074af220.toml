@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A group named to connect to is dialled as UDP unicast, as zenoh-pico does; joining a group on connect is the policy connect-joins-group, off by default.
+'''
+changes = '''
+- opened_group reads listen locators only; the connect walk is behind cfg and the policy.
+- New capability and policy connect-joins-group (default off), regenerated config, ABI addition and meaning records; the old connect join loop is gone from the default image.
+'''
+verification = '''
+- pico lib tests 6 (default), 6 (policy on), 2 (no multicast), session-core 1, netns integration 1 passed; abi_register check PASS; static gates rc0.
+- Kind: defect fix (preset parity).
+'''
+carry = '''
+- a group dial with #iface= binds the socket to that interface, as pico does; the policy-on integration tests need the multi-thread target green.
+'''
