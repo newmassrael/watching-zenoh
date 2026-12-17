@@ -123,3 +123,35 @@ these targets.
 
 5b holds on either engine, so it may come before 5c-4. The register row is
 `deploy/size-steps/register/dtls-slot.toml`.
+
+## 7. What each engine keeps of its own
+
+The finished replacement leaves no DTLS path beside another: every DTLS rule (the handshake, its
+timer, the sealing phase, the bound on it, a refused one's loss, the record each datagram is, the
+peer's place freed) is one body that both engines run:
+
+- the host's seam `DtlsOpen` (`dtls_open.rs`), which both engines call alone to begin a dial's
+  session (`DtlsOpen::dial`) and to bind a port (`DtlsOpen::listen`);
+- the sealed sockets `DtlsSocket` and `DtlsPort` (`wz-tls-mbedtls::datagram`);
+- the sealing phase, `LinkOpening` left on `DatagramSocket::sealed` (`session_drive`'s
+  `leave_link_opening`, one function per drive form, read from the one step both run);
+- the link, the stack's own datagram `StreamFlow`, which forwards `sealed`, `step_due_ms`
+  and the kind and MTU its socket states (`DatagramSocket::LINK`).
+
+What remains apart is where each engine places a link and a port, which differs for every
+protocol, `udp/` included (`IpLinks` on the heap, `IpStack` in the slot); none of it reads a
+DTLS rule:
+
+| engine | body | what it does | its `udp/` counterpart |
+| --- | --- | --- | --- |
+| heap | `DtlsLinks` and its `SessionLinks` / `PlacesStream` impls (`dtls_link.rs`) | sends a `dtls/` locator to `DtlsOpen`, any other to the stack it wraps; forwards the rest | the wrapped stack's own `SessionLinks` |
+| heap | `DtlsLinks::dial_dtls` | `DtlsOpen::dial`, then the stack places the socket as its datagram link (`WrappedShape::datagram_link`) | the stack's `udp/` dial |
+| heap | `DtlsLinks::open_listener`'s `dtls/` arm | `DtlsOpen::listen`, read into rows per peer by the stack's port (`ListensOver::port_over`, `UdpPort`) | the same `UdpPort` over a UDP socket |
+| slot | `DtlsStack` and its `Bind` / `SlotStack` impls (`dtls_slot.rs`) | sends a `dtls/` locator to `DtlsOpen`, any other to the `IpStack` it wraps; forwards the rest | `IpStack`'s own `Bind` |
+| slot | `DtlsStack::dial_dtls_in` | `DtlsOpen::dial`, then the stack writes the socket into the slot as its datagram link (`IpStack::datagram_link_in_place`) | `IpStack::bind_in_place`'s `udp/` arm |
+| slot | the slot port (5c-5) | `DtlsOpen::listen`, read by lanes through `DatagramSocket::lend_recv` (`SharedPort`) | the same `SharedPort` over a UDP socket |
+
+So the heap's `dial_dtls` and the slot's `dial_dtls_in` are two calls of one seam that differ
+only in the placing call each engine makes for a `udp/` link as well, and the two ports are two
+readers of one `DtlsPort`, as section 3 says. A DTLS rule found in one of these rows, and not in
+the shared bodies above, is a path beside another, and the replacement is not finished.
