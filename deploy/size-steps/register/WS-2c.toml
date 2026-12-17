@@ -7,9 +7,9 @@ families = ["text"]
 cases = ["*"]
 owner = "ws-text-scout-1216"
 # No text is kept for a link (RAM 0): a link's ends stay its addresses and are written as a row is
-# read, LinkTexts::read writing both by one out-of-line body, and the admin space reads the
-# dialled endpoint where its row is. Receipt 292541aff2: LinkTexts::read 1,575 api, dialled_text
+# read, LinkTexts::read writing both by one out-of-line body, and the admin space reads its
+# transport's endpoint (group, listen or the dialled link's) where its row is. Receipt 292541aff2: LinkTexts::read 1,575 api, dialled_text
 # 329 api.
 estimate = [2500, 4000]
-deletes = ["dialled_text"]
+deletes = ["dialled_text", "transport_endpoint"]
 after = ["WS-2b"]

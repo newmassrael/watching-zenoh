@@ -17144,6 +17144,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// `read` handed the text of the endpoint the session listens on at `at`, as its config
+    /// states it, under the session's lock; `None` past the last, and once the session is closed.
+    pub fn read_listen<R>(&self, at: usize, read: impl FnOnce(&str) -> R) -> Option<R> {
+        let core = self.live()?;
+        let endpoints = &core.0.engine.transport.endpoints;
+        (at < endpoints.listens()).then(|| read(endpoints.listen_text(at)))
+    }
+
+    /// `read` handed the endpoint the session joined its group of the config's `row` by, as
+    /// written, under the session's lock; `None` for a row it joined none by, and once the
+    /// session is closed.
+    #[cfg(all(feature = "connectivity", feature = "group"))]
+    pub fn read_group<R>(&self, row: usize, read: impl FnOnce(&str) -> R) -> Option<R> {
+        let core = self.live()?;
+        let endpoint = group::GroupEndpoints::endpoint(&core.0.engine.groups, row);
+        (!endpoint.is_empty()).then(|| read(endpoint))
+    }
+
     /// `read` handed the text of the endpoint the dial role's face is dialled to while its link
     /// is up, whose handshake has completed: one the session's config states, or one its lookup
     /// found, which the walk wrote in the same rows. Lent where the rows hold it, under the

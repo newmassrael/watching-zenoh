@@ -5647,21 +5647,16 @@ unsafe fn place_session(
     let link_rx = pico_link_rx(&policy, limits);
     // The engine takes the id in the form an INIT carries, which the door made it in.
     let zid = request.zid;
-    // The locator pico's one transport is opened on, which its admin space reports as the
-    // transport's link: the listen locator when there is one, a group's included, the first
-    // connect locator otherwise (`vendor/zenoh-pico/src/net/session.c` @
-    // `// First, try to open the optional listen locator.`).
     // The endpoints the config states to dial, read once: the views the engine writes into its
     // rows, as many as the region holds, and the count of every one.
     let mut dial_views: DialViews<'_> = DialViews::new_static();
     let (stated_views, stated_count) =
         stated_dials(dialled_endpoints(stated, listen.is_some()), &mut dial_views);
     let dials_stated = stated_count.count != 0;
+    // Which endpoint pico's one transport is opened on, which its admin space reports as the
+    // transport's link (`crate::admin_space::TransportEnd`).
     #[cfg(feature = "admin-space")]
-    let transport_endpoint = group
-        .or(listen)
-        .or_else(|| stated_views.first().copied())
-        .map(String::from);
+    let transport = crate::admin_space::TransportEnd::of(group, listen);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
     #[cfg(feature = "multicast-transport")]
@@ -6069,7 +6064,7 @@ unsafe fn place_session(
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: request.e2e.take(),
                         #[cfg(feature = "admin-space")]
-                        transport_endpoint,
+                        transport,
                     },
                     #[cfg(feature = "multi-thread")]
                     drive_thread,
