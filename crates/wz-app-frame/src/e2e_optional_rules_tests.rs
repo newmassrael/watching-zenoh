@@ -1601,9 +1601,9 @@ const SINK: &str = r#"{
 /// A receiver whose counter is read and not judged, under a header that judges its identifier,
 /// its length and parts of its cell against expected values and bounds the frame's size, is fine
 /// with every intact frame of a stream: the first, the next, the same frame again, a step of any
-/// size, a step back and the wrap from the counter's largest value. Turned red by a receiver that
-/// judges the counter of such a profile, as one whose rules beside the counter turn its judging
-/// back on would.
+/// size, a step back and the wrap from the counter's largest value, under each keying. Turned red
+/// by a receiver that judges the counter of such a profile, as one whose rules beside the counter
+/// turn its judging back on would.
 #[test]
 fn an_unjudged_counter_beside_expected_cell_parts_is_never_an_error() {
     let p = Profile::parse(SINK).expect("valid");
@@ -1616,20 +1616,29 @@ fn an_unjudged_counter_beside_expected_cell_parts_is_never_an_error() {
             .expect("the frame builds")
             .bytes
     };
-    let mut rx =
-        Receiver::new(p.clone(), &values, Keying::Indexed { streams: 1 }, None, 8).expect("made");
-    let mut statuses = Vec::new();
-    for (now, counter) in [0, 1, 1, 3, 6, 10, 11, 0xFFFF, 0].into_iter().enumerate() {
-        let v = rx
-            .receive(0, &frame_at(counter), now as u64)
-            .expect("judged");
-        statuses.push((counter, v.status, v.counter));
-    }
-    for (counter, status, read) in statuses {
-        assert_eq!(
-            (status, read),
-            (Status::Ok, Some(counter)),
-            "the frame of counter {counter}"
-        );
+    let arrival = Keying::Senders {
+        slots: 2,
+        bound: None,
+    };
+    let bound = Keying::Senders {
+        slots: 1,
+        bound: Some(alloc::vec![0x12_3456]),
+    };
+    for keying in [Keying::Indexed { streams: 1 }, arrival, bound] {
+        let mut rx = Receiver::new(p.clone(), &values, keying.clone(), None, 8).expect("made");
+        let mut statuses = Vec::new();
+        for (now, counter) in [0, 1, 1, 3, 6, 10, 11, 0xFFFF, 0].into_iter().enumerate() {
+            let v = rx
+                .receive(0, &frame_at(counter), now as u64)
+                .expect("judged");
+            statuses.push((counter, v.status, v.counter, v.stream));
+        }
+        for (counter, status, read, stream) in statuses {
+            assert_eq!(
+                (status, read, stream),
+                (Status::Ok, Some(counter), Some(0)),
+                "the frame of counter {counter} under {keying:?}"
+            );
+        }
     }
 }
