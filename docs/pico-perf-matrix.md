@@ -264,6 +264,11 @@ loop-driven and carry no spin of the probe's.
 
 ## 3. Running it
 
+Every mode that builds is built with the pinned host C compiler (docs/design/pinned-host-cc.md),
+which `pico-compare.sh` takes from `scripts/lib/pinned_cc.py` before anything is built; a host
+without it is NOT-MEASURED. Readings made before the pin were made with each host's own `cc` and
+are read again under the pinned one before a new reading is judged against them.
+
 On a build host, through `bx`, as the other modes of `pico-compare.sh` are run; pc2 is the host with
 `perf` enabled, should a run want a profile next to it:
 
@@ -419,8 +424,8 @@ bx --command pico-opcount --host <b>
 python3 -I scripts/host-bench/opcount_agree.py target/pico-compare/opcount-last/<a> target/pico-compare/opcount-last/<b>
 ```
 
-Each run leaves its record, `per-op.tsv` and report under `target/pico-compare/opcount-last/<host>/`, which bx
-brings back (`artifacts`), each machine's beside the others'. The whole run directory, its callgrind files and tables, comes back
+Each run leaves its record, `per-op.tsv`, `waits.tsv` (section 3.3) and report under
+`target/pico-compare/opcount-last/<host>/`, which bx brings back (`artifacts`), each machine's beside the others'. The whole run directory, its callgrind files and tables, comes back
 too, under `target/pico-compare/last/opprofile/<host>/` (section 7). `opcount_agree.py` refuses two runs whose settings
 differ (tree, operations, counts, transport, threads, the get's link; exit 2), prints the instrument of each with
 what differs, every cell side by side and W over P in each run, and exits 0 when every cell agrees, 1 when one
@@ -468,6 +473,82 @@ PICO_CMP_PACKAGE_PROFILE=host-peer-ext-admin PICO_CMP_PERF_WORKLOADS=reserve PIC
 
 The Windows runner reads `commit_peak_kib` on its usage line and runs no reserve cell: its probe has no program
 transport, and its plan lists the message workloads alone.
+
+### 3.3 The counts are a ratchet
+
+`deploy/opcount_ratchet.json` holds each count of section 3.1 of wz's (the put, the get and the queryable that
+answers it, the four declarations, the open and the paced loop), its waits taken out, to the least it was read at, with
+the commit of that reading and its instrument, and one wait beside them. zenoh-pico's figures are not in it: the gap
+to them is a goal (section 7), and a goal says nothing when a figure that was already short of it grows. `scripts/lib/opcount_ratchet.py` reads a run against it:
+
+```sh
+bx --command pico-opcount          # leaves the run in target/pico-compare/opcount-last/<host>/
+python3 scripts/lib/opcount_ratchet.py --judge <run>  # 0 held, 1 a cell rose, 3 a cell could not be judged
+python3 scripts/lib/opcount_ratchet.py --write <run>  # a first row, or with --raise a higher one
+```
+
+A row goes down with no person. A lane of main that reads a cell below its row keeps a receipt: the figure, the commit,
+the instrument and the row it was read below. `scripts/land.sh` carries the receipts of main's runs in the commit of a
+round, the landing's filing writes them as rows of `deploy/opcount-ratchet/lowered.json` (`[actions.opcount-file]` of
+`bx.toml`, `scripts/lib/opcount_lowered.py`), and from then on a figure is held to the lower one. Nothing else writes
+that file. A receipt of a run made by hand takes the same road:
+
+```sh
+python3 scripts/lib/opcount_ratchet.py --judge <run> --receipt <file>
+python3 scripts/lib/opcount_lowered.py --pend --base origin/main <file>   # names the file to commit
+```
+
+A cell above its row past the tolerance of section 3.1 is red. One inside it leaves the row where it was, so a drift
+of several landings is held against the figure it began at. A row goes up only by a person's
+commit, `--write --raise CELL --reason WHY --owner ID`, the owner an open debt of the store's inventory or a step of
+`deploy/size-steps/register`, and `--check` refuses a change whose table holds a higher figure than the one it began
+from without that. A raise is a new row, so it ends the lowered one, and a receipt read below the old row does not undo
+it.
+
+A figure holds only beside one of the same instrument (valgrind, its CPUID, the C library, the compilers, the probes,
+`pico-compare.sh` and the run's settings), and a run of this tree alone under another is not judged. The pair is:
+
+```sh
+bash scripts/pico-compare.sh opcount-pair <commit> get     # arm B, the library of <commit>, and W, this tree's
+bash scripts/opcount-ratchet.sh get                        # the pairs the rows of a lane need, read and judged
+```
+
+`opcount-pair` checks the commit out, builds its library as that tree builds its release, and reads both libraries in
+one run under the same programs with the instrument at hand; zenoh-pico is not run. Each cell is then judged against
+what that run read of its row's commit. `opcount-ratchet.sh` is one lane: `get`, `send` (the put and the paced loop) or
+`declare` (the declarations and the open). A row written from a pair of another instrument says what that instrument
+read at the commit of the row before it (`reread`), so the higher number of another machine is no raise and a raise
+hidden behind one is found.
+
+**The waits are taken out.** A session's read task waits for its link at most `Z_CONFIG_SOCKET_TIMEOUT` (100 ms) at a
+time, so how often it waited is how long its process lived and how the host scheduled it. `40868c0eee` and
+`33a29f80fb` have one library source, and a pair of them on a shared host on 2026-12-13 read the get 10.1 Ir apart, two
+thirds of the tolerance: one arm's 200-get run had waited 300 times and the other's 274. So the figure held is the
+instructions of an operation outside the wait, which `scripts/lib/opcount_waits.py` reads from the same callgrind
+files (`waits.tsv`), and what is taken out is kept beside it: `none/wait`, the instructions of one wait, is a cell like
+the others, and each row's `waits`, how many an operation made, is read and judged by nothing. Read again so, the
+files of that pair and of a third run of the same source on another machine are
+
+| cell | line, B and W, and the other machine | outside the waits | apart |
+|---|---|---|---|
+| `get/op` | 15,127.2 15,137.3 15,134.1 | 14,840.6 14,843.8 14,841.4 | 3.2 (0.02%) |
+| `get/peer` | 13,737.6 13,741.3 13,740.5 | 13,398.0 13,397.6 13,397.1 | 0.8 (0.006%) |
+
+What is left of the get is the turn the read task makes after a wait that found nothing, some 200 instructions, which
+callgrind counts in one function with the turns that found a message, so no count of calls tells it apart. The runs are
+paced to have as many of them instead: 200 gets in 20 s is one every 100 ms, as long as the wait, so a wait ended by its
+time or by the answer as the host had it. The smaller count is 400 for that. A run whose waits are a fixed number was
+weighed and is not what is done: the read task is the library's own thread and waits by the clock, its keep-alives too,
+and the release's library takes neither time from a program (`config-document` is not in its preset), so the library
+counted would have been another than the one that ships.
+
+Of the cells other than the get no pair of one source has been read, so the tolerance is not shown to be wider than
+the noise of a shared host there. `declare-recv` has 64 operations between its counts, where 370 instructions more in
+one run are the whole of it.
+
+The three are Layers Irg, Irs and Ird of `scripts/run-ci.sh`. They gate no landing: the change run of
+`nightly.yml` (job `pico-opcount`) asks them at each commit of main whose key moved, and keeps the runs and the
+receipts.
 
 ## 4. Reading a run
 
@@ -931,7 +1012,7 @@ with `since`, unnamed. A landing that changes a board's instrument begins it ane
 
 **Goals.** Every figure a measurement read is a row of a board with its baseline, its target and, while it
 falls short, the id of the recorded item that pays the gap (`deploy/perf_goals.json`): an open debt of the
-store's inventory or a step of `deploy/size_register.toml`. A board judged by a table of its own (the
+store's inventory or a step of `deploy/size-steps/register`. A board judged by a table of its own (the
 ceilings of section 5, the MCU, AP and engine swap tables) names that table, whose rows carry their owners: a
 held row its `debt`, an engine swap's cell the debt its `loses` mark is filed under. `perf_landings.py
 --check` refuses a goal or a row short of its target (a table's: of a WIN; a tie is none) with no owner, or

@@ -457,6 +457,10 @@ struct NetState {
     withheld: BTreeSet<SocketAddr>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
+    /// Each datagram sent since `Sim::time_datagrams`: the clock when it was sent, where to, and
+    /// its first byte, the header of the transport message it begins with.
+    #[cfg(feature = "fragment-pacing")]
+    timed: Option<Vec<(u64, SocketAddr, u8)>>,
     /// The peers whose withheld room takes one write more (`room_for_one_write`).
     one_write: BTreeSet<SocketAddr>,
     /// The peers whose withheld room is given once the clock reaches the time beside each, not
@@ -1086,6 +1090,13 @@ impl Net {
         let mut state = self.state();
         state.moves += 1;
         *state.addressed.entry(to).or_default() += 1;
+        #[cfg(feature = "fragment-pacing")]
+        {
+            let now_us = state.clock.now_us();
+            if let Some(timed) = state.timed.as_mut() {
+                timed.push((now_us, to, bytes.first().copied().unwrap_or(0)));
+            }
+        }
         let (lost, ahead) = match state.disorder.as_mut() {
             Some(draws) => (
                 splitmix(draws).is_multiple_of(LOSS_IN),
@@ -2260,6 +2271,17 @@ impl DatagramSocket for SimUdpSocket {
 
     fn address_in_use(error: &AddressHeld) -> bool {
         *error == AddressHeld
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    const HOLDS: bool = true;
+
+    // A host's hold sleeps its thread; the world's spends its clock by the whole hold, as a
+    // sleep of the whole bound does.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        self.net.spend_us(timeout_us);
+        (true, timeout_us)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -4163,6 +4185,26 @@ impl Sim {
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);
+    }
+
+    /// From now on note the time and the first byte of each datagram sent ([`Self::timed_to`]).
+    #[cfg(feature = "fragment-pacing")]
+    pub(super) fn time_datagrams(&self) {
+        self.net.state().timed = Some(Vec::new());
+    }
+
+    /// The clock and the first byte of each datagram sent to `at` since
+    /// [`Self::time_datagrams`], in the order they were sent.
+    #[cfg(feature = "fragment-pacing")]
+    pub(super) fn timed_to(&self, at: SocketAddr) -> Vec<(u64, u8)> {
+        self.net
+            .state()
+            .timed
+            .iter()
+            .flatten()
+            .filter(|(_, to, _)| *to == at)
+            .map(|&(sent_us, _, header)| (sent_us, header))
+            .collect()
     }
 
     /// The datagrams sent to `at` since the simulation began, whether or not anything was bound

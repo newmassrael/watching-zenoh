@@ -1,0 +1,7 @@
+title = "a declaration crosses two layers: the door hands the ask the row keeps"
+design = "docs/design/sessions-remainder.md"
+section = "4f"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "u-lane"
+measured = ["pico-client-coop-nostd=+698", "pico-api-coop-nostd=+714"]

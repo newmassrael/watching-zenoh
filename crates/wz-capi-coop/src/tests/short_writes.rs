@@ -34,9 +34,7 @@ use std::net::{IpAddr, Ipv4Addr};
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{BatchStep, SessionDrive, WireKey};
-#[cfg(all(feature = "listen", feature = "connectivity"))]
-use wz_capi_port::{EntityOrder, SubscriberSink};
+use wz_capi_port::{BatchStep, EntityOrder, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limits::SessionLimits;
 #[cfg(all(feature = "listen", feature = "connectivity"))]
@@ -46,7 +44,6 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
-#[cfg(all(feature = "listen", feature = "connectivity"))]
 use wz_session_core::sink::SampleRef;
 use wz_session_core::tx_deadline::PushDeadline;
 use wz_session_core::tx_ring::RING_RECORDS;
@@ -324,6 +321,82 @@ fn assert_the_waits(sim: &Sim, puts: &Cut, cut: usize) {
         "(cut {cut}) the blocking put took {} us of the clock, not what its peer took to read again",
         puts.last_took_us
     );
+}
+
+/// A subscriber declared while the stream holds part of a put's frame is declared, and its peer
+/// reads the put whole and the declaration behind it once the stream takes bytes again. The call
+/// waits for that where the session keeps nothing of what its peers were told, and otherwise for
+/// nothing, the link's ring having a place behind the put. CONTROLS: the cut took part of a frame
+/// longer than it, and the peer of a call that did not wait had heard neither before. Turned red
+/// by a declaration written into the rest of the frame, by one lost for want of room
+/// (`Replays::tell_owed`), or by one that ends the link it finds full.
+#[test]
+fn a_declaration_behind_a_cut_put_follows_it_whole() {
+    each_seed(|seed| {
+        for cut in CUTS {
+            let sim = Sim::new(seed);
+            let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+            let publisher = publisher(&sim);
+            sim.rest(&publisher);
+            sim.cut_the_next_write(STAND_IN_AT, cut);
+            let torn = payload(4, 0, PAYLOAD);
+            publisher
+                .publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &torn,
+                    &put(CongestionControl::Block),
+                )
+                .expect("a blocking put whose frame the stream took in part is sent");
+            let reads_again = sim.clock().now_us()
+                + if cfg!(wz_told_at_once) {
+                    READS_AGAIN_US
+                } else {
+                    0
+                };
+            if cfg!(wz_told_at_once) {
+                sim.room_again_at(STAND_IN_AT, reads_again);
+            }
+            publisher
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("a session with ids left declares");
+            assert_eq!(
+                sim.clock().now_us(),
+                reads_again,
+                "(cut {cut}) when the declaration returned"
+            );
+            assert_one_write_cut(&sim, cut);
+            if !cfg!(wz_told_at_once) {
+                assert_heard(&heard(&peer), &[], "CONTROL: the stream holds the put");
+                assert!(
+                    peer.seen(|seen| seen.subscribers.is_empty()),
+                    "CONTROL: the stream holds the declaration"
+                );
+            }
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&publisher);
+            assert_heard(
+                &heard(&peer),
+                std::slice::from_ref(&torn),
+                "the peer hears the put whole",
+            );
+            assert_eq!(
+                peer.seen(|seen| seen.subscribers.len()),
+                1,
+                "(cut {cut}) the peer is told the subscriber once"
+            );
+            assert!(!peer.ended(), "(cut {cut}) the peer's session ended");
+            assert_eq!(publisher.faces_up(), 1, "(cut {cut}) the link is down");
+        }
+    });
 }
 
 /// A peer's frame the stream takes in part, wherever the write is cut (inside the batch's length,

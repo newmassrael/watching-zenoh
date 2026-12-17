@@ -1,0 +1,16 @@
+{
+ "about": "The host C and C++ compiler that the core and each repository that pins it build and measure with on x86-64 Linux: GCC 13.3.0 (C and C++) with binutils 2.42 (as, ld), built from the GNU source releases into one prefix, so the compiler finds its own assembler and linker. GNU m4 1.4.19, which gmp's configure runs, is built from its release for the build alone and is no part of the prefix, so no tool the build runs is the machine's but the compiler it is built with, make and the unpackers. These are the releases the core measured with before it pinned them (Ubuntu 24.04's gcc 13.3.0 and binutils 2.42); Ubuntu's patches and its configured defaults are not applied, and what a build needs of hardening and code generation its own build definition says. The C library and the kernel headers are the machine's, and a verdict's key holds their versions. The signatures of the GCC release (key D3A93CAD751C2AF4F8C7AD516C35B99309B5FA62) and the binutils release (key 3A24BC1E8FB409FA9F14371813FCEF89DD9E3C4F) were verified against the GNU keyring, and the four libraries against GCC 13.3.0's contrib/prerequisites.sha512, when these digests were taken (2026-12-11); the signature of the m4 release (key 71C2CC22B1C4602927D2F3AAA7A16B4A2527436A) against the GNU keyring when its digest was taken (2026-12-12). The recipe is the core's; a repository that pins the compiler holds the same bytes at the same path, so that bx's tool store, which keys an install by its recipe, builds it once a machine.",
+ "version": "13.3.0",
+ "home": ".local/gcc",
+ "program": "cc",
+ "says": "cc (GCC) {version}",
+ "sources": [
+  {"name": "m4", "version": "1.4.19", "url": "https://ftp.gnu.org/gnu/m4/m4-1.4.19.tar.xz", "sha256": "63aede5c6d33b6d9b13511cd0be2cac046f2e70fd0a07aa9573a04a82783af96", "into": "m4"},
+  {"name": "gcc", "version": "13.3.0", "url": "https://ftp.gnu.org/gnu/gcc/gcc-13.3.0/gcc-13.3.0.tar.xz", "sha256": "0845e9621c9543a13f484e94584a49ffc0129970e9914624235fc1d061a0c083", "into": "gcc"},
+  {"name": "gmp", "version": "6.2.1", "url": "https://gcc.gnu.org/pub/gcc/infrastructure/gmp-6.2.1.tar.bz2", "sha256": "eae9326beb4158c386e39a356818031bd28f3124cf915f8c5b1dc4c7a36b4d7c", "into": "gcc/gmp"},
+  {"name": "mpfr", "version": "4.1.0", "url": "https://gcc.gnu.org/pub/gcc/infrastructure/mpfr-4.1.0.tar.bz2", "sha256": "feced2d430dd5a97805fa289fed3fc8ff2b094c02d05287fd6133e7f1f0ec926", "into": "gcc/mpfr"},
+  {"name": "mpc", "version": "1.2.1", "url": "https://gcc.gnu.org/pub/gcc/infrastructure/mpc-1.2.1.tar.gz", "sha256": "17503d2c395dfcf106b622dc142683c1199431d095367c6aacba6eec30340459", "into": "gcc/mpc"},
+  {"name": "isl", "version": "0.24", "url": "https://gcc.gnu.org/pub/gcc/infrastructure/isl-0.24.tar.bz2", "sha256": "fcf78dd9656c10eb8cf9fbd5f59a0b6b01386205fe1934b3b287a0a1898145c0", "into": "gcc/isl"},
+  {"name": "binutils", "version": "2.42", "url": "https://ftp.gnu.org/gnu/binutils/binutils-2.42.tar.xz", "sha256": "f6e4d41fd5fc778b06b7891457b3620da5ecea1006c6a4a41ae998109f85a800", "into": "binutils"}
+ ]
+}

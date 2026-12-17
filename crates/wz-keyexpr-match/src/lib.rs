@@ -1321,7 +1321,7 @@ mod tests {
                         }
                         if star_star || take {
                             if pe < pn {
-                                ps = sce_forge_runtime::algorithm::proven::add::<u32>(pe, 1);
+                                ps = sce_forge_runtime::algorithm::proven::u32::add(pe, 1);
                                 pe = keyexpr_chunk_end::keyexpr_chunk_end(p, ps);
                                 if ps == pe {
                                     return 0;
@@ -1342,7 +1342,7 @@ mod tests {
                         }
                         if take {
                             if te < tn {
-                                t_next = sce_forge_runtime::algorithm::proven::add::<u32>(te, 1);
+                                t_next = sce_forge_runtime::algorithm::proven::u32::add(te, 1);
                             } else {
                                 t_more = false;
                             }
@@ -1357,7 +1357,7 @@ mod tests {
                             return 0;
                         }
                         if fe < tn {
-                            frame_ts = sce_forge_runtime::algorithm::proven::add::<u32>(fe, 1);
+                            frame_ts = sce_forge_runtime::algorithm::proven::u32::add(fe, 1);
                             t_next = frame_ts;
                         } else {
                             t_more = false;
@@ -1383,7 +1383,7 @@ mod tests {
                         return 0;
                     }
                     if pe < pn {
-                        ps = sce_forge_runtime::algorithm::proven::add::<u32>(pe, 1);
+                        ps = sce_forge_runtime::algorithm::proven::u32::add(pe, 1);
                         pe = keyexpr_chunk_end::keyexpr_chunk_end(p, ps);
                         if ps == pe {
                             return 0;
@@ -1425,18 +1425,15 @@ mod tests {
                     if m >= 63 {
                         return false;
                     }
-                    m = sce_forge_runtime::algorithm::proven::add::<u32>(m, 1);
+                    m = sce_forge_runtime::algorithm::proven::u32::add(m, 1);
                     if col_star && keyexpr_chunk_kind::keyexpr_chunk_kind(c, cs0, ce0) == 2 {
-                        let below0: u32 = sce_forge_runtime::algorithm::proven::sub::<u32>(m, 1);
-                        if sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, below0) & 1
-                            == 1
-                        {
-                            prev =
-                                prev | sce_forge_runtime::algorithm::proven::shl::<u64, _>(1u64, m);
+                        let below0: u32 = sce_forge_runtime::algorithm::proven::u32::sub(m, 1);
+                        if sce_forge_runtime::algorithm::proven::u64::shr(prev, below0) & 1 == 1 {
+                            prev = prev | sce_forge_runtime::algorithm::proven::u64::shl(1u64, m);
                         }
                     }
                     if ce0 < cn {
-                        cs0 = sce_forge_runtime::algorithm::proven::add::<u32>(ce0, 1);
+                        cs0 = sce_forge_runtime::algorithm::proven::u32::add(ce0, 1);
                     } else {
                         more0 = false;
                     }
@@ -1456,13 +1453,13 @@ mod tests {
                     while cmore && j < 63 {
                         let ce: u32 = keyexpr_chunk_end::keyexpr_chunk_end(c, cs);
                         let ckind: u8 = keyexpr_chunk_kind::keyexpr_chunk_kind(c, cs, ce);
-                        let jb: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(j, 1);
+                        let jb: u32 = sce_forge_runtime::algorithm::proven::u32::add(j, 1);
                         let up: bool =
-                            sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, jb) & 1 == 1;
+                            sce_forge_runtime::algorithm::proven::u64::shr(prev, jb) & 1 == 1;
                         let left: bool =
-                            sce_forge_runtime::algorithm::proven::shr::<u64, _>(cur, j) & 1 == 1;
+                            sce_forge_runtime::algorithm::proven::u64::shr(cur, j) & 1 == 1;
                         let diag: bool =
-                            sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, j) & 1 == 1;
+                            sce_forge_runtime::algorithm::proven::u64::shr(prev, j) & 1 == 1;
                         let mut v: bool = false;
                         if row_star && rkind == 2 {
                             v = up || ckind != 3 && left;
@@ -1511,24 +1508,23 @@ mod tests {
                             }
                         }
                         if v {
-                            cur =
-                                cur | sce_forge_runtime::algorithm::proven::shl::<u64, _>(1u64, jb);
+                            cur = cur | sce_forge_runtime::algorithm::proven::u64::shl(1u64, jb);
                         }
                         j = jb;
                         if ce < cn {
-                            cs = sce_forge_runtime::algorithm::proven::add::<u32>(ce, 1);
+                            cs = sce_forge_runtime::algorithm::proven::u32::add(ce, 1);
                         } else {
                             cmore = false;
                         }
                     }
                     prev = cur;
                     if re < rn {
-                        rs = sce_forge_runtime::algorithm::proven::add::<u32>(re, 1);
+                        rs = sce_forge_runtime::algorithm::proven::u32::add(re, 1);
                     } else {
                         rmore = false;
                     }
                 }
-                return sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, m) & 1 == 1;
+                return sce_forge_runtime::algorithm::proven::u64::shr(prev, m) & 1 == 1;
             }
         }
 
@@ -1566,20 +1562,20 @@ mod tests {
                 if keyexpr_range_equal::keyexpr_range_equal(a, a_start, a_end, b, b_start, b_end) {
                     return true;
                 }
-                if sce_forge_runtime::algorithm::proven::at(&a, a_start) == 64
-                    || sce_forge_runtime::algorithm::proven::at(&b, b_start) == 64
+                if sce_forge_runtime::algorithm::proven::at(&a, i128::from(a_start)) == 64
+                    || sce_forge_runtime::algorithm::proven::at(&b, i128::from(b_start)) == 64
                 {
                     return false;
                 }
                 if wild_single {
-                    let a_next: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(a_start, 1);
-                    let b_next: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(b_start, 1);
-                    if sce_forge_runtime::algorithm::proven::at(&a, a_start) == 42
+                    let a_next: u32 = sce_forge_runtime::algorithm::proven::u32::add(a_start, 1);
+                    let b_next: u32 = sce_forge_runtime::algorithm::proven::u32::add(b_start, 1);
+                    if sce_forge_runtime::algorithm::proven::at(&a, i128::from(a_start)) == 42
                         && a_next == a_end
                     {
                         return true;
                     }
-                    if sce_forge_runtime::algorithm::proven::at(&b, b_start) == 42
+                    if sce_forge_runtime::algorithm::proven::at(&b, i128::from(b_start)) == 42
                         && b_next == b_end
                     {
                         return true;
@@ -1608,18 +1604,18 @@ mod tests {
                 let mut a_seen: bool = false;
                 let mut ai: u32 = a_start;
                 while ai < a_end {
-                    let ai1: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(ai, 1);
+                    let ai1: u32 = sce_forge_runtime::algorithm::proven::u32::add(ai, 1);
                     let mut a_step: u32 = ai1;
                     if ai1 < a_end {
-                        if sce_forge_runtime::algorithm::proven::at(&a, ai) == 36
-                            && sce_forge_runtime::algorithm::proven::at(&a, ai1) == 42
+                        if sce_forge_runtime::algorithm::proven::at(&a, i128::from(ai)) == 36
+                            && sce_forge_runtime::algorithm::proven::at(&a, i128::from(ai1)) == 42
                         {
                             if !a_seen {
                                 a_lead_end = ai;
                                 a_seen = true;
                             }
-                            a_trail = sce_forge_runtime::algorithm::proven::add::<u32>(ai1, 1);
-                            a_step = sce_forge_runtime::algorithm::proven::add::<u32>(ai1, 1);
+                            a_trail = sce_forge_runtime::algorithm::proven::u32::add(ai1, 1);
+                            a_step = sce_forge_runtime::algorithm::proven::u32::add(ai1, 1);
                         }
                     }
                     ai = a_step;
@@ -1629,18 +1625,18 @@ mod tests {
                 let mut b_seen: bool = false;
                 let mut bi: u32 = b_start;
                 while bi < b_end {
-                    let bi1: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(bi, 1);
+                    let bi1: u32 = sce_forge_runtime::algorithm::proven::u32::add(bi, 1);
                     let mut b_step: u32 = bi1;
                     if bi1 < b_end {
-                        if sce_forge_runtime::algorithm::proven::at(&b, bi) == 36
-                            && sce_forge_runtime::algorithm::proven::at(&b, bi1) == 42
+                        if sce_forge_runtime::algorithm::proven::at(&b, i128::from(bi)) == 36
+                            && sce_forge_runtime::algorithm::proven::at(&b, i128::from(bi1)) == 42
                         {
                             if !b_seen {
                                 b_lead_end = bi;
                                 b_seen = true;
                             }
-                            b_trail = sce_forge_runtime::algorithm::proven::add::<u32>(bi1, 1);
-                            b_step = sce_forge_runtime::algorithm::proven::add::<u32>(bi1, 1);
+                            b_trail = sce_forge_runtime::algorithm::proven::u32::add(bi1, 1);
+                            b_step = sce_forge_runtime::algorithm::proven::u32::add(bi1, 1);
                         }
                     }
                     bi = b_step;
@@ -1651,27 +1647,27 @@ mod tests {
                     if la >= a_end || lb >= b_end {
                         return false;
                     }
-                    if sce_forge_runtime::algorithm::proven::at(&a, la)
-                        != sce_forge_runtime::algorithm::proven::at(&b, lb)
+                    if sce_forge_runtime::algorithm::proven::at(&a, i128::from(la))
+                        != sce_forge_runtime::algorithm::proven::at(&b, i128::from(lb))
                     {
                         return false;
                     }
-                    la = sce_forge_runtime::algorithm::proven::add::<u32>(la, 1);
-                    lb = sce_forge_runtime::algorithm::proven::add::<u32>(lb, 1);
+                    la = sce_forge_runtime::algorithm::proven::u32::add(la, 1);
+                    lb = sce_forge_runtime::algorithm::proven::u32::add(lb, 1);
                 }
                 let mut ts_a: u32 = a_trail;
                 while ts_a < a_end {
                     if keyexpr_range_equal::keyexpr_range_equal(a, ts_a, a_end, b, b_trail, b_end) {
                         return true;
                     }
-                    ts_a = sce_forge_runtime::algorithm::proven::add::<u32>(ts_a, 1);
+                    ts_a = sce_forge_runtime::algorithm::proven::u32::add(ts_a, 1);
                 }
                 let mut ts_b: u32 = b_trail;
                 while ts_b < b_end {
                     if keyexpr_range_equal::keyexpr_range_equal(b, ts_b, b_end, a, a_trail, a_end) {
                         return true;
                     }
-                    ts_b = sce_forge_runtime::algorithm::proven::add::<u32>(ts_b, 1);
+                    ts_b = sce_forge_runtime::algorithm::proven::u32::add(ts_b, 1);
                 }
                 return a_trail >= a_end || b_trail >= b_end;
             }
@@ -1706,20 +1702,20 @@ mod tests {
                 if a_start >= a_end || b_start >= b_end {
                     return false;
                 }
-                if sce_forge_runtime::algorithm::proven::at(&a, a_start) == 64
-                    || sce_forge_runtime::algorithm::proven::at(&b, b_start) == 64
+                if sce_forge_runtime::algorithm::proven::at(&a, i128::from(a_start)) == 64
+                    || sce_forge_runtime::algorithm::proven::at(&b, i128::from(b_start)) == 64
                 {
                     return false;
                 }
                 if wild_single {
-                    let a_next: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(a_start, 1);
-                    let b_next: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(b_start, 1);
-                    if sce_forge_runtime::algorithm::proven::at(&a, a_start) == 42
+                    let a_next: u32 = sce_forge_runtime::algorithm::proven::u32::add(a_start, 1);
+                    let b_next: u32 = sce_forge_runtime::algorithm::proven::u32::add(b_start, 1);
+                    if sce_forge_runtime::algorithm::proven::at(&a, i128::from(a_start)) == 42
                         && a_next == a_end
                     {
                         return true;
                     }
-                    if sce_forge_runtime::algorithm::proven::at(&b, b_start) == 42
+                    if sce_forge_runtime::algorithm::proven::at(&b, i128::from(b_start)) == 42
                         && b_next == b_end
                     {
                         return false;
@@ -1762,12 +1758,12 @@ mod tests {
                     return true;
                 }
                 if p_start < p_end {
-                    if sce_forge_runtime::algorithm::proven::at(&p, p_start) == 64 {
+                    if sce_forge_runtime::algorithm::proven::at(&p, i128::from(p_start)) == 64 {
                         return false;
                     }
                 }
                 if t_start < t_end {
-                    if sce_forge_runtime::algorithm::proven::at(&t, t_start) == 64 {
+                    if sce_forge_runtime::algorithm::proven::at(&t, i128::from(t_start)) == 64 {
                         return false;
                     }
                 }

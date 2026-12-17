@@ -1095,9 +1095,10 @@ impl StreamSocket for AppStreamSocket {
         match (read, end) {
             (StreamRead::Bytes(n), _) => Ok(Some(n)),
             (StreamRead::Empty, _) => Ok(None),
-            // The peer's close is the stream's own end, read as a socket's is.
-            (StreamRead::End, None | Some(LostCause::PeerClosed)) => Ok(Some(0)),
-            // Any other end is a failure with the cause the end was told as.
+            // The session's own close is the stream's own end, read as a socket's is.
+            (StreamRead::End, None) => Ok(Some(0)),
+            // An end the program's stack told is a failure with the cause it was told as, which
+            // owes the peer nothing over a link that takes no more bytes.
             (StreamRead::End, Some(cause)) => Err(AppLinkError::Ended(cause)),
         }
     }
@@ -1831,6 +1832,16 @@ where
 
     type Waits = AppWaits;
 
+    // The program's datagram socket holds no sender (`AppDatagramSocket::hold_for` is the
+    // provided one).
+    #[cfg(feature = "fragment-pacing")]
+    const DATAGRAMS_HOLD: bool = <AppDatagramSocket as DatagramSocket>::HOLDS;
+
+    // Nor does the program's group transport (`AppGroupTransport`'s `hold_for` is the provided
+    // one).
+    #[cfg(feature = "fragment-pacing")]
+    const GROUPS_HOLD: bool = false;
+
     fn waits(&self) -> AppWaits {
         self.waits.clone()
     }
@@ -2437,6 +2448,7 @@ mod tests {
 
     #[test]
     fn a_stream_reads_what_the_program_hands_in_and_ends_when_it_closes() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
         let (_script, transport) = transport();
         let stream = AppStreamSocket::dial(
             &session(&transport, 64),
@@ -2454,8 +2466,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             stream.try_read(&mut buf),
-            Ok(Some(0)),
-            "the end of the stream"
+            Err(AppLinkError::Ended(LostCause::Stated(LinkCause::new(
+                LinkCauseKind::ClosedByPeer,
+                0
+            )))),
+            "the end of the stream, as the program's stack told it"
         );
     }
 
@@ -2523,7 +2538,8 @@ mod tests {
 
     /// Each reach of a stream that meets its end tells the cause the event that ended the link
     /// decided, whichever reach meets it first: the program's close and a send it answered closed
-    /// as the peer's close, a send it failed as a failure with no number, a failure it stated as
+    /// of the peer's close's kind, a send it failed as a failure with no number, each told as its
+    /// stack's statement, a failure it stated as
     /// its cause, each with the write first and with the read first. The write first after the
     /// program's close is the order a session's link lost the peer's close in. Turned red by a
     /// write that tells its own failure in place of the end's cause (`Held::ended` not reached),
@@ -2532,10 +2548,12 @@ mod tests {
     fn each_reach_of_a_stream_tells_the_cause_its_end_was_decided_by() {
         use wz_session_core::link::{LinkCause, LinkCauseKind};
         let reset = LinkCause::new(LinkCauseKind::Reset, 104);
+        let peers = LostCause::Stated(LinkCause::new(LinkCauseKind::ClosedByPeer, 0));
+        let unnumbered = LostCause::Stated(LinkCause::new(LinkCauseKind::Other, 0));
         for (end, told) in [
-            (StreamEnd::Close, LostCause::PeerClosed),
-            (StreamEnd::Send(ProgramSend::Closed), LostCause::PeerClosed),
-            (StreamEnd::Send(ProgramSend::Failed), LostCause::OsError(0)),
+            (StreamEnd::Close, peers),
+            (StreamEnd::Send(ProgramSend::Closed), peers),
+            (StreamEnd::Send(ProgramSend::Failed), unnumbered),
             (StreamEnd::Failed(reset), LostCause::Stated(reset)),
         ] {
             for write_first in [true, false] {
@@ -2738,7 +2756,8 @@ mod tests {
     }
 
     /// A datagram link the program ends reads what it queued, then ends: with the cause the
-    /// program said, else as the peer's close, which is what the link's loss is told as. Turned
+    /// program said, else as its stack's statement of the peer's close's kind, which is what the
+    /// link's loss is told as. Turned
     /// red by an end read with no cause although one was said, or a send failure read as an end.
     #[test]
     fn a_datagram_link_the_program_ends_ends_with_the_cause_it_said() {
@@ -2767,7 +2786,8 @@ mod tests {
                 "queued first"
             );
             let end = socket.try_recv(&mut buf).expect_err("the link's end");
-            let told = stated.map_or(LostCause::PeerClosed, LostCause::Stated);
+            let told =
+                LostCause::Stated(stated.unwrap_or(LinkCause::new(LinkCauseKind::ClosedByPeer, 0)));
             assert_eq!(AppDatagramSocket::lost_cause_of(&end), Some(told));
         }
         assert_eq!(
@@ -3157,8 +3177,11 @@ mod tests {
         assert!(late.poll().is_none(), "a dial answers once");
         assert_eq!(
             transport.with(|table| table.end_cause(handle)),
-            Some(LostCause::PeerClosed),
-            "its link ended by the peer's close"
+            Some(LostCause::Stated(wz_session_core::link::LinkCause::new(
+                wz_session_core::link::LinkCauseKind::ClosedByPeer,
+                0
+            ))),
+            "its link ended by the peer's close, as the program's stack told it"
         );
 
         let mut refused = links

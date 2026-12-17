@@ -54,6 +54,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$ROOT/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$ROOT" || exit 2
+# shellcheck source=scripts/lib/base-checkout.sh
+source "$ROOT/scripts/lib/base-checkout.sh"
 
 say() { echo "kit-size-delta: $*"; }
 refuse() {
@@ -106,10 +108,7 @@ BASE_TREE=""
 # shellcheck disable=SC2329  # called by the EXIT trap below, which shellcheck does not follow
 cleanup() {
     if [[ -n "$BASE_TREE" ]]; then
-        # --force: git refuses to remove a worktree with submodules otherwise, and this one is the
-        # run's own, holding nothing but what the run put there.
-        git -C "$ROOT" worktree remove --force "$BASE_TREE" >/dev/null 2>&1
-        git -C "$ROOT" worktree prune >/dev/null 2>&1
+        base_checkout_remove "$ROOT" "$BASE_TREE"
     fi
     rm -rf -- "$WORK"
 }
@@ -124,54 +123,9 @@ for key in "${KEYS[@]}"; do
         || refuse "'$key' is not an image of this tree's kit lane; scripts/kit-lane.sh images lists: $(tr '\n' ' ' <<<"$HEAD_IMAGES")"
 done
 
-# bring_submodules <tree> <from>: in the base checkout <tree>, every submodule <from> has checked
-# out, at the commit <tree> records, from <from>'s own repository of it; then the submodules inside
-# each, the same way. A copy of that repository is put where git keeps a worktree's submodule
-# (<gitdir>/modules/<name>), and `git submodule update` takes a repository it finds there as its
-# own, so it clones nothing. `git clone --mirror` from a path hard-links the objects.
-bring_submodules() {
-    local tree="$1" from="$2" tree_git kv key path name src dest here
-    local -a entries=()
-    [[ -f "$tree/.gitmodules" ]] || return 0
-    tree_git="$(git -C "$tree" rev-parse --absolute-git-dir)" || return 1
-    mapfile -d '' entries < <(git config -f "$tree/.gitmodules" -z --get-regexp '^submodule\..*\.path$')
-    for kv in ${entries[@]+"${entries[@]}"}; do
-        key="${kv%%$'\n'*}"
-        path="${kv#*$'\n'}"
-        name="${key#submodule.}"
-        name="${name%.path}"
-        # Checked out in <from> when it is its own top level; an uninitialised one is an empty
-        # directory of the superproject, whose top level is the superproject's.
-        [[ -d "$from/$path" ]] || continue
-        here="$(cd "$from/$path" && pwd -P)"
-        [[ "$(git -C "$from/$path" rev-parse --show-toplevel 2>/dev/null)" == "$here" ]] || continue
-        src="$(git -C "$from/$path" rev-parse --absolute-git-dir)" || return 1
-        dest="$tree_git/modules/$name"
-        if [[ ! -e "$dest" ]]; then
-            if ! { git clone -q --mirror -- "$src" "$dest" \
-                && cp -- "$src/config" "$dest/config" \
-                && { git config -f "$dest/config" --unset core.worktree || [[ $? -eq 5 ]]; }; }; then
-                say "the base's $path could not be copied from this checkout's repository of it ($src)" >&2
-                return 1
-            fi
-        fi
-        if ! GIT_TERMINAL_PROMPT=0 git -C "$tree" submodule update --init -q -- "$path" </dev/null; then
-            say "the base's $path could not be checked out at the commit the base records: this checkout's repository of it ($src) may not hold that commit" >&2
-            return 1
-        fi
-        bring_submodules "$tree/$path" "$from/$path" || return 1
-    done
-}
-
 BASE_TREE="$WORK/base"
-if ! git -C "$ROOT" -c core.hooksPath=/dev/null -c submodule.recurse=false \
-    worktree add --detach --quiet "$BASE_TREE" "$BASE_SHA" >"$WORK/base-checkout.log" 2>&1; then
-    say "the base $BASE ($BASE_SHA) could not be checked out:" >&2
-    cat "$WORK/base-checkout.log" >&2
-    exit 1
-fi
-if ! bring_submodules "$BASE_TREE" "$ROOT"; then
-    say "the base $BASE could not be checked out whole: its submodules are not all there" >&2
+if ! base_checkout "$ROOT" "$BASE_SHA" "$BASE_TREE"; then
+    say "the base $BASE ($BASE_SHA) was not had (base-checkout said why above)" >&2
     exit 1
 fi
 # A base whose lane cannot list its images builds none of them; each is then said as absent.

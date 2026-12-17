@@ -11,6 +11,10 @@ const ENGINE_ROWS: &str = "DEP_WZ_CAPI_COOP_ENGINE_ROWS";
 /// of its grammar (`link-quic-datagram`).
 const QUIC_DATAGRAM: &str = "DEP_WZ_SESSION_CORE_QUIC_DATAGRAM";
 
+/// The session core's metadata saying whether the scheme of the DTLS link is a tag of its grammar
+/// (`link-dtls`).
+const DTLS: &str = "DEP_WZ_SESSION_CORE_DTLS";
+
 /// The features with a door that reads a struct the program sized whole (`src/sized_in.rs`,
 /// `read_in`). `publish-retry` is not one: the write doors it opens judge their options and read
 /// them in one body of their own, over the two halves of the same rule.
@@ -52,6 +56,19 @@ fn main() {
     // The conformance digest of this build, read from the configuration it was built with, which
     // `zext_conformance_digest` hands out (`src/conformance.rs`).
     wz_conformance_build::emit("pico");
+    // The features of the build by name, for the test that reads the headers a program of this
+    // build compiles against (`src/owned_rows.rs`): a feature's variable is its name in capitals.
+    let mut features: Vec<String> = std::env::vars()
+        .filter_map(|(name, _)| {
+            let feature = name.strip_prefix("CARGO_FEATURE_")?;
+            Some(feature.to_ascii_lowercase().replace('_', "-"))
+        })
+        .collect();
+    features.sort();
+    println!(
+        "cargo:rustc-env=WZ_CAPI_PICO_FEATURES={}",
+        features.join(",")
+    );
     // The core alone, without the doors of the additional features, which a library of their own
     // carries (`wz-capi-pico-ext`): set by the build of that form on this crate's own compile
     // (`cargo rustc -- --cfg wz_additional_apart`), never by a feature, since it takes doors out.
@@ -96,6 +113,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed={QUIC_DATAGRAM}");
     if std::env::var(QUIC_DATAGRAM).is_ok_and(|named| named == "1") {
         println!("cargo:rustc-cfg=wz_core_quic_datagram");
+    }
+    // The same for the scheme of the DTLS link, which this library's `link-dtls` turns on and
+    // another crate of the graph may.
+    println!("cargo:rustc-check-cfg=cfg(wz_core_dtls)");
+    println!("cargo:rerun-if-env-changed={DTLS}");
+    if std::env::var(DTLS).is_ok_and(|named| named == "1") {
+        println!("cargo:rustc-cfg=wz_core_dtls");
     }
     // Whether the build is one of a sanitizer (`-Zsanitizer=`, the lanes of `scripts/verify.sh`),
     // whose runtime stands its own allocator in front of the C library's and starts before

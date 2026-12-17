@@ -1,0 +1,10 @@
+title = "one thread on one link waits on its link, with no passes"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "4.3"
+status = "folded"
+into = ["ltx-R5"]
+families = ["publish-tx"]
+cases = ["pico-client-coop-nostd"]
+owner = "sized-1210"
+estimate = [1200, 2500]
+after = ["S3-1b"]

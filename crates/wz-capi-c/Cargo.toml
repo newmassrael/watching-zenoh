@@ -146,6 +146,9 @@ default = [
     # `reconnect-pace`, `peer-close-final`).
     "reconnect-pace",
     "peer-close-final",
+    # A get's legs named by the faces that owe them, as zenoh's router ends the queries a closed
+    # face owed (`deploy/wz-config.toml`, `get-legs-by-face`).
+    "get-legs-by-face",
     # Each link's auth identifier and priorities, which zenoh-c's link doors answer
     # (`deploy/wz-config.toml`, `link-accessors`).
     "link-accessors",
@@ -410,6 +413,11 @@ peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
 ]
+# `get-legs-by-face`: a get's row names the faces that owe it a Final, so a face's loss ends its
+# own legs (`wz-capi-coop`'s feature of the same name). On by default, as zenoh's router ends the
+# queries a closed face owed. Off, the get counts its Finals and one whose face went ends at its
+# deadline.
+get-legs-by-face = ["query", "wz-capi-coop?/get-legs-by-face"]
 # The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
 # and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later
 # subscription is announced to it, as zenoh-c's session answers and keeps them: the session's
@@ -673,6 +681,7 @@ switch-doors = [
     "queryable",
     "liveliness",
     "wz-session-core/publish-statements",
+    "wz-session-core/carries-switch-doors",
     "wz-capi-coop?/link-sets",
     "wz-capi-coop?/admission-retry",
     "wz-capi-coop?/publish-target",

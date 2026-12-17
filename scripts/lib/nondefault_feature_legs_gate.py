@@ -186,18 +186,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
     # The session's transport state, which the cooperative engine holds in this runtime
     # (`transport::TransportState`), has no test of its own: each feature below is the engine's
     # feature of the same name, forwarded here, and the engine's legs run the tests that read it.
-    ("wz-runtime-coop", "group"): Exemption(
-        "lane",
-        "the groups a session's transport state holds, which the cooperative engine "
-        "forwards its `group` to; the engine's legs with it run the group tests",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/group"'),
-            (
-                "scripts/lib/nondefault_test_legs.toml",
-                '"wz-capi-coop:tests::group:::65bc6508 group" = ""',
-            ),
-        ),
-    ),
     ("wz-runtime-coop", "queryable"): Exemption(
         "lane",
         "where an answer to a query goes, read off a session's transport state, which "
@@ -260,6 +248,22 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             (
                 "scripts/lib/nondefault_test_legs.toml",
                 '"wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""',
+            ),
+        ),
+    ),
+    # What the session tells a link that paces its own fragments, which the cooperative engine
+    # forwards its `fragment-pacing` to; the engine's leg with it puts a paced session's fragments
+    # on the world's network and reads their times.
+    ("wz-session-core", "fragment-pacing"): Exemption(
+        "lane",
+        "the time a session tells a link that paces its fragments, and the due it folds from "
+        "each, which the cooperative engine forwards its `fragment-pacing` to; the engine's leg "
+        "with it runs the pacing tests on the wire",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-session-core/fragment-pacing"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:*:b95a81a2 fragment-pacing" = ""',
             ),
         ),
     ),

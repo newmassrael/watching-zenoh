@@ -216,6 +216,9 @@ _add("valgrind", "Layer C1cc runs zenoh-c's two leak programs as upstream's CMak
 _add("valgrind", "Layer Zpu plays zenoh-pico's leak script (tests/memory_leak.py), which runs its "
      "programs under valgrind and holds them to its report; a host without it measures nothing "
      "of that case (pico_upstream_programs.py VALGRIND).", ["pico-upstream-linux"])
+_add("valgrind", "Layers Irg, Irs and Ird count the instructions of the pico library's operations under "
+     "its callgrind (scripts/pico-compare.sh opcount-pair), which measures nothing without it.",
+     ["pico-opcount"])
 
 
 # bindgen, which is where libclang is consumed. 25.2 MB of a 32.3 MB job, and
@@ -258,6 +261,8 @@ _add(
         # Layer Zpu's own job: it builds the pico C ABI library for the host, whose preset
         # reaches zenoh-pico-sys (bindgen over pico's headers), as Layer C1p32's does.
         "pico-upstream-linux",
+        # The job of Layers Irg, Irs and Ird: the same library for the host, of two commits.
+        "pico-opcount",
         # R3016 -- Layers B and B2 and the sce-codegen build left
         # `validate-codegen` for this job and took the install line with them.
         "codegen-verify",
@@ -357,6 +362,8 @@ _add(
         "pico-i686",
         # Layer Zpu's own job: the same build as pico-i686's, for the host.
         "pico-upstream-linux",
+        # The job of Layers Irg, Irs and Ird: the same build.
+        "pico-opcount",
         "codegen-verify",
         "formal-models",
         "verdict-legs",
@@ -660,6 +667,8 @@ _add(
         # Layer Zpu's own job: it builds zenoh-pico and Mbed TLS by cmake, whose TLS arm reads
         # `.pc` files with this tool.
         "pico-upstream-linux",
+        # The job of Layers Irg, Irs and Ird: the same two, for the counted programs' headers.
+        "pico-opcount",
         "validate-codegen",
         "codegen-verify",
         # The sce-codegen build of Layer FM's job reaches `libxml`, whose build

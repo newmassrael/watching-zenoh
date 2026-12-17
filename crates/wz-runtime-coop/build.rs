@@ -23,6 +23,18 @@
 
 const WRAP_ACTIONS: &str = "DEP_WZ_SESSION_CORE_WRAP_ACTIONS";
 
+/// Whether a link's transmit ring leaves a batch a window filled for the batches behind it, as
+/// the session core's build script says it (its `wz_link_parks`): read as the cfg of the same
+/// name, under which a stream link leaves such a batch in its ring and writes what the ring
+/// published in one write of its stream. A build whose rings leave nothing for later carries none
+/// of that code; this crate's tests carry it in every build.
+const LINK_PARKS: &str = "DEP_WZ_SESSION_CORE_LINK_PARKS";
+
+/// Whether a link's transmit ring keeps more than one record in this build
+/// (`wz_session_core::tx_ring::RING_RECORDS`): read as the cfg `wz_many_records`, which only
+/// the tests of a write of several records ask.
+const MANY_RECORDS: &str = "DEP_WZ_SESSION_CORE_MANY_RECORDS";
+
 /// The features of this crate an item an engine implements or writes is under, and the metadata
 /// key each is stated as.
 const IMPLEMENTED_ITEMS: [(&str, &str); 4] = [
@@ -57,5 +69,15 @@ fn main() {
     println!("cargo:rerun-if-env-changed={WRAP_ACTIONS}");
     if std::env::var(WRAP_ACTIONS).is_ok_and(|declared| declared == "1") {
         println!("cargo:rustc-cfg=wz_wrap_actions");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_link_parks)");
+    println!("cargo:rerun-if-env-changed={LINK_PARKS}");
+    if std::env::var(LINK_PARKS).is_ok_and(|parks| parks == "1") {
+        println!("cargo:rustc-cfg=wz_link_parks");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_many_records)");
+    println!("cargo:rerun-if-env-changed={MANY_RECORDS}");
+    if std::env::var(MANY_RECORDS).is_ok_and(|many| many == "1") {
+        println!("cargo:rustc-cfg=wz_many_records");
     }
 }

@@ -156,6 +156,7 @@ pub unsafe extern "C" fn z_string_drop(this_: *mut z_moved_string_t) {
         drop z_owned_string_t,
         z_moved_string_t,
         z_internal_string_null,
+        z_internal_string_check,
         z_string_drop,
     );
     let _ = guarded(|| {

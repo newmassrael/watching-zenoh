@@ -102,7 +102,6 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
- "subtle",
 ]
 
 [[package]]
@@ -243,15 +242,6 @@ checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
 dependencies = [
  "hash32",
  "stable_deref_trait",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest",
 ]
 
 [[package]]
@@ -1064,6 +1054,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
  "libc",
+ "sce-forge-runtime",
  "windows-sys 0.61.2",
  "wz-abi-stamp",
  "wz-app-frame",
@@ -1075,6 +1066,8 @@ dependencies = [
  "wz-ext-pubsub",
  "wz-host-sync",
  "wz-node-time",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-router-core",
  "wz-runtime-posix",
@@ -1219,6 +1212,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-package-face"
+version = "0.1.0"
+
+[[package]]
+name = "wz-package-slot"
+version = "0.1.0"
+dependencies = [
+ "wz-package-face",
+]
+
+[[package]]
 name = "wz-platform"
 version = "0.1.0"
 dependencies = [
@@ -1302,7 +1306,6 @@ dependencies = [
  "foldhash",
  "hashbrown 0.15.5",
  "heapless",
- "hmac",
  "keccak",
  "libc",
  "log",
@@ -1315,6 +1318,8 @@ dependencies = [
  "wz-heap",
  "wz-keyexpr-match",
  "wz-link-cause",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-runtime-core",
  "zeroize",

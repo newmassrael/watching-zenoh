@@ -55,6 +55,7 @@ scripts/lib/merge_keeps_parents_gate.py	system	clock,process	its subject is git'
 scripts/lib/message_catalog_map.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/no_allocator_link_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/no_panic_gate.py	system	process	its subject is a library as the pinned compiler links it: the selftest compiles fixture cdylibs with rustc at each panic strategy and reads their call graph through objdump and nm, so what the toolchain emits is what it judges
+scripts/lib/opcount_lowered.py	system	process	its subject is the landing's derive as bx runs it: the selftest runs the filing as a process in a copy that holds only the derive's declared inputs, by hand and as the action, and judges what it filed
 scripts/lib/oracle_pin_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/oracle_store.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/out_source_hash_gate.py	system	process	its subject is a pinned submodule as git holds it: the selftest pins one fixture repository it makes inside another and reads the pinned commit's files through git under a hook's GIT_DIR

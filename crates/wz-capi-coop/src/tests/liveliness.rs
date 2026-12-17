@@ -552,6 +552,52 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
     });
 }
 
+/// The close tells the session's own liveliness subscribers nothing of its tokens' going, on a
+/// session that tells itself its tokens, as zenoh's close takes its liveliness subscribers out
+/// before anything of the session goes (`zenoh/src/api/session.rs` @
+/// `let _liveliness_subscribers = std::mem::take(&mut state.liveliness_subscribers);`): a
+/// subscriber whose row the close's walk reaches after a token's hears no Delete of it. The
+/// CONTROL is the Put the session told the subscriber of the token declared after it. Turned red
+/// by a close that hands the session's own subscribers its tokens' Deletes
+/// (`Session::hand_own_token` in `Session::let_go_of_rows`).
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn the_close_tells_its_own_subscribers_nothing_of_its_tokens() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            liveliness_to_self: Some(crate::LivelinessToSelf),
+            ..sim.config()
+        });
+        let token = |key: &str| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::token(),
+                )
+                .expect("the engine has liveliness")
+                .id
+        };
+        let _first = token("demo/close/first");
+        let (_, live) = subscribe(&engine, "demo/close/**", false);
+        let _second = token("demo/close/second");
+        assert_eq!(
+            *live.lock().unwrap(),
+            vec![put("demo/close/second")],
+            "CONTROL: the session told itself the token declared after the subscriber"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            *live.lock().unwrap(),
+            vec![put("demo/close/second")],
+            "the close told no Delete"
+        );
+    });
+}
+
 /// A history subscriber that undeclares itself from inside its history, in a build whose read
 /// steps its one link itself, is let go of as that call ends, before its declaration returns: no
 /// delivery after the declaration is owed the row. The callback cannot be told its own id before

@@ -88,6 +88,7 @@ use crate::abi::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{keyexpr_str, DeclaredKeyexpr};
+use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::publisher::{zc_locality_default, zc_locality_t};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 
@@ -147,18 +148,20 @@ pub struct ze_querying_subscriber_options_t {
 pub unsafe extern "C" fn ze_publication_cache_options_default(
     this_: *mut ze_publication_cache_options_t,
 ) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        (*this_).queryable_suffix = std::ptr::null();
-        (*this_).queryable_origin = zc_locality_default();
-        (*this_).queryable_complete = false;
-        (*this_).history = 1;
-        (*this_).resources_limit = 0;
-    }
+    unsafe { write_defaults(this_.cast(), &PUBLICATION_CACHE_DEFAULTS) };
 }
+
+/// The defaults [`ze_publication_cache_options_default`] writes: a queryable on the key itself
+/// that answers any origin and is not complete, a history of one and no limit of resources.
+static PUBLICATION_CACHE_DEFAULTS: Defaults =
+    Defaults::of::<ze_publication_cache_options_t>(image!(&[
+        preset!(
+            ze_publication_cache_options_t,
+            queryable_origin: zc_locality_t = crate::publisher::ZC_LOCALITY_ANY
+        ),
+        preset!(ze_publication_cache_options_t, history: usize = 1),
+    ]));
 
 /// Upstream's defaults (`zenoh-c querying_subscriber.rs:74-85`).
 ///
@@ -168,19 +171,32 @@ pub unsafe extern "C" fn ze_publication_cache_options_default(
 pub unsafe extern "C" fn ze_querying_subscriber_options_default(
     this_: *mut ze_querying_subscriber_options_t,
 ) {
-    if this_.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract, and the two nested defaults it delegates.
-    unsafe {
-        (*this_).allowed_origin = zc_locality_default();
-        (*this_).query_selector = std::ptr::null();
-        (*this_).query_target = crate::get::z_query_target_default();
-        (*this_).query_consolidation = crate::get::z_query_consolidation_none();
-        (*this_).query_accept_replies = crate::get::z_reply_keyexpr_default();
-        (*this_).query_timeout_ms = 0;
-    }
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &QUERYING_SUBSCRIBER_DEFAULTS) };
 }
+
+/// The defaults [`ze_querying_subscriber_options_default`] writes: any origin, the key itself as
+/// the selector, a get's default target, no consolidation, a get's default reply keys and the
+/// session's timeout (0).
+static QUERYING_SUBSCRIBER_DEFAULTS: Defaults =
+    Defaults::of::<ze_querying_subscriber_options_t>(image!(&[
+        preset!(
+            ze_querying_subscriber_options_t,
+            allowed_origin: zc_locality_t = crate::publisher::ZC_LOCALITY_ANY
+        ),
+        preset!(
+            ze_querying_subscriber_options_t,
+            query_target: std::ffi::c_int = crate::get::Z_QUERY_TARGET_BEST_MATCHING
+        ),
+        preset!(
+            ze_querying_subscriber_options_t,
+            query_consolidation.mode: std::ffi::c_int = crate::get::Z_CONSOLIDATION_MODE_NONE
+        ),
+        preset!(
+            ze_querying_subscriber_options_t,
+            query_accept_replies: std::ffi::c_int = crate::get::ZC_REPLY_KEYEXPR_MATCHING_QUERY
+        ),
+    ]));
 
 // ── The owned / loaned / moved handles ────────────────────────────────────────
 
@@ -889,6 +905,7 @@ pub unsafe extern "C" fn ze_publication_cache_drop(this_: *mut ze_moved_publicat
         drop ze_owned_publication_cache_t,
         ze_moved_publication_cache_t,
         ze_internal_publication_cache_null,
+        ze_internal_publication_cache_check,
         ze_publication_cache_drop,
     );
     // SAFETY: the caller's contract, delegated.
@@ -1354,6 +1371,7 @@ pub unsafe extern "C" fn ze_querying_subscriber_drop(this_: *mut ze_moved_queryi
         drop ze_owned_querying_subscriber_t,
         ze_moved_querying_subscriber_t,
         ze_internal_querying_subscriber_null,
+        ze_internal_querying_subscriber_check,
         ze_querying_subscriber_drop,
     );
     // SAFETY: the caller's contract, delegated.

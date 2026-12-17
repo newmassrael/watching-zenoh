@@ -94,6 +94,9 @@ pub enum NamedLink {
     /// A QUIC link that carries its frames so.
     #[cfg(feature = "quic")]
     Quic(QuicCarriage),
+    /// A DTLS link.
+    #[cfg(feature = "dtls")]
+    Dtls,
 }
 
 impl NamedLink {
@@ -110,6 +113,9 @@ impl NamedLink {
             // Its TLS handshake is handed the name written, as a `tls/` channel's is.
             #[cfg(feature = "quic")]
             NamedLink::Quic(_) => false,
+            // Its keys are its endpoint's and name no host.
+            #[cfg(feature = "dtls")]
+            NamedLink::Dtls => false,
         }
     }
 
@@ -121,6 +127,8 @@ impl NamedLink {
             NamedLink::Ws => Locator::ws(at),
             #[cfg(feature = "quic")]
             NamedLink::Quic(carriage) => Locator::quic_carrying(at, carriage),
+            #[cfg(feature = "dtls")]
+            NamedLink::Dtls => Locator::dtls(at),
         }
     }
 }
@@ -419,6 +427,11 @@ fn reading(endpoint: &str) -> Reading<'_> {
         // none, so a `#` part is refused (`reads_config`).
         #[cfg(feature = "ws")]
         Scheme::Ws => NamedLink::Ws,
+        // A DTLS link is reached at a socket address as a UDP one is. Its keys are its endpoint's
+        // config, read by the host that opens its sessions and not by this reader, which takes no
+        // `#` part of it (`reads_config`).
+        #[cfg(feature = "dtls")]
+        Scheme::Dtls => NamedLink::Dtls,
         #[cfg(feature = "serial")]
         Scheme::Serial => return Reading::Read(serial_endpoint(endpoint)),
         #[cfg(feature = "unixpipe")]
@@ -499,6 +512,8 @@ fn reads_config(config: &str, link: NamedLink) -> bool {
         NamedLink::Ws => false,
         #[cfg(feature = "quic")]
         NamedLink::Quic(_) => false,
+        #[cfg(feature = "dtls")]
+        NamedLink::Dtls => false,
     }
 }
 
@@ -1797,6 +1812,36 @@ mod tests {
             parse_locator_for("quic/[::1]:7447", false),
             Err(DialRefused::Unsupported)
         );
+    }
+
+    /// A `dtls/` locator is read at a socket address, writes back a text that reads to it again,
+    /// and is no IP locator; a config part, whose keys are the host's that opens the sessions and
+    /// which it takes off before the engine reads the text, is refused here, as a dial to port 0
+    /// is. Turned red by a `dtls/` text read as `udp/`, or by a reader that opens a link with a
+    /// config part it does not read.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn a_dtls_locator_is_read_at_its_address_and_written_back() {
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let read = parse_locator("dtls/127.0.0.1:7447");
+        std::assert_eq!(read, Ok(Locator::dtls(at)));
+        let read = read.expect("a dtls locator");
+        std::assert_eq!(read.text().finish(), Ok("dtls/127.0.0.1:7447"));
+        std::assert_eq!(read.as_ip(), None);
+        std::assert_eq!(read.kind(), crate::session_drive::LocatorKind::Dtls);
+        std::assert_eq!(
+            parse_listen_locator("dtls/[::1]:0"),
+            Ok(Locator::dtls(SocketAddr::from((
+                core::net::Ipv6Addr::LOCALHOST,
+                0
+            ))))
+        );
+        for (text, why) in [
+            ("dtls/127.0.0.1:7447#psk=00", DialRefused::Unsupported),
+            ("dtls/127.0.0.1:0", DialRefused::BadAddress),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(why), "{text}");
+        }
     }
 
     /// A `quic/` text that names what this engine's QUIC links do not carry is refused, never

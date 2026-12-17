@@ -911,7 +911,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_querier_link_set` | zext/links.h | `z_result_t zext_querier_get_link_set(const z_loaned_querier_t *querier, zext_entity_links_t *out)` | L7 | link-set-reads, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-session |
 | `zext_liveliness_token_link_set` | zext/links.h | `z_result_t zext_liveliness_token_get_link_set(const z_loaned_liveliness_token_t *token, zext_entity_links_t *out)` | L7 | link-set-reads, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-session |
 | `zext_keyexpr_link_set` | zext/links.h | `z_result_t zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr, zext_entity_links_t *out)` | L7 | keyexpr-on-links | W2-session |
-| `zext_config_entity_links` | zext/links.h | `z_result_t zext_config_set_entity_links(z_loaned_config_t *config, const zext_entity_links_row_t *rows, size_t count)` | L7 | entity-link-table | W2-session |
+| `zext_config_link_sets` | zext/links.h | `z_result_t zext_config_set_link_sets(z_loaned_config_t *config, const zext_link_set_t *sets, size_t count)` | L7 | entity-link-table | W2-session |
 | `zext_link_settings_default` | zext/links.h | as today | - | link-settings | W2-session |
 | `zext_config_link_settings` | zext/links.h | `z_result_t zext_config_set_link_settings(z_loaned_config_t *config, const char *locator, const zext_link_settings_t *settings)` | L7 | link-settings | W2-session |
 | `zext_sample_link_peer` | zext/links.h | `z_result_t zext_sample_get_link_peer(const z_loaned_sample_t *sample, z_id_t *out)` | L7 | link-peer | W2-session |

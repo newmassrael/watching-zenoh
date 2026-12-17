@@ -25,6 +25,7 @@ use wz_session_core::policy::Original;
 use crate::abi::{z_loaned_session_t, z_moved_config_t, z_moved_session_t, z_owned_session_t};
 use crate::config::{config_state, ConfigState};
 use crate::ffi::{guard_val, guarded};
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
 
 // Read by the link doors (`crate::events`) and the session's admin space alone.
@@ -442,6 +443,7 @@ pub unsafe extern "C" fn z_session_drop(this_: *mut z_moved_session_t) {
         drop z_owned_session_t,
         z_moved_session_t,
         z_internal_session_null,
+        z_internal_session_check,
         z_session_drop,
     );
     let _ = guarded(|| {
@@ -494,11 +496,12 @@ pub struct z_close_options_t {
 /// `this_` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_open_options_default(this_: *mut z_open_options_t) {
-    if !this_.is_null() {
-        // SAFETY: the caller's contract.
-        unsafe { *this_ = z_open_options_t { _dummy: 0 } };
-    }
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &OPEN_DEFAULTS) };
 }
+
+/// The defaults [`z_open_options_default`] writes: its one placeholder byte zero.
+static OPEN_DEFAULTS: Defaults = Defaults::of::<z_open_options_t>(&[]);
 
 /// Upstream's defaults for `z_close_options_t` (zenoh-c
 /// `z_close_options_default`).
@@ -507,21 +510,13 @@ pub unsafe extern "C" fn z_open_options_default(this_: *mut z_open_options_t) {
 /// `this_` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_close_options_default(this_: *mut z_close_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_close_options_t {
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            internal_timeout_ms: 0,
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            internal_out_concurrent: std::ptr::null_mut(),
-            #[cfg(feature = "zenoh-c-no-unstable-api")]
-            _dummy: 0,
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &CLOSE_DEFAULTS) };
 }
+
+/// The defaults [`z_close_options_default`] writes: no timeout of its own and no count of the
+/// tasks left, or, without the unstable API, its one placeholder byte zero.
+static CLOSE_DEFAULTS: Defaults = Defaults::of::<z_close_options_t>(&[]);
 
 // --- R311y568: the CONCURRENT-CLOSE handle family ---------------------------
 
@@ -616,6 +611,7 @@ pub unsafe extern "C" fn zc_concurrent_close_handle_drop(
         drop zc_owned_concurrent_close_handle_t,
         zc_moved_concurrent_close_handle_t,
         zc_internal_concurrent_close_handle_null,
+        zc_internal_concurrent_close_handle_check,
         zc_concurrent_close_handle_drop,
     );
     // SAFETY: the caller's contract; the gravestone is written and nothing is let go.

@@ -1,0 +1,8 @@
+title = "declarations broadcast once, replayed on an Interest"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D4-left", "rem-P6"]
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "size"

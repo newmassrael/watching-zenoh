@@ -214,17 +214,30 @@ const _: () = assert!(
 /// (`RegisterError::TableFull`) rather than growing the table.
 pub const MAX_QUERYABLES: usize = generated::MAX_QUERYABLES;
 
+/// The batches a stream link's transmit ring holds where each link lends its session one ring
+/// (`crate::tx_ring::RING_RECORDS`): past one, the batches a window filled are written together.
+/// `build.rs` reads the same name to count the ring's records.
+pub const LINK_TX_BATCHES: usize = generated::LINK_TX_BATCHES;
+
+/// The batches a link's receive buffer holds, each link's own or each of the pool its links share:
+/// past one, a read into a buffer that holds nothing takes as many of the peer's batches as have
+/// arrived, and the link hands them over one after another without reading again.
+pub const LINK_RX_BATCHES: usize = generated::LINK_RX_BATCHES;
+
 /// The rows of a session's queryables kept for the queryables of history caches beside
 /// [`MAX_QUERYABLES`]: a cache's queryable takes one while the session's share of them has one
 /// free, and an application's never does. `0` reserves none.
 pub const MAX_HISTORY_QUERYABLES: usize = generated::MAX_HISTORY_QUERYABLES;
 
 /// How many fragments a datagram link's writer writes in a row when the
-/// `datagram-fragment-pacing` policy is on ([`crate::fragment_pacing::FragmentPacer`]).
+/// `datagram-fragment-pacing` policy is on ([`crate::fragment_pacing::FragmentPacer`]). `0`
+/// states none, which is wz's own: an open under the policy that leaves it so is refused
+/// ([`crate::fragment_pacing::admit`]).
 pub const DATAGRAM_FRAGMENT_BURST: usize = generated::DATAGRAM_FRAGMENT_BURST;
 
 /// The microseconds that pass after the last fragment before the next one past the burst, when
-/// the `datagram-fragment-pacing` policy is on.
+/// the `datagram-fragment-pacing` policy is on. `0` states none, as for
+/// [`DATAGRAM_FRAGMENT_BURST`].
 pub const DATAGRAM_FRAGMENT_GAP_US: usize = generated::DATAGRAM_FRAGMENT_GAP_US;
 
 /// The most bytes of selector parameters a query from a peer may carry for the node to run it;

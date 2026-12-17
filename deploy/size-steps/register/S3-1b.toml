@@ -1,0 +1,9 @@
+title = "the decision is the record"
+design = "docs/size/steps/s3-1-one-put-record.md"
+section = "3"
+status = "folded"
+into = ["S3-1e"]
+families = ["publish-tx"]
+cases = ["*"]
+owner = "perfput"
+after = ["S3-1a"]

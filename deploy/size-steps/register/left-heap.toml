@@ -1,0 +1,7 @@
+title = "the heap's rows no step reaches, read again and counted by body"
+design = "docs/size/steps/step-choice.md"
+section = "3"
+status = "not-started"
+families = ["heap"]
+cases = ["*"]
+owner = "ww-heap"
