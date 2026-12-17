@@ -15021,19 +15021,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 interest,
             );
             let declare = self.namespace_egress_declare(declare)?;
-            return self
+            let sent = self
                 .dispatch_declare(declare, /*reliable=*/ true)
                 .map_err(SendDeclareError::from);
+            return self.told_if_sent(declared.get(), sent);
         }
-        self.dispatch_written(
-            LentDeclaration::Keyexpr {
-                mapping_id: declared,
-                suffix,
-            }
-            .written_as(self.declare_form())
-            .in_interest(interest),
-        )
-        .map_err(SendDeclareError::from)
+        let sent = self
+            .dispatch_written(
+                LentDeclaration::Keyexpr {
+                    mapping_id: declared,
+                    suffix,
+                }
+                .written_as(self.declare_form())
+                .in_interest(interest),
+            )
+            .map_err(SendDeclareError::from);
+        self.told_if_sent(declared.get(), sent)
+    }
+
+    /// `sent`, the send of the declaration under `mapping_id` on this link, after the link's
+    /// peer is noted as told it where the frame went ([`crate::declared_keyexprs::ToldIds`]):
+    /// the one place a declaration becomes one the link may name a key by, its first send, a send
+    /// again and a replay's alike.
+    #[cfg(feature = "declare-keyexpr")]
+    fn told_if_sent<E>(
+        &self,
+        mapping_id: crate::wire_id::ExprId,
+        sent: Result<(), E>,
+    ) -> Result<(), E> {
+        if sent.is_ok() {
+            self.with_facts(|facts| {
+                let keys = &mut facts.own_keyexprs;
+                keys.told_declaration(mapping_id)
+            });
+        }
+        sent
     }
 
     /// R121g — encode + dispatch a DECLARE-aliased `Push` (id != 0).
@@ -15965,10 +15987,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A link under `on-use` is sent the retraction only where it was sent the
             // declaration, which it then forgets.
             #[cfg(feature = "keyexpr-declare-on-use")]
-            let told = self.with_facts(|facts| {
-                let keys = &mut facts.link_keys;
-                keys.retracts(mapping_id)
-            });
+            let told = self.told_on_link(mapping_id);
             // A4 — drop the matching replay entry (pico `_z_prune_declaration` undeclare-filter
             // on `_id`) and send the retraction, as one step: a retraction of an entry a paced
             // replay has not reached sends nothing, the peer never having heard of it.
@@ -16052,8 +16071,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// `key`, which the caller names by the declaration this link's session calls `mapping_id`
     /// (`0` for none), as this link sends it: named by that declaration while the link's peer was
-    /// told it (its own record of the session's declarations, but from the loss of a link until the
-    /// replay on the next one ended, or the dictionary of shared key ids) and it begins the key,
+    /// told it (its own record of the declarations whose frames it sent, which the loss of a link
+    /// empties and a replay fills again, or the dictionary of shared key ids) and it begins the key,
     /// and whole otherwise, which every peer reads. The declaration's literal is read under the
     /// link's lock into a buffer on the stack, so naming a key makes no string. `None` for an
     /// empty key.
@@ -16067,7 +16086,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let mut literal = crate::wireexpr_resolve::KeyexprBuf::new();
             let told = self.with_facts(|facts| {
                 let keys = &facts.own_keyexprs;
-                keys.told()?.append_own_mapping(mapping_id, &mut literal)
+                keys.told_space(mapping_id)?
+                    .append_own_mapping(mapping_id, &mut literal)
             });
             match told {
                 Some(Ok(())) => crate::named_key::NamedKey::under(
@@ -16265,14 +16285,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'k>,
     ) -> Option<crate::named_key::NamedKey<'k>> {
         let id = key.wire().id();
-        let (on_use, told) = self.with_facts(|facts| {
-            let keys = &facts.link_keys;
-            (keys.declares_on_use(), keys.was_told(id))
-        });
+        let on_use = self.with_facts(|facts| facts.link_keys.declares_on_use());
         if !on_use {
             return None;
         }
-        if id == 0 || told {
+        if id == 0 || self.told_on_link(id) {
             return Some(key);
         }
         let text = key.text();
@@ -16285,14 +16302,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.asked_for_on_link(declared) {
             return Some(crate::named_key::NamedKey::literal(text).unwrap_or(key));
         }
-        if self.send_declare_keyexpr(id, declared).is_ok() {
-            self.with_facts(|facts| {
-                let keys = &mut facts.link_keys;
-                keys.note_told(id)
-            });
+        // Told by the send itself, where its frame went (`Self::told_if_sent`): a declaration a
+        // replay under way keeps for its turn is not told yet, and the key goes whole meanwhile.
+        if self.send_declare_keyexpr(id, declared).is_ok() && self.told_on_link(id) {
             return Some(key);
         }
         Some(crate::named_key::NamedKey::literal(text).unwrap_or(key))
+    }
+
+    /// Whether this link's peer holds the session's declaration under `id`: under every form but
+    /// `on-use` each declaration is told as it is made, and under `on-use` the link's record of
+    /// what it was sent says (`LinkKeyexprs::was_told`).
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    fn told_on_link(&self, id: crate::wire_id::ExprId) -> bool {
+        self.with_facts(|facts| {
+            !facts.link_keys.declares_on_use() || facts.own_keyexprs.was_told(id)
+        })
     }
 
     /// Whether the key expression this session declared as `declared` may be told to this link
@@ -16357,7 +16382,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn keep_no_keyexprs(&self) {
         self.with_facts(|facts| {
             let keys = &mut facts.own_keyexprs;
-            *keys = crate::declared_keyexprs::LinkKeyexprs::Session
+            *keys = crate::declared_keyexprs::LinkKeyexprs::kept_by_session()
         });
     }
 
@@ -16857,12 +16882,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
     ) -> Option<(crate::wire_id::ExprId, &'k str)> {
         let (mapping_id, suffix) = key?;
-        if mapping_id == 0
-            || self.with_facts(|facts| {
-                let keys = &facts.link_keys;
-                keys.was_told(mapping_id)
-            })
-        {
+        if mapping_id == 0 || self.told_on_link(mapping_id) {
             return key;
         }
         Some((0, self.whole_key(mapping_id, suffix, whole)?))
@@ -18536,7 +18556,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     .map_err(E::from)
                     .and_then(|()| emit());
                 if sent.is_err() {
-                    let _ = self.with_replay(|cache| cache.retract(|held| *held == probe));
+                    let _ = R::with_own_lock(&self.declaration_cache, |cache| {
+                        cache.retract(|held| *held == probe)
+                    });
                 } else if let Some(interest_id) = Self::final_expected_for(&probe) {
                     self.note_interest_sent(interest_id);
                 }
@@ -18593,7 +18615,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         names_key: bool,
         emit: impl FnOnce() -> Result<(), SendWireError>,
     ) -> Option<Result<(), SendWireError>> {
-        match self.with_replay(|cache| cache.retract_owing(pred, names_key)) {
+        match R::with_own_lock(&self.declaration_cache, |cache| {
+            cache.retract_owing(pred, names_key)
+        }) {
             Retraction::Silent => None,
             Retraction::Unrecorded => Some(emit()),
             Retraction::Send(entry) => {
@@ -18606,31 +18630,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             Retraction::Behind => Some(self.send_owed_retractions()),
         }
-    }
-
-    /// `change` of the declaration cache where it may end the replay that is walking it, by its
-    /// last turn or by a retraction of the last entry it owes: the link's keys may be named by
-    /// their declarations again once it ended (`Self::named_by`).
-    #[cfg(feature = "session-reconnect")]
-    fn with_replay<X>(&self, change: impl FnOnce(&mut DeclarationCache) -> X) -> X {
-        R::with_own_lock(&self.declaration_cache, |cache| {
-            let replayed = cache.replaying();
-            let changed = change(cache);
-            if replayed && !cache.replaying() {
-                self.note_peer_told(true);
-            }
-            changed
-        })
-    }
-
-    /// Whether the link's peer was told every key expression the session declared
-    /// (`LinkKeyexprs::note_told`).
-    #[cfg(feature = "session-reconnect")]
-    fn note_peer_told(&self, all: bool) {
-        self.with_facts(|facts| {
-            let keys = &mut facts.own_keyexprs;
-            keys.note_told(all)
-        });
     }
 
     /// Send the retractions the session owes its peer, in the order their entries went, each
@@ -18911,7 +18910,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "session-reconnect")]
         R::with_own_lock(&self.declaration_sync, |sync| sync.forget(interest_id));
         #[cfg(feature = "session-reconnect")]
-        let _ = self.with_replay(|cache| {
+        let _ = R::with_own_lock(&self.declaration_cache, |cache| {
             cache.retract(|entry| {
                 matches!(
                     entry,
@@ -19007,8 +19006,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.
             R::with_own_lock(&self.declaration_sync, |sync| sync.clear());
-            // A replay the loss cut short starts over for the next peer, so one that ends from here
-            // on told that peer everything.
+            // A replay the loss cut short starts over, so the next peer is told every entry.
             R::with_own_lock(&self.declaration_cache, |cache| {
                 if cache.replaying() {
                     cache.begin_replay();
@@ -19017,8 +19015,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // What the closed transport's handshake learned of its peer, cleared under one
             // hold of the facts.
             self.with_facts(|f| {
-                // The next peer holds none of the session's declarations until the replay.
-                f.own_keyexprs.note_told(false);
+                // The next peer holds none of the session's declarations until the replay
+                // tells it each.
+                f.own_keyexprs.reopened();
                 f.handshake.inbound_cookie = None;
                 #[cfg(feature = "session-unicast-accept")]
                 {
@@ -19544,11 +19543,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "alloc")]
     pub fn begin_paced_replay(&self) {
         #[cfg(feature = "session-reconnect")]
-        R::with_own_lock(&self.declaration_cache, |cache| {
-            cache.begin_replay();
-            // An empty cache leaves nothing to tell.
-            self.note_peer_told(!cache.replaying());
-        });
+        R::with_own_lock(&self.declaration_cache, |cache| cache.begin_replay());
     }
 
     /// A4 — one turn of a paced replay: tell the peer at most `burst` of the declarations it has
@@ -19566,7 +19561,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn replay_turn(&self, burst: usize) -> Result<ReplayTurn, ReplayDeclarationsError> {
         #[cfg(feature = "session-reconnect")]
         {
-            self.with_replay(|cache| {
+            R::with_own_lock(&self.declaration_cache, |cache| {
                 let range = cache.turn(burst);
                 let mut emitted = 0usize;
                 for place in range {
@@ -19630,15 +19625,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         let declare = self
                             .namespace_egress_declare(declare)
                             .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        return self
+                        let sent = self
                             .dispatch_declare(declare, /*reliable=*/ true)
                             .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
+                        return self.told_if_sent(mapping_id, sent);
                     }
-                    self.dispatch_declare_lent(&LentDeclaration::Keyexpr {
-                        mapping_id: declared,
-                        suffix: &suffix,
-                    })
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    let sent = self
+                        .dispatch_declare_lent(&LentDeclaration::Keyexpr {
+                            mapping_id: declared,
+                            suffix: &suffix,
+                        })
+                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
+                    self.told_if_sent(mapping_id, sent)?;
                 }
                 #[cfg(not(feature = "declare-keyexpr"))]
                 let _ = (mapping_id, suffix);

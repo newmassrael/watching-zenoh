@@ -7931,10 +7931,11 @@ mod facts_lock {
     }
 
     /// On a link under `on-use` an entity's retraction names its key by a declaration only where
-    /// the link was told it: one it was not is composed whole, and one whose text the session does
-    /// not hold is left out, so the retraction goes by the entity's id. A key named by no
-    /// declaration, and every key of a link under `declared` (the CONTROL), are named as given.
-    /// Turned red by a retraction that names a declaration its peer never heard.
+    /// the link was told it, as the send of its frame tells it: one recorded and not sent is
+    /// composed whole, and one whose text the session does not hold is left out, so the retraction
+    /// goes by the entity's id. A key named by no declaration, and every key of a link under
+    /// `declared` (the CONTROL), are named as given. Turned red by a retraction that names a
+    /// declaration its peer never heard, or by a sent declaration the link does not count told.
     #[cfg(all(
         feature = "keyexpr-declare-on-use",
         feature = "declare-keyexpr",
@@ -7954,7 +7955,7 @@ mod facts_lock {
         let (actions, _link) = bundle();
         actions.enter_established();
         actions.install_link_keys(LinkKeys::of_form(KeyWireForm::OnUse));
-        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        actions.with_facts(|facts| facts.own_keyexprs.sent_declaration(3, "lab/rig"));
         let whole = (!cfg!(feature = "session-keeps-keyexprs")).then_some((0, "lab/rig/a"));
         assert_eq!(
             actions.retraction_key(Some((3, "/a")), &mut KeyexprBuf::new()),
@@ -7969,11 +7970,11 @@ mod facts_lock {
         for given in [None, Some((0, "lab/rig/a"))] {
             assert_eq!(actions.retraction_key(given, &mut KeyexprBuf::new()), given);
         }
-        actions.with_facts(|facts| facts.link_keys.note_told(3));
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
         assert_eq!(
             actions.retraction_key(Some((3, "/a")), &mut KeyexprBuf::new()),
             Some((3, "/a")),
-            "the peer holds the declaration"
+            "the peer holds the declaration its frame carried"
         );
 
         let (actions, _link) = bundle();

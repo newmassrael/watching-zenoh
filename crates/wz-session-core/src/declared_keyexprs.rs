@@ -140,23 +140,74 @@ impl<P: Storage> OwnMappingSpace for DeclaredKeyexprs<P> {
 /// a graph that unified the selector into it.
 pub const SESSION_KEEPS_KEYEXPRS: bool = cfg!(feature = "session-keeps-keyexprs");
 
+/// The ids of the session's key expression declarations a link's peer was told: each from the
+/// frame the link sent it in until the link sent its retraction or was let go of, as a peer holds
+/// a declaration only from the frame that carried it. What a message on the link may name a key
+/// by, and a retraction is owed for. One record per link whatever names the keys: the link that
+/// keeps the session's table (`LinkKeyexprs::Held`) and a link under `on-use`, told each
+/// declaration at its first use (`keyexpr-declare-on-use`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "session-unicast",
+    any(
+        not(feature = "session-keeps-keyexprs"),
+        feature = "keyexpr-declare-on-use"
+    )
+))]
+#[derive(Debug, Default)]
+pub(crate) struct ToldIds(alloc::vec::Vec<ExprId>);
+
+#[cfg(all(
+    feature = "alloc",
+    feature = "session-unicast",
+    any(
+        not(feature = "session-keeps-keyexprs"),
+        feature = "keyexpr-declare-on-use"
+    )
+))]
+impl ToldIds {
+    /// The link sent the declaration under `id`: told once, however often it is sent again.
+    #[cfg(feature = "declare-keyexpr")]
+    fn note(&mut self, id: ExprId) {
+        if !self.holds(id) {
+            self.0.push(id);
+        }
+    }
+
+    /// The link sent the retraction of `id`: the peer holds it no more.
+    #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
+    fn forget(&mut self, id: ExprId) {
+        if let Some(at) = self.0.iter().position(|told| *told == id) {
+            self.0.swap_remove(at);
+        }
+    }
+
+    /// Whether the link's peer holds the declaration under `id`.
+    fn holds(&self, id: ExprId) -> bool {
+        self.0.contains(&id)
+    }
+}
+
 /// Where one link reads the key expressions its session declared.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
 pub(crate) enum LinkKeyexprs {
     /// The link keeps them, recorded as it sends each declaration and forgotten as it sends each
     /// retraction: the session declares through this link alone. Not in a build whose engine
     /// keeps them on the session (`session-keeps-keyexprs`), where no link would ever hold one
-    /// and the growable table would be carried for nothing.
+    /// and the growable table would be carried for nothing. The table outlives a link, for the
+    /// replay on the next one; what that link's peer was told is `told`.
     #[cfg(not(feature = "session-keeps-keyexprs"))]
     Held {
         keys: DeclaredKeyexprs<crate::bounded::Heap>,
-        /// Whether the link's peer was told every one of `keys`: not from the loss of a link
-        /// until the replay on the next one ended, as that peer holds none of them.
-        told: bool,
+        told: ToldIds,
     },
     /// The session keeps them for every link it has and records them itself; the link records
-    /// nothing and reads nothing of them.
-    Session,
+    /// nothing and reads nothing of them, and keeps what its peer was told only where a
+    /// declaration is told at its first use, which differs from link to link.
+    Session {
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        told: ToldIds,
+    },
 }
 
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
@@ -168,12 +219,21 @@ impl LinkKeyexprs {
         {
             Self::Held {
                 keys: DeclaredKeyexprs::default(),
-                told: true,
+                told: ToldIds::default(),
             }
         }
         #[cfg(feature = "session-keeps-keyexprs")]
         {
-            Self::Session
+            Self::kept_by_session()
+        }
+    }
+
+    /// What a link reads whose session keeps the table for every link it has: no table, and
+    /// nothing told yet where a declaration is told at its first use.
+    pub(crate) fn kept_by_session() -> Self {
+        Self::Session {
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            told: ToldIds::default(),
         }
     }
 
@@ -186,8 +246,23 @@ impl LinkKeyexprs {
             Self::Held { keys, .. } => {
                 let _ = keys.record(id, literal);
             }
-            Self::Session => {
+            Self::Session { .. } => {
                 let _ = (id, literal);
+            }
+        }
+    }
+
+    /// The link sent the frame of the declaration under `id`: its peer holds it from now on.
+    #[cfg(feature = "declare-keyexpr")]
+    pub(crate) fn told_declaration(&mut self, id: ExprId) {
+        match self {
+            #[cfg(not(feature = "session-keeps-keyexprs"))]
+            Self::Held { told, .. } => told.note(id),
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            Self::Session { told } => told.note(id),
+            #[cfg(not(feature = "keyexpr-declare-on-use"))]
+            Self::Session {} => {
+                let _ = id;
             }
         }
     }
@@ -197,34 +272,54 @@ impl LinkKeyexprs {
     pub(crate) fn sent_retraction(&mut self, id: ExprId) {
         match self {
             #[cfg(not(feature = "session-keeps-keyexprs"))]
-            Self::Held { keys, .. } => {
+            Self::Held { keys, told } => {
                 keys.forget(id);
+                told.forget(id);
             }
-            Self::Session => {
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            Self::Session { told } => told.forget(id),
+            #[cfg(not(feature = "keyexpr-declare-on-use"))]
+            Self::Session {} => {
                 let _ = id;
             }
         }
     }
 
-    /// The link's peer holds every declaration of the session's, or may hold fewer (`told` false).
+    /// The link is let go of: the peer of the next one was told nothing yet. The table stays, for
+    /// the replay that tells it.
     #[cfg(feature = "session-reconnect")]
-    pub(crate) fn note_told(&mut self, all: bool) {
+    pub(crate) fn reopened(&mut self) {
         match self {
             #[cfg(not(feature = "session-keeps-keyexprs"))]
-            Self::Held { told, .. } => *told = all,
-            Self::Session => {
-                let _ = all;
-            }
+            Self::Held { told, .. } => *told = ToldIds::default(),
+            #[cfg(feature = "keyexpr-declare-on-use")]
+            Self::Session { told } => *told = ToldIds::default(),
+            #[cfg(not(feature = "keyexpr-declare-on-use"))]
+            Self::Session {} => {}
         }
     }
 
-    /// The declarations the link's peer was told, which a message may name a key by: none while it
-    /// may not have been told all of them.
-    pub(crate) fn told(&self) -> Option<&dyn OwnMappingSpace> {
+    /// Whether the link's peer was told the declaration under `id`
+    /// ([`Self::told_declaration`]).
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    pub(crate) fn was_told(&self, id: ExprId) -> bool {
         match self {
             #[cfg(not(feature = "session-keeps-keyexprs"))]
-            Self::Held { told: false, .. } => None,
-            _ => self.space(),
+            Self::Held { told, .. } => told.holds(id),
+            Self::Session { told } => told.holds(id),
+        }
+    }
+
+    /// The link's table where its peer was told the declaration under `id`, which a message may
+    /// then name a key by; none otherwise, nor where the session keeps the table.
+    pub(crate) fn told_space(&self, id: ExprId) -> Option<&dyn OwnMappingSpace> {
+        match self {
+            #[cfg(not(feature = "session-keeps-keyexprs"))]
+            Self::Held { keys, told } if told.holds(id) => Some(keys),
+            _ => {
+                let _ = id;
+                None
+            }
         }
     }
 
@@ -233,7 +328,7 @@ impl LinkKeyexprs {
         match self {
             #[cfg(not(feature = "session-keeps-keyexprs"))]
             Self::Held { keys, .. } => Some(keys),
-            Self::Session => None,
+            Self::Session { .. } => None,
         }
     }
 
@@ -242,7 +337,7 @@ impl LinkKeyexprs {
         match self {
             #[cfg(not(feature = "session-keeps-keyexprs"))]
             Self::Held { keys, .. } => Some(keys),
-            Self::Session => None,
+            Self::Session { .. } => None,
         }
     }
 }
@@ -351,7 +446,7 @@ mod tests {
         assert_eq!(held.held().and_then(|t| t.literal(5)), None);
 
         // A link whose session keeps the table records nothing it sends and reads nothing.
-        let mut kept = LinkKeyexprs::Session;
+        let mut kept = LinkKeyexprs::kept_by_session();
         kept.sent_declaration(9, "home/link");
         assert!(kept.held().is_none(), "the link keeps no table");
         assert!(kept.space().is_none(), "nor reads the session's");
@@ -359,25 +454,65 @@ mod tests {
         assert!(kept.held().is_none());
     }
 
-    /// A link whose peer may not hold every declaration names none of them to it and still resolves
-    /// each, and names them again once it was told. Turned red by `told` read as `space` is.
+    /// A link names a key by a declaration only once its frame went, one at a time: a declaration
+    /// recorded and not yet sent, one of a link let go of, and one retracted name nothing, while
+    /// every one recorded still resolves. Turned red by `told_space` read as `space` is, or by a
+    /// told record that a new link or a retraction keeps.
     #[cfg(all(
         feature = "session-unicast",
         feature = "declare-keyexpr",
+        feature = "declare-undeclare",
         feature = "session-reconnect",
         not(feature = "session-keeps-keyexprs")
     ))]
     #[test]
-    fn a_link_whose_peer_was_not_told_names_no_declaration() {
+    fn a_link_names_a_declaration_only_its_peer_was_sent() {
         let mut link = LinkKeyexprs::new();
         link.sent_declaration(5, "home/temp");
-        assert!(link.told().is_some(), "CONTROL: told as it was sent");
-        link.note_told(false);
-        assert!(link.told().is_none());
+        link.sent_declaration(6, "home/rest");
+        assert!(link.told_space(5).is_none(), "recorded, its frame not sent");
+        link.told_declaration(5);
+        link.told_declaration(5);
+        assert!(link.told_space(5).is_some(), "CONTROL: told as it was sent");
+        assert!(link.told_space(6).is_none(), "each id on its own");
+        link.reopened();
+        assert!(
+            link.told_space(5).is_none(),
+            "the next link's peer was told nothing"
+        );
         assert_eq!(link.held().and_then(|t| t.literal(5)), Some("home/temp"));
         assert!(link.space().is_some(), "a received key still resolves");
-        link.note_told(true);
-        assert!(link.told().is_some());
+        link.told_declaration(5);
+        link.sent_retraction(5);
+        assert!(link.told_space(5).is_none(), "a retraction it was sent");
+    }
+
+    /// A link under `on-use` holds what its peer was told whoever keeps the table: none before a
+    /// first send, a declaration told twice is one, its retraction forgets it, and a new link starts
+    /// with none. Turned red by a told record kept apart from the link's declarations.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "declare-keyexpr",
+        feature = "declare-undeclare",
+        feature = "keyexpr-declare-on-use",
+        feature = "session-reconnect"
+    ))]
+    #[test]
+    fn a_link_holds_each_declaration_it_told_until_its_retraction() {
+        let mut link = LinkKeyexprs::new();
+        assert!(!link.was_told(7), "nothing is told before a first send");
+        link.told_declaration(7);
+        link.told_declaration(7);
+        assert!(link.was_told(7));
+        assert!(!link.was_told(9));
+        link.sent_retraction(7);
+        assert!(
+            !link.was_told(7),
+            "a retracted declaration is told again at its next use"
+        );
+        link.told_declaration(7);
+        link.reopened();
+        assert!(!link.was_told(7), "a new link was told nothing");
     }
 
     /// A new link keeps a table of what it declares unless the engine of the build keeps the
@@ -401,7 +536,8 @@ mod tests {
         feature = "session-unicast",
         feature = "declare-keyexpr",
         feature = "declare-undeclare",
-        feature = "session-keeps-keyexprs"
+        feature = "session-keeps-keyexprs",
+        not(feature = "keyexpr-declare-on-use")
     ))]
     #[test]
     fn a_link_keeps_no_table_where_the_session_keeps_it() {

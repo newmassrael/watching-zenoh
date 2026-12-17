@@ -8495,7 +8495,7 @@ mod reconnect_tx_tests {
     /// by a declaration the new peer may not have been told: before the replay begins, while one
     /// owes a declaration, and for a declaration made meanwhile; each by its id once the replay
     /// ended. CONTROL: the first peer was sent it by its id. Turned red by a table of the
-    /// session's declarations read for what the link's peer was told (`LinkKeyexprs::told`).
+    /// session's declarations read for what the link's peer was told (`LinkKeyexprs::told_space`).
     #[test]
     fn a_key_goes_whole_until_the_replay_told_the_new_peer_its_declaration() {
         for paced in [false, true] {
@@ -8537,21 +8537,26 @@ mod reconnect_tx_tests {
         }
     }
 
-    /// A replay that ends with no turn sent names keys by their declarations again: one whose last
-    /// owed entry is retracted, and one of a session that had declared nothing. Turned red by a
-    /// replay's end told only by the turn that sends its last entry.
+    /// A replay names a key by its declaration from the turn that sent it, while entries are still
+    /// owed, and a declaration made after a replay that owed nothing is named at once. Turned red
+    /// by a replayed declaration the link does not count told (`SessionLinkActions::told_if_sent`).
     #[test]
-    fn a_replay_that_ends_unsent_names_keys_by_their_declarations_again() {
+    fn a_replay_names_each_key_by_its_declaration_from_its_turn() {
         let (actions, driver) = crate::test_fixtures::recording_actions();
         paced_fixture_declarations(&actions, &driver, 1);
         reopened(&actions);
         actions.begin_paced_replay();
-        assert_eq!(actions.replay_turn(2).expect("turn").emitted, 2);
-        assert!(actions.paced_replay_running(), "CONTROL: one entry is owed");
-        assert_eq!(named_id(&actions, "home/base/x", 7), 0, "CONTROL");
-        let _ = actions.send_undeclare_subscriber(11);
-        assert!(!actions.paced_replay_running(), "nothing is owed");
-        assert_eq!(named_id(&actions, "home/base/x", 7), 7);
+        assert_eq!(
+            named_id(&actions, "home/base/x", 7),
+            0,
+            "CONTROL: not sent yet"
+        );
+        assert_eq!(actions.replay_turn(1).expect("turn").emitted, 1);
+        assert!(
+            actions.paced_replay_running(),
+            "CONTROL: two entries are owed"
+        );
+        assert_eq!(named_id(&actions, "home/base/x", 7), 7, "told in its turn");
 
         for paced in [false, true] {
             let (actions, _driver) = crate::test_fixtures::recording_actions();
