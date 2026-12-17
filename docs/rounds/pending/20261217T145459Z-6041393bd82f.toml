@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement OI step OI-2: the open writes only what the config says; fields whose empty value is all zero bytes are left as the take zeroed them.
+'''
+changes = '''
+- 16+ open writes become left_empty; types that may be left so carry ZeroEmpty (coop and session-core).
+- Deleted old bodies: those writes and Departed::new (derived Default); design note section 6.2 and the OI-2 register row record them.
+'''
+verification = '''
+- seven new tests read a zeroed value as empty; named tests in four forms ran ok; clippy across forms rc0; static gates rc0.
+- Kind: structural replacement OI, step OI-2.
+'''
+carry = '''
+- ZeroEmpty as an unsafe trait whose fields are checked.
+'''
