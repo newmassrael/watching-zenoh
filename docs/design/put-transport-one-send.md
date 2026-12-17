@@ -47,28 +47,38 @@ link:
 | **the transport's send** | | **5,509** | **7,904** | **7,904** |
 | `StreamFlow::hand_over` | the write to the link | 586 | 634 | 634 |
 
-Five values carry the message across these layers, each packed by one body and unpacked by the
-next: `OutboundMessage` and `Outbound` (from the sender to the dispatch), `DispatchPass` (the
-stage and whether the send is the caller's own), `PushOn` and `FrameEmit` (from the dispatch to
-the route). zenoh-pico has none of them.
+The message crosses these layers as `OutboundMessage` (its `Outbound`, its count and its writer),
+zenoh-pico's `_z_network_message_t`, and three carriers more, each packed by one body and unpacked
+by the next: `DispatchPass` (the stage and whether the send is the caller's own), `PushOn` and
+`FrameEmit` (from the dispatch to the route). zenoh-pico has none of the three.
 
 ## 3. The structure that replaces them
 
-One body, the transport's send of a network message, takes what the sender knows as arguments
-(the conduit, the QoS, the size, the stage, the writer) and does, in this order, what the three
-layers do today: the deferral of a caller's own send, the plan and its gate, the block-first
-schedule, the control barrier, the deadline, the take of the conduit's lock, the windows, and the
-call of the conduit's send place. It is reached by every kind of message (Push, Request, Response,
-ResponseFinal, Declare, Interest) and by a group's send, as `TxRoute::push` is today, so no kind
-keeps the old path. The conduit's send place stays one body below it (OL-8d's next step takes its
-chain).
+`OutboundMessage` stays: it is the one message value, the session's form of zenoh-pico's
+`_z_network_message_t`, read alike by a link's dispatch and a group's send. What goes is the
+packing between the layers that read it.
+
+Two senders end in the transport today: a link's dispatch (`dispatch_network_message_in`) and a
+group's send (`GroupTx::send_within`). Each makes the message's deadline, chooses how the
+conduit's lock is taken, fences the link for a control message, packs `PushOn` and `FrameEmit` and
+calls `TxRoute::push`, which takes the lock and calls `TxRoute::write`, which unpacks them, reads
+the windows and calls the conduit's send place; each then drains the conduits behind an express
+message. One body of the route, the transport's send, takes the `Outbound` and its writer with
+the sender's two facts (whether it holds the room, and how it may wait for the lock), and does all of
+that once: the fence, the deadline, the take, the windows, the place, the express drain. The
+dispatch keeps what only a session reads (the deferral of a caller's own send, the plan and its
+gate, the stats, the block-first schedule, the barrier across conduits) and calls it; the group's
+send calls it after its availability gate. No kind of message and no sender keeps the old path.
 
 ## 4. What the step deletes
 
-- `TxRoute::write` and `TxRoute::push`, whose work moves into the one body;
-- the carriers `OutboundMessage`, `Outbound`, `DispatchPass`, `PushOn` and `FrameEmit`;
-- the dispatch's repacking: its unpacking of `OutboundMessage`, its rebuild of `Outbound` to read
-  `droppable`, and its packing of `PushOn` and `FrameEmit` for the route;
+- `TxRoute::write` and `TxRoute::push`, one body after the step;
+- the carriers `PushOn`, `FrameEmit` and `DispatchPass` (the stage and whether the send is the
+  caller's own, two arguments);
+- the dispatch's repacking: its rebuild of `Outbound` to read `droppable`, the deadline and the
+  take it makes, and its packing of `PushOn` and `FrameEmit` for the route;
+- the group's copy of the same in `GroupTx::send_within`: its fence, deadline, take, packing and
+  express drain;
 - `TxRoute::send_lent_on`'s own copy of the window read, which reads the same windows.
 
 ## 5. Targets
