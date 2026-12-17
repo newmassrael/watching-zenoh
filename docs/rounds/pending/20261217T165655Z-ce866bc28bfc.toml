@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Send an advanced put through the plain write body, with the stated-write match covering the advanced source in every form that compiles it.
+'''
+changes = '''
+- adv3 as item 2625, plus write_stated's arm for WriteSource::Advanced (the reds lane fix, cherry-picked): an advanced publisher takes its publisher's retry shape.
+'''
+verification = '''
+- advanced with publication-options, publish-retry and switch-doors each check rc0 (reds lane); adv3's own tests as item 2625.
+- Kind: defect fix.
+'''
+carry = '''
+- none.
+'''
