@@ -994,7 +994,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 run = "python3 scripts/lib/size_image.py build ship products/size-ship"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-src", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }, { name = "peer", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-peer", submodules = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
-          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml"]
+          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py"]
 products = ["products/size-ship"]
 cache = true
 reproducible = false
@@ -1564,6 +1564,8 @@ inputs = [
     "scripts/lib/census_shard_plan.py",
     "scripts/lib/nondefault_test_legs.toml",
     "scripts/lib/c1cn_census_weights.tsv",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/test-sets/shards/*.txt",
            "deploy/test-sets/pending/*.txt",
