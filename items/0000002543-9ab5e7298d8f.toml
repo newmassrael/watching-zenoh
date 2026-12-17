@@ -6,3 +6,9 @@ commit = "0692b79d6eeae4f1eb1c4cd648dc4ab09d5eb4db"
 base = "5c63057682e3acc7b85a2eec47a4b238899dbe53"
 machine = "mf977c53d872e"
 at = 1797501557
+
+[return]
+reason = "derive-failed"
+detail = "an action of wz-config-write package-fixtures abi-file file-round size-view regen-codegen crossimpl-links failed (status 1); the account says which"
+report = "m4ebcafa55b94:0000002543-9ab5e7298d8f/attempt-1.log"
+at = 1797502273
