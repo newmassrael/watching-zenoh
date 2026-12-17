@@ -1699,6 +1699,8 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         let face = self.faces.held(id);
         self.with_face(face, true, |app, _, set, _, others| {
             app.flush_declarations_on_link_loss_among(&mut set.peer, &others_of(others));
+            // The next link's drops are told from its first.
+            set.dropped = Default::default();
         });
     }
 }
@@ -3208,7 +3210,7 @@ pub(super) mod test_faces {
             unsafe {
                 super::super::FacePlane::<wz_capi_port::PortCallbacks>::init_at(
                     core::ptr::NonNull::from(&mut *place).cast(),
-                    &SessionLimits::BUILD,
+                    &wz_session_core::limits::SessionLimits::BUILD,
                     wz_session_core::face_plane::SeatCells::none(),
                 )
             };

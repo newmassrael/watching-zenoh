@@ -1,0 +1,8 @@
+title = "DTLS on the slot profile: one sealing phase and one port for both engines"
+design = "docs/design/dtls-slot-profile.md"
+section = "6"
+status = "not-started"
+families = ["links"]
+cases = ["*"]
+owner = "dtls-engine"
+deletes = ["DtlsLinksDial", "PendingDial::input_wait", "PendingDial::step_due_ms", "Links::under_way"]

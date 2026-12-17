@@ -260,6 +260,26 @@ wz = []
 pico = []
 about = "what no family names"
 
+# ---- accepted cells: a losing cell no step is to take back, and why ----
+
+[[accept]]
+case = "pico-api-coop-nostd"
+area = "heap"
+family = "heap"
+reason = "per-session memory bound (ruled 2026-12-17): one allocation body in place of the three stores saves at most 262 B (api) and costs 168 to 197 B (client, peer), and keeping the bound under it asks a header word a block and fragmentation room of about five times the bounds (docs/size/steps/per-session-bound.md)"
+
+[[accept]]
+case = "pico-client-coop-nostd"
+area = "heap"
+family = "heap"
+reason = "per-session memory bound (ruled 2026-12-17): one allocation body in place of the three stores saves at most 262 B (api) and costs 168 to 197 B (client, peer), and keeping the bound under it asks a header word a block and fragmentation room of about five times the bounds (docs/size/steps/per-session-bound.md)"
+
+[[accept]]
+case = "pico-peer-coop"
+area = "heap"
+family = "heap"
+reason = "per-session memory bound (ruled 2026-12-17): one allocation body in place of the three stores saves at most 262 B (api) and costs 168 to 197 B (client, peer), and keeping the bound under it asks a header word a block and fragmentation room of about five times the bounds (docs/size/steps/per-session-bound.md)"
+
 # ---- documents: every file under docs/size ----
 
 [[document]]
@@ -391,6 +411,10 @@ path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
 
 [[document]]
+path = "docs/size/steps/per-session-bound.md"
+about = "the heap cell under a per-session bound: one allocation body against the three stores, accepted"
+
+[[document]]
 path = "docs/size/steps/one-give-of-objects.md"
 about = "WW-P: one give of every object a program holds, the heap cell's owners after WW-H"
 
@@ -469,6 +493,10 @@ about = "the stream carriage's read, read by line, and its steps"
 [[document]]
 path = "docs/size/steps/t-bytes.md"
 about = "T-BYTES, TB-1 to TB-4: zenoh-pico's z_bytes job by job, one byte chain for the doors"
+
+[[document]]
+path = "docs/size/steps/ww-e-chart.md"
+about = "WW-E: one transport chart, the link and its session one machine, against zenoh-pico's by bytes"
 
 [[document]]
 path = "docs/size/steps/ww-u-row.md"

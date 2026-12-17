@@ -31,5 +31,4 @@ impl<Abi: EngineCallbacks> PlaneCalls for CoopCalls<Abi> {
     #[cfg(not(feature = "local-queryable"))]
     type LocalAnswers = wz_session_core::session_tables::Absent;
     type Queues = crate::engine::CoopLocks;
-    type Keeps = wz_session_core::query_plane::Kept<crate::StatePolicy>;
 }

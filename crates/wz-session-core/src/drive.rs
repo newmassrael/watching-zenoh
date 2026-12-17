@@ -3547,7 +3547,11 @@ pub type SessionEngine<R, T> = SessionFsmUnicastMachine<SessionActionsBinding<R,
 
 /// Raise `event` on a session's machine, then carry out what the step asked of the link
 /// ([`SessionLinkActions::carry_link_intents`]): the one step a holder of a session takes, so the
-/// machine's action bodies record the link's open and close and do none of its I/O.
+/// machine's action bodies record the link's open and close and do none of its I/O. A step that
+/// moves the machine to another state has the link's due read anew: the handshake's deadline is
+/// the state's (`handshake_deadline_for`), and a unit of input taken with no bookkeeping after it
+/// (`UnicastTransport::input_at`) would otherwise leave the due the state before held, as an
+/// InitAck refused leaves the Opening's bound in place of the Closing's.
 #[inline]
 pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
@@ -3556,8 +3560,13 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     if let Some((cause, peer_close)) = end_cause_of(event) {
         engine.policy().actions().note_end(cause, peer_close);
     }
+    let before = engine.get_current_state();
     engine.process_event(event);
-    engine.policy().actions().carry_link_intents();
+    let actions = engine.policy().actions();
+    if engine.get_current_state() != before {
+        actions.rearm_due();
+    }
+    actions.carry_link_intents();
 }
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with

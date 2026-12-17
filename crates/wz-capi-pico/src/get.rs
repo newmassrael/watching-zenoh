@@ -1155,46 +1155,44 @@ impl GetMoved {
             Ok(Some(bytes)) => &**bytes,
             _ => &[],
         };
+        let mut parts = QueryParts::PLAIN;
+        parts.parameters = parameters;
+        // pico's `pen_qry->_anyke` is the OR of the option and the selector the
+        // caller wrote by hand: `_anyke_in_parameters || _anyke_option`
+        // (`~/zenoh-pico/src/net/primitives.c:575-582`). The get's row judges each reply
+        // by the acceptance it reads off the query in the session's dialect, zenoh-pico's
+        // for this ABI, so the door judges none.
+        parts.anyke = appends_anyke(parameters_has_anyke(parameters), accept_replies);
+        parts.consolidation = Some(consolidation_from_pico(consolidation, parameters));
+        // `Z_QUERY_TARGET_BEST_MATCHING` is the default `QueryTarget` leaves unset, and an
+        // unknown value takes the same path. A target set here is the get's own, kept with
+        // it as pico keeps `pq->_target`; its Request carries none where the session's
+        // form omits it (`request-target`, `QueryForm::carries_target`), as pico's carries none.
+        parts.target = match target {
+            Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
+            Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),
+            _ => None,
+        };
+        parts.timeout_ms = get_timeout_ms(timeout_ms);
+        // They map onto pico's `_z_n_qos_t` on the Request (`vendor/zenoh-pico/src/api/api.c` @
+        // `_z_n_qos_t qos = _z_n_qos_make(opt.is_express, opt.congestion_control == Z_CONGESTION_CONTROL_BLOCK, opt.priority);`).
+        parts.qos = QosLevel::from_parts(
+            crate::qos::priority_from_pico(qos.priority),
+            crate::qos::congestion_from_pico(qos.congestion_control),
+            qos.is_express,
+        );
+        // No bytes under the zero encoding are no value
+        // ([`wz_session_core::query_parts::QueryParts::value`]).
+        parts.value = Some((encoding, lent(&self.payload)));
+        parts.source_info = self.source_info.as_ref();
+        parts.attachment = lent(&self.attachment);
         QueryAsk {
             allowed_destination: qos.destination,
             // zenoh-pico ends a get at its deadline with no reply: the pending query is dropped and
             // its dropper is the one call (`vendor/zenoh-pico/src/session/query.c` @
             // `_Z_INFO("Dropping query because of timeout");`), so the C callback sees no error.
             deadline_told: wz_session_core::reply_sink::DeadlineTold::Silent,
-            parts: QueryParts {
-                parameters,
-                // pico's `pen_qry->_anyke` is the OR of the option and the selector the
-                // caller wrote by hand: `_anyke_in_parameters || _anyke_option`
-                // (`~/zenoh-pico/src/net/primitives.c:575-582`). The get's row judges each reply
-                // by the acceptance it reads off the query in the session's dialect, zenoh-pico's
-                // for this ABI, so the door judges none.
-                anyke: appends_anyke(parameters_has_anyke(parameters), accept_replies),
-                consolidation: Some(consolidation_from_pico(consolidation, parameters)),
-                // `Z_QUERY_TARGET_BEST_MATCHING` is the default `QueryTarget` leaves unset, and an
-                // unknown value takes the same path. A target set here is the get's own, kept with
-                // it as pico keeps `pq->_target`; its Request carries none where the session's
-                // form omits it (`request-target`, `QueryForm::carries_target`), as pico's carries none.
-                target: match target {
-                    Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
-                    Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),
-                    _ => None,
-                },
-                timeout_ms: get_timeout_ms(timeout_ms),
-                // They map onto pico's `_z_n_qos_t` on the Request (`vendor/zenoh-pico/src/api/api.c` @
-                // `_z_n_qos_t qos = _z_n_qos_make(opt.is_express, opt.congestion_control == Z_CONGESTION_CONTROL_BLOCK, opt.priority);`).
-                qos: QosLevel::from_parts(
-                    crate::qos::priority_from_pico(qos.priority),
-                    crate::qos::congestion_from_pico(qos.congestion_control),
-                    qos.is_express,
-                ),
-                // No bytes under the zero encoding are no value
-                // ([`wz_session_core::query_parts::QueryParts::value`]).
-                value: Some((encoding, lent(&self.payload))),
-                source_info: self.source_info.as_ref(),
-                attachment: lent(&self.attachment),
-                ..QueryParts::PLAIN
-            }
-            .composed(),
+            parts: parts.composed(),
             ..QueryAsk::PLAIN
         }
     }
@@ -1541,8 +1539,8 @@ impl Getting<'_> {
         let asked_for = &source.asked_for;
         // A get of any kind on a prepared session has no one to ask, and would end at once as one
         // nobody answered: refused as a put on it is. One on a closed session, or one whose close
-        // has begun, is the engine's to refuse.
-        let refused = crate::pubsub::life_refusal(engine, Z_OK);
+        // has begun, is refused as every call on it is, its closure dropped as the call returns.
+        let refused = crate::pubsub::life_refusal(engine);
         if refused != Z_OK {
             return refused;
         }
@@ -1551,10 +1549,13 @@ impl Getting<'_> {
         // The set a snapshot is asked on: a query carries its own.
         let (kind, of, snapshot_links) = match source.asks {
             Asks::Query { shape, fallback } => {
-                // A get on a session the application drives while no link of it is up is refused and
-                // counted, as a put is (`wz_capi_coop::Session::write_unlinked`).
+                // A get on a session the application drives while no link of it is up asks nobody,
+                // and is counted (`wz_capi_coop::Session::write_unlinked`): answered `Z_OK` with its
+                // closure dropped as the call returns, as zenoh-pico's get with no peer to ask ends
+                // at once (`vendor/zenoh-pico/src/net/primitives.c` @
+                // `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`).
                 if engine.write_unlinked() {
-                    return crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
+                    return Z_OK;
                 }
                 request = self.moved.ask(self.parameters, *shape, *fallback);
                 // Set where the query lies, as the target is below; an engine that cannot honour a

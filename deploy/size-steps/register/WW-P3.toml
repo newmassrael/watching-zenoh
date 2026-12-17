@@ -1,10 +1,11 @@
 title = "a slot of a pool and a lent place, two types"
 design = "docs/size/steps/one-give-of-objects.md"
-section = "4"
-status = "not-started"
+section = "7"
+status = "withdrawn"
 families = ["heap"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "session-open-s1c-1216"
 estimate = [40, 150]
 deletes = ["object_slot::Slot::lent"]
 after = ["WW-P1"]
+reason = "Slot::lent is a constant where a door makes and drops its slot, so its branch folds: client and peer link no lent body, and api's is WW-P1's one give"

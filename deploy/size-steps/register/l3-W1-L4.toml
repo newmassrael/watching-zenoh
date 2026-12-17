@@ -1,0 +1,8 @@
+title = "L4: the session's own work read off its waits' rows"
+design = "docs/design/read-life-by-events.md"
+section = "4"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+deletes = ["LinkSupervisor::seen", "SeatCalls::of"]

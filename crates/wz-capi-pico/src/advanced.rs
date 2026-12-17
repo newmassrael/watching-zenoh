@@ -600,6 +600,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
             zs,
             keyexpr,
             crate::session::OnClosed::Declare,
+            crate::session::Told::Filter,
             #[cfg(feature = "entity-link-table")]
             (
                 Some(wz_session_core::key_gate::EntityKind::Publisher),
@@ -1588,6 +1589,7 @@ unsafe fn declare_subscriber_state(
         zs,
         keyexpr,
         crate::session::OnClosed::Refuse,
+        crate::session::Told::Declaration,
         #[cfg(feature = "entity-link-table")]
         (
             Some(wz_session_core::key_gate::EntityKind::Subscriber),

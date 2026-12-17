@@ -9,6 +9,7 @@
 //! the session's, and a hold the link asks of its socket spends it (`SimUdpSocket::hold_for`), so
 //! a gap is read off the times the network saw each datagram.
 
+#[cfg(not(feature = "tx-lend-only"))]
 use wz_session_core::fragment_pacing::PacingUnstated;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{DatagramFragmentPacing, SessionPolicy};

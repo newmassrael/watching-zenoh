@@ -1778,8 +1778,8 @@ enum Cause {
     /// the transmit lock finds it held.
     Dropped,
     /// The dialling session's one link ended under the call (cut, or closed by its peer), which
-    /// it answers as zenoh-pico's client answers a send on a link that failed: a declaration
-    /// `_Z_ERR_TRANSPORT_TX_FAILED`, a get `_Z_ERR_TRANSPORT_NOT_AVAILABLE`.
+    /// it answers as zenoh-pico's client answers a send on a link that failed: a declaration and
+    /// a get `_Z_ERR_TRANSPORT_TX_FAILED`.
     LinkEnded,
     /// A get refused as zenoh-pico refuses a pending query its memory cannot hold
     /// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), with the session's standing gets at the build's bound of
@@ -1821,12 +1821,7 @@ fn cause_of(op: usize, side: Side, rc: ZResult, seen: Seen) -> Cause {
     if op == GET && rc == Z_ERR_SYSTEM_OUT_OF_MEMORY && seen.gets_full {
         return Cause::Full;
     }
-    let ended_code = if op == GET {
-        Z_ERR_TRANSPORT_NOT_AVAILABLE
-    } else {
-        Z_ERR_TRANSPORT_TX_FAILED
-    };
-    if side == Side::Dialling && seen.link_ended && rc == ended_code {
+    if side == Side::Dialling && seen.link_ended && rc == Z_ERR_TRANSPORT_TX_FAILED {
         Cause::LinkEnded
     } else {
         unexplained
@@ -2386,7 +2381,7 @@ fn a_refusal_is_explained_by_its_cause_alone() {
         (
             GET,
             Side::Dialling,
-            Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            Z_ERR_TRANSPORT_TX_FAILED,
             ended,
             Cause::LinkEnded,
         ),
@@ -2414,7 +2409,7 @@ fn a_refusal_is_explained_by_its_cause_alone() {
         (
             GET,
             Side::Dialling,
-            Z_ERR_TRANSPORT_TX_FAILED,
+            Z_ERR_TRANSPORT_NOT_AVAILABLE,
             ended,
             Cause::Unexplained { link_ended: true },
         ),

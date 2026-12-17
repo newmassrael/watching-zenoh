@@ -803,7 +803,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 30] = [
+        const MOVED: [(&str, &str); 31] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -834,6 +834,7 @@ mod tests {
             ("link-refusal", "close-with-reason"),
             ("establishment-failure", "close-with-reason"),
             ("lease-expiry", "after-last-receipt"),
+            ("key-declaration-demand", "south-on-interest"),
         ];
         // The policies `deploy/wz-config.toml` carries by the `zenoh-session-rules` capability.
         const ZENOH_SESSION_RULES: [&str; 12] = [
@@ -856,14 +857,23 @@ mod tests {
             let Some(entry) = POLICIES.iter().find(|entry| entry.is_named(id)) else {
                 // A policy a capability carries has no row in a build without it, which runs its
                 // first value alone: `off`, zenoh-c's own, for the refusal of empty TLS roots, and
-                // zenoh-pico's for the rules of zenoh's session.
+                // zenoh-pico's for the rules of zenoh's session and for which links are told a key
+                // expression.
                 if id == "tls-empty-roots-refused" {
                     assert!(!opened.tls_empty_roots_refused());
+                } else if id == "key-declaration-demand"
+                    && !cfg!(feature = "keyexpr-declare-on-interest")
+                {
+                    assert_eq!(
+                        opened.key_declaration_demand(),
+                        wz_session_core::policy::KeyDeclarationDemand::EveryLink
+                    );
                 } else {
                     assert!(
                         ZENOH_SESSION_RULES.contains(&id) && !cfg!(feature = "zenoh-session-rules"),
                         "{id}: a row is missing only for a rule of zenoh's session in a build \
-                         without them"
+                         without them, and for key-declaration-demand in a build without \
+                         keyexpr-declare-on-interest"
                     );
                 }
                 continue;
