@@ -359,6 +359,10 @@ path = "docs/size/steps/group-face-kind.md"
 about = "A multicast group as a face kind of the one L2 and L3: the group engine replaced"
 
 [[document]]
+path = "docs/size/steps/group-one-face.md"
+about = "A group is a face of the one session: its send and member table its own, every other path a face's"
+
+[[document]]
 path = "docs/size/steps/handshake-sieve.md"
 about = "The handshake sieve: a cell zenoh-pico counts no body for"
 
