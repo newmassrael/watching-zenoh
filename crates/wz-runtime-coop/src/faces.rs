@@ -737,7 +737,7 @@ type NextOf<K> = <<K as LockKind>::PlaceLock as PlaceNext>::Next;
 /// carried out by that holder through what the place keeps ([`FaceSite::tell_reader_or_next`]).
 /// The value names its own empty state, so it takes the one niche of the parts that an `Option`
 /// of them took, and no more room ([`FaceSite::KEEPS_READER_IN_PLACE`]).
-enum Placed<P: WireParts> {
+enum InPlace<P: WireParts> {
     /// The parts of the face's link.
     Parts(FaceHeld<P>),
     /// No parts: the reader of the row's links, where the row was told it or its last parts gave
@@ -747,10 +747,10 @@ enum Placed<P: WireParts> {
 
 /// The parts the place `place` holds, if it holds any.
 #[inline(always)]
-fn parts_in<P: WireParts>(place: &mut Placed<P>) -> Option<&mut FaceHeld<P>> {
+fn parts_in<P: WireParts>(place: &mut InPlace<P>) -> Option<&mut FaceHeld<P>> {
     match place {
-        Placed::Parts(held) => Some(held),
-        Placed::Gone(_) => None,
+        InPlace::Parts(held) => Some(held),
+        InPlace::Gone(_) => None,
     }
 }
 
@@ -764,7 +764,7 @@ fn parts_in<P: WireParts>(place: &mut Placed<P>) -> Option<&mut FaceHeld<P>> {
 /// Beside the place lie the facts of its link that are read with no lend of it ([`SiteFacts`]),
 /// cleared whenever the place is given a link or emptied of one, by whoever holds the face's read.
 pub struct FaceSite<K: LockKind, P: WireParts> {
-    place: PlaceLock<K, Placed<P>>,
+    place: PlaceLock<K, InPlace<P>>,
     /// The place's next change: [`NEXT_CLOSE`], [`NEXT_EMPTY`] and [`NEXT_TELL`].
     next: NextOf<K>,
     /// What the link the place holds is read to be, apart from the place.
@@ -774,19 +774,19 @@ pub struct FaceSite<K: LockKind, P: WireParts> {
 impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Whether a place of this kind is told to wake its reader (`Self::tell_reader_or_next`):
     /// another thread's send may hold it, and its parts' reader asks it.
-    const TELLS: bool = PlaceLock::<K, Placed<P>>::WAITS && P::TELLS_READER;
+    const TELLS: bool = PlaceLock::<K, InPlace<P>>::WAITS && P::TELLS_READER;
 
     /// Whether the place keeps its reader in no more room than an `Option` of its parts takes:
     /// what a build asserts of the parts it ships, so a place that keeps its reader grows no
     /// face's row.
-    pub const KEEPS_READER_IN_PLACE: bool = core::mem::size_of::<Placed<P>>()
+    pub const KEEPS_READER_IN_PLACE: bool = core::mem::size_of::<InPlace<P>>()
         == core::mem::size_of::<Option<FaceHeld<P>>>()
-        && core::mem::align_of::<Placed<P>>() == core::mem::align_of::<Option<FaceHeld<P>>>();
+        && core::mem::align_of::<InPlace<P>>() == core::mem::align_of::<Option<FaceHeld<P>>>();
 
     /// A place that holds no parts yet, with no change left to it.
     pub fn empty() -> Self {
         Self {
-            place: PlaceLock::new(Placed::Gone(None)),
+            place: PlaceLock::new(InPlace::Gone(None)),
             next: NextWord::new(),
             facts: SiteFacts::new(),
         }
@@ -803,9 +803,9 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         self.place.with_place(|place| {
             self.next.clear(NEXT_CARRIED);
             self.facts.clear();
-            match core::mem::replace(place, Placed::Parts(parts)) {
-                Placed::Parts(last) => Some(last),
-                Placed::Gone(_) => None,
+            match core::mem::replace(place, InPlace::Parts(parts)) {
+                InPlace::Parts(last) => Some(last),
+                InPlace::Gone(_) => None,
             }
         })
     }
@@ -819,7 +819,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             return;
         }
         let told = self.place.try_with_place(|place| {
-            if let Placed::Gone(kept) = place {
+            if let InPlace::Gone(kept) = place {
                 *kept = reader;
             }
         });
@@ -836,10 +836,10 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// Put the parts `make` makes in `place`, the place the caller holds ([`Self::fill`]).
     #[inline(always)]
-    fn fill_held(&self, place: &mut Placed<P>, make: impl FnOnce() -> FaceHeld<P>) {
+    fn fill_held(&self, place: &mut InPlace<P>, make: impl FnOnce() -> FaceHeld<P>) {
         self.next.clear(NEXT_CARRIED);
         self.facts.clear();
-        *place = Placed::Parts(make());
+        *place = InPlace::Parts(make());
     }
 
     /// Take the parts out of the place, as the face goes; `None` when it held none. The facts of
@@ -856,8 +856,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// they gave where the place is told to wake one (`Self::TELLS`); `None` when it held none,
     /// the reader it kept left as it was.
     #[inline(always)]
-    fn parts_go(place: &mut Placed<P>) -> Option<FaceHeld<P>> {
-        let Placed::Parts(held) = place else {
+    fn parts_go(place: &mut InPlace<P>) -> Option<FaceHeld<P>> {
+        let InPlace::Parts(held) = place else {
             return None;
         };
         let reader = if Self::TELLS {
@@ -865,9 +865,9 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         } else {
             None
         };
-        match core::mem::replace(place, Placed::Gone(reader)) {
-            Placed::Parts(held) => Some(held),
-            Placed::Gone(_) => None,
+        match core::mem::replace(place, InPlace::Gone(reader)) {
+            InPlace::Parts(held) => Some(held),
+            InPlace::Gone(_) => None,
         }
     }
 
@@ -910,8 +910,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     // Each hold of a place another thread may hold takes it through one body, its lock's take and
     // its look at the word; a flag's take is as short as the call, so it stays where it is made.
     #[inline(always)]
-    fn taken(&self) -> PlaceHold<'_, K, Placed<P>> {
-        if PlaceLock::<K, Placed<P>>::WAITS {
+    fn taken(&self) -> PlaceHold<'_, K, InPlace<P>> {
+        if PlaceLock::<K, InPlace<P>>::WAITS {
             self.taken_called()
         } else {
             self.taken_here()
@@ -920,13 +920,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// [`Self::taken`] as a call.
     #[inline(never)]
-    fn taken_called(&self) -> PlaceHold<'_, K, Placed<P>> {
+    fn taken_called(&self) -> PlaceHold<'_, K, InPlace<P>> {
         self.taken_here()
     }
 
     /// [`Self::taken`] where it is made.
     #[inline(always)]
-    fn taken_here(&self) -> PlaceHold<'_, K, Placed<P>> {
+    fn taken_here(&self) -> PlaceHold<'_, K, InPlace<P>> {
         let mut held = self.place.hold_place();
         self.carry_next(&mut held);
         held
@@ -935,8 +935,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::taken`] that waits for nothing ([`PlaceLock::try_hold_place`]): `None` while
     /// another thread holds the place or the calling thread is inside a hold of it.
     #[inline(always)]
-    fn taken_if_free(&self) -> Option<PlaceHold<'_, K, Placed<P>>> {
-        if PlaceLock::<K, Placed<P>>::WAITS {
+    fn taken_if_free(&self) -> Option<PlaceHold<'_, K, InPlace<P>>> {
+        if PlaceLock::<K, InPlace<P>>::WAITS {
             self.taken_if_free_called()
         } else {
             self.taken_if_free_here()
@@ -945,13 +945,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// [`Self::taken_if_free`] as a call.
     #[inline(never)]
-    fn taken_if_free_called(&self) -> Option<PlaceHold<'_, K, Placed<P>>> {
+    fn taken_if_free_called(&self) -> Option<PlaceHold<'_, K, InPlace<P>>> {
         self.taken_if_free_here()
     }
 
     /// [`Self::taken_if_free`] where it is made.
     #[inline(always)]
-    fn taken_if_free_here(&self) -> Option<PlaceHold<'_, K, Placed<P>>> {
+    fn taken_if_free_here(&self) -> Option<PlaceHold<'_, K, InPlace<P>>> {
         let mut held = self.place.try_hold_place()?;
         self.carry_next(&mut held);
         Some(held)
@@ -969,8 +969,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Let the place go that `held` holds, the change left while it was held carried out first,
     /// and one left in the window after that look made ([`Self::after_let_go`]).
     #[inline(always)]
-    fn let_go(&self, held: PlaceHold<'_, K, Placed<P>>) {
-        if PlaceLock::<K, Placed<P>>::WAITS {
+    fn let_go(&self, held: PlaceHold<'_, K, InPlace<P>>) {
+        if PlaceLock::<K, InPlace<P>>::WAITS {
             self.let_go_called(held);
         } else {
             self.let_go_here(held);
@@ -979,13 +979,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// [`Self::let_go`] as a call.
     #[inline(never)]
-    fn let_go_called(&self, held: PlaceHold<'_, K, Placed<P>>) {
+    fn let_go_called(&self, held: PlaceHold<'_, K, InPlace<P>>) {
         self.let_go_here(held);
     }
 
     /// [`Self::let_go`] where it is made.
     #[inline(always)]
-    fn let_go_here(&self, mut held: PlaceHold<'_, K, Placed<P>>) {
+    fn let_go_here(&self, mut held: PlaceHold<'_, K, InPlace<P>>) {
         self.carry_next(&mut held);
         drop(held);
         self.after_let_go();
@@ -1049,7 +1049,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// reaches.
     #[inline(always)]
     fn fence_waits() {
-        if PlaceLock::<K, Placed<P>>::WAITS {
+        if PlaceLock::<K, InPlace<P>>::WAITS {
             fence(Ordering::SeqCst);
         }
     }
@@ -1087,7 +1087,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     // (`Self::after_let_go`) is what makes either, its fence ordering it against the leaver's try
     // whatever this read saw.
     #[inline(always)]
-    fn carry_next(&self, place: &mut Placed<P>) {
+    fn carry_next(&self, place: &mut InPlace<P>) {
         if self.next.get() & NEXT_CARRIED != 0 {
             self.carry_late(place);
         }
@@ -1099,19 +1099,19 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// session's lock found the place held.
     #[cold]
     #[inline(never)]
-    fn carry_late(&self, place: &mut Placed<P>) {
+    fn carry_late(&self, place: &mut InPlace<P>) {
         let next = self.next.clear(NEXT_CARRIED);
         self.carry_out(place, next);
     }
 
     /// Carry out the change `next` on the parts `place` holds, if any.
     #[inline(always)]
-    fn carry_out(&self, place: &mut Placed<P>, next: u8) {
+    fn carry_out(&self, place: &mut InPlace<P>, next: u8) {
         let Some(held) = parts_in(place) else {
             // A tell left while the place held no parts wakes the reader the place keeps: the
             // reader of its row's links, which a placing that found the place held waits on.
             if Self::TELLS && next & NEXT_TELL != 0 {
-                if let Placed::Gone(Some(reader)) = place {
+                if let InPlace::Gone(Some(reader)) = place {
                     reader.wake_by_ref();
                 }
             }
@@ -1138,7 +1138,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         // A kind whose values no other thread reaches has no such window: the holder's own last
         // look runs after everything its thread did under the hold, and the let go after it, so
         // a change its thread left while it held the place was made by that look.
-        if !PlaceLock::<K, Placed<P>>::WAITS {
+        if !PlaceLock::<K, InPlace<P>>::WAITS {
             return;
         }
         self.look_after_let_go();
@@ -1173,7 +1173,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 pub struct SitePlacing<'a, K: LockKind, P: WireParts> {
     site: &'a FaceSite<K, P>,
     /// Let go of in the placing's drop, once the change left meanwhile is made.
-    hold: ManuallyDrop<PlaceHold<'a, K, Placed<P>>>,
+    hold: ManuallyDrop<PlaceHold<'a, K, InPlace<P>>>,
 }
 
 impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
@@ -1183,7 +1183,7 @@ impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
     pub fn empty(&mut self) {
         self.site.next.clear(NEXT_CARRIED);
         self.site.facts.clear();
-        let place: &mut Placed<P> = &mut self.hold;
+        let place: &mut InPlace<P> = &mut self.hold;
         drop(FaceSite::<K, P>::parts_go(place));
     }
 
@@ -1191,7 +1191,7 @@ impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
     /// where they lie, and what was left to the place goes, as does what the last link was read to
     /// be.
     pub fn fill(&mut self, make: impl FnOnce() -> FaceHeld<P>) {
-        let place: &mut Placed<P> = &mut self.hold;
+        let place: &mut InPlace<P> = &mut self.hold;
         self.site.fill_held(place, make);
     }
 }
@@ -1267,7 +1267,7 @@ impl<K: LockKind, P: SendParts> FaceSite<K, P> {
 pub struct SiteSend<'a, K: LockKind, P: SendParts> {
     site: &'a FaceSite<K, P>,
     /// Let go of in the send's drop, once the change left meanwhile is made.
-    held: ManuallyDrop<PlaceHold<'a, K, Placed<P>>>,
+    held: ManuallyDrop<PlaceHold<'a, K, InPlace<P>>>,
     /// The count of the link's writes as the send took the place ([`FaceSite::tell_written`]).
     mark: WriteMark,
 }
@@ -1275,7 +1275,7 @@ pub struct SiteSend<'a, K: LockKind, P: SendParts> {
 impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
     /// The send part; `None` only for parts the place no longer holds, which a hold never finds.
     pub fn tx(&mut self) -> Option<&mut P::Tx> {
-        let place: &mut Placed<P> = &mut self.held;
+        let place: &mut InPlace<P> = &mut self.held;
         // SAFETY: what a lend's `Send` bounds keep is the holder's to keep while it holds the send
         // (`FaceSite::hold_send`'s contract).
         parts_in(place).map(|parts| unsafe { parts.parts_mut() }.tx())
@@ -1286,7 +1286,7 @@ impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
     // Out of line: every send held as a value lets the place go through this one body.
     #[inline(never)]
     fn drop(&mut self) {
-        let place: &mut Placed<P> = &mut self.held;
+        let place: &mut InPlace<P> = &mut self.held;
         if let Some(parts) = parts_in(place) {
             self.site.tell_written(self.mark, parts);
         }

@@ -239,7 +239,7 @@ pointer the caller holds and held by `_mutex_tx`:
 zenoh-pico's holds of its send half: 132 + 70 + 125 + 61 + 75 = 463 B api, 0 client. Nothing is
 lent and nothing carried: a send writes the fields under the mutex.
 
-**wz's.** The face's place (`FaceSite`) holds the send half as a value (`Placed::Parts`, a
+**wz's.** The face's place (`FaceSite`) holds the send half as a value (`InPlace::Parts`, a
 `FaceHeld<DirectParts>`: `RowSend` and `LinkCells`), and every reach of it is a lend:
 
 | body | what it does | B | R4 |
@@ -250,7 +250,7 @@ lent and nothing carried: a send writes the fields under the mutex.
 | `close_held::<DirectParts>` | a close left to the place (`NEXT_CLOSE`) made through `LentLink::close` | 148 / 135 | the carry is the read's; the close reads the field: -30 to -60 **R** |
 | `SiteSend::drop` | the written mark told, the change carried, the let go | 172 / 71 | `parts_in` goes: -20 **R** |
 | `FaceSite::hold_send` | the hold, the change carried, whether the place holds parts (`parts_in`) | 102 / 56 | that becomes the row's mark: -10 to -20 **R** |
-| `wake_reader::<DirectParts>` | the reader, from `LinkCells::reader` or `Placed::Gone` | 24 / **M** | one place for it: -10 **R** |
+| `wake_reader::<DirectParts>` | the reader, from `LinkCells::reader` or `InPlace::Gone` | 24 / **M** | one place for it: -10 **R** |
 | the drop of `Option<FaceHeld<DirectParts>>` | the session, then `PlacedActions` | inlined / 171 | kept: the row's fields drop in that order |
 | `carry_late` 187, `let_go_called` 58, `taken_if_free_called` 55, `taken_called` 42, `carry_after` 28, `look_after_let_go` 22 | the place's lock and its next change | 392 / inlined | the read's, kept by R4 |
 
@@ -286,7 +286,7 @@ words, `dyn`). As fields of the row neither is needed: up to three words a row l
 reaches both from the row, none more. The reader kept with no link stays in the room the absent
 send half leaves (`KEEPS_READER_IN_PLACE`).
 
-**Deletes.** `Placed::Parts` as the parts' wrapper and `parts_in`; `FaceHeld` and its `Send`
+**Deletes.** `InPlace::Parts` as the parts' wrapper and `parts_in`; `FaceHeld` and its `Send`
 contract (`gather`, `gathered`, `lend`, `parts_mut`; `FaceParts`' unsafe impl on `DirectParts`
 and its safety comment); `DirectParts`, `LinkCells` and `PartsMade`; `WireParts::link` and
 `LentLink`; the lend's objects (`OnLink`, `LendInto`, `ActOn`) and `lend_on`; the uses of
@@ -300,14 +300,14 @@ the row's send half.
 it are the read's: the next change's bits (`NEXT_CLOSE`, `NEXT_EMPTY`, `NEXT_TELL`) and the doors
 that leave and carry them (`tell_reader_or_next`, `know_reader`, `empty_or_next`, `carry_next`,
 the fence pair of `leave` and `after_let_go`), with what L7b adds to them, keep their signatures
-through R4, and R4 writes none of their bodies. What the lock guards is R4's: `Placed` and
+through R4, and R4 writes none of their bodies. What the lock guards is R4's: `InPlace` and
 `FaceHeld`'s lend of `DirectParts` (`gather`, `parts_mut`, `parts_in`), the doors that answer it
 (`hold`, `fill`, `take`, `lend`, `try_lend`, `hold_send`, `try_hold_send`, `SiteSend::tx`),
 `RowSite`'s doors over them (`row_site.rs`), `LinkCells` and `WireParts::link`. After R4 a hold of
 the place answers the row's `RowSend`, a field of the row, link's or group's, written under the lock
 with no lend. The lend's `Send` bounds guard no counted handle any more (the reading
 below), so the hold answers the field. The reader the place keeps while it holds no
-link (`Placed::Gone`) stays in the room the absent send half leaves, under the same compile-time
+link (`InPlace::Gone`) stays in the room the absent send half leaves, under the same compile-time
 assertion (`KEEPS_READER_IN_PLACE`), so the read's doors find it where they do now; `SiteFacts`
 stays beside the place as it is. R4 begins once L7b is on main: L7b rewrites the holds the read takes
 of the place (`PlaceTurn`, `Session::send_answers_owed`, `SendHeld`'s drop) over `hold_send_under`.
