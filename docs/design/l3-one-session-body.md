@@ -140,12 +140,33 @@ Each family's new bodies are held at or under the reference's family: read-turn 
 - The reader never waits (owed.rs, room_wait.rs): kept by construction, since the read takes no
   lock a send holds except a row's membership; a send waits only on its row's send part, as the
   reference's `mutex_tx`. The Windows posted-completion layer is a driver of W.
-- What the reference lacks (second link to a node, standing by, departure watchers, replay pacing,
-  the immediate end of gets and tokens on a loss, the dial-row walk) stays behind its switch,
-  default off; switched on it is a state of the life and a field of the row, not a structure of
-  its own.
+- What the reference lacks stays behind one policy, off in the zenoh-pico preset, which then
+  builds none of it; switched on it is a state of the life and a field of the row, not a
+  structure of its own. What the reference does is parity and stays in that preset too: its body
+  is brought to the reference's size by structure, not switched off.
 - Concurrent reads (`concurrent-reads`, off in the api) lead and follow over the same table; it
   is not in the reading above and is laid out after the one-reader form lands.
+
+### 5.1 The duties of a look, against the reference
+
+Each duty the read's look carries in the zenoh-pico preset (`pico-default`, whose engine builds
+`listen`, `liveliness`, `query`, `lookup-walk` and `threads`), the reference's source for the
+same case, and the verdict. The reference is `vendor/zenoh-pico` at its pin.
+
+| duty | wz body | the reference | verdict |
+|---|---|---|---|
+| a lost link's tokens retracted to the local liveliness subscribers | `hand_lost_tokens` | client: every remote token retracted as the transport fails (`src/transport/unicast/lease.c:78`, `_z_liveliness_subscription_undeclare_all`); peer: a dropped peer's tokens are not retracted, its drop reaching only the write filters (`src/transport/unicast/read.c:358`, `src/net/filtering.c:217`) | client: parity, stays. Peer, a link of several: policy, after a test that holds what the reference leaves |
+| the gets asked over a lost link ended at once | `lose_face_link` marking them, `end_gets` | a get ends at its deadline (`src/session/query.c:57`) or as the session is cleared (`src/session/utils.c:203`, its dropper called at `src/session/query.c:31`); a dropped peer ends none | policy, after a test that a get over a lost link still ends at its deadline |
+| the write filters of a lost peer dropped (matching) | the matching read after the loss | `src/net/filtering.c:217` | parity, stays |
+| the declarations sent to a peer that comes up | `replay_face`'s first turn | `src/transport/unicast/accept.c:149`, `src/transport/manager.c:245` | parity, stays |
+| the replay paced over turns | `replay_face` past its first turn, `replays_under_way` | all in one call (`src/session/interest.c:194`) | policy |
+| a second link to a node judged, crossing links settled | `LinkSupervisor::read_node` | each link a peer of its own, pushed with no look at its zid (`src/transport/peer.c:200`): none judged | policy |
+| the dial role standing by for a node another face holds, and dialling it again | `stood_by`, the life's stand-by | a dialled peer is marked done once added and not dialled again (`src/transport/manager.c:320`) | policy |
+| the node of the dial looked up by a scout | `lookup_turn` | scouted in the open (`src/net/session.c:72`, in `_z_open` at `src/net/session.c:510`) | parity, stays; where it runs (the open) is the open's step |
+
+A policy row is switched off in the zenoh-pico preset only once a test holds what the reference
+does in the same case, so a case it leaves (a stale token, a get that waits for its deadline) is a
+behaviour the preset states, not a loss nobody saw.
 
 ## 6. Steps and tests
 
@@ -315,9 +336,8 @@ of section 7.4.
 ## 9. The standing wait set
 
 The read waits on one set that stands for the life of the session, as zenoh-pico's read task waits
-on its peers' sockets (`_z_unicast_wait_peer_event`): an entry a row, written by the row's own step
-at the moment what the row waits for changes, and read by the wait with nothing held. Nothing is
-gathered under the session's lock before a wait, and nothing found is told to every face after it:
+on its peers' sockets (`_z_unicast_wait_peer_event`): an entry a row, read off the row by the wait
+with nothing of the session held. Nothing is gathered under the session's lock before a wait, and nothing found is told to every face after it:
 the wait hands back the rows it found ready, and the read turns those rows and the rows whose due
 came, and no other.
 
@@ -325,8 +345,8 @@ came, and no other.
 
 - A face's row: its link's input, and its room while the link owes a write or a sender waits for
   room on it (`WireLook::OwesWrite`, `WaitsForRoom`, `StoppedForRoom`); nothing while its link
-  holds input already (the row is then ready without a wait) or waits for a buffer. Written by the
-  face's row step at its end, by the open as the link comes up, and by the loss as it goes.
+  holds input already (the row is then ready without a wait) or waits for a buffer. Read off the
+  row just before the wait (9.2): the handles its slot holds, the interest its facts tell.
 - A dial's answer, where the stack names one (`PendingDial::answer_wait`): the face's row, as the
   dial starts and ends.
 - A port, while the session takes connections off it: the listener's row, at its step.
@@ -339,22 +359,20 @@ wait, in row order, and the stack marks those it found ready.
 
 ### 9.2 The contract with the send path
 
-A sender never writes the set and takes no lock for it. Where a send that may wait waits inside
-the stack's own send, as zenoh-pico's does, the one send that leaves its link owing a write is one
-that may not wait: its write taken in part or refused for room. That send sets the link's
-`room wanted` word, which lies beside the face's send place (`TxRegion`) and lives as long as it,
-with a release swap, and rings the session's wake only where the word was clear and a read waits
-now (`readers_waiting`). Only the read clears the word: woken, or at its next pass, it swaps it
-to clear with an acquire, and writes the row's entry from what it read. A send that leaves a debt
-again sets it again. The send path keeps `TxRegion` whole, `try_hold` non-waiting and its two
-lock layers; what it adds is one swap and, rarely, one ring.
+A sender never writes the set and takes no lock for it, and the set keeps no word of its own for
+a sender's debt: what a face's entry waits for is read off the face's row just before the wait,
+its input and its room as the row's slot holds them (`try_slot`: a row another holder steps is
+passed over, as a lent row is), and whether it waits for input, for room or for nothing off the
+row's facts (`SiteFacts::read`, `SiteFacts::owes_write`), which a send already tells with no
+lock as it leaves a write owed or drains one. The send path keeps `TxRegion` whole, `try_hold`
+non-waiting and its two lock layers, and adds nothing.
 
 ### 9.3 The pass
 
 1. Wait on the set's entries for at most the earliest due of the rows and the session.
 2. For each entry found ready, in row order, turn its row by its kind's own step (`row_turn`,
    `group_turn`, the listener's, the session's), then each row whose due came.
-3. Each step writes its row's entry back before it returns.
+3. A step writes nothing for the wait: what it changed is in the row's slot and facts.
 
 ### 9.4 What goes
 
@@ -368,8 +386,8 @@ lock layers; what it adds is one swap and, rarely, one ring.
 
 ### 9.5 Steps, each one that deletes
 
-1. The set and its writers beside today's gathering, the wait reading the set; the gathering and
-   `seen` deleted in the same step.
+1. The faces' entries read off their rows, the wait reading them; the gathering under the
+   session's lock deleted in the same step.
 2. The kept set deleted: the standing set is what it kept.
 3. The walk of every row replaced by the ready and due rows.
 
@@ -380,18 +398,23 @@ documents count the same bodies at the same steps:
 
 | step | lands | deletes, whole |
 |---|---|---|
-| 0 | the standing wait set (section 9), the wait reading it | the gathering: `Session::link_wait`'s many-face arm, `LinkSupervisor::idle_wait`, `LinkSupervisor::seen`, `Session::tell_found`, `WaitRoom::put_back`, `pump_wait`'s second way |
-| 1 | one look a row, at its due or where its step moved its life (8.4, step 1) | `Session::look`'s and `SessionState::look`'s many-face arms, `first`, `step_look`, `begin_look`, `carry_look` |
+| 1 | the look folded: one body a row, its effects carried where it stands (section 7) | `DirectFace::begin_look` and `step_look` (one `lookup_turn`), `carry_look`, `LinkTurn`, `Placed`, `after_look` |
+| 0 | the faces' entries read off their rows before the wait (section 9) | the gathering under the session's lock: `Session::link_wait`'s walk of the faces in `LinkSupervisor::idle_wait`, `Session::tell_found`'s face part |
 | 2 | the standing set as what the kept set kept | `KeptWaits`, `Session::pass_on_kept`, `kept_face`, `kept_turn`, `QuietPass`, `ReadyRun`, `turn_rows`' second way |
 | 3 | the ready and the due rows turned, no other | `Session::walk_rows`' walk of every row, the `told`, `back` and `kept_found` of `end_pass` and `session_turn` |
+| P | each policy row of 5.1, one step each, its test first | the duty's body, off in the zenoh-pico preset |
 
-PF-1 is the sum of the four; each lands alone, the bodies it replaces deleted in it, and is judged
+The steps land in the order of the table, step 1 first. The folds of steps 1 to 3 move a few
+hundred bytes each; the bytes of PF-1's estimate are mostly the policy steps', the duties the
+reference does not carry (5.1).
+
+PF-1 is the sum of the steps; each lands alone, the bodies it replaces deleted in it, and is judged
 by the four images not growing.
 
 - `row_turn` stays: it is the face row's one step, the client's (a table of one row) and the
   peer's, and the read for each ready row calls it.
-- The room entry of a link that owes a write stays (9.1, 9.2): a send never waits inside its
-  stack's send, so one mechanism serves every preset, and its bytes are in PF-1's estimate.
+- The room entry of a link that owes a write stays (9.1, 9.2), read off the facts a send tells:
+  one mechanism serves every preset.
 - `session_turn`'s accepting is the listener row's step (8.4, step A), counted in PF-4
   (`accept_one`), not here.
 - The lease and the keep-alive are each row's due, turned by the row's step in the same read
