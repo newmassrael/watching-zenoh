@@ -300,7 +300,7 @@ a table.
 | `LO-3` | `the_lease_reads_the_stamps_only_while_the_session_is_established` | before the establishment, between a reopen's phase fall and its clear, and after `Established`'s exit the lease reads no deadline; established it does | a reader that does not ask the phase, or `Ended` read as established |
 | `LO-3` | `the_lease_duties_move_the_monitor_with_the_phase` | a start with no establishment runs no monitor; the entry runs it and the exit stops it, each re-arming the due | a duty that leaves the held due, or a stop that leaves the session established |
 | `LO-3` | `a_reopen_clears_every_stamp` (kept) | a reopen lowers the lease with the stamps | a reopen that leaves the phase standing |
-| `LO-4` | the jobs' earliest due passes over a running job | jobs due at 30 and running read 30; all running read `None`; none read `None` | a scan that takes `u64::MAX` as a due |
+| `LO-4` | `the_earliest_due_passes_over_a_running_job` | jobs due at 10 and 30 read 10; with the first running, 30; all running, `None`; none, `None`; one put back, its next due | a scan that takes `u64::MAX` as a due |
 
 The existing tests of the lease rule (`policy.rs`, `lost_at`), of the keep-alive's judge
 (`drive.rs`, `session_actions/bundle_tests.rs`) and of the arming (`wz-runtime-tokio`'s

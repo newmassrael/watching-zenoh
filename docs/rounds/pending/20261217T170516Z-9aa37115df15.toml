@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement lease-one, step LO-4 (last): the jobs' earliest due is read in one pass of the dues.
+'''
+changes = '''
+- PeriodicJobs::next_due_ms folds the dues once; a running job's due u64::MAX is passed over as before.
+- Deleted old bodies: the map, filter and min chain.
+'''
+verification = '''
+- periodic_jobs tests 12 passed incl. the new running-job test; clippy session-core rc0; static gates rc0.
+- Kind: structural replacement lease-one, step LO-4; completion judged with LO-1..LO-4 measured.
+'''
+carry = '''
+- drive keepalive and lease deadlines go with WW-E.
+'''
