@@ -30,6 +30,8 @@
 //! The CMake build selects this profile with `CONFIG_WZ_FIXED_MEMORY` for the client node
 //! (`CONFIG_WZ_ROLE_CLIENT`), the same switch the lwIP admin node has.
 
+use core::num::NonZeroU32;
+
 #[cfg(feature = "tls")]
 use wz::runtime_zephyr::glue::log_args;
 use wz::runtime_zephyr::glue::{log, log_parts, stack_usage, yield_us};
@@ -109,13 +111,15 @@ const DOCS: usize = 2;
 const ADDRESS_WAIT_MS: u32 = 30_000;
 
 /// The most the node's link sleeps when its session has nothing due sooner
-/// (`CONFIG_WZ_IDLE_WAIT_MS`, handed to cargo as `WZ_IDLE_WAIT_MS`); 0 keeps the tick. The node
-/// holds ONE session and its loop waits on nothing else, which is what lets its link sleep.
-const IDLE_WAIT_MS: u32 = match parse_decimal(match option_env!("WZ_IDLE_WAIT_MS") {
+/// (`CONFIG_WZ_IDLE_WAIT_MS`, handed to cargo as `WZ_IDLE_WAIT_MS`); none, for 0 or a build
+/// given no value, keeps the tick. The node holds ONE session and its loop waits on nothing else,
+/// which is what lets its link sleep. A wait the build may not give is an `Option`, so no image
+/// compares a number it was handed as a constant.
+const IDLE_WAIT_MS: Option<NonZeroU32> = match parse_decimal(match option_env!("WZ_IDLE_WAIT_MS") {
     Some(text) => text,
     None => "0",
 }) {
-    Some(value) => value,
+    Some(value) => NonZeroU32::new(value),
     None => panic!("WZ_IDLE_WAIT_MS is not a decimal number"),
 };
 
@@ -412,10 +416,9 @@ fn start(port: &mut ZephyrPort) -> Result<impl NodeLoop<ZephyrPort>, i32> {
         channel,
         wz::runtime_zephyr::stream::ZephyrTcpDial::DEFAULT.keeping_alive(policy.tcp_keepalive()),
     );
-    let stack = if IDLE_WAIT_MS > 0 {
-        stack.with_idle_wait_ms(IDLE_WAIT_MS)
-    } else {
-        stack
+    let stack = match IDLE_WAIT_MS {
+        Some(ms) => stack.with_idle_wait_ms(ms.get()),
+        None => stack,
     };
     // Over `dtls/` the same stack dials its router through a session of the build's key, the
     // channel library started first.
