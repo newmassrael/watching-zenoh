@@ -2938,6 +2938,52 @@ impl Default for PeerEndsAsksOnPeers {
     }
 }
 
+/// `keep-alive-pace`: When a link sends a KeepAlive to keep its peer's lease of it. tick:
+/// at the end of each keep-alive interval the link sent nothing in, as zenoh-pico does, so
+/// a link that sent just after an interval began is silent for up to two intervals; that
+/// stays within the peer's lease where the lease holds more than two. after-last-send: one
+/// interval after the link last sent anything, as zenoh does, so the link is never silent
+/// for longer than an interval, whatever the lease's division. A build without the
+/// keep-alive-after-send capability has only tick.
+/// Upstream: zenoh's link writer restarts its keep-alive at each batch it writes and sends
+/// a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval.
+/// zenoh-pico's keep-alive task wakes every interval and sends one only where nothing was
+/// sent since its last wake (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+/// `if (!ztu->_common._transmitted) {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepAlivePace {
+    /// `tick`.
+    Tick,
+    /// `after-last-send`.
+    AfterLastSend,
+}
+
+impl KeepAlivePace {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Tick => "tick",
+            Self::AfterLastSend => "after-last-send",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["tick", "after-last-send"];
+    const ALL: [Self; 2] = [Self::Tick, Self::AfterLastSend];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_KEEP_ALIVE_PACE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Tick)
+    }
+}
+
+impl Default for KeepAlivePace {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3089,6 +3135,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("peer-asks-peers-entities", Original::Zenoh, "never"),
     ("peer-ends-asks-on-peers", Original::ZenohC, "never"),
     ("peer-ends-asks-on-peers", Original::Zenoh, "never"),
+    ("keep-alive-pace", Original::ZenohC, "after-last-send"),
+    ("keep-alive-pace", Original::Zenoh, "after-last-send"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -3659,6 +3707,15 @@ pub struct SessionPolicy {
     /// `debug_assert!(!self.region().bound().is_north());`), so a peer asks another nothing
     /// it would have to end. zenoh and zenoh-c end an Interest on another peer `never`.
     peer_ends_asks_on_peers: PeerEndsAsksOnPeersBound,
+    /// `keep-alive-pace`. Upstream: zenoh's link writer restarts its keep-alive at each
+    /// batch it writes and sends a KeepAlive when it runs out
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `keep_alive_tracker.reset();`), so the line is never silent for longer than an
+    /// interval. zenoh-pico's keep-alive task wakes every interval and sends one only where
+    /// nothing was sent since its last wake
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `if (!ztu->_common._transmitted) {`).
+    keep_alive_pace: KeepAlivePaceBound,
 }
 
 impl SessionPolicy {
@@ -3777,6 +3834,7 @@ impl SessionPolicy {
             group_join_rule: Bound::build_default(),
             peer_asks_peers_entities: Bound::build_default(),
             peer_ends_asks_on_peers: Bound::build_default(),
+            keep_alive_pace: Bound::build_default(),
         }
     }
 
@@ -3846,6 +3904,7 @@ impl SessionPolicy {
             group_join_rule: Bound::inside(GroupJoinRule::of_original(original)),
             peer_asks_peers_entities: Bound::inside(PeerAsksPeersEntities::of_original(original)),
             peer_ends_asks_on_peers: Bound::inside(PeerEndsAsksOnPeers::of_original(original)),
+            keep_alive_pace: Bound::inside(KeepAlivePace::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -4019,6 +4078,7 @@ impl SessionPolicy {
             Self::select_peer_ends_asks_on_peers,
             PeerEndsAsksOnPeers::STATED,
         )?;
+        pick.select(self, Self::select_keep_alive_pace, KeepAlivePace::STATED)?;
         Ok(())
     }
 
@@ -5558,6 +5618,20 @@ impl SessionPolicy {
         value: PeerEndsAsksOnPeers,
     ) -> Result<(), OutsideDomain<PeerEndsAsksOnPeers>> {
         self.peer_ends_asks_on_peers = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `keep-alive-pace` as this snapshot holds it.
+    pub const fn keep_alive_pace(&self) -> KeepAlivePace {
+        self.keep_alive_pace.get()
+    }
+
+    /// Selects `keep-alive-pace`, when the build's domain holds `value`.
+    pub fn select_keep_alive_pace(
+        &mut self,
+        value: KeepAlivePace,
+    ) -> Result<(), OutsideDomain<KeepAlivePace>> {
+        self.keep_alive_pace = Bound::select(value)?;
         Ok(())
     }
 }
@@ -17619,9 +17693,125 @@ impl PolicyField for PeerEndsAsksOnPeers {
     }
 }
 
+/// How `keep-alive-pace` is held: in no byte when its domain is one value.
+type KeepAlivePaceBound = Bound<KeepAlivePace, { KeepAlivePace::HELD }>;
+
+impl PolicyValue for KeepAlivePace {
+    const POLICY: &'static str = "keep-alive-pace";
+    const ALL: &'static [Self] = &[Self::Tick, Self::AfterLastSend];
+    const IDS: &'static [&'static str] = &["tick", "after-last-send"];
+    const NAMES: &'static str = "keep-alive-pace\0tick\0after-last-send";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_TICK"),
+            option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-keep-alive-after-send"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
+        Self::AfterLastSend as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-keep-alive-after-send"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
+        Self::AfterLastSend as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-keep-alive-after-send"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Tick,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl KeepAlivePace {
+    /// The domain the build states of `keep-alive-pace`, read as though it carried
+    /// `carries-keep-alive-after-send`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_TICK"),
+            option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl KeepAlivePace {
+    /// Whether the build's environment states `keep-alive-pace` (`WZ_POLICY_KEEP_ALIVE_PACE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_KEEP_ALIVE_PACE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::AfterLastSend,
+            Original::Zenoh => Self::AfterLastSend,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
+            Original::Zenoh => option_env!("WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    KeepAlivePace::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<KeepAlivePace>(KeepAlivePace::DEFAULT as usize),
+    "the default of keep-alive-pace is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-keep-alive-after-send")]
+impl PolicyField for KeepAlivePace {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::KeepAlivePace);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_keep_alive_pace(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.keep_alive_pace.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 52] = [
+const CARRIED: [bool; 53] = [
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -17674,6 +17864,7 @@ const CARRIED: [bool; 52] = [
     cfg!(feature = "carries-initial-final-every-peer-link"),
     cfg!(feature = "carries-congestion-control-check"),
     cfg!(feature = "carries-zenoh-session-rules"),
+    cfg!(feature = "carries-keep-alive-after-send"),
 ];
 
 /// How many of `flags` are set.
@@ -17857,6 +18048,8 @@ pub enum SnapshotField {
     GroupJoinRule,
     PeerAsksPeersEntities,
     PeerEndsAsksOnPeers,
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    KeepAlivePace,
 }
 
 impl SnapshotField {
@@ -18026,6 +18219,8 @@ impl SnapshotField {
             Self::GroupJoinRule => GroupJoinRule::NAMES,
             Self::PeerAsksPeersEntities => PeerAsksPeersEntities::NAMES,
             Self::PeerEndsAsksOnPeers => PeerEndsAsksOnPeers::NAMES,
+            #[cfg(feature = "carries-keep-alive-after-send")]
+            Self::KeepAlivePace => KeepAlivePace::NAMES,
         }
     }
 
@@ -18203,6 +18398,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(GroupJoinRule, group_join_rule),
     field_held!(PeerAsksPeersEntities, peer_asks_peers_entities),
     field_held!(PeerEndsAsksOnPeers, peer_ends_asks_on_peers),
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    field_held!(KeepAlivePace, keep_alive_pace),
 ];
 
 /// How many policies the build has: those the declaration states, but one whose capability the
@@ -18375,13 +18572,15 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<GroupJoinRule>(),
     PolicyEntry::of::<PeerAsksPeersEntities>(),
     PolicyEntry::of::<PeerEndsAsksOnPeers>(),
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    PolicyEntry::of::<KeepAlivePace>(),
 ];
 
 /// The names of every policy a profile or a document may state, whether or not the build
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 107] = [
+pub const STATABLE_POLICY_NAMES: [&str; 108] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -18489,6 +18688,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 107] = [
     LinkActivation::NAMES,
     PeerAsksPeersEntities::NAMES,
     PeerEndsAsksOnPeers::NAMES,
+    KeepAlivePace::NAMES,
 ];
 
 /// The profile `standard`: Every policy at its default, zenoh-pico's own value, stated
@@ -18657,6 +18857,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("link-activation", "at-open"),
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
+        #[cfg(feature = "carries-keep-alive-after-send")]
+        Statement::new("keep-alive-pace", "tick"),
     ]),
 };
 
@@ -18828,6 +19030,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("link-activation", "at-open"),
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
+        #[cfg(feature = "carries-keep-alive-after-send")]
+        Statement::new("keep-alive-pace", "tick"),
     ]),
 };
 
@@ -18839,7 +19043,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 111] = [
+const OWN_ZENOH_PICO: [OwnValue; 112] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -19391,6 +19595,11 @@ const OWN_ZENOH_PICO: [OwnValue; 111] = [
         "always",
         <PeerEndsAsksOnPeers as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "keep-alive-pace",
+        "tick",
+        <KeepAlivePace as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-pico`: every policy a document may state at `zenoh-pico`'s own value,
@@ -19505,12 +19714,13 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("link-activation", "at-open"),
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
+        Statement::new("keep-alive-pace", "tick"),
     ]),
 };
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 111] = [
+const OWN_ZENOH_C: [OwnValue; 112] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20062,6 +20272,11 @@ const OWN_ZENOH_C: [OwnValue; 111] = [
         "never",
         <PeerEndsAsksOnPeers as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "keep-alive-pace",
+        "after-last-send",
+        <KeepAlivePace as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-c`: every policy a document may state at `zenoh-c`'s own value, so a
@@ -20176,12 +20391,13 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("link-activation", "at-open"),
         Statement::new("peer-asks-peers-entities", "never"),
         Statement::new("peer-ends-asks-on-peers", "never"),
+        Statement::new("keep-alive-pace", "after-last-send"),
     ]),
 };
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 111] = [
+const OWN_ZENOH: [OwnValue; 112] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20733,6 +20949,11 @@ const OWN_ZENOH: [OwnValue; 111] = [
         "never",
         <PeerEndsAsksOnPeers as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "keep-alive-pace",
+        "after-last-send",
+        <KeepAlivePace as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh`: every policy a document may state at `zenoh`'s own value, so a
@@ -20847,6 +21068,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("link-activation", "at-open"),
         Statement::new("peer-asks-peers-entities", "never"),
         Statement::new("peer-ends-asks-on-peers", "never"),
+        Statement::new("keep-alive-pace", "after-last-send"),
     ]),
 };
 

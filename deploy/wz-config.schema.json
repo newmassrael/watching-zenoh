@@ -1329,6 +1329,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "keep-alive-pace": {
+              "description": "When a link sends a KeepAlive to keep its peer's lease of it.",
+              "enum": [
+                "tick",
+                "after-last-send"
+              ],
+              "default": "tick",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
             }
           },
           "additionalProperties": false

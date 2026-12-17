@@ -3294,7 +3294,8 @@ pub(crate) struct KeepaliveDeadlines {
     #[cfg(feature = "link-wire-reports")]
     companion: Option<u64>,
     /// The word of the start of the link's tick these deadlines were read in, which the judge that
-    /// ends it finds unchanged: a second judge of the same tick finds it ended.
+    /// ends it finds unchanged: a second judge of the same tick finds it ended. Under
+    /// `after-last-send`, the word of the line's last send ([`take_keepalive_due`]).
     tick: u64,
 }
 
@@ -3323,6 +3324,14 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
         .link
         .stamps_while(LinkState::keepalive_armed, LinkState::line_words)?;
     let (_, tick, line) = words;
+    // Under `after-last-send` the due counts from the line's last send, and is taken by that word.
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    let (tick, line) = if paces_after_last_send(actions) {
+        let sent = actions.link.tx.sent_word();
+        (sent, crate::session_actions::later_word(words.0, sent))
+    } else {
+        (tick, line)
+    };
     let interval = actions.keepalive_interval_ms();
     let line = word_stamp(line);
     // A driver whose hand-over is its write has every frame mark the tick (`emit_on_link`), so
@@ -3429,7 +3438,7 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     let mut emitted = false;
     // The tick ends once: only if it is still the tick the deadlines were read in, in one
     // compare-and-swap of its stamp, so the tokio pacer beside the loop cannot answer it twice.
-    let tick_ended = due(deadlines.link) && actions.link.end_keepalive_tick(deadlines.tick, now_ms);
+    let tick_ended = due(deadlines.link) && take_keepalive_due(actions, deadlines.tick, now_ms);
     if tick_ended {
         let mut refused = None;
         let silent = actions
@@ -3460,6 +3469,46 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     } else {
         K::WithinInterval
     }
+}
+
+/// Whether the session paces its keep-alives after the link's last send (`keep-alive-pace`), which
+/// only a build that carries `keep-alive-after-send` may.
+#[cfg(feature = "carries-keep-alive-after-send")]
+#[inline]
+fn paces_after_last_send<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+) -> bool {
+    matches!(
+        actions.params.policy.keep_alive_pace(),
+        crate::policy::KeepAlivePace::AfterLastSend
+    )
+}
+
+/// Take the keep-alive due of `actions`' link a judge at `now_ms` found passed, by the word
+/// `read` its deadlines were read at ([`KeepaliveDeadlines`]): `false` where another judge took
+/// it first. The one place the session's `keep-alive-pace` decides when a KeepAlive is owed:
+/// under `tick`, as zenoh-pico's keep-alive task, the tick ends here and the KeepAlive goes only if
+/// the line was silent in it (`Transmitted::end_tick`), so a line that spoke just after a tick
+/// began is silent for up to two intervals; under `after-last-send`, as zenoh's link writer
+/// restarts its keep-alive at each batch (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `keep_alive_tracker.reset();`), the due is an interval after the last send, the line was
+/// silent since, and the tick's mark is cleared so the KeepAlive goes.
+#[cfg(feature = "transport-keepalive")]
+#[inline]
+fn take_keepalive_due<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    read: u64,
+    now_ms: u64,
+) -> bool {
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    if paces_after_last_send(actions) {
+        let taken = actions.link.tx.take_sent_due(read, now_ms);
+        if taken {
+            actions.link.tx.transmitted.clear();
+        }
+        return taken;
+    }
+    actions.link.end_keepalive_tick(read, now_ms)
 }
 
 /// The FSM engine [`new_session_engine`] yields, named once here.

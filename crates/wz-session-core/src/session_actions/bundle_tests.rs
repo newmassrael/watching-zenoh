@@ -9360,6 +9360,171 @@ mod link_stamps {
     }
 }
 
+/// The session's `keep-alive-pace`: when a link's KeepAlive leaves, judged by its tick or by its
+/// last send, and the build that carries only the tick.
+mod keep_alive_pace {
+    /// An established bundle whose keepalive worker runs, as `link_stamps`' `keeping_alive` makes
+    /// it, whose session paces its keep-alives by `pace` (`keep-alive-pace`).
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    fn keeping_alive_by(
+        pace: crate::policy::KeepAlivePace,
+    ) -> (
+        alloc::sync::Arc<super::SessionLinkActions<super::PlainRuntime, super::StillClock>>,
+        alloc::sync::Arc<super::CountingLink>,
+        u64,
+    ) {
+        let link = alloc::sync::Arc::new(super::CountingLink::default());
+        let sink: alloc::sync::Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = super::params();
+        params
+            .policy
+            .select_keep_alive_pace(pace)
+            .expect("a build that carries the capability allows every value");
+        let actions =
+            super::SessionLinkActions::<super::PlainRuntime, super::StillClock>::new_generic(
+                sink,
+                params,
+                super::StillClock,
+            )
+            .expect("the heap has room");
+        actions.enter_established();
+        actions.link.arm_keepalive();
+        let interval = actions.keepalive_interval_ms();
+        (actions, link, interval)
+    }
+
+    /// A clock that reads one instant, for a send the test stamps at it.
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    struct SentAt(u64);
+
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    impl crate::transport_tx::SendClock for SentAt {
+        fn now_ms(&self) -> u64 {
+            self.0
+        }
+    }
+
+    /// A frame handed to the bundle's link by the session's route, its clock read as `at`.
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    fn send_at(
+        actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>,
+        at: u64,
+    ) {
+        let clock = SentAt(at);
+        let mut route = actions.route();
+        if route.clock.is_some() {
+            route.clock = Some(&clock);
+        }
+        route.emit(
+            &actions.link.tx,
+            &[0x04],
+            None,
+            crate::reliability::Reliability::Reliable,
+            crate::qos::Priority::Control,
+            crate::transport_tx::Handover::Queued,
+        );
+    }
+
+    /// Under `after-last-send` a KeepAlive leaves one interval after the line last spoke: a frame
+    /// half an interval into the second interval moves the KeepAlive to an interval after it, and
+    /// not to the end of the tick after (`tick`'s three intervals). Turned red by a judge that
+    /// reads the tick and not the last send (`drive::keepalive_deadlines`), or by a send that
+    /// stamps no time (`LinkTx::stamp_sent_by`).
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    #[test]
+    fn after_last_send_sends_an_interval_after_the_last_send() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link, interval) =
+            keeping_alive_by(crate::policy::KeepAlivePace::AfterLastSend);
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        let before = written();
+        assert_eq!(
+            check(interval - 1),
+            K::WithinInterval,
+            "silent, not yet long"
+        );
+        assert_eq!(
+            check(interval),
+            K::Emitted,
+            "silent since the establishment"
+        );
+        assert_eq!(written(), before + 1, "one keepalive for it");
+        let spoke = interval + interval / 2;
+        send_at(&actions, spoke);
+        assert_eq!(written(), before + 2, "CONTROL: the frame was written");
+        assert_eq!(
+            check(2 * interval),
+            K::WithinInterval,
+            "the line spoke within the interval"
+        );
+        assert_eq!(
+            check(spoke + interval - 1),
+            K::WithinInterval,
+            "an interval since the frame has not passed"
+        );
+        assert_eq!(
+            check(spoke + interval),
+            K::Emitted,
+            "an interval since the frame, the line's last send"
+        );
+        assert_eq!(written(), before + 3, "one keepalive for that silence");
+        assert!(
+            spoke + interval < 3 * interval,
+            "before the end of the tick after"
+        );
+    }
+
+    /// Under `tick` a frame stamps no time on its link, so the session's sends read no clock for
+    /// the keep-alive, and the same frame as in the test above holds the KeepAlive to the end of the
+    /// tick after. Turned red by a route that stamps under `tick` (`SessionLinkActions::route`).
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    #[test]
+    fn tick_stamps_no_send_and_judges_by_its_tick() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link, interval) = keeping_alive_by(crate::policy::KeepAlivePace::Tick);
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        let before = written();
+        assert_eq!(check(interval), K::Emitted, "the first tick was silent");
+        assert_eq!(written(), before + 1, "CONTROL: the keepalive was written");
+        assert_eq!(
+            actions.link.tx.sent_word(),
+            crate::session_actions::stamp_word(None),
+            "a session under tick stamps no send"
+        );
+        send_at(&actions, interval + interval / 2);
+        assert_eq!(
+            check(2 * interval),
+            K::WithinInterval,
+            "the second tick ends spoken"
+        );
+        assert_eq!(
+            check(2 * interval + interval / 2),
+            K::WithinInterval,
+            "an interval since the frame is no due under tick"
+        );
+        assert_eq!(check(3 * interval), K::Emitted, "the third tick was silent");
+        assert_eq!(written(), before + 3, "one keepalive for it");
+    }
+
+    /// A build without `keep-alive-after-send` has only `tick`: a session that states
+    /// `after-last-send` is refused. Turned red by a domain that holds the value without the code.
+    #[cfg(not(feature = "carries-keep-alive-after-send"))]
+    #[test]
+    fn after_last_send_is_refused_without_the_capability() {
+        let mut policy = super::params().policy;
+        assert!(policy
+            .select_keep_alive_pace(crate::policy::KeepAlivePace::AfterLastSend)
+            .is_err());
+        assert_eq!(
+            policy.keep_alive_pace(),
+            crate::policy::KeepAlivePace::Tick,
+            "the build's only value"
+        );
+    }
+}
+
 /// The inbound SN gates, kept in words of the runtime's: a frame is judged with no hold of a lock,
 /// on the ring the peer's capabilities give.
 mod rx_sn_gate {

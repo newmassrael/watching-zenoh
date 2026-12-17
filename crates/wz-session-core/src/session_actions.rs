@@ -2107,7 +2107,7 @@ pub(crate) fn word_stamp(word: u64) -> Option<u64> {
 /// The later of the stamps two words hold, as a word: the one that holds a stamp where the other
 /// holds none, and no stamp where neither does. One above each word is compared, where the word
 /// of no stamp is 0 and below every other.
-fn later_word(a: u64, b: u64) -> u64 {
+pub(crate) fn later_word(a: u64, b: u64) -> u64 {
     a.wrapping_add(1).max(b.wrapping_add(1)).wrapping_sub(1)
 }
 
@@ -5814,6 +5814,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     clock: &self.clock,
                     state: &self.link,
                 }),
+            // A send stamps its link only where the keep-alive is paced after the last one.
+            #[cfg(feature = "carries-keep-alive-after-send")]
+            clock: matches!(
+                self.params.policy.keep_alive_pace(),
+                crate::policy::KeepAlivePace::AfterLastSend
+            )
+            .then_some(&self.clock as &dyn crate::transport_tx::SendClock),
         }
     }
 

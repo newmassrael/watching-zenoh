@@ -4619,4 +4619,51 @@ config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALLOWS_ALWAYS
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_KEEP_ALIVE_PACE
+	prompt "keep-alive-pace"
+	default WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	depends on WZ_CAP_KEEP_ALIVE_AFTER_SEND
+	help
+	  When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
+	  of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
+	  link that sent just after an interval began is silent for up to two intervals;
+	  that stays within the peer's lease where the lease holds more than two.
+	  after-last-send: one interval after the link last sent anything, as zenoh does,
+	  so the link is never silent for longer than an interval, whatever the lease's
+	  division.
+	  A build without the keep-alive-after-send capability has only tick.
+	  Upstream: zenoh's link writer restarts its keep-alive at each batch it writes
+	  and sends a KeepAlive when it runs out
+	  (`io/zenoh-transport/src/unicast/universal/link.rs` @
+	  `keep_alive_tracker.reset();`), so the line is never silent for longer than an
+	  interval. zenoh-pico's keep-alive task wakes every interval and sends one only
+	  where nothing was sent since its last wake
+	  (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+	  `if (!ztu->_common._transmitted) {`).
+
+config WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	bool "tick"
+
+config WZ_POLICY_KEEP_ALIVE_PACE_AFTER_LAST_SEND
+	bool "after-last-send"
+
+endchoice
+
+config WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_TICK
+	bool "keep-alive-pace allows tick" if !WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	default y
+	help
+	  Whether `tick` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND
+	bool "keep-alive-pace allows after-last-send" if !WZ_POLICY_KEEP_ALIVE_PACE_AFTER_LAST_SEND
+	default y
+	depends on WZ_CAP_KEEP_ALIVE_AFTER_SEND
+	help
+	  Whether `after-last-send` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 endmenu

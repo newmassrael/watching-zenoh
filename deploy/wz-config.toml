@@ -1756,6 +1756,23 @@ default_off_abis = ["pico"]
 implies = []
 help = "The reconnect policy's values past as-mode. Off, a session dials a lost endpoint again as zenoh-pico's mode does: a client at once and every reconnect-interval-ms, a peer never."
 
+# A link's keep-alive sent an interval after its last send (the `keep-alive-pace` policy's
+# `after-last-send`), as zenoh's link writer restarts its keep-alive at each batch it writes
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`). Every
+# send then reads the clock and stamps the link; zenoh-pico's fixed tick marks a bit
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`), which
+# a build without it keeps.
+[[capability]]
+id = "keep-alive-after-send"
+kconfig = "WZ_CAP_KEEP_ALIVE_AFTER_SEND"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
+implies = []
+help = "The keep-alive-pace policy's after-last-send. Off, a link sends its keep-alive at the end of each interval it was silent in, as zenoh-pico does, and a send stamps no time."
+
 # A peer's Close taken as the end of the dials of its endpoint (the `peer-close-is-final` policy):
 # no upstream ends them there, and a build without it dials again after a Close as after any loss.
 [[capability]]
@@ -12881,6 +12898,38 @@ zenoh-pico = "always"
 zenoh-c = "never"
 zenoh = "never"
 
+[[policy]]
+id = "keep-alive-pace"
+kind = "choice"
+kconfig = "WZ_POLICY_KEEP_ALIVE_PACE"
+choices = ["tick", "after-last-send"]
+default = "tick"
+capability = "keep-alive-after-send"
+upstream = "zenoh's link writer restarts its keep-alive at each batch it writes and sends a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval. zenoh-pico's keep-alive task wakes every interval and sends one only where nothing was sent since its last wake (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is timing: when a KeepAlive leaves, not what it says.
+wire = "timing"
+since = 2
+help = '''
+When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
+of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
+link that sent just after an interval began is silent for up to two intervals;
+that stays within the peer's lease where the lease holds more than two.
+after-last-send: one interval after the link last sent anything, as zenoh does,
+so the link is never silent for longer than an interval, whatever the lease's
+division.
+A build without the keep-alive-after-send capability has only tick.
+'''
+
+[policy.original_default]
+# zenoh's link writer and zenoh-c's, which is zenoh's, send a KeepAlive an interval after the last
+# batch (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`).
+zenoh = "after-last-send"
+zenoh-c = "after-last-send"
+zenoh-pico = "tick"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -12978,6 +13027,7 @@ lookup-after-loss = "on"
 reconnect = "as-mode"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
+keep-alive-pace = "tick"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -13097,6 +13147,7 @@ lookup-after-loss = "on"
 reconnect = "as-mode"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
+keep-alive-pace = "tick"
 accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"
