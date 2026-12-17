@@ -511,11 +511,6 @@ impl DeclaredKeyexpr {
         self.row.is_some() && self.covers == self.text.as_str().len()
     }
 
-    /// A key with no declaration.
-    pub(crate) fn literal_only(literal: &str) -> Result<Self, ZResult> {
-        Self::keeping(None, Declaration::NONE, literal)
-    }
-
     /// `literal` kept with what `from` lends ([`Self::keeping`]): its engine, and one more hold of
     /// the declaration it begins with while `literal` still begins with the bytes it covers
     /// ([`Self::take`]); a copy of its own, holding nothing, for no key (a view). Refused as the
@@ -524,7 +519,7 @@ impl DeclaredKeyexpr {
     /// Out of line: the one body of a copy and an extension of every kind of loan, a key the
     /// program owns and an entity's alike, so the hold's share is reached from one place.
     #[inline(never)]
-    fn made_of(from: Option<&Self>, literal: &str) -> Result<Self, ZResult> {
+    pub(crate) fn made_of(from: Option<&Self>, literal: &str) -> Result<Self, ZResult> {
         let Some(from) = from else {
             return Self::keeping(None, Declaration::NONE, literal);
         };
@@ -876,23 +871,30 @@ unsafe fn key_from(
             Z_EINVAL
         };
     };
-    let form = if !has(how::CANONIZE) {
-        read
-    } else if has(how::OWNED) {
-        // The text is the one part of a join with nothing on its left, so it is canonized, held
-        // to the bound and stored by the body the joins use, as a literal. pico copies the text
-        // and canonizes the copy (`vendor/zenoh-pico/src/api/api.c` @
+    if has(how::OWNED) {
+        // The text is the one part of a key with nothing on its left, so it is judged or
+        // canonized, held to the bound and stored by the body the concatenation and the join use.
+        // pico copies the text and canonizes the copy (`vendor/zenoh-pico/src/api/api.c` @
         // `z_keyexpr_canonize((char *)_z_string_data(&key->_val._inner._keyexpr),`), answering
-        // its canonize status, and the form's length is written back where the door asks for it
-        // (`len_at` is null where it does not).
+        // its canonize status; a text taken as it is answers as a concatenation does, `Z_EINVAL`
+        // for one not in canon form. The form's length is written back where the door asks for
+        // it (`len_at` is null where it does not).
+        let parts = if has(how::CANONIZE) {
+            KeyParts::Whole
+        } else {
+            KeyParts::Taken
+        };
         return key_make(
             out.cast(),
             core::ptr::null(),
             text.cast(),
             len,
-            KeyParts::Whole,
+            parts,
             len_at,
         );
+    }
+    let form = if !has(how::CANONIZE) {
+        read
     } else {
         // Over the caller's own bytes, as pico canonizes them, of any length: the form never
         // grows, so it takes no buffer and no bound. `read` is not read again.
@@ -913,28 +915,19 @@ unsafe fn key_from(
             None => return Z_EINVAL,
         }
     };
-    // An owned key is held to the bound the build stores; a view and a judgement alone are not.
-    // What the judgement admitted is the mark of the key made of the text, and a judgement alone
-    // makes no key to carry one, so it does not walk the pico-safe gate.
+    // A view and a judgement alone are not held to the bound of a stored key. What the judgement
+    // admitted is the mark of the view made of the text, and a judgement alone makes no key to
+    // carry one, so it does not walk the pico-safe gate.
     let proof = if !has(how::CHECK) {
         0
     } else {
-        match judge_canon(form, has(how::OWNED)) {
-            Ok(judged) if has(how::VIEW | how::OWNED) => proof_of_canon(judged.as_str()),
+        match judge_canon(form, false) {
+            Ok(judged) if has(how::VIEW) => proof_of_canon(judged.as_str()),
             Ok(_) => 0,
-            Err(code) if has(how::VIEW | how::OWNED) => return code,
+            Err(code) if has(how::VIEW) => return code,
             Err(_) => return Z_EINVAL,
         }
     };
-    if has(how::OWNED) {
-        return match DeclaredKeyexpr::literal_only(form) {
-            Ok(key) => {
-                owned_keyexpr_at(out.cast(), key, proof);
-                Z_OK
-            }
-            Err(code) => code,
-        };
-    }
     if has(how::VIEW) {
         *out.cast::<z_view_keyexpr_t>() = z_view_keyexpr_t {
             _start: form.as_ptr(),
@@ -1512,6 +1505,8 @@ pub unsafe extern "C" fn z_keyexpr_concat(
 enum KeyParts {
     /// A whole text, canonized: the owned canonizing constructors.
     Whole,
+    /// A whole text taken only as it is: the owned checked constructors.
+    Taken,
     /// The left key and `len` bytes appended as given: `z_keyexpr_concat`.
     Appended,
     /// The left key, a `/` and a loaned key, canonized: `z_keyexpr_join`.
@@ -1525,7 +1520,8 @@ enum KeyParts {
 /// declaration while it still begins with the bytes that declaration covers
 /// ([`DeclaredKeyexpr::made_of`]). Appended bytes are taken only as they are: a `*` meeting a
 /// `*` at the seam is refused with `Z_EINVAL` before the result is judged, and then a result not
-/// in canon form. A whole text is the appended bytes of an empty left, so it meets no seam.
+/// in canon form. A whole text is the appended bytes of an empty left, so it meets no seam, and
+/// is canonized or taken as it is as the door says.
 ///
 /// The bound is held to the form and not to the text, as pico keeps only the form: a form past the
 /// bound is refused as a key past pico's heap is (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, [`fits`]). A text
@@ -1557,7 +1553,7 @@ unsafe fn key_make(
         return Z_ERR_NULL;
     }
     *out = z_owned_keyexpr_t::null_value();
-    let head = if parts == KeyParts::Whole {
+    let head = if matches!(parts, KeyParts::Whole | KeyParts::Taken) {
         ""
     } else {
         match keyexpr_str(left) {
@@ -2900,6 +2896,47 @@ mod bound_tests {
         }
     }
 
+    /// The owned checked constructors judge a text as the body that makes every owned key does,
+    /// holding the bound to the key they store: a text in canon form is made with both marks, one
+    /// not in canon form is `Z_EINVAL` even where it is past the bound and its form is not, and a
+    /// canon text past the bound is `_Z_ERR_SYSTEM_OUT_OF_MEMORY`; each refusal leaves the key
+    /// null. zenoh-pico copies the text unjudged and answers only for its heap
+    /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+    /// `return _z_string_check(&dst->_keyexpr) ? _Z_RES_OK : _Z_ERR_SYSTEM_OUT_OF_MEMORY;`), so it
+    /// keeps every text not in canon form refused here. Turned red by the constructors taking a
+    /// text's canonical form for the text (`KeyParts::Taken` read as `KeyParts::Whole`), or judging
+    /// the length of the text before whether it is canon.
+    #[test]
+    fn an_owned_key_taken_as_it_is_is_judged_where_every_owned_key_is_made() {
+        let stem = key_of(MAX_KEYEXPR_BYTES - 10);
+        let long = format!("{stem}/**/**/**/**");
+        assert!(long.len() > MAX_KEYEXPR_BYTES);
+        let past = key_of(MAX_KEYEXPR_BYTES + 1);
+        for (text, code) in [
+            ("demo/a/**", Z_OK),
+            ("demo/**/*", Z_EINVAL),
+            ("demo//a", Z_EINVAL),
+            (long.as_str(), Z_EINVAL),
+            (past.as_str(), Z_ERR_SYSTEM_OUT_OF_MEMORY),
+        ] {
+            let mut key = z_owned_keyexpr_t::null_value();
+            // SAFETY: an owned key of this frame, let go of once, and a text that outlives the call.
+            unsafe {
+                assert_eq!(
+                    z_keyexpr_from_substr(&mut key, text.as_ptr().cast(), text.len()),
+                    code,
+                    "{text}"
+                );
+                assert_eq!(z_internal_keyexpr_check(&key), code == Z_OK, "{text}");
+                if code == Z_OK {
+                    assert_eq!(keyexpr_str(z_keyexpr_loan(&key)), Some(text));
+                    assert_eq!(proof_of(z_keyexpr_loan(&key)), PROVEN);
+                    z_keyexpr_drop(z_keyexpr_move(&mut key));
+                }
+            }
+        }
+    }
+
     /// The canonizing doors read a text of any length and hold only its form to the bound, as
     /// pico keeps only the form: a text past the bound whose form is under it is a key, its
     /// form's length written back, and is canonized over itself; a form past the bound is refused
@@ -3158,7 +3195,7 @@ mod key_text_tests {
     /// A key made with no session is a copy of its own, read and shared as one.
     #[test]
     fn a_key_with_no_session_is_a_copy_of_its_own() {
-        let key = DeclaredKeyexpr::literal_only("demo/own/key").expect("the test's heap");
+        let key = DeclaredKeyexpr::made_of(None, "demo/own/key").expect("the test's heap");
         assert!(!key.is_session());
         let shared = key.share().expect("a share");
         assert!(!shared.is_session());

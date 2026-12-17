@@ -2495,7 +2495,7 @@ impl PlainPublisher {
         match self.key(engine) {
             Some(key) if text_alone => key.text_share(),
             Some(key) => key.share(),
-            None => DeclaredKeyexpr::literal_only(""),
+            None => DeclaredKeyexpr::made_of(None, ""),
         }
     }
 
