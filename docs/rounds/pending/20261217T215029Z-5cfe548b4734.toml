@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement WW-ROW steps R3b-2 and R3b-3, its documents and its fix, re-merged with main: a new face never waits, a row with old parts held is no free room, and a full table answers Full.
+'''
+changes = '''
+- Session::room_takes_link the one gate; RowFor::Held and the row choice gated by their forms; FaceSite's enum named InPlace beside main's step iterator Placed.
+- ww-u-row.md 6: R5 withdrawn by measure, R4 read against zenoh-pico's send half; WW-ROW-R3b recorded as a middle step.
+'''
+verification = '''
+- check of wz-runtime-coop and wz-capi-coop --all-targets, clippy rc0 in six forms; a_link_taken_while_ 3, a_joined_link_lost_under 1 passed; static gates rc0.
+- Kind: structural replacement step (register WW-ROW); R3b api +2,288 and nostd -376 B, RAM 0, judged on the whole row after R4.
+'''
+carry = '''
+- R4 after L7b lands; the open, dial_besides and refuse_unplaced growth is R4's to take back.
+'''
