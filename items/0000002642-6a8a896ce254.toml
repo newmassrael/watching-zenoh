@@ -1,9 +1,12 @@
 seq = 2642
 id = "6a8a896ce254"
-order = 2646
 
 [submit]
 commit = "b7230e9a790b7a354caf2c58547a94c9c9e4f3b7"
 base = "14e16e09891f781240c5425279508ea676627ede"
 machine = "mf977c53d872e"
 at = 1797519905
+
+[cancel]
+by = "mf977c53d872e"
+at = 1797525714
