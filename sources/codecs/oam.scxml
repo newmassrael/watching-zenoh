@@ -51,9 +51,13 @@
        xmlns:sce="http://sce.dev/ext"
        sce:kind="codec" sce:default-endian="big" name="oam">
   <sce:import src="ext_entry.scxml" kind="codec" as="codec_zenoh_ext_entry"/>
+  <sce:import src="timestamp_ext.scxml" kind="codec" as="codec_zenoh_timestamp_ext"/>
   <sce:import src="ext_unit.scxml" kind="codec" as="codec_zenoh_ext_unit"/>
   <sce:import src="ext_zint.scxml" kind="codec" as="codec_zenoh_ext_zint"/>
   <sce:import src="ext_zbuf.scxml" kind="codec" as="codec_zenoh_ext_zbuf"/>
+  <sce:admission-set name="pico" unknown-mandatory="refuse"/>
+  <sce:admission-set name="strict" unknown-mandatory="refuse" reserved="refuse"
+                     unread-body="refuse"/>
   <datamodel>
     <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
       <sce:flag name="mid" bit="0" width="5" value="0x1F"/>
@@ -63,7 +67,20 @@
     <sce:field id="id" sce:type="uint64" sce:byte="1" sce:bit-size="vle"/>
     <sce:tlv-chain id="extensions" type="codec_zenoh_ext_entry" sce:byte="2"
                    sce:present-if="header.Z"
-                   terminate-on="entry-flag" entry-flag-name="Z"/>
+                   terminate-on="entry-flag" entry-flag-name="Z"
+                   entry-id="header" entry-id-except="header.Z"
+                   unknown-mandatory="refuse" mandatory-flag="header.M"
+                   reserved-flag="header.enc" reserved-value="0b11">
+      <!-- Each identity with the mark upstream declares it with; an entry
+           of the identity that bears the other mark is of no identity the
+           chain knows (docs/adr/0199, amendment A1, of the pinned SCE).
+           0x21: `commons/zenoh-protocol/src/network/oam.rs` @
+             `pub type QoS = zextz64!(0x1, false);`
+           0x42: `commons/zenoh-protocol/src/network/oam.rs` @
+             `pub type Timestamp = zextzbuf!(0x2, false);` -->
+      <sce:known id="0x21" mandatory="false"/>
+      <sce:known id="0x42" mandatory="false" body="codec_zenoh_timestamp_ext"/>
+    </sce:tlv-chain>
     <sce:variant tag="header.enc">
       <sce:arm value="0x00" type="codec_zenoh_ext_unit" default="true"/>
       <sce:arm value="0x01" type="codec_zenoh_ext_zint"/>

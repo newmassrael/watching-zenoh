@@ -655,6 +655,27 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for DeclFinalParts<'a> {
 
 
 
+/// The admission set `pico` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value read, the
+/// bytes a known body leaves unread read past.
+pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: false,
+    refuse_unread_body: false,
+    bodies: &[],
+};
+
+/// The admission set `strict` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value refused, the
+/// bytes a known body leaves unread refused.
+pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: true,
+    refuse_unread_body: true,
+    bodies: &[],
+};
+
+
 // ── View (ADR 0049) ──────────────────────────────────────────────────
 /// What a read of `DeclFinalView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
@@ -886,14 +907,42 @@ impl<'a> DeclFinalView<'a> {
     /// [`Self::read`], each entry of every chain the frame holds, this view's
     /// and those of every body it reads, shown to `_hook` right after the entry
     /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The read is the one body of the views of its set read alike with it, in
-    /// the set's module of shared bodies (docs/adr/0225, D4 and D6), handed
-    /// this view's sites; it answers the fields it read, which this view holds.
-    #[inline(always)]
+    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
+    /// view that embeds, dispatches to or lists this one reads it through this
+    /// one function, out of line where the set reads it from two sites or more
+    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    #[inline(never)]
     pub fn read_with<H: DeclFinalHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
-        let super::shared_bodies::ShapedView7C8B6CB099F35E2B { header, extensions, } =
-            super::shared_bodies::ShapedView7C8B6CB099F35E2B::read_with(cursor, DECL_FINAL_EXTENSIONS_SITE, _hook);
-        Self { header, extensions, }
+        // Streaming decode (SSOT selection: `needs_streaming`).
+        // The positional `raw[byte_off]` path is valid only when every
+        // field's absolute offset is fixed at codegen time; this branch
+        // handles every codec where it is not — present-if-gated fields
+        // (runtime presence), VLE / repeat / TLV-chain / embed fields
+        // (runtime width), string fields (UTF-8 decode), and a fixed field
+        // after a variable-length payload (offset depends on the payload
+        // length). Each field reads its own bytes from the reader and
+        // consumes exactly what it read. Per-field `is_repeat` /
+        // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
+        // every other field flows through `present_if_decode_stmt`, whose
+        // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
+        let header = {
+            let raw = [::sce_forge_runtime::cold::read_u8(cursor)];
+            raw[0]
+        };
+        #[allow(clippy::needless_late_init)]
+        let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
+        if (header & 0x80u8) != 0 {
+            let _rest = cursor.rest();
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::ext_entry::CHAIN_SCAN_DC83D59E350A5C15, DECL_FINAL_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
+            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+        } else {
+            extensions = None;
+        }
+        Self {
+            header,
+            extensions: extensions.into(),
+        }
+
     }
 
     /// [`Self::read_into_with`] with `()` for the hook, which is shown
@@ -907,9 +956,9 @@ impl<'a> DeclFinalView<'a> {
     /// refusal `_out` holds what the reads made of the frame and is not to
     /// be read.
     ///
-    /// The view is read by the one body of the views of its set read alike
-    /// with it, in the set's module of shared bodies (docs/adr/0225, D4 and
-    /// D6), which builds it as a value.
+    /// The view holds no body: it is a value of a few words, and its value read
+    /// is its one body (docs/adr/0128; docs/adr/0227, amendment of
+    /// 2026-12-13).
     #[inline(always)]
     pub fn read_into_with<H: DeclFinalHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
         *_out = Self::read_with(cursor, _hook);
@@ -1000,7 +1049,7 @@ impl<'a> DeclFinalView<'a> {
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(1) }]),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &DECL_FINAL_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &DECL_FINAL_EXTENSIONS_SITE, admit: Some(&super::ext_entry::CHAIN_ADMIT_969097BE8EC00A80), kept: &[], entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 

@@ -326,10 +326,10 @@ impl BoxedLinkDriver for QuicDatagramWriteDriver {
         // The connection is already established; open is a no-op on this shape.
     }
 
-    fn close_blocking(&self) {
+    fn close(&self, _: wz_session_core::link::CloseWait) {
         // The writer task exits when every sender clone drops (after the owning
         // scope releases it) — the textbook channel idiom (mirrors
-        // UdpWriteDriver::close_blocking).
+        // UdpWriteDriver::close).
     }
 
     fn link_mtu(&self) -> usize {

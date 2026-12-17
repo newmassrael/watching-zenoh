@@ -624,7 +624,9 @@ declare -A CODEC_DELTA_FLOOR=(
 # floor is re-pinned INTO the noise band, though, must arrive with a witness in
 # the same commit — that is what keeps the re-pin from being a silencing.
 declare -A CODEC_ELISION_WITNESS=(
-    [codec-close]="wz_session_core::handshake_encode::encode_close"
+    # A session writes every Close it sends through `write_close` on the stack; the
+    # heap `encode_close` is a caller's form the probe no longer links.
+    [codec-close]="wz_session_core::handshake_encode::write_close"
     # R311y878 — the second witness, and it had to be MADE rather than found.
     # A name-set diff of `.baseline.syms` against `.minus-codec-keep-alive.syms`
     # returned ZERO symbols present in one and absent from the other: a

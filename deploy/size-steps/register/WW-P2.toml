@@ -1,0 +1,10 @@
+title = "one end of a counted value, boxed or placed"
+design = "docs/size/steps/one-give-of-objects.md"
+section = "3"
+status = "not-started"
+families = ["heap"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+estimate = [30, 70]
+deletes = ["kept::Shared::last_boxed", "kept::end_boxed", "kept::free_boxed", "kept::box_head"]
+after = ["WW-H"]

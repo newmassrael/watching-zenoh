@@ -12230,6 +12230,73 @@ zenoh-c = "deliver"
 zenoh = "deliver"
 
 [[policy]]
+id = "keyexpr-canonical-only"
+kind = "bool"
+kconfig = "WZ_POLICY_KEYEXPR_CANONICAL_ONLY"
+default = "off"
+upstream = "zenoh makes a key of text only where the text is in canon form, refusing any other where the key is made (`commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @ `fn try_from(value: &'a str) -> Result<Self, Self::Error> {`)."
+scope = "runtime"
+binding = "build"
+mutability = "fixed"
+# `wire` is none: the policy decides which texts a door makes a key of. What a key made of a text
+# not in canon form sends is the outbound key's own (`outbound-key-canon`), and a put or a get of
+# one is sent in its canon form under either value.
+wire = "none"
+since = 2
+help = '''
+Whether the functions that make a key of a text taken as it is (the owned
+constructors that do not canonize, and the concatenation) refuse a text not in
+canon form. On, such a text is refused with Z_EINVAL where the key is made, as
+zenoh and zenoh-c refuse it. Off, as zenoh-pico, the key is made of the text as
+given: a declaration of it sends that text, and a put or a get of it is sent in
+its canon form, or refused with Z_EINVAL where the text has none, which no
+router delivers. The library is built with one value, which no session or
+document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico copies the text of an owned key unjudged and answers only for its heap
+# (`vendor/zenoh-pico/src/session/keyexpr.c` @
+# `return _z_string_check(&dst->_keyexpr) ? _Z_RES_OK : _Z_ERR_SYSTEM_OUT_OF_MEMORY;`).
+# zenoh-c (1.10.2) makes its owned key by zenoh's judgement: `z_keyexpr_from_str`
+# (src/keyexpr.rs:107) reaches `keyexpr_create_inner`, which takes `KeyExpr::try_from(s)`
+# (src/keyexpr.rs:70) where the door does not canonize, and answers its refusal with `Z_EINVAL`
+# (src/keyexpr.rs:92); only its `_autocanonize` doors take a text not in canon form.
+zenoh-pico = "off"
+zenoh-c = "on"
+zenoh = "on"
+
+[[policy]]
+id = "router-declared-key"
+kind = "choice"
+kconfig = "WZ_POLICY_ROUTER_DECLARED_KEY"
+choices = ["as-given", "canon"]
+default = "as-given"
+upstream = "A router holds a declaration under the resource it builds of the key's chunks as they came, and passes it on under that resource's key (`zenoh/src/net/routing/dispatcher/resource.rs` @ `let new = Arc::new(Resource::new(&from, chunk, None));`)."
+scope = "runtime"
+# Decided at the open of the runtime, before it serves its first face.
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: another router is passed a declaration under one text or the other.
+wire = "visible"
+since = 2
+help = '''
+The text under which a node that routes for others holds a declaration it
+received on a key not in canon form, and passes it on to its other links.
+`as-given` is zenoh's router: the declaration is held under the text as it
+came and passed on under it, so a peer is told what the declarer wrote.
+`canon` holds and passes on the key's canon form, so one set of keys is told
+under one text and a peer that reads keys in canon form alone reads it. Under
+either value a key in canon form is passed on as it came, a text with no canon
+form is held nowhere and passed on to nobody, and the inclusion of a held key is
+read on its canon form.
+'''
+
+[policy.original_default]
+# zenoh-pico routes nothing between its links, so neither value is its behaviour.
+zenoh-pico = "as-given"
+
+[[policy]]
 id = "redeclared-key-announce"
 kind = "choice"
 kconfig = "WZ_POLICY_REDECLARED_KEY_ANNOUNCE"
@@ -13041,6 +13108,7 @@ event-ring-full = "overwrite-oldest"
 clock-quality-stamping = "always"
 routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
+router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "drop"
 stale-sn-chain = "end"
@@ -13163,6 +13231,7 @@ event-ring-full = "overwrite-oldest"
 clock-quality-stamping = "always"
 routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
+router-declared-key = "as-given"
 reassembly-pool-overflow = "reject"
 fragment-first-after-gap = "drop"
 stale-sn-chain = "end"

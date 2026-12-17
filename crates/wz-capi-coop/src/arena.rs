@@ -172,6 +172,8 @@ use wz_session_core::byte_cells::LentByteCells;
 // A table's record takes whole spans of the arena, so its two rows take the one span the arena
 // lends the table.
 const _: () = assert!(LentByteCells::RECORD_BYTES % ARENA_ALIGN == 0);
+#[cfg(feature = "commit-rows")]
+use wz_heap::late_commit::CommitDoor;
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::kept::KeptHold;
 #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -184,8 +186,6 @@ use wz_session_core::app_link_table::LinkQueueMemory;
 use wz_session_core::byte_cells::{CountedByteCells, CELL_HEAD};
 use wz_session_core::caps;
 use wz_session_core::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
-#[cfg(feature = "commit-rows")]
-use wz_session_core::late_commit::CommitDoor;
 use wz_session_core::limit_binding::{Quota, UnlentRows};
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_links_lent)]

@@ -1124,6 +1124,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "router-declared-key": {
+              "description": "The text under which a node that routes for others holds a declaration it received on a key not in canon form, and passes it on to its other links.",
+              "enum": [
+                "as-given",
+                "canon"
+              ],
+              "default": "as-given",
+              "x-zext-scope": "runtime",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "redeclared-key-announce": {
               "description": "What a session sends when its program declares a key the session declared already, for another publisher, subscriber, queryable or token, or for a part of an advanced publisher or subscriber.",
               "enum": [

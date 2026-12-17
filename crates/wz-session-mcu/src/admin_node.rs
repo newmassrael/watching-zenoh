@@ -334,7 +334,6 @@ where
             self.local,
             link,
             entropy,
-            CoopTime::new(self.local.runtime()),
             SessionDriveConfig {
                 timeouts: self.timeouts,
                 role: SessionRole::Acceptor,
@@ -533,7 +532,6 @@ mod tests {
             &local,
             far_link,
             SessionEntropy::try_new(Counting(9)).expect("the heap has room"),
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::from_build(),
                 role: SessionRole::Acceptor,
@@ -831,7 +829,6 @@ mod tests {
             &local,
             host_link,
             SessionEntropy::try_new(Counting(3)).expect("the heap has room"),
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::from_build(),
                 role: SessionRole::Initiator,
