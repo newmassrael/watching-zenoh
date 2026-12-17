@@ -327,6 +327,10 @@ path = "docs/size/readings/work-census-sessions-driver.md"
 about = "The work of wz's sessions, driver and transport areas, against zenoh-pico's"
 
 [[document]]
+path = "docs/size/steps/adv-doors.md"
+about = "ADV-1 to ADV-3 and WS-4: the advanced doors paired with zenoh-pico's job by job, the cache with them"
+
+[[document]]
 path = "docs/size/steps/b1-read-turn.md"
 about = "B1: the read turn, read against zenoh-pico's read task"
 

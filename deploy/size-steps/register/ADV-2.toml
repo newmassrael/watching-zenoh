@@ -1,0 +1,9 @@
+title = "the advanced subscriber has no machine: its state is let go at every call out, a nested call walks it at once"
+design = "docs/size/steps/adv-doors.md"
+section = "4.1"
+status = "not-started"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-adv-1216"
+estimate = [3500, 5500]
+deletes = ["host::step", "walk_kept", "walk_reentered", "keep_reentered", "keep_lent", "keep_for_turn", "Afters", "out_ask", "State::walk", "Held::keep", "WalkedSample::copy_whole", "WalkedSample::keyexpr_in"]
