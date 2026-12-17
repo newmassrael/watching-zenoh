@@ -33,7 +33,7 @@ use wz_ext_pubsub::advanced_publisher::{
     heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SamplePayload,
     SampleStamps, Sequencing,
 };
-use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
+use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
@@ -117,7 +117,7 @@ pub(crate) unsafe fn part_sets(
     block: &Block,
     place: *mut AdvPubState,
     engine: &EngineHold,
-) -> [Option<LinkRestriction>; 3] {
+) -> [Option<wz_session_core::link_restriction::LinkRestriction>; 3] {
     let entity = |row: Option<EntityRow>| {
         row.and_then(|row| {
             wz_capi_port::SessionApi::entity_link_set(EngineHold::as_ref(engine), row)
