@@ -114,6 +114,14 @@ arena are the library's, measured apart):
 | dial: `sealed`, its read in the pump's step, `DtlsSocket` | <= 3 KiB | the session slot grows by `size_of::<DtlsSocket>` minus a `udp/` socket's, no datagram buffer of its own |
 | port: `DtlsPort` with `lend_recv` and `forget_peer` | <= 3 KiB | `PortMemory`: `DTLS_DATAGRAM_MAX` + `DTLS_PAYLOAD_MAX` + the key + `PEERS` sessions, as measured |
 | heap engine after the deletions of section 2 | below its size at step 4 | not above step 4 |
+| heap engine's port (5c-5) | the lend (`DtlsPort::lend_recv`) | `PortMemory` + `DTLS_PAYLOAD_MAX` (987 bytes), once per port, in a build with `dtls` alone |
+
+zenoh-pico has no DTLS, so the receive buffer a sealed port adds has no pico body beside it. Its
+nearest pico counterpart, written down beside it at the finished replacement, is the receive
+buffer pico allocates for each unicast transport, of the negotiated batch
+(`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `_z_zbuf_make(zbuf_size)`, at most
+`Z_BATCH_UNICAST_SIZE`, 2,048 bytes by default, `cmake/feature_config.cmake`): one per peer, where
+the port's record room is one per port, shared by all its peers.
 
 Each step records its measured deltas in the register row. The finished replacement is judged on
 these targets.
