@@ -19061,6 +19061,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // to come with no lock held: owed until they are over, so a cancellation of its owner's
             // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
             let _owed = ended_walk.then(|| self.deliveries.owe());
+            // The row's key is the key arena's, let go of under the session's lock: only its
+            // callback leaves it.
+            let removal = taken.removal.map(get_callback::<Abi>);
             drop(core);
             // What it held, then its timeout, from its row in hand or through the call begun
             // where one of it ran.
@@ -19074,9 +19077,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 });
             };
-            // The row's key is the key arena's, let go of under the session's lock: only its
-            // callback leaves it.
-            match taken.removal.map(get_callback::<Abi>) {
+            match removal {
                 Removal::Taken(row) => {
                     hand_out(&row);
                     // The callback is dropped here, with no lock held.
