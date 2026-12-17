@@ -8671,6 +8671,23 @@
       "carry_forward_bullets": [
         "R4-3 drop share, close_held read and RAM per row."
       ]
+    },
+    "Round 6243": {
+      "decision_summary": "Structural replacement steps of G0, one group face: the multicast group's step becomes a mode of the row receive, carried over from the group lane's chain.",
+      "changes_bullets": [
+        "G0-e filed late; G0-f1 to f5; part of G0-o walk 2; three group switches off in the pico preset with their ABI record.",
+        "RowRecords keeps its large variant in place with a stated reason; design note section 0 and owner move."
+      ],
+      "verification_bullets": [
+        "clippy rc0 in seven forms; capi-coop group 125, host_group 10, session-core group_step 8 and face_read 1, posix multicast 37 passed; static gates rc0.",
+        "Kind: structural replacement steps (G0); api -1600, pdef -1184, nostd +96, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "One receive handler probe, then G0-g and G0-L; nostd back to <=0."
+      ]
     }
   },
   "inventory_entries": {

@@ -183,6 +183,9 @@ capabilities! {
     178 "keep-alive-after-send"
     179 "connect-joins-group"
     180 "link-tls-psk-legacy-suite"
+    181 "group-own-source-filter"
+    182 "group-port-kept"
+    183 "multicast-loopback"
 }
 
 retired_capabilities! {

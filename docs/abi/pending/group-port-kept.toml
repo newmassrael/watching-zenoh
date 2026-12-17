@@ -1,3 +1,0 @@
-summary = '''The port a multicast group named on port 0 was given at its first join, kept for its joins again, in a build with group-port-kept (off by default; multicast-beside-unicast brings it); without it each join binds the port the group's endpoint names.'''
-change = "addition"
-adds = ["group-port-kept"]

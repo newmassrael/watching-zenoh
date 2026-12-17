@@ -2099,6 +2099,18 @@ the two together.
 A change of meaning, approved by the owner's delegate, 2026-12-18: a udp/ iface binds the socket to the device as zenoh's UDP link does, under udp-interface-bind device, zenoh-c's value
 '''
 
+[[revision]]
+revision = 120
+major = 1
+records = ["group-own-source-filter", "group-port-kept", "multicast-loopback"]
+summary = '''
+A multicast group's joined socket given the kernel's filter of the member's own datagrams, so they never wake its reader, in a build with group-own-source-filter (off by default); without it the receive drops them by their source address and port.
+
+The port a multicast group named on port 0 was given at its first join, kept for its joins again, in a build with group-port-kept (off by default; multicast-beside-unicast brings it); without it each join binds the port the group's endpoint names.
+
+The multicast-loopback policy's on and off, set on a session's group sockets, in a build with multicast-loopback (off by default; session-groups brings it); without it the policy holds os-default alone and a config that states on or off is refused.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3737,3 +3749,18 @@ since = 116
 id = 180
 name = "link-tls-psk-legacy-suite"
 since = 116
+
+[[capability]]
+id = 181
+name = "group-own-source-filter"
+since = 120
+
+[[capability]]
+id = 182
+name = "group-port-kept"
+since = 120
+
+[[capability]]
+id = 183
+name = "multicast-loopback"
+since = 120

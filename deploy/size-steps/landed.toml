@@ -759,3 +759,12 @@ step = "LO-4"
 change = "Ia4636d0baf1dfd6bda5f384abe690d96d0e68aee"
 commit = "9aa37115df"
 unmeasured = "read with LO-1 to LO-4 in one verdict, the four reverted on main 5fba0f26e4: nostd -160, pdef -64, api -144, RAM 0 in each; ship not read, its action stops at the import of pinned_cc.py"
+
+[[landed]]
+step = "G0-e"
+change = "I4a04a51b937fc4ab8024fa878b9140c47fb10e4a"
+commit = "4bb84b141b"
+
+[[landed]]
+step = "G0-f1"
+change = "I463ae319945f367ffb20cd0aa14162201de68416"

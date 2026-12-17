@@ -1,3 +1,0 @@
-summary = '''The multicast-loopback policy's on and off, set on a session's group sockets, in a build with multicast-loopback (off by default; session-groups brings it); without it the policy holds os-default alone and a config that states on or off is refused.'''
-change = "addition"
-adds = ["multicast-loopback"]
