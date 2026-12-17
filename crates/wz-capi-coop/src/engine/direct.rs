@@ -10382,13 +10382,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         room.put_back(wait);
     }
 
-    /// Tell the links and ports what `wait` found, under the session's lock `core`
-    /// (`LinkSupervisor::seen`): a port it found ready is asked at the next look, each link
-    /// its owner waits on reads its stack by what was found there, and each face whose dial it
-    /// found answered is looked at next (`LinkSupervisor::dials_answered`).
+    /// Tell the ports and dials what `wait` found, under the session's lock `core`
+    /// (`LinkSupervisor::seen`): a port it found ready is asked at the next look, and each face
+    /// whose dial it found answered is looked at next (`LinkSupervisor::dials_answered`).
     #[inline(always)]
     fn tell_found(&self, core: &mut EngineState<L, C, Abi>, wait: &IdleWait) {
-        core.engine.transport.links.seen(&core.faces, wait);
+        core.engine.transport.links.seen(wait);
         if core.engine.transport.links.dials_name_answers() {
             self.look_at_answered_dials(core, wait);
         }
