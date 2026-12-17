@@ -6951,7 +6951,7 @@ mod tests {
             match bound {
                 Some(bound) => assert!(
                     matches!(wait, IdleWait::Input { us, ref on, .. }
-                        if us == bound && *on == [LinkWait::input(WaitOn::Socket(3))]),
+                        if us == bound && *on == [LinkWait::input(WaitOn::Socket(3)).of_face(0)]),
                     "a timer due in {due_ms:?}"
                 ),
                 None => assert!(
@@ -12392,7 +12392,7 @@ mod tests {
         };
         let wait = wait_with(&mut faces, &none);
         assert!(
-            matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::input(WaitOn::Socket(3)), group]),
+            matches!(wait, IdleWait::Input { ref on, .. } if *on == [LinkWait::input(WaitOn::Socket(3)).of_face(0), group]),
             "CONTROL: the face not lent is waited on"
         );
         faces.waited(wait);
@@ -12430,8 +12430,8 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let group = LinkWait::input(WaitOn::Socket(9));
         for (owes, first) in [
-            (false, LinkWait::input(WaitOn::Socket(3))),
-            (true, LinkWait::input_or_room(WaitOn::Socket(3))),
+            (false, LinkWait::input(WaitOn::Socket(3)).of_face(0)),
+            (true, LinkWait::input_or_room(WaitOn::Socket(3)).of_face(0)),
         ] {
             let mut faces = supervisor(
                 Link::Placed(waited_wire(&local, WaitOn::Socket(3), owes)),
@@ -12460,9 +12460,9 @@ mod tests {
     fn a_link_owed_answers_is_waited_on_for_its_input_and_its_room() {
         let on = WaitOn::Socket(3);
         for (owed, stopped, waited) in [
-            (false, false, LinkWait::input(on)),
-            (true, false, LinkWait::input_or_room(on)),
-            (true, true, LinkWait::room(on)),
+            (false, false, LinkWait::input(on).of_face(0)),
+            (true, false, LinkWait::input_or_room(on).of_face(0)),
+            (true, true, LinkWait::room(on).of_face(0)),
         ] {
             let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
             let end = Rc::new(HeldEnd::default());
@@ -12499,7 +12499,7 @@ mod tests {
     fn a_read_past_its_reserved_room_looks_again_and_grows_nothing() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let first = LinkWait::input(WaitOn::Socket(3));
+        let first = LinkWait::input(WaitOn::Socket(3)).of_face(0);
         let group = LinkWait::input(WaitOn::Socket(9));
         for (room, waited, us) in [(2, vec![first, group], 10_000), (1, vec![first], 1_000)] {
             let link = Link::Placed(waited_wire(&local, WaitOn::Socket(3), false));
@@ -12825,11 +12825,11 @@ mod tests {
             "a port's wait for room too"
         );
         assert_eq!(
-            LinkWait::port(on, crate::session_drive::PORT_ROWS - 1, false).port_row(),
-            Some(crate::session_drive::PORT_ROWS - 1)
+            LinkWait::port(on, crate::session_drive::TAGGED_ROWS - 1, false).port_row(),
+            Some(crate::session_drive::TAGGED_ROWS - 1)
         );
         assert_eq!(
-            LinkWait::port(on, crate::session_drive::PORT_ROWS, false).port_row(),
+            LinkWait::port(on, crate::session_drive::TAGGED_ROWS, false).port_row(),
             None,
             "a row past the tag names no port"
         );
@@ -12845,6 +12845,51 @@ mod tests {
             core::mem::size_of::<WaitOn>() + core::mem::align_of::<WaitOn>(),
             "CONTROL: the tag takes no room of its own"
         );
+    }
+
+    /// A face's entry names its row as a port's does, and a wait gathered over the faces is steady
+    /// where every face names its input by its row and no entry waits for room. CONTROL: a face
+    /// that owes nothing, with room for its entry, is steady. Turned red by an entry gathered with
+    /// no row (`LinkWait::of_face` unread in `LinkSupervisor::idle_wait`), by a wait that asks for
+    /// room read as steady, or by one that left an entry out for want of room read so.
+    #[test]
+    fn a_faces_wait_names_its_row_and_a_wait_over_every_face_is_steady() {
+        let on = WaitOn::Socket(3);
+        assert_eq!(LinkWait::input(on).of_face(4).face_row(), Some(4));
+        assert_eq!(LinkWait::input(on).of_face(4).port_row(), None);
+        assert_eq!(
+            LinkWait::input(on)
+                .of_face(crate::session_drive::TAGGED_ROWS)
+                .face_row(),
+            None,
+            "a row past the tag names no face"
+        );
+        assert_eq!(LinkWait::port(on, 2, false).face_row(), None);
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let group = LinkWait::input(WaitOn::Socket(9));
+        for (owes, room, steady) in [(false, 2, true), (true, 2, false), (false, 1, false)] {
+            let link = Link::Placed(waited_wire(&local, on, owes));
+            let mut faces: Supervised<Net> = Supervised::new(
+                Net,
+                TestFace {
+                    id: 100,
+                    link,
+                    life: idle_life(),
+                },
+                1,
+                room,
+            )
+            .expect("the heap holds the waits");
+            let wait = faces.idle_wait(&(), 10_000, [group], None);
+            assert_eq!(
+                wait.found().first().and_then(LinkWait::face_row),
+                Some(0),
+                "the face's entry names its row (owes {owes}, room {room})"
+            );
+            assert_eq!(wait.steady(), steady, "owes {owes}, room {room}");
+            faces.waited(wait);
+        }
     }
 
     /// The ports a read's waits found ready are asked in the order the waits found them, its own
@@ -13551,7 +13596,7 @@ mod tests {
 
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let link = LinkWait::input(WaitOn::Socket(3));
+        let link = LinkWait::input(WaitOn::Socket(3)).of_face(0);
         let mut faces = supervisor(
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,
@@ -13574,7 +13619,7 @@ mod tests {
     fn a_wait_is_gathered_in_the_room_it_is_handed_and_put_back_serves_the_next() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let link = LinkWait::input(WaitOn::Socket(3));
+        let link = LinkWait::input(WaitOn::Socket(3)).of_face(0);
         let mut faces = supervisor(
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,
@@ -13631,7 +13676,7 @@ mod tests {
     fn a_read_bounded_at_nothing_looks_at_its_links_for_no_time() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let link = LinkWait::input(WaitOn::Socket(3));
+        let link = LinkWait::input(WaitOn::Socket(3)).of_face(0);
         let mut faces = supervisor(
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), false)),
             1,

@@ -3894,7 +3894,7 @@ struct Claim<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     face: &'s DirectFace<L, C, Abi>,
     held: RankedGuard<'s, Confined<RowRead<L, C, Abi>>>,
     /// The face's own entry of the wait as the claim found it, which the reader's kept set names
-    /// it by (`KeptWaits::owns`).
+    /// with its row (`KeptWaits::faces`).
     #[cfg(any(feature = "listen", feature = "group"))]
     entry: Option<wz_runtime_coop::session_drive::WaitOn>,
     /// Whether the face's turn left the kept set naming it as it did: a step with no look whose
@@ -8200,7 +8200,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         continue;
                     }
                 }
-                own.kept.own(entry, at);
+                own.kept.stepped(entry);
                 #[cfg(test)]
                 let owed = self.owes_every_face(&pass);
                 #[cfg(not(test))]
@@ -8272,7 +8272,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.sole_reader && !self.follows()
     }
 
-    /// The face of an entry the kept set owns (`KeptWaits::owns`), reached by its row with no look,
+    /// The face of an entry of the kept set, reached by the row the entry names with no look,
     /// and whether the pass `pass`, which the set served, is to turn it (`Self::kept_turn`): its
     /// entry was found ready or it holds input. A face not turned is counted as reached with no
     /// look here; one turned is counted by its turn. `None` where the row is no longer as the set
@@ -8330,8 +8330,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The claims of a pass the kept set served (`PassReading::kept`): each face the set owns
-    /// (`KeptWaits::owns`) reached by its row, with no walk of the rows, and claimed in `claims`
+    /// The claims of a pass the kept set served (`PassReading::kept`): each face the set names
+    /// (`KeptWaits::faces`) reached by its row, with no walk of the rows, and claimed in `claims`
     /// and lent in `lent` where its entry was found ready or it holds input, as
     /// `Self::turn_rows` steps such a face. A face no longer found as the set left it (its row
     /// taken, at rest or another kind) or whose slot another taker holds leaves the next pass to
@@ -8350,12 +8350,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // row after the last pass's.
         let follows = self.follows();
         let (from, mut claimed) = (if follows { kept.from } else { 0 }, None);
-        let owns = kept
-            .owns()
-            .iter()
+        let faces = kept
+            .faces()
             .filter(move |own| own.1 >= from)
-            .chain(kept.owns().iter().filter(move |own| own.1 < from));
-        for &(on, at) in owns {
+            .chain(kept.faces().filter(move |own| own.1 < from));
+        for (on, at) in faces {
             let Some((face, ready)) = self.kept_face((on, at), pass) else {
                 whole = true;
                 continue;
@@ -9768,7 +9767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let wait = None::<IdleWait>;
         // A pass the kept set served before any deadline came (`PassReading::kept`) turns each face
-        // the last pass stepped with no look, reached by its row (`KeptWaits::owns`), where its
+        // its entries name, reached by its row (`KeptWaits::faces_turned`), where its
         // entry was found ready or it holds input, by the face's one turn (`Self::kept_turn`), with
         // no walk of the rows and none of what a walk carries from row to row: it told nothing the
         // wait found. A face no longer found as the pass left it (its row taken, at rest or another
@@ -9784,8 +9783,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 told: false,
                 took: Took::NONE,
             };
-            let (owns, mut turned) = kept.owns_turned();
-            for &entry in owns {
+            let (faces, mut turned) = kept.faces_turned();
+            for entry in faces {
                 let Some((face, ready)) = self.kept_face(entry, &pass) else {
                     turned.whole();
                     continue;
@@ -9898,8 +9897,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn step_kept(&self, kept: &mut KeptWaits, pass: &QuietPass<'_>) -> Result<u64, SessionClosed> {
         let mut read_us = pass.now_us;
-        let (owns, mut turned) = kept.owns_turned();
-        for &own in owns {
+        let (faces, mut turned) = kept.faces_turned();
+        for own in faces {
             let Some((face, ready)) = self.kept_face(own, pass) else {
                 turned.whole();
                 continue;
@@ -10021,7 +10020,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let looked = match step {
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 Some(FaceStep::Quiet(entry)) => {
-                    own.kept.own(entry, face.at());
+                    own.kept.stepped(entry);
                     read_us = Some(pass.now_us);
                     continue;
                 }
@@ -10684,7 +10683,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return ControlFlow::Continue(most_us);
         }
         let mut holds_input = false;
-        for &(_, at) in on.owns() {
+        for (_, at) in on.faces() {
             let Some(face) = self.direct.get(at) else {
                 return ControlFlow::Continue(most_us);
             };

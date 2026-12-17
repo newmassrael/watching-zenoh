@@ -7,4 +7,4 @@ cases = ["pico-api-coop-nostd"]
 owner = "l3-readturn"
 # K1 and K2 of the design's section 3; K3 is estimated after K2 is measured.
 estimate = [600, 1100]
-deletes = ["KeptWaits::own", "KeptWaits::owns", "KeptWaits::owns_turned", "KeptWaits::found_unowned", "kept::names", "kept::owned_alone", "OnKept::owns"]
+deletes = ["KeptWaits::own", "KeptWaits::owns", "KeptWaits::owns_turned", "KeptWaits::wrote_owns", "kept::names", "kept::owned_alone", "kept::Mark", "OnKept::owns"]

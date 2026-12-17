@@ -31,7 +31,7 @@ fn put_wait(waits: &mut Vec<LinkWait>, wait: LinkWait) -> bool {
 
 // Each port's row fits the tag its wait's entry names it by (`LinkWait::port`).
 #[cfg(feature = "listen")]
-const _: () = assert!(ENDPOINT_TEXT_ROWS <= crate::session_drive::PORT_ROWS);
+const _: () = assert!(ENDPOINT_TEXT_ROWS <= crate::session_drive::TAGGED_ROWS);
 
 /// The ports the read's waits found ready (`LinkWait::port_row`), its own wait's and its kept
 /// set's, in the order the waits found them: asked by the read's accept before the ports it asks
@@ -169,6 +169,10 @@ pub enum IdleWait {
         /// How many of `on`, from its first, the wait found ready ([`IdleWait::found`]): every
         /// entry until the wait is made, as a look that waited for nothing reads every one.
         found: usize,
+        /// Whether every face of the rows waited over names its input here, each by its row
+        /// ([`LinkWait::face_row`]), and no entry waits for room: a wait the reader may make
+        /// again on the same entries while no row moves (`LinkSupervisor::idle_wait`).
+        steady: bool,
     },
     /// Nothing to wait on: the next dial, or the next look at a port that gives no wait, for at
     /// most this many microseconds.
@@ -180,7 +184,18 @@ impl IdleWait {
     /// until it is.
     pub fn on(on: Vec<LinkWait>, us: u64) -> Self {
         let found = on.len();
-        IdleWait::Input { on, us, found }
+        IdleWait::Input {
+            on,
+            us,
+            found,
+            steady: false,
+        }
+    }
+
+    /// Whether the wait names every face's input by its row and waits for room on no entry
+    /// (its `steady`): false for a wait on no entry.
+    pub fn steady(&self) -> bool {
+        matches!(self, IdleWait::Input { steady: true, .. })
     }
 
     /// The entries the wait found ready (its `found`): every entry of a wait not
@@ -203,7 +218,7 @@ impl IdleWait {
     pub fn wait(&mut self, waits: &impl LinkWaits, sleep: impl FnOnce(u64)) {
         match self {
             IdleWait::None => {}
-            IdleWait::Input { on, us, found } => {
+            IdleWait::Input { on, us, found, .. } => {
                 #[cfg(any(feature = "listen", feature = "group"))]
                 {
                     *found = waits.wait_ready(on, *us).min(on.len());
@@ -318,6 +333,10 @@ impl<
         // than grow the buffer after the open.
         let mut look_again = false;
         let mut own_loop = false;
+        // A face that names no input of its own here (its link waits for a buffer) leaves the wait
+        // one the reader gathers again: a wait made once more on the same entries would not find
+        // that face's input.
+        let mut unnamed = false;
         // A stack's own timer is the one time the wait reads off a link or port: no row holds it.
         #[cfg(all(
             any(
@@ -339,7 +358,7 @@ impl<
                     WireLook::HoldsInput => holds = true,
                     // Its input waits in the stack until another link gives a receive buffer
                     // back, which that link's own input wakes the read for.
-                    WireLook::WaitsForBuffer => {}
+                    WireLook::WaitsForBuffer => unnamed = true,
                     // A link that owes its stack a write, or its reader answers it had no room
                     // for, is waited on for its room as well as its input: its read goes on, so
                     // its peer's stream drains and the peer finds room for what it owes in turn.
@@ -364,13 +383,16 @@ impl<
                             // A link whose reader stopped reading it is woken by its room alone:
                             // the input it holds stays unread until the room lets the reader
                             // send what it owes, and a wait on that input would end at once.
+                            // Named by its row, so the read steps the face a wait found ready
+                            // with no list of the faces beside the wait (`LinkWait::face_row`).
                             let wait = match look {
                                 WireLook::StoppedForRoom => LinkWait::room(on),
                                 WireLook::OwesWrite | WireLook::WaitsForRoom => {
                                     LinkWait::input_or_room(on)
                                 }
                                 _ => LinkWait::input(on),
-                            };
+                            }
+                            .of_face(at);
                             look_again |= !put_wait(&mut waits, wait);
                         }
                         None => own_loop = true,
@@ -507,8 +529,14 @@ impl<
             // Refused, the wait still ends at its bound, which is no longer than the sleep.
             put_wait(&mut waits, wake);
         }
+        let steady = !(unnamed || own_loop || look_again) && !waits.iter().any(|entry| entry.room);
         match us {
-            Some(us) if !waits.is_empty() => IdleWait::on(waits, us),
+            Some(us) if !waits.is_empty() => IdleWait::Input {
+                found: waits.len(),
+                on: waits,
+                us,
+                steady,
+            },
             // A wait that takes no buffer leaves it in the room.
             us => {
                 waits.clear();
