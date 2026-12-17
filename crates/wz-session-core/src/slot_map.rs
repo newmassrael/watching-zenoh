@@ -271,23 +271,6 @@ impl Slots<'_> {
         Handle::<()>::at(at, generation).map(Handle::to_bits)
     }
 
-    /// How many slots the table has, free ones among them: the places [`Self::live_at`] reads.
-    pub fn places(self) -> usize {
-        self.meta.len()
-    }
-
-    /// The bits of the handle of the live row in the slot at `place`, `None` for a slot that
-    /// holds none. A slot keeps its place while the rows of other slots come and go, where a
-    /// rank ([`Self::nth_live`]) moves with each row before it, so a walk stopped at a place
-    /// goes on from the same row.
-    pub fn live_at(self, place: usize) -> Option<NonZeroU32> {
-        let slot = self.meta.get(place)?;
-        if slot.state != State::Live {
-            return None;
-        }
-        Handle::<()>::at(place, slot.named()).map(Handle::to_bits)
-    }
-
     /// The whole generation of the live row in the slot at `place`, of which a handle names the
     /// low half; `None` for a slot that holds none.
     pub fn live_generation(self, place: usize) -> Option<u32> {
