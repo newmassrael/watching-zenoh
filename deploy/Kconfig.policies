@@ -3607,6 +3607,37 @@ config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD
 	  Whether `discard` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
 
+config WZ_POLICY_KEYEXPR_CANONICAL_ONLY
+	bool "keyexpr-canonical-only"
+	default n
+	help
+	  Whether the functions that make a key of a text taken as it is (the owned
+	  constructors that do not canonize, and the concatenation) refuse a text not in
+	  canon form. On, such a text is refused with Z_EINVAL where the key is made, as
+	  zenoh and zenoh-c refuse it. Off, as zenoh-pico, the key is made of the text as
+	  given: a declaration of it sends that text, and a put or a get of it is sent in
+	  its canon form, or refused with Z_EINVAL where the text has none, which no
+	  router delivers. The library is built with one value, which no session or
+	  document chooses.
+	  Upstream: zenoh makes a key of text only where the text is in canon form,
+	  refusing any other where the key is made
+	  (`commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
+	  `fn try_from(value: &'a str) -> Result<Self, Self::Error> {`).
+
+config WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_OFF
+	bool "keyexpr-canonical-only allows off" if WZ_POLICY_KEYEXPR_CANONICAL_ONLY
+	default y if !WZ_POLICY_KEYEXPR_CANONICAL_ONLY
+	help
+	  Whether `off` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON
+	bool "keyexpr-canonical-only allows on" if !WZ_POLICY_KEYEXPR_CANONICAL_ONLY
+	default y if WZ_POLICY_KEYEXPR_CANONICAL_ONLY
+	help
+	  Whether `on` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
 choice WZ_POLICY_REDECLARED_KEY_ANNOUNCE
 	prompt "redeclared-key-announce"
 	default WZ_POLICY_REDECLARED_KEY_ANNOUNCE_AGAIN

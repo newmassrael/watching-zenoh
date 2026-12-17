@@ -2832,6 +2832,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("declare-qos-ext", Original::Zenoh, "stamped"),
     ("held-replies-at-deadline", Original::ZenohC, "deliver"),
     ("held-replies-at-deadline", Original::Zenoh, "deliver"),
+    ("keyexpr-canonical-only", Original::ZenohC, "on"),
+    ("keyexpr-canonical-only", Original::Zenoh, "on"),
     ("redeclared-key-announce", Original::ZenohC, "once"),
     ("redeclared-key-announce", Original::Zenoh, "once"),
     ("reply-err-key", Original::ZenohC, "query-key"),
@@ -3306,6 +3308,11 @@ pub struct SessionPolicy {
     /// the timeout reply (`zenoh/src/api/session.rs` @
     /// `Timeout on query {}! Send error and close.`).
     held_replies_at_deadline: HeldRepliesAtDeadlineBound,
+    /// `keyexpr-canonical-only`. Upstream: zenoh makes a key of text only where the text is
+    /// in canon form, refusing any other where the key is made
+    /// (`commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
+    /// `fn try_from(value: &'a str) -> Result<Self, Self::Error> {`).
+    keyexpr_canonical_only: KeyexprCanonicalOnlyBound,
     /// `redeclared-key-announce`. Upstream: Counts one more holder of a key expression the
     /// session declared already and sends no declaration of it again
     /// (`zenoh/src/api/session.rs` @ `Some((expr_id, res)) if force || res.declared => {`).
@@ -3502,6 +3509,7 @@ impl SessionPolicy {
             tls_empty_roots_refused: Bound::build_default(),
             declare_qos_ext: Bound::build_default(),
             held_replies_at_deadline: Bound::build_default(),
+            keyexpr_canonical_only: Bound::build_default(),
             redeclared_key_announce: Bound::build_default(),
             reply_err_key: Bound::build_default(),
             reply_err_qos: Bound::build_default(),
@@ -3573,6 +3581,7 @@ impl SessionPolicy {
             tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
+            keyexpr_canonical_only: Bound::inside(KeyexprCanonicalOnly::of_original(original)),
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             reply_err_qos: Bound::inside(ReplyErrQos::of_original(original)),
@@ -3696,6 +3705,11 @@ impl SessionPolicy {
             self,
             Self::select_held_replies_at_deadline,
             HeldRepliesAtDeadline::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_keyexpr_canonical_only,
+            KeyexprCanonicalOnly::STATED,
         )?;
         pick.select(
             self,
@@ -4940,6 +4954,20 @@ impl SessionPolicy {
         value: HeldRepliesAtDeadline,
     ) -> Result<(), OutsideDomain<HeldRepliesAtDeadline>> {
         self.held_replies_at_deadline = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `keyexpr-canonical-only` as this snapshot holds it: `true` for `on`.
+    pub const fn keyexpr_canonical_only(&self) -> bool {
+        self.keyexpr_canonical_only.get().is_on()
+    }
+
+    /// Selects `keyexpr-canonical-only`, when the build's domain holds `value`.
+    pub fn select_keyexpr_canonical_only(
+        &mut self,
+        value: KeyexprCanonicalOnly,
+    ) -> Result<(), OutsideDomain<KeyexprCanonicalOnly>> {
+        self.keyexpr_canonical_only = Bound::select(value)?;
         Ok(())
     }
 
@@ -14871,6 +14899,179 @@ impl PolicyField for HeldRepliesAtDeadline {
     }
 }
 
+/// `keyexpr-canonical-only` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyexprCanonicalOnly {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl KeyexprCanonicalOnly {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for KeyexprCanonicalOnly {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<KeyexprCanonicalOnly> for bool {
+    fn from(value: KeyexprCanonicalOnly) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for KeyexprCanonicalOnly {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `keyexpr-canonical-only` is held: in no byte when its domain is one value.
+type KeyexprCanonicalOnlyBound = Bound<KeyexprCanonicalOnly, { KeyexprCanonicalOnly::HELD }>;
+
+impl PolicyValue for KeyexprCanonicalOnly {
+    const POLICY: &'static str = "keyexpr-canonical-only";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "keyexpr-canonical-only\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(_) if !Self::STATED => Self::unstated(),
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Runtime;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl KeyexprCanonicalOnly {
+    /// Whether the build's environment states `keyexpr-canonical-only` (`WZ_POLICY_KEYEXPR_CANONICAL_ONLY`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+
+    /// The value the build runs where its environment states no value of the policy: the own
+    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
+    /// nothing of that value's allowance, as a policy only the build decides is built at one
+    /// value; else the declared default.
+    const fn unstated() -> Self {
+        let Some(original) = SERVED_ALONE else {
+            return Self::Off;
+        };
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::Off,
+        };
+        if Self::own_allowance_stated(original) {
+            Self::Off
+        } else {
+            own
+        }
+    }
+}
+
+const _: () = assert!(
+    KeyexprCanonicalOnly::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<KeyexprCanonicalOnly>(KeyexprCanonicalOnly::DEFAULT as usize),
+    "the default of keyexpr-canonical-only is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for KeyexprCanonicalOnly {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::KeyexprCanonicalOnly);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_keyexpr_canonical_only(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.keyexpr_canonical_only.get()
+    }
+}
+
 /// How `redeclared-key-announce` is held: in no byte when its domain is one value.
 type RedeclaredKeyAnnounceBound = Bound<RedeclaredKeyAnnounce, { RedeclaredKeyAnnounce::HELD }>;
 
@@ -16938,6 +17139,7 @@ pub enum SnapshotField {
     TlsEmptyRootsRefused,
     DeclareQosExt,
     HeldRepliesAtDeadline,
+    KeyexprCanonicalOnly,
     RedeclaredKeyAnnounce,
     ReplyErrKey,
     #[cfg(feature = "carries-zenoh-session-rules")]
@@ -17099,6 +17301,7 @@ impl SnapshotField {
             Self::TlsEmptyRootsRefused => TlsEmptyRootsRefused::NAMES,
             Self::DeclareQosExt => DeclareQosExt::NAMES,
             Self::HeldRepliesAtDeadline => HeldRepliesAtDeadline::NAMES,
+            Self::KeyexprCanonicalOnly => KeyexprCanonicalOnly::NAMES,
             Self::RedeclaredKeyAnnounce => RedeclaredKeyAnnounce::NAMES,
             Self::ReplyErrKey => ReplyErrKey::NAMES,
             #[cfg(feature = "carries-zenoh-session-rules")]
@@ -17268,6 +17471,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(TlsEmptyRootsRefused, tls_empty_roots_refused),
     field_held!(DeclareQosExt, declare_qos_ext),
     field_held!(HeldRepliesAtDeadline, held_replies_at_deadline),
+    field_held!(KeyexprCanonicalOnly, keyexpr_canonical_only),
     field_held!(RedeclaredKeyAnnounce, redeclared_key_announce),
     field_held!(ReplyErrKey, reply_err_key),
     #[cfg(feature = "carries-zenoh-session-rules")]
@@ -17296,7 +17500,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 57 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 58 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -17432,6 +17636,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<TlsEmptyRootsRefused>(),
     PolicyEntry::of::<DeclareQosExt>(),
     PolicyEntry::of::<HeldRepliesAtDeadline>(),
+    PolicyEntry::of::<KeyexprCanonicalOnly>(),
     PolicyEntry::of::<RedeclaredKeyAnnounce>(),
     PolicyEntry::of::<ReplyErrKey>(),
     #[cfg(feature = "carries-zenoh-session-rules")]
@@ -17899,7 +18104,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 106] = [
+const OWN_ZENOH_PICO: [OwnValue; 107] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -18332,6 +18537,11 @@ const OWN_ZENOH_PICO: [OwnValue; 106] = [
         <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "keyexpr-canonical-only",
+        "off",
+        <KeyexprCanonicalOnly as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "redeclared-key-announce",
         "again",
         <RedeclaredKeyAnnounce as PolicyValue>::DEFAULT as usize,
@@ -18540,7 +18750,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 106] = [
+const OWN_ZENOH_C: [OwnValue; 107] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -18971,6 +19181,11 @@ const OWN_ZENOH_C: [OwnValue; 106] = [
         "held-replies-at-deadline",
         "deliver",
         <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "keyexpr-canonical-only",
+        "on",
+        <KeyexprCanonicalOnly as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "redeclared-key-announce",
@@ -19181,7 +19396,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 106] = [
+const OWN_ZENOH: [OwnValue; 107] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -19612,6 +19827,11 @@ const OWN_ZENOH: [OwnValue; 106] = [
         "held-replies-at-deadline",
         "deliver",
         <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "keyexpr-canonical-only",
+        "on",
+        <KeyexprCanonicalOnly as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "redeclared-key-announce",
