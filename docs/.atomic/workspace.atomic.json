@@ -5506,6 +5506,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6058": {
+      "decision_summary": "The key door keeps its attributes on one stack under its cfg and the link-slots area note is a document of the size register: nostd -64, pdef -96, api -352, ship -200, RAM 0.",
+      "changes_bullets": [
+        "crates/wz-capi-pico (key door), deploy/size_register.toml, docs/size/steps/link-slots-area.md"
+      ],
+      "verification_bullets": [
+        "size-verdict 1853963d38 vs 618a8b451a: nostd -64, pdef -96, api -352, ship -200, RAM 0; size_register_gate --check rc0 on the branch and on a merge with origin/main."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "link-slots continues with the paced ring queue on the wl4 line, then section 4."
+      ]
     }
   },
   "inventory_entries": {
