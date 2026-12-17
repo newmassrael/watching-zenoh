@@ -8432,6 +8432,42 @@
       "carry_forward_bullets": [
         "none."
       ]
+    },
+    "Round 6229": {
+      "decision_summary": "Structural replacement AC steps 1, 2 and 4: a port's accept answers one outcome, Taken, written into the place its caller hands; AC-3 folds into WW-ROW, whose row bodies own the take.",
+      "changes_bullets": [
+        "LinkListener::accept_in writes the body place only when it answers Taken::Link; accept_at opens by the hold with it; accept(into) removed, accepted() through B::held.",
+        "AC-3 register row folded into WW-ROW (its deletes are R4's); AC design note 5 and 6 retargeted.",
+        "AC-3's commits reverted on their own before the merge; a link answered that no holder holds is not taken (new test)."
+      ],
+      "verification_bullets": [
+        "clippy rc0 in six forms; runtime-coop 38, capi-coop 9, posix 1 named tests passed; static gates rc0.",
+        "Kind: structural replacement steps (register AC-1, AC-2, AC-4)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size measured."
+      ]
+    },
+    "Round 6230": {
+      "decision_summary": "Structural replacement step l3-W2 (a)2A: the face half of a reader's wait is built from each row's facts, not by walking the placed faces' wires under the session lock.",
+      "changes_bullets": [
+        "row_wait reads a row's wait word and look; face_waits gathers them; LinkSupervisor::idle_wait adds only dials, ports and others.",
+        "Deleted old bodies: idle_wait's face wire walk and its own_loop wire judgement.",
+        "Note 5.1: a row whose pump went is let go by its life's due, armed when its last joined link is lost."
+      ],
+      "verification_bullets": [
+        "runtime-coop faces 94, 132, 128, 129; coop listen 80, step 14, faces 1, group 115 passed; check in seven coop forms; clippy rc0 in four forms.",
+        "Kind: structural replacement step (register l3-W2-a2A)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "(a)2B, the session half in the seat and KeptWaits deleted; size measured."
+      ]
     }
   },
   "inventory_entries": {
