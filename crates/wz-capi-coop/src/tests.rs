@@ -8420,6 +8420,9 @@ pub(crate) use sim::beside_a_retry_pause;
 pub(crate) use sim::sleeps_in_the_world;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
+// What the ids of a session's Interests cost on the wire, read off a stream's bytes.
+#[cfg(all(feature = "liveliness-get", feature = "listen", feature = "push"))]
+mod interest_ids;
 // The registry of the session's transports its admin space reads.
 #[cfg(all(
     feature = "push",
