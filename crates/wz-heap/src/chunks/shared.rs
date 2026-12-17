@@ -59,7 +59,7 @@ struct Record {
 /// The bytes of the record, on a 64-bit word.
 const RECORD: usize = core::mem::size_of::<Record>();
 
-const _: () = assert!(RECORD % LINK_BYTES == 0 && core::mem::align_of::<Record>() <= 8);
+const _: () = assert!(RECORD.is_multiple_of(LINK_BYTES) && core::mem::align_of::<Record>() <= 8);
 
 /// The head that names chunk `at` with tag `tag`.
 const fn tagged(at: u32, tag: u32) -> u64 {
