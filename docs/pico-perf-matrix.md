@@ -264,6 +264,11 @@ loop-driven and carry no spin of the probe's.
 
 ## 3. Running it
 
+Every mode that builds is built with the pinned host C compiler (docs/design/pinned-host-cc.md),
+which `pico-compare.sh` takes from `scripts/lib/pinned_cc.py` before anything is built; a host
+without it is NOT-MEASURED. Readings made before the pin were made with each host's own `cc` and
+are read again under the pinned one before a new reading is judged against them.
+
 On a build host, through `bx`, as the other modes of `pico-compare.sh` are run; pc2 is the host with
 `perf` enabled, should a run want a profile next to it:
 

@@ -5221,6 +5221,36 @@
       "carry_forward_bullets": [
         "The declaring half of L3-1 was folded as the design note says; the lane's next step follows on this one."
       ]
+    },
+    "Round 6039": {
+      "decision_summary": "The package extension points note records the preset lane final read: all 66 result code calls are const items, so the design premise holds.",
+      "changes_bullets": [
+        "docs/design/package-extension-points.md section 5."
+      ],
+      "verification_bullets": [
+        "Docs only; read at b92d646df4."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6040": {
+      "decision_summary": "The SCE pin moves and out/ is regenerated; the request-put-del build crosses a Query body instead of reading it; the host C compiler is pinned as its own tool and its recipe builds the same libraries on every machine.",
+      "changes_bullets": [
+        "out/ regenerated at the moved SCE pin; wz-capi-coop request-put-del crossing; bx.toml pinned cc tool; scripts/toolchain/cc/install.sh deterministic archives, SOURCE_DATE_EPOCH, file prefix map, work path check."
+      ],
+      "verification_bullets": [
+        "Size verdict d6f38aa45d against a3a6368ceb: nostd -2,367, pdef 0, api 0, ship 0, RAM 0. session-core default and capi-coop request-put-del check pass; pinned_cc selftest passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "compiler = true in bx.toml waits for a bx release that knows the key."
+      ]
     }
   },
   "inventory_entries": {

@@ -445,7 +445,7 @@ queryable = [
     "wz-session-core/query-attachment",
     "wz-session-core/query-selector-parameters",
     "wz-session-core/query-value",
-    "wz-session-core/codec-request",
+    "wz-session-core/request-query",
     "wz-session-core/codec-response",
     "wz-session-core/codec-response-final",
     "wz-session-mcu/codec-response",
@@ -1432,7 +1432,7 @@ query = [
     "wz-session-core/query-reply-err",
     "wz-session-core/query-source-info",
     "wz-session-core/query-value",
-    "wz-session-core/codec-request",
+    "wz-session-core/request-query",
     "wz-session-core/codec-response",
     "wz-session-core/codec-response-final",
 ]

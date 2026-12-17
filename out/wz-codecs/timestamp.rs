@@ -336,6 +336,14 @@ impl<S: TimestampStorage> TimestampIn<S> {
         Self::read_inline(cursor)
     }
 
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook (docs/adr/0227): `Timestamp` is its own view
+    /// and holds no chain, so `_hook` is shown nothing and may be any hook.
+    #[inline(always)]
+    pub fn read_into_with<'f, H>(cursor: &mut SceReader<'f>, _out: &mut Self, _hook: &mut H) where S: TimestampFrom<'f> {
+        Self::read_into(cursor, _out);
+    }
+
     /// The largest frame of this codec: no value encodes to more bytes.
     /// What `encode_to_vec` reserves, and the size of a caller-owned
     /// `SliceSink` that holds every frame.
@@ -482,6 +490,21 @@ impl<'a> TimestampParts<'a> {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> TimestampParts<'a> {
+    /// The least value of `Timestamp`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        time: 0,
+        zid: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 16>>::empty(),
+    };
+}
+
 impl<S: TimestampWrite> ::sce_forge_runtime::__private::Form for TimestampOwned<S> {}
 
 impl<S: TimestampWrite> TimestampForm for TimestampOwned<S> {
@@ -530,6 +553,7 @@ impl TimestampWire {
 
     /// The wire of `src`, the one form every form of this codec is read
     /// into: one writer for each sink, however many forms are written.
+    #[inline(never)]
     fn write_parts<K: SceSink>(src: &TimestampParts<'_>, w: &mut K) -> Result<(), K::Error> {
         let _n_d_zid_len_0: usize = src.zid().len();
         let _d_zid_len: u64 = ::sce_forge_runtime::codec::widen_usize(_n_d_zid_len_0);

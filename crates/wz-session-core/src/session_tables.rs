@@ -7802,7 +7802,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 Some(self.walk_rows(fan.key, &mut fan.planned))
             }
             // A query names its key by its text: its walk matches each queryable by the query's rule.
-            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            #[cfg(all(feature = "request-query", feature = "storage-profile"))]
             PinReach::Query(_) => Self::QUERYABLE_ROWS.then_some(WalkRows::Matched),
             PinReach::Verdict { .. } => self
                 .write_filters_table()
@@ -9108,7 +9108,7 @@ pub enum PinReach<'w, 'k> {
     /// A message's or a peer token's fan.
     Fan(&'w mut PinnedFanOut<'k>),
     /// A peer's query.
-    #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     Query(&'w mut crate::query::pinned::PinnedQuery<'k>),
     /// The verdicts the matching listeners are owed, one listener a pin, so each call is told the
     /// status its own pin found: `now`, the status the listener taken is owed, which its call is
@@ -9127,7 +9127,7 @@ impl PinReach<'_, '_> {
     fn next(&self) -> usize {
         match self {
             Self::Fan(fan) => fan.next,
-            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            #[cfg(all(feature = "request-query", feature = "storage-profile"))]
             Self::Query(query) => query.reached_from(),
             Self::Verdict { .. } => 0,
         }
@@ -9137,7 +9137,7 @@ impl PinReach<'_, '_> {
     fn resume_at(&mut self, place: usize) {
         match self {
             Self::Fan(fan) => fan.next = place,
-            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            #[cfg(all(feature = "request-query", feature = "storage-profile"))]
             Self::Query(query) => query.resume_at(place),
             Self::Verdict { .. } => {}
         }
@@ -9172,7 +9172,7 @@ impl PinReach<'_, '_> {
                 }
                 WalkRows::Matched => fan_reaches(fan, row),
             },
-            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            #[cfg(all(feature = "request-query", feature = "storage-profile"))]
             Self::Query(query) => {
                 handed(row, KindRecord::Query) && query.reaches(queryable_ref(row))
             }
