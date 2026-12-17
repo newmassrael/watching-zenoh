@@ -6744,6 +6744,24 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6129": {
+      "decision_summary": "Replacement DW step 2, sub-step B2: the router writes every declaration it sends with the one writer and reads it back owned.",
+      "changes_bullets": [
+        "Feature declare-relay (codec-declare, declare-final, alloc) compiles the declaration kinds without the plane; routing-peer selects it.",
+        "All 45 router production sites move to the writer; keyless declarations go through keyless_declaration; declare_build is test-only.",
+        "Queryable carries QueryableInfo (distance); an undeclaration names its key by the lent ext body; LiteralKeyexpr lets the router retract keys past 256 bytes."
+      ],
+      "verification_bullets": [
+        "session-core relay 1 and FM 45, router-core 23 passed; clippy router-core and session-core forms rc0; check router-core, session-mcu, capi-coop, runtime-tokio, capi-pico rc0; static gates, 0m, deterministic rc0.",
+        "Kind: structural replacement DW, step 2 of 3, sub-step 2 of 5."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "B3 (tokio), B5 (delete the builder and lent free functions), then DW-N."
+      ]
     }
   },
   "inventory_entries": {
