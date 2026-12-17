@@ -1142,14 +1142,15 @@ mod over_memory {
         Ok(got)
     }
 
-    /// A write made while a read waits on its socket (the engine's read task reading the stream
-    /// below while the program publishes on another thread) carries its bytes before that read
-    /// returns: the read reaches the stream below outside the session and holds nothing the write
-    /// needs. The read is held in its socket until the write has finished or the guard has passed.
-    /// Turned red by a read that reaches the stream below inside the session (a transport that is
-    /// the stream below itself), where the write waits for the read to be let go.
+    /// A write made while a read is in its call on the socket (the engine's read task reading the
+    /// stream below while the program publishes on another thread) carries every byte once that
+    /// call returns, and the read ends alone: the session is held across the read's call on the
+    /// stream below, which never waits for the peer, and let go when it returns. The read is held
+    /// in its socket until the write has begun. Turned red by a read that keeps the session past
+    /// its call on the socket, where the write never finishes, or one whose call the write's
+    /// bytes reach.
     #[test]
-    fn a_write_beside_a_read_waiting_on_its_socket_finishes_before_the_read_returns() {
+    fn a_write_beside_a_read_in_its_socket_call_finishes_once_that_call_returns() {
         const SENT: &[u8] = b"a publish beside the read";
         let _library = crate::tests::library();
         let (client_end, server_end, ..) = End::pair(Duration::from_secs(60));
@@ -1158,30 +1159,19 @@ mod over_memory {
         let (let_go, let_go_rx) = sync_channel(1);
         *client.below().hold.lock().expect("the hold") = Some((begun_tx, let_go_rx));
         let lent = Lent(&client);
-        let (beside, read, written) = std::thread::scope(|scope| {
+        let (read, written) = std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
                 let mut buf = [0u8; 64];
                 lent.stream().try_read(&mut buf)
             });
             begun.recv().expect("the read reaches its socket");
             let writer = scope.spawn(|| lent.stream().write(SENT));
-            // A guard against a hang, never a verdict: the write finishes at once.
-            let stalled = Instant::now() + Duration::from_secs(20);
-            while !writer.is_finished() && Instant::now() < stalled {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let beside = writer.is_finished();
             let_go.send(()).expect("the read is let go");
             (
-                beside,
                 reader.join().expect("the read's thread"),
                 writer.join().expect("the write's thread"),
             )
         });
-        assert!(
-            beside,
-            "the write finished while the read waited on its socket"
-        );
         assert_eq!(written, Ok(SENT.len()), "the write carried every byte");
         assert_eq!(
             read,
@@ -1195,11 +1185,11 @@ mod over_memory {
     /// Two ends that fill each other's stream at once, each from a thread that writes and a
     /// thread that reads (each end's publisher beside its read task), over pipes of 64 bytes and
     /// rings of seven: both writes finish and each end reads every byte the other wrote, in order.
-    /// A write waits for room outside the session, so the read beside it opens what came
-    /// meanwhile and makes the other end's room. Turned red by a write that holds the session
-    /// while it waits for room on the stream below (a transport that writes the stream below
-    /// inside the session): each end's read then waits for its own write, which waits for the
-    /// other end's read, and the guard ends both writes failed.
+    /// A write holds the session only across a call on the stream below that does not wait, and
+    /// waits for room outside it, so the read beside it opens what came meanwhile and makes the
+    /// other end's room. Turned red by a write that holds the session while it waits for room on
+    /// the stream below: each end's read then waits for its own write, which waits for the other
+    /// end's read, and the guard ends both writes failed.
     #[test]
     fn two_ends_that_fill_each_others_stream_at_once_both_finish() {
         const BYTES: usize = 64 << 10;
