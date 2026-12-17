@@ -149,7 +149,7 @@
 use alloc::rc::Rc;
 #[cfg(not(feature = "session-slot"))]
 use core::mem::MaybeUninit;
-pub use wz_runtime_coop::group_transport::GroupTransport;
+pub use wz_runtime_coop::group_transport::{GroupTransport, UDP_GROUP_DATAGRAM};
 use wz_session_core::multicast_stats::MulticastStatsRecorder;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::TransportStats;
@@ -324,7 +324,7 @@ mod driver;
     feature = "codec-push"
 ))]
 pub use driver::GroupDriver;
-pub use driver::{GroupLinkDriver, GroupPort, LentPort, FIXED_DATAGRAM_BYTES};
+pub use driver::{GroupLinkDriver, GroupPort, LentPort};
 // The transmit state a group's pump keeps by value, the socket lent to its driver for each send.
 mod lent_tx;
 #[cfg(feature = "session-slot")]
@@ -2726,7 +2726,6 @@ mod tests {
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: SessionPolicy::defaults(),
             limits: wz_session_core::limits::SessionLimits::BUILD,
@@ -2939,16 +2938,28 @@ mod tests {
     /// its own (`MulticastPump::next_due_us`), or that leaves the members' judgment out of its due.
     #[test]
     fn the_pump_is_due_at_its_beacon_at_its_members_lapse_and_on_its_tick_with_a_held_datagram() {
-        use wz_session_core::policy::LeaseExpiry;
-        use wz_session_core::policy_binding::PolicyValue;
         let wire = Rc::new(RefCell::new(Wire::default()));
         let mut socket = Socket(Rc::clone(&wire));
         let mut params = params();
         params.join_interval_ms = 10_000;
-        // A zenoh group keeps no keep-alive tick, whose end would be due before either.
-        params.join_rule = GroupJoinRule::Zenoh;
+        // A zenoh group keeps no keep-alive tick, whose end would be due before either; zenoh's
+        // rule is in a build only where its domain of `group-join-rule` holds it.
+        if params
+            .policy
+            .select_group_join_rule(GroupJoinRule::Zenoh)
+            .is_err()
+        {
+            return;
+        }
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let config = MulticastConfig::new(5_000);
+        // Under `once-a-lease` the group judges its members a lease after each judgment, the first
+        // at its first step, whether or not it has any; under `after-last-receipt` only a member's
+        // own lapse is due.
+        let once_a_lease =
+            config.lease_expiry.get() == wz_session_core::policy::LeaseExpiry::OnceALease;
+        let idle_us = if once_a_lease { 5_000_000 } else { 10_000_000 };
+        let mut dispatcher = MulticastDispatcher::<4>::new(config);
         let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
@@ -2963,15 +2974,13 @@ mod tests {
             &runtime,
             &mut socket,
         );
-        let once_a_lease = matches!(
-            <LeaseExpiry as PolicyValue>::DEFAULT,
-            LeaseExpiry::OnceALease
-        );
-        // With no member: the first judgment, a lease on, or the beacon, ten seconds on.
-        let quiet_us = if once_a_lease { 5_000_000 } else { 10_000_000 };
 
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(pump.next_due_us(), quiet_us, "no member");
+        assert_eq!(
+            pump.next_due_us(),
+            idle_us,
+            "no member: the beacon ten seconds on, or the judgment a lease on"
+        );
 
         // With the hold a put the socket has no room for is held, and the tick offers it again;
         // without it nothing is held and nothing is due on the tick.
@@ -2985,7 +2994,7 @@ mod tests {
             assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         }
         assert!(!pump.tx_held());
-        assert_eq!(pump.next_due_us(), quiet_us, "CONTROL: nothing held");
+        assert_eq!(pump.next_due_us(), idle_us, "CONTROL: nothing held");
 
         // A member's JOIN admits it: heard at 0 and held 5 s, it is lost a lease after it was
         // heard, or at the judgment already due, which no JOIN moves.
@@ -3002,11 +3011,9 @@ mod tests {
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(pump.dispatcher().active_peers(), 1, "the member admitted");
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(
-            pump.next_due_us(),
-            if once_a_lease { 5_000_000 } else { 5_001_000 },
-            "the member's first lapse"
-        );
+        // A member's JOIN moves no judgment under `once-a-lease`.
+        let lapse_us = if once_a_lease { 5_000_000 } else { 5_001_000 };
+        assert_eq!(pump.next_due_us(), lapse_us, "the member's first lapse");
     }
 
     /// What the group receives and sends is counted into the counters of the pump's transmit

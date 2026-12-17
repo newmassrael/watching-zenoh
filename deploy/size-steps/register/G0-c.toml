@@ -1,0 +1,9 @@
+title = "one reply sink for every face: a group's replies written by the face's sink over its push"
+design = "docs/size/steps/group-one-face.md"
+section = "2.2"
+status = "folded"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "l3-group"
+estimate = [800, 1100]
+into = ["G0-L"]

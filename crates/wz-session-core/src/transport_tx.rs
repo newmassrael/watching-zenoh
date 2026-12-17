@@ -2407,13 +2407,14 @@ pub struct GroupTxLimits {
 }
 
 impl GroupTxLimits {
-    /// The limits of the group `params` describes, which its JOIN states and every member frames
-    /// by: its frames cut to the group's frame budget and numbered on its ring, its conduits and
+    /// The limits of the group `params` describes over a link whose datagram carries `datagram`
+    /// bytes: its frames cut to the group's frame budget on that link
+    /// (`MulticastParams::frame_budget`) and numbered on its ring, its conduits and
     /// compression as it runs them, and no bound on a chain, since a member's reassembly cap is
     /// its own. The waits of its queue are its sender's (`MulticastParams::tx_queue`).
-    pub fn of_group(params: &crate::multicast_params::MulticastParams) -> Self {
+    pub fn of_group(params: &crate::multicast_params::MulticastParams, datagram: u16) -> Self {
         Self {
-            frame_budget: params.frame_budget(),
+            frame_budget: params.frame_budget(datagram),
             sn_mask: crate::sn::mask_from_res(params.seq_num_res),
             max_reassembly_bytes: usize::MAX,
             qos: params.is_qos,

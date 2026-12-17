@@ -478,6 +478,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         life: (LinkTimes, LinkRole, usize),
         slot: wz_session_core::link_restriction::FaceLink,
     ) -> bool {
+        // The face's row first, its life and its tables where they lie in the session's table of
+        // faces, its record free, then the face, built in its record where it lies.
+        if !self.take_row(held, FaceKind::Taken, life, slot) {
+            return false;
+        }
         let Self {
             engine: EngineHalf { transport, .. },
             faces,
@@ -485,27 +490,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..
         } = self;
         let at = held.at();
-        // The face's row first, its life and its tables where they lie in the session's table of
-        // faces, its record free, then the face, built in its record where it lies.
-        // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
-        let row = unsafe {
-            faces.take(at, FaceKind::Taken, |row, sets| {
-                registry::make_place(
-                    row,
-                    held.id(),
-                    life,
-                    slot,
-                    |set| sets.make_set(at, set),
-                    // The face's record is built as its link is placed in it.
-                    |record| {
-                        record.write(wz_runtime_coop::faces::TablePlace::free());
-                    },
-                );
-            })
-        };
-        if row.is_none() {
-            return false;
-        }
         let Some(place) = transport.links.vacant_place(faces, at) else {
             // The row is the table's taken just above, free of a face, so this is not reached;
             // were it, the row goes as a refused place's does.

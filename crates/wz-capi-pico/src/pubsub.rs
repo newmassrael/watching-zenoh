@@ -5536,14 +5536,32 @@ pub unsafe extern "C" fn z_declare_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *const crate::session::z_subscriber_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &SUBSCRIBER,
-        zs,
-        subscriber.cast(),
-        keyexpr,
-        callback.cast(),
-        options.cast(),
-    )
+    // With the doors that state a set, this door is theirs stating none: one body for both.
+    #[cfg(feature = "switch-doors")]
+    {
+        // SAFETY: the caller's; null options state no set.
+        unsafe {
+            crate::link_sets::zext_declare_subscriber(
+                zs,
+                subscriber,
+                keyexpr,
+                callback,
+                options,
+                core::ptr::null(),
+            )
+        }
+    }
+    #[cfg(not(feature = "switch-doors"))]
+    {
+        crate::door::declare(
+            &SUBSCRIBER,
+            zs,
+            subscriber.cast(),
+            keyexpr,
+            callback.cast(),
+            options.cast(),
+        )
+    }
 }
 
 /// Declare a subscriber with NO owned handle (pico

@@ -582,7 +582,8 @@ link-dispatch = ["link-tasks", "wz-capi-coop?/link-dispatch"]
 # its options (`wz-session-core`'s `publish-statements`). The cooperative engine numbers its
 # links and honours a set only with its `link-sets`, which this selects. The doors a program reads a set back by, a
 # key declared on a set, a write filter answered link by link, a config's table of sets and a
-# publish's retry are capabilities of their own, below.
+# publish's retry are capabilities of their own, below. A set reaches the engine in the
+# declaration's statement, which carries one only where `wz-session-core`'s `link-sets` is on.
 switch-doors = [
     "unstable-api",
     "query",
@@ -590,6 +591,7 @@ switch-doors = [
     "liveliness",
     "wz-session-core/publish-statements",
     "wz-session-core/carries-switch-doors",
+    "wz-session-core/link-sets",
     "wz-capi-coop?/link-sets",
 ]
 # `key-set-closed`: `zext_config_set_key_set`, the closed key set a program states for the sessions a
