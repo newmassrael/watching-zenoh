@@ -9,14 +9,14 @@
 //! record each, and the link adds no message, field or rule of its own. A host supplies a
 //! [`DtlsOpen`]: it dials over its own UDP sockets and runs each session's handshake, and binds
 //! the socket a port listens on, which keeps a session of each peer and hands every datagram up
-//! opened, from the address it came from. The rest is here, written once: a dial asked again until
-//! its handshake is done, its link placed by the stack the DTLS links wrap as one of its datagram
-//! links ([`PlacesStream`]), and a port the wrapped stack listens with over the host's socket
-//! ([`ListensOver`]), its peers told apart as a `udp/` port's are. What a link over such a socket
+//! opened, from the address it came from. The rest is here, written once: a dial whose link is
+//! made at once and placed by the stack the DTLS links wrap as one of its datagram links
+//! ([`PlacesStream`]), its handshake waited for by the session that opens over it, and a port
+//! the wrapped stack listens with over the host's socket ([`ListensOver`]), its peers told apart
+//! as a `udp/` port's are. What a link over such a socket
 //! reports and the frame one record carries are the socket's to state
-//! ([`DatagramSocket::LINK`]).
+//! ([`DatagramSocket::LINK`](crate::udp_link::DatagramSocket::LINK)).
 
-use core::marker::PhantomData;
 use core::net::SocketAddr;
 
 use wz_session_core::group_locator::GroupLocator;
@@ -26,147 +26,31 @@ use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{ListensOver, PlacesStream, WrappedShape};
 use crate::ip_stack::HoldsDatagram;
 use crate::link_cells::{CellRc, CountKind, OneTask};
-use crate::session_drive::{
-    BodyPlace, DialBegun, ListenerBeside, Locator, PendingDial, SessionLinks, WaitOn,
-};
+use crate::session_drive::{BodyPlace, DialBegun, ListenerBeside, Locator, SessionLinks};
 use crate::stream_link::{DialPeer, StreamFlow};
-use crate::udp_link::{DatagramSocket, UdpPort};
+use crate::udp_link::UdpPort;
 
-/// How a stack opens the DTLS sessions its `dtls/` links run over: a value the stack holds.
-pub trait DtlsOpen {
-    /// The socket of a dial: datagrams to and from one peer, each a record of one session with it,
-    /// whose handshake [`Self::connected`] steps.
-    type Session: DatagramSocket + 'static;
+pub use crate::dtls_open::DtlsOpen;
 
-    /// The socket a port listens on: the datagrams of every peer it holds a session with, each
-    /// handed up opened, from the address it came from, and each sent sealed by the session of the
-    /// address it goes to. A datagram of a handshake never reaches its reader.
-    type Port: DatagramSocket + 'static;
-
-    /// Begin a session with the peer at `at` under the keys of the endpoint `peer` names: the
-    /// session, whose handshake [`Self::connected`] steps. [`LinkOpenError::Unsupported`] when the
-    /// endpoint has no keys; [`LinkOpenError::Exhausted`] when the host had no socket or memory.
-    fn dial(&self, at: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Session, LinkOpenError>;
-
-    /// Step the handshake of `session` without waiting: `Ok(true)` once it is done, `Ok(false)`
-    /// while it is under way, [`LinkOpenError::Refused`] once the peer refused it or proved
-    /// other keys, or the host's bound on it passed.
-    fn connected(session: &Self::Session) -> Result<bool, LinkOpenError>;
-
-    /// Bind the socket of a port at `at`, whose sessions prove the keys of the endpoint listened
-    /// on there. [`LinkOpenError::AddressInUse`] when another socket holds the address;
-    /// [`LinkOpenError::Unsupported`] when the endpoint has no keys.
-    fn listen(&self, at: SocketAddr) -> Result<Self::Port, LinkOpenError>;
-}
-
-/// A `dtls/` dial: the session being made, asked until its handshake is done. Its link is placed
-/// by the stack `T` the DTLS links wrap.
-pub struct DtlsDial<O: DtlsOpen, T, N: CountKind = OneTask> {
-    session: Option<O::Session>,
-    peer: SocketAddr,
-    shape: WrappedShape<N>,
-    placing: PhantomData<fn() -> T>,
-}
-
-impl<O: DtlsOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Body, N> for DtlsDial<O, T, N>
+impl<S, O, N> DtlsLinks<S, O, N>
 where
-    <N as CountKind>::Flag: HoldsSocket<O::Session>,
-{
-    /// The link once the handshake is done, written in `place`; the refusal once it failed;
-    /// `None` while it is under way, and after it has answered.
-    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
-        match O::connected(self.session.as_ref()?) {
-            Ok(false) => None,
-            Err(refused) => {
-                self.session = None;
-                Some(Err(refused))
-            }
-            Ok(true) => {
-                let session = self.session.take()?;
-                Some(self.shape.datagram_link::<_, T>(session, self.peer, place))
-            }
-        }
-    }
-
-    fn link_cells(&self) -> N::Cells {
-        self.shape.cells
-    }
-
-    // The handshake reads the dial's own socket and keeps a timer for its lost flights, so the
-    // dial wakes its owner by both and is asked at no pace of its own.
-    fn input_wait(&self) -> Option<WaitOn> {
-        self.session.as_ref()?.input_wait()
-    }
-
-    fn step_due_ms(&self) -> Option<u64> {
-        self.session.as_ref()?.step_due_ms()
-    }
-
-    const NAMES_ANSWER: bool = true;
-}
-
-/// A dial of [`DtlsLinks`]: the stack's, or a DTLS one.
-// Held by value in its face's row of the dials, as `ip_stack::LinkDial` is: not boxed.
-#[allow(clippy::large_enum_variant)]
-pub enum DtlsLinksDial<D, O: DtlsOpen, T, N: CountKind = OneTask> {
-    /// A dial of the stack the DTLS links stand beside.
-    Links(D),
-    /// A `dtls/` dial.
-    Dtls(DtlsDial<O, T, N>),
-}
-
-impl<D, O, T, N> PendingDial<T::Body, N> for DtlsLinksDial<D, O, T, N>
-where
-    D: PendingDial<T::Body, N>,
+    S: PlacesStream<N>,
     O: DtlsOpen,
-    <N as CountKind>::Flag: HoldsSocket<O::Session>,
-    T: PlacesStream<N>,
     N: CountKind,
+    <N as CountKind>::Flag: HoldsSocket<O::Session>,
 {
-    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
-        match self {
-            Self::Links(dial) => dial.poll_in(place),
-            Self::Dtls(dial) => dial.poll_in(place),
-        }
+    /// The link of a session begun with the peer at `at` under the keys of the endpoint `peer`
+    /// names, written in `place` as the stack these wrap places one of its datagram links. It is
+    /// made before its handshake is done, which the session opening over it waits for.
+    fn dial_dtls_in(
+        &self,
+        at: SocketAddr,
+        peer: DialPeer<'_>,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        let session = self.opener.dial(at, peer)?;
+        self.shape.datagram_link::<_, S>(session, at, place)
     }
-
-    fn link_cells(&self) -> N::Cells {
-        match self {
-            Self::Links(dial) => dial.link_cells(),
-            Self::Dtls(dial) => dial.link_cells(),
-        }
-    }
-
-    fn answered_between_steps(&self) -> bool {
-        match self {
-            Self::Links(dial) => dial.answered_between_steps(),
-            Self::Dtls(dial) => dial.answered_between_steps(),
-        }
-    }
-
-    fn answer_wait(&self) -> Option<WaitOn> {
-        match self {
-            Self::Links(dial) => dial.answer_wait(),
-            Self::Dtls(dial) => dial.answer_wait(),
-        }
-    }
-
-    fn input_wait(&self) -> Option<WaitOn> {
-        match self {
-            Self::Links(dial) => dial.input_wait(),
-            Self::Dtls(dial) => dial.input_wait(),
-        }
-    }
-
-    fn step_due_ms(&self) -> Option<u64> {
-        match self {
-            Self::Links(dial) => dial.step_due_ms(),
-            Self::Dtls(dial) => dial.step_due_ms(),
-        }
-    }
-
-    // A DTLS dial names the input and the timer of its handshake.
-    const NAMES_ANSWER: bool = true;
 }
 
 /// The links of the stack `S` and DTLS links beside them, over the sessions `O` makes: a
@@ -231,7 +115,7 @@ where
 
     type Pump = S::Pump;
 
-    type Dial = DtlsLinksDial<S::Dial, O, S, N>;
+    type Dial = S::Dial;
 
     // The groups of the stack these links wrap, which joins every group they are asked for.
     type Group = S::Group;
@@ -243,8 +127,8 @@ where
     // A `dtls/` link is a datagram link over the host's sockets, beside the wrapped stack's own.
     #[cfg(feature = "fragment-pacing")]
     const DATAGRAMS_HOLD: bool = S::DATAGRAMS_HOLD
-        && <O::Session as DatagramSocket>::HOLDS
-        && <O::Port as DatagramSocket>::HOLDS;
+        && <O::Session as crate::udp_link::DatagramSocket>::HOLDS
+        && <O::Port as crate::udp_link::DatagramSocket>::HOLDS;
 
     // The groups are the wrapped stack's.
     #[cfg(feature = "fragment-pacing")]
@@ -279,17 +163,15 @@ where
         self.links.open_acceptor_in(port, place)
     }
 
-    // A DTLS link is made by its handshake, which runs on the session's turns: only a dial begun
-    // and asked again there waits for it (`Self::begin_initiator_in`). An open that is not asked
-    // again would hold its caller's thread for the whole handshake, so it is refused, and no
-    // session is begun for it.
+    // A DTLS link is made at once: its handshake runs on the session's turns while the session
+    // opens its link (`DatagramSocket::sealed`), so an open holds no caller for it.
     fn open_initiator_in(
         &self,
         to: Locator,
         place: &mut dyn BodyPlace<S::Body>,
     ) -> Result<(), LinkOpenError> {
         match to.as_dtls() {
-            Some(_) => Err(LinkOpenError::Unsupported),
+            Some(at) => self.dial_dtls_in(at.at, DialPeer::NONE, place),
             None => self.links.open_initiator_in(to, place),
         }
     }
@@ -398,16 +280,10 @@ where
         place: &mut dyn BodyPlace<S::Body>,
     ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         match to.as_dtls() {
-            Some(at) => Ok(DialBegun::Pending(DtlsLinksDial::Dtls(DtlsDial {
-                session: Some(self.opener.dial(at.at, peer)?),
-                peer: at.at,
-                shape: self.shape,
-                placing: PhantomData,
-            }))),
-            None => self
-                .links
-                .begin_initiator_for(to, peer, place)
-                .map(|begun| begun.map(DtlsLinksDial::Links)),
+            Some(at) => self
+                .dial_dtls_in(at.at, peer, place)
+                .map(|()| DialBegun::Made),
+            None => self.links.begin_initiator_for(to, peer, place),
         }
     }
 

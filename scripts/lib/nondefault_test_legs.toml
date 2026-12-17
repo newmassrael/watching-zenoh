@@ -8025,6 +8025,12 @@
 "wz-session-core:key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length:9b365678" = "wz-session-core|hook|key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length|"
 "wz-session-core:key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length:9b365678 filter-room" = ""
 
+# The declarations a node relays, written by the one writer, in a build of `declare-relay` and no
+# declaration plane.
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813" = "wz-session-core|hook|lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes|"
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 codec-response-final" = ""
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 declare-relay" = ""
+
 # A reply whose key a deployment's shared ids name (`lent_response`'s mirrored key): written by
 # the direct writer as the codec's owned reply names it. Its test is built with
 # `shared-key-ids`; the filter is the module path.
@@ -9725,6 +9731,12 @@
 # once per session over the in-memory network, and a query on a registered key is answered.
 "wz-session-mcu:client_node:::0b24a11c" = "wz-session-mcu|hook|client_node::|"
 "wz-session-mcu:client_node:::0b24a11c client-node" = ""
+
+# The dialer alone (`dial`), the build of a firmware that dials a router it was built to know and
+# takes no admin space: its own module (`dial::`), a dial held to its node under each value of
+# the session's `establishment-failure`.
+"wz-session-mcu:dial:::35b2f97e" = "wz-session-mcu|hook|dial::|"
+"wz-session-mcu:dial:::35b2f97e dial" = ""
 
 # And with `transport-batching`: the group's batch window holds the session's messages in one
 # frame until it is flushed (`group_drive::stage::tests`), and the rest of the group's suite

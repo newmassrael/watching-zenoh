@@ -44,6 +44,8 @@ routing-peer = [
     "dep:wz-session-core",
     "wz-session-core/default",
     "wz-session-core/codec-declare",
+    # The declarations the node sends for others, written by the session's one writer.
+    "wz-session-core/declare-relay",
     # The types a face is read and sent through (`face_io`): the session bundle's refusals and
     # the encoded Push.
     "wz-session-core/session-unicast",

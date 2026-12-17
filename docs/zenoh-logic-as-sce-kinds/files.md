@@ -236,6 +236,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/direct/kept.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/row_site.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/driven.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/dropped.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/egress.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/face_stats.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/faces_added.rs` | S7 | |
@@ -346,6 +347,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/south_interest.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/stats_registry.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/traffic_rules.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/warnings.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/advanced.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/aggregation.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_listen.rs` | excluded: test | Test-only file by its name. |
@@ -382,6 +384,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/direct_receive_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/driven_host.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/dropped.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ended_session.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ends_in_the_call.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_tables.rs` | excluded: test | Test-only file by its name. |
@@ -443,6 +446,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/one_face.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/one_lock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/one_group.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/open_origin.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/one_thread.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_turn.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_walk_time.rs` | excluded: test | Test-only file by its name. |
@@ -497,6 +501,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-core/src/faces.rs` | S7 | |
 | `crates/wz-capi-core/src/faces/multicast.rs` | S7 | |
 | `crates/wz-capi-core/src/faces/send_deferral.rs` | S7 | |
+| `crates/wz-capi-core/src/faces/partial_fan_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-core/src/faces/shm_owner_release_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-core/src/faces/tx_expiry_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-core/src/fan_undo.rs` | S7 | |
@@ -647,6 +652,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/sample_miss.rs` | S7 | |
 | `crates/wz-capi-pico/src/scout.rs` | S7 | |
 | `crates/wz-capi-pico/src/segment_sender.rs` | S7 | |
+| `crates/wz-capi-pico/src/send_failure_world.rs` | excluded: test | Tests of a client of the simulated world whose link fails a write's send, holds no transport, or whose session is closed; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/serde.rs` | S7 | |
 | `crates/wz-capi-pico/src/session.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_counts.rs` | S7 | |
@@ -980,6 +986,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/dial.rs` | S5 | |
 | `crates/wz-runtime-coop/src/dtls_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/dtls_link/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-runtime-coop/src/dtls_open.rs` | S5 | |
+| `crates/wz-runtime-coop/src/dtls_slot.rs` | S5 | |
+| `crates/wz-runtime-coop/src/dtls_slot/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/either_links.rs` | S5 | |
 | `crates/wz-runtime-coop/src/erased_socket.rs` | S5 | |
 | `crates/wz-runtime-coop/src/erased_socket/tests.rs` | excluded: test | Test-only file by its name. |
@@ -1309,6 +1318,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/doc_out.rs` | S10 | |
 | `crates/wz-session-core/src/drive.rs` | S1 | |
 | `crates/wz-session-core/src/driver_loop.rs` | S1 | |
+| `crates/wz-session-core/src/dropped.rs` | S3 | |
 | `crates/wz-session-core/src/due_word.rs` | S1 | |
 | `crates/wz-session-core/src/duty_outbox.rs` | S2 | |
 | `crates/wz-session-core/src/encoded_push.rs` | S2 | |
@@ -1355,7 +1365,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/face_table.rs` | S10 | |
 | `crates/wz-session-core/src/face_table/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/facilities.rs` | S3 | |
-| `crates/wz-session-core/src/feature_bits_generated.rs` | S3 | |
 | `crates/wz-session-core/src/filter_verdicts.rs` | S2 | |
 | `crates/wz-session-core/src/filter_verdicts/held.rs` | S2 | |
 | `crates/wz-session-core/src/foreign_version.rs` | S10 | |

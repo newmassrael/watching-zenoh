@@ -3,7 +3,7 @@
 
 //! The read task's wait over a session's links and ports: what a read waits for before it steps
 //! the session ([`IdleWait`], gathered by [`LinkSupervisor::idle_wait`] in the reader's
-//! [`WaitRoom`]) and what it tells the links and ports the wait found ([`LinkSupervisor::seen`]).
+//! [`WaitRoom`]), each port's entry named by its row ([`LinkWait::port_row`]).
 //!
 //! A module of its own so the size ledger reads it as the read task's work (the `tasks` job of
 //! `deploy/size_ledger.json`), as zenoh-pico's read task waits over its peers' sockets
@@ -27,6 +27,49 @@ fn put_wait(waits: &mut Vec<LinkWait>, wait: LinkWait) -> bool {
     // A spare row exists, so `len` is below the capacity and one more does not overflow.
     unsafe { waits.set_len(len.saturating_add(1)) };
     true
+}
+
+// Each port's row fits the tag its wait's entry names it by (`LinkWait::port`).
+#[cfg(feature = "listen")]
+const _: () = assert!(ENDPOINT_TEXT_ROWS <= crate::session_drive::TAGGED_ROWS);
+
+/// The ports the read's waits found ready (`LinkWait::port_row`), its own wait's and its kept
+/// set's, in the order the waits found them: asked by the read's accept before the ports it asks
+/// at every step, each until it answers that it holds no connection, with no walk of the ports
+/// and no mark left on them.
+#[cfg(feature = "listen")]
+pub struct FoundPorts<'w> {
+    lists: [&'w [LinkWait]; 2],
+}
+
+#[cfg(feature = "listen")]
+impl<'w> FoundPorts<'w> {
+    /// The ports `waits` found ready; none for a wait not made.
+    pub fn of(waits: [Option<&'w IdleWait>; 2]) -> Self {
+        Self {
+            lists: waits.map(|wait| wait.map_or(&[][..], IdleWait::found)),
+        }
+    }
+
+    /// The row of the next port to ask, the entries before it that name no port passed over.
+    pub fn row(&mut self) -> Option<usize> {
+        for list in &mut self.lists {
+            while let Some((first, rest)) = list.split_first() {
+                if let Some(row) = first.port_row() {
+                    return Some(row);
+                }
+                *list = rest;
+            }
+        }
+        None
+    }
+
+    /// Pass the port [`Self::row`] named: it holds no connection now.
+    pub fn pass(&mut self) {
+        if let Some(list) = self.lists.iter_mut().find(|list| !list.is_empty()) {
+            *list = list.get(1..).unwrap_or_default();
+        }
+    }
 }
 
 /// The rows of a session's face table a read's wait passes over ([`LinkSupervisor::idle_wait`]):
@@ -126,6 +169,10 @@ pub enum IdleWait {
         /// How many of `on`, from its first, the wait found ready ([`IdleWait::found`]): every
         /// entry until the wait is made, as a look that waited for nothing reads every one.
         found: usize,
+        /// Whether every face of the rows waited over names its input here, each by its row
+        /// ([`LinkWait::face_row`]), and no entry waits for room: a wait the reader may make
+        /// again on the same entries while no row moves (`LinkSupervisor::idle_wait`).
+        steady: bool,
     },
     /// Nothing to wait on: the next dial, or the next look at a port that gives no wait, for at
     /// most this many microseconds.
@@ -137,7 +184,18 @@ impl IdleWait {
     /// until it is.
     pub fn on(on: Vec<LinkWait>, us: u64) -> Self {
         let found = on.len();
-        IdleWait::Input { on, us, found }
+        IdleWait::Input {
+            on,
+            us,
+            found,
+            steady: false,
+        }
+    }
+
+    /// Whether the wait names every face's input by its row and waits for room on no entry
+    /// (its `steady`): false for a wait on no entry.
+    pub fn steady(&self) -> bool {
+        matches!(self, IdleWait::Input { steady: true, .. })
     }
 
     /// The entries the wait found ready (its `found`): every entry of a wait not
@@ -151,8 +209,8 @@ impl IdleWait {
 
     /// Wait on the links and ports with `waits`, the waits of their stack
     /// ([`SessionLinks::waits`]), sleeping with `sleep` (microseconds) where there is nothing to
-    /// wait on. The wait keeps the buffer it was made in whole, for the reader to tell what it
-    /// found ([`LinkSupervisor::seen`]) and put back ([`WaitRoom::put_back`]) or wait on again: in a build with ports or
+    /// wait on. The wait keeps the buffer it was made in whole, for the reader to ask the ports it
+    /// found ([`LinkWait::port_row`]) and put back ([`WaitRoom::put_back`]) or wait on again: in a build with ports or
     /// groups, naming the entries the stack found ready ([`LinkWaits::wait_ready`],
     /// [`Self::found`]), which only such a build reads; in one without, every entry. Out of line:
     /// a session's open and each of its reads wait.
@@ -160,7 +218,7 @@ impl IdleWait {
     pub fn wait(&mut self, waits: &impl LinkWaits, sleep: impl FnOnce(u64)) {
         match self {
             IdleWait::None => {}
-            IdleWait::Input { on, us, found } => {
+            IdleWait::Input { on, us, found, .. } => {
                 #[cfg(any(feature = "listen", feature = "group"))]
                 {
                     *found = waits.wait_ready(on, *us).min(on.len());
@@ -244,8 +302,8 @@ impl<
     /// at once by the read task. `beside`, a wake of the stack's (the program's word that the
     /// session's clock moved on, and the read task's stop), ends whatever wait the read makes, a
     /// sleep among them. Bounded at nothing, the wait is a look of no time
-    /// at the same entries, made all the same: what it finds ready is told to the links and ports
-    /// as any wait's is ([`Self::seen`]). The wait is gathered in `room`, the reader's buffer,
+    /// at the same entries, made all the same: a port it finds ready is asked as any wait's is
+    /// ([`LinkWait::port_row`]). The wait is gathered in `room`, the reader's buffer,
     /// which a wait on entries keeps until the reader puts it back ([`WaitRoom::put_back`]); one
     /// on none leaves it there. A face of `faces` whose row is lent is passed over: its input, what
     /// its link holds and its time are the step's that holds it.
@@ -275,11 +333,13 @@ impl<
         // than grow the buffer after the open.
         let mut look_again = false;
         let mut own_loop = false;
+        // A face that names no input of its own here (its link waits for a buffer) leaves the wait
+        // one the reader gathers again: a wait made once more on the same entries would not find
+        // that face's input.
+        let mut unnamed = false;
         // A stack's own timer is the one time the wait reads off a link or port: no row holds it.
-        #[cfg(all(
-            any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
-            not(feature = "session-slot")
-        ))]
+        // `faces` is the heap profile's, where a link or a port keeps a timer exactly here.
+        #[cfg(wz_link_steps)]
         let mut stack_left_us: Option<u64> = None;
         let WaitedFaces { table, lent } = faces;
         for (at, place) in table.placed() {
@@ -293,7 +353,7 @@ impl<
                     WireLook::HoldsInput => holds = true,
                     // Its input waits in the stack until another link gives a receive buffer
                     // back, which that link's own input wakes the read for.
-                    WireLook::WaitsForBuffer => {}
+                    WireLook::WaitsForBuffer => unnamed = true,
                     // A link that owes its stack a write, or its reader answers it had no room
                     // for, is waited on for its room as well as its input: its read goes on, so
                     // its peer's stream drains and the peer finds room for what it owes in turn.
@@ -308,7 +368,7 @@ impl<
                             // lock pins (0.11.12), wakes a blocked reader so, on the stream's
                             // `Readable` event whichever task drove the connection
                             // (`src/connection.rs`, `wake_stream(id, &mut self.blocked_readers)`).
-                            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+                            #[cfg(wz_link_steps)]
                             if let Some(left_ms) = wire.step_due_ms() {
                                 holds |= left_ms == 0;
                                 let left_us = left_ms.saturating_mul(1_000);
@@ -318,13 +378,16 @@ impl<
                             // A link whose reader stopped reading it is woken by its room alone:
                             // the input it holds stays unread until the room lets the reader
                             // send what it owes, and a wait on that input would end at once.
+                            // Named by its row, so the read steps the face a wait found ready
+                            // with no list of the faces beside the wait (`LinkWait::face_row`).
                             let wait = match look {
                                 WireLook::StoppedForRoom => LinkWait::room(on),
                                 WireLook::OwesWrite | WireLook::WaitsForRoom => {
                                     LinkWait::input_or_room(on)
                                 }
                                 _ => LinkWait::input(on),
-                            };
+                            }
+                            .of_face(at);
                             look_again |= !put_wait(&mut waits, wait);
                         }
                         None => own_loop = true,
@@ -340,24 +403,6 @@ impl<
                 // paced look: the word ends the wait, and the face's life is looked at once the
                 // wait is told (`Self::dials_answered`).
                 look_again |= !put_wait(&mut waits, LinkWait::room(on));
-            }
-            // A dial that wakes its owner itself is waited on for the input its handshake reads,
-            // and bounds the wait at its timer: its face's life looks at it at neither on its own
-            // (`LinkInput::DialAwaiting`), so the wait is told which dial woke it
-            // (`Self::dials_answered`).
-            #[cfg(all(
-                feature = "dtls",
-                feature = "udp-listen",
-                not(feature = "session-slot")
-            ))]
-            if let Some(dial) = place.dials.as_ref().filter(|_| self.dials_name_answers()) {
-                if let Some(left_ms) = dial.pending.step_due_ms() {
-                    let left_us = left_ms.saturating_mul(1_000);
-                    stack_left_us = Some(stack_left_us.map_or(left_us, |held| held.min(left_us)));
-                }
-                if let Some(on) = dial.pending.input_wait() {
-                    look_again |= !put_wait(&mut waits, LinkWait::input(on));
-                }
             }
         }
         if holds {
@@ -377,7 +422,12 @@ impl<
         {
             let mut ports = self.ports.edit();
             let held = ports.held();
-            for listening in ports.rows().iter_mut().filter_map(PortRow::held_mut) {
+            for (row, listening) in ports
+                .rows()
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(row, port)| port.held_mut().map(|listening| (row, listening)))
+            {
                 // A port refused holds no listener and gives nothing to wait on: its time to be
                 // listened on again is the session's due.
                 let Some(listener) = listening.listener.as_ref() else {
@@ -428,12 +478,9 @@ impl<
                 }
                 match on {
                     Some(on) => {
-                        let wait = if room {
-                            LinkWait::input_or_room(on)
-                        } else {
-                            LinkWait::input(on)
-                        };
-                        if !put_wait(&mut waits, wait) {
+                        // Named by its row, so the read asks the port a wait found ready with no
+                        // walk of the ports (`LinkWait::port_row`).
+                        if !put_wait(&mut waits, LinkWait::port(on, row, room)) {
                             // No wait can find a port ready that the read has no room to wait on:
                             // it is asked at every look until a read has room for it.
                             if listening.on.take().is_some() {
@@ -451,10 +498,8 @@ impl<
         for other in others {
             look_again |= !put_wait(&mut waits, other);
         }
-        #[cfg(all(
-            any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
-            not(feature = "session-slot")
-        ))]
+        // `faces` is the heap profile's, where a link or a port keeps a timer exactly here.
+        #[cfg(wz_link_steps)]
         let most_us = stack_left_us.map_or(most_us, |left| left.min(most_us));
         let us = if most_us > 0 {
             // A link that waits in its own loop, or a port that gives no wait or that the room
@@ -474,8 +519,14 @@ impl<
             // Refused, the wait still ends at its bound, which is no longer than the sleep.
             put_wait(&mut waits, wake);
         }
+        let steady = !(unnamed || own_loop || look_again) && !waits.iter().any(|entry| entry.room);
         match us {
-            Some(us) if !waits.is_empty() => IdleWait::on(waits, us),
+            Some(us) if !waits.is_empty() => IdleWait::Input {
+                found: waits.len(),
+                on: waits,
+                us,
+                steady,
+            },
             // A wait that takes no buffer leaves it in the room.
             us => {
                 waits.clear();
@@ -483,41 +534,6 @@ impl<
                 us.map_or(IdleWait::None, IdleWait::Sleep)
             }
         }
-    }
-
-    /// Tell what `wait` found ([`IdleWait::found`]), the buffer left with it: mark each port it
-    /// found ready, which is asked for a connection at the next look. What the reader tells under
-    /// the session's lock after each wait it gathered, before it puts the buffer back
-    /// ([`WaitRoom::put_back`]); telling it again tells the same. A link is told nothing: its step
-    /// reads its stack whatever a wait found there. Out of line: the open's steps and each read
-    /// tell their wait.
-    #[inline(never)]
-    pub fn seen(&mut self, wait: &IdleWait) {
-        #[cfg(feature = "listen")]
-        {
-            // A read that made no wait (none to wait on, a sleep) found no port ready.
-            if !matches!(wait, IdleWait::Input { .. }) {
-                return;
-            }
-            let found = wait.found();
-            for listening in self
-                .ports
-                .edit()
-                .rows()
-                .iter_mut()
-                .filter_map(PortRow::held_mut)
-            {
-                if listening
-                    .on
-                    .is_some_and(|port| found.iter().any(|ready| ready.on == port))
-                {
-                    listening.ready = true;
-                    self.moves = self.moves.wrapping_add(1);
-                }
-            }
-        }
-        #[cfg(not(feature = "listen"))]
-        let _ = wait;
     }
 
     /// Whether the session's dials may name their answers to a wait
@@ -529,10 +545,8 @@ impl<
     }
 
     /// The places of `faces` whose dial under way named an answer `wait` found ready
-    /// ([`PendingDial::answer_wait`]), or, for a dial that wakes its owner itself, the input of
-    /// its handshake `wait` found ready or its timer fallen due: the faces whose life the reader
-    /// looks at now, not at its dial's pace, which a clock the program moves need not reach while
-    /// the dial's word waits.
+    /// ([`PendingDial::answer_wait`]): the faces whose life the reader looks at now, not at its
+    /// dial's pace, which a clock the program moves need not reach while the dial's word waits.
     pub fn dials_answered<'a, P: FacePlaces<F, N, Dial = L::Dial>>(
         &self,
         faces: &'a P,
@@ -544,21 +558,6 @@ impl<
     {
         let found = wait.found();
         faces.placed().filter_map(move |(at, place)| {
-            // A dial that wakes its owner itself, by its handshake's input or its timer fallen due.
-            #[cfg(all(
-                feature = "dtls",
-                feature = "udp-listen",
-                not(feature = "session-slot")
-            ))]
-            if place.dials.as_ref().is_some_and(|dial| {
-                dial.pending.step_due_ms() == Some(0)
-                    || dial
-                        .pending
-                        .input_wait()
-                        .is_some_and(|on| found.iter().any(|ready| ready.on == on))
-            }) {
-                return Some(at);
-            }
             let on = place
                 .dials
                 .as_ref()

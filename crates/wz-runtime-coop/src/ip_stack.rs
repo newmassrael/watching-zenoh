@@ -176,20 +176,22 @@ impl<U: DatagramSocket, N: CountKind> HeldDatagram<U> for N {
 }
 
 /// The place a link of a stack of the slot profile holds its socket in: the longest and most
-/// aligned of the stack's datagram socket `U`, the plain stream `S` its `tcp/` links run over and
-/// the secure channel `T` its `tls/` links run over ([`StackSockets`]), each read as its type
-/// where the stack carries one of its flow. Every link of the stack is the one [`LinkBody`] over
-/// it, so a session slot holds one type whichever of the three it carries.
+/// aligned of the stack's datagram socket `U`, the plain stream `S` its `tcp/` links run over,
+/// the secure channel `T` its `tls/` links run over and the sealed datagram socket `Q` its `dtls/`
+/// links run over ([`StackSockets`]), each read as its type where the stack carries one of its
+/// flow. Every link of the stack is the one [`LinkBody`] over it, so a session slot holds one
+/// type whichever of them it carries.
 #[cfg(feature = "session-slot")]
-pub type SlotSockets<U, S, T> = StackSockets<U, S, T>;
+pub type SlotSockets<U, S, T, Q = crate::udp_link::NoDatagram> = StackSockets<U, S, T, Q>;
 
-/// The link of a stack of the slot profile over the datagram sockets `U`, the plain streams `S`
-/// and the secure channels `T`, a value in a session slot: its [`LinkBody`] over the place of
-/// the three ([`SlotSockets`]), which states the flows they carry: a stack that names no stream
+/// The link of a stack of the slot profile over the datagram sockets `U`, the plain streams `S`,
+/// the secure channels `T` and the sealed datagram sockets `Q`, a value in a session slot: its
+/// [`LinkBody`] over the place of them ([`SlotSockets`]), which states the flows they carry: a stack that names no stream
 /// dial (`NoDial`, whose stream is `NoStream`) holds links with none of the stream flow's code,
 /// and one with no datagram socket (`NoDatagram`) none of the datagram flow's.
 #[cfg(feature = "session-slot")]
-pub type SlotBody<U, S, T> = LinkBody<SlotSockets<U, S, T>, core::cell::Cell<bool>, NoLink>;
+pub type SlotBody<U, S, T, Q = crate::udp_link::NoDatagram> =
+    LinkBody<SlotSockets<U, S, T, Q>, core::cell::Cell<bool>, NoLink>;
 
 /// The link of [`IpStack`] over the datagram sockets `U`, the streams `D` dials and the secure
 /// channels `L` dials, a value in a session slot ([`SlotBody`]).
@@ -1846,6 +1848,18 @@ where
         peer: DialPeer<'_>,
         out: &mut core::mem::MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
+        self.bind_in_place(to, peer, out)
+    }
+
+    /// [`Self::bind_initiator_in_for`] into the slot of a stack whose links may also hold the
+    /// sealed datagram socket `Q` (`crate::dtls_slot::DtlsStack`): the link of every protocol
+    /// this stack dials is the one it writes into its own slot.
+    pub(crate) fn bind_in_place<Q: DatagramSocket + 'static>(
+        &self,
+        to: Locator,
+        peer: DialPeer<'_>,
+        out: &mut core::mem::MaybeUninit<SlotBody<U, D::Stream, L::Stream, Q>>,
+    ) -> Result<(), LinkOpenError> {
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -1854,7 +1868,7 @@ where
                 return Err(LinkOpenError::Unsupported)
             }
             LinkProto::Udp => {
-                let (rx, tx) = self.claim_datagram()?;
+                let (rx, tx) = self.claim_datagram::<U>()?;
                 // Port 0 has the stack choose a free one, one per initiator session.
                 let socket =
                     U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
@@ -1893,10 +1907,26 @@ where
         peer: SocketAddr,
         out: &mut core::mem::MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
+        self.datagram_link_in_place(socket, peer, out)
+    }
+
+    /// [`Self::datagram_link_in`] over a socket of any datagram type `S` the slot holds: the
+    /// stack's own, or the sealed one `Q` of a stack whose links may hold it
+    /// (`crate::dtls_slot::DtlsStack`).
+    pub(crate) fn datagram_link_in_place<S, Q>(
+        &self,
+        socket: S,
+        peer: SocketAddr,
+        out: &mut core::mem::MaybeUninit<SlotBody<U, D::Stream, L::Stream, Q>>,
+    ) -> Result<(), LinkOpenError>
+    where
+        S: DatagramSocket + 'static,
+        Q: DatagramSocket + 'static,
+    {
         if !datagram_ends_fit(&socket, Some(peer)) {
             return Err(LinkOpenError::Unsupported);
         }
-        let (rx, tx) = self.claim_datagram()?;
+        let (rx, tx) = self.claim_datagram::<S>()?;
         let flow =
             StreamFlow::initiator_in(socket, peer, rx, tx).with_idle_wait_ms(self.idle_wait_ms);
         out.write(LinkBody::Flow(flow));
@@ -1913,8 +1943,8 @@ where
     /// A datagram link's buffers: [`Self::claim`]'s, or, over sockets that lend each datagram
     /// where they queued it ([`DatagramSocket::LENT_CAPACITY`]), the frame buffer alone, so the
     /// image's receive table is not drawn on for a link that reads none into it.
-    fn claim_datagram(&self) -> Result<(RxRegion, TxRegion), LinkOpenError> {
-        if U::LENT_CAPACITY.is_none() {
+    fn claim_datagram<S: DatagramSocket>(&self) -> Result<(RxRegion, TxRegion), LinkOpenError> {
+        if S::LENT_CAPACITY.is_none() {
             return self.claim();
         }
         let tx = self.tx.claim().ok_or(LinkOpenError::Exhausted)?;

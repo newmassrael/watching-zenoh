@@ -545,30 +545,6 @@ where
         }
     }
 
-    #[cfg(all(
-        feature = "dtls",
-        feature = "udp-listen",
-        not(feature = "session-slot")
-    ))]
-    fn input_wait(&self) -> Option<WaitOn> {
-        match self {
-            Self::Links(dial) => dial.input_wait(),
-            Self::Serial(dial) => dial.input_wait(),
-        }
-    }
-
-    #[cfg(all(
-        feature = "dtls",
-        feature = "udp-listen",
-        not(feature = "session-slot")
-    ))]
-    fn step_due_ms(&self) -> Option<u64> {
-        match self {
-            Self::Links(dial) => dial.step_due_ms(),
-            Self::Serial(dial) => dial.step_due_ms(),
-        }
-    }
-
     // The stack's own dials name none.
     const NAMES_ANSWER: bool = <D as PendingDial<T::Body, N>>::NAMES_ANSWER;
 }

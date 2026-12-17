@@ -221,15 +221,24 @@ pub mod vsock_link;
 #[cfg(all(feature = "quic", not(feature = "session-slot")))]
 pub mod quic_link;
 
-// The session's link over a DTLS session: the sessions a host makes (`dtls_link::DtlsOpen`) under
-// the datagram link, one record a datagram, and the stack that opens it beside another's
-// (`dtls_link::DtlsLinks`).
+// The sessions a host makes under a DTLS link (`dtls_open::DtlsOpen`), the one seam both forms
+// open their `dtls/` links through.
+#[cfg(feature = "dtls")]
+pub mod dtls_open;
+
+// The session's link over a DTLS session on the heap form: the datagram link, one record a
+// datagram, and the stack that opens it beside another's (`dtls_link::DtlsLinks`).
 #[cfg(all(
     feature = "dtls",
     feature = "udp-listen",
     not(feature = "session-slot")
 ))]
 pub mod dtls_link;
+
+// The same link on the slot form: a stack of the session host whose `dtls/` dials hold their
+// sealed socket in the session's slot (`dtls_slot::DtlsStack`).
+#[cfg(all(feature = "dtls", feature = "session-slot"))]
+pub mod dtls_slot;
 
 // The multicast groups over raw Ethernet on this engine: the device a platform opens on an
 // interface ([`raweth_group::RawEthOpen`], [`raweth_group::RawEthDevice`]) under the session

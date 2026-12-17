@@ -59,6 +59,8 @@ use wz_session_core::locator_grammar::{
 #[cfg(feature = "unixpipe")]
 use wz_session_core::locator_grammar::{write_unixpipe_path_with_config, UNIXPIPE_SCHEME};
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent;
+#[cfg(feature = "dtls")]
+use wz_session_core::session_fsm_unicast::SessionFsmUnicastState;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::text_out::{FixedText, TextOut};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -144,7 +146,7 @@ pub trait LinkReadiness {
     fn fact_owes_write_if_free(&self) -> Option<bool>;
 
     /// [`SessionDatagramLink::write_owed_now`].
-    fn fact_write_owed_now(&self);
+    fn fact_write_owed_now(&self) -> Result<(), LostCause>;
 
     /// [`SessionDatagramLink::wake_on_input`]. The provided form is a link's that is told of
     /// nothing.
@@ -160,7 +162,7 @@ pub trait LinkReadiness {
     fn fact_close_turn(&self, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::step_due_ms`].
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64>;
 }
 
@@ -169,8 +171,8 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.owes_write_if_free()
     }
 
-    fn fact_write_owed_now(&self) {
-        self.write_owed_now();
+    fn fact_write_owed_now(&self) -> Result<(), LostCause> {
+        self.write_owed_now()
     }
 
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -183,7 +185,7 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.close_turn(now_us)
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn fact_step_due_ms(&self) -> Option<u64> {
         self.step_due_ms()
     }
@@ -336,7 +338,13 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
     /// without a step of its own. The provided form owes nothing. Only a build that accepts links
     /// has pools.
-    fn write_owed_now(&self) {}
+    ///
+    /// The write's answer: the cause its stack failed it with, now or at a write before, as a
+    /// socket's write answers; such a link writes nothing more of what it owes, and stands until
+    /// its receive ends it, so a caller that waits for what it owes waits for nothing.
+    fn write_owed_now(&self) -> Result<(), LostCause> {
+        Ok(())
+    }
 
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
     /// session staged its Close: the link writes what it owes as far as its stack takes it now,
@@ -430,9 +438,19 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// timers), `None` for a link with none. An owner that waits on the link's input
     /// ([`Self::input_wait`]) bounds its wait by it, as the link's own loop bounds its wait by
     /// the timer itself; the step that follows runs what came due.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         None
+    }
+
+    /// Whether the link carries the session's messages yet: a link whose own layer makes it first
+    /// (a DTLS dial, whose handshake comes before the session's InitSyn) steps that making here
+    /// without waiting, `Ok(false)` while it is under way and the cause once it failed. The
+    /// session leaves its link's opening once it answers `Ok(true)`. The provided form is a link
+    /// made from the start.
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        Ok(true)
     }
 
     /// How long, in milliseconds, until the link is to be ended because the certificate chain its
@@ -548,6 +566,14 @@ pub struct LinkWait {
     pub input: bool,
     /// Whether room on the link ends the wait.
     pub room: bool,
+    /// The row of the port the entry waits on, one past it (`Self::port`), and `0` for an entry
+    /// that waits on no port: a wait that finds it ready names the port to ask for a connection,
+    /// with no walk of the ports. Held in the room the two flags leave, so an entry is no larger.
+    pub port: u8,
+    /// The row of the face whose input the entry waits on, one past it (`Self::of_face`), and `0`
+    /// for an entry of no face's input: a wait that finds it ready names the face to step, with no
+    /// list of the faces kept beside the wait. Held in the same room as `port`.
+    pub face: u8,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -558,6 +584,8 @@ impl LinkWait {
             on,
             input: true,
             room: false,
+            port: 0,
+            face: 0,
         }
     }
 
@@ -567,6 +595,8 @@ impl LinkWait {
             on,
             input: true,
             room: true,
+            port: 0,
+            face: 0,
         }
     }
 
@@ -577,7 +607,57 @@ impl LinkWait {
             on,
             input: false,
             room: true,
+            port: 0,
+            face: 0,
         }
+    }
+
+    /// The wait of the port in row `row` on `on`, for its input, or for its input or room as
+    /// `room` says. A row past what the entry holds names no port, which no session's rows reach
+    /// (`TAGGED_ROWS`).
+    pub const fn port(on: WaitOn, row: usize, room: bool) -> Self {
+        Self {
+            on,
+            input: true,
+            room,
+            port: tag(row),
+            face: 0,
+        }
+    }
+
+    /// This entry, named as the input of the face in row `row`. A row past what the entry holds
+    /// names no face (`TAGGED_ROWS`): a wait that finds it ready is read as no face's.
+    pub const fn of_face(self, row: usize) -> Self {
+        Self {
+            face: tag(row),
+            ..self
+        }
+    }
+
+    /// The row of the face whose input the entry waits on (`Self::of_face`), none for an entry
+    /// of a port, a wake or a dial.
+    pub fn face_row(&self) -> Option<usize> {
+        self.face.checked_sub(1).map(usize::from)
+    }
+
+    /// The row of the port the entry waits on (`Self::port`), none for an entry of a link or a wake.
+    pub fn port_row(&self) -> Option<usize> {
+        self.port.checked_sub(1).map(usize::from)
+    }
+}
+
+/// The most rows of ports, and of faces, an entry names (`LinkWait::port`, `LinkWait::of_face`):
+/// one fewer than its tag holds, the tag's `0` naming no row.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const TAGGED_ROWS: usize = u8::MAX as usize;
+
+/// The tag of row `row` in an entry, one past it, `0` past `TAGGED_ROWS`.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const fn tag(row: usize) -> u8 {
+    if row < TAGGED_ROWS {
+        (row as u8).saturating_add(1)
+    } else {
+        0
     }
 }
 
@@ -857,7 +937,7 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
 
@@ -901,9 +981,14 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).room_wait()
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        (**self).sealed()
     }
 
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
@@ -963,7 +1048,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
 
@@ -1007,9 +1092,14 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).room_wait()
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        (**self).sealed()
     }
 
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
@@ -1069,7 +1159,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
 
@@ -1113,9 +1203,14 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).room_wait()
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(wz_link_steps)]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
+    }
+
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        (**self).sealed()
     }
 
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
@@ -3335,37 +3430,9 @@ pub trait PendingDial<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::l
         None
     }
 
-    /// The input a dial whose handshake runs over its own socket reads (a DTLS dial's), waited
-    /// on for that input: a dial that names one wakes its owner itself, by that input and by its
-    /// timer ([`Self::step_due_ms`]), so its face's life looks at it then and at its deadline
-    /// alone, not at the pace of a dial under way. A dial that names one names its timer too.
-    /// `None`, the default, for a dial the stack gives no such word of.
-    #[cfg(all(
-        feature = "dtls",
-        feature = "udp-listen",
-        not(feature = "session-slot")
-    ))]
-    fn input_wait(&self) -> Option<WaitOn> {
-        None
-    }
-
-    /// Milliseconds until the dial's own timer falls due (a lost flight of its handshake sent
-    /// again, its handshake given up), `Some(0)` once it has: the longest its owner waits before
-    /// asking it again with no input on [`Self::input_wait`]. `None`, the default, for a dial
-    /// with no timer of its own.
-    #[cfg(all(
-        feature = "dtls",
-        feature = "udp-listen",
-        not(feature = "session-slot")
-    ))]
-    fn step_due_ms(&self) -> Option<u64> {
-        None
-    }
-
-    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]), or the
-    /// input and the timer its handshake wakes its owner by (`Self::input_wait`): a stack whose
-    /// dials never do leaves the gathering of such an entry, and the look a read owes the face of
-    /// one it found, out of its build.
+    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]): a stack
+    /// whose dials never do leaves the gathering of such an entry, and the look a read owes the
+    /// face of one it found, out of its build.
     const NAMES_ANSWER: bool = false;
 }
 
@@ -3404,7 +3471,9 @@ impl SessionRole {
     /// the time a pump exists (the driver's socket is already bound), so
     /// both are raised at once. Raising only the first left an MCU initiator
     /// in LinkOpening forever, silent on the wire; nothing drove one until
-    /// the dialer did.
+    /// the dialer did. A build with `dtls` raises the second when the link
+    /// says it carries the session (`leave_link_opening`): at once for a
+    /// link made from the start, once its handshake is done for a DTLS dial.
     fn activation(self) -> &'static [SessionFsmUnicastEvent] {
         match self {
             // The core states which events start an acceptor in this build: none in one without
@@ -3412,10 +3481,34 @@ impl SessionRole {
             SessionRole::Acceptor => wz_session_core::drive::acceptor_activation(),
             SessionRole::Initiator => &[
                 SessionFsmUnicastEvent::OutboundStart,
+                #[cfg(not(feature = "dtls"))]
                 SessionFsmUnicastEvent::LinkOpened,
             ],
         }
     }
+}
+
+/// An initiator's machine leaves its link's opening once the link carries the session's
+/// messages (`SessionDatagramLink::sealed`): `link.opened`, whose step sends the InitSyn, or
+/// `link.lost` once the link failed to be made. Asked at every step of the session while it waits
+/// there, which steps the link's making; the opening's own deadline
+/// (`SessionTimeouts::link_open_ms`) gives up a link that is never made.
+#[cfg(feature = "dtls")]
+fn leave_link_opening<R, T, L>(engine: &mut SessionEngine<R, T>, link: &L)
+where
+    R: wz_session_core::link::SessionRuntime,
+    T: TimeSource,
+    L: SessionDatagramLink + ?Sized,
+{
+    if engine.get_current_state() != SessionFsmUnicastState::LinkOpening {
+        return;
+    }
+    let event = match link.sealed() {
+        Ok(false) => return,
+        Ok(true) => SessionFsmUnicastEvent::LinkOpened,
+        Err(_) => SessionFsmUnicastEvent::LinkLost,
+    };
+    wz_session_core::drive::step_session(engine, event);
 }
 
 /// R311lw — the static parameterization of one `run_session` drive: the
@@ -4128,6 +4221,8 @@ impl<
             for event in role.activation() {
                 wz_session_core::drive::step_session(engine, *event);
             }
+            #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
+            leave_link_opening(engine, &link);
 
             // Read while the link is still here to ask: a link is made once its stream's
             // handshake is done, so one that ends at a date knows it by now.
@@ -4277,12 +4372,29 @@ impl<
         }
         let actions = self.actions().clone();
         let due_ms = transport.due_ms(&mut self.engine, &actions, now_ms);
+        #[cfg(feature = "dtls")]
+        let due_ms = self.opening_due_ms(now_ms, due_ms);
         // The link's expiry is the session's deadline too, though no timer of its transport's.
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         if let Some(expiry_ms) = self.expiry_due_ms(now_ms) {
             return Some(due_ms.map_or(expiry_ms, |due_ms| due_ms.min(expiry_ms)));
         }
         due_ms
+    }
+
+    /// `due_ms`, or sooner while the session waits for its link to be made and the link's own
+    /// layer keeps a timer (a DTLS dial sends its flight again when it falls due), which no input
+    /// wakes the session for.
+    #[cfg(feature = "dtls")]
+    fn opening_due_ms(&self, now_ms: u64, due_ms: Option<u64>) -> Option<u64> {
+        if self.engine.get_current_state() != SessionFsmUnicastState::LinkOpening {
+            return due_ms;
+        }
+        let Some(left_ms) = self.link.step_due_ms() else {
+            return due_ms;
+        };
+        let at_ms = now_ms.saturating_add(left_ms);
+        Some(due_ms.map_or(at_ms, |due_ms| due_ms.min(at_ms)))
     }
 
     /// When, on the session's clock, the link is next to be asked how long is left before its
@@ -4368,6 +4480,8 @@ impl<
                 wz_session_core::drive::step_session(&mut self.engine, *event);
             }
         }
+        #[cfg(feature = "dtls")]
+        leave_link_opening(&mut self.engine, &self.link);
         if self.engine.is_in_final_state() {
             return Opened::Ended(DriverOutcome::Terminated);
         }
@@ -5123,6 +5237,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.lost()
     }
 
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, LostCause> {
+        self.0.sealed()
+    }
+
     fn holds_input(&self) -> bool {
         self.0.holds_input()
     }
@@ -5144,7 +5263,7 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.owes_write_if_free()
     }
 
-    fn write_owed_now(&self) {
+    fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
     }
 
@@ -5548,6 +5667,12 @@ mod wake_budget_tests {
         /// How many times the link was asked how long is left.
         #[cfg(feature = "link-expiry")]
         expiry_asks: core::cell::Cell<u32>,
+        /// What the link says of its making: `None` made from the start.
+        #[cfg(feature = "dtls")]
+        sealed: core::cell::Cell<Option<Result<bool, LostCause>>>,
+        /// What the link says is left until its own layer's timer falls due.
+        #[cfg(feature = "dtls")]
+        step_due_ms: core::cell::Cell<Option<u64>>,
     }
 
     impl SessionDatagramLink for Recording {
@@ -5569,6 +5694,14 @@ mod wake_budget_tests {
         fn expiry_left_ms(&self) -> Option<u64> {
             self.expiry_asks.set(self.expiry_asks.get() + 1);
             self.expiry_left_ms.get()
+        }
+        #[cfg(feature = "dtls")]
+        fn sealed(&self) -> Result<bool, LostCause> {
+            self.sealed.get().unwrap_or(Ok(true))
+        }
+        #[cfg(feature = "dtls")]
+        fn step_due_ms(&self) -> Option<u64> {
+            self.step_due_ms.get()
         }
     }
 
@@ -6538,6 +6671,14 @@ mod wake_budget_tests {
 
     /// [`acceptor`] over `link`, as the test made it.
     fn acceptor_over(link: Rc<Recording>) -> (HeldNull, SessionPump<Stopped, Rc<Recording>>, u64) {
+        pump_over(link, SessionRole::Acceptor)
+    }
+
+    /// A pump of `role` over `link`, as the test made it.
+    fn pump_over(
+        link: Rc<Recording>,
+        role: SessionRole,
+    ) -> (HeldNull, SessionPump<Stopped, Rc<Recording>>, u64) {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (actions, hold, _key) = held(Null, clock.clone());
@@ -6545,7 +6686,7 @@ mod wake_budget_tests {
         let now_ms = clock.now_monotonic_ms();
         let config = SessionDriveConfig {
             timeouts: SessionTimeouts::from_build(),
-            role: SessionRole::Acceptor,
+            role,
             max_iters: None,
         };
         // The hold first, so a caller's bindings let the pump go before the actions it holds.
@@ -6555,6 +6696,100 @@ mod wake_budget_tests {
                 .expect("the heap has room"),
             now_ms,
         )
+    }
+
+    /// An initiator over a link not yet made waits in its link's opening and sends no InitSyn,
+    /// leaves it at the step after which the link says it is made, and one over a link made from
+    /// the start leaves it as its pump is made (the CONTROL). Turned red by an activation that
+    /// raises `link.opened` whatever the link says, or a step that never asks it
+    /// (`leave_link_opening`).
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn an_initiator_opens_once_its_link_says_it_is_made() {
+        use wz_session_core::session_fsm_unicast::SessionFsmUnicastState as S;
+        let (_hold, pump, _now_ms) =
+            pump_over(Rc::new(Recording::default()), SessionRole::Initiator);
+        assert!(
+            pump.session.engine.get_current_state() == S::SentInitSyn,
+            "CONTROL"
+        );
+
+        let link = Rc::new(Recording::default());
+        link.sealed.set(Some(Ok(false)));
+        let (_hold, mut pump, now_ms) = pump_over(link.clone(), SessionRole::Initiator);
+        let mut sink = |_event: IterationEvent<'_, '_>| {};
+        assert!(pump.session.engine.get_current_state() == S::LinkOpening);
+        assert!(pump.service_due(now_ms, &mut sink).is_none());
+        assert!(
+            pump.session.engine.get_current_state() == S::LinkOpening,
+            "a step while the link is being made"
+        );
+        link.sealed.set(Some(Ok(true)));
+        assert!(pump.service_due(now_ms, &mut sink).is_none());
+        assert!(pump.session.engine.get_current_state() == S::SentInitSyn);
+    }
+
+    /// An initiator whose link failed to be made ends, and one whose link is never made is given
+    /// up at its opening's deadline and not before. Turned red by a failure read as a link under
+    /// way, or an opening with no deadline.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn an_initiator_whose_link_is_not_made_ends() {
+        use wz_session_core::session_fsm_unicast::SessionFsmUnicastState as S;
+        let link = Rc::new(Recording::default());
+        link.sealed.set(Some(Err(LostCause::OsError(0))));
+        let (_hold, mut pump, now_ms) = pump_over(link, SessionRole::Initiator);
+        let mut sink = |_event: IterationEvent<'_, '_>| {};
+        assert!(matches!(
+            pump.service_due(now_ms, &mut sink),
+            Some(DriverOutcome::Terminated)
+        ));
+
+        let link = Rc::new(Recording::default());
+        link.sealed.set(Some(Ok(false)));
+        let (_hold, mut pump, now_ms) = pump_over(link, SessionRole::Initiator);
+        let window = wz_session_core::session_timeouts::handshake_deadline_for(
+            S::LinkOpening,
+            &SessionTimeouts::from_build(),
+        )
+        .expect("a link's opening has a bound")
+        .deadline_ms;
+        hand_time(&mut pump, now_ms);
+        hand_time(&mut pump, now_ms + window);
+        assert!(pump.session.engine.get_current_state() == S::LinkOpening);
+        hand_time(&mut pump, now_ms + 1 + window);
+        assert!(
+            pump.session.engine.get_current_state() != S::LinkOpening,
+            "given up at the deadline"
+        );
+    }
+
+    /// While an initiator waits for its link to be made, the link's own timer bounds when the
+    /// session is next due; once the link is made it bounds nothing. Turned red by a due that
+    /// leaves the link's timer out (`LinkSession::opening_due_ms`), or reads it after the opening.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn a_link_being_made_is_due_at_its_own_timer() {
+        let link = Rc::new(Recording::default());
+        link.sealed.set(Some(Ok(false)));
+        let (_hold, mut pump, now_ms) = pump_over(link.clone(), SessionRole::Initiator);
+        let session = pump.due_ms(now_ms);
+        assert!(
+            !matches!(session, Some(due) if due <= now_ms + 40),
+            "the session's own due is later"
+        );
+        link.step_due_ms.set(Some(40));
+        assert_eq!(pump.due_ms(now_ms), Some(now_ms + 40));
+        link.sealed.set(Some(Ok(true)));
+        let mut sink = |_event: IterationEvent<'_, '_>| {};
+        assert!(pump.service_due(now_ms, &mut sink).is_none());
+        let timed = pump.due_ms(now_ms);
+        link.step_due_ms.set(None);
+        assert_eq!(
+            timed,
+            pump.due_ms(now_ms),
+            "a made link's timer is the link's own"
+        );
     }
 
     /// The session's timers name the nearest of its deadlines: the application layer's when it is

@@ -199,10 +199,21 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                session the library drives.
  *   before the   session holds a transport (a link up, a listener that
  *   transport    listens, or a group joined), a declaration is kept and
- *                declared once a link comes up; a put, a delete or a get is
- *                refused with ZEXT_ERR_TRANSPORT_NOT_AVAILABLE, and nothing of
- *                it is sent. A session that only joins a group takes writes
+ *                declared once a link comes up, and nothing of a write is
+ *                sent: a put, a delete or a publisher's put answers
+ *                ZEXT_ERR_TRANSPORT_TX_FAILED under send-without-link =
+ *                refuse (Z_OK under accept), a get Z_OK with its closure
+ *                dropped before it returns, and a batch call
+ *                ZEXT_ERR_TRANSPORT_NOT_AVAILABLE, as zenoh-pico's client
+ *                answers each once the loss of its link cleared its
+ *                transport. A session that only joins a group takes writes
  *                from the step that sent the group its first JOIN.
+ *   closed       every put, delete, get and batch call answers
+ *                ZEXT_ERR_SESSION_CLOSED. zenoh-pico's z_close leaves its
+ *                transport standing, so upstream still sends a put or a
+ *                delete made after it and answers Z_OK; this library's
+ *                z_close ends the session's links, so it cannot send one
+ *                and answers ZEXT_ERR_SESSION_CLOSED instead.
  *   unstepped,   the session reads nothing and sends no keep-alive: a peer
  *                ends it when its lease runs out, and the next step dials
  *                again. Step it at least once per keep-alive interval.
