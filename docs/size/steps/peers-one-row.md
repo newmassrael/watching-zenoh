@@ -11,8 +11,8 @@ explain reads 931 B for `_z_transport_peer_unicast_add`). An estimate is named a
 
 It builds on `docs/size/steps/peer-rows.md` (faces as rows of one transport, R1 to R8, landed), whose
 section 8.3 leaves "the accept and the walks" and "the one-face-per-node rule" as what stays of the
-peer step, and on `docs/size/win-design/win-wire.md` section 5 (WW-E, WW-R2, WW-ROW), whose steps this
-lane now owns. It changes neither; where it disagrees it says so.
+peer step, and on `docs/size/win-design/win-wire.md` section 5 (WW-E, WW-R2, WW-ROW), whose steps stay
+with their owners: WW-ROW and WW-E link-slots', WW-R2 folded into l3-W1-L5. It changes neither; where it disagrees it says so.
 
 ## 1. Who deletes what
 
@@ -32,17 +32,18 @@ owner and written into its row only once the owner agrees. The bytes are api / p
 | the read's lane (readturn) | `walk_ended` (the refusal a walk over the endpoints ends with; OI-1's owner reads it as the links' open) | 17 / 13 / 131 | proposed; family patterns, section 9 |
 | none: the open's claim of a session row, which OI-1 keeps | `EngineRows::claim` | 319 / 0 / 0 | family patterns, section 9 |
 | WS-4 (ws-adv-1216) | `Session::walk_turn`, `Session::walk_column` (an advanced subscriber's column walk) | 592 / 0 / 0 | proposed; family patterns, section 9 |
-| WW-E (this lane) | `LinkSupervisor::answer_dial`, `LinkSupervisor::end_dial` | 907 / 877 / 341 | registered |
-| none: the dial is not a losing job (section 5) | `put_dial`, `Dial::answer_on`, `Dial::let_go_in`, `SiteFacts::node`, `SiteFacts::tell_node`, `LinkPlan::goes_on_without`, `LinkPlan::rest_unreached` | 624 / 610 / 70 | - |
+| WW-E (link-slots) | `LinkSupervisor::answer_dial`, `LinkSupervisor::end_dial`, `LinkSupervisor::put_dial` | 1,035 / 1,005 / 341 | registered (`docs/size/steps/ww-e-chart.md`) |
+| none: the dial is not a losing job (section 5) | `Dial::answer_on`, `Dial::let_go_in`, `SiteFacts::node`, `SiteFacts::tell_node`, `LinkPlan::goes_on_without`, `LinkPlan::rest_unreached` | 496 / 482 / 70 | - |
 | none: at zenoh-pico's bytes | `FaceWires::has_router_peer` (zenoh-pico's 128) | 140 / 139 / 139 | - |
 | **PR-1** (this lane) | the face table's walk and room, section 6.1 | 1,613 / 1,172 / 571 | this note |
-| **WW-ROW** (this lane) | the placing of a link but `place_link_session`, section 6.2 | 2,644 / 2,456 / 1,947 | this note, rewritten |
+| WW-ROW (link-slots) | the placing of a link but `place_link_session`: the link's body and the dial's place, section 6.2 | 2,644 / 2,456 / 1,947 | registered (`docs/size/steps/ww-u-row.md`); the bodies past its `deletes` proposed to its owner |
 | **PR-2** (this lane) | the end of a face and of the faces, section 6.3 | 2,957 / 1,999 / 1,095 | this note |
-| WW-R2 (this lane) | `Session::owe_placing` | 62 / 0 / 0 | registered |
+| l3-W1-L5 (l3-readturn), WW-R2 folded into it | `Session::owe_placing` | 62 / 0 / 0 | registered |
 
 The family's total, the rows above summed: api 19,737, peer 14,969, client 6,617 B, against
-zenoh-pico's 7,160, 5,713 and 4,199 B. This lane's steps take api 10,102, peer 8,079 and client
-5,526 B of it, `place_link_session` counted with them.
+zenoh-pico's 7,160, 5,713 and 4,199 B. This lane's steps, PR-1 and PR-2, take api 4,570, peer 3,171 and
+client 1,666 B of it; with WW-ROW's placing and `owe_placing` the cell's rows of one face are api
+10,102, peer 8,079 and client 5,526 B, `place_link_session` counted with them.
 
 ## 2. zenoh-pico, read by line
 
@@ -285,15 +286,19 @@ Smaller by construction: one walk, of one layer, where zenoh-pico's is a list's;
 zenoh-pico's is the list's length. Per message: none on the data path; a walk of the faces (a put's
 legs, a declaration's tell) reads one index loop instead of two iterator layers.
 
-### 6.2 WW-ROW: a link placed by one write of its face's row
+### 6.2 WW-ROW (link-slots): a link placed by one write of its face's row
 
-As win-wire 5.2 states it, now with the placing read by frame (3.1): placing a link writes the face's row
+WW-ROW is link-slots' step, designed in `docs/size/steps/ww-u-row.md` and under way there (its R2 and
+R3); the boundary its owner gave and the coordinating session ruled: the link's body and the dial's place
+are WW-ROW's, the faces' table and the face's end are this lane's (PR-1, PR-2). What this section adds is
+the reading of the placing by frame, sent to its owner. As win-wire 5.2 states it, now with the placing read by frame (3.1): placing a link writes the face's row
 once, the link's transport, life and send half initialised in place from the opened link and the
 session's parameters (one `init_in` of the row, not `LinkSession::init_in` and `UnicastLink::init_in`
 behind a session made by `build_wire`); a read steps the row it holds, where the link lies; a send holds
 the row's send half.
 
-Deletes: `TransportState::place_wire` and `build_wire`, `SitePlacing::fill` and `fill_held`, `link_params`
+What the reading would have it delete, its row's `deletes` and, proposed past them:
+`TransportState::place_wire` and `build_wire`, `SitePlacing::fill` and `fill_held`, `link_params`
 as a step of the placing (read once into the row), `LinkSession` and its `init_in`, `SessionPump`,
 `LinkRx` (`serve`, `take_held`) and `ReadColumn`, `DirectPlaced` and `PlacedLink::lend_link`, the
 `OnLink` visitors (`LendInto`, `TurnOn`, `ActOn`), `OnUnit`, `SessionDatagramLink::lend` and
@@ -326,27 +331,27 @@ end is one body, and the drain that zenoh-pico does not do stays one body. Per m
 
 ### 6.4 The steps beside them
 
-- **WW-R2** (registered, this lane): the reader the row's only writer, as win-wire 5 states it;
-  `Session::owe_placing` is this cell's part of it. After WW-ROW.
-- **WW-E** (registered, this lane): the one transport chart, as win-wire 5 states it, waiting on SCE
-  compiling a delayed send computed from host words; its status is read at its start, and it is not
-  begun while SCE does not compile that form.
+- **WW-R2**: the reader the row's only writer, folded into l3-W1-L5 (l3-readturn);
+  `Session::owe_placing` is this cell's part of it.
+- **WW-E** (link-slots): the one transport chart (`docs/size/steps/ww-e-chart.md`); the dial bodies it
+  names are not this note's.
 - **router-egress-one-form** (registered, this lane): the router's egress in one form
   (`docs/size/steps/one-declaration-writer.md` section 5), a step of the release library judged against the
   zenoh router; it reaches no byte of the three cases here.
 
-Order: PR-1, then WW-ROW, then PR-2 (which ends the row WW-ROW makes), then WW-R2. Each step lands as
-it is ready and its measured deltas go in its register row; the replacement is judged when PR-2 lands.
+Order: PR-1, then WW-ROW (link-slots' own order), then PR-2, which ends the row WW-ROW makes and so
+comes after it. Each step lands as it is ready and its measured deltas go in its register row; the replacement is judged when PR-2 lands.
 
 ## 7. The target, by case
 
 | job | zenoh-pico | wz today | target | step |
 |---|---:|---:|---:|---|
-| a link placed as a face | 1,818 / 863 / 863 | 5,470 / 4,908 / 3,860 | 2,000 / 1,200 / 1,100 | WW-ROW |
+| a link placed as a face | 1,818 / 863 / 863 | 5,470 / 4,908 / 3,860 | 2,000 / 1,200 / 1,100 | WW-ROW (link-slots) |
 | a face and the faces ended | 672 / 565 / 565 | 2,957 / 1,999 / 1,095 | 1,000 / 800 / 500 | PR-2 |
 | the table | 66 / 66 / 66 | 1,613 / 1,172 / 571 | 600 / 500 / 300 | PR-1 |
-| `owe_placing` | 0 | 62 / 0 / 0 | 0 | WW-R2 |
-| **this lane's part of the cell** | 2,556 / 1,494 / 1,494 | 10,102 / 8,079 / 5,526 | **3,600 / 2,500 / 1,900** | |
+| `owe_placing` | 0 | 62 / 0 / 0 | 0 | l3-W1-L5 |
+| **this lane's steps (PR-1, PR-2)** | 738 / 631 / 631 | 4,570 / 3,171 / 1,666 | **1,600 / 1,300 / 800** | |
+| the rows of one face, all four steps | 2,556 / 1,494 / 1,494 | 10,102 / 8,079 / 5,526 | 3,600 / 2,500 / 1,900 | |
 
 The targets are estimates: each stands above zenoh-pico's by what wz keeps (section 4: the side-by-side
 drain, one link a node, the bounded table) and by the session's parameters a row is initialised from,
@@ -354,8 +359,8 @@ which zenoh-pico's add reads from the transport. A step whose measurement leaves
 target says by how much and why in its register row; the replacement is not finished until each job is
 at its target or the excess is named and ruled.
 
-Every wz body this replacement deletes is the bodies of sections 3.1, 3.2 and 3.3 as each step names them
-(6.1 to 6.3), and `Session::owe_placing` (WW-R2). No old path stays beside a new one: each step deletes
+Every wz body this lane's steps delete is the bodies of sections 3.2 and 3.3 as PR-1 and PR-2 name
+them (6.1, 6.3); those of 3.1 are WW-ROW's, and `Session::owe_placing` l3-W1-L5's. No old path stays beside a new one: each step deletes
 the bodies it replaces in the commit that writes the new body.
 
 ## 8. Held by
@@ -364,7 +369,7 @@ the bodies it replaces in the commit that writes the new body.
   added, red first: a table at its room refuses the next face and takes one again once a face is let go
   of, with the departed faces kept for their watchers counted; a node's link is found among rows of every
   kind.
-- WW-ROW: the link and read tests of `wz-runtime-coop` and `wz-capi-coop` (a link placed, read, its send
+- WW-ROW (its owner's): the link and read tests of `wz-runtime-coop` and `wz-capi-coop` (a link placed, read, its send
   held from another thread) as they stand; added: a link placed over a row whose last link went reads
   nothing of the last link.
 - PR-2: the close tests (close-drain section 3's, the drain's own) as they stand; added, red first: a
