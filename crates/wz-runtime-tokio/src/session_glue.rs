@@ -628,7 +628,7 @@ pub use crate::owned_declare::{
     build_undeclare_subscriber, build_undeclare_token,
 };
 // R2702 — `build_declare_final` carries its OWN gate upstream of here
-// (`declare_build.rs` @ `#[cfg(feature = "declare-final")]`) and was being
+// (`owned_declare.rs` @ `#[cfg(feature = "declare-final")]`) and was being
 // re-exported under `codec-declare` alone. That held only because every build
 // reaching this line happened to enable both: `declare-final` rides
 // `routing-peer`, and until this round `access-acl` did too. Decomposing that
