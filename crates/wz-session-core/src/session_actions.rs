@@ -15307,7 +15307,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 id: u64::from(id),
                 mapping_id,
                 suffix,
-                complete,
+                info: crate::queryable_info::QueryableInfo::local(complete),
             },
             #[cfg(feature = "declare-token")]
             DeclaredKind::Token => LentDeclaration::Token {
@@ -15497,7 +15497,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return self.dispatch_declare(declare, /*reliable=*/ true);
         }
         let mut body = crate::lent_control::NamedKeyexpr::empty();
-        let key = self.named_key_body(&mut body, names);
+        let key = self
+            .named_key_body(&mut body, names)
+            .map(crate::lent_control::NamedKeyexpr::ext);
         let what = match kind {
             #[cfg(feature = "declare-subscriber")]
             DeclaredKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key },
@@ -19664,7 +19666,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         id: queryable_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
-                        complete,
+                        info: crate::queryable_info::QueryableInfo::local(complete),
                     })
                     .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
