@@ -201,7 +201,8 @@ mod tests {
         let Ok(named) = Block::try_new(Counted(drops.clone())) else {
             panic!("the heap has room");
         };
-        let viewed: NonNull<dyn Named> = Block::into_raw(named);
+        let viewed = Block::into_raw(named);
+        let viewed: NonNull<dyn Named> = viewed;
         // SAFETY: the place `into_raw` answered, viewed as the trait, owned by nothing else.
         let view = unsafe { Block::from_raw(viewed) };
         assert_eq!(view.name(), 7);
