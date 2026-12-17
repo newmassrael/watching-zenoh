@@ -4764,6 +4764,117 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6009": {
+      "decision_summary": "A measured manifest is judged by what it shows alone, with the functions --verify uses: the headers its artifacts need and the loader its executables name. Five records held a pico library and no headers, which the contract (section 4) makes a finding, while the index called them valid. They are recorded again from real builds, not edited. A platform row states its own loader by path: the entry had recognised one by the form of a glibc name, so it refused every Android and QNX package that held an executable, and no hosted lane has those toolchains to show it.",
+      "changes_bullets": [
+        "scripts/lib/wz_package.py: manifest_header_findings and loader_findings are asked of a package and of a measured record (measured_findings). deploy/wz-config.toml and wz_config.py: `loader`, stated with system_assumed, on the six rows that assume libraries. wz-host-net: raw_socket is built only where a datagram's destination is read; on QNX it was dead code, which ended the build. The contract document and the corpus README follow.",
+        "unwind_debug_frame.py reads a version 4 CIE in .debug_frame (DWARF 4, 6.4.1: an address size and a segment selector size after the augmentation string, a LEB128 return address column), which rustc writes for a module compiled without unwind tables; .eh_frame stays at versions 1 and 3. Packaging the aarch64 Linux library had ended there.",
+        "A C library built for QNX is judged by what its SDK's libraries export: QNX's C library gives its symbols no versions, so every symbol a file takes from it looked undefined. A symbol no needed library exports is a finding; one that only an unread library may export is printed NOT MEASURED. A build that compiles the standard library maps the directory of its source to _rustc, the name a prebuilt library's sources have; every other build's list is unchanged.",
+        "The five records without headers are written again from real builds: x86_64 and aarch64 glibc Linux, Android arm64, and QNX 7.1 with io-pkt and with io-sock. Each names the commit it was built from. The QNX ones are built by the nightly of 2026-08-20, as their platform has no prebuilt standard library."
+      ],
+      "verification_bullets": [
+        "The old loader judgement over the committed records refused four: Android, QNX io-pkt, and both QNX io-sock ones; the new one refuses none. Mutations, each alone, rc 1: headers not judged in a measured record, required headers not held, headers without a pico library allowed, loader not judged in a measured record, loader not judged by --verify, a wrong loader in the Android row. wz_config selftest 1001/1001. cargo check rc 0 of the pico library, the demo executable and the zenoh-c library for both QNX triples, with no SDK: the zenoh-c one with a stand-in for the C compiler, so no C was compiled and nothing was linked.",
+        "unwind_debug_frame selftest 37/37, with the bytes rustc 1.100.0 wrote for two Linux triples; the reader without version 4 fails it, as do version 4 in .eh_frame, unread sizes, and either size not judged. A library of each triple compiled, linked by the form's script, stripped and read again gives the code readelf names for every frame.",
+        "build_normalization 99/99, shipped_names 101/101, elf_facts OK. Fifteen planted faults, each alone, rc 1. The ship rule's argument file for x86_64, i686 and aarch64 Linux and for Android is the same file as before the change; QNX's alone differs. The QNX rule was then read on real files: both QNX packages of the pico library, the zenoh-c library and the demo executable, built and linked with the 7.1 SDK's qcc (GCC 8.3.0), verify.",
+        "On the tip with the new records: wz_package --check-fixtures rc 0 (it was rc 1 on the five), wz_config --check rc 0. The nightly of 2026-09-20, whose trait solver is the next one by default, refuses two generated lines of wz-codecs (E0283) for either QNX triple; with -Znext-solver=no it builds them, and so do the nightlies of 2026-06-07, 07-15 and 08-20 and the pinned 1.100.0. No package was run on a QNX target."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The next trait solver of rustc refuses two generated lines of wz-codecs: SceList::last_mut and try_project_bounded_into are called on a list whose element type the call does not name. The pinned 1.100.0 builds them; a release that makes that solver the default will not. The lines are the code generator's to write with the element type stated. Until then a QNX package is built by a nightly no later than 2026-08-20."
+      ]
+    },
+    "Round 6010": {
+      "decision_summary": "A record in the link's transmit ring carries its own turn and its reservation's life: the ring's lead, hold, forget and take paths and the book's per-round index are gone. The bytes a partly written record has taken come back at once, and a frame longer than its reservation is refused instead of cut.",
+      "changes_bullets": [
+        "The transmit ring and its book in wz-session-core, the link records and lanes, and the stream link's keep-alive question in wz-runtime-coop, which folds into the seal."
+      ],
+      "verification_bullets": [
+        "Size verdict of 30beff1f52 against a4c604bc48: nostd -16, pdef -256, api -208, host DLL -684 B, RAM 0 on the four. On the merge e08923aa4d: wz-capi-coop ring and transmit tests 40 passed, wz-session-core transmit ring tests 42 passed, both behaviour changes held by named tests."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6011": {
+      "decision_summary": "A coverage build is one door of the measuring tools: one instrumentation value, an LLVM coverage tree, a refusal of an instrumented image where a size is read, and the runner's records of lost and failed plays. The upstream programs selftest holds the make values to the program profiles alone.",
+      "changes_bullets": [
+        "Scripts under scripts/lib for instrumentation, the upstream programs, the Windows fuzz and package tools, the size verdict and the package tool, with their selftests."
+      ],
+      "verification_bullets": [
+        "Selftests of instrumentation, pico_upstream_programs (444 of 444), pico_windows_fuzz (13 of 13), pico_windows_package, size_verdict and wz_package pass; sixteen static gates rc 0. No crate changes, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A remote coverage build has not been run end to end; its first use is its proof."
+      ]
+    },
+    "Round 6012": {
+      "decision_summary": "A udp link that shares its socket with other links learns its input is sorted from the site's own fact, taken when its reading turn starts, so a read made by another link's turn no longer leaves it asleep with input held. The single-thread pump arm and the udp reader arm are gone.",
+      "changes_bullets": [
+        "The direct reader and its wakes in wz-capi-coop and the site facts of the faces in wz-runtime-coop."
+      ],
+      "verification_bullets": [
+        "Defect fix: a_udp_listeners_peers_are_each_heard_as_their_puts_arrive was red before and passes after; input_sorted_for_a_link_reads_as_held passes; clippy of wz-capi-coop and wz-runtime-coop with the udp listen features is clean; the threadless udp listen build checks."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6013": {
+      "decision_summary": "Whether a publish's legs can fill a write report is one build fact, wz_publish_statements, that build.rs states; the four hand-written feature lists that left link-report out are gone. The held-face listener put tests pick the held-faces form they test instead of riding the build default.",
+      "changes_bullets": [
+        "The push statements and their fallback tests, build.rs and the listener tests of wz-capi-coop."
+      ],
+      "verification_bullets": [
+        "Defect fix: a_publishs_report_passes_in_exactly_the_builds_whose_legs_fill_one and a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone were red and pass; 16 and 67 named tests pass in the two forms; clippy of wz-capi-coop in the default and link-report forms is clean. Code size does not move: one cfg fact replaces four lists."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6014": {
+      "decision_summary": "The E2E judge of a live capture handle lets go of the rows no list holds by their keys. Its judgements are already sorted by list, row and record, so the rows a list has lost are one run at that list's front: the run's ends are found by bisection and only what lies between is taken out. No second index is kept beside the judgements, so there is none to disagree with them. The slack that had put the pass off (four judgements a held row and 1024 more) is gone with the pass it was there to spare: a capture whose rows carry more than four records passed it at every window.",
+      "changes_bullets": [
+        "wz-session-core: SortedChunks::remove_range, which takes out a range of keys and gives an emptied chunk back. wz-capture: E2eJudging::forget_not_held asks it once for each list whose front was trimmed, at every call, and touches nothing where no list was. A judgement's key is the type RecordKey, whose parts only its own module reads, so a test counts every comparison made of one. What a consumer sees: the same documents; the memory document's e2e figure can be lower once a ceiling has trimmed a capture, because nothing of a lost row is kept."
+      ],
+      "verification_bullets": [
+        "Key comparisons of one call at which nothing had arrived, six records a row, before and after: 5,000 rows in 125 flows 11,280,000 and 0; 10,000 in 250 45,060,000 and 0; 20,000 in 500 180,120,000 and 0. With half the rows trimmed: 5,640,000 and 4,236; 22,530,000 and 8,986; 90,060,000 and 18,986. The last untrimmed call took 3,088 ms before and 4 ms after in a debug build. Field and selection documents of 12,000 rows read in windows of 1,024, about 286 MB, hash the same from the old search and the new in one build, and so do those of a capture trimmed to 3,000 rows. Four new tests; by name 351 tests of wz-capture, 7 of wz-session-core and 33 of wz-capi-dissect pass; clippy of both changed crates is clean. Not measured: a release build, and a recorded capture."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The judge still matches a sample's key expression against the declared rules one after another: the first judgement of 30,000 samples took 190 ms under 1 rule, 588 ms under 100 and 4,019 ms under 941, in a debug build. The next change of this lane is that search."
+      ]
+    },
+    "Round 6015": {
+      "decision_summary": "Main's reds are paid as defect fixes: the websocket openers keep one DEFAULT constant instead of a derived Default the dialer no longer has, the form coverage and package arm tables name the arms main added, and the upstream program census drops a local reason whose test now runs.",
+      "changes_bullets": [
+        "wz-runtime-posix websocket openers, the form coverage, package and upstream program gates and their tables, and the session-core policy default and lease stamp tests."
+      ],
+      "verification_bullets": [
+        "Defect fix: clippy of wz-runtime-posix with ws, form_coverage_gate check and selftest, pico_windows_package selftest, pico_upstream_programs selftest 417 of 417, wz_config selftest 1002 of 1002, the three no-policy tests ran 3 and passed; the sixteen static gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The session-mcu fragment pacing tests, the codec-request dead field and the quic get through a router are paid by the next item of the same lane."
+      ]
     }
   },
   "inventory_entries": {
