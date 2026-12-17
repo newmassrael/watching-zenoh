@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: c05eaf7740334c125cb91dc19d33d1e82345ab9be3efbbbcf4863c1ee8233ea5
+// source-hash: 98f0bafa6038ef683f82f2fa83c336b419413e5f89740e1f1268a90296ddd0d4
 // source: clock_quality.scxml
 
 
@@ -1255,6 +1255,8 @@ compile_error!("feature `dissect` requires `codec-request`, which this build lea
 compile_error!("feature `dissect` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "dissect", not(feature = "codec-response-final")))]
 compile_error!("feature `dissect` requires `codec-response-final`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "request-query")))]
+compile_error!("feature `dissect` requires `request-query`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "dissect-serde", not(feature = "dissect")))]
 compile_error!("feature `dissect-serde` requires `dissect`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "egress-qos-overwrite", not(feature = "codec-push")))]
@@ -1365,12 +1367,14 @@ compile_error!("feature `pubsub-ts-stack` requires `alloc`, which this build lea
 compile_error!("feature `query-attachment` requires `attachment-bytes`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-consolidation", not(feature = "query-get")))]
 compile_error!("feature `query-consolidation` requires `query-get`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-get", not(feature = "request-query")))]
+compile_error!("feature `query-get` requires `request-query`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-get", not(feature = "rx-response")))]
 compile_error!("feature `query-get` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "query-queryable", not(feature = "codec-request")))]
-compile_error!("feature `query-queryable` requires `codec-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-queryable", not(feature = "codec-response")))]
 compile_error!("feature `query-queryable` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-queryable", not(feature = "request-query")))]
+compile_error!("feature `query-queryable` requires `request-query`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-queryable", not(feature = "rx-request")))]
 compile_error!("feature `query-queryable` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-reply", not(feature = "codec-response")))]
@@ -1385,6 +1389,8 @@ compile_error!("feature `reassembly` requires `codec-frame`, which this build le
 compile_error!("feature `reply-egress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "request-put-del", not(feature = "rx-request")))]
 compile_error!("feature `request-put-del` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "request-query", not(feature = "codec-request")))]
+compile_error!("feature `request-query` requires `codec-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "retry-schedule", not(feature = "session-unicast")))]
 compile_error!("feature `retry-schedule` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "room-promises", not(feature = "transport-tx-lend")))]
