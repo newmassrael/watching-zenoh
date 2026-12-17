@@ -52,8 +52,8 @@ impl<T, S: Storage> Ports<T, S> {
     }
 
     /// Whether a port is to be asked at the next step: one that listens and is asked at every
-    /// step or that a wait found ready, unless the ports are held; one whose open is under way;
-    /// and one whose refusal the session has not judged yet.
+    /// step, unless the ports are held; one whose open is under way; and one whose refusal the
+    /// session has not judged yet. A port a wait found ready is asked off that wait (`FoundPorts`).
     pub(super) fn asked(&self) -> bool {
         self.asked
     }
@@ -82,10 +82,7 @@ impl<T, S: Storage> Ports<T, S> {
                 }
             };
             asked |= match listening.state {
-                PortState::Listening => {
-                    !self.held
-                        && ((listening.on.is_none() && !listening.asleep()) || listening.ready)
-                }
+                PortState::Listening => !self.held && listening.on.is_none() && !listening.asleep(),
                 PortState::UnderWay | PortState::Refused => true,
                 PortState::Again(at_us) => {
                     if at_us < again.0 {
@@ -137,7 +134,6 @@ mod tests {
             listener: Some(()),
             endpoint: None,
             on: None,
-            ready: false,
             #[cfg(any(feature = "quic", feature = "serial"))]
             asleep: false,
             state,
@@ -193,6 +189,45 @@ mod tests {
         table.edit().rows().clear();
         assert!(!table.asked(), "no port, none to ask");
         assert_eq!(table.again(), (u64::MAX, 0));
+    }
+
+    /// A port's ask reads its state and the hold: one that listens is asked for a connection
+    /// unless the ports are held, one a wait names alike (`LinkSupervisor::accept_at` asks it where
+    /// the read's wait found it ready); one whose open is under way is asked how the open went,
+    /// held or not; one refused or to be listened on again, and one with no listener, is asked
+    /// nothing. Turned red by a hold or an open left out of `Listening::ask_for`.
+    #[test]
+    fn a_ports_ask_reads_its_state_and_the_hold() {
+        fn ask(row: PortRow<()>, held: bool) -> Ask {
+            match row {
+                PortRow::Held(listening) => listening.ask_for(held),
+                _ => panic!("a held port"),
+            }
+        }
+        assert_eq!(ask(port(PortState::Listening), false), Ask::Port);
+        assert_eq!(ask(port(PortState::Listening), true), Ask::Not, "held");
+        let mut named = port(PortState::Listening);
+        if let PortRow::Held(listening) = &mut named {
+            listening.on = Some(WaitOn::Socket(3));
+        }
+        assert_eq!(ask(named, false), Ask::Port, "a port a wait names");
+        assert_eq!(ask(port(PortState::UnderWay), false), Ask::Open);
+        assert_eq!(
+            ask(port(PortState::UnderWay), true),
+            Ask::Open,
+            "under way, held"
+        );
+        assert_eq!(ask(port(PortState::Refused), false), Ask::Not, "refused");
+        assert_eq!(
+            ask(port(PortState::Again(10)), false),
+            Ask::Not,
+            "listened on again"
+        );
+        let mut bare = port(PortState::Listening);
+        if let PortRow::Held(listening) = &mut bare {
+            listening.listener = None;
+        }
+        assert_eq!(ask(bare, false), Ask::Not, "no listener");
     }
 
     /// A port held while its open is under way, or refused and not judged yet, is asked all the

@@ -224,29 +224,29 @@ pub const SCOUTING_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     };
     DocumentTables {
         states: &[
-            // 0: Idle
+            // Idle
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Sending
+            // Sending
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: AwaitingHello
+            // AwaitingHello
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Idle, transition 0
+            // Idle, transition at 123:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, true),
-            // 1: Sending, transition 0
+            // Sending, transition at 132:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 2: Sending, transition 1
+            // Sending, transition at 133:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, true),
-            // 3: AwaitingHello, transition 0
+            // AwaitingHello, transition at 160:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, true),
-            // 4: AwaitingHello, transition 1
+            // AwaitingHello, transition at 163:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(2)), false, true),
-            // 5: AwaitingHello, transition 2
+            // AwaitingHello, transition at 166:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, true),
-            // 6: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -255,15 +255,15 @@ pub const SCOUTING_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         null_event: ::sce_rust_runtime::EventId(5),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(4), EntryRow::at(2), EntryRow::at(4), EntryRow::at(4)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* Idle, transition at 123:5 */ EntryRow::at(0), /* Sending, transition at 132:5 */ EntryRow::at(2), /* Sending, transition at 133:5 */ EntryRow::at(4), /* AwaitingHello, transition at 160:5 */ EntryRow::at(4), /* AwaitingHello, transition at 163:5 */ EntryRow::at(2), /* AwaitingHello, transition at 166:5 */ EntryRow::at(4), /* the document's initial transition */ EntryRow::at(4)],
+        entry_paths: &[/* entering Sending */ EntryStep::count(1), /* Sending */ EntryStep::new(StateId(1), false), /* entering AwaitingHello */ EntryStep::count(1), /* AwaitingHello */ EntryStep::new(StateId(2), false), /* entering Idle */ EntryStep::count(1), /* Idle */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 1, 3, 5],
-            cells: &[CandidateCell::new(EventId(4), 0), CandidateCell::new(EventId(1), 2), CandidateCell::new(EventId(3), 4), CandidateCell::new(EventId(0), 6), CandidateCell::new(EventId(2), 9)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(2), Candidate::new(TransitionId(3)), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(5))],
+            first_cell: &[/* Idle */ 0, /* Sending */ 1, /* AwaitingHello */ 3, /* end */ 5],
+            cells: &[/* Idle on session_open.requested */ CandidateCell::new(EventId(4), 0), /* Sending on link.tx_failed */ CandidateCell::new(EventId(1), 2), /* Sending on scout.tx.done */ CandidateCell::new(EventId(3), 4), /* AwaitingHello on hello.received */ CandidateCell::new(EventId(0), 6), /* AwaitingHello on scout.timer.elapsed */ CandidateCell::new(EventId(2), 9)],
+            candidates: &[/* Idle, transition at 123:5 */ Candidate::count(1), /* Idle, transition at 123:5 */ Candidate::new(TransitionId(0)), /* Sending, transition at 133:5 */ Candidate::count(1), /* Sending, transition at 133:5 */ Candidate::new(TransitionId(2)), /* Sending, transition at 132:5 */ Candidate::count(1), /* Sending, transition at 132:5 */ Candidate::new(TransitionId(1)), /* AwaitingHello, transition at 160:5; AwaitingHello, transition at 163:5 */ Candidate::count(2), /* AwaitingHello, transition at 160:5 */ Candidate::new(TransitionId(3)), /* AwaitingHello, transition at 163:5 */ Candidate::new(TransitionId(4)), /* AwaitingHello, transition at 166:5 */ Candidate::count(1), /* AwaitingHello, transition at 166:5 */ Candidate::new(TransitionId(5))],
         }),
     }
 };
@@ -664,12 +664,14 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => ScoutingState::Idle,
-            1 => ScoutingState::Sending,
-            2 => ScoutingState::AwaitingHello,
+        match id {
+            ScoutingState::ID_Idle => ScoutingState::Idle,
+            ScoutingState::ID_Sending => ScoutingState::Sending,
+            ScoutingState::ID_AwaitingHello => ScoutingState::AwaitingHello,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -681,13 +683,13 @@ impl<A: ScoutingActions + 'static> StatePolicy for ScoutingPolicy<A> {
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => ScoutingEvent::HelloReceived,
-            1 => ScoutingEvent::LinkTxFailed,
-            2 => ScoutingEvent::ScoutTimerElapsed,
-            3 => ScoutingEvent::ScoutTxDone,
-            4 => ScoutingEvent::SessionOpenRequested,
-            5 => ScoutingEvent::Null,
+        match id {
+            ScoutingEvent::ID_HelloReceived => ScoutingEvent::HelloReceived,
+            ScoutingEvent::ID_LinkTxFailed => ScoutingEvent::LinkTxFailed,
+            ScoutingEvent::ID_ScoutTimerElapsed => ScoutingEvent::ScoutTimerElapsed,
+            ScoutingEvent::ID_ScoutTxDone => ScoutingEvent::ScoutTxDone,
+            ScoutingEvent::ID_SessionOpenRequested => ScoutingEvent::SessionOpenRequested,
+            ScoutingEvent::ID_Null => ScoutingEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1124,7 +1126,7 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_6();
+        self.sce_effect_8559222810956a7c();
         Ok(())
     }
 
@@ -1188,7 +1190,7 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
             ScoutingState::Idle => match event {
                 ScoutingEvent::SessionOpenRequested => {
                     self.run.observe(ScoutingState::Idle, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_ed1568c079478d0b();
                     return;
                 }
                 _ => {}
@@ -1196,12 +1198,12 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
             ScoutingState::Sending => match event {
                 ScoutingEvent::LinkTxFailed => {
                     self.run.observe(ScoutingState::Sending, 1);
-                    self.sce_effect_1();
+                    self.sce_effect_276f09b36a69d3c1();
                     return;
                 }
                 ScoutingEvent::ScoutTxDone => {
                     self.run.observe(ScoutingState::Sending, 0);
-                    self.sce_effect_2();
+                    self.sce_effect_f282e2ffd700b710();
                     return;
                 }
                 _ => {}
@@ -1210,18 +1212,18 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
                 ScoutingEvent::HelloReceived => {
                     if self.policy.sce_guard_3(sce_event_data) {
                         self.run.observe(ScoutingState::AwaitingHello, 0);
-                        self.sce_effect_3();
+                        self.sce_effect_bda92eef745f6f77();
                         return;
                     }
                     if self.policy.sce_guard_4(sce_event_data) {
                         self.run.observe(ScoutingState::AwaitingHello, 1);
-                        self.sce_effect_4();
+                        self.sce_effect_c862959a5eb05de4();
                         return;
                     }
                 }
                 ScoutingEvent::ScoutTimerElapsed => {
                     self.run.observe(ScoutingState::AwaitingHello, 2);
-                    self.sce_effect_5();
+                    self.sce_effect_cf89a550f9a0da6a();
                     return;
                 }
                 _ => {}
@@ -1243,37 +1245,44 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.policy.sce_content_0();
-        self.run.enter(ScoutingState::Sending);
-    }
-
-    fn sce_effect_1(&mut self) {
+    // exits [], runs [Sending, transition at 133:5], enters [], is in Idle
+    fn sce_effect_276f09b36a69d3c1(&mut self) {
         self.policy.sce_content_2();
         self.run.enter(ScoutingState::Idle);
     }
 
-    fn sce_effect_2(&mut self) {
-        self.run.enter(ScoutingState::AwaitingHello);
+    // exits [], runs [], enters [], is in Idle
+    fn sce_effect_8559222810956a7c(&mut self) {
+        self.run.enter(ScoutingState::Idle);
     }
 
-    fn sce_effect_3(&mut self) {
+    // exits [], runs [AwaitingHello, transition at 160:5], enters [], is in Idle
+    fn sce_effect_bda92eef745f6f77(&mut self) {
         self.policy.sce_content_3();
         self.run.enter(ScoutingState::Idle);
     }
 
-    fn sce_effect_4(&mut self) {
+    // exits [], runs [AwaitingHello, transition at 163:5], enters [], is in AwaitingHello
+    fn sce_effect_c862959a5eb05de4(&mut self) {
         self.policy.sce_content_4();
         self.run.enter(ScoutingState::AwaitingHello);
     }
 
-    fn sce_effect_5(&mut self) {
+    // exits [], runs [AwaitingHello, transition at 166:5], enters [], is in Idle
+    fn sce_effect_cf89a550f9a0da6a(&mut self) {
         self.policy.sce_content_5();
         self.run.enter(ScoutingState::Idle);
     }
 
-    fn sce_effect_6(&mut self) {
-        self.run.enter(ScoutingState::Idle);
+    // exits [], runs [Idle, transition at 123:5], enters [], is in Sending
+    fn sce_effect_ed1568c079478d0b(&mut self) {
+        self.policy.sce_content_0();
+        self.run.enter(ScoutingState::Sending);
+    }
+
+    // exits [], runs [], enters [], is in AwaitingHello
+    fn sce_effect_f282e2ffd700b710(&mut self) {
+        self.run.enter(ScoutingState::AwaitingHello);
     }
 }
 

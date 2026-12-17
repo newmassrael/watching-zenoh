@@ -855,6 +855,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# read builds the four images; the compilers it runs are not counted.
+[tool."landing_size.py"]
+mem_mb = 512
+where = "local"
+
+[tool."landing_size.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."lane_decl.py"]
 mem_mb = 512
 where = "local"
@@ -1026,6 +1035,14 @@ mem_mb = 512
 where = "local"
 
 [tool."message_catalog_map.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."miri_inventory.py"]
+mem_mb = 512
+where = "local"
+
+[tool."miri_inventory.py --selftest"]
 mem_mb = 128
 where = "local"
 

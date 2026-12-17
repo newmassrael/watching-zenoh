@@ -1,0 +1,10 @@
+title = "the remaining counts onto the kernel: time base, row link, linkstate fan, session"
+design = "docs/design/own-kernel.md"
+section = "7.3"
+status = "not-started"
+families = ["rest"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "own-kernel-1217"
+estimate = [0, 40]
+after = ["OK-1"]
+deletes = ["TimeBaseHold::clone", "TimeBaseHold::drop", "row_link::hold", "linkstate_pending::holder_ended"]

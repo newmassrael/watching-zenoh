@@ -393,40 +393,48 @@ fn the_key_store_takes_its_slots_from_the_arena_as_keys_are_made() {
     );
 }
 
+/// The configuration `vendored` builds the library with, for a host.
+const HOST_CRYPTO_CONFIG: &str = include_str!("../config/wz_tls_crypto_config.h");
+
+/// The Kconfig of each Zephyr image that builds the channel, by the image's name.
+const ZEPHYR_CHANNEL_IMAGES: [(&str, &str); 5] = [
+    (
+        "zephyr-tls-fit",
+        include_str!("../../../deploy/zephyr-tls-fit/prj.conf"),
+    ),
+    (
+        "zephyr-tls-loopback",
+        include_str!("../../../deploy/zephyr-tls-loopback/prj.conf"),
+    ),
+    (
+        "zephyr-admin-loopback",
+        include_str!("../../../deploy/zephyr-admin-loopback/prj.conf"),
+    ),
+    (
+        "zephyr-admin-node t2g_client_tls",
+        include_str!("../../../deploy/zephyr-admin-node/overlays/t2g_client_tls.conf"),
+    ),
+    (
+        "zephyr-admin-node qemu_admin_fixed_tls",
+        include_str!("../../../deploy/zephyr-admin-node/overlays/qemu_admin_fixed_tls.conf"),
+    ),
+];
+
+/// Whether `text` holds `line` as a line of its own.
+fn states(text: &str, line: &str) -> bool {
+    text.lines().any(|l| l.trim() == line)
+}
+
 /// AES's round tables are constants of the image in every build of the channel: the configuration
 /// `vendored` builds with and each Zephyr image that wants AES state it, so no build computes
 /// them into zeroed static memory before its first record.
 #[test]
 fn every_build_of_the_channel_keeps_aes_round_tables_as_constants() {
-    const HOST: &str = include_str!("../config/wz_tls_crypto_config.h");
-    const ZEPHYR: [(&str, &str); 5] = [
-        (
-            "zephyr-tls-fit",
-            include_str!("../../../deploy/zephyr-tls-fit/prj.conf"),
-        ),
-        (
-            "zephyr-tls-loopback",
-            include_str!("../../../deploy/zephyr-tls-loopback/prj.conf"),
-        ),
-        (
-            "zephyr-admin-loopback",
-            include_str!("../../../deploy/zephyr-admin-loopback/prj.conf"),
-        ),
-        (
-            "zephyr-admin-node t2g_client_tls",
-            include_str!("../../../deploy/zephyr-admin-node/overlays/t2g_client_tls.conf"),
-        ),
-        (
-            "zephyr-admin-node qemu_admin_fixed_tls",
-            include_str!("../../../deploy/zephyr-admin-node/overlays/qemu_admin_fixed_tls.conf"),
-        ),
-    ];
-    let states = |text: &str, line: &str| text.lines().any(|l| l.trim() == line);
     assert!(
-        states(HOST, "#define MBEDTLS_AES_ROM_TABLES"),
+        states(HOST_CRYPTO_CONFIG, "#define MBEDTLS_AES_ROM_TABLES"),
         "the vendored configuration computes AES's tables into RAM"
     );
-    for (image, conf) in ZEPHYR {
+    for (image, conf) in ZEPHYR_CHANNEL_IMAGES {
         assert!(
             states(conf, "CONFIG_PSA_WANT_KEY_TYPE_AES=y"),
             "{image} no longer wants AES: drop it from this list"
@@ -436,6 +444,120 @@ fn every_build_of_the_channel_keeps_aes_round_tables_as_constants() {
             "{image} computes AES's tables into RAM"
         );
     }
+}
+
+/// The archive named one of `files` (its Unix and its MSVC name) in `dir`, read whole.
+fn archive_in(dir: &str, files: [&str; 2]) -> Vec<u8> {
+    let path = files
+        .iter()
+        .map(|file| std::path::Path::new(dir).join(file))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("none of {files:?} in {dir}"));
+    std::fs::read(path).expect("an archive the build wrote is readable")
+}
+
+/// A host build draws its random bytes from the operating system's generator for each request,
+/// with no DRBG and no entropy module of the library's built: the source the build names, the
+/// configuration and what the libraries define agree (CONTROL: each index is read). Turned red by
+/// a configuration that builds a DRBG again (`MBEDTLS_CTR_DRBG_C`, or
+/// `MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG` left out of `config/wz_tls_crypto_config.h`), or a channel
+/// that no longer supplies the generator (`mbedtls_psa_external_get_random`, `csrc/wz_tls.c`).
+#[test]
+fn a_host_build_reads_the_os_generator_and_builds_no_drbg() {
+    assert_eq!(crate::RNG_SOURCE, crate::RngSource::Os);
+    assert!(states(
+        HOST_CRYPTO_CONFIG,
+        "#define MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG"
+    ));
+    let crypto = archive_in(
+        env!("WZ_TLS_LIBRARY_DIR"),
+        ["libtfpsacrypto.a", "tfpsacrypto.lib"],
+    );
+    assert!(
+        wz_cdylib_build::archive_defines(&crypto, "psa_generate_random"),
+        "CONTROL: the crypto library's index"
+    );
+    for drbg in [
+        "mbedtls_ctr_drbg_seed",
+        "mbedtls_ctr_drbg_random",
+        "mbedtls_entropy_func",
+    ] {
+        assert!(!wz_cdylib_build::archive_defines(&crypto, drbg), "{drbg}");
+    }
+    let channel = archive_in(env!("OUT_DIR"), ["libwz_tls.a", "wz_tls.lib"]);
+    assert!(
+        wz_cdylib_build::archive_defines(&channel, "wz_tls_session_open"),
+        "CONTROL: the channel's index"
+    );
+    assert!(wz_cdylib_build::archive_defines(
+        &channel,
+        "mbedtls_psa_external_get_random"
+    ));
+}
+
+/// An MCU image draws its random bytes from a DRBG of the library's over the entropy its TRNG's
+/// driver injects: a build that is not of the pinned library names that source, and each Zephyr
+/// image that builds the channel states the DRBG and hands the library no generator of its own.
+/// Turned red by an image that turns the DRBG off or states an external generator, or a source of
+/// such a build other than the injected entropy (`RngSource::of_build`).
+#[test]
+fn an_mcu_build_draws_from_a_drbg_over_the_entropy_its_platform_injects() {
+    assert_eq!(
+        crate::RngSource::of_build(false),
+        crate::RngSource::InjectedEntropy
+    );
+    for (image, conf) in ZEPHYR_CHANNEL_IMAGES {
+        assert!(
+            states(conf, "CONFIG_MBEDTLS_PSA_CRYPTO_LEGACY_RNG=y"),
+            "{image} has no DRBG over its entropy"
+        );
+        assert!(
+            !states(conf, "CONFIG_MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG=y"),
+            "{image} hands the library a generator of its own"
+        );
+    }
+}
+
+/// The functions of `csrc/wz_tls.c` that call `callee`, by the name of the definition each call
+/// stands in; comment lines are not calls.
+fn channel_functions_calling(callee: &str) -> std::collections::BTreeSet<&'static str> {
+    const CHANNEL: &str = include_str!("../csrc/wz_tls.c");
+    let mut function = "";
+    let mut calling = std::collections::BTreeSet::new();
+    for line in CHANNEL.lines() {
+        // A definition starts in the first column with its type, its name and its parameters; a
+        // declaration ends at its semicolon.
+        if line.starts_with(|c: char| c.is_ascii_alphabetic()) && !line.ends_with(';') {
+            if let Some((head, _)) = line.split_once('(') {
+                function = head.rsplit([' ', '*']).next().unwrap_or(head);
+            }
+        }
+        let code = line.trim_start();
+        if !code.starts_with("/*") && !code.starts_with('*') && code.contains(callee) {
+            calling.insert(function);
+        }
+    }
+    calling
+}
+
+/// The channel writes DER only where it makes an identity: a key is named by the zid of the
+/// SubjectPublicKeyInfo its certificate holds, read in place, and the public half of a PKCS#8 RSA
+/// key is set by reading again the PKCS#1 key it holds, so an image that makes no identity links
+/// no key or certificate writer. Turned red by a writer called from any other function of
+/// `csrc/wz_tls.c` (CONTROL: the two makers are found, each by the writer it calls).
+#[test]
+fn only_the_making_of_an_identity_writes_der() {
+    assert_eq!(
+        channel_functions_calling("mbedtls_x509write_"),
+        std::collections::BTreeSet::from(["make_self_signed"]),
+        "CONTROL: the certificate a generated identity is self-signed in is written"
+    );
+    assert_eq!(
+        channel_functions_calling("mbedtls_pk_write_"),
+        std::collections::BTreeSet::from(["wz_tls_identity_make_der"]),
+        "CONTROL: a made identity's key is written for its owner's file"
+    );
+    assert!(channel_functions_calling("mbedtls_asn1_write_").is_empty());
 }
 
 /// ES256 by the library's PSA Crypto against signatures `ring` made: a genuine one verifies, and a
@@ -675,7 +797,8 @@ mod quic {
     }
 }
 
-/// Sessions of a pre-shared key (`psk`): TLS 1.2 and the one suite, the key the proof.
+/// Sessions of a pre-shared key (`psk`): TLS 1.3 with the ephemeral exchange beside the key, the
+/// key the proof.
 #[cfg(feature = "psk")]
 mod psk {
     use super::*;
@@ -724,11 +847,12 @@ mod psk {
         handshake_outcome(&mut c, &client_end, &mut s, &server_end)
     }
 
-    /// Two ends of one key and identity finish a TLS 1.2 handshake on the one suite, name no key
-    /// of a certificate, and carry data both ways. Turned red by a session left on TLS 1.3 or
-    /// offered another suite (`wz_tls_session_open_psk`), or one that asks for a certificate.
+    /// Two ends of one key and identity finish a TLS 1.3 handshake on the one suite, name no key
+    /// of a certificate, and carry data both ways. Turned red by a session left on TLS 1.2 or
+    /// offered another suite (`conf_psk`), or one that asks for a certificate.
+    #[cfg(not(feature = "psk-legacy-suite"))]
     #[test]
-    fn two_ends_of_one_key_finish_on_the_psk_suite_and_carry_data() {
+    fn two_ends_of_one_key_finish_on_tls13_and_carry_data() {
         let _library = library();
         let psk = Psk::new(&KEY, b"wz-node").expect("a key and its identity");
         let (to_server, to_client) = (Ring::default(), Ring::default());
@@ -746,7 +870,7 @@ mod psk {
         for end in [&client, &server] {
             assert_eq!(
                 end.suite().and_then(|s| s.to_str().ok()),
-                Some("TLS-PSK-WITH-AES-128-GCM-SHA256")
+                Some("TLS1-3-AES-128-GCM-SHA256")
             );
             assert_eq!(end.peer_zid(), Err(TlsError::NoPeerCertificate));
         }
@@ -776,6 +900,361 @@ mod psk {
         assert!(meet(&own, &other_key).is_err(), "another key");
         let other_name = Psk::new(&KEY, b"wz-other").unwrap();
         assert!(meet(&other_name, &own).is_err(), "another identity");
+    }
+
+    /// The generator of P-256, uncompressed (SEC 1, 2.3.3): a valid point for a hand-made key
+    /// share.
+    const P256_G: [u8; 65] = [
+        0x04, 0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4,
+        0x40, 0xf2, 0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8,
+        0x98, 0xc2, 0x96, 0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a,
+        0x7c, 0x0f, 0x9e, 0x16, 0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40,
+        0x68, 0x37, 0xbf, 0x51, 0xf5,
+    ];
+
+    /// The record of a TLS 1.3 ClientHello that offers the external key named `identity` (RFC 8446
+    /// section 4.2.11), its binder left as zeros: with `dhe` it offers psk_dhe_ke and a P-256
+    /// key share, without it psk_ke alone and no share.
+    fn psk_hello(identity: &[u8], dhe: bool) -> Vec<u8> {
+        fn extension(out: &mut Vec<u8>, kind: u16, data: &[u8]) {
+            out.extend_from_slice(&kind.to_be_bytes());
+            out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(data);
+        }
+        let mut extensions = Vec::new();
+        extension(&mut extensions, 43, &[2, 3, 4]);
+        extension(&mut extensions, 45, &[1, u8::from(dhe)]);
+        if dhe {
+            extension(&mut extensions, 10, &[0, 2, 0, 0x17]);
+            let mut share = std::vec![0, 69, 0, 0x17, 0, 65];
+            share.extend_from_slice(&P256_G);
+            extension(&mut extensions, 51, &share);
+        }
+        // The pre-shared key goes last: one identity, its ticket age 0, and one binder of 32
+        // bytes, the length of SHA-256.
+        let named = u16::try_from(identity.len()).unwrap();
+        let mut offered = Vec::new();
+        offered.extend_from_slice(&(named + 6).to_be_bytes());
+        offered.extend_from_slice(&named.to_be_bytes());
+        offered.extend_from_slice(identity);
+        offered.extend_from_slice(&[0; 4]);
+        offered.extend_from_slice(&[0, 33, 32]);
+        offered.extend_from_slice(&[0; 32]);
+        extension(&mut extensions, 41, &offered);
+
+        // legacy_version, random, no session id, TLS_AES_128_GCM_SHA256, null compression.
+        let mut body = std::vec![3, 3];
+        body.extend_from_slice(&[0x5a; 32]);
+        body.extend_from_slice(&[0, 0, 2, 0x13, 0x01, 1, 0]);
+        body.extend_from_slice(&u16::try_from(extensions.len()).unwrap().to_be_bytes());
+        body.extend_from_slice(&extensions);
+        let len = u32::try_from(body.len()).unwrap().to_be_bytes();
+        let mut record = std::vec![22, 3, 1];
+        record.extend_from_slice(&u16::try_from(body.len() + 4).unwrap().to_be_bytes());
+        record.extend_from_slice(&[1, len[1], len[2], len[3]]);
+        record.extend_from_slice(&body);
+        record
+    }
+
+    /// The description of the alert a server of [`KEY`] answers `hello` with, `None` when it
+    /// answers with anything but an alert or does not refuse it.
+    fn alert_for(hello: &[u8]) -> Option<u8> {
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let (to_server, to_client) = (Ring::default(), Ring::default());
+        to_server.bytes.borrow_mut().extend(hello);
+        let server_end = End {
+            out: &to_client,
+            inn: &to_server,
+        };
+        let mut server =
+            Session::<End<'_>>::open_psk(Role::Server, &psk).expect("a server session");
+        let refused = (0..4).any(|_| server.handshake(&server_end).is_err());
+        let sent: Vec<u8> = to_client.bytes.borrow().iter().copied().collect();
+        // An alert record: its type (21), version and length, then level and description.
+        (refused && sent.first() == Some(&21))
+            .then(|| sent.get(6).copied())
+            .flatten()
+    }
+
+    /// The alert a server answers a hello of a protocol version it does not speak with
+    /// (RFC 8446 section 6.2).
+    #[cfg(not(feature = "psk-legacy-suite"))]
+    const PROTOCOL_VERSION: u8 = 70;
+    /// The alert a server answers a hello with when it shares no suite with it (RFC 5246 section
+    /// 7.4.1.3).
+    #[cfg(feature = "psk-legacy-suite")]
+    const HANDSHAKE_FAILURE: u8 = 40;
+
+    /// The record of a TLS 1.2 ClientHello that offers the one suite of a key,
+    /// TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 5487), and one extension, extended_master_secret
+    /// (RFC 7627): the hello of a peer whose key is spoken on TLS 1.2 alone. A TLS 1.3 server
+    /// reads the extensions' length before it reads the version (`vendor/mbedtls/library/
+    /// ssl_tls13_server.c` @ `MBEDTLS_SSL_CHK_BUF_READ_PTR(p + 1, end, p[0] + 2);`), so a hello
+    /// without one is refused as malformed, not for its version.
+    fn tls12_psk_hello() -> Vec<u8> {
+        // legacy_version TLS 1.2, random, no session id, the one suite, null compression, then
+        // the extensions: extended_master_secret, empty.
+        let mut body = std::vec![3, 3];
+        body.extend_from_slice(&[0x5a; 32]);
+        body.extend_from_slice(&[0, 0, 2, 0x00, 0xa8, 1, 0]);
+        body.extend_from_slice(&[0, 4, 0, 0x17, 0, 0]);
+        let len = u32::try_from(body.len()).unwrap().to_be_bytes();
+        let mut record = std::vec![22, 3, 1];
+        record.extend_from_slice(&u16::try_from(body.len() + 4).unwrap().to_be_bytes());
+        record.extend_from_slice(&[1, len[1], len[2], len[3]]);
+        record.extend_from_slice(&body);
+        record
+    }
+
+    /// The suites the ClientHello record `hello` offers, in its order.
+    #[cfg(feature = "psk-legacy-suite")]
+    fn hello_suites(hello: &[u8]) -> Vec<u16> {
+        let byte = |at: usize| hello.get(at).copied().map(usize::from);
+        // The record's header, the handshake's, legacy_version and random, then the session id.
+        let mut at = 5 + 4 + 2 + 32;
+        at += 1 + byte(at).expect("a session id length");
+        let len = (byte(at).unwrap() << 8) | byte(at + 1).unwrap();
+        hello[at + 2..at + 2 + len]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_be_bytes(*pair))
+            .collect()
+    }
+
+    /// A server of the default refuses a hello of the key on TLS 1.2 for its version, so a peer
+    /// whose key is spoken on TLS 1.2 alone meets no end of the default; a hello on TLS 1.3 is
+    /// read to its binder (CONTROL). Turned red by a stream session of a key that takes TLS 1.2
+    /// (`conf_stream_psk`).
+    #[cfg(not(feature = "psk-legacy-suite"))]
+    #[test]
+    fn the_default_refuses_a_hello_of_the_key_on_tls12() {
+        const DECRYPT_ERROR: u8 = 51;
+        let _library = library();
+        assert_eq!(
+            alert_for(&psk_hello(b"wz-node", true)),
+            Some(DECRYPT_ERROR),
+            "CONTROL: TLS 1.3, read to its binder"
+        );
+        assert_eq!(alert_for(&tls12_psk_hello()), Some(PROTOCOL_VERSION));
+    }
+
+    /// Two ends of the legacy suite finish a TLS 1.2 handshake on its one suite, name no key of a
+    /// certificate, and carry data both ways. Turned red by a stream session of a key left on TLS
+    /// 1.3 in a build of the legacy suite (`conf_stream_psk`).
+    #[cfg(feature = "psk-legacy-suite")]
+    #[test]
+    fn two_ends_of_the_legacy_suite_finish_on_tls12_and_carry_data() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").expect("a key and its identity");
+        let (to_server, to_client) = (Ring::default(), Ring::default());
+        let client_end = End {
+            out: &to_server,
+            inn: &to_client,
+        };
+        let server_end = End {
+            out: &to_client,
+            inn: &to_server,
+        };
+        let mut client = Session::open_psk(Role::Client, &psk).expect("a client session");
+        let mut server = Session::open_psk(Role::Server, &psk).expect("a server session");
+        handshake(&mut client, &client_end, &mut server, &server_end);
+        for end in [&client, &server] {
+            assert_eq!(
+                end.suite().and_then(|s| s.to_str().ok()),
+                Some("TLS-PSK-WITH-AES-128-GCM-SHA256")
+            );
+            assert_eq!(end.peer_zid(), Err(TlsError::NoPeerCertificate));
+        }
+        assert_eq!(client.write(&client_end, b"there"), Ok(Step::Done(5)));
+        let mut buf = [0u8; 64];
+        assert_eq!(server.read(&server_end, &mut buf), Ok(Step::Done(5)));
+        assert_eq!(&buf[..5], b"there");
+        assert_eq!(server.write(&server_end, b"back"), Ok(Step::Done(4)));
+        assert_eq!(client.read(&client_end, &mut buf), Ok(Step::Done(4)));
+        assert_eq!(&buf[..4], b"back");
+        assert!(
+            meet(&psk, &Psk::new(b"fedcba9876543210", b"wz-node").unwrap()).is_err(),
+            "another key"
+        );
+    }
+
+    /// A client of the legacy suite offers TLS 1.2 alone, no supported_versions naming TLS 1.3,
+    /// and the one suite of a key and no suite of TLS 1.3. Turned red by a client of the legacy
+    /// suite that offers TLS 1.3 (`conf_tls12_psk` left out of `conf_stream_psk`).
+    #[cfg(feature = "psk-legacy-suite")]
+    #[test]
+    fn a_client_of_the_legacy_suite_offers_tls12_and_its_one_suite() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let (to_server, to_client) = (Ring::default(), Ring::default());
+        let client_end = End {
+            out: &to_server,
+            inn: &to_client,
+        };
+        let mut client =
+            Session::<End<'_>>::open_psk(Role::Client, &psk).expect("a client session");
+        assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
+        let hello: Vec<u8> = to_server.bytes.borrow().iter().copied().collect();
+        assert_eq!(hello.first(), Some(&22), "a handshake record");
+        assert_eq!(hello.get(9..11), Some(&[3, 3][..]), "TLS 1.2");
+        assert_eq!(hello_extension(&hello, 43), None, "no supported_versions");
+        let suites = hello_suites(&hello);
+        assert!(suites.contains(&0x00a8), "{suites:x?}");
+        assert!(suites.iter().all(|suite| suite >> 8 != 0x13), "{suites:x?}");
+    }
+
+    /// A server of the legacy suite shares no suite with a hello of the key on TLS 1.3 and
+    /// refuses it, so a peer of the default meets no end of the legacy suite; a hello of the key
+    /// on TLS 1.2 is taken on (CONTROL: no alert). Turned red by a build of the legacy suite whose
+    /// stream sessions still take TLS 1.3 (`conf_stream_psk`).
+    #[cfg(feature = "psk-legacy-suite")]
+    #[test]
+    fn the_legacy_suite_refuses_a_hello_of_the_key_on_tls13() {
+        let _library = library();
+        assert_eq!(alert_for(&tls12_psk_hello()), None, "CONTROL: TLS 1.2");
+        assert_eq!(
+            alert_for(&psk_hello(b"wz-node", true)),
+            Some(HANDSHAKE_FAILURE)
+        );
+    }
+
+    /// The data of extension `kind` in the ClientHello record `hello`, `None` when it has none.
+    fn hello_extension(hello: &[u8], kind: u16) -> Option<&[u8]> {
+        let byte = |at: usize| hello.get(at).copied().map(usize::from);
+        let pair = |at: usize| Some((byte(at)? << 8) | byte(at + 1)?);
+        // The record's header, the handshake's, legacy_version and random.
+        let mut at = 5 + 4 + 2 + 32;
+        at += 1 + byte(at)?;
+        at += 2 + pair(at)?;
+        at += 1 + byte(at)?;
+        let end = at + 2 + pair(at)?;
+        at += 2;
+        while at + 4 <= end {
+            let len = pair(at + 2)?;
+            if pair(at)? == usize::from(kind) {
+                return hello.get(at + 4..at + 4 + len);
+            }
+            at += 4 + len;
+        }
+        None
+    }
+
+    /// A client offers its key on TLS 1.3 alone, with an ephemeral exchange beside it and no other
+    /// mode: psk_dhe_ke, which gives the session forward secrecy (RFC 8446 section 4.2.9), and a
+    /// key share for it. Turned red by a client on TLS 1.2, whose hello has none of these
+    /// extensions, or one that offers psk_ke too.
+    #[cfg(not(feature = "psk-legacy-suite"))]
+    #[test]
+    fn a_client_offers_its_key_on_tls13_with_an_ephemeral_exchange_alone() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let (to_server, to_client) = (Ring::default(), Ring::default());
+        let client_end = End {
+            out: &to_server,
+            inn: &to_client,
+        };
+        let mut client =
+            Session::<End<'_>>::open_psk(Role::Client, &psk).expect("a client session");
+        assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
+        let hello: Vec<u8> = to_server.bytes.borrow().iter().copied().collect();
+        assert_eq!(hello.first(), Some(&22), "a handshake record");
+        assert_eq!(
+            hello_extension(&hello, 43),
+            Some(&[2, 3, 4][..]),
+            "supported_versions: TLS 1.3 alone"
+        );
+        assert_eq!(
+            hello_extension(&hello, 45),
+            Some(&[1, 1][..]),
+            "psk_key_exchange_modes: psk_dhe_ke alone"
+        );
+        assert!(hello_extension(&hello, 51).is_some(), "a key share");
+        assert!(hello_extension(&hello, 41).is_some(), "the key it offers");
+    }
+
+    /// A server takes the key only with an ephemeral exchange beside it. A hello that offers the
+    /// key alone (psk_ke) finds no mode the server may use and is refused for the extensions it
+    /// lacks before its binder is read; the same hello offering psk_dhe_ke with a key share is
+    /// read up to its binder, whose zeros it refuses (CONTROL: the identity matched and the mode
+    /// was taken). Turned red by a server on TLS 1.2 (another alert for both) or one that takes
+    /// psk_ke (decrypt_error for both).
+    #[cfg(not(feature = "psk-legacy-suite"))]
+    #[test]
+    fn a_hello_of_the_key_alone_is_refused_before_its_binder_is_read() {
+        const MISSING_EXTENSION: u8 = 109;
+        const DECRYPT_ERROR: u8 = 51;
+        let _library = library();
+        assert_eq!(
+            alert_for(&psk_hello(b"wz-node", true)),
+            Some(DECRYPT_ERROR),
+            "CONTROL: psk_dhe_ke, read to its binder"
+        );
+        assert_eq!(
+            alert_for(&psk_hello(b"wz-node", false)),
+            Some(MISSING_EXTENSION),
+            "psk_ke alone"
+        );
+    }
+
+    /// A build of keys without datagrams carries no TLS 1.2: the library it links defines none of
+    /// TLS 1.2's handshake, and defines TLS 1.3's (CONTROL: the index is read). Turned red by a
+    /// configuration that builds TLS 1.2 for the stream's keys (`MBEDTLS_SSL_PROTO_TLS1_2` under
+    /// `WZ_TLS_PSK` alone, `config/wz_tls_mbedtls_config.h`).
+    #[cfg(all(
+        feature = "vendored",
+        not(feature = "dtls"),
+        not(feature = "psk-legacy-suite")
+    ))]
+    #[test]
+    fn a_build_of_keys_without_datagrams_carries_no_tls12() {
+        let dir = std::path::Path::new(env!("WZ_TLS_LIBRARY_DIR"));
+        let library = ["libmbedtls.a", "mbedtls.lib"]
+            .iter()
+            .map(|file| dir.join(file))
+            .find(|path| path.is_file())
+            .expect("the TLS library is installed");
+        let archive = std::fs::read(&library).expect("the installed library is readable");
+        for tls13 in [
+            "mbedtls_ssl_tls13_handshake_client_step",
+            "mbedtls_ssl_tls13_handshake_server_step",
+        ] {
+            assert!(
+                wz_cdylib_build::archive_defines(&archive, tls13),
+                "CONTROL: {tls13}"
+            );
+        }
+        for tls12 in [
+            "mbedtls_ssl_handshake_client_step",
+            "mbedtls_ssl_handshake_server_step",
+            "mbedtls_ssl_tls12_write_client_hello_exts",
+            "mbedtls_ssl_derive_keys",
+            "mbedtls_ssl_tls12_get_preferred_hash_for_sig_alg",
+        ] {
+            assert!(
+                !wz_cdylib_build::archive_defines(&archive, tls12),
+                "{tls12}"
+            );
+        }
+    }
+
+    /// A key a build states, made when the test compiles, is the key `Psk::new` makes of the same
+    /// bytes and identity: a handshake between the two finishes. Turned red by a stated key that
+    /// keeps other bytes or another identity (`Psk::stated`, `Psk::filled`).
+    #[test]
+    fn a_key_a_build_states_is_the_key_made_at_run_time() {
+        static STATED: Psk = Psk::stated(&KEY, b"wz-node");
+        let _library = library();
+        assert_eq!(STATED.identity(), b"wz-node");
+        assert_eq!(meet(&STATED, &Psk::new(&KEY, b"wz-node").unwrap()), Ok(()));
+    }
+
+    /// A key a build states that `Psk::new` would refuse (here an empty one) is refused where it
+    /// is made. Turned red by a stated key that skips the bounds (`Psk::stated`).
+    #[test]
+    #[should_panic(expected = "a pre-shared key or its identity is empty")]
+    fn a_key_a_build_states_that_new_refuses_stops_it() {
+        let _ = Psk::stated(&[], b"wz-node");
     }
 
     /// A key or an identity of no bytes, or past its buffer, makes no value; one at its buffer's
@@ -961,7 +1440,7 @@ mod dtls {
     /// No datagram either end sends, handshake or data, is longer than the link's MTU, a record
     /// carries the MTU less its 37 bytes of header, explicit nonce and tag, and a write one byte
     /// longer is refused whole. Turned red by a session that sets no MTU (`mbedtls_ssl_set_mtu`
-    /// in `wz_tls_dtls_open_psk`), whose records then reach the send buffer's 1,500.
+    /// in `datagrams_ready`), whose records then reach the send buffer's 1,500.
     #[test]
     fn every_datagram_fits_the_mtu_and_a_longer_write_is_refused_whole() {
         let _library = library();
@@ -1050,7 +1529,7 @@ mod dtls {
     }
 
     /// A server is opened only with an address of 1 to `DTLS_PEER_MAX` bytes to bind its cookies
-    /// to. Turned red by the open's bound (`wz_tls_dtls_open_psk`).
+    /// to. Turned red by the open's bound (`opening_refused`).
     #[test]
     fn a_server_of_no_address_or_one_past_its_bound_is_refused() {
         let _library = library();

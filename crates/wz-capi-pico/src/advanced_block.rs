@@ -37,7 +37,7 @@ use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::sample::{EncodingRef, SampleKind};
+use wz_session_core::sample::SampleKind;
 use wz_session_core::session_init_params::OutboundKeyGate;
 
 use crate::advanced::AdvPubState;
@@ -201,7 +201,8 @@ struct Cache {
     queryable: PlainQueryable,
     store: CacheIn,
     /// The publisher's key as a cached sample holds it, asked once at the declaration so a put
-    /// makes nothing to hold the key with.
+    /// makes nothing to hold the key with: a key placed, as the samples lie in the session's own
+    /// memory (`crate::keyexpr::PlacedKey`).
     key: Option<Retained>,
     /// Whether the cache kept a sample: a key no sample took goes with the publisher, as
     /// zenoh-pico's does, and one a sample took goes after the cache.
@@ -232,7 +233,8 @@ impl KeptCounter {
 /// The publisher a heartbeat is sent on, retracted when the heartbeat's job lets go of its place
 /// ([`beacon_let_go`]), after the job's last run.
 struct Beacon {
-    engine: EngineHold,
+    /// The session's engine, reached as everything in the place reaches it: uncounted.
+    engine: crate::session::EngineUnder,
     publisher: PlainPublisher,
     sporadic: bool,
     /// The counter's value when the last beacon was sent; 0 before any.
@@ -260,11 +262,17 @@ impl AdvPubKept {
         ) else {
             return false;
         };
+        // Sent under a hold of the session taken for the send, as every send of a closure is:
+        // none once the session closed or its last holder let go, and then nothing is sent.
+        // SAFETY: the engine stands while the place the beacon lies in does (`Beacon::engine`).
+        let Some(engine) = (unsafe { EngineHold::hold_at(beacon.engine.as_ptr()) }) else {
+            return false;
+        };
         let mut options = beacon_options();
         // A failed send is not the job's end: the next run sends again.
         let _ = beacon
             .publisher
-            .publish(&beacon.engine, &payload, Some(&mut options));
+            .publish(&engine, &payload, Some(&mut options));
         beacon.sent.store(next, Ordering::Relaxed);
         true
     }
@@ -378,7 +386,7 @@ pub(crate) struct AdvPubKept {
     /// stands and kept until the place goes back, since a query on its way reads it after the
     /// publisher is retracted. It holds the key's text alone: the declaration goes with the key
     /// the block holds, in zenoh-pico's order ([`Block::retract`]).
-    key: Option<crate::keyexpr::DeclaredKeyexpr>,
+    key: Option<crate::keyexpr::PlacedKey>,
     /// Whether the cache's answer reads a query's `_time` range with zenoh's whole grammar
     /// ([`BlockOptions::time_grammar`]).
     time_grammar: bool,
@@ -544,7 +552,7 @@ unsafe fn declare_cache_queryable(
     let sink = unsafe {
         let kept = crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
         (*kept).cache = Some(cache);
-        (*kept).key = Some(sample_key);
+        (*kept).key = Some(crate::keyexpr::PlacedKey::of(sample_key));
         (*kept).time_grammar = options.time_grammar;
         let _parted =
             crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
@@ -607,8 +615,7 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
         )
     };
     // Written before the queryable stood, so a query finds them.
-    let (Some(cache), Some(key)) = (cache, key.map(crate::keyexpr::DeclaredKeyexpr::literal))
-    else {
+    let (Some(cache), Some(key)) = (cache, key.map(crate::keyexpr::PlacedKey::literal)) else {
         return;
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
@@ -813,7 +820,11 @@ impl Block {
             self.cache = Some(Cache {
                 queryable,
                 store,
-                key: key.map(|key| Retained::new(Arc::new(key))),
+                // SAFETY: the key lies in the cache, in the place and the session's memory its
+                // samples lie in, which the publisher's retraction lets go of.
+                key: key.map(|key| {
+                    Retained::new(Arc::new(unsafe { crate::keyexpr::PlacedKey::of(key) }))
+                }),
                 key_cached: AtomicBool::new(false),
                 #[cfg(feature = "advanced-lent-storage")]
                 back: cache.made.take().and_then(|made| made.back),
@@ -869,10 +880,11 @@ impl Block {
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
         // back, once, after the last run, and the beacon's atomics and publisher may be used from
-        // any thread.
+        // any thread; the beacon lies in the place, which its owner, or the engine's last holder,
+        // retires before the engine goes.
         let tick = unsafe {
             (*kept).beacon = Some(Beacon {
-                engine: EngineHold::clone(session.engine),
+                engine: crate::session::under(session.engine),
                 publisher: beacon,
                 sporadic,
                 sent: AtomicU32::new(0),
@@ -897,75 +909,6 @@ impl Block {
         Ok(())
     }
 
-    /// Publish one sample of `kind` through `publisher` on `engine`, its session, by the one put
-    /// body every host's advanced publisher takes ([`publish_sample`]): the plain publisher's
-    /// `publish` with the block's stamps, the time ordered by the session's times, and the sample
-    /// kept in the cache's rows.
-    ///
-    /// Answers what the plain publisher's door answered where the sample reached it, as zenoh-pico's
-    /// advanced put returns its plain one's
-    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
-    /// `return _z_publisher_put_impl(z_publisher_loan(&pub->_publisher), payload, &opt.put_options, pub->_cache);`):
-    /// `Z_OK` when the write filter held the sample back as well as when it went out, and a refusal
-    /// by its own cause, a closed session, a link that is not up, a link with no room or a message
-    /// none could carry. A sample refused before it was sent answers [`unsent_code`].
-    // Out of line: the put and the delete are one body, as zenoh-pico's are one
-    // `_z_publisher_put_impl`; inlined, each door carried a copy of the stamps and the retention.
-    #[inline(never)]
-    pub(crate) fn publish(
-        &self,
-        publisher: &PlainPublisher,
-        engine: &EngineHold,
-        payload: &[u8],
-        encoding: Option<EncodingRef<'_>>,
-        attachment: Option<&[u8]>,
-        kind: SampleKind,
-    ) -> ZResult {
-        let options = AdvancedPutOptions::lent(encoding, attachment);
-        let zid = engine.session_zid();
-        let clock = self.clock.view(EngineHold::as_ref(engine));
-        let mut wire = PublishOptions::put();
-        pico_publish(&mut wire);
-        let mut sent = Z_OK;
-        let published = publish_sample(
-            &OnePut {
-                keyexpr: publisher.keyexpr(engine),
-                payload: SamplePayload::Bytes(payload),
-                options,
-                kind,
-            },
-            SampleStamps {
-                zid: zid.as_slice(),
-                eid: publisher.entity_id(engine),
-                counter: self.next.as_ref().map(KeptCounter::get),
-                order: NUMBER_ORDER,
-            },
-            self.cache.as_ref().map(|cache| &cache.store),
-            || self.time.history_stamp(clock),
-            &mut wire,
-            |options| {
-                sent = publisher.publish(engine, payload, Some(options));
-                // Whatever the cause, which `sent` keeps: nothing went out, so nothing is kept.
-                if sent == Z_OK {
-                    Ok(payload.len())
-                } else {
-                    Err(PublishError::TransportUnavailable)
-                }
-            },
-        );
-        if let Err(refused) = published {
-            return if sent == Z_OK {
-                unsent_code(refused)
-            } else {
-                sent
-            };
-        }
-        if let Some(cache) = &self.cache {
-            cache.key_cached.store(true, Ordering::Relaxed);
-        }
-        Z_OK
-    }
-
     /// Retract `publisher` and everything the block declared on `engine`, their session, in
     /// zenoh-pico's order (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
     /// `z_result_t _ze_undeclare_advanced_publisher_clear(_ze_advanced_publisher_t *pub) {`): the
@@ -974,7 +917,7 @@ impl Block {
     /// undeclare and for a declaration refused part way.
     // Out of line: the undeclare and a refused declaration call this one body.
     #[inline(never)]
-    pub(crate) fn retract(&mut self, publisher: &PlainPublisher, engine: &EngineHold) {
+    pub(crate) fn retract(&mut self, publisher: &PlainPublisher, engine: &crate::session::Engine) {
         publisher.retract(engine);
         // A key no sample took goes with the publisher.
         if let Some(cache) = &mut self.cache {
@@ -1014,6 +957,91 @@ impl Block {
     pub(crate) fn has_job(&self) -> bool {
         self.ticker.is_some()
     }
+}
+
+/// Publish one sample of `kind` through the advanced publisher `pub_`: the plain write's send for
+/// an advanced publisher ([`crate::pubsub::write_family`]), its block's cache and stamps handed in,
+/// as zenoh-pico's advanced put is its plain put with its cache handed in
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `return _z_publisher_put_impl(z_publisher_loan(&pub->_publisher), payload, &opt.put_options, pub->_cache);`).
+/// The one put body every host's advanced publisher takes ([`publish_sample`]) stamps the sample,
+/// its time ordered by the session's times, sends it through the plain publisher's `publish` and
+/// keeps it in the cache's rows.
+///
+/// Answers what the plain publisher's door answered where the sample reached it: `Z_OK` when the
+/// write filter held the sample back as well as when it went out, and a refusal by its own cause,
+/// a closed session, a link that is not up, a link with no room or a message none could carry. A
+/// sample refused before it was sent answers [`unsent_code`]; a null publisher `Z_ERR_NULL`, one
+/// whose session closed, or went, which retired it, `Z_ERR_SESSION_CLOSED`, as zenoh-pico's put
+/// answers a publisher it reaches no open session by
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `_z_session_rc_t sess_rc = _z_session_weak_upgrade_if_open(&publisher->_zn);`).
+///
+/// # Safety
+/// `pub_` must be null or a live loaned advanced publisher.
+// Out of line: the put and the delete are one body, as zenoh-pico's are one
+// `_z_publisher_put_impl`.
+#[inline(never)]
+pub(crate) unsafe fn send_on_advanced(
+    pub_: *const crate::advanced::ze_loaned_advanced_publisher_t,
+    kind: SampleKind,
+    payload: &[u8],
+    options: AdvancedPutOptions<'_>,
+) -> ZResult {
+    // The block holds its session weakly: the engine is held for the send, and a publisher whose
+    // session went finds its state retired with it.
+    let (state, held) = match crate::advanced::reach_block::<AdvPubState>(pub_.cast()) {
+        crate::advanced::Reached::Vacant => {
+            return crate::abi::vacant_code(pub_, crate::result::Z_ERR_SESSION_CLOSED)
+        }
+        crate::advanced::Reached::Gone => return crate::result::Z_ERR_SESSION_CLOSED,
+        crate::advanced::Reached::Live(state, engine) => (state, engine),
+    };
+    let engine = &held;
+    // SAFETY: the engine held keeps the state's place standing for the send.
+    let AdvPubState { publisher, block } = unsafe { &*state };
+    let zid = engine.session_zid();
+    let clock = block.clock.view(EngineHold::as_ref(engine));
+    let mut wire = PublishOptions::put();
+    pico_publish(&mut wire);
+    let mut sent = Z_OK;
+    let published = publish_sample(
+        &OnePut {
+            keyexpr: publisher.keyexpr(engine),
+            payload: SamplePayload::Bytes(payload),
+            options,
+            kind,
+        },
+        SampleStamps {
+            zid: zid.as_slice(),
+            eid: publisher.entity_id(engine),
+            counter: block.next.as_ref().map(KeptCounter::get),
+            order: NUMBER_ORDER,
+        },
+        block.cache.as_ref().map(|cache| &cache.store),
+        || block.time.history_stamp(clock),
+        &mut wire,
+        |options| {
+            sent = publisher.publish(engine, payload, Some(options));
+            // Whatever the cause, which `sent` keeps: nothing went out, so nothing is kept.
+            if sent == Z_OK {
+                Ok(payload.len())
+            } else {
+                Err(PublishError::TransportUnavailable)
+            }
+        },
+    );
+    if let Err(refused) = published {
+        return if sent == Z_OK {
+            unsent_code(refused)
+        } else {
+            sent
+        };
+    }
+    if let Some(cache) = &block.cache {
+        cache.key_cached.store(true, Ordering::Relaxed);
+    }
+    Z_OK
 }
 
 /// Run the heartbeat's job of the advanced publisher whose state is at `state` once, as the engine
@@ -1435,7 +1463,8 @@ mod tests {
             .expect("the beacon's publisher");
             let kept = AdvPubKept {
                 beacon: Some(Beacon {
-                    engine: EngineHold::clone(pico.engine),
+                    // SAFETY: the beacon goes at the end of this turn, before the session does.
+                    engine: unsafe { crate::session::under(pico.engine) },
                     publisher,
                     sporadic,
                     sent: AtomicU32::new(0),

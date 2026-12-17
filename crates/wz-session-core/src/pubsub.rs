@@ -4679,11 +4679,7 @@ impl<P: Storage> SubscriberPeer<P> {
 
     /// Every alias the peer declared, by its key in the alias table
     /// ([`crate::wire_id::sender_peer_key`]), with the whole key it names, in no stated order.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "storage-profile"
-    ))]
+    #[cfg(all(feature = "declare-relay", feature = "storage-profile"))]
     pub(crate) fn alias_entries<'a>(
         &'a self,
         keys: &'a P::Keys,
@@ -4696,11 +4692,7 @@ impl<P: Storage> SubscriberPeer<P> {
 
     /// Forget the aliases the peer declared, and nothing else of the side: what names our side,
     /// the peer's interests and its class stay.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "storage-profile"
-    ))]
+    #[cfg(all(feature = "declare-relay", feature = "storage-profile"))]
     pub(crate) fn forget_aliases(&mut self, keys: &P::Keys) {
         self.naming.reset_aliases(keys);
     }
@@ -4708,8 +4700,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// Every subscriber Interest of the peer's the side keeps the FUTURE half of, as
     /// `(interest id, key, aggregate)`, in no stated order: `None` for one that named no key.
     #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
+        feature = "declare-relay",
         feature = "storage-profile",
         feature = "declare-subscriber",
         feature = "interest-future"
@@ -7357,13 +7348,7 @@ mod tests {
                 .encode_to_vec();
             let view = wz_codecs::request::RequestView::decode(&mut SceCursor::new(&wire))
                 .expect("the record decodes");
-            let read = RequestRead {
-                // A build that reads no Query keeps nothing of a Request's body.
-                #[cfg(all(feature = "request-query", feature = "storage-profile"))]
-                exts: crate::network_message::RequestExts::walked(&view),
-                view,
-                wire: &wire,
-            };
+            let read = RequestRead { view, wire: &wire };
             let owned = Publication::Request(&read)
                 .owned()
                 .expect("a publication's Request projects to its Push");
@@ -8312,15 +8297,10 @@ mod tests {
         );
         let most = u16::try_from(crate::caps::MAX_MEMBER_KEYEXPRS).expect("the bound fits an id");
         let mut declare = |id: u16| {
-            let wire = crate::declare_build::build_declare_kexpr(
-                crate::policy::DeclareQosExt::Stamped,
-                id,
-                "theirs/more",
-            )
-            .expect("a keyexpr")
-            .try_as_borrowed()
-            .expect("a borrowed view")
-            .encode_to_vec();
+            let wire = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), "theirs/more")))
+                .try_as_borrowed()
+                .expect("a borrowed view")
+                .encode_to_vec();
             let declare = wz_codecs::declare::DeclareView::decode(
                 &mut sce_forge_runtime::codec::SceCursor::new(&wire),
             )

@@ -446,6 +446,24 @@ fn main() {
     }
 
     build_profiles();
+    feature_bits();
+}
+
+/// The bit each capability has in a snapshot's `features` word (`feature_bits_generated` of
+/// `src/lib.rs`), made from the declaration into the output directory, so that no tree holds a
+/// copy two lanes that move the declaration would both write. A declaration the word cannot be
+/// made of stops the build, naming why.
+fn feature_bits() {
+    let crate_dir =
+        std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
+    let declaration = crate_dir.join("../../deploy/wz-config.toml");
+    if let Err(why) = wz_decl_build::emit_feature_bits(&declaration, &out_dir) {
+        panic!(
+            "the features word of {} is refused: {why}",
+            declaration.display()
+        );
+    }
 }
 
 /// The profiles the build declares (`src/profile_table.rs`): the `[[profile]]` rows of what

@@ -6,4 +6,4 @@ families = ["read-turn", "peers", "lease", "rest"]
 cases = ["pico-peer-coop"]
 owner = "l3-readturn-1215"
 estimate = [9000, 15000]
-deletes = ["Session::session_turn", "PumpRows::hold_face", "PumpRows::any_awake", "Session::walk_dues", "AddedFaces::dial_besides", "DirectFace::step_look", "DirectFace::begin_look"]
+deletes = ["Session::session_turn", "PumpRows::hold_face", "PumpRows::any_awake", "Session::walk_dues", "AddedFaces::dial_besides", "Session::walk", "DirectFace::step_look", "DirectFace::begin_look"]

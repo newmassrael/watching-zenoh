@@ -844,6 +844,99 @@ mod tests {
         std::assert_eq!(socket.try_recv().expect("via B").data.as_slice(), b"via-b");
     }
 
+    /// The names lwIP gives the netifs that hold `address`, every netif's for the unspecified
+    /// one, in its list's order.
+    fn netifs_holding(address: [u8; 4]) -> Vec<alloc::string::String> {
+        let mut named = Vec::new();
+        std::assert!(crate::netif_names_of(
+            crate::ipv4_addr_from_octets(address),
+            &mut |name: &str| named.push(alloc::string::String::from(name)),
+        ));
+        named
+    }
+
+    /// A socket bound out of a netif by its name, as a dial whose endpoint names an interface
+    /// binds (zenoh-pico's lwIP open), holds that netif's address at the port it held: of a
+    /// datagram on each cable, only the one to the named netif's address reaches it, and its
+    /// multicast leaves by the named netif's cable. Turned red by a bind left on every address
+    /// (both datagrams reach it), or that sets no multicast netif (the group send leaves by the
+    /// loop netif the harness routes multicast over, on neither cable).
+    #[test]
+    fn a_socket_bound_out_of_a_netif_takes_its_address_and_multicasts_by_it() {
+        let (_serial, link) = crate::lwip_test_link();
+        let (mut a, out_a, in_a) = node_on(&link, NET_A, [0, 0, 0, 0]);
+        let (mut b, out_b, in_b) = node_on(&link, NET_B, [0, 0, 0, 0]);
+        let named = netifs_holding(NET_B.node_ip);
+        let [name] = named.as_slice() else {
+            std::panic!("one netif holds B's address: {named:?}");
+        };
+        let mut socket = bind_session_rx(&link, 7613).expect("bind");
+        std::assert_eq!(
+            socket.bind_to_netif(name),
+            Ok(crate::ipv4_addr_from_octets(NET_B.node_ip))
+        );
+        std::assert_eq!(socket.local_port(), 7613, "at the port it held");
+
+        in_a.borrow_mut()
+            .push_back(udp_frame_on(NET_A, 7611, 7613, b"via-a"));
+        a.poll();
+        std::assert!(socket.try_recv().is_none(), "not on A's address");
+        in_b.borrow_mut()
+            .push_back(udp_frame_on(NET_B, 7611, 7613, b"via-b"));
+        b.poll();
+        std::assert_eq!(socket.try_recv().expect("via B").data.as_slice(), b"via-b");
+
+        out_a.borrow_mut().clear();
+        out_b.borrow_mut().clear();
+        socket
+            .send_to(
+                crate::rx_sockets::SESSION_MULTICAST_GROUP_DEFAULT,
+                7446,
+                b"group",
+            )
+            .expect("send");
+        std::assert!(
+            out_b
+                .borrow()
+                .iter()
+                .any(|f| udp_of(f) == Some((7446, &b"group"[..]))),
+            "the group send left on B"
+        );
+        std::assert!(out_a.borrow().is_empty(), "and nothing on A");
+    }
+
+    /// A netif that holds no IPv4 address yet is not bound out of, as zenoh-pico refuses it as
+    /// not ready, and the socket stays where it was bound; the netif that holds one (the CONTROL)
+    /// is. Turned red by a bind to the unspecified address of a netif that has none.
+    #[test]
+    fn a_netif_with_no_address_is_not_bound_out_of() {
+        let (_serial, link) = crate::lwip_test_link();
+        let unaddressed = Net {
+            node_ip: [0, 0, 0, 0],
+            ..NET_A
+        };
+        let (_a, _, _) = node_on(&link, unaddressed, [0, 0, 0, 0]);
+        let (_b, _, _) = node_on(&link, NET_B, [0, 0, 0, 0]);
+        let addressed = netifs_holding(NET_B.node_ip);
+        let every = netifs_holding([0, 0, 0, 0]);
+        let Some(name) = every
+            .iter()
+            .find(|name| name.starts_with("en") && !addressed.contains(name))
+        else {
+            std::panic!("an Ethernet netif with no address among {every:?}");
+        };
+        let mut socket = bind_session_rx(&link, 7614).expect("bind");
+        std::assert_eq!(
+            socket.bind_to_netif(name),
+            Err(crate::LinkError::NoInterface)
+        );
+        std::assert_eq!(socket.local_port(), 7614, "left as bound");
+        std::assert_eq!(
+            socket.bind_to_netif(&addressed[0]),
+            Ok(crate::ipv4_addr_from_octets(NET_B.node_ip))
+        );
+    }
+
     // ---- ARCHITECTURE section 9.1: the MAC reads lwIP's pbuf chain in place -----
 
     /// One frame the MAC was handed in pieces.

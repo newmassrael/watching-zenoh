@@ -269,7 +269,7 @@
         "wz-capi-coop::engine::direct::Claims",
         "wz-capi-coop::engine::direct::Returning",
         "wz-capi-coop::engine::direct::kept::KeptWaits",
-        "wz-capi-coop::engine::direct::RefusedFinals",
+        "wz-capi-coop::engine::owed::OwesMark.refused",
         "wz-capi-coop::engine::EngineParts.taken",
         "wz-capi-coop::engine::push::repeats",
         "wz-capi-coop::engine::path_tasks"
@@ -286,6 +286,7 @@
       "modules": [
         "wz-runtime-coop::faces::wait::IdleWait",
         "wz-runtime-coop::faces::wait::WaitRoom",
+        "wz-runtime-coop::faces::wait::FacesWaited",
         "wz-capi-coop::engine::LinkRooms",
         "wz-capi-coop::engine::room_wait",
         "wz-runtime-posix::windows::posted",
@@ -324,7 +325,7 @@
         "wz-runtime-coop::once_rows",
         "wz-capi-coop::engine::reach::RowPlaces",
         "wz-capi-coop::engine::reach::EngineRows",
-        "wz-capi-coop::engine::open::OpenHold",
+        "wz-capi-coop::engine::open::Lent",
         "wz-capi-coop::held_memory"
       ],
       "basis": {
@@ -542,7 +543,6 @@
         "wz-capi-pico::link_table",
         "wz-capi-pico::message_catalog",
         "wz-capi-pico::scout",
-        "wz-capi-pico::session::OpenRequest",
         "wz-capi-pico::session::OpenReading",
         "wz-capi-pico::session::PresetOpen",
         "wz-capi-pico::session::PRESET_REGIONS",
@@ -733,8 +733,7 @@
       "fact": "queries",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
       "sites": [
-        "StatePlaces.held_finals",
-        "StatePlaces.kept_answers"
+        "StatePlaces.held_finals"
       ]
     },
     {

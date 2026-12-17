@@ -487,11 +487,10 @@ and the composite lets go of them by dropping them. They keep a count each, in
 declared (a method of `AdvancedPublisherPlane` the composite calls), a change of a contract the
 Rust ABIs share; it is not made here, and the api case's figure of the row is smaller by them.
 
-Held by `pubsub::tests::each_entity_reaches_its_engine_through_its_places_one_count` (through the C
-doors: a publisher's declaration adds its place's one count and its matching listener one more,
-each undeclaration gives its count back, and the querier, the token and the queryable each hold
-one while declared and none after); turned red by a state or a write filter that holds the engine
-again, or an undeclaration that leaves its place standing. F1's test, `write_filter::tests` and
+Held by `pubsub::tests::no_entity_counts_its_engine` (through the C doors: a publisher, its
+matching listener, a querier, a token and a queryable each hold their session's engine weakly, as
+zenoh-pico's entities hold their session, so no declaration adds a count and no undeclaration
+takes one); turned red by a state, a handle or a write filter that counts the engine again. F1's test, `write_filter::tests` and
 `matching::tests::a_listeners_place_stands_while_its_filter_holds_it` are kept.
 
 Expected, unmeasured: client and peer -60 to -150 (the publisher's retain at the declaration, the

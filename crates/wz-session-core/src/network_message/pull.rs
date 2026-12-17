@@ -153,9 +153,12 @@ fn lend_next<'f, E: EachRecord<'f>>(
         #[cfg(feature = "rx-control")]
         wire_const::N_MID_OAM => lend_view::<wz_codecs::oam::OamView<'f>, E>(rules, cursor, each),
         _ => {
+            let bytes = cursor.remaining();
             cursor
-                .advance(cursor.remaining())
+                .advance(bytes)
                 .map_err(crate::parse_error::InboundParseError::Codec)?;
+            #[cfg(feature = "log")]
+            each.leave_undecoded(crate::dropped::Undecoded { kind: mid, bytes });
             each.take_record(WalkedRecord::Skipped)
         }
     }
@@ -261,7 +264,7 @@ fn lend_where_read<'f, V>(
     rules: crate::ext_admit::ChainRules,
     envelope: crate::ext_admit::NetworkEnvelope,
     cursor: &mut SceCursor<'f>,
-    read: impl FnOnce(&mut SceReader<'f>, &mut crate::ext_admit::ChainAdmission<'_, 'f>) -> V,
+    read: impl FnOnce(&mut SceReader<'f>, &mut crate::ext_admit::ChainAdmission<'f>) -> V,
     hand: impl FnOnce(&mut V) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};
@@ -356,7 +359,7 @@ impl<'f> LentView<'f> for wz_codecs::response_final::ResponseFinalView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::ResponseFinal,
             cursor,
-            |reader, hook| Self::read_with(reader, hook),
+            Self::read_with,
             hand,
         )
     }
@@ -381,7 +384,7 @@ impl<'f> LentView<'f> for wz_codecs::declare::DeclareView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Declare,
             cursor,
-            |reader, hook| Self::read_with(reader, hook),
+            Self::read_with,
             hand,
         )
     }
@@ -421,7 +424,7 @@ impl<'f> LentView<'f> for wz_codecs::interest::InterestView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Interest,
             cursor,
-            |reader, hook| Self::read_with(reader, hook),
+            Self::read_with,
             hand,
         )
     }
@@ -447,7 +450,7 @@ impl<'f> LentView<'f> for wz_codecs::oam::OamView<'f> {
             rules,
             crate::ext_admit::NetworkEnvelope::Oam,
             cursor,
-            |reader, hook| Self::read_with(reader, hook),
+            Self::read_with,
             hand,
         )
     }

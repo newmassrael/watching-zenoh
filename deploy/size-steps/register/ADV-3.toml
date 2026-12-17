@@ -1,0 +1,10 @@
+title = "the advanced put is the plain put with its cache handed in"
+design = "docs/size/steps/adv-doors.md"
+section = "4.4"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "e2e-core-c-1215"
+estimate = [400, 700]
+deletes = ["Block::publish", "ze_advanced_publisher_put", "ze_advanced_publisher_delete"]
+after = ["ADV-1"]
+change = "Id575c0e6e126567c1e2f2d6a65113e4b42c4e199"

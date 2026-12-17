@@ -26,7 +26,7 @@ use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
-use wz_session_core::session_actions::{LinkState, SessionCore, SessionLinkActions};
+use wz_session_core::session_actions::{LinkState, MadeIn, SessionCore, SessionLinkActions};
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
@@ -43,11 +43,13 @@ use wz_session_core::transport_mode::SessionOffer;
 use super::LinkCalls;
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
-use crate::dial::Begun;
+use crate::dial::BegunDial;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
+#[cfg(feature = "listen")]
+use crate::faces::FoundPorts;
 use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
-use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
+use crate::link_cells::{CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{
@@ -56,10 +58,11 @@ use crate::reassembly_rx::{
 #[cfg(feature = "group")]
 use crate::session_drive::LinkWait;
 use crate::session_drive::{
-    place_session_with_router, DynLink, LinkReadiness, OpenedLink, PumpFields, SessionDatagramLink,
-    SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump, WaitOn,
+    place_record_with_router, DynLink, LinkBody, LinkReadiness, LinkRecord, MadeHold, PlacedBody,
+    PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
+    WaitOn,
 };
-use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
+use crate::session_runtime::{CoopActions, EntropyCount, SessionEntropy, SessionHandle};
 use crate::stream_link::DialPeer;
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
@@ -67,7 +70,8 @@ use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::reassembly_dispatch::ChainPeers;
-use wz_session_core::row_link::RowGate;
+use wz_session_core::row_link::{RowGate, RowPlace};
+use wz_session_core::runtime_cell::WordCell;
 #[cfg(feature = "listen-host-names")]
 use wz_session_core::transport_refusal::DialRefused;
 #[cfg(any(feature = "group", feature = "listen"))]
@@ -96,10 +100,10 @@ type LinkPlaceOf<T> = <LinkRuntime<T> as SessionRuntime>::LinkPlace;
 pub type LinkFields<T, P> =
     PumpFields<<T as TransportFaces>::Clock, P, SinkOf<T>, <T as TransportFaces>::Lock>;
 
-/// The session of a link over the transport of `T` whose pump its owner holds and steps itself
-/// ([`TransportState::place_link`]): it stages its fragments in what the engine names
-/// ([`TransportFaces::LinkStage`]).
-pub type LinkPump<T, P> = SessionPump<
+/// The record of a link over the transport of `T` its owner holds in its row and steps itself
+/// ([`TransportState::place_link`]), with no loop and no runtime of its own: it stages its
+/// fragments in what the engine names ([`TransportFaces::LinkStage`]).
+pub type LinkRecordOf<T, P> = LinkRecord<
     <T as TransportFaces>::Clock,
     P,
     SinkOf<T>,
@@ -117,7 +121,7 @@ type LinkTime<T> = CoopTime<<T as TransportFaces>::Clock>;
 /// A connection taken from a port the session listens on: its link, the endpoint the port is
 /// stated for, and the port's row in the list the session listens on.
 #[cfg(feature = "listen")]
-pub type AcceptedOf<T> = (OpenedOf<T>, Option<DialEndpoint>, usize);
+pub type AcceptedOf<T> = (MadeOf<T>, Option<DialEndpoint>, usize);
 
 /// What a face's row keeps of the session of a link over the transport of `T` it places itself
 /// ([`PumpPlace::session`]).
@@ -148,8 +152,8 @@ pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     _pinned: core::marker::PhantomPinned,
 }
 
-/// The owner of a link over the network of `T`, as its stack hands it to the session's sink.
-type OwnerOf<T> = CellOwner<SinkOf<T>, CountOf<T>>;
+/// A link over the network of `T` written in the place its owner keeps it in, owned there.
+pub type PlacedOf<T> = PlacedBody<BodyOf<T>, CountOf<T>>;
 
 /// How the handles on the parts of a link over the transport of `T` are counted: as the lock kind
 /// of the values its session is lent counts them (`LockKind::LinkCount`).
@@ -256,8 +260,16 @@ impl TransportRouter for () {
 #[cfg(feature = "group")]
 pub type GroupOf<T> = <T as TransportFaces>::Group;
 
-/// A dial under way over the network of `T`.
-type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
+/// A dial begun over the network of `T`: its link made at once, owned as the face's record owns
+/// it, or the dial under way.
+type BegunOf<T> = BegunDial<<T as TransportFaces>::Links, MadeOf<T>, CountOf<T>>;
+
+/// What owns a link a face's dial over the network of `T` made, as the face's record holds it
+/// (`FaceRecord::Made`).
+pub type MadeOf<T> = <<T as TransportFaces>::Face as FaceRecord<CountOf<T>>>::Made;
+
+/// The value a link over the network of `T` is in the place its holder hands its opens.
+pub type BodyOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Body;
 
 /// The session's table of its faces, each place holding the face's record beside its row, which
 /// the supervisor and the transport are handed to read a face by its place.
@@ -267,8 +279,6 @@ pub type FaceRowsOf<T> = <T as TransportFaces>::Places;
 pub type GroupTransportOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Group;
 /// What the drive loop pumps for a link over the network of `T`.
 type PumpOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Pump;
-/// A link over the network of `T` that opened, as its session is made of it.
-type OpenedOf<T> = OpenedLink<PumpOf<T>, CountOf<T>>;
 
 /// A group endpoint read into what its joins are opened from, once, at the session's open
 /// ([`TransportState::plan_group`]): the endpoint as written, whose text the group's fields are
@@ -386,12 +396,15 @@ pub struct TransportState<T: TransportFaces> {
 }
 
 /// What the making of a link's session is handed beside the link ([`TransportState::place_wire`]):
-/// the parameters the session opens it with, and what it borrows of the session's driver (the set
-/// whose runtime the session runs on, its source of entropy, its clock and the deadlines of its
-/// handshake).
+/// the parameters the session opens it with, the namespace it is made in, and what it borrows of
+/// the session's driver (the set whose runtime the session runs on, its source of entropy, its
+/// clock and the deadlines of its handshake).
 pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
     /// The parameters the link's session is opened with.
     pub params: SessionInitParams,
+    /// The namespace the link's session is made in, which it keeps for its life
+    /// (`wz_session_core::session_actions::HalvesMaking::made_in`).
+    pub made_in: MadeIn,
     /// The set whose runtime the link's session runs on.
     pub local: &'a CoopLocalSet<C>,
     /// The session's one source of entropy, which every link's handshake draws from.
@@ -426,8 +439,8 @@ pub struct OpenedAs<'e> {
 
 /// Where the session of a link its owner steps itself is built ([`TransportState::place_wire`]).
 pub struct PumpPlace<'p, T: TransportFaces> {
-    /// The place the pump is built in, which its owner drops it in.
-    pub place: &'p mut MaybeUninit<LinkPump<T, LinkOf<T>>>,
+    /// The place the link's record is built in, which its owner drops it in.
+    pub place: &'p mut MaybeUninit<LinkRecordOf<T, LinkOf<T>>>,
     /// What the pump's receive stages its fragments in ([`TransportFaces::LinkStage`]): where it
     /// looks for the Router its owner lends it for each step, a place of the face the link serves,
     /// which no other face's pump looks in, so a pump reaches its own face's Router alone while
@@ -471,8 +484,8 @@ struct PlacedActions<T: TransportFaces> {
 }
 
 /// Write at `at` the actions of a link over the transport of `T` that send through `place`,
-/// opened with `params` on `clock`, and beside them the two halves they hold, the link's due kept
-/// in its owner's row where `due` lends one.
+/// opened with `params` on `clock` in the namespace `made_in`, and beside them the two halves they
+/// hold, the link's due kept in its owner's row where `due` lends one.
 ///
 /// # Safety
 /// `at` is the place of a whole [`RowSession`], aligned and holding nothing, which stays where
@@ -485,7 +498,7 @@ struct PlacedActions<T: TransportFaces> {
 unsafe fn write_actions<T: TransportFaces>(
     at: *mut RowSessionOf<T>,
     place: LinkPlaceOf<T>,
-    params: SessionInitParams,
+    (params, made_in): (SessionInitParams, MadeIn),
     clock: LinkTime<T>,
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
@@ -506,7 +519,8 @@ unsafe fn write_actions<T: TransportFaces>(
                 let halves = match due {
                     Some(due) => halves.lend_due(due),
                     None => halves,
-                };
+                }
+                .made_in(made_in);
                 halves.write(link, kernel);
                 Ok::<_, core::convert::Infallible>((
                     PlacedRef::of_place(NonNull::new_unchecked(link)),
@@ -592,7 +606,8 @@ impl<T: TransportFaces> Drop for RowWritten<T> {
 }
 
 /// A link whose session its owner steps itself, made ([`TransportState::place_wire`]): what its
-/// face's place keeps of it, what the session hands its reads to, and the pump, in its place.
+/// face's place keeps of it, what the session hands its reads to, and the link's record, in its
+/// place.
 pub struct PlacedWire<
     'p,
     T: TransportFaces,
@@ -610,16 +625,40 @@ pub struct PlacedWire<
     pub room_wait: Option<WaitOn>,
     /// What the owner hands each step of the pump.
     pub dispatch: K::Dispatch,
-    /// The pump, in its place.
-    pub pump: &'p mut LinkPump<T, LinkOf<T>>,
-    /// The cell the link lies in, where the link was placed in the owner's row
-    /// ([`PumpPlace::gate`]): the owner keeps it until no send holds the link, and lets the link's
-    /// bytes go with it, its drop retiring the gate first. `None` where the actions keep the cell.
-    pub held: Option<HeldOf<T>>,
+    /// The link's record, in its place.
+    pub record: &'p mut LinkRecordOf<T, LinkOf<T>>,
+    /// The link in the owner's row, with the gate's place on it ([`PumpPlace::gate`]): the owner
+    /// keeps it until no send holds the link, and lets the link go with it, its drop retiring the
+    /// gate first.
+    pub held: HeldOf<T>,
 }
 
-/// The cell of a link over the transport of `T` its owner keeps beside its row ([`RowCell`]).
-pub type HeldOf<T> = RowCell<SinkOf<T>, CountOf<T>, DueWordOf<T>>;
+/// A link over the transport of `T` its owner keeps in its row ([`RowLink`]).
+pub type HeldOf<T> = RowLink<BodyOf<T>, CountOf<T>, DueWordOf<T>>;
+
+/// A link placed in its owner's row, owned where the owner keeps it ([`PlacedBody`]), with its
+/// gate's place on it. Its drop retires the gate, while the gate still holds this link, before
+/// the link is dropped where it lies, so no handle on the row resolves to its bytes after; the
+/// owner lets it go only once every reference on the link its parts and its read held went.
+pub struct RowLink<B: LinkBody<N>, N: CountKind, W: WordCell> {
+    place: RowPlace<<B::Pump as SharedPump<N>>::Sink, W>,
+    _body: PlacedBody<B, N>,
+}
+
+impl<B: LinkBody<N>, N: CountKind, W: WordCell> RowLink<B, N, W> {
+    /// The row's handle on the link.
+    pub fn place(&self) -> RowPlace<<B::Pump as SharedPump<N>>::Sink, W> {
+        self.place
+    }
+}
+
+impl<B: LinkBody<N>, N: CountKind, W: WordCell> Drop for RowLink<B, N, W> {
+    fn drop(&mut self) {
+        // The gate moves off the link before the link goes; a gate already moved on (the link
+        // retired, or the next placed) is left as it is.
+        self.place.retire();
+    }
+}
 
 /// What the making of a link's session builds before the session runs
 /// ([`TransportState::build_wire`]), by the session's calls `K`: its pump reads the link as the
@@ -662,21 +701,26 @@ impl<T: TransportFaces> TransportState<T> {
     // Always inlined: the dial role and a face added by the program each begin a dial, in the one
     // cold body of the faces' dial, which writes each refusal into its answer once.
     #[inline(always)]
-    pub fn begin_dial(&self, peer: DialPeer<'_>) -> Result<Begun<DialOf<T>>, Refusal> {
+    pub fn begin_dial<H: MadeHold<BodyOf<T>, CountOf<T>, Made = MadeOf<T>>>(
+        &self,
+        peer: DialPeer<'_>,
+        hold: &mut H,
+    ) -> Result<BegunOf<T>, Refusal> {
         // Over the stack its endpoint states, where the links hold more than one
         // (`link-settings`).
         #[cfg(feature = "link-settings")]
         {
             self.links
-                .begin_dial_on(peer, self.carrier_of(peer.endpoint()))
+                .begin_dial_on(peer, self.carrier_of(peer.endpoint()), hold)
         }
         #[cfg(not(feature = "link-settings"))]
         {
-            self.links.begin_dial(peer)
+            self.links.begin_dial(peer, hold)
         }
     }
 
-    /// The actions of a link the session makes over `sink`, opened with `params` on `clock`, the
+    /// The actions of a link the session makes over `sink`, opened with `params` in the namespace
+    /// `made_in` on `clock`, the
     /// two halves they hold (its own state and the session's kernel) and the gate every send of
     /// them resolves the link through, and what keeps the link while its session runs.
     ///
@@ -696,8 +740,8 @@ impl<T: TransportFaces> TransportState<T> {
     #[inline(always)]
     fn place_actions(
         &self,
-        sink: OwnerOf<T>,
-        params: SessionInitParams,
+        sink: PlacedOf<T>,
+        (params, made_in): (SessionInitParams, MadeIn),
         clock: LinkTime<T>,
         (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
@@ -725,14 +769,14 @@ impl<T: TransportFaces> TransportState<T> {
         // handle is a reference to their field, which the owner keeps where it lies, and drops,
         // only once every handle on the actions is let go of.
         let handle = unsafe {
-            write_actions::<T>(at, place, params, clock, due);
+            write_actions::<T>(at, place, (params, made_in), clock, due);
             CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
                 (*at).cell.actions
             )))
         };
         let placed = PlacedActions {
             actions: handle,
-            held: RowCell::new(place, sink),
+            held: RowLink { place, _body: sink },
         };
         // Every link has its row, the policy off included: the dial role's is refused by the
         // links the admission holds rows of, whichever way they went.
@@ -847,23 +891,22 @@ impl<T: TransportFaces> TransportState<T> {
         self.link_settings.of(Some(endpoint)).carrier()
     }
 
-    /// The session of a link built in `place`, which its owner
+    /// The record of a link built in `place`, which its owner
     /// holds, steps itself and drops once no step of it is under way
-    /// ([`place_session_with_router`]). Its receive stages its fragments in `stage`, written in
-    /// the pump's field. `None` when it could not be written in its place.
+    /// ([`place_record_with_router`]). Its receive stages its fragments in `stage`, written in
+    /// the transport's field. `None` when it could not be written in its place.
     // Always inlined: its one caller holds these values in its own frame.
     #[inline(always)]
     pub fn place_link<'p, P>(
         &self,
-        place: &'p mut MaybeUninit<LinkPump<T, P>>,
-        runtime: CoopRuntime<T::Clock, SinkOf<T>, T::Lock>,
+        place: &'p mut MaybeUninit<LinkRecordOf<T, P>>,
         fields: LinkFields<T, P>,
         stage: T::LinkStage,
-    ) -> Option<&'p mut LinkPump<T, P>>
+    ) -> Option<&'p mut LinkRecordOf<T, P>>
     where
         P: SessionDatagramLink + 'static,
     {
-        place_session_with_router(place, runtime, fields, stage)
+        place_record_with_router(place, fields, stage)
     }
 
     /// Read the group endpoint `endpoint` into the plan its joins are opened from
@@ -928,26 +971,23 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Whether the session holds a transport, as zenoh-pico's `_z_transport_get_common` finds
-    /// one: a link that is up, a port it listens on (a peer's unicast transport stands before any
-    /// peer comes; a port whose open is still under way does not listen yet), or a group it
-    /// joined (a group whose join is still under way is not joined yet,
-    /// `GroupRecord::joined`). A client whose router went away holds none until a dial of it
-    /// succeeds again.
+    /// one: a face that stands, `faces_standing` being how many do as the session counts them
+    /// (its link up and the session over it not seen to end), a port it listens on (a peer's
+    /// unicast transport stands before any peer comes; a port whose open is still under way does
+    /// not listen yet), or a group it joined (a group whose join is still under way is not joined
+    /// yet, `GroupRecord::joined`). A client whose router went away holds none until a dial of it
+    /// succeeds again, nor does one whose router's session ended over a link not yet let go of:
+    /// what it sends there reaches no session.
     pub fn holds_transport<#[cfg(feature = "group")] 'g>(
         &self,
-        rows: &FaceRowsOf<T>,
+        faces_standing: usize,
         #[cfg(feature = "group")] groups: impl IntoIterator<Item = &'g GroupOf<T>>,
     ) -> bool {
         #[cfg(feature = "group")]
         if groups.into_iter().any(GroupRecord::joined) {
             return true;
         }
-        #[cfg(feature = "listen")]
-        if self.links.ports_listening() {
-            return true;
-        }
-        rows.placed()
-            .any(|(_, place)| place.face.up(place.row).is_some())
+        faces_standing != 0 || self.links.ports_listening()
     }
 
     /// Listen on every endpoint the config lists. [`TransportRefusal::Listen`] for the first that
@@ -1066,7 +1106,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn place_wire<'p, K>(
         &self,
         calls: &mut K,
-        opened: OpenedOf<T>,
+        opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
         place: PumpPlace<'p, T>,
@@ -1074,7 +1114,6 @@ impl<T: TransportFaces> TransportState<T> {
     where
         K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, Link = StackLinkOf<T>>,
     {
-        let runtime = making.local.runtime().retyped();
         let PumpPlace {
             place,
             stage,
@@ -1093,8 +1132,8 @@ impl<T: TransportFaces> TransportState<T> {
         };
         let mut written = RowWritten(None);
         let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
-        let pump = self
-            .place_link(place, runtime, built.fields, stage)
+        let record = self
+            .place_link(place, built.fields, stage)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
         written.keep();
         Ok(PlacedWire {
@@ -1103,8 +1142,8 @@ impl<T: TransportFaces> TransportState<T> {
             input_wait: built.input_wait,
             room_wait: built.room_wait,
             dispatch: built.dispatch,
-            pump,
-            held: Some(built.held),
+            record,
+            held: built.held,
         })
     }
 
@@ -1115,7 +1154,7 @@ impl<T: TransportFaces> TransportState<T> {
     fn build_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
         &self,
         calls: &mut K,
-        opened: OpenedOf<T>,
+        opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
         row: RowLend<'_, T>,
@@ -1134,11 +1173,13 @@ impl<T: TransportFaces> TransportState<T> {
             feature = "session-extqos"
         )))]
         let _ = endpoint;
-        // SAFETY: the pump goes to its owner's row, and the sink to the hold beside it, which
-        // outlives every read of the pump (`PlacedWire::held`).
-        let (sink, pump) = unsafe { opened.into_parts() };
+        // SAFETY: the pump goes to its owner's row, and the link's owner to the hold beside it,
+        // which outlives every read of the pump (`PlacedWire::held`).
+        let pump = unsafe { opened.pump() };
+        let sink = opened;
         let WireMaking {
             params,
+            made_in,
             local: _,
             entropy,
             clock,
@@ -1201,8 +1242,13 @@ impl<T: TransportFaces> TransportState<T> {
         };
         // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
         // whose retire reads the gate, and both before what was written in the row goes.
-        let PlacedActions { held, actions } =
-            self.place_actions(sink, params, clock.clone(), (role, dial_role), row);
+        let PlacedActions { held, actions } = self.place_actions(
+            sink,
+            (params, made_in),
+            clock.clone(),
+            (role, dial_role),
+            row,
+        );
         // The rule a second link to the node, gone the other way, is judged by, where the endpoint
         // states one, is read back by the supervisor as the link reaches its node.
         #[cfg(feature = "link-settings")]
@@ -1337,7 +1383,8 @@ impl<T: TransportFaces> TransportState<T> {
         })
     }
 
-    /// The next connection that waits on the ports the session listens on, from port `*at` on,
+    /// The next connection that waits on the ports the session listens on: first on the ports
+    /// `found` names, each asked until it holds none, then from port `*at` on,
     /// with the endpoint its port is stated for and the port's row in the list the session listens
     /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
     /// for one just now is passed, and looked at again on the next step; one that is broken for
@@ -1348,13 +1395,30 @@ impl<T: TransportFaces> TransportState<T> {
     #[cfg(feature = "listen")]
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
-    pub fn next_accepted(
+    pub fn next_accepted<H: MadeHold<BodyOf<T>, CountOf<T>, Made = MadeOf<T>>>(
         &mut self,
         at: &mut usize,
+        found: &mut FoundPorts<'_>,
+        hold: &mut H,
     ) -> Option<Result<AcceptedOf<T>, TransportRefusal>> {
-        while let Some(accepted) = self.links.accept_at(*at) {
+        loop {
+            let found_row = found.row();
+            let accepted =
+                match self
+                    .links
+                    .accept_at(found_row.unwrap_or(*at), found_row.is_some(), hold)
+                {
+                    Some(accepted) => accepted,
+                    // A row past the ports' rows names no port of the session's.
+                    None if found_row.is_some() => {
+                        found.pass();
+                        continue;
+                    }
+                    None => return None,
+                };
             match accepted {
                 Accepted::Link(opened, endpoint, row) => return Some(Ok((opened, endpoint, row))),
+                Accepted::Idle | Accepted::Broken if found_row.is_some() => found.pass(),
                 Accepted::Idle | Accepted::Broken => *at = at.saturating_add(1),
                 Accepted::Refused(row, why) => {
                     return Some(Err(TransportRefusal::Listen(EndpointRefusal::new(
@@ -1364,7 +1428,6 @@ impl<T: TransportFaces> TransportState<T> {
                 }
             }
         }
-        None
     }
 
     /// Whether a group took a datagram its next step reads (`group`): it is stepped again at

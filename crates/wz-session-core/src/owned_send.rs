@@ -72,6 +72,7 @@ impl Written {
                 ..self.outbound
             },
             count: self.count,
+            told: false,
             body: &body,
         })
     }
@@ -389,6 +390,7 @@ pub fn interest<R>(
     f(OutboundMessage::interest(
         crate::declare_ext_qos::read_interest_qos(interest),
         reliable,
+        crate::interest_build::asked_once(interest.header),
         size,
         &body,
     ))
@@ -507,14 +509,13 @@ mod tests {
         // The final of an interest's replies, which only a build that answers interests makes.
         #[cfg(feature = "declare-final")]
         {
-            let answer = crate::declare_build::build_declare_final_reply(DeclareQosExt::Stamped, 7);
+            let answer = fx::stamped(fx::answering(fx::declare(fx::decl_final()), 7));
             assert!(
                 OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(answer)))
                     .is_reply()
             );
         }
-        let announced =
-            crate::declare_build::build_declare_kexpr(DeclareQosExt::Stamped, 7, "demo/k").unwrap();
+        let announced = fx::stamped(fx::declare(fx::decl_kexpr(7, "demo/k")));
         assert!(
             !OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(announced)))
                 .is_reply()
@@ -543,7 +544,7 @@ mod tests {
                 .expect("the message encodes");
             (message.outbound, bytes)
         };
-        let answer = crate::declare_build::build_declare_final_reply(DeclareQosExt::Stamped, 7);
+        let answer = fx::stamped(fx::answering(fx::declare(fx::decl_final()), 7));
         let owned = OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(
             answer.clone(),
         )));
@@ -585,7 +586,10 @@ mod tests {
         use crate::declare_ext_qos::QOS_DECLARE;
         use crate::policy_binding::PolicyValue;
         let framed = |form: DeclareQosExt| {
-            let declare = crate::declare_build::build_declare_kexpr(form, 7, "demo/k").unwrap();
+            let declare = fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::decl_kexpr(7, "demo/k")),
+            );
             let send =
                 OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(declare)));
             with_send(&send, form, |m| m.outbound).expect("a declaration")

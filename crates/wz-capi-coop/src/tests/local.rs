@@ -400,7 +400,7 @@ fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
                 .entity_id_of(subscriber)
                 .expect("the subscriber stands"),
         );
-        let row = wz_session_core::session_tables::DeclaredRow::from_bits(subscriber.bits())
+        let (row, _) = wz_session_core::session_tables::DeclaredRow::in_word(subscriber.bits())
             .expect("the subscriber's word names its row");
         let row_word = u64::from(row.row.get());
         let listener = engine
@@ -561,7 +561,7 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
 /// `return ((peer == NULL) && ctx->allow_local) || ((peer != NULL) && ctx->allow_remote);`); the
 /// session's own subscriber opens it and its listener is told. The CONTROL is the filter beside
 /// it for every destination, which the router's subscriber opens. Turned red by an order that
-/// asks the row to count the peers whatever its destination (`RowOrder::WriteFilter`).
+/// asks the row to count the peers whatever its destination (`filter_row`).
 #[test]
 fn a_filter_for_the_sessions_own_alone_is_opened_by_no_peers_subscriber() {
     each_seed(|seed| {

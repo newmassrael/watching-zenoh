@@ -664,6 +664,23 @@ IMAGES: dict[str, Image] = {
                 label="cyt4bf-sockets-client-fixed-get",
                 no_default_features=True,
             ),
+            # The client whose link is `dtls/` (`CONFIG_WZ_DTLS`, `fixed_dtls.rs`): the channel's crate
+            # on the slot profile with its heap form off, its sealed socket in the session's slot and
+            # its key a `static` of the build's text, so the proof is that it names no `alloc` still.
+            Build(
+                V7EMHF,
+                None,
+                ("fixed-client", "mac-cyt4bf", "zeth-driver", "dtls"),
+                env=ZEPHYR_BUILD_VALUES
+                + FIXED_CLIENT_ANSWERS
+                + (
+                    ("WZ_CLIENT_ENDPOINT", "dtls/192.0.2.1:7449"),
+                    ("WZ_DTLS_PSK_KEY", "000102030405060708090a0b0c0d0e0f"),
+                    ("WZ_DTLS_PSK_IDENTITY", "wz-node"),
+                ),
+                label="cyt4bf-sockets-client-fixed-dtls",
+                no_default_features=True,
+            ),
         ),
         ci=False,
     ),

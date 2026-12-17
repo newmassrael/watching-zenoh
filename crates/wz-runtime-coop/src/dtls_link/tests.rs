@@ -18,9 +18,11 @@ use wz_session_core::reliability::Reliability;
 use crate::erased_socket::OneOf;
 use crate::ip_stack::{IpLinks, IpSockets};
 use crate::link_cells::OneTask;
-use crate::session_drive::{LinkListener, NoWaits, SessionDatagramLink};
+use crate::session_drive::{
+    HeldDial, LinkListener, NoWaits, OpenedLink, SessionDatagramLink, WaitOn,
+};
 use crate::stream_link::NoDial;
-use crate::udp_link::{DatagramLink, LinkSocket, NoDatagram, Received};
+use crate::udp_link::{DatagramLink, DatagramSocket, LinkSocket, NoDatagram, Received};
 
 /// The longest frame one record of the test's sessions carries.
 const MTU: usize = 987;
@@ -39,7 +41,8 @@ const SYN: &[u8] = &[0x01, 0x09];
 /// A session of the test, as the host's socket of a dial or of a port: it reads `inbound`, each
 /// datagram from the address queued with it, and queues what it sends on `out` with the address it
 /// goes to; its handshake takes `looks` looks, refused at the end when `refused`; its own layer is
-/// next due when `due` says; a wait finds its input by `wait`.
+/// next due when `due` says; a wait finds its input by `wait`; each peer whose link closed is
+/// written to `forgotten`.
 struct Session {
     local: SocketAddr,
     inbound: Wire,
@@ -48,6 +51,7 @@ struct Session {
     refused: bool,
     due: Rc<Cell<Option<u64>>>,
     wait: Option<WaitOn>,
+    forgotten: Rc<RefCell<Vec<SocketAddr>>>,
 }
 
 impl DatagramSocket for Session {
@@ -106,6 +110,22 @@ impl DatagramSocket for Session {
     fn input_wait(&self) -> Option<WaitOn> {
         self.wait
     }
+
+    fn forget_peer(&self, peer: SocketAddr) {
+        self.forgotten.borrow_mut().push(peer);
+    }
+
+    // A dial's handshake takes `looks` looks, refused at the end when `refused`.
+    fn sealed(&self) -> Result<bool, ()> {
+        match self.looks.get() {
+            0 if self.refused => Err(()),
+            0 => Ok(true),
+            left => {
+                self.looks.set(left - 1);
+                Ok(false)
+            }
+        }
+    }
 }
 
 /// The host's DTLS stack, as the test keeps it: the endpoint each dial was asked for, the
@@ -124,6 +144,8 @@ struct Host {
     /// What a wait finds a dial's input by, and when a dial's session is next due.
     dial_wait: Cell<Option<WaitOn>>,
     dial_due: Rc<Cell<Option<u64>>>,
+    /// The peers whose link over the port closed.
+    forgotten: Rc<RefCell<Vec<SocketAddr>>>,
 }
 
 #[derive(Clone, Default)]
@@ -148,18 +170,8 @@ impl DtlsOpen for TestOpen {
             refused: self.0.refuse.get(),
             due: Rc::clone(&self.0.dial_due),
             wait: self.0.dial_wait.get(),
+            forgotten: Rc::default(),
         })
-    }
-
-    fn connected(session: &Session) -> Result<bool, LinkOpenError> {
-        match session.looks.get() {
-            0 if session.refused => Err(LinkOpenError::Refused),
-            0 => Ok(true),
-            left => {
-                session.looks.set(left - 1);
-                Ok(false)
-            }
-        }
     }
 
     fn listen(&self, at: SocketAddr) -> Result<Session, LinkOpenError> {
@@ -172,6 +184,7 @@ impl DtlsOpen for TestOpen {
             refused: false,
             due: Rc::clone(&self.0.due),
             wait: None,
+            forgotten: Rc::clone(&self.0.forgotten),
         })
     }
 }
@@ -205,6 +218,22 @@ fn links(open: &TestOpen) -> DtlsLinks<Stack, TestOpen> {
 /// The links the stack hands its sessions, a DTLS link among them.
 type Pump = <Stack as SessionLinks>::Pump;
 
+/// A dial of the DTLS links, as a holder that keeps its link in a cell of its own holds it.
+type Held =
+    HeldDial<<DtlsLinks<Stack, TestOpen> as SessionLinks>::Dial, <Stack as SessionLinks>::Body>;
+
+/// The dial of `to` as an address of `peer`, held as a holder that keeps its link in a cell
+/// of its own holds it.
+fn held_for(
+    links: &DtlsLinks<Stack, TestOpen>,
+    to: Locator,
+    peer: DialPeer<'_>,
+) -> Result<Held, LinkOpenError> {
+    HeldDial::begin(&links.link_cells(), |place| {
+        links.begin_initiator_for(to, peer, place)
+    })
+}
+
 /// The text a link reports as the end it writes to.
 fn dst(link: &OpenedLink<Pump>) -> Option<String> {
     link.sink()
@@ -212,28 +241,37 @@ fn dst(link: &OpenedLink<Pump>) -> Option<String> {
         .map(|ends| String::from(ends.dst.as_str()))
 }
 
-/// A dial answers once its handshake is done, and not before, with a link of the stack's own type
-/// that names itself `dtls/` to its peer, carries at most what one record does, and sends and
-/// reads each batch as one datagram of the session. Turned red by a dial that makes its link
-/// before `DtlsOpen::connected` says so (`DtlsDial::poll`), or a link placed with the kind of a
+/// A dial makes its link at once, of the stack's own type: it names itself `dtls/` to its peer,
+/// carries at most what one record does, says it carries the session only once its handshake is
+/// done, and sends and reads each batch as one datagram of the session. Turned red by a dial that
+/// waits for the handshake before it answers (`DtlsLinks::dial_dtls`), a link that says it is
+/// sealed before its socket does (`StreamFlow::sealed`), or a link placed with the kind of a
 /// `udp/` one.
 #[test]
-fn a_dial_makes_a_dtls_link_once_its_handshake_is_done() {
+fn a_dial_makes_its_dtls_link_at_once_and_its_handshake_seals_it() {
     let open = TestOpen::default();
     let links = links(&open);
-    let mut dial = links
-        .begin_initiator_for(Locator::dtls(AT), DialPeer::of("dtls/192.0.2.1:7447"))
-        .expect("a dial");
-    assert!(dial.poll().is_none(), "the handshake is under way");
+    let mut dial = held_for(
+        &links,
+        Locator::dtls(AT),
+        DialPeer::of("dtls/192.0.2.1:7447"),
+    )
+    .expect("a dial");
     let dialled = match dial.poll() {
         Some(Ok(link)) => link,
-        _ => panic!("the handshake done makes the dial's link"),
+        _ => panic!("the dial's link is made at once"),
     };
     assert!(dial.poll().is_none(), "a dial answers once");
     assert_eq!(*open.0.dialled.borrow(), ["dtls/192.0.2.1:7447"]);
     assert_eq!(dst(&dialled).as_deref(), Some("dtls/192.0.2.1:7447"));
     assert_eq!(dialled.sink().link_kind(), Some(LinkKind::Dtls));
     assert_eq!(dialled.sink().link_mtu(), MTU);
+    assert_eq!(
+        dialled.pump().sealed(),
+        Ok(false),
+        "the handshake is under way"
+    );
+    assert_eq!(dialled.pump().sealed(), Ok(true), "the handshake is done");
     assert_eq!(
         dialled
             .sink()
@@ -255,60 +293,59 @@ fn a_dial_makes_a_dtls_link_once_its_handshake_is_done() {
     assert_eq!(got, b"xyz");
 }
 
-/// A `dtls/` dial names the input of its session's socket and its session's timer as its own,
-/// by which it wakes its owner. The CONTROL is a dial over a socket that names no input, which
-/// names none. Turned red by a dial that names neither (`DtlsDial::input_wait`,
-/// `DtlsDial::step_due_ms`), or a stack that hides them (`DtlsLinksDial`).
+/// A `dtls/` link its owner waits on waits on the input of its session's socket, and is stepped
+/// at its session's timer, read as it stands: what the dial's handshake wakes its owner by. Turned
+/// red by a link that hides its socket's timer (`StreamFlow::step_due_ms`).
 #[test]
-fn a_dtls_dial_names_its_sockets_input_and_its_sessions_timer() {
+fn a_dtls_link_waits_on_its_sockets_input_and_its_sessions_timer() {
     let open = TestOpen::default();
-    let links = links(&open);
-    let peer = || DialPeer::of("dtls/192.0.2.1:7447");
-    let quiet = links
-        .begin_initiator_for(Locator::dtls(AT), peer())
-        .expect("a dial");
-    assert_eq!(
-        quiet.input_wait(),
-        None,
-        "CONTROL: a socket that names none"
-    );
-    assert_eq!(quiet.step_due_ms(), None);
     open.0.dial_wait.set(Some(WaitOn::Socket(5)));
     open.0.dial_due.set(Some(40));
-    let dial = links
-        .begin_initiator_for(Locator::dtls(AT), peer())
-        .expect("a dial");
-    assert_eq!(dial.input_wait(), Some(WaitOn::Socket(5)));
-    assert_eq!(dial.step_due_ms(), Some(40));
+    let links = links(&open).waited_by_owner();
+    let link = links
+        .open_initiator(Locator::dtls(AT))
+        .expect("a link made at once");
+    assert_eq!(link.pump().input_wait(), Some(WaitOn::Socket(5)));
+    assert_eq!(link.pump().step_due_ms(), Some(40));
     open.0.dial_due.set(Some(0));
-    assert_eq!(dial.step_due_ms(), Some(0), "read as it stands");
+    assert_eq!(link.pump().step_due_ms(), Some(0), "read as it stands");
 }
 
-/// A handshake the peer refuses refuses the dial and makes no link; a `dtls/` open that would
-/// wait for its handshake in the call is refused before any session is begun; a locator of
-/// another kind is the stack's, which begins no session either. Turned red by a refusal read as a
-/// handshake under way, or an `open_initiator` that begins a session.
+/// A handshake the peer refuses ends its link: the link says so, as the cause its session reads
+/// as the link's loss. A `dtls/` open makes its link at once as a dial does, a session begun for
+/// it; a locator of another kind is the stack's, which begins no session. Turned red by a refusal
+/// read as a handshake under way (`StreamFlow::sealed`), or an `open_initiator` that refuses a
+/// `dtls/` locator.
 #[test]
-fn a_refused_handshake_and_an_open_that_would_wait_make_no_link() {
+fn a_refused_handshake_ends_its_link_and_an_open_makes_one_at_once() {
     let open = TestOpen::default();
     open.0.refuse.set(true);
     let links = links(&open);
     let mut dial = links.begin_initiator(Locator::dtls(AT)).expect("a dial");
-    assert!(dial.poll().is_none(), "the handshake is under way");
-    assert!(matches!(dial.poll(), Some(Err(LinkOpenError::Refused))));
-    assert!(dial.poll().is_none(), "a dial answers once");
-    assert!(matches!(
-        links.open_initiator(Locator::dtls(AT)),
-        Err(LinkOpenError::Unsupported)
-    ));
-    assert_eq!(open.0.dialled.borrow().len(), 1, "only the dial began one");
+    let dialled = match dial.poll() {
+        Some(Ok(link)) => link,
+        _ => panic!("the dial's link is made at once"),
+    };
+    assert_eq!(
+        dialled.pump().sealed(),
+        Ok(false),
+        "the handshake is under way"
+    );
+    assert!(dialled.pump().sealed().is_err(), "the peer refused it");
+    drop(dialled);
+    open.0.refuse.set(false);
+    let opened = links
+        .open_initiator(Locator::dtls(AT))
+        .expect("a link made at once");
+    assert_eq!(opened.sink().link_kind(), Some(LinkKind::Dtls));
+    assert_eq!(open.0.dialled.borrow().len(), 2, "the open began one too");
     assert!(matches!(
         links.begin_initiator(Locator::udp(AT)),
         Err(LinkOpenError::Unsupported)
     ));
     assert_eq!(
         open.0.dialled.borrow().len(),
-        1,
+        2,
         "a udp/ locator is the stack's"
     );
 }
@@ -342,7 +379,7 @@ fn a_dtls_port_takes_each_peer_its_socket_hands_up_as_a_link() {
         .borrow_mut()
         .push_back((DIALLER, SYN.to_vec()));
     let accepted = port
-        .accept()
+        .accepted()
         .expect("a readable port")
         .expect("the peer's link");
     assert_eq!(dst(&accepted).as_deref(), Some("dtls/10.0.0.2:40000"));
@@ -357,6 +394,33 @@ fn a_dtls_port_takes_each_peer_its_socket_hands_up_as_a_link() {
         open.0.from_port.borrow_mut().pop_front(),
         Some((DIALLER, b"ack".to_vec()))
     );
+}
+
+/// The link a `dtls/` port handed up for a peer closes, and the port's socket is told the peer's
+/// link is gone, so the session it keeps for the peer ends there. The CONTROL is the socket told
+/// nothing while the link is up. Turned red by a port that lets a peer's link go without telling
+/// its socket (`UdpPort::forget`).
+#[test]
+fn a_dtls_ports_socket_is_told_when_a_peers_link_closes() {
+    let open = TestOpen::default();
+    let mut links = links(&open);
+    let (ports, _slots) = crate::udp_link::leaked_ports(2, 4, 64);
+    assert!(links.lend_ports(Some(ports)).is_ok());
+    let port = links.open_listener(Locator::dtls(AT)).expect("a port");
+    open.0
+        .to_port
+        .borrow_mut()
+        .push_back((DIALLER, SYN.to_vec()));
+    let accepted = port
+        .accepted()
+        .expect("a readable port")
+        .expect("the peer's link");
+    assert!(
+        open.0.forgotten.borrow().is_empty(),
+        "CONTROL: the link is up"
+    );
+    drop(accepted);
+    assert_eq!(*open.0.forgotten.borrow(), [DIALLER]);
 }
 
 /// A `dtls/` port names the time its socket's own layer is next due as the time its owner is to
@@ -397,10 +461,6 @@ impl<D: DatagramSocket + 'static, P: DatagramSocket + 'static> DtlsOpen for Over
     type Port = P;
 
     fn dial(&self, _at: SocketAddr, _peer: DialPeer<'_>) -> Result<D, LinkOpenError> {
-        Err(LinkOpenError::Unsupported)
-    }
-
-    fn connected(_session: &D) -> Result<bool, LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 

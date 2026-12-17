@@ -1082,7 +1082,7 @@ impl<'a> TransportFragmentHeaderView<'a> {
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 3] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &TRANSPORT_FRAGMENT_HEADER_EXTENSIONS_SCAN, TRANSPORT_FRAGMENT_HEADER_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepByIdentity::new(&TRANSPORT_FRAGMENT_HEADER_EXTENSIONS_ADMIT, 0, &[(0x31, 0), (0x2, 1), (0x3, 2)], &mut _slots_extensions)));
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &TRANSPORT_FRAGMENT_HEADER_EXTENSIONS_SCAN, TRANSPORT_FRAGMENT_HEADER_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { TRANSPORT_FRAGMENT_HEADER_EXTENSIONS_ADMIT.by_rank::<3>(&[(0x31, 0), (0x2, 1), (0x3, 2)]) }, &mut _slots_extensions), None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

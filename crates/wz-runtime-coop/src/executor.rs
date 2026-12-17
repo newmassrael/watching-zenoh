@@ -78,7 +78,7 @@ use crate::atomic::{AtomicBool, Ordering};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::const_layout;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::kept::{Kept, Shared, SharedClaim};
+use crate::kept::{Kept, KeptHold, Shared, SharedClaim};
 
 pub use crate::yield_now::{yield_now, YieldNow};
 
@@ -276,13 +276,16 @@ fn free(meta: &mut Meta) {
     meta.state = State::Free;
 }
 
-/// Take a count on the store that owns `cell`, for a waker or a handle that will point at it.
+/// Take a count on the store that owns `cell`, for a waker or a handle that will point at it: the
+/// count is carried by the cell's pointer, which the waker or the handle keeps, and given back by
+/// [`release_owner`].
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 fn retain(cell: &TaskCell) {
-    if !cell.owner.is_null() {
+    if let Some(owner) = NonNull::new(cell.owner.cast_mut()) {
         // SAFETY: the caller reached the cell through the executor or through a waker or handle
-        // that holds a count, so the store is alive.
-        unsafe { &*cell.owner }.retain();
+        // that holds a count, so the store is alive and a count of it is held for the call; the
+        // store's last holder frees cells any thread may (`TaskStore` is shared across them).
+        let _ = unsafe { KeptHold::another_of(owner) }.into_raw();
     }
 }
 
@@ -298,8 +301,9 @@ fn retain(_cell: &TaskCell) {}
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 unsafe fn release_owner(owner: *const Kept) {
     if let Some(owner) = NonNull::new(owner.cast_mut()) {
-        // SAFETY: the caller's contract.
-        unsafe { Kept::release(owner) }
+        // SAFETY: the caller's contract: the count `retain` handed out with the cell, taken back
+        // once, here, and given back.
+        drop(unsafe { KeptHold::of(owner) });
     }
 }
 
@@ -508,12 +512,12 @@ impl TaskStore {
     /// # Safety
     /// `header` is aligned and valid for a write of `Shared::<TaskStore>::layout()`, `block` for
     /// `laid.layout`, the two apart, and nothing else uses them while a count of `memory` is held;
-    /// `memory` is live and its memory holds both.
+    /// its memory holds both.
     pub(crate) unsafe fn placed(
         laid: StoreLayout,
         header: NonNull<u8>,
         block: *mut u8,
-        memory: NonNull<Kept>,
+        memory: &KeptHold,
     ) -> Shared<Self> {
         // SAFETY: the caller's.
         let claim = unsafe { SharedClaim::placed(header, memory) };

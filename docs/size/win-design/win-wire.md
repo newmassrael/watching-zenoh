@@ -520,7 +520,8 @@ the figures that decide (**M**).
 | C6, C8, C9 | codec | registered |
 | `S1R-6`, `S1R-8` (owner `s1life-1212`) | proposed folded into readturn | registered |
 | `D1-left` (owner `sized-1210`) | proposed folded into WW-U | registered |
-| WW-E, WW-R1, WW-R2, WW-U, WW-L, WW-RL, WW-S, WW-H | unowned | registered by this note |
+| WW-R1, WW-R2 | l3-readturn | folded into `l3-W1`: the read's bodies have one owner, and `docs/design/read-life-by-events.md` reads WW-R1 against the code |
+| WW-E, WW-U, WW-L, WW-RL, WW-S, WW-H | unowned | registered by this note |
 
 A move of work from the transport area to the sessions area (the session work the engine moved, L3-2 to L3-5)
 counts only for what it deletes: the image does not shrink by a move.

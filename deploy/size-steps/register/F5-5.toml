@@ -1,9 +1,10 @@
 title = "the selector's parameters read once, into one value every reader takes"
 design = "docs/design/f5-get-one-row.md"
 section = "4"
-status = "not-started"
+status = "withdrawn"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
 estimate = [500, 700]
 after = ["F5-4"]
+reason = "no road brings the arrival's reading to the door for less than its parse: (a) a field of QueryRef is set by its 39 makers in 15 files; (b) a bit of QueryRow puts a fact on the row's identity; (c) the door reading the engine's row adds a method to the port's engine trait; (d) the marshal parsing once moves the inlined parse and saves nothing"

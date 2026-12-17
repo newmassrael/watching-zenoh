@@ -27,6 +27,9 @@ pub struct RisingCount {
     count: Cell<u64>,
 }
 
+// No write counted, its default.
+crate::zero_empty!(RisingCount { count });
+
 impl RisingCount {
     /// The count of the table's writes.
     #[inline]
@@ -46,6 +49,16 @@ impl RisingCount {
 #[cfg(test)]
 mod tests {
     use super::RisingCount;
+
+    /// A count an open leaves as its zeroed image holds it is a count of no write. Turned red by a
+    /// count whose start is not all zero bytes.
+    #[test]
+    fn a_zeroed_count_counts_no_write() {
+        // SAFETY: the count is `ZeroEmpty`: all zero bytes are a valid value of it.
+        let zeroed: RisingCount = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed.get(), RisingCount::default().get());
+        assert_eq!(zeroed.get(), 0);
+    }
 
     /// A count starts at zero and rises by one at each write, and never back: a count read equal
     /// is no write since. Turned red by a write that moves a count down or not at all.

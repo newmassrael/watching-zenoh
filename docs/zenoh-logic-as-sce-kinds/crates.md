@@ -44,6 +44,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-codegen-build` | excluded: build | The build-script door that spawns `sce-codegen`; it produces the generated code and holds none of the protocol. |
 | `wz-conformance-build` | excluded: build | Builds the conformance proformas into the test suite. |
 | `wz-conformance-suite` | excluded: test | The conformance requirements and proformas, read and held to their formats. |
+| `wz-decl-build` | excluded: build | Build-script helper that writes the declaration's Rust outputs into `OUT_DIR`; it reads the declaration and holds none of the protocol. |
 | `wz-dgram-dest` | S9 | |
 | `wz-driver-tokio` | S7 | |
 | `wz-e2e-admin-probe` | excluded: test | An end-to-end test binary. |
@@ -82,6 +83,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-node-time` | S7, S9 | |
 | `wz-oa-tc6` | S9 | |
 | `wz-open-plan` | S4, S5, S7, S10 | |
+| `wz-own` | S9 | |
 | `wz-package-face` | S10 | |
 | `wz-package-slot` | S10 | |
 | `wz-packet-fixtures` | excluded: test | Checksum arithmetic for hand-laid test packets. |
@@ -98,7 +100,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-runtime-core` | S9 | |
 | `wz-runtime-freertos` | S9 | |
 | `wz-runtime-posix` | S9 | |
-| `wz-runtime-tokio` | S4, S5, S10, S12 | |
+| `wz-runtime-tokio` | S2, S4, S5, S10, S12 | |
 | `wz-runtime-tokio-multicast-tests` | excluded: test | Multicast tests of the tokio runtime. |
 | `wz-runtime-tokio-test-support` | excluded: test | Helpers for the tokio runtime's tests. |
 | `wz-runtime-zephyr` | S9 | |

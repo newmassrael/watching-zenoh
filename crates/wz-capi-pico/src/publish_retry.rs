@@ -171,7 +171,7 @@ mod tests {
             z_owned_subscriber_t, z_publisher_delete, z_publisher_loan, z_publisher_move,
             z_publisher_put, z_publisher_put_options_t, z_put_options_t, z_undeclare_publisher,
         };
-        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK};
+        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
         use crate::sim_world::{Node, World};
         use crate::{
             z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
@@ -493,7 +493,13 @@ mod tests {
                 if wz_capi_coop::CARRIES_ADMISSION_RETRY {
                     assert_eq!(taken, Z_OK);
                     let kept = retry_of(retry(3, 5));
-                    assert_eq!(handle.puts_with_retry(), kept);
+                    assert_eq!(
+                        handle
+                            .reach()
+                            .expect("its session stands")
+                            .puts_with_retry(),
+                        kept
+                    );
                     assert_eq!(
                         zext_publisher_set_settings(
                             loaned,
@@ -506,7 +512,13 @@ mod tests {
                         (retry(3, 5), 6),
                         "the priority alone changed"
                     );
-                    assert_eq!(handle.puts_with_retry(), kept);
+                    assert_eq!(
+                        handle
+                            .reach()
+                            .expect("its session stands")
+                            .puts_with_retry(),
+                        kept
+                    );
                     world.turns_until("a bare put of the publisher to be heard", || {
                         let mut moved = payload();
                         let _ =
@@ -520,7 +532,13 @@ mod tests {
                 } else {
                     assert_eq!(taken, ZEXT_ERR_UNSUPPORTED);
                 }
-                assert_eq!(handle.puts_with_retry(), None);
+                assert_eq!(
+                    handle
+                        .reach()
+                        .expect("its session stands")
+                        .puts_with_retry(),
+                    None
+                );
                 assert_eq!(read().retry, retry(0, 0), "taken away");
                 assert_eq!(
                     z_undeclare_publisher(z_publisher_move(&mut publisher)),
@@ -675,7 +693,7 @@ mod tests {
                 let mut publisher = publisher_on(&dialler, text);
                 let stated = retry(3, 5);
                 let carries = wz_capi_coop::CARRIES_ADMISSION_RETRY;
-                let mut answered = Z_ERR_TRANSPORT_NOT_AVAILABLE;
+                let mut answered = Z_ERR_TRANSPORT_TX_FAILED;
                 world.turns_until("the publisher's link to be up for its retried put", || {
                     let mut moved = payload();
                     answered = publisher_put_retried(
@@ -684,7 +702,7 @@ mod tests {
                         core::ptr::null(),
                         &stated,
                     );
-                    if answered == Z_ERR_TRANSPORT_NOT_AVAILABLE {
+                    if answered == Z_ERR_TRANSPORT_TX_FAILED {
                         return false;
                     }
                     !carries || heard.load(Ordering::SeqCst) > 0
@@ -756,7 +774,7 @@ mod tests {
                 );
                 let stated = retry(3, 5);
                 let carries = wz_capi_coop::CARRIES_ADMISSION_RETRY;
-                let mut answered = Z_ERR_TRANSPORT_NOT_AVAILABLE;
+                let mut answered = Z_ERR_TRANSPORT_TX_FAILED;
                 world.turns_until("the dialler's link to be up for its retried put", || {
                     let mut moved = payload();
                     answered = put_retried(
@@ -766,7 +784,7 @@ mod tests {
                         core::ptr::null(),
                         &stated,
                     );
-                    if answered == Z_ERR_TRANSPORT_NOT_AVAILABLE {
+                    if answered == Z_ERR_TRANSPORT_TX_FAILED {
                         return false;
                     }
                     !carries || heard.load(Ordering::SeqCst) > 0

@@ -1,7 +1,8 @@
 title = "the declaration's step in the core, one body"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
 section = "3.3"
-status = "not-started"
+status = "folded"
+into = ["L3-1"]
 families = ["declare"]
 cases = ["*"]
 owner = "perfdecl"

@@ -15,7 +15,6 @@
 //! |---|---|---|
 //! | `Idle` | `Open` | dial the first endpoint; none: the session ends |
 //! | `Dialing` | `DialPending` | the dial is given up `open_timeout_ms` from now |
-//! | `Dialing` | `DialAwaiting` | as `DialPending`, looked at only at the deadline (`link-dtls` only) |
 //! | `Dialing` | `DialMade` | begin the handshake, given up at the dial's deadline (`open_timeout_ms` from now for a dial answered at once) |
 //! | `Dialing` | `HandshakeBegun` | `Handshaking` |
 //! | `Dialing` | `DialRefused`, `HandshakeRefused(Endpoint)`, or the deadline | dial the next endpoint; none left: back off or end |
@@ -647,12 +646,6 @@ pub enum LinkInput {
     Taken,
     /// The dial the link asked for is under way.
     DialPending,
-    /// The dial the link asked for is under way, and wakes the link's owner itself: by the input
-    /// its handshake reads, and by its own timer once that falls due. The link is looked at then
-    /// and at its deadline, not at the pace of a dial under way, which is for a dial the stack
-    /// gives no word of.
-    #[cfg(feature = "link-dtls")]
-    DialAwaiting,
     /// The dial made a link.
     DialMade,
     /// The dial was refused.
@@ -853,23 +846,8 @@ enum DialStage {
     Owed,
     /// Under way, given up at the link's deadline.
     Pending,
-    /// Under way, given up at the link's deadline, its owner woken by the dial itself.
-    #[cfg(feature = "link-dtls")]
-    Awaiting,
     /// Made a link whose handshake was asked for, not reported yet.
     Made,
-}
-
-impl DialStage {
-    /// Whether the dial is under way: reported pending, not answered yet.
-    #[inline(always)]
-    fn under_way(self) -> bool {
-        #[cfg(feature = "link-dtls")]
-        if self == Self::Awaiting {
-            return true;
-        }
-        self == Self::Pending
-    }
 }
 
 /// [`LinkTimes`] on the scale the life counts in, converted once where the link is built: every
@@ -1339,7 +1317,7 @@ impl UnicastLink {
 
     /// Whether a dial is under way: asked for, reported pending, and not answered yet.
     fn dial_under_way(&self) -> bool {
-        self.data.stage.under_way()
+        self.data.stage == DialStage::Pending
             && matches!(self.engine.get_current_state(), UnicastLinkState::Dialing)
     }
 
@@ -1416,6 +1394,15 @@ impl UnicastLink {
         }
     }
 
+    /// The endpoint row of the dial the link asked for and its owner has not answered yet: one the
+    /// owner left unbegun, told nothing of it, to begin at a later look. `None` where no dial is
+    /// owed an answer.
+    pub fn owed_dial(&self) -> Option<usize> {
+        (matches!(self.engine.get_current_state(), UnicastLinkState::Dialing)
+            && self.data.stage == DialStage::Owed)
+            .then_some(self.data.row)
+    }
+
     /// When the owner is next to look at the link though it brings no input, `now_us` being
     /// the time now: at once while a dial or a handshake it asked for is owed a report, at the
     /// next look of a dial under way or its deadline when that is sooner, at a handshake's
@@ -1432,8 +1419,6 @@ impl UnicastLink {
                         .saturating_add(data.times.dial_look_us)
                         .min(data.deadline_us),
                 ),
-                #[cfg(feature = "link-dtls")]
-                DialStage::Awaiting => Some(data.deadline_us),
             },
             UnicastLinkState::Handshaking => Some(data.deadline_us),
             UnicastLinkState::Backoff => Some(data.until_us),
@@ -1640,12 +1625,6 @@ impl UnicastLink {
                 self.data.stage = DialStage::Pending;
                 None
             }
-            #[cfg(feature = "link-dtls")]
-            LinkInput::DialAwaiting if stage == DialStage::Owed => {
-                self.data.deadline_us = self.data.deadline_from(now_us);
-                self.data.stage = DialStage::Awaiting;
-                None
-            }
             LinkInput::DialMade if stage != DialStage::Made => {
                 // A dial answered at once has its deadline from now; one answered later keeps
                 // the deadline it was given when it was begun.
@@ -1666,7 +1645,7 @@ impl UnicastLink {
                 Refused::Task => self.walk(self.data.endpoints, now_us, &FROM_DIALING),
                 Refused::Fatal => UnicastLinkEvent::DialEnded,
             }),
-            _ if stage.under_way() && now_us >= self.data.deadline_us => {
+            _ if stage == DialStage::Pending && now_us >= self.data.deadline_us => {
                 *gave_up = true;
                 Some(self.walk_on(now_us, &FROM_DIALING))
             }
@@ -1922,6 +1901,9 @@ impl UnicastLink {
 pub struct LifeCensus {
     handshakes: u16,
 }
+
+// No handshake counted, `Self::NONE`.
+crate::zero_empty!(LifeCensus { handshakes });
 
 impl LifeCensus {
     /// The census of a session none of whose faces runs a handshake.
@@ -3138,6 +3120,16 @@ mod tests {
     use super::*;
     use alloc::vec::Vec;
 
+    /// The census an open leaves as its zeroed image holds it is the census of no handshake. Turned
+    /// red by a census whose empty value is not all zero bytes.
+    #[test]
+    fn a_zeroed_census_counts_no_handshake() {
+        // SAFETY: the census is `ZeroEmpty`: all zero bytes are a valid value of it.
+        let zeroed: LifeCensus = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed, LifeCensus::NONE);
+        assert_eq!(zeroed.handshakes(), 0);
+    }
+
     /// The clock is the test's: every input carries the time it is reported at, in microseconds.
     const MS: u64 = 1000;
     const TIMES: LinkTimes = LinkTimes {
@@ -3218,38 +3210,6 @@ mod tests {
             None,
             "a link that is up moves on input alone"
         );
-    }
-
-    /// A dial that wakes its owner itself is looked at only at its deadline, where it is given up
-    /// as a dial under way is. The CONTROL is a dial reported pending, looked at each
-    /// `dial_look_ms`. Turned red by an awaiting dial paced as a pending one (`wake_at`), or one
-    /// never given up at its deadline (`DialStage::under_way`).
-    #[cfg(feature = "link-dtls")]
-    #[test]
-    fn a_dial_that_wakes_its_owner_is_looked_at_only_at_its_deadline() {
-        let deadline = 1000 * MS;
-        let mut slot = MaybeUninit::uninit();
-        let control = made(&mut slot, TIMES, 2);
-        control.input(LinkInput::Open, 0);
-        assert!(control.input(LinkInput::DialPending, 0).is_empty());
-        assert_eq!(control.wake_at(0), Some(MS), "CONTROL: the next look");
-        let mut slot = MaybeUninit::uninit();
-        let link = made(&mut slot, TIMES, 2);
-        assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
-        assert!(link.input(LinkInput::DialAwaiting, 0).is_empty());
-        assert_eq!(link.phase(), LinkPhase::Dialing { row: 0 });
-        assert_eq!(
-            link.wake_at(0),
-            Some(deadline),
-            "no look before the deadline"
-        );
-        assert_eq!(link.wake_at(500 * MS), Some(deadline));
-        let early = link.input(LinkInput::Tick, deadline - 1);
-        assert!(early.is_empty());
-        assert_eq!(early.gives_up_dial(), None);
-        let late = link.input(LinkInput::Tick, deadline);
-        assert_eq!(late.gives_up_dial(), Some(0), "given up at its deadline");
-        assert_eq!(late.dial(), Some(1));
     }
 
     /// Times too long for the microsecond scale saturate where the link is built, as each

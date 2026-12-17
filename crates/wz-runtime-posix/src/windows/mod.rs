@@ -1279,7 +1279,7 @@ mod tests {
                 "CONTROL: the association marks the port for its first accept"
             );
             assert!(
-                listener.accept().expect("a sound listener").is_none(),
+                listener.accepted().expect("a sound listener").is_none(),
                 "CONTROL: no connection came"
             );
             (listener, port, on)
@@ -1294,7 +1294,7 @@ mod tests {
         ) -> stream::WindowsTcpSocket {
             let on = LinkWait::input(listener.input_wait().expect("a port names its socket"));
             for _ in 0..400 {
-                if let Some(face) = listener.accept().expect("a sound listener") {
+                if let Some(face) = listener.accepted().expect("a sound listener") {
                     return face;
                 }
                 waits.wait_ready(&mut [on], 5_000);
@@ -1410,7 +1410,7 @@ mod tests {
             assert!(waited < Duration::from_secs(2), "the connection ended it: {waited:?}");
             assert_eq!(found, 1);
             let face = listener
-                .accept()
+                .accepted()
                 .expect("a sound listener")
                 .expect("the connection is taken at once");
             assert_eq!(

@@ -117,7 +117,7 @@ sealed-commands = ["lifecycle-verbs", "wz-session-core/sealed-commands"]
 # so under this feature those modules and the in-memory test network are not
 # compiled: a build that selects it alongside `adminspace-*` gets the application
 # layer and no admin node, which is what every image on this profile is until then.
-session-slot = ["wz-runtime-coop/session-slot", "wz-session-core/session-slot"]
+session-slot = ["wz-runtime-coop/session-slot", "wz-session-core/session-slot", "dep:wz-own"]
 
 # The high-water mark of the tables a host lists as pools.
 pool-monitor = ["wz-runtime-coop/pool-monitor", "wz-session-core/pool-monitor"]
@@ -326,6 +326,8 @@ adminspace-fixed = [
 # `critical-section` only for its tests, so a section that bypasses the door does not
 # compile.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast"] }
+# The ownership kernel's claim a group's send place of fixed size is held by (`session-slot`).
+wz-own = { path = "../wz-own", optional = true }
 # Runtime-agnostic session SSOT: the action bundle, the engine-free FSM, the
 # admin answerers. no_std selects the heapless engine; alloc the bundle.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["session-unicast", "no_std"] }

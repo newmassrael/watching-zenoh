@@ -216,19 +216,19 @@ pub const THERMOSTAT_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     };
     DocumentTables {
         states: &[
-            // 0: idle
+            // idle
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: hot
+            // hot
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: idle, transition 0
+            // idle, transition at 33:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: hot, transition 0
+            // hot, transition at 38:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, false),
-            // 2: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -237,15 +237,15 @@ pub const THERMOSTAT_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         null_event: ::sce_rust_runtime::EventId(2),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(2)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* idle, transition at 33:5 */ EntryRow::at(0), /* hot, transition at 38:5 */ EntryRow::at(2), /* the document's initial transition */ EntryRow::at(2)],
+        entry_paths: &[/* entering hot */ EntryStep::count(1), /* hot */ EntryStep::new(StateId(1), false), /* entering idle */ EntryStep::count(1), /* idle */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 1, 2],
-            cells: &[CandidateCell::new(EventId(1), 0), CandidateCell::new(EventId(0), 2)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1))],
+            first_cell: &[/* idle */ 0, /* hot */ 1, /* end */ 2],
+            cells: &[/* idle on temp_reading */ CandidateCell::new(EventId(1), 0), /* hot on reset */ CandidateCell::new(EventId(0), 2)],
+            candidates: &[/* idle, transition at 33:5 */ Candidate::count(1), /* idle, transition at 33:5 */ Candidate::new(TransitionId(0)), /* hot, transition at 38:5 */ Candidate::count(1), /* hot, transition at 38:5 */ Candidate::new(TransitionId(1))],
         }),
     }
 };
@@ -557,11 +557,13 @@ impl StatePolicy for ThermostatPolicy {
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => ThermostatState::Idle,
-            1 => ThermostatState::Hot,
+        match id {
+            ThermostatState::ID_Idle => ThermostatState::Idle,
+            ThermostatState::ID_Hot => ThermostatState::Hot,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -573,10 +575,10 @@ impl StatePolicy for ThermostatPolicy {
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => ThermostatEvent::Reset,
-            1 => ThermostatEvent::TempReading,
-            2 => ThermostatEvent::Null,
+        match id {
+            ThermostatEvent::ID_Reset => ThermostatEvent::Reset,
+            ThermostatEvent::ID_TempReading => ThermostatEvent::TempReading,
+            ThermostatEvent::ID_Null => ThermostatEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -862,7 +864,7 @@ impl ThermostatCompiled {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_1();
+        self.sce_effect_55311792ca8a2a57();
         Ok(())
     }
 
@@ -927,7 +929,7 @@ impl ThermostatCompiled {
                 ThermostatEvent::TempReading => {
                     if self.policy.sce_guard_0(sce_event_data) {
                         self.run.observe(ThermostatState::Idle, 0);
-                        self.sce_effect_0();
+                        self.sce_effect_8495e4b77c4dc39d();
                         return;
                     }
                 }
@@ -936,7 +938,7 @@ impl ThermostatCompiled {
             ThermostatState::Hot => match event {
                 ThermostatEvent::Reset => {
                     self.run.observe(ThermostatState::Hot, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_55311792ca8a2a57();
                     return;
                 }
                 _ => {}
@@ -958,12 +960,14 @@ impl ThermostatCompiled {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.run.enter(ThermostatState::Hot);
+    // exits [], runs [], enters [], is in idle
+    fn sce_effect_55311792ca8a2a57(&mut self) {
+        self.run.enter(ThermostatState::Idle);
     }
 
-    fn sce_effect_1(&mut self) {
-        self.run.enter(ThermostatState::Idle);
+    // exits [], runs [], enters [], is in hot
+    fn sce_effect_8495e4b77c4dc39d(&mut self) {
+        self.run.enter(ThermostatState::Hot);
     }
 }
 

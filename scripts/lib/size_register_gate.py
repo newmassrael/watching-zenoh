@@ -19,6 +19,10 @@ back, with the state of each.
     size_register_gate.py --file-landed             file the steps the landing lands: the landing's
                                                     derive alone (below, "Landing"); refused
                                                     anywhere else
+    size_register_gate.py --measured                each landed step's measurement: the record this
+                                                    clone's store keeps of the landing that brought
+                                                    its change, or what its step file states (below,
+                                                    "Measurement")
     size_register_gate.py --unfiled BASE..HEAD      the steps whose change the commits of the range
                                                     carry and HEAD files nowhere: what the landing's
                                                     preflight asks of an item before it is submitted
@@ -55,7 +59,10 @@ of work inside one area of one case, read from the explain report the size ledge
   when the design holds several), its `status` as decided (branch, not-started, folded: carried
   by the steps it names in `into`, withdrawn; none once it landed, below), the branch it is
   built on, the `families` and `cases` it reaches (`*` every case), its estimate before measurement (`estimate`, bytes
-  removed, low and high), what was measured (`measured`, `case=+-bytes`), its `owner`, the
+  removed, low and high), what was measured (`measured`, `<image>=+-bytes` of an image the landing's
+  verdict judges, `nostd`, `pdef`, `api` or `ship` as scripts/size-verdict.sh names them (or by
+  the case `size_image.py` builds it as), or
+  `<case>=+-bytes` of a case of the ledger it names; the view gives each image a column), its `owner`, the
   `change` that carries it (the Change-Id of the commit that completes it, or of the last one built
   of it), which a step on a branch names, the
   bodies it deletes (`deletes`), the steps it follows (`after`) and, on a withdrawn step only,
@@ -80,7 +87,7 @@ it writes alone, no history, so it is a function of the candidate's tree as ever
 history judges what was filed: a landed row's change is in the checked tree's history, and a
 record whose change main already holds is one the landing did not file. A step with a landed row
 is landed whatever status it states, the status its lane gave it before it landed. A landed step
-has a measurement.
+has a measurement (below, "Measurement").
 
 The record is a file a lane writes, so a lane can land its change and forget it, and the register
 then says of a body main holds that it waits on a branch. So a step on a branch names its `change`
@@ -95,8 +102,19 @@ the commit is an ancestor of main (of `origin/main`, which on the landing's cand
 it lands on) and carries the record's change, so an item files late only what landed before it, and
 never its own change. Only a step filed late may say why it has no measurement of its own
 (`unmeasured`), as one read together with others in one verdict, whose figure is then given whole in
-that reason and to no step: a step the landing files as it lands is measured by the item that lands
-it.
+that reason and to no step: a step the landing files as it lands is measured by the record of its
+landing.
+
+## Measurement
+
+The postsubmit tier reads the four images of the verdict at every landing of main against its first
+parent and keeps the record in the clone's store, with the Change-Ids the landing brought (Layer
+C1ls, `scripts/lib/landing_size.py`, docs/design/size-per-landing.md). That record is a landed
+step's measurement: `--measured` finds it by the step's `change` and no step file copies it, since a
+copy drifts from what it copies. A step file states `measured` only for a step that landed before
+those records, and a record of a step that states one is refused there. The record arrives after
+the landing that files the step, in the clone whose store keeps it, so `--check`, a function of the
+tree, does not ask for it, and `--measured` says which landed steps it has not read yet.
 
 ## The checks
 
@@ -107,7 +125,8 @@ filing writes them, a pending record names a step not landed and a change the tr
 does not, the commit a record or a row names is main's and carries its change, a step on a branch
 names its change and none whose change the history holds is left unfiled, and every file under
 `docs/size/` is a document of the register and every document a file; (c) every landed step has a
-measurement, of cases it names, or was filed late and says why it has none; (d) the rows are what the explain reports give (with `--explain`), and every
+measurement a step states is of an image of the verdict or a case it names, and none where its landed
+row says why it has none (whether a landed step has its record is `--measured`'s); (d) the rows are what the explain reports give (with `--explain`), and every
 row's case has its reading; (e) no two steps still to land delete one body of one family and case
 unless one follows the other (`after`), so no byte is counted twice. A clone with no history (shallow) or no branches cannot answer (b) for commits
 or branches: the gate says so and checks the rest. A lane's branch lives in the clone its lane works
@@ -142,6 +161,7 @@ from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402  the floor interpreter's TOML reader
+import size_image  # noqa: E402  the images the verdict builds, and the release DLL's name
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 REGISTER = pathlib.Path("deploy/size_register.toml")
@@ -186,6 +206,15 @@ REST = "rest"
 SIDES = ("wz", "pico")
 MARK = "# ---- readings and rows: written by size_register_gate.py --refresh, never by hand ----"
 MEASURED = re.compile(r"([A-Za-z0-9_.-]+)=([+-]\d+)")
+#: The images a landing is judged by, by the names scripts/size-verdict.sh gives them (its `ACTION`),
+#: each with the case of the cost gate it is built as, None for the release DLL, which is no case:
+#: read from the program that builds them (`size_image.py`, `IMAGES` and `SHIP`), so a name is
+#: written once. A step's `measured` names a verdict's images so, or by that case, whether or not
+#: the step reaches the case: a verdict measures every image of the tip it judges, and a growth of an
+#: image no step reaches is the one a register must not lose.
+VERDICT_IMAGES: dict[str, str | None] = {**size_image.IMAGES, size_image.SHIP: None}
+#: The script whose `ACTION` names the verdict's images (`VERDICT_IMAGES` is held to it).
+VERDICT_SCRIPT = pathlib.Path("scripts/size-verdict.sh")
 STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 KEYS = {
@@ -712,6 +741,90 @@ def state_of(step: dict, landed: set[str]) -> str | None:
     return "landed" if step["id"] in landed else step.get("status")
 
 
+def image_of(key: str) -> str:
+    """The verdict's image a `measured` key names: itself, or the image built as that case, or the
+    case."""
+    return next((image for image, case in VERDICT_IMAGES.items() if case == key), key)
+
+
+def measured_problems(label: str, step: dict, cases: list[str]) -> list[str]:
+    """What a step's `measured` breaks: each is `<image>=+-bytes` of an image of the verdict
+    (`VERDICT_IMAGES`), or `<case>=+-bytes` of a case of the ledger the step names, and no image
+    is measured twice, under one name or under its image's and its case's."""
+    found = []
+    named: dict[str, str] = {}
+    for measured in step.get("measured", []):
+        match = MEASURED.fullmatch(measured)
+        if not match:
+            found.append(f"{label}: measured {measured!r} is not `<image or case>=<+ or -><bytes>`")
+            continue
+        key = match.group(1)
+        if image_of(key) not in VERDICT_IMAGES and (key not in cases or ("*" not in step["cases"]
+                                                                         and key not in step["cases"])):
+            found.append(f"{label}: measured on `{key}`, no image of the verdict "
+                         f"({', '.join(VERDICT_IMAGES)}) and no case of the ledger it names")
+            continue
+        image = image_of(key)
+        if image in named:
+            found.append(f"{label}: measured `{named[image]}` and `{key}`, one image twice")
+        named[image] = key
+    return found
+
+
+def measured_cells(step: dict) -> tuple[dict[str, str], list[str]]:
+    """A step's `measured` as the view shows it: the change of each image of the verdict, by its
+    name, and the measurements of the other cases of the ledger as they are written."""
+    images: dict[str, str] = {}
+    other: list[str] = []
+    for measured in step.get("measured", []):
+        match = MEASURED.fullmatch(measured)
+        image = image_of(match.group(1)) if match else None
+        if image in VERDICT_IMAGES:
+            images[image] = match.group(2)
+        else:
+            other.append(measured)
+    return images, other
+
+
+def landing_measurements(steps: list[dict], rows: list[dict], records: dict[str, dict],
+                         cells: Callable[[dict], dict[str, str]]) -> tuple[list[str], list[str]]:
+    """Each landed step's measurement as `--measured` says it, from the record of the landing that
+    brought its change ('records', by Change-Id; 'cells' gives a record's images), and what it
+    refuses: a step file that states a measurement its landing's record also gives."""
+    by_id = {step["id"]: step for step in steps}
+    lines: list[str] = []
+    found: list[str] = []
+    for row in rows:
+        step = by_id.get(row["step"])
+        if step is None:
+            continue
+        label = f"step `{row['step']}`"
+        rec = records.get(row["change"])
+        stated = step.get("measured")
+        if rec is not None:
+            got = cells(rec)
+            lines.append(f"{label}: landing {rec['landing'][:12]}: "
+                         + ", ".join(f"{image}={got.get(image, 'not read')}" for image in VERDICT_IMAGES))
+            if stated:
+                found.append(f"{label}: states `measured` and the record of landing {rec['landing'][:12]} "
+                             "measures it: the record is its measurement, and a step file states one only "
+                             "for a step that landed before the records")
+        elif "unmeasured" in row:
+            lines.append(f"{label}: filed late, measured with others: {row['unmeasured']}")
+        elif stated:
+            lines.append(f"{label}: as its step file states, landed before the records: {', '.join(stated)}")
+        else:
+            lines.append(f"{label}: not read: this clone's store holds no record of the landing that brought "
+                         f"{row['change'][:12]} (postsubmit keeps one once it judges a tip that holds it)")
+    return lines, found
+
+
+def verdict_images_of(script: str) -> list[str]:
+    """The images the text of scripts/size-verdict.sh judges: the keys of its `ACTION`."""
+    match = re.search(r"^declare -A ACTION=\((.*)\)$", script, re.M)
+    return re.findall(r"\[([a-z]+)\]=", match.group(1)) if match else []
+
+
 def reason_problems(label: str, entry: dict) -> list[str]:
     """What an `unmeasured` of a row or a record breaks: only a step filed late gives it, with a
     reason."""
@@ -942,8 +1055,6 @@ def check(text: str, root: pathlib.Path, git: Git,
         if estimate is not None and (len(estimate) != 2 or not all(isinstance(x, int) for x in estimate)
                                      or estimate[0] > estimate[1]):
             found.append(f"{label}: an estimate is two integers, the low first")
-        if step["id"] in landed and not step.get("measured") and step["id"] not in unmeasured:
-            found.append(f"{label}: landed with nothing measured")
         if step.get("measured") and step["id"] in unmeasured:
             found.append(f"{label}: measured, and its landed row says nothing was")
         if "change" in step and not CHANGE_ID.fullmatch(step["change"]):
@@ -960,13 +1071,7 @@ def check(text: str, root: pathlib.Path, git: Git,
                 else:
                     notes.append(f"{label}: branch {step['branch']} is not in this clone, which may not "
                                  "hold the lanes' branches (--branches judges it)")
-        for measured in step.get("measured", []):
-            match = MEASURED.fullmatch(measured)
-            if not match:
-                found.append(f"{label}: measured {measured!r} is not `case=+bytes` or `case=-bytes`")
-            elif match.group(1) not in cases or ("*" not in step["cases"]
-                                                 and match.group(1) not in step["cases"]):
-                found.append(f"{label}: measured on `{match.group(1)}`, a case it does not name")
+        found += measured_problems(label, step, cases)
 
     for accept in register.all("accept"):
         if (accept["case"], accept["area"], accept["family"]) not in seen:
@@ -1082,7 +1187,9 @@ def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str
         "(`size_register_gate.py --write-view`, the action `size-view` of bx.toml): edit the register,",
         "never this file, and do not commit it. The rows are the explain reports' bytes of each family of",
         "work in each area of",
-        "each case (wz against zenoh-pico); the steps are the ones their designs state.",
+        "each case (wz against zenoh-pico); the steps are the ones their designs state. A landed step's",
+        "images that read `record` are measured by the record of its landing, which",
+        "`size_register_gate.py --measured` reads by the step's change.",
         "",
     ]
     readings = {r["case"]: r for r in register.all("reading")}
@@ -1116,8 +1223,9 @@ def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str
                        f"{over:,} | {', '.join(named) or '-'} |")
         out.append("")
     out += ["## Steps", "",
-            "| step | status | families | cases | estimate | measured | design | owner |",
-            "|---|---|---|---|---:|---|---|---|"]
+            f"| step | status | families | cases | estimate | {' | '.join(VERDICT_IMAGES)} | measured on a case "
+            "| design | owner |",
+            "|---|---|---|---|---:|" + "---:|" * len(VERDICT_IMAGES) + "---|---|---|"]
     order = {status: at for at, status in enumerate(STATUSES)}
     for step in sorted(steps, key=lambda s: (order.get(state_of(s, landed), 9), s["id"])):
         estimate = bytes_range(*step["estimate"]) if "estimate" in step else "-"
@@ -1135,9 +1243,13 @@ def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str
             state += f" into {', '.join(step['into'])}"
         if "reason" in step:
             state += f": {step['reason']}"
+        images, other = measured_cells(step)
+        if step["id"] in filed and not step.get("measured") and "unmeasured" not in filed[step["id"]]:
+            images = dict.fromkeys(VERDICT_IMAGES, "record")
         out.append(f"| {step['id']}: {step['title']} | {state} | {', '.join(step['families'])} | "
-                   f"{', '.join(step['cases'])} | {estimate} | {', '.join(step.get('measured', [])) or '-'} | "
-                   f"[{where}]({link}) | {step['owner']} |")
+                   f"{', '.join(step['cases'])} | {estimate} | "
+                   + "".join(f"{images.get(image, '-')} | " for image in VERDICT_IMAGES)
+                   + f"{', '.join(other) or '-'} | [{where}]({link}) | {step['owner']} |")
     out += ["", "## Documents", "", "| document | what it is | replaces |", "|---|---|---|"]
     for document in sorted(register.all("document"), key=lambda d: d["path"]):
         where = document["path"].removeprefix(f"{DOCS.as_posix()}/")
@@ -1461,11 +1573,84 @@ def selftest() -> int:
         refused("a step that states it landed is refused",
                 filed.replace('measured = ["peer=-120"]', 'status = "landed"\nmeasured = ["peer=-120"]'),
                 "states it landed")
-        # (c) a landed step measures.
-        refused("a landed step with nothing measured is refused",
-                filed.replace('measured = ["peer=-120"]\n', ''), "landed with nothing measured")
+        # (c) a landed step is measured by its landing's record, which the tree does not hold.
+        bare_landed = filed.replace('measured = ["peer=-120"]\n', '')
+        found_now, _ = check(bare_landed, root, git)
+        # Red if the tree check asked for a measurement that arrives only after the landing.
+        expect("a landed step that states no measurement passes", found_now == [], found_now)
+        view = render_view(parse(bare_landed)[0], rows)
+        expect("the view reads such a step's images off its landing's record",
+               "| record | record | record | record |" in view, view)
+        expect("... and a step that states its measurement keeps it",
+               "| record |" not in render_view(parse(filed)[0], rows), render_view(parse(filed)[0], rows))
+        steps_of = parse(filed)[0].all("step")
+        rec = {"landing": "c" * 40, "images": {}}
+        cells = {"nostd": "+64", "ship": "unmeasured"}
+        lines, found_now = landing_measurements(steps_of, rows, {change: rec}, lambda _rec: cells)
+        # Red if a measurement were kept twice, in the record and in the step file that copies it.
+        expect("a step file that states what its landing's record measures is refused",
+               len(found_now) == 1 and "the record is its measurement" in found_now[0], found_now)
+        expect("... and the record's images are said, each image of the verdict",
+               lines == ["step `S1`: landing cccccccccccc: nostd=+64, pdef=not read, api=not read, "
+                         "ship=unmeasured"], lines)
+        lines, found_now = landing_measurements(parse(bare_landed)[0].all("step"), rows, {change: rec},
+                                                lambda _rec: cells)
+        expect("a step measured by its record alone passes", found_now == [] and len(lines) == 1,
+               (lines, found_now))
+        lines, found_now = landing_measurements(steps_of, rows, {}, lambda _rec: cells)
+        expect("a step landed before the records is measured as its file states",
+               found_now == [] and lines == ["step `S1`: as its step file states, landed before the "
+                                             "records: peer=-120"], (lines, found_now))
+        lines, found_now = landing_measurements(parse(bare_landed)[0].all("step"), rows, {}, lambda _rec: cells)
+        # Red if a record not yet kept were a refusal: it arrives after the landing, in one clone.
+        expect("a landed step with no record yet is said as not read and refused nowhere",
+               found_now == [] and len(lines) == 1 and "not read" in lines[0], (lines, found_now))
+        lines, _ = landing_measurements(steps_of, [{"step": "S9", "change": other}], {}, lambda _rec: cells)
+        expect("a landed row of no step of the register is the check's, not said here", lines == [], lines)
         refused("a folded or withdrawn step with a landed row is refused",
                 accepted, "is withdrawn and has a row in")
+        # The verdict's images: measured by their names on any step, each once, and shown each in a
+        # column of its own.
+        images = filed.replace('measured = ["peer=-120"]', 'measured = ["peer=-120", "pdef=+12", "ship=+2772"]')
+        found_now, _ = check(images, root, git)
+        # Red if pdef or ship were held to the cases the step reaches, as the ledger's cases are.
+        expect("a step measured on the verdict's pdef and ship, which no case of the ledger is, passes",
+               found_now == [], found_now)
+        view = render_view(parse(images)[0], rows)
+        expect("the view gives each image of the verdict a column and the other cases one",
+               "| estimate | nostd | pdef | api | ship | measured on a case |" in view
+               and "| - | +12 | - | +2772 | peer=-120 |" in view, view)
+        # Red if an image were known by its verdict's name alone, and not by the case it is built as.
+        by_case = filed.replace('measured = ["peer=-120"]', 'measured = ["peer=-120", "pico-default=-1064"]')
+        found_now, _ = check(by_case, root, git)
+        expect("a step measured on an image by the case size_image.py builds it as passes",
+               found_now == [], found_now)
+        expect("the view gives an image measured by its case in the image's column",
+               "| - | -1064 | - | - | peer=-120 |" in render_view(parse(by_case)[0], rows),
+               render_view(parse(by_case)[0], rows))
+        refused("a step measured on a name that is no image and no case is refused",
+                filed.replace('"peer=-120"', '"peer=-120", "zz=+1"'), "no image of the verdict (nostd, pdef, api, ship)")
+        refused("a step measured on a case of the ledger it does not name is refused",
+                filed.replace('"peer=-120"', '"peer=-120", "client=-1"'), "no case of the ledger it names")
+        refused("a step that measures one image twice is refused",
+                filed.replace('"peer=-120"', '"peer=-120", "ship=+1", "ship=+2"'), "`ship` and `ship`, one image twice")
+        ledger_text = (root / LEDGER).read_text(encoding="utf-8")
+        (root / LEDGER).write_text(json.dumps({**json.loads(ledger_text), "cases": {
+            **json.loads(ledger_text)["cases"], "pico-client-coop-nostd": {}}}), encoding="utf-8")
+        both = filed.replace('cases = ["peer"]', 'cases = ["*"]').replace(
+            '"peer=-120"', '"peer=-120", "pico-client-coop-nostd=-1", "nostd=-1"')
+        # Red if an image were measured once by its case's name and once by its own.
+        refused("a step that measures an image by its name and by its case's is refused", both,
+                "`pico-client-coop-nostd` and `nostd`, one image twice")
+        (root / LEDGER).write_text(ledger_text, encoding="utf-8")
+        expect("a case of the ledger that is an image of the verdict is shown in that image's column",
+               measured_cells({"measured": ["pico-api-coop-nostd=-5", "peer=+1", "bad"]})
+               == ({"api": "-5"}, ["peer=+1", "bad"]))
+        script = (ROOT / VERDICT_SCRIPT).read_text(encoding="utf-8")
+        # Red if size-verdict.sh judged an image the register cannot record, or named one otherwise.
+        expect("the verdict's images are the ones scripts/size-verdict.sh judges, by its names",
+               verdict_images_of(script) == list(VERDICT_IMAGES), verdict_images_of(script))
+        expect("a script with no ACTION judges no image", verdict_images_of("echo\n") == [])
         landed_file([{"step": "S1", "change": other}])
         refused("a landed row whose change the history lacks is refused", filed, "is in no commit")
         landed_file([{"step": "S1", "change": change, "commit": "aaa111"}])
@@ -1545,8 +1730,9 @@ def selftest() -> int:
         expect("a record of a step not landed, whose change the item carries and main lacks, passes",
                found_now == [], found_now)
         # Red if what the filing would break is said of main and not of the item that breaks it.
-        refused("a record of a step with nothing measured is refused before it lands",
-                landing.replace('measured = ["peer=-120"]\n', ''), "landed with nothing measured")
+        found_now, _ = check(landing.replace('measured = ["peer=-120"]\n', ''), root, git)
+        expect("a record of a step that states no measurement passes: its landing measures it",
+               found_now == [], found_now)
         refused("a record that leaves a losing row to no step is refused before it lands", text,
                 "no step to land reaches it")
         found_now, _ = check(text, root, NoGit(branches={"main", "lane-x"}, head={change: "aaa111"},
@@ -1884,6 +2070,24 @@ def main(argv: list[str]) -> int:
         write_files(ROOT, READINGS, cases)
         print(f"  size-register: wrote the readings of {', '.join(sorted(reports))} under {READINGS.as_posix()}")
         return 0
+    if argv == ["--measured"]:
+        import landing_size  # noqa: E402  the store's records, read only where they are asked for
+
+        text, found = compose(disk(ROOT))
+        register, problems = parse(text) if text is not None and not found else (None, [])
+        found += problems
+        rows, problems = read_landed(ROOT)
+        found += problems
+        if register is None or found:
+            print("\n".join(found), file=sys.stderr)
+            return 1
+        lines, found = landing_measurements(register.all("step"), rows, landing_size.records_by_change(ROOT),
+                                            landing_size.image_cells)
+        for line in lines:
+            print(f"  size-register: {line}")
+        for finding in found:
+            print(f"  size-register FAIL: {finding}", file=sys.stderr)
+        return 1 if found else 0
     if len(argv) == 2 and argv[0] == "--unfiled":
         found = unfiled(ROOT, argv[1])
         if found is None:

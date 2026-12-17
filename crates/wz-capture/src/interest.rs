@@ -1533,7 +1533,7 @@ mod tests {
             id,
             mapping_id: 0,
             suffix: Some(keyexpr),
-            complete: false,
+            info: wz_session_core::queryable_info::QueryableInfo::DEFAULT,
         }
         .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
         .to_vec()

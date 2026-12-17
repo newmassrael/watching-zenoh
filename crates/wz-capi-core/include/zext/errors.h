@@ -42,12 +42,18 @@
  * come, as a node answers that refuses the link),
  * ZEXT_ERR_TRANSPORT_RX_FAILED when the link was lost first and
  * ZEXT_ERR_TRANSPORT_RX_DURATION_EXPIRED when no answer came within the
- * open's bound. */
+ * open's bound. Since revision @abi-revision(tb1-reader-codes), the
+ * payload reader's seek and the deserializers answer as zenoh-pico's do:
+ * ZEXT_ERR_DID_NOT_READ for a read or a seek past the bytes, Z_EDESERIALIZE
+ * for a payload that is not one value of its type, and
+ * ZEXT_ERR_MESSAGE_DESERIALIZATION_FAILED for a length that does not decode. */
 #define ZEXT_ERR_GENERIC (-128)                   /* _Z_ERR_GENERIC */
 #define ZEXT_ERR_NULL (-127)                      /* _Z_ERR_NULL */
 #define ZEXT_ERR_FAILED_TO_SPAWN_TASK (-121)      /* _Z_ERR_FAILED_TO_SPAWN_TASK */
 #define ZEXT_ERR_TRANSPORT_RX_DURATION_EXPIRED (-120)
                                       /* _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED */
+#define ZEXT_ERR_MESSAGE_DESERIALIZATION_FAILED (-119)
+                                     /* _Z_ERR_MESSAGE_DESERIALIZATION_FAILED */
 #define ZEXT_ERR_MESSAGE_UNEXPECTED (-117)        /* _Z_ERR_MESSAGE_UNEXPECTED */
 #define ZEXT_ERR_ENTITY_UNKNOWN (-110)            /* _Z_ERR_ENTITY_UNKNOWN */
 #define ZEXT_ERR_KEYEXPR_NOT_MATCH (-108)         /* _Z_ERR_KEYEXPR_NOT_MATCH */
@@ -69,6 +75,7 @@
 #define ZEXT_ERR_SYSTEM_GENERIC (-80)             /* _Z_ERR_SYSTEM_GENERIC */
 #define ZEXT_ERR_SYSTEM_TASK_FAILED (-79)         /* _Z_ERR_SYSTEM_TASK_FAILED */
 #define ZEXT_ERR_SYSTEM_OUT_OF_MEMORY (-78)       /* _Z_ERR_SYSTEM_OUT_OF_MEMORY */
+#define ZEXT_ERR_DID_NOT_READ (-76)               /* _Z_ERR_DID_NOT_READ */
 #define ZEXT_ERR_OVERFLOW (-74)                   /* _Z_ERR_OVERFLOW */
 #define ZEXT_ERR_SESSION_CLOSED (-73)             /* _Z_ERR_SESSION_CLOSED */
 #define ZEXT_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION (-70)

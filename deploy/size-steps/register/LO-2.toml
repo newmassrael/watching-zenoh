@@ -1,0 +1,14 @@
+title = "the keep-alive's word alone: the worker's state as values of the tick's start"
+design = "docs/size/steps/lease-two-tasks.md"
+section = "4.2"
+status = "not-started"
+change = "I991e3569857f30bdc7fde5af4e1b5384fb0ad2b2"
+families = ["lease"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "lease-one"
+estimate = [40, 120]
+deletes = ["LinkState::line_words", "StampWords::line"]
+after = ["LO-1"]
+# Read whole with LO-1, LO-3 and LO-4 (the landed rows' reason). LO-2 and LO-3 together are the
+# unicast machine's effects -40 in api and pdef (nostd process_event -17) against their readers
+# +18 (drive::keepalive_deadlines +9, drive::lease_deadlines +9): api -22, under 80 to 220.

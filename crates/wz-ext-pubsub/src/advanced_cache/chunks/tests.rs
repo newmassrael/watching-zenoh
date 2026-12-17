@@ -340,6 +340,72 @@ fn a_sample_across_chunks_is_read_whole_with_each_part() {
     assert_eq!((payload, slices), (b"short".to_vec(), 1));
 }
 
+/// A cached record is laid as the one sample over its parts that a held-back record is too: its
+/// key empty, its kind, encoding, schema, payload across chunks, attachment and stamps as kept.
+/// Turned red by a `RecordRuns::sample` that drops the schema or the attachment, reads a part
+/// from another's place, or remaps the timestamp.
+#[test]
+fn a_cached_record_lays_as_the_one_walked_sample() {
+    let mut span = Span::new(SIZE, 12);
+    let mut table = span.table(SIZE, 12);
+    let queue = ChunkQueue::declare(&mut table, 4).expect("a free chunk");
+    let schema: Vec<u8> = (0..10).collect();
+    let payload: Vec<u8> = (0..=255).cycle().take(3 * NEXT_HOLDS).collect();
+    let attachment: Vec<u8> = (100..130).collect();
+    let body = SampleBody {
+        encoding: Some(EncodingRef {
+            packed_id: 5,
+            schema: Some(&schema),
+        }),
+        attachment: Some(&attachment),
+        ..put(&payload)
+    };
+    keep(&queue, &mut table, body, 42, Overflow::EvictOldest).expect("room");
+    keep(&queue, &mut table, put(b"short"), 43, Overflow::EvictOldest).expect("room");
+    let mut read = Vec::new();
+    queue.each(&table, &mut |kept| {
+        let record = kept.record().expect("a record");
+        let sample = record.sample();
+        read.push((
+            sample.keyexpr.len(),
+            sample.kind,
+            sample
+                .encoding
+                .map(|(id, schema)| (id, schema.map(|run| run.to_vec()))),
+            sample.payload.to_vec(),
+            sample.attachment.map(|run| run.to_vec()),
+            sample.source_info.cloned(),
+            sample.timestamp_hint(),
+        ));
+    });
+    let (source, time) = stamps(42);
+    assert_eq!(
+        read.remove(0),
+        (
+            0,
+            SampleKind::Put,
+            Some((5, Some(schema))),
+            payload,
+            Some(attachment),
+            Some(source),
+            Some(time),
+        )
+    );
+    let (source, time) = stamps(43);
+    assert_eq!(
+        read.remove(0),
+        (
+            0,
+            SampleKind::Put,
+            None,
+            b"short".to_vec(),
+            None,
+            Some(source),
+            Some(time),
+        )
+    );
+}
+
 /// A queue is declared only in a chunk of its own, laid on a header's alignment, in a table one of
 /// whose classes holds a sample's header. Turned red by a declaration that takes a chunk it cannot
 /// keep a sample beside.

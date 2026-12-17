@@ -5,3 +5,6 @@ status = "not-started"
 families = []
 cases = ["*"]
 owner = "tokioexit"
+# The owned declaration builders the one-declaration writer (DW-B) left with this engine, which
+# still sends by them (crates/wz-runtime-tokio/src/owned_declare.rs); the crate's deletion takes them.
+deletes = ["build_declare_kexpr", "build_declare_subscriber", "build_declare_queryable", "set_declare_queryable_info", "build_declare_token", "build_declare_subscriber_nonlocal", "build_declare_queryable_nonlocal", "build_declare_token_nonlocal", "build_undeclare_kexpr", "build_undeclare_subscriber", "build_undeclare_queryable", "build_undeclare_subscriber_on_wire", "build_undeclare_queryable_on_wire", "build_undeclare_token", "build_undeclare_token_on_wire", "build_declare_final", "build_declare_final_reply", "build_group_announcement", "build_group_retraction"]

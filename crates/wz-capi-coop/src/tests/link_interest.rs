@@ -837,3 +837,178 @@ fn of_tokens() -> InterestAsk {
         aggregate: false,
     }
 }
+
+/// A queryable the session declares on `key`, named whole, which answers nothing: its row.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+fn hold_queryable(session: &HandedSession, key: &str) -> EntityRow {
+    use wz_capi_port::QueryableSink;
+    use wz_session_core::query_sink::QueryRef;
+    session
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                QueryableSink::shared(
+                    |_query: &QueryRef<'_>,
+                     _row: wz_capi_port::QueryRow,
+                     _queryable: wz_capi_port::QblId| {},
+                ),
+            ),
+        )
+        .expect("the session declares the queryable")
+        .id
+}
+
+/// The kinds of entity the tests of the order of kinds declare, mixed, in the order declared.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+const MIXED: [&str; 5] = [
+    "token",
+    "queryable",
+    "subscriber",
+    "queryable",
+    "subscriber",
+];
+
+/// Declare an entity of each kind of [`MIXED`], in its order, each on a key of its own under
+/// `mixed/`.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+fn declare_mixed(session: &HandedSession) {
+    for (at, kind) in MIXED.into_iter().enumerate() {
+        let key = format!("mixed/{at}");
+        let _row = match kind {
+            "token" => hold_token(session, &key),
+            "queryable" => hold_queryable(session, &key),
+            _ => subscribe(session, &key),
+        };
+    }
+}
+
+/// A CURRENT Interest for the subscribers, the queryables and the tokens on a key is answered one
+/// kind after another, whatever order the session declared them in: every subscriber, then every
+/// queryable, then the token, then the Interest's `DeclareFinal`, as zenoh-pico answers one
+/// (`vendor/zenoh-pico/src/session/interest.c` @
+/// `ret = _z_interest_send_decl_queryable(zn, id, NULL, restr_key_opt);`). Turned red by an
+/// answer that walks the one table of entities in its slot order, the order declared
+/// (`entity_pass` read by no step of `SessionTables::next_declared`).
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn a_current_interest_is_answered_one_kind_after_another_as_zenoh_pico_answers_it() {
+    const ASKED: u64 = 7;
+    let every_kind = InterestAsk {
+        kinds: InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS,
+        current: true,
+        future: false,
+        aggregate: false,
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let asker = sim.tcp_stand_in_announcing(STAND_IN_AT, 0xc6, WhatAmI::Peer, CatchAll::None);
+        let session = sim.open_handed_under(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa4),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                ..client_config()
+            },
+            answering(),
+        );
+        sim.turns_until("the session to hold the asker's face", || {
+            session.faces_up() == 1
+        });
+        declare_mixed(&session);
+        sim.turns_to_rest();
+        let before = asker.seen(|s| s.declaration_order.len());
+        asker.send(Command::Ask(ASKED, every_kind, "mixed/*"));
+        sim.turns_until("the DeclareFinal of the Interest", || {
+            asker.seen(|s| s.interest_finals.contains(&ASKED))
+        });
+        assert_eq!(
+            asker.seen(|s| s.declaration_order[before..].to_vec()),
+            [
+                "subscriber",
+                "subscriber",
+                "queryable",
+                "queryable",
+                "token",
+                "final"
+            ],
+            "the kinds of the answer, in the order they reached the wire"
+        );
+    });
+}
+
+/// A peer that dials a session is pushed what the session declared one kind after another,
+/// whatever order the session declared them in: every subscriber, then every queryable, then the
+/// token, then the push's `DeclareFinal`, as zenoh-pico pushes them to a new peer
+/// (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_Z_RETURN_IF_ERR(_z_interest_send_decl_queryable(zn, 0, peer, NULL));`), by the one walk an
+/// Interest's answer takes. Turned red by a push that walks the one table of entities in its slot
+/// order, the order declared (`entity_pass` read by no step of `SessionTables::next_declared`).
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pushes_them() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = sim.open_handed_under(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa3),
+                listen: vec![format!("tcp/{LISTENER_AT}")],
+                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                ..client_config()
+            },
+            SessionPolicy::defaults(),
+        );
+        declare_mixed(&listener);
+        let peer = sim.tcp_stand_in_dialling(PEER_HOST, LISTENER_AT, 0xc5, WhatAmI::Peer);
+        sim.turns_until("the DeclareFinal of the push", || {
+            peer.seen(|s| !s.initial_finals.is_empty())
+        });
+        let pushed: Vec<&str> = peer.seen(|s| {
+            s.declaration_order
+                .iter()
+                .copied()
+                .filter(|kind| *kind != "keyexpr")
+                .collect()
+        });
+        assert_eq!(
+            pushed,
+            [
+                "subscriber",
+                "subscriber",
+                "queryable",
+                "queryable",
+                "token",
+                "final"
+            ],
+            "the kinds of the push, in the order they reached the wire"
+        );
+    });
+}

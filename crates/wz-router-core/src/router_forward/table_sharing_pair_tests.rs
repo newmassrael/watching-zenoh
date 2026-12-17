@@ -54,12 +54,13 @@ fn bring(fwd: &RouterForwarder, face: FaceId, message: NetworkMessage) {
 
 fn declare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
-        build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            0,
-            0,
-            Some(keyexpr),
-        )
+        wz_session_core::lent_control::LentDeclaration::Subscriber {
+            id: 0,
+            mapping_id: 0,
+            suffix: Some(keyexpr),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .read_back()
         .expect("build declare"),
     ))
 }

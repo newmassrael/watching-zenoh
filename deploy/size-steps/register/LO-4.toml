@@ -1,0 +1,11 @@
+title = "the periodic jobs' earliest due read by one scan"
+design = "docs/size/steps/lease-two-tasks.md"
+section = "4.4"
+status = "not-started"
+change = "Ia4636d0baf1dfd6bda5f384abe690d96d0e68aee"
+families = ["lease"]
+cases = ["pico-api-coop-nostd"]
+owner = "lease-one"
+estimate = [180, 240]
+# Read whole with LO-1 to LO-3 (the landed rows' reason): next_due_ms -74 in api, under the
+# estimate's 180: the one loop of the dues kept 158 of the fold's 232 B.

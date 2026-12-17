@@ -5,5 +5,5 @@ change = "I608f13357545b42a0d61dfc711277e8299f3d818"
 families = ["declare", "interest-replay"]
 cases = ["*"]
 owner = "pp-send-1217"
-measured = ["pico-client-coop-nostd=+80", "pico-api-coop-nostd=+88"]
+measured = ["pico-client-coop-nostd=+80", "pico-api-coop-nostd=+88", "pico-default=-1064", "ship=+96"]
 deletes = ["send_declare_from_parts"]

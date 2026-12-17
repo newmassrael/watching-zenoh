@@ -93,6 +93,7 @@ mod host {
         layer: wz_session_core::locator_grammar::StreamBuffers,
     ) -> Joined {
         let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(policy, layer))
+            .binding_interfaces(policy.udp_interface_bind())
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
@@ -3631,12 +3632,41 @@ mod tests {
     #[cfg(all(feature = "peer", feature = "link-udp"))]
     #[test]
     fn a_client_dials_a_udp_peer_and_its_put_reaches_it() {
+        let endpoint = format!("[\"udp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        put_reaches_a_udp_peer(&endpoint);
+    }
+
+    /// As [`a_client_dials_a_udp_peer_and_its_put_reaches_it`], the peer listening on and the
+    /// client dialling an endpoint that names the loopback device (`#iface=lo`): under zenoh-c's
+    /// `udp-interface-bind`, `device`, each socket is bound to that device, as zenoh's UDP link
+    /// binds it, and the put still reaches the peer. Turned red by an open that refuses the key, as
+    /// it did before the engine carried it, or a socket bound where the loopback does not reach.
+    #[cfg(all(feature = "peer", feature = "link-udp", target_os = "linux"))]
+    #[test]
+    fn a_client_dials_a_udp_peer_through_a_named_device_and_its_put_reaches_it() {
+        assert_eq!(
+            wz_session_core::policy::UdpInterfaceBind::of_original(
+                wz_session_core::policy::Original::ZenohC
+            ),
+            wz_session_core::policy::UdpInterfaceBind::Device
+        );
+        let endpoint = format!(
+            "[\"udp/127.0.0.1:{}#iface=lo\"]",
+            wz_host_test_support::free_port()
+        );
+        put_reaches_a_udp_peer(&endpoint);
+    }
+
+    /// A peer of this engine listens on `endpoint`, a client dials it, and the client's put reaches
+    /// the peer's subscriber whole.
+    #[cfg(all(feature = "peer", feature = "link-udp"))]
+    fn put_reaches_a_udp_peer(endpoint: &str) {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
         };
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let endpoint = format!("[\"udp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        let endpoint = endpoint.to_owned();
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
@@ -10245,7 +10275,7 @@ mod tests {
         /// than the 25 ms after which quinn's delayed acknowledgement (its default `max_ack_delay`)
         /// brings the peer a datagram that wakes a read that missed its input: at most four of the
         /// forty take that long, a margin for a loaded host. Turned red by a read that reads only the
-        /// links whose port a wait found ready (`LinkSupervisor::seen`): the peer's read then misses
+        /// links whose port a wait found ready (`FoundPorts`): the peer's read then misses
         /// the client's open that its listener's drive took off their shared socket, and the dial waits
         /// for that acknowledgement, or fails at the open's deadline when the acknowledgement too is
         /// taken off the socket by the listener.

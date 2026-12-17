@@ -29,8 +29,9 @@
 //! their peer (`transport-multilink` with `listen`, the cfg `wz_face_joins`) keeps the form its
 //! target and `face-send-places` give it: the rows of a face's links share the face's
 //! kernel, whose values a joined row's read reaches only as its handshake's, before the join, and a
-//! joined link goes under the send place of the face it joined, which the face's sends on it hold
-//! (the cfg `wz_joins_apart`, where those places are locks other threads wait on;
+//! joined link's parts go once the send place of the face it joined, which the face's sends on it
+//! hold, was free after the link left the face (the cfg `wz_joins_apart`, where those places are
+//! locks other threads wait on;
 //! `docs/design/coop-multilink-face-locks.md`). A build with the router role (`router`) joins
 //! them too, and its router reads a joined link as the face's it joined.
 //!
@@ -614,10 +615,11 @@ fn main() {
     if face_set_lends {
         println!("cargo:rustc-cfg=wz_face_set_lends");
     }
-    // A read of a face's set in place (`FaceSets::set`): a Push's peer, a get's legs, the tokens'
-    // history and the synced event.
+    // A read of a face's set in place (`FaceSets::set`): a Push's peer, a get's legs where they are
+    // kept by face (`get-legs-by-face`; a count of Finals reads no face), the tokens' history and
+    // the synced event.
     if pushes
-        || queries
+        || (queries && set("CARGO_FEATURE_GET_LEGS_BY_FACE"))
         || set("CARGO_FEATURE_LIVELINESS")
         || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
     {

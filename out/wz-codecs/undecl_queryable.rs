@@ -981,7 +981,7 @@ impl<'a> UndeclQueryableView<'a> {
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 1] = [::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &UNDECL_QUERYABLE_EXTENSIONS_SCAN, UNDECL_QUERYABLE_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepByIdentity::new(&super::shared_bodies::CHAIN_ADMIT_BFAD0C062E3EAAC2, 0, &[(0x5f, 0)], &mut _slots_extensions)));
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &UNDECL_QUERYABLE_EXTENSIONS_SCAN, UNDECL_QUERYABLE_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { super::shared_bodies::CHAIN_ADMIT_BFAD0C062E3EAAC2.by_rank::<1>(&[(0x5f, 0)]) }, &mut _slots_extensions), None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

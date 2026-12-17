@@ -428,7 +428,7 @@ mod tests {
     use wz_runtime_coop::link_cells::OneTask;
     use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session, HeldKey};
     use wz_runtime_coop::session_drive::{
-        Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
+        BodyPlace, Locator, OpenedBody, SessionDriveConfig, SessionLinks, SessionRole,
     };
     use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
     use wz_runtime_coop::sync::Shared;
@@ -682,89 +682,129 @@ mod tests {
 
     /// Decision D4 on the heap dialer: a dial made FOR a node holds the session to that node.
     /// The acceptor on the net is node `0xa1`; a dial for it establishes, a dial for another
-    /// zid closes at the InitAck and ends before establishing, and a dial that names no node
-    /// (a configured endpoint) admits whichever node answers, as it did before.
+    /// zid fails its establishment at the InitAck, before any OpenSyn, and a dial that names no
+    /// node (a configured endpoint) admits whichever node answers, as it did before. What the
+    /// failed dial tells the node is the session's `establishment-failure` policy: under
+    /// `close-with-reason` a Close that says why, under `fin` nothing, and the session ends.
     #[test]
     fn a_dial_for_a_node_holds_the_session_to_that_node() {
         use wz_session_core::close_reason::CloseReason;
         use wz_session_core::credential_identity::zid_from_wire;
+        use wz_session_core::policy::EstablishmentFailure;
 
         fn verifies_nodes<D: Dialer>(_: &D) -> bool {
             D::VERIFIES_NODES
         }
 
-        let net = MemoryNetwork::new();
-        let far = MemoryLinks::new(net.clone(), FAR);
-        let near = Rc::new(MemoryLinks::new(net.clone(), NODE));
-        let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
-        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        for failure in [
+            EstablishmentFailure::CloseWithReason,
+            EstablishmentFailure::Fin,
+        ] {
+            let net = MemoryNetwork::new();
+            let far = MemoryLinks::new(net.clone(), FAR);
+            let near = Rc::new(MemoryLinks::new(net.clone(), NODE));
+            let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
+            let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
-        // Three acceptors, all node 0xa1, one per dial below.
-        let mut acceptors = vec![];
-        for port in [7494u16, 7495, 7496] {
-            acceptors.push(accepting(&local, &far, port, 0xa1));
+            // Three acceptors, all node 0xa1, one per dial below.
+            let mut acceptors = vec![];
+            for port in [7494u16, 7495, 7496] {
+                acceptors.push(accepting(&local, &far, port, 0xa1));
+            }
+
+            let mut dialer = UdpDialer::new(
+                &local,
+                near.clone(),
+                SessionTimeouts::from_build(),
+                move || {
+                    let mut init = params(0xb1);
+                    init.policy
+                        .select_establishment_failure(failure)
+                        .expect("policy-selection keeps every value in the test build's domain");
+                    init
+                },
+                quiet,
+                SessionEntropy::try_new(Counting(2)).expect("the heap has room"),
+            );
+            std::assert!(
+                verifies_nodes(&dialer),
+                "the heap dialer holds a dial to its node, so a node may be opened over it"
+            );
+            let node_a1 = zid_from_wire(&[0xa1; 4]).expect("a zid");
+            let node_other = zid_from_wire(&[0xa2; 4]).expect("a zid");
+
+            let mut right = dialer
+                .dial_for("udp/10.0.0.1:7494", &node_a1)
+                .expect("dialable");
+            let mut wrong = dialer
+                .dial_for("udp/10.0.0.1:7495", &node_other)
+                .expect("dialable");
+            let unnamed = dialer.dial("udp/10.0.0.1:7496").expect("dialable");
+            for _ in 0..64 {
+                local.run_until_idle();
+            }
+
+            std::assert!(
+                read(&runtime, right.key(), |actions| actions.is_established()),
+                "{failure:?}: the node it was made for"
+            );
+            std::assert_eq!(dialer.ended(&mut right), None, "{failure:?}: and stays up");
+            match failure {
+                // Closed at the InitAck with upstream's reason for it. The task is not asked
+                // whether it has ended: it sleeps to its next deadline, which a clock that never
+                // moves does not bring, so it ends on a clock that does.
+                EstablishmentFailure::CloseWithReason => {
+                    std::assert!(
+                        !read(&runtime, wrong.key(), |actions| actions.is_established()),
+                        "a session to another node than the one asked for is not a session \
+                         to the zid"
+                    );
+                    std::assert_eq!(
+                        read(&runtime, wrong.key(), |actions| actions.close_reason()),
+                        Some(CloseReason::Invalid),
+                        "{:?}",
+                        read(&runtime, wrong.key(), |actions| actions.trace_snapshot())
+                    );
+                    std::assert_eq!(
+                        read(&runtime, wrong.key(), |actions| actions.trace_snapshot())
+                            .send_open_syn,
+                        0,
+                        "no OpenSyn goes to a node that was not asked for"
+                    );
+                }
+                // zenoh-pico's dial: the link is let go with nothing written, so the session
+                // ends at once, and the node it reached waits on in its handshake, told nothing
+                // and sent no OpenSyn.
+                EstablishmentFailure::Fin => {
+                    std::assert_eq!(
+                        dialer.ended(&mut wrong),
+                        Some(Ended::BeforeEstablished),
+                        "a session to another node than the one asked for ends before it is one"
+                    );
+                    let (asked, _) = &acceptors[1];
+                    std::assert!(
+                        !read(&runtime, *asked, |actions| actions.is_established()),
+                        "no OpenSyn reached the node that was not asked for"
+                    );
+                    std::assert_eq!(
+                        read(&runtime, *asked, |actions| actions.close_reason()),
+                        None,
+                        "and no Close"
+                    );
+                }
+            }
+            std::assert!(
+                read(&runtime, right.key(), |actions| actions.close_reason()).is_none()
+                    && read(&runtime, unnamed.key(), |actions| actions.close_reason()).is_none(),
+                "{failure:?}: the others were not closed"
+            );
+            std::assert!(
+                read(&runtime, unnamed.key(), |actions| actions.is_established()),
+                "{failure:?}: a configured endpoint names no node and admits the one that answers"
+            );
+            right.abort();
+            unnamed.abort();
         }
-
-        let mut dialer = UdpDialer::new(
-            &local,
-            near.clone(),
-            SessionTimeouts::from_build(),
-            || params(0xb1),
-            quiet,
-            SessionEntropy::try_new(Counting(2)).expect("the heap has room"),
-        );
-        std::assert!(
-            verifies_nodes(&dialer),
-            "the heap dialer holds a dial to its node, so a node may be opened over it"
-        );
-        let node_a1 = zid_from_wire(&[0xa1; 4]).expect("a zid");
-        let node_other = zid_from_wire(&[0xa2; 4]).expect("a zid");
-
-        let mut right = dialer
-            .dial_for("udp/10.0.0.1:7494", &node_a1)
-            .expect("dialable");
-        let wrong = dialer
-            .dial_for("udp/10.0.0.1:7495", &node_other)
-            .expect("dialable");
-        let unnamed = dialer.dial("udp/10.0.0.1:7496").expect("dialable");
-        for _ in 0..64 {
-            local.run_until_idle();
-        }
-
-        std::assert!(
-            read(&runtime, right.key(), |actions| actions.is_established()),
-            "the node it was made for"
-        );
-        std::assert_eq!(dialer.ended(&mut right), None, "and stays up");
-        std::assert!(
-            !read(&runtime, wrong.key(), |actions| actions.is_established()),
-            "a session to another node than the one asked for is not a session to the zid"
-        );
-        // Closed at the InitAck, before any OpenSyn, with upstream's reason for it. The task is
-        // not asked whether it has ended: it sleeps to its next deadline, which a clock that
-        // never moves does not bring, so it ends on a clock that does.
-        std::assert_eq!(
-            read(&runtime, wrong.key(), |actions| actions.close_reason()),
-            Some(CloseReason::Invalid),
-            "{:?}",
-            read(&runtime, wrong.key(), |actions| actions.trace_snapshot())
-        );
-        std::assert_eq!(
-            read(&runtime, wrong.key(), |actions| actions.trace_snapshot()).send_open_syn,
-            0,
-            "no OpenSyn goes to a node that was not asked for"
-        );
-        std::assert!(
-            read(&runtime, right.key(), |actions| actions.close_reason()).is_none()
-                && read(&runtime, unnamed.key(), |actions| actions.close_reason()).is_none(),
-            "the others were not closed"
-        );
-        std::assert!(
-            read(&runtime, unnamed.key(), |actions| actions.is_established()),
-            "a configured endpoint names no node and admits the one that answers"
-        );
-        right.abort();
-        unnamed.abort();
     }
 
     /// A stack with no link left to give is a failed attempt of the outage, not
@@ -773,18 +813,27 @@ mod tests {
     fn a_stack_with_no_link_left_makes_the_dial_exhausted_and_not_refused() {
         struct NoLinks;
         impl SessionLinks for NoLinks {
+            type Body = OpenedBody<Self::Pump>;
             type Pump = OwnedLink<MemoryEnd, OneTask>;
-            type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump>;
+            type Dial = wz_runtime_coop::session_drive::Dialled<Self::Body>;
             type Group = wz_runtime_coop::group_transport::NoGroup;
-            type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump>;
+            type Listener = wz_runtime_coop::session_drive::NoListener<Self::Body>;
             type Waits = wz_runtime_coop::session_drive::NoWaits;
             fn waits(&self) -> Self::Waits {
                 wz_runtime_coop::session_drive::NoWaits
             }
-            fn open_acceptor(&self, _: u16) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
+            fn open_acceptor_in(
+                &self,
+                _: u16,
+                _: &mut dyn BodyPlace<Self::Body>,
+            ) -> Result<(), LinkOpenError> {
                 Err(LinkOpenError::Exhausted)
             }
-            fn open_initiator(&self, _: Locator) -> Result<OpenedLink<Self::Pump>, LinkOpenError> {
+            fn open_initiator_in(
+                &self,
+                _: Locator,
+                _: &mut dyn BodyPlace<Self::Body>,
+            ) -> Result<(), LinkOpenError> {
                 Err(LinkOpenError::Exhausted)
             }
         }

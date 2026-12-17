@@ -1,0 +1,9 @@
+title = "L5: the read waits for no send, the placing left to its place"
+design = "docs/design/read-life-by-events.md"
+section = "4.1"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+estimate = [60, 200]
+deletes = ["Session::owe_placing"]

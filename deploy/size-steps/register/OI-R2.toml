@@ -1,0 +1,10 @@
+title = "the regions of a build of several shapes keep the offsets and counts the lend reads alone"
+design = "docs/size/steps/open-close-one-image.md"
+section = "8.1"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+estimate = [400, 900]
+deletes = ["ArenaPlan::len", "ArenaPlan::refused"]
+after = ["OI-1", "OI-R1"]

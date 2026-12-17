@@ -79,7 +79,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             .unwrap_or((Ok(PushOutcome::Held), false));
         let outcome = outcome.unwrap_or(PushOutcome::Pushed);
         match outcome {
-            PushOutcome::Pushed => self.count_sent(conduit, &message.count),
+            PushOutcome::Pushed | PushOutcome::Lost => self.count_sent(conduit, &message.count),
             // A group closes nothing on a blocking message's expiry: its cut chain is a drop.
             PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held => {
                 self.count_drop(conduit)
@@ -1077,8 +1077,9 @@ mod tests {
     }
 
     /// A declaration that answers a member's interest is written from its parts, and leaves the
-    /// socket as the datagram its owned `Declare` would. Turned red by a stage whose writer of a
-    /// declaration reply writes another message, or frames it otherwise, than its owned record.
+    /// socket as the datagram its owned `Declare`, read back from the one writer's bytes, would.
+    /// Turned red by a stage whose writer of a declaration reply writes another message, or frames
+    /// it otherwise, than its owned record.
     #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
     #[test]
     fn a_declaration_reply_leaves_as_its_owned_declare_would() {
@@ -1092,7 +1093,10 @@ mod tests {
         let lent_placed = joined(&lent_wire, &SessionLimits::defaults());
         let lent = &lent_placed.core;
         let form = lent.declare_form();
-        let owned = wz_session_core::declare_build::build_declare_final_reply(form, 3);
+        let owned = wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id: 3 }
+            .written_as(form)
+            .read_back()
+            .expect("a final reply is written");
         lent.enqueue_reply(MulticastReply::Declaration(reply, form));
         let owned_wire = wire(8);
         let by_owned_placed = joined(&owned_wire, &SessionLimits::defaults());
@@ -1468,8 +1472,9 @@ mod tests {
     }
 
     /// A datagram the stack failed is lost, counted once where holders that send nothing read it,
-    /// and the next message leaves in a frame of its own. Turned red by a failed send kept for the
-    /// next write, or counted by no one (`TxWire::offer`).
+    /// and the next message leaves in a frame of its own; its message is answered as sent, as the
+    /// group's sender counts what it handed its socket. Turned red by a failed send kept for the
+    /// next write, counted by no one (`TxWire::offer`), or answered lost (`TxWire::TELLS_LOSS`).
     #[test]
     fn a_datagram_the_stack_failed_is_counted_lost_once() {
         let wire = wire(8);

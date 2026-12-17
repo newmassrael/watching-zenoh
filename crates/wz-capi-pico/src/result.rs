@@ -55,6 +55,9 @@ code_table! {
     ReadIncomplete => -97;
     ReadDeadlinePassed => -120;
     NoRoom => -78;
+    ReadShort => -76;
+    ValueMismatch => -72;
+    DecodeFailed => -119;
     ConfigValueInvalid => -89;
     ConfigNotKept => -95;
     TaskNotSpawned => -121;
@@ -276,6 +279,27 @@ pub const Z_ERR_TRANSPORT_RX_DURATION_EXPIRED: ZResult = code(ResultKind::ReadDe
 /// An allocation failed. Matches pico `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
 /// (`utils/result.h`).
 pub const Z_ERR_SYSTEM_OUT_OF_MEMORY: ZResult = code(ResultKind::NoRoom);
+
+/// A read that found fewer bytes than it was to read, or a seek to a position outside the bytes.
+/// Matches pico `_Z_ERR_DID_NOT_READ`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_DID_NOT_READ = -76,`), which
+/// its reader's seek and its deserializers answer
+/// (`vendor/zenoh-pico/src/collections/bytes.c` @ `if (offset > 0) _Z_ERROR_RETURN(_Z_ERR_DID_NOT_READ);`).
+pub const Z_ERR_DID_NOT_READ: ZResult = code(ResultKind::ReadShort);
+
+/// The bytes are not one value of the type asked for: a payload longer than the value, or a bool
+/// above 1. Matches pico `Z_EDESERIALIZE`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `Z_EDESERIALIZE = -72,`), which its
+/// whole-payload deserializers answer
+/// (`vendor/zenoh-pico/src/api/serialization.c` @ `err = Z_EDESERIALIZE;`).
+pub const Z_EDESERIALIZE: ZResult = code(ResultKind::ValueMismatch);
+
+/// A length that does not decode: cut short, or past this host's `size_t`. Matches pico
+/// `_Z_ERR_MESSAGE_DESERIALIZATION_FAILED`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_MESSAGE_DESERIALIZATION_FAILED = -119,`), which its sequence length's decode answers
+/// (`vendor/zenoh-pico/src/protocol/codec.c` @ `res = _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;`).
+pub const Z_ERR_MESSAGE_DESERIALIZATION_FAILED: ZResult = code(ResultKind::DecodeFailed);
 
 /// A value the caller configured an object with is refused. Matches pico
 /// `_Z_ERR_CONFIG_INVALID_VALUE` (`utils/result.h`). Kept apart from

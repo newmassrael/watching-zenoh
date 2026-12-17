@@ -90,7 +90,6 @@ crates/wz-conformance-build/src/items_generated.rs merge=wz-derived
 crates/wz-quic/src/limits_generated.rs merge=wz-derived
 crates/wz-session-core/src/caps_binding_generated.rs merge=wz-derived
 crates/wz-session-core/src/caps_generated.rs merge=wz-derived
-crates/wz-session-core/src/feature_bits_generated.rs merge=wz-derived
 crates/wz-session-core/src/limits_generated.rs merge=wz-derived
 crates/wz-session-core/src/policy_generated.rs merge=wz-derived
 crates/wz-session-core/src/static_key_ids/fixture_generated.rs merge=wz-derived
@@ -142,6 +141,7 @@ docs/zenoh-logic-as-sce-kinds/files.md merge=wz-doc-rows
 # kconfig_fragment.py --check holds these lines to the tracked profiles.
 configs/profiles/host-c-peer.conf merge=wz-kconfig-fragment
 configs/profiles/host-client-tcp-query.conf merge=wz-kconfig-fragment
+configs/profiles/host-dtls.conf merge=wz-kconfig-fragment
 configs/profiles/host-peer-admin-st.conf merge=wz-kconfig-fragment
 configs/profiles/host-peer-admin.conf merge=wz-kconfig-fragment
 configs/profiles/host-peer-all-st.conf merge=wz-kconfig-fragment

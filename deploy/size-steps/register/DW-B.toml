@@ -1,11 +1,13 @@
 title = "no owned declaration builder: a router forwards lent pieces, tools read the writer's bytes"
 design = "docs/size/steps/one-declaration-writer.md"
 section = "5"
-status = "not-started"
+change = "I68d1aaee65b14dad1faa1ebb17284e180e057f29"
 families = ["declare", "interest-replay"]
 cases = ["*"]
 owner = "pp-send-1217"
 after = ["DW-A"]
-# The group's answers to an Interest stay below the face's push (G0): their owned build, which a
-# backing that queues owned messages asks, goes here with the builders it calls.
-deletes = ["build_declare_kexpr", "build_declare_subscriber", "build_declare_queryable", "build_declare_token", "MulticastReply::owned", "DeclarationReply::owned", "build_declare_final_reply", "build_declare_subscriber_reply_with_id", "build_declare_queryable_reply_with_id", "build_token_reply"]
+# Read on the landing's tree over its first parent (151ddd7ded against 6bb0827e8b): none of the
+# deleted builders was linked into a cooperative image. The DLL is still to be read. The owned
+# builders the tokio engine still sends by moved there and are tokio-T9's to delete.
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0", "pico-default=+0"]
+deletes = ["build_declare_subscriber_reply", "build_declare_kexpr_reply", "build_declare_token_reply", "build_declare_queryable_reply", "build_declare_subscriber_reply_with_id", "build_declare_token_reply_with_id", "build_declare_queryable_reply_with_id", "build_declare_queryable_with_id_info", "build_undeclare_subscriber_with_keyexpr", "build_undeclare_queryable_with_keyexpr", "build_undeclare_token_with_keyexpr"]

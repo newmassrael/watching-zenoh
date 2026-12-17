@@ -44,7 +44,7 @@ use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::sentence;
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t};
-use crate::bytes::{bytes_copy_from_parts, ByteBuf};
+use crate::bytes::{bytes_copy_from_parts, Flat};
 use crate::ffi::{guard_val, guarded};
 use crate::prelude::Box;
 use crate::pubsub::{
@@ -516,9 +516,7 @@ pub unsafe extern "C" fn zext_segment_sender_split(
         let hand = |header: &[u8], chunk: &[u8]| -> Result<(), ZResult> {
             // The piece is joined where a payload's bytes are kept, so the door takes no area of
             // its own for the largest piece a caller's chunk could make.
-            let piece =
-                ByteBuf::copy_of_parts(&[header, chunk]).map_err(|no_room| no_room.code())?;
-            let piece = piece.as_slice();
+            let piece = Flat::copy_of_parts(&[header, chunk]).map_err(|no_room| no_room.code())?;
             match emit(piece.as_ptr(), piece.len(), context) {
                 Z_OK => Ok(()),
                 code => Err(code),

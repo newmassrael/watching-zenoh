@@ -75,6 +75,10 @@ What is not carried, and why:
     runs one part, under the key the lane reads its part from.
   * Any other expression (`GH_TOKEN`): a secret of the hosted run, which a
     build machine does not hold.
+  * The keys of the hosted run's own time (`HOSTED_ONLY`): `WZ_VERIFY_BUDGET_S`
+    stops a hosted job's lane before the job's limit and names what it left;
+    a unit runs within no such limit, and a whole run of it on a machine is what
+    measures each part's time.
   * Steps that need `sudo` (apt packages, a kernel module, a raised limit):
     they change the machine, which a unit may not. Those are the image's
     (stage 2) or a machine's declaration in `bx.toml`.
@@ -229,6 +233,11 @@ takes again. A unit's key holds what a test build of its crate reads, and a leg'
 what the lane's declared packages read; each also holds every manifest and what the lane itself
 reads outside the packages. `scripts/postsubmit.sh --only Vasan:<part>` judges the parts named
 at the newest tip of main.
+
+Layer Vmiri is parted the same way, by its units alone: the written ones and those
+`miri_inventory.py` makes of every module of unsafe code (`<unit>.<crate>`), each keyed by a test
+build of its crate, so a change of one crate's unsafe code runs that crate's units again and a red
+unit is the verdict of that crate's tests alone.
 
 ## A lane a schedule runs
 
@@ -526,6 +535,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "C1bnl": ("WZ_C1BNL_PART", ["python3", "scripts/lib/nondefault_legs.py", "parts",
                                 "--table", "scripts/lib/nondefault_test_legs.toml"]),
     "Vasan": ("WZ_VASAN_PART", ["python3", "scripts/lib/verify_plan.py", "--parts", "asan"]),
+    "Vmiri": ("WZ_VMIRI_PART", ["python3", "scripts/lib/verify_plan.py", "--parts", "miri"]),
 }
 #: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
 #: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
@@ -550,7 +560,7 @@ LEG_PARTED = ("C0", "C1ay", "C1mc")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
-INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl", "FM", "Vasan")
+INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl", "FM", "Vasan", "Vmiri")
 #: What parts a crate from its feature in a part of `INPUT_PARTED` of neither `LEG_TABLE_PARTED` nor
 #: `PRODUCT_PARTED`, and a verification unit from its crate in a part of `VERIFY_PARTED`: a unit
 #: carries it (`UNIT_NAME`), neither a crate's name nor a verification unit's ever holds it, and a
@@ -570,7 +580,7 @@ PRODUCT_PARTED: dict[str, str] = {"FM": "formal-units"}
 #: The lanes of `INPUT_PARTED` whose parts are the units of `verify_plan.py` (`<unit>.<crate>`) and
 #: the lane's legs of programs: a unit's key reads a test build of its crate, a leg's the packages
 #: the lane's entry declares (`lane_digest._verify_narrow`).
-VERIFY_PARTED = ("Vasan",)
+VERIFY_PARTED = ("Vasan", "Vmiri")
 #: What a leg-parted lane's function reads its part's legs from, after its part key.
 PART_LEGS_SUFFIX = "_LEGS"
 #: The suffix of a lane's part key that names the key of its narrowing (`tests_key`).
@@ -613,6 +623,8 @@ def tree_image(bx: str) -> dict | None:
 
 # The workflow keys that tune the hosted runner's cargo and not a lane (see the docstring).
 BUILD_TUNING_PREFIX = "CARGO_"
+# The workflow keys that fit a lane to the hosted job's time limit, a unit's none (see the docstring).
+HOSTED_ONLY = frozenset({"WZ_VERIFY_BUDGET_S"})
 
 # A dispatch line, exactly as the table writes it. Anchored at column 0: the
 # lane functions call `run_layer` nowhere else, and a match inside a comment
@@ -784,7 +796,7 @@ def _carried(env: dict) -> dict[str, str]:
     out = {
         str(k): text(v)
         for k, v in env.items()
-        if not str(k).startswith(BUILD_TUNING_PREFIX) and "${{" not in text(v)
+        if not str(k).startswith(BUILD_TUNING_PREFIX) and str(k) not in HOSTED_ONLY and "${{" not in text(v)
     }
     for k, v in env.items():
         if "${{" in text(v) and "matrix." in text(v):
@@ -1719,6 +1731,8 @@ def selftest() -> int:
     # again with every other one's change), or is parted another way too (`_narrow` reads one).
     assert PARTED_LANES["Vasan"] == ("WZ_VASAN_PART", ["python3", "scripts/lib/verify_plan.py", "--parts", "asan"]), \
         PARTED_LANES["Vasan"]
+    assert PARTED_LANES["Vmiri"] == ("WZ_VMIRI_PART", ["python3", "scripts/lib/verify_plan.py", "--parts", "miri"]), \
+        PARTED_LANES["Vmiri"]
     assert set(VERIFY_PARTED) <= set(INPUT_PARTED), VERIFY_PARTED
     assert not set(VERIFY_PARTED) & {*CRATE_PARTED, *LEG_TABLE_PARTED, *PRODUCT_PARTED}, VERIFY_PARTED
     cases += 1
@@ -1753,6 +1767,15 @@ def selftest() -> int:
         f"lane N of the nightly workflow is {both['N']}"
     )
     assert both["A"] == hosted["A"] and both["C1"] == hosted["C1"], "a second workflow changed the first one's lanes"
+    # Red if a unit takes the hosted job's time budget: a whole run of the lane on a machine would
+    # stop where the hosted job must, and the parts it left would never be timed.
+    budgeted = hosted_runs({"jobs": {"verify": {"env": {"WZ_VERIFY_BUDGET_S": "60"}, "steps": [
+        {"run": "bash scripts/install-tool.sh", "env": {"WZ_VERIFY_BUDGET_S": "60"}},
+        {"run": "bash scripts/run-ci.sh --layer V", "env": {"WZ_VERIFY_BUDGET_S": "4200", "WZ_V_REQUIRE": "1"}}]}}})
+    assert budgeted["V"] == Hosted({"WZ_V_REQUIRE": "1"}, [({}, ["scripts/install-tool.sh"])]), (
+        f"lane V carries {budgeted['V']}: a whole run of it on a machine takes no hosted time budget"
+    )
+    cases += 1
     with_n = table + "layer_n_x() {\n    :\n}\nrun_layer N layer_n_x || overall=1\n"
     assert [u["name"] for u in plan(with_n, None, both, {}, {}, {}, tools_by_lane={}, modules_by_lane={},
                                     doors=())] == ["A", "C1", "N"]

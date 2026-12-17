@@ -69,6 +69,12 @@ pub mod pico_time_range;
 #[cfg(any(feature = "std", feature = "host-sync"))]
 mod sample_head;
 pub mod time_range;
+#[cfg(any(
+    feature = "std",
+    feature = "host-sync",
+    feature = "advanced-subscriber"
+))]
+pub mod walked;
 
 #[cfg(all(test, feature = "advanced-recovery"))]
 mod test_alloc;

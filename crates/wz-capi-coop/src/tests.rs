@@ -57,9 +57,10 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_sink::{BoxedQuerySink, QueryRef, ReplyOut};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{
-    KeepAliveConf, LinkRxConf, SessionInitParams, SessionZid, TxQueueConf,
+    KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 use wz_session_core::session_timeouts::SessionTimeouts;
+use wz_session_core::session_zid::WireZid;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::WhatAmI;
@@ -508,6 +509,9 @@ enum Command {
     /// Final after it, as a node whose Final is still to come.
     #[cfg(feature = "query")]
     TellTimeout(wz_session_core::wire_id::RequestId),
+    /// End the replies to request `.0`, asked or not.
+    #[cfg(feature = "query")]
+    EndReplies(wz_session_core::wire_id::RequestId),
     /// Answer no Interest from now on, as a peer gone quiet: a frame that carries one is dropped
     /// (after it is counted).
     #[cfg(feature = "liveliness-get")]
@@ -1435,11 +1439,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                     feature = "query",
                                     feature = "queryable"
                                 ))]
-                                if let Some((id, rest)) =
-                                    wz_session_core::declare_ext_keyexpr::keyexpr_ext_walked(
-                                        gone.extensions.as_option(),
-                                    )
-                                    .as_ref()
+                                // The key the undeclaration names is the entry its view kept.
+                                if let Some((id, rest)) = gone
+                                    .wire_expr
+                                    .as_option()
                                     .and_then(wz_session_core::ext_view::ExtEntryView::plain_zbuf)
                                     .and_then(
                                         wz_session_core::declare_ext_keyexpr::ext_keyexpr_parts,
@@ -1912,17 +1915,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::AnswerPushes(id) => self.echo.set(Some(id)),
             #[cfg(all(feature = "threads", feature = "push", feature = "liveliness-get"))]
             Command::AnswerSubscriberByAlias(interest, id, key) => {
-                let mut subscriber =
-                    wz_session_core::declare_build::build_declare_subscriber_nonlocal(
-                        wz_session_core::policy::DeclareQosExt::Stamped,
-                        id,
-                        key,
-                        None,
-                    )
-                    .expect("a declaration naming an id");
-                // The Interest's id and the envelope's flag that says it is there go together.
-                subscriber.header |= wz_session_core::wire_const::FLAG_N_DECLARE_I;
-                subscriber.interest_id = Some(interest).into();
+                use wz_session_core_test_support as fx;
+                let subscriber = fx::stamped(fx::answering(
+                    fx::declare(fx::decl_subscriber_nonlocal(id, key, None)),
+                    interest,
+                ));
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(subscriber)),
@@ -1930,12 +1927,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
                 let _ = self.actions.send_network_message(
-                    NetworkMessage::Declare(Box::new(
-                        wz_session_core::declare_build::build_declare_final_reply(
-                            wz_session_core::policy::DeclareQosExt::Stamped,
-                            interest,
-                        ),
-                    )),
+                    NetworkMessage::Declare(Box::new(fx::stamped(fx::answering(
+                        fx::declare(fx::decl_final()),
+                        interest,
+                    )))),
                     true,
                     false,
                 );
@@ -1946,12 +1941,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 all(feature = "listen", feature = "interest-answer", feature = "queryable")
             ))]
             Command::DeclareKeyexpr(id, key) => {
-                let declare = wz_session_core::declare_build::build_declare_kexpr(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                    key,
-                )
-                .expect("a declaration");
+                use wz_session_core_test_support as fx;
+                let declare = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)));
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
                     true,
@@ -1967,18 +1958,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(feature = "push")]
             Command::DeclarePushKeepAlivePush(id, key, first, second) => {
+                use wz_session_core_test_support as fx;
                 let aliased = |value: &[u8]| {
                     NetworkMessage::Push(Box::new(
                         wz_session_core::push_build::build_push_aliased(id, None, value)
                             .expect("a Push naming an id"),
                     ))
                 };
-                let declare = wz_session_core::declare_build::build_declare_kexpr(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                    key,
-                )
-                .expect("a declaration");
+                let declare = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)));
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
@@ -2006,16 +1993,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(feature = "push")]
             Command::PushAliasThenUndeclare(id, value) => {
+                use wz_session_core_test_support as fx;
                 let aliased = || {
                     NetworkMessage::Push(Box::new(
                         wz_session_core::push_build::build_push_aliased(id, None, value)
                             .expect("a Push naming an id"),
                     ))
                 };
-                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                );
+                let undeclare = fx::stamped(fx::declare(fx::undecl_kexpr(id.into())));
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(aliased(), true, false);
                 let _ = self.actions.send_network_message(
@@ -2028,18 +2013,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "push", feature = "listen"))]
             Command::DeclaredPutThenClose(id, key, value) => {
-                let declare = wz_session_core::declare_build::build_declare_kexpr(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                    key,
-                )
-                .expect("a declaration");
+                use wz_session_core_test_support as fx;
+                let declare = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)));
                 let push = wz_session_core::push_build::build_push_aliased(id, None, value)
                     .expect("a Push naming an id");
-                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                );
+                let undeclare = fx::stamped(fx::declare(fx::undecl_kexpr(id.into())));
                 for message in [
                     NetworkMessage::Declare(Box::new(declare)),
                     NetworkMessage::Push(Box::new(push)),
@@ -2233,6 +2211,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.seen.lock().unwrap().settled = true;
             }
             #[cfg(feature = "query")]
+            Command::EndReplies(rid) => self
+                .actions
+                .send_response_final(rid, wz_session_core::sample::QosLevel::DEFAULT),
+            #[cfg(feature = "query")]
             Command::TellTimeout(rid) => {
                 let err =
                     wz_session_core::response_build::build_response_timeout_err(rid, &[self.zid])
@@ -2372,8 +2354,8 @@ fn config(router: &Router) -> CoopConfig {
 }
 
 /// The four-byte zid of `byte` a test's config states.
-fn config_zid(byte: u8) -> Option<SessionZid> {
-    Some(SessionZid::from([byte; 4]))
+fn config_zid(byte: u8) -> Option<WireZid> {
+    WireZid::new(&[byte; 4])
 }
 
 /// A declared entity's write that brings nothing of its own, of an entity whose plain way was kept
@@ -6833,42 +6815,39 @@ fn a_derived_zid_is_the_listeners_address_and_ports_then_the_sources_bytes() {
         "udp/10.77.0.5:28001".to_string(),
         "tcp/10.77.0.5:28000".to_string(),
     ];
-    let zid = derived_zid(&listen, None, &mut Seeded(0x31)).expect("a listener names the node");
+    let listens = |each: &mut dyn FnMut(&str)| listen.iter().for_each(|text| each(text));
+    let zid = derived_zid(listens, None, &mut Seeded(0x31)).expect("a listener names the node");
     let expected: [u8; 16] = [
         10, 77, 0, 5, 0x60, 0x6D, 0x61, 0x6D, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
     ];
     assert_eq!(zid.to_vec(), expected.to_vec());
     assert_eq!(
-        derived_zid(&["tcp/0.0.0.0:28000".to_string()], None, &mut Seeded(1)),
+        derived_zid(|each| each("tcp/0.0.0.0:28000"), None, &mut Seeded(1)),
         Err(OpenError::ZidDerivation(ZidDerivationError::NoAddress))
     );
     assert_eq!(
-        derived_zid(&listen, None, &mut Failing),
+        derived_zid(listens, None, &mut Failing),
         Err(OpenError::EntropyUnavailable)
     );
 
     // A node that only dials has no listener: the address its config states heads the zid, both
     // port fields are 0, as the address-ports rule writes them for a node with no listener of
     // either protocol, and the source's bytes follow.
-    let zid = derived_zid(
-        std::iter::empty::<&str>(),
-        Some([127, 0, 0, 1]),
-        &mut Seeded(0x31),
-    )
-    .expect("the stated address names the node");
+    let zid = derived_zid(|_| (), Some([127, 0, 0, 1]), &mut Seeded(0x31))
+        .expect("the stated address names the node");
     let expected: [u8; 16] = [
         127, 0, 0, 1, 0, 0, 0, 0, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
     ];
     assert_eq!(zid.to_vec(), expected.to_vec());
     // The stated address heads the zid over a listener's, whose ports follow it.
-    let zid = derived_zid(&listen, Some([192, 0, 2, 7]), &mut Seeded(0x31))
+    let zid = derived_zid(listens, Some([192, 0, 2, 7]), &mut Seeded(0x31))
         .expect("the stated address names the node");
     let expected: [u8; 16] = [
         192, 0, 2, 7, 0x60, 0x6D, 0x61, 0x6D, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
     ];
     assert_eq!(zid.to_vec(), expected.to_vec());
     assert_eq!(
-        derived_zid(std::iter::empty::<&str>(), None, &mut Seeded(1)),
+        derived_zid(|_| (), None, &mut Seeded(1)),
         Err(OpenError::ZidDerivation(ZidDerivationError::NoAddress)),
         "a node that only dials and states no address"
     );
@@ -7033,39 +7012,6 @@ fn a_cookie_key_on_the_channels_sha256_macs_as_one_on_sha2s() {
     }
 }
 
-/// Bytes the open makes a zid of (drawn or derived) are refused when they are no zid: all zero
-/// bytes, none, and seventeen are refused, and one and sixteen, trailing zeros trimmed, are the
-/// zid the session announces.
-#[test]
-fn made_bytes_of_zero_or_seventeen_are_refused_as_a_zid() {
-    use crate::engine::wire_zid;
-    use crate::OpenError;
-    use wz_session_core::session_init_params::ZidError;
-
-    assert_eq!(
-        wire_zid(&[0, 0, 0, 0]),
-        Err(OpenError::InvalidZid(ZidError::AllZero { len: 4 }))
-    );
-    assert_eq!(
-        wire_zid(&[]),
-        Err(OpenError::InvalidZid(ZidError::LengthOutOfRange { len: 0 }))
-    );
-    assert_eq!(
-        wire_zid(&[0x11; 17]),
-        Err(OpenError::InvalidZid(ZidError::LengthOutOfRange {
-            len: 17
-        }))
-    );
-    assert_eq!(
-        wire_zid(&[0x11, 0, 0]).map(|zid| zid.to_vec()),
-        Ok(std::vec![0x11])
-    );
-    assert_eq!(
-        wire_zid(&[0x22; 16]).map(|zid| zid.to_vec()),
-        Ok(std::vec![0x22; 16])
-    );
-}
-
 /// The open's refusals of memory are the arena's, each the value its step answered: `asked` bytes
 /// past none left and the heap's refusal of `bytes`; and the `?` that returns one makes it the
 /// open's refusal of its arena, whatever the arena's refusal is. Turned red by a maker that builds
@@ -7106,30 +7052,14 @@ fn the_open_reads_its_limits_where_the_config_holds_them() {
     assert!(core::ptr::eq(resolve_limits(&config), &config.limits));
 }
 
-/// A zid's wire form ends at its last non-zero byte, whatever comes before it, and a zid whose
-/// last byte is not zero is its own wire form.
-#[test]
-fn the_wire_form_of_a_zid_ends_at_its_last_non_zero_byte() {
-    use crate::engine::wire_form;
-
-    assert_eq!(wire_form(SessionZid::from([0x11, 0, 0, 0])), [0x11]);
-    assert_eq!(
-        wire_form(SessionZid::from([0, 0x22, 0, 0x33, 0])),
-        [0, 0x22, 0, 0x33]
-    );
-    assert_eq!(wire_form(SessionZid::from([0x44; 16])), [0x44; 16]);
-}
-
 /// A drawn zid is the source's sixteen bytes up to the last non-zero one, and sixteen zero bytes
-/// are the refusal of a source that gave none; bytes past sixteen are refused by their length as
-/// given, trailing zeros and all. Turned red by a wire form taken before the length is judged, or
-/// by a draw of zero bytes refused as anything but the entropy refusal.
+/// are the refusal of a source that gave none. Turned red by a draw of zero bytes refused as
+/// anything but the entropy refusal.
 #[test]
 fn a_drawn_zid_is_trimmed_and_a_draw_of_zero_bytes_is_the_entropy_refusal() {
-    use crate::engine::{fresh_zid, wire_zid};
+    use crate::engine::fresh_zid;
     use crate::OpenError;
     use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
-    use wz_session_core::session_init_params::ZidError;
 
     struct Gives([u8; 16]);
     impl EntropySource for Gives {
@@ -7155,14 +7085,6 @@ fn a_drawn_zid_is_trimmed_and_a_draw_of_zero_bytes_is_the_entropy_refusal() {
     assert_eq!(
         fresh_zid(&mut Gives([0; 16])),
         Err(OpenError::EntropyUnavailable)
-    );
-    let mut long = [0u8; 17];
-    long[0] = 0x44;
-    assert_eq!(
-        wire_zid(&long),
-        Err(OpenError::InvalidZid(ZidError::LengthOutOfRange {
-            len: 17
-        }))
     );
 }
 
@@ -8232,6 +8154,15 @@ mod listen;
     wz_face_places
 ))]
 mod receive_table;
+// The ring origin each end of a link announces in its Open, under each `open-initial-sn`.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+mod open_origin;
 // A session's ports end at its close, not with its engine.
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
@@ -8355,7 +8286,10 @@ mod send_lock;
 // The sends of a build whose reader waits, each ended in the call that makes it.
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
-// A link placed while a send holds the dial role's send place: the place is
+// What the log says of a peer's message the session drops with the link kept.
+#[cfg(feature = "query")]
+mod dropped;
+// A placing left to the dial role's send place, which a send holds: the place is
 // held by the test's thread, which only the face locks' form keeps apart from the session's lock
 // (not the one-lock form's); a lost link dialled again at once needs no departure told
 // (`connectivity`).
@@ -8366,7 +8300,7 @@ mod ends_in_the_call;
     not(wz_one_lock),
     not(any(feature = "listen", feature = "group", feature = "connectivity"))
 ))]
-mod owed_placement;
+mod placing_left;
 // What a hold's let-go writes, counted through the engine's test seam.
 #[cfg(feature = "std")]
 mod let_go;
@@ -8430,6 +8364,12 @@ mod interest_ids;
 mod stats_registry;
 #[cfg(feature = "push")]
 mod step;
+// The session's warnings, as the tests that read them do.
+#[cfg(any(
+    feature = "query",
+    all(feature = "liveliness-get", feature = "open-plan")
+))]
+mod warnings;
 // Two threads of the host step one session at once.
 #[cfg(all(feature = "push", feature = "threads"))]
 mod step_host;
@@ -8478,8 +8418,8 @@ mod link_policies;
 /// gives no face a send place of its own (`wz_face_places`), which is built exactly where
 /// `face-send-places` is named outside that form. A build whose faces join a second link to their
 /// peer (`transport-multilink` with `listen`) keeps the face's locks where its target gives them,
-/// its joined links let go of under their face's place (`wz_joins_apart`). Turned red by a script
-/// that gives the locks the environment withholds, keeps the one lock beside the face's locks,
+/// its joined links' parts let go of once their face's place was free (`wz_joins_apart`). Turned
+/// red by a script that gives the locks the environment withholds, keeps the one lock beside the face's locks,
 /// gives the one-lock form plans or face places, gives a face its own place without the switch,
 /// or has joins choose the one-lock form again.
 #[test]

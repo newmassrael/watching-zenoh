@@ -682,6 +682,7 @@ mod tests {
             PosixNetError::Listen(1),
             PosixNetError::SockName(1),
             PosixNetError::NoPortChosen,
+            PosixNetError::NoInterface,
             PosixNetError::Send(-1, 2),
             PosixNetError::Poll(1),
             PosixNetError::Recv(1),
@@ -691,6 +692,7 @@ mod tests {
             PosixNetError::Write(1),
             PosixNetError::Buffer(1),
             PosixNetError::KeepAlive(1),
+            PosixNetError::BindDevice(1),
         ];
         for failure in every {
             let debug = std::format!("{failure:?}");

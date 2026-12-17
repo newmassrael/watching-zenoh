@@ -97,6 +97,34 @@ fn a_subscribers_callback_is_dropped_once_on_undeclare() {
     });
 }
 
+/// An entity's word names its row at the whole generation it was taken at: a word whose generation
+/// differs from the row's above the 16 bits a handle names is answered unknown and lets the row
+/// and its callback be, and the row's own word retracts it (the CONTROL). Turned red by
+/// `Session::undeclare_entity_as` reading the word's low half alone, past `Session::standing`.
+#[test]
+fn an_undeclaration_names_the_row_by_its_whole_generation() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let counts = Counts::default();
+        let id = declare(&engine, "demo/drop/w", counts.subscriber_sink()).expect("declared");
+        let other = wz_capi_port::EntityRow::from_bits(id.bits() + (1 << 32));
+        assert_eq!(
+            engine.undeclare_entity(other),
+            wz_capi_port::Retraction::Unknown
+        );
+        assert_eq!(counts.callbacks_dropped(), 0, "the row stands");
+        assert_eq!(engine.subscriber_rows(), 1);
+        assert_eq!(
+            engine.undeclare_entity(id),
+            wz_capi_port::Retraction::Retracted,
+            "CONTROL"
+        );
+        assert_eq!(counts.callbacks_dropped(), 1);
+    });
+}
+
 /// The port's undeclaration of an entity lets a row of no entity be: a write filter's row, named by
 /// its word, is answered unknown and stands, as the one undeclaration of every table would
 /// otherwise take it. Turned red by `Session::undeclare_entity_as` handing a row of a table that
@@ -125,7 +153,13 @@ fn an_entitys_undeclaration_lets_a_write_filters_row_be() {
         let handle =
             Handle::<kind::WriteFilter>::from_bits(NonZeroU32::new(filter).expect("a row"))
                 .expect("a filter's handle");
-        let word = wz_capi_port::EntityRow::from_bits(DeclaredRow::of(handle).to_bits());
+        // The filter's word as a declaration answers it: its table above its handle's bits, the
+        // whole generation's low half.
+        let word = wz_capi_port::EntityRow::from_bits(
+            (u64::from(DeclaredRow::of(handle).table as u8)
+                << wz_session_core::session_tables::ENTITY_WORD_TABLE_SHIFT)
+                | handle.to_word(),
+        );
         assert_eq!(
             engine.undeclare_entity(word),
             wz_capi_port::Retraction::Unknown

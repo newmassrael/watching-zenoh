@@ -1,11 +1,11 @@
 title = "a link's life told where its events happen: the read looks at no life"
 design = "docs/design/read-life-by-events.md"
 section = "4"
-status = "branch"
-branch = "l3-w1r-1217"
+status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd"]
 owner = "l3-readturn"
-# Steps L1 to L4 of the design's section 4, each landed as it is ready; the estimate is the whole.
+# Judged whole once L1 to L5 have landed; each step is a row of its own and lands as it is ready.
 estimate = [9000, 11000]
 deletes = ["Session::look", "Session::face_look", "LookOf", "LinkTurn", "Session::look_input", "Session::carry_look", "DirectFace::begin_look", "DirectFace::step_look", "SessionState::look", "Session::session_turn", "Session::tell_found"]
+after = ["l3-W1-L1", "l3-W1-L2", "l3-W1-L3", "l3-W1-L4", "l3-W1-L5"]

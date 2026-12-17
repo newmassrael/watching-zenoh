@@ -23,7 +23,7 @@
 
 use core::ffi::c_int;
 use core::mem::size_of;
-use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 // The heap profile's readiness seam is compiled where the runtime declares it, whatever this crate's
 // own features are (`wz_runtime_coop::with_heap_link_seams!`), as is every implementation of it here.
@@ -33,6 +33,7 @@ wz_runtime_coop::with_heap_link_seams! {
     };
 }
 use wz_runtime_coop::datagram_loss::DatagramLoss;
+use wz_runtime_coop::group_transport::GroupInterface;
 use wz_runtime_coop::locator_text::NamedHost;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 
@@ -81,6 +82,9 @@ pub enum PosixNetError {
     /// A bind on port 0 succeeded and the kernel reported port 0 all the same, so there is no
     /// port for the link's locator to name.
     NoPortChosen,
+    /// The interface a dial's endpoint names its socket to leave by is absent, down, or holds no
+    /// address of the socket's family, so no socket was opened.
+    NoInterface,
     /// `sendto` took this many bytes (negative: refused, with the `errno` in the second field) of
     /// a datagram.
     Send(isize, c_int),
@@ -101,6 +105,9 @@ pub enum PosixNetError {
     Buffer(c_int),
     /// `setsockopt(SO_KEEPALIVE)` failed with this `errno`.
     KeepAlive(c_int),
+    /// `setsockopt(SO_BINDTODEVICE)` failed with this `errno` (`ENODEV`: no device of the
+    /// name).
+    BindDevice(c_int),
 }
 
 impl PosixNetError {
@@ -125,8 +132,9 @@ impl PosixNetError {
             | Self::PeerName(errno)
             | Self::Write(errno)
             | Self::Buffer(errno)
-            | Self::KeepAlive(errno) => Some(errno),
-            Self::InterfaceFamily | Self::NoPortChosen => None,
+            | Self::KeepAlive(errno)
+            | Self::BindDevice(errno) => Some(errno),
+            Self::InterfaceFamily | Self::NoPortChosen | Self::NoInterface => None,
         }
     }
 }
@@ -146,6 +154,7 @@ impl crate::group::CallFailure for PosixNetError {
             Self::Listen(_) => "Listen",
             Self::SockName(_) => "SockName",
             Self::NoPortChosen => "NoPortChosen",
+            Self::NoInterface => "NoInterface",
             Self::Send(..) => "Send",
             Self::Poll(_) => "Poll",
             Self::Recv(_) => "Recv",
@@ -155,6 +164,7 @@ impl crate::group::CallFailure for PosixNetError {
             Self::Write(_) => "Write",
             Self::Buffer(_) => "Buffer",
             Self::KeepAlive(_) => "KeepAlive",
+            Self::BindDevice(_) => "BindDevice",
         }
     }
 
@@ -365,7 +375,19 @@ impl FdWake {
     fn open() -> Option<Self> {
         // SAFETY: value arguments; the call makes a descriptor or fails.
         let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        (fd >= 0).then_some(Self { read: fd, write: fd })
+        Self::of_event(fd)
+    }
+
+    /// The wake of the eventfd `fd`, or none where the call that made it failed (`fd` below
+    /// zero). A wake is made only of a descriptor that was made: one made of a failure and let go of
+    /// would close a descriptor no one owns, and leave `errno` naming that close and not the failure.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn of_event(fd: c_int) -> Option<Self> {
+        if fd < 0 {
+            None
+        } else {
+            Some(Self { read: fd, write: fd })
+        }
     }
 
     /// A pipe, both ends non-blocking and closed on exec, where the host has no eventfd.
@@ -597,11 +619,12 @@ pub(crate) fn set_flag(fd: c_int, level: c_int, name: c_int) -> Result<(), c_int
 }
 
 /// Make `fd` non-blocking or blocking (`fcntl(F_SETFL, O_NONBLOCK)`): the `errno` when the kernel
-/// refuses. A socket is made this way and not by a flag of `socket` or `accept4`, which Neutrino
-/// does not have: the one call is the same on both kernels, and a connection a listener hands over
-/// is made non-blocking here whether the kernel's accept passed the listener's flag on (the BSD
-/// one does) or not (Linux's). Out of line: a dial, its connection made and each port's socket
-/// set it, and the two calls with their reads of `errno` are one copy.
+/// refuses. A socket is made this way and not by a flag of `socket`, which Neutrino does not have:
+/// the one call is the same on both kernels, and a connection a listener hands over where the
+/// kernel's accept takes no flags ([`ACCEPT_SETS_FLAGS`]) is made non-blocking here whether that
+/// accept passed the listener's flag on (the BSD one does) or not. Out of line: a dial, its
+/// connection made and each port's socket set it, and the two calls with their reads of `errno`
+/// are one copy.
 #[inline(never)]
 pub(crate) fn set_nonblocking(fd: c_int, on: bool) -> Result<(), c_int> {
     // SAFETY: plain system call with value arguments.
@@ -619,6 +642,36 @@ pub(crate) fn set_nonblocking(fd: c_int, on: bool) -> Result<(), c_int> {
         return Err(errno());
     }
     Ok(())
+}
+
+/// Whether the kernel's accept makes the connection it hands over close-on-exec and non-blocking
+/// itself (Linux's `accept4`): where it does not, its caller sets both (`set_close_on_exec`,
+/// `set_nonblocking`), as a dialled socket has them.
+pub(crate) const ACCEPT_SETS_FLAGS: bool = cfg!(target_os = "linux");
+
+/// Take the connection waiting on the listening socket `fd`, asking no peer name: its descriptor,
+/// close-on-exec and non-blocking where [`ACCEPT_SETS_FLAGS`], or a negative one with `errno` set.
+#[inline(always)]
+pub(crate) fn accept_on_port(fd: c_int) -> c_int {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: a null address and length ask for no peer name; the descriptor is the caller's
+        // listener's.
+        unsafe {
+            libc::accept4(
+                fd,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            )
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // SAFETY: a null address and length ask for no peer name; the descriptor is the caller's
+        // listener's.
+        unsafe { libc::accept(fd, core::ptr::null_mut(), core::ptr::null_mut()) }
+    }
 }
 
 /// Close `fd` when the process starts another program (`FD_CLOEXEC`): the `errno` when the kernel
@@ -896,6 +949,56 @@ impl PosixUdpSocket {
         Self::open(at, false)
     }
 
+    /// A socket of `at`'s family bound at `at`'s port to the first address of that family of the
+    /// interface named `iface`, which sends its multicast out of that interface too, as
+    /// zenoh-pico's POSIX open binds a unicast UDP socket whose endpoint names an interface and
+    /// selects it (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+    /// `static z_result_t _z_udp_posix_configure_interface(`); an IPv6 address is bound in the
+    /// interface's zone, which only a link-local one reads. An interface absent, down, or with no
+    /// address of the family is [`PosixNetError::NoInterface`], where pico's open fails.
+    pub fn bind_on_interface(at: SocketAddr, iface: &str) -> Result<Self, PosixNetError> {
+        let interface = crate::interfaces::interface_named(iface, at.is_ipv6())
+            .ok()
+            .flatten()
+            .ok_or(PosixNetError::NoInterface)?;
+        let (local, egress) = match interface.address {
+            IpAddr::V4(address) => (
+                SocketAddr::V4(SocketAddrV4::new(address, at.port())),
+                GroupInterface::V4(address),
+            ),
+            IpAddr::V6(address) => (
+                SocketAddr::V6(SocketAddrV6::new(address, at.port(), 0, interface.index)),
+                GroupInterface::Index(interface.index),
+            ),
+        };
+        let socket = Self::bind(local)?;
+        socket.set_multicast_interface(egress)?;
+        Ok(socket)
+    }
+
+    /// Bind this socket to the device `iface` names, so it sends and receives by that device
+    /// alone, as zenoh's UDP link does on Linux and Android
+    /// (`commons/zenoh-util/src/net/mod.rs` @ `socket.bind_device(Some(iface.as_bytes()))?;`). The
+    /// kernel reads the name by the length passed, as that call passes it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn bind_to_device(&self, iface: &str) -> Result<(), PosixNetError> {
+        // SAFETY: the name's bytes are live for the call and the length passed is theirs.
+        let rc = unsafe {
+            libc::setsockopt(
+                self.fd,
+                libc::SOL_SOCKET,
+                libc::SO_BINDTODEVICE,
+                iface.as_ptr().cast(),
+                iface.len() as libc::socklen_t,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(PosixNetError::BindDevice(errno()))
+        }
+    }
+
     /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` and `SO_REUSEPORT` first, which is
     /// what lets a group's receiver bind the port another member on this host already holds.
     fn open(at: SocketAddr, shared: bool) -> Result<Self, PosixNetError> {
@@ -1111,6 +1214,20 @@ impl DatagramSocket for PosixUdpSocket {
         Self::bind(at)
     }
 
+    fn bind_on_interface(
+        _net: &(),
+        at: SocketAddr,
+        iface: &str,
+    ) -> Option<Result<Self, PosixNetError>> {
+        Some(Self::bind_on_interface(at, iface))
+    }
+
+    // On another system the name is passed over, as zenoh passes it there (the provided answer).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn bind_to_device(&self, iface: &str) -> Result<(), PosixNetError> {
+        Self::bind_to_device(self, iface)
+    }
+
     fn local(&self) -> SocketAddr {
         self.local
     }
@@ -1223,10 +1340,6 @@ impl Drop for PosixUdpSocket {
 
 #[cfg(test)]
 mod tests {
-    use core::net::IpAddr;
-
-    use wz_runtime_coop::group_transport::GroupInterface;
-
     use super::multicast::unicast_link_local;
     #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     use super::multicast::OwnSourceFilter;
@@ -1248,6 +1361,102 @@ mod tests {
             "the host's list was read"
         );
         assert_eq!(named, ["lo"]);
+    }
+
+    /// A socket bound out of the loopback interface is bound to its IPv4 address, at the port the
+    /// host chose for a dial, and one out of an interface the host has not, or of no name, is
+    /// refused before a socket is opened, where zenoh-pico's open fails. Turned red by a bind that
+    /// leaves the socket on the address it was handed, or binds one for an interface absent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_socket_bound_out_of_an_interface_holds_its_address() {
+        let at = SocketAddr::from(([0, 0, 0, 0], 0));
+        let socket = PosixUdpSocket::bind_on_interface(at, "lo").expect("the loopback's socket");
+        assert_eq!(socket.local().ip(), IpAddr::from([127, 0, 0, 1]));
+        assert_ne!(socket.local().port(), 0);
+        for absent in ["wz-no-such-if0", ""] {
+            assert!(
+                matches!(
+                    PosixUdpSocket::bind_on_interface(at, absent),
+                    Err(PosixNetError::NoInterface)
+                ),
+                "{absent:?}"
+            );
+        }
+    }
+
+    /// Under `device` a dial whose endpoint names the loopback binds its socket to that device
+    /// itself, which the kernel reads back by its name, at the address a dial that names none
+    /// binds; a device the host has not is refused, a refusal tried again; a dial that names none
+    /// (the CONTROL) is bound to no device. Turned red by a socket bound out of the device's
+    /// address, or bound to no device.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_device_dial_binds_its_socket_to_the_device_by_name() {
+        use wz_runtime_coop::udp_link::dial_socket;
+        use wz_session_core::policy::UdpInterfaceBind;
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let device_of = |socket: &PosixUdpSocket| {
+            let mut name = [0u8; libc::IFNAMSIZ];
+            let mut len = name.len() as libc::socklen_t;
+            // SAFETY: `name` holds `len` bytes, and `len` is live for the call.
+            let rc = unsafe {
+                libc::getsockopt(
+                    socket.fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_BINDTODEVICE,
+                    name.as_mut_ptr().cast(),
+                    &mut len,
+                )
+            };
+            assert_eq!(rc, 0);
+            let end = name.iter().position(|b| *b == 0).unwrap_or(len as usize);
+            std::string::String::from_utf8_lossy(&name[..end]).into_owned()
+        };
+        let node = IpAddr::from([0, 0, 0, 0]);
+        let peer = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let device = UdpInterfaceBind::Device;
+        let on_lo =
+            dial_socket::<PosixUdpSocket>(&(), node, peer, "udp/127.0.0.1:7447#iface=lo", device)
+                .expect("bound to lo");
+        assert_eq!(device_of(&on_lo), "lo");
+        assert_eq!(
+            on_lo.local().ip(),
+            node,
+            "on the address a dial naming none binds"
+        );
+        let plain = dial_socket::<PosixUdpSocket>(&(), node, peer, "udp/127.0.0.1:7447", device)
+            .expect("CONTROL");
+        assert_eq!(device_of(&plain), "", "CONTROL");
+        assert_eq!(
+            dial_socket::<PosixUdpSocket>(
+                &(),
+                node,
+                peer,
+                "udp/127.0.0.1:7447#iface=wz-no-such-if0",
+                device,
+            )
+            .err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert_eq!(
+            plain.bind_to_device("wz-no-such-if0"),
+            Err(PosixNetError::BindDevice(libc::ENODEV))
+        );
+    }
+
+    /// A wake whose eventfd was not made is none, and closes nothing: `errno` still names what
+    /// the failed call set. Turned red by a wake made of the failure and let go of, whose close of a
+    /// descriptor below zero sets `EBADF`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wake_whose_eventfd_failed_closes_nothing() {
+        // SAFETY: the calling thread's own `errno`, written once here.
+        unsafe { *libc::__errno_location() = libc::EMFILE };
+        assert!(FdWake::of_event(-1).is_none());
+        assert_eq!(errno(), libc::EMFILE, "the failure is what errno names");
+        let made = FdWake::open().expect("CONTROL: the host makes an eventfd");
+        assert!(made.read >= 0 && made.read == made.write);
     }
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no
