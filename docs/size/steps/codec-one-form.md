@@ -210,7 +210,7 @@ peeked id, as `network_message.scxml` states the network one: eight arms, the OA
 build has, each other arm under the build feature of its codec. Its read is the generated dispatch
 (SCE ADR 0202): one method an arm, handed the arm's view read whole under the session's hook.
 
-**Step 1/2.** `read_control` reads by that dispatch through one visitor whose methods make what
+**Step 1/2 (AX-8a).** `read_control` reads by that dispatch through one visitor whose methods make what
 the judgement reads today. An id the reader does not take (a Frame, a Fragment, an id of no
 transport message) is answered as today, unread with extent 0, by one test of the id ahead of the
 dispatch: the default arm would otherwise read it as an OAM and refuse it. A build without an
@@ -218,7 +218,7 @@ arm's codec answers that id unread from the visitor's `unbuilt`. Deletes the han
 `read_keep_alive`, whose read is the KeepAlive arm's. Target: `read_control` with the KeepAlive's
 read at or under 2,426 B, the same reads made by one dispatch.
 
-**Step 2/2.** The decoded read leaves the judgement: `InboundFrame::control_facts`,
+**Step 2/2 (AX-8b).** The decoded read leaves the judgement: `InboundFrame::control_facts`,
 `observe_inbound` and the reads that hand a decoded message to the judgement go, and the tests that
 drive the judgement with a decoded message (`wz-runtime-tokio`, `wz-session-lwip`) drive it with
 the message's bytes through the read in place. The judgement then reads the arm's view through the
@@ -254,7 +254,7 @@ the bytes left after that reading get a structure of their own. Estimate 0 to -4
 |  |  | F: a reply is a publication | ax-form | -500 / -1,200 |
 | extensions | +3,582 | C9a, C9b | codec | -2,500 / -4,000 |
 | transport message write | +1,554 | heads over `Layout` | ax-form | -300 / -800 |
-| transport message read | +3,060 | AX-8: the view alone | ax-form | -1,000 / -2,000 |
+| transport message read | +3,060 | AX-8a, AX-8b: one dispatch, then the view alone | tls-ext | 0 / -1,021 |
 | unread | +4,430 | AX-9: named in C8's walk | ax-form | 0 / -4,430 |
 | primitives and scouting | +395 | none | - | 0 |
 | definitions of a message | -11,475 | - | - | - |
@@ -270,7 +270,8 @@ At the low side short by 10,997 B; the high side covers it. Every job over its b
 | AX-5 (W1) | the layout sink line, AX-2b-2, SR18 in the pin | the four writers' parts trees |
 | AX-6 (R1) | codec-C8, and L3-4 of `docs/design/l3-sessions-1215.md` | `lend_view` a kind, `LentView`, `RecordView`, `take_record_apart` |
 | AX-7 (F) | codec-C6 | `reply::in_place`'s body readers and `LentBody` |
-| AX-8 | codec-C8, codec-C6 | `read_control`'s dispatch and `ControlFacts`, `read_keep_alive` |
+| AX-8a | codec-C8, codec-C6 | `read_control`'s dispatch, `read_keep_alive` |
+| AX-8b | AX-8a | `ControlFacts`, `InitFacts`, `OpenFacts`, `InboundFrame::control_facts`, `observe_inbound` |
 | AX-9 | codec-C8 | the unread bodies the reading on C8's tip names |
 
 Each is measured on its tip against its merge base by the size verdict's four images (nostd, pdef, api,
