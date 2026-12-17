@@ -75,6 +75,16 @@ impl RowKind {
 /// The bit of the marks word set while the face rests.
 const RESTS_BIT: u64 = 0b100;
 
+/// The bit of the marks word set while a row of the table owes the parts of a link it lost to the
+/// send place of another row's face ([`FaceMarks::owes_parts`]). The table's first row, which
+/// every table holds for its life, carries it for the whole table, so the session reads one word
+/// to know whether any row does; no other row's word holds it.
+const OWES_PARTS_BIT: u64 = 0b1000;
+
+// The table's mark lies in a word every row has already, apart from the bits of a row's own marks.
+const _: () =
+    assert!(OWES_PARTS_BIT & (RESTS_BIT | RowKind::Face.bits() | RowKind::Group.bits()) == 0);
+
 /// The marks a walk of a table of faces reads off each row with no lock held: the row's kind and
 /// whether its face rests (a face the read passes over: no pump, no dial, no life to look at, no
 /// chain staged), in one word written under the session's lock, which every change of a row's face
@@ -120,11 +130,31 @@ impl<W: WordCell> FaceMarks<W> {
         self.marks.load(Ordering::Acquire) & RESTS_BIT != 0
     }
 
-    /// Mark the row as holding `kind`, its rest kept. Under the session's lock.
+    /// Mark the row as holding `kind`, its rest and the table's mark kept. Under the session's
+    /// lock.
     #[inline(always)]
     pub fn set_kind(&self, kind: RowKind) {
-        let rests = self.rests();
-        self.marks.store(Self::word(kind, rests), Ordering::Release);
+        let kept = self.marks.load(Ordering::Acquire) & (RESTS_BIT | OWES_PARTS_BIT);
+        self.marks.store(kind.bits() | kept, Ordering::Release);
+    }
+
+    /// Whether a row of the table owes the parts of a link it lost to another row's send place,
+    /// read off the table's first row ([`OWES_PARTS_BIT`]).
+    #[inline(always)]
+    pub fn owes_parts(&self) -> bool {
+        self.marks.load(Ordering::Acquire) & OWES_PARTS_BIT != 0
+    }
+
+    /// Mark on the table's first row whether a row of the table owes the parts of a link it lost
+    /// to another row's send place, the row's kind and rest kept. Under the session's lock.
+    pub fn set_owes_parts(&self, owes: bool) {
+        let word = self.marks.load(Ordering::Acquire);
+        let word = if owes {
+            word | OWES_PARTS_BIT
+        } else {
+            word & !OWES_PARTS_BIT
+        };
+        self.marks.store(word, Ordering::Release);
     }
 
     /// Mark whether the row's face rests, its kind kept. Under the session's lock.
@@ -178,6 +208,27 @@ mod tests {
         assert!(
             group.walked_to() && group.rests(),
             "a group's row is walked and rests"
+        );
+        assert!(!dial.owes_parts(), "no row of a new table owes parts");
+        dial.set_owes_parts(true);
+        assert!(dial.owes_parts());
+        assert_eq!(
+            dial.kind(),
+            RowKind::Face,
+            "the table's mark leaves the first row's kind"
+        );
+        assert!(dial.walked_to() && !dial.rests());
+        dial.set_rests(true);
+        dial.set_kind(RowKind::Face);
+        assert!(
+            dial.owes_parts() && dial.rests(),
+            "a rest and a kind written keep the table's mark"
+        );
+        dial.set_owes_parts(false);
+        assert!(!dial.owes_parts());
+        assert!(
+            dial.rests() && dial.kind() == RowKind::Face,
+            "the mark let go of keeps the rest and the kind"
         );
     }
 

@@ -11,9 +11,9 @@
 //! In every other form the place is a lock of its own, or a flag of the program's one thread: the
 //! proof says nothing, and the place's own doors ([`FaceSite`]) are reached through it as well.
 
-#[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group", wz_joins_apart)))]
+#[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group")))]
 use super::super::CoreGuard;
-#[cfg(all(wz_send_lock, any(wz_owes_answers, feature = "group", wz_joins_apart)))]
+#[cfg(all(wz_send_lock, any(wz_owes_answers, feature = "group")))]
 use super::super::SendHeld;
 use super::*;
 
@@ -186,14 +186,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> cor
 /// of the session held: the session's send lock where the faces share one (`wz_send_lock`), the
 /// session's lock where it keeps every place (`wz_one_lock`), nothing elsewhere. Let go of after
 /// the place.
-#[cfg(any(wz_owes_answers, feature = "group", wz_joins_apart))]
+#[cfg(any(wz_owes_answers, feature = "group"))]
 pub(in crate::engine) struct PlaceTurn<
     's,
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 > {
-    #[cfg_attr(not(any(wz_owes_answers, feature = "group")), allow(dead_code))]
     engine: &'s Session<L, C, Abi>,
     #[cfg(wz_send_lock)]
     _send: Option<SendHeld<'s>>,
@@ -213,19 +212,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// Take what a face's send place is taken after, to let go of the link it holds
-    /// ([`PlaceTurn`]), where a link that joined another row's face goes under that face's place,
-    /// waited for (`DirectFace::let_go`): elsewhere the row's close lets go of it under the
-    /// session's lock.
-    #[cfg(wz_joins_apart)]
-    pub(super) fn let_go_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
-        self.turn_of(
-            #[cfg(wz_send_lock)]
-            Some(self.send_held()),
-        )
-    }
-
-    #[cfg(any(wz_owes_answers, feature = "group", wz_joins_apart))]
+    #[cfg(any(wz_owes_answers, feature = "group"))]
     fn turn_of<'s>(
         &'s self,
         #[cfg(wz_send_lock)] send: Option<SendHeld<'s>>,
@@ -242,7 +229,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-#[cfg(any(wz_owes_answers, feature = "group", wz_joins_apart))]
+#[cfg(any(wz_owes_answers, feature = "group"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     PlaceTurn<'_, L, C, Abi>
 {
