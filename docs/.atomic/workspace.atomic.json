@@ -5521,6 +5521,51 @@
       "carry_forward_bullets": [
         "link-slots continues with the paced ring queue on the wl4 line, then section 4."
       ]
+    },
+    "Round 6059": {
+      "decision_summary": "A declaration or its retraction behind a cut put is answered at once and follows the whole put on the wire: one test over subscriber, queryable and token rows replaces the subscriber-only test.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests.rs (stand-in records entity changes), tests::short_writes"
+      ],
+      "verification_bullets": [
+        "a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put: default form 1 passed, queryable+liveliness 1 passed (six rows); clippy 0 on both forms; test only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "perf-tx pays the T1 one-body size on its own line."
+      ]
+    },
+    "Round 6060": {
+      "decision_summary": "G0-d: the group drive narrows its leg and records its measured step; the group step returns what it took.",
+      "changes_bullets": [
+        "crates/wz-session-mcu, crates/wz-capi-coop, deploy/size-steps/register (G0-d)"
+      ],
+      "verification_bullets": [
+        "size-verdict fda17e273f: nostd -32, pdef -240, api -128, ship -588, RAM 0; merge_keeps_parents rc0; size_register_gate and 16 static gates rc0; clippy capi-coop default and group form rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "l3-group: G0-f."
+      ]
+    },
+    "Round 6061": {
+      "decision_summary": "A udp listener under a read team hears each client at once, not at its idle wait bound: the regression test for the shared port socket waking the owner of the link whose datagram it took, plus the leg that runs it.",
+      "changes_bullets": [
+        "crates/wz-capi-coop tests::listen, nondefault_test_legs.toml (one hook leg)"
+      ],
+      "verification_bullets": [
+        "a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound ran=1 pass on main form udp-listen,read-team,driven-reader,connectivity,transport-multilink,query,queryable; red without the fact_wake_on_input registration (3,333 ms per put); clippy 0; 14 static gates rc0; test only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

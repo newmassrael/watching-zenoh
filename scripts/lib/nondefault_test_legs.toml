@@ -2493,6 +2493,19 @@
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e query" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e queryable" = ""
 
+# The listener on a `udp/` port read as a team under the concurrent-reads policy (`read-team`,
+# its owners a driver turns, `driven-reader`, on faces the session takes and joins,
+# `connectivity` and `transport-multilink`): each client's put is heard at once, though the
+# links share the port's one socket and a read of one can take the other's datagram off it.
+"wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673" = "wz-capi-coop|hook|tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound|"
+"wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 connectivity" = ""
+"wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 driven-reader" = ""
+"wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 query" = ""
+"wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 queryable" = ""
+"wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 read-team" = ""
+"wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 transport-multilink" = ""
+"wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 udp-listen" = ""
+
 # The whole of `tests::listen_host` in the team's form, as it ships in the zenoh-c preset: the
 # process's pool of owners holds the faces, so a round trip costs each side one wait of the
 # face's owner, an owned face keeps its KeepAlives' due, the stop and the close give every face

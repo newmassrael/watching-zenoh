@@ -1,0 +1,10 @@
+title = "the link's writers of each kind one body over an enum of the link's and the group's sends, a group told by them"
+design = "docs/size/steps/group-one-face.md"
+section = "2.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "l3-group"
+estimate = [500, 1000]
+deletes = ["group::tell_group", "Replays::tell_groups", "Replays::tell_groups_declared", "Legs::tell_group"]
+after = ["G0-g"]

@@ -1,0 +1,10 @@
+title = "the member table as the face's peers: the dispatcher's named bodies one body of the member's row"
+design = "docs/size/steps/group-one-face.md"
+section = "2.2"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "l3-group"
+estimate = [600, 1100]
+deletes = ["MulticastDispatcher::find_by_src", "MulticastDispatcher::depart", "MulticastDispatcher::session_duties", "MulticastDispatcher::peer_zid", "PeerSlot::leave"]
+after = ["G0-f"]
