@@ -13,5 +13,5 @@ the pico ABI's default build ended a get with the link of its face at the revisi
 a program written against zenoh-pico never meets. The default build's behaviour is zenoh-pico's
 again, and the end of a get with its face's link is a capability a build turns on.
 '''
-approved_by = "the owner's delegate"
+approved_by = "the owner's delegate, 2026-12-17"
 adds = ["get-legs-by-face"]
