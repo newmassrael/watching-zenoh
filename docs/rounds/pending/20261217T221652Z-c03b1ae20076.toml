@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement OL-8d1 step 3: a put is written in one step from its parts, the rest-put bodies gone, re-merged with main three times.
+'''
+changes = '''
+- PushWire carries PushParts' RunRef as one send writes it; the rest-put bodies (RestFrame::write, one_step, lay, RestPut) stay deleted; capi-coop one-step counters go with them.
+- Merge resolutions only in the merges; KeepAlive test and RunRef adaptations in their own commits.
+'''
+verification = '''
+- clippy rc0 in twelve forms; session-core 29 and 18, router 3, tokio multilink 16 and two_conduits 1 passed; static gates rc0.
+- Kind: structural replacement step (register OL-8d1).
+'''
+carry = '''
+- capi-coop tests of the last merge; size measured.
+'''
