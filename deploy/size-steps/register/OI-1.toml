@@ -1,10 +1,10 @@
-title = "the image a type: every table a field at the build's offset, one take, one refusal"
+title = "nothing refuses after the parts are written: one take, one lend, one refusal"
 design = "docs/size/steps/open-close-one-image.md"
-section = "6"
+section = "6.1"
 status = "not-started"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "session-open-s1c-1216"
 # The api case's estimate; the client's and the peer's are section 6's.
-estimate = [1800, 2600]
-deletes = ["OpenHold", "OpenHold::runtime", "LentBeside", "arena::admit_region", "TransportRows::lent_from", "arena::lent_under", "image::take_tail", "open::Written", "open::region::lend_session", "HandlePlace::lent_from"]
+estimate = [500, 900]
+deletes = ["OpenHold", "LentBeside", "open::Written", "OpenHold::vacant", "OpenHold::place", "OpenHold::runtime", "OpenHold::listen_rows"]

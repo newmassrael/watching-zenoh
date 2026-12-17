@@ -1,7 +1,8 @@
 title = "an endpoint read where the config holds it"
 design = "docs/size/steps/open-close-one-image.md"
 section = "6"
-status = "not-started"
+status = "withdrawn"
+reason = "the config holds no endpoint text: the texts are the ABI's, borrowed for the open, so the session copies them; their write moves into OI-1"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "session-open-s1c-1216"

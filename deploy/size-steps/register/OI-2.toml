@@ -6,6 +6,5 @@ families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "session-open-s1c-1216"
 # The api case's estimate; the client's and the peer's are section 6's.
-estimate = [1300, 2200]
-deletes = ["Session::assemble"]
+estimate = [300, 700]
 after = ["OI-1"]

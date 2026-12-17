@@ -544,16 +544,17 @@ By what each does, the api bytes of the cell **L**, and the code that does it (`
 refusal before the block is the config's, and one after it is undone by the session's drop. wz has
 taken the image zeroed since D5.3 (`image::take`), and the build lays each table at a fixed offset
 (D5.2, D5.4: `region_plan`, `lay_out_open`), but the open still asks the arena for every span
-after the take, checks again that the region admits the config, and keeps a hold of the parts it
-lent so that each of fifteen later refusals can let them go. The replacement makes the image a
-type of the build: each table a field of it at the offset the compiler gives, empty at zero
-(`bounded::ZeroEmpty`, every table of the region is one already), so the open has nothing to ask
-the arena and nothing to undo but the block:
+after the take, and keeps a hold of the parts it lent so that each of the refusals after it can let
+them go. The replacement leaves nothing to refuse after the parts are written, so the open has
+nothing to undo but the block (section 6.1 reads the open to the line and says why the tables
+stay laid out by the plan rather than becoming fields of a type):
 
 1. **One take, one refusal.** The config is judged before anything is taken (`plan_session`, every
    refusal that costs nothing); the image is taken zeroed in one call, the one refusal the memory
-   gives; every host resource a later step takes (a socket, a group's socket, a shared segment) is
-   taken by the links' open, which closes its own. There is no lend, no hold and no
+   gives; every span of the arena is lent in the lend's one pass, under its one refusal; the
+   endpoints' texts and the ports' book, the two refusals the image's rows answer, come before any
+   part is written. Every host resource a later step takes (a socket, a group's socket, a shared
+   segment) is taken by the links' open, which closes its own. There is no hold and no
    `Written::Lent`: a refusal after the take gives the block back, as `z_session_drop` does.
 2. **The open writes what the config states, over the zero.** One body writes the fields the
    config, the policy and the zid decide, each once, where it differs from zero: the dial role's
@@ -568,9 +569,7 @@ the arena and nothing to undo but the block:
    the links and the faces' watchers: each is a row the walk meets.
 4. **The zid is made once, in its wire form,** at the door where the config gives it or the
    entropy draws it; its text is made where it is asked (`z_info_zid`, the admin space).
-5. **An endpoint is read where the config holds it.** The config moves into the image, and an
-   endpoint's row is its place in the config's list: no copy of its text at the open.
-6. **The door's open is one call** that hands the request to the open and places the handle.
+5. **The door's open is one call** that hands the request to the open and places the handle.
 
 Why it is not larger than zenoh-pico's by construction: one take where zenoh-pico mallocs once,
 one store a field where it stores a field, one walk where it flushes each list, and no plan or lend
@@ -595,25 +594,26 @@ its transport's peer in the locators' walk) and the policy written beside the co
   open's. The family pattern `CoreGuard` is moved to `platform` (section 7), the family of
   zenoh-pico's lock and unlock; it is not counted in this replacement's target.
 - **The texts** (`read_endpoint`, `LinkTexts::copied`, `dialled_text`) are WS-2's
-  (`ws-text-scout-1216`); step OI-5 deletes only the open's copy of the endpoints.
+  (`ws-text-scout-1216`); the open's copy of the endpoints stays (section 6).
 - **The doors** hold the rest of `place_session` (3,605 B over every area, 675 in this cell) and `z_open`'s
   argument reading: the doors lane's.
 
 ## 5. The target
 
-The cell after the replacement, by case, against zenoh-pico's **R**:
+The cell after the replacement, by case, against zenoh-pico's **R** (the estimates of section 6
+as read to the line in 6.1):
 
 | case | now | the read lane's (links' open) | the lock's (moved) | this replacement deletes | target | zenoh-pico |
 |---|---:|---:|---:|---:|---:|---:|
-| api-coop-nostd | 15,012 | 2,459 | 502 | 5,100 to 7,850 | 6,660 to 9,410 | 3,414 |
-| client-coop-nostd | 8,016 | 715 | 1,095 | 2,850 to 4,300 | 2,621 to 4,071 | 2,682 |
-| peer-coop | 11,312 | 1,946 | 1,095 | 3,450 to 5,200 | 5,017 to 6,767 | 2,976 |
+| api-coop-nostd | 15,012 | 2,459 | 502 | 2,350 to 4,000 | 10,510 to 12,160 | 3,414 |
+| client-coop-nostd | 8,016 | 715 | 1,095 | 1,050 to 2,000 | 4,921 to 5,871 | 2,682 |
+| peer-coop | 11,312 | 1,946 | 1,095 | 1,300 to 2,350 | 7,867 to 8,917 | 2,976 |
 
-Without the read lane's bodies, the part this replacement owns lands at 4,201 to 6,951 in the api
+Without the read lane's bodies, the part this replacement owns lands at 8,051 to 9,701 in the api
 case against zenoh-pico's 2,336 for the same duties (its locators' walk and socket left out): the
-config's judgments, the dial role's row and the policy, which zenoh-pico does not have, are the rest.
-The figures are read from symbol sizes; each step is measured on the four images as it lands
-(**M**).
+config's judgments, the region's plan and lend, the dial role's row and the policy, which zenoh-pico
+does not have, are the rest. The figures are read from symbol sizes; each step is measured on the
+four images as it lands (**M**).
 
 ## 6. The steps
 
@@ -622,16 +622,52 @@ replacement is judged when it is finished (owner, 2026-12-17).
 
 | step | change | deletes | test, red when | estimate api / client / peer |
 |---|---|---|---|---|
-| OI-1 | the image a type: every table a field at the build's offset, one take, one refusal | `OpenHold` and its `runtime`, `LentBeside`, the region form's `lend_session`, `arena::admit_region`, `TransportRows::lent_from`, `arena::lent_under`, `image::take_tail`, `HostPages` as `ArenaMemory`, `Written`, `HandlePlace::lent_from` | an open refused by the memory took one block and gave it back once, and an open refused by its config took none (red when a span is asked after the take); the image's size is the type's (red when a table lies outside it) | 1,800 to 2,600 / 1,200 to 1,700 / 1,400 to 2,000 |
-| OI-2 | the open writes what the config states, over the zero | the refusals after the take in `Session::assemble` and their drop glue, the writes of zero, `OpenError`'s arms for the lend's refusals | the state after an open reads as the config states and zero elsewhere (red when a field the config does not name is written); the open's refusals are the config's alone | 1,300 to 2,200 / 700 to 1,100 / 1,000 to 1,600 |
+| OI-1 | nothing refuses after the parts are written: one take, one lend, one refusal (6.1) | in the region form, `OpenHold` and its methods, `LentBeside`, `Written::Lent` and the lent branches of `let_go_state`, the refusals of `OpenHold::vacant`, `place`, `listen_rows` and `runtime`, `look_up`'s | an open refused by the memory took one block and gave it back once, and an open refused by its config took none (red when a refusal is answered after a part is written); every span is lent before the lend's one refusal (red when one is asked after it) | 500 to 900 / 300 to 600 / 400 to 750 |
+| OI-2 | the open writes what the config states, over the zero | the stores of zero, `None`, `false` and empty cells of the engine's place (about thirty fields of `Session::assemble`'s writes), each left as the take zeroed it (`bounded::left_empty`) under the pattern that names every field | the state after an open reads as the config states and zero elsewhere (red when a field the config does not name is written) | 300 to 700 / 200 to 500 / 250 to 600 |
 | OI-3 | the close one walk of the image's rows, then one give | `Tickers::take_all` and its second table, `Session::let_go_links`, `Session::end_with_links`, the close's own walk of the faces' watchers (`FacePlane::close`) | a close lets go of each row once, after the lock, the links told Close first (red when a row is let go of under the lock or twice) | 800 to 1,300 / 150 to 300 / 200 to 350 |
 | OI-4 | the zid made once, in its wire form, at the door | `wire_zid`, the open's `session_zid`, `SessionZid::new`'s second check, `lowercase_hex` at the open | a session opened with a configured zid answers it in wire form and in text, made once (red when the open converts it again) | 350 to 500 / 250 to 350 / 250 to 350 |
-| OI-5 | an endpoint read where the config holds it | `OpenEndpoints::write_into`, `open_source::write_text`, `open_source::as_written` | each endpoint the open dials is the config's text at its place (red when a copy is made) | 450 to 650 / 400 to 600 / 400 to 600 |
 | OI-6 | the door's open one call | `open_request`, `open_session_handle`, `declaration_prologue`, `place_requested` as bodies of their own | the door's open tests as they read now (`wz-capi-pico` open and close) | 400 to 600 / 150 to 250 / 200 to 300 |
 
-OI-1's estimate counts, beside the bodies it names, the lines of the arena and of the region's lend
-that `assemble` inlines (api 594 and 597 by the explain report's owners of `assemble`, client and
-peer in proportion).
+OI-5 (an endpoint read where the config holds it) is withdrawn: the config holds no text of its
+endpoints (`OpenInput`); the texts are the ABI's, borrowed for the open alone, so the session
+copies them. Their write moves into OI-1's lend, before any part is written. OI-2 and OI-3 are read
+to the line, as OI-1 is in 6.1, before their step; their estimates are read from the code's shape.
+
+### 6.1 The open read to the line (2026-12-17)
+
+Read in `crates/wz-capi-coop/src/engine.rs` (`Session::assemble`), `engine/open.rs`,
+`engine/open/region.rs` and `image.rs` at `dce126d326`.
+
+- **The tables stay laid out by the plan.** A region is laid out when the build is compiled
+  (`open_regions`, `ArenaRegion::of`), one for each shape the build opens, five on the api; the
+  rows of each table are counts of the build's limits, and the tables are generic over the engine's
+  types. A type with each table a field would be one type a shape, each count a const expression of
+  generic types, which stable Rust does not have. The plan holds each table's place already, and the
+  lend makes the tables over it in one pass (`lend_session`, one refusal: `Placer::whole`). What
+  goes is what refuses after it.
+- **What refuses after the take**, in `assemble` after `lend_session`: the endpoints' texts
+  (`write_into`: a text too long, or past the rows the config counted); the entropy's cell, the
+  zid (`session_zid`, the listen texts read for `address-ports`), the keys drawn of the entropy
+  (groups, namespace, router) and the node clock, all the config's or the heap's; the faces'
+  rooms (`OpenHold::vacant`), the ports' rows (`listen_rows`), the admission's place
+  (`OpenHold::place`) and the runtime's span (`OpenHold::runtime`), all the arena's; the waits'
+  hold of the links, the admission's rows, the wait room and the claim room, the heap's; and the
+  ports' book (`lend_ports`), the heap's.
+- **Each moves where it costs nothing to undo.** The config's and the heap's that read nothing of
+  the image go before the take (the zid reading the input's listen texts as the open writes them);
+  the arena's are lent in the lend's one pass, before its one refusal; the endpoints' texts are
+  written into their rows and the ports' book is made from the lend's ports before any part is
+  written at the engine's place. After that nothing refuses: the parts are written, and there is no
+  hold to give up.
+- **The region form alone.** Where the tables take their memory on use (`wz_on_use`), every table
+  is the allocator's at its first row, and a refusal after a part is written lets it go: `OpenHold`
+  stays in `engine/open/on_use.rs`, the one form that takes memory after the take.
+- **The take and the lend stay.** `image::take_tail`, `arena::admit_region`,
+  `TransportRows::lent_from` and the arena's memory are the take and the lend themselves.
+
+Order: OI-1 in three commits, each green: the refusals that read nothing of the image before the
+take (a); every span of the arena in the lend's pass, under its one refusal (b); the texts and
+the ports' book before the parts, `OpenHold` out of the region form (c).
 
 ## 7. Folds and owners
 
@@ -640,8 +676,8 @@ Decided by the main session (2026-12-17):
 - `OL-3d` (the op once: the open and the close) is folded into OI-2 and OI-3, and `OL-4a` (fields,
   not cells: the open's regions and places) into OI-1: the same bodies, one owner.
 - `D5-left`, `rem-P5` and `rem-P5b` are landed (`deploy/size-steps/landed.toml`: `6f27e81dfe`,
-  `4b7ba0df89`, `0d9ce17e95`) and reach no cell; what their designs leave of the open is named
-  in OI-1's deletes (`lend_session` of the region form, `HandlePlace::lent_from`).
+  `4b7ba0df89`, `0d9ce17e95`) and reach no cell; what their designs leave of the open, the
+  refusals after the lend, is OI-1's (6.1).
 - The family pattern `CoreGuard` is moved from `open-close` to `platform`, the family that holds
   zenoh-pico's lock and unlock (`_z_mutex_lock`, `_z_mutex_unlock`, `z_mutex_take`): what a hold
   of the lock does as it lets go is the lock's.
