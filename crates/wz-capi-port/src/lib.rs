@@ -1672,6 +1672,16 @@ impl LinksNotHonoured {
             Ok(())
         }
     }
+
+    /// The statement `links` makes, as this build carries it to an engine
+    /// ([`EntityLinks::stated`]): refused where the session core's rows keep no set, as every
+    /// engine of such a build refuses one, before an engine is called.
+    pub const fn carried(links: LinkRestriction) -> Result<EntityLinks, Self> {
+        match EntityLinks::stated(links) {
+            Some(stated) => Ok(stated),
+            None => Err(Self),
+        }
+    }
 }
 
 impl core::fmt::Display for LinksNotHonoured {
@@ -3620,10 +3630,22 @@ mod tests {
             Err(LinksNotHonoured)
         );
         assert_eq!(
-            LinksNotHonoured::unless_unruled(EntityLinks::of(one)),
+            LinksNotHonoured::unless_unruled(EntityLinks::ANY),
             Ok(()),
-            "a set read with no rule is the set's to judge"
+            "a statement of no rule is its set's to judge"
         );
+        // A set is carried whole, or refused where the build keeps none: never as every link.
+        assert_eq!(
+            LinksNotHonoured::carried(LinkRestriction::Any),
+            Ok(EntityLinks::ANY)
+        );
+        match LinksNotHonoured::carried(one) {
+            Ok(carried) => assert_eq!(carried.set(), one),
+            Err(refused) => {
+                assert_eq!(refused, LinksNotHonoured);
+                assert_eq!(core::mem::size_of::<EntityLinks>(), 0);
+            }
+        }
         assert_eq!(
             FanoutError::from(LinksNotHonoured),
             FanoutError::NotHonoured(StatementNotHonoured::Links)

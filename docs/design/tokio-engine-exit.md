@@ -442,6 +442,10 @@ The router's swap is in: `wz-capi-c` has one engine, `os-host`, its default name
 
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
 
+**A group's second numbering at T7.** The tokio engine alone reads the slot a group join carries; the cooperative engine numbers a group's face by its row (`link_sets::group`). What goes with the engine:
+
+- `wz_capi_port::group::GroupJoin::slot` and the slot pico writes into each join (`session_groups::slot_of`, `wz-capi-pico/src/session.rs`): deleted with the engine. Until then the two numberings agree by row, held by `the_groups_are_numbered_by_their_row` (`wz-capi-coop`) and `the_open_joins_the_rows_after_the_keys_group` (`wz-capi-pico`); `slot_of_id` stays, the slot of a group a named set names.
+
 **The link driver's slot seam at T9.** The cooperative drivers lend through `BoxedLinkDriver::tx_lend` alone (D4a-3d, `docs/design/d4a-one-send-place.md`); what the trait keeps of the older slot seam is for the tokio engine's drivers, and T9 removes or renames it with them, one line each:
 
 - `BoxedLinkDriver::tx_slot_acquire`: deleted.
