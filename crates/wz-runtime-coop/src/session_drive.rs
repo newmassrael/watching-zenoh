@@ -3373,37 +3373,23 @@ pub trait LinkListener<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::
     fn accept_in(&self, place: &mut dyn BodyPlace<B>) -> Taken;
 
     /// The cells a link the port takes is placed in by a holder that keeps it in a cell of its
-    /// own ([`Self::accept`]): those the session lent the stack that opened the port, the heap
+    /// own ([`Self::accepted`]): those the session lent the stack that opened the port, the heap
     /// while it lent none. A port that wraps another's hands that one's.
     fn link_cells(&self) -> N::Cells {
         N::Cells::default()
     }
 
-    /// [`Self::accept_in`] for a holder that keeps the link in a cell of [`Self::link_cells`]
-    /// ([`LinkBody::held`]), written into `into` when one is taken; `into` is left as it was
-    /// otherwise. No cell left is [`Taken::NoRoom`], the port not asked.
-    fn accept(&self, into: &mut Option<OpenedLink<B::Pump, N>>) -> Taken {
-        let held = B::held(&self.link_cells(), |place| {
+    /// [`Self::accept_in`] read as one value, for a caller that holds no place of its own: the
+    /// link taken, held in a cell of [`Self::link_cells`] ([`LinkBody::held`]), `Ok(None)` when
+    /// none waited, and the refusal otherwise ([`Taken::refused`]); no cell left is
+    /// [`LinkOpenError::Exhausted`], the port not asked.
+    fn accepted(&self) -> Result<Option<OpenedLink<B::Pump, N>>, LinkOpenError> {
+        let (made, taken) = B::held(&self.link_cells(), |place| {
             let taken = self.accept_in(place);
             Ok((taken == Taken::Link, taken))
-        });
-        match held {
-            Ok((made, taken)) => {
-                if made.is_some() {
-                    *into = made;
-                }
-                taken
-            }
-            Err(refused) => Taken::of(refused),
-        }
-    }
-
-    /// [`Self::accept`] read as one value, for a caller that holds no place of its own: the link
-    /// taken, `Ok(None)` when none waited, and the refusal otherwise ([`Taken::refused`]).
-    fn accepted(&self) -> Result<Option<OpenedLink<B::Pump, N>>, LinkOpenError> {
-        let mut into = None;
-        match self.accept(&mut into).refused() {
-            None => Ok(into),
+        })?;
+        match taken.refused() {
+            None => Ok(made),
             Some(refused) => Err(refused),
         }
     }
