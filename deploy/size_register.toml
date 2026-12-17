@@ -671,14 +671,14 @@ title = "the readers and consumers read the entries the view keeps"
 design = "docs/size/steps/codec-parity.md"
 section = "11.5"
 status = "branch"
-branch = "sz-codec-1215"
+branch = "ax-c6c8-1217"
 change = "I1c31dcd533350eaf3e9e247ac5fd5e3237ffbc35"
 families = ["codec", "inbound"]
 # pico-peer-coop since it reads Requests: its codec cell, 33,174 B at f4a5cf0e13 and 37,248 B at
 # 59a1f16e3d, gained read_request 1,376, QueryExtEntryView::read 1,325 and ::keep_in 459, the
 # entries a reader keeps by hand that this step folds into the view.
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "sz-codec-1210"
+owner = "ax-form-1216"
 estimate = [1000, 2500]
 after = ["codec-C9"]
 
@@ -702,11 +702,11 @@ title = "the admission rule as document data, judged by the scan"
 design = "docs/size/steps/codec-parity.md"
 section = "11.4"
 status = "branch"
-branch = "sz-codec-1215"
+branch = "ax-c6c8-1217"
 change = "I533f8583cf816fe2d04323e226f8a668bf63d68c"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "sz-codec-1210"
+owner = "ax-form-1216"
 estimate = [500, 3000]
 
 [[step]]
