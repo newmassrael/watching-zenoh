@@ -93,4 +93,42 @@ record once and deletes the pump's handles, the cell and `FaceSite`'s lend; the 
 (`place_actions`) stay. Target of the row alone: api -2,000 to -2,700 B, client -1,000 to
 -1,500 B, peer -1,400 to -2,000 B, over the peers, read-turn and links families; with WW-U's pulled
 receive folded in, api -2,150 to -2,950 B. The register's first estimate (-2,500 to -4,500 B api)
-is replaced by it. Its steps are written on main's image after WW-L.
+is replaced by it. Its steps are section 6.
+
+## 6. WW-ROW on main's image, and its steps
+
+Read on main at `cc803f479b` (WW-L landed), the size ledger's explain of the three cases
+(api / client / peer):
+
+| body | B |
+|---|---:|
+| `StreamFlow::receive` (the one flow, with the take's closure inlined into it) | 4,352 / 3,284 / 4,299 |
+| `Session::place_link_session` | 2,887 / 1,956 / 2,513 |
+| `LinkRx::take_held`, `LinkRx::serve` | 1,381 / 1,224 / 1,224 |
+| `LinkSession::init_in`, `due_ms` | 531 / 544 / 539 |
+| `link_cells` | 386 / 360 / 360 |
+| `FaceSite` | 494 / 56 / 0 |
+
+The closure through `OnUnit` has no body of its own on main: with one flow the take's closure is
+inlined into the receive, which is what WW-U's own part would have deleted.
+
+The placing's bytes, read by line (api): the pump written in its place 278
+(`transport/state.rs` 1097), the actions and their halves written in the row's room 260 + 175
+(`session_actions.rs` 4394, 4180), the send place filled 187 (`faces.rs` 782), the session's
+parameters copied 101 (`direct.rs` 13965), the record's handle 82 (`direct.rs` 14096). It writes
+a link once for each layer that keeps it: the pump (`LinkSession`: its runtime, its link, its
+actions, its clock and its machine), the actions in the row's room, the parts in the send place, and
+the handle in the session's record.
+
+| step | what it changes | deletes | target api |
+|---|---|---|---:|
+| R1 | the pump keeps its link and its machine: the actions are the ones its machine's binding holds, the clock theirs, the runtime's next timer the context a step is handed | `LinkSession`'s `runtime`, `actions`, `clock` | -100 to -300 |
+| R2 | the read column holds the session and its transport as the row's record: `SessionPump` and the take and serve bodies of `LinkRx` become the record's | `SessionPump` in the direct engine, `LinkRx::stepped` | -200 to -400 |
+| R3 | the face's link written in the row's place and not a cell of the session's table: the row is chosen before the link is opened | the link's cell, `CellOwner`/`CellRef` of a face's link, `RowCell` | -300 to -600 |
+| R4 | the send half a field of the record under the row's send lock, not parts lent through a place | `FaceSite`'s lend of the parts (with WW-R2's change of it) | -500 to -900 |
+| R5 | the session's record names the row by its place in the table it already walks | `DirectPlaced`'s handle | -100 to -300 |
+
+Sum -1,200 to -2,500 B api. Each step lands as it is built, its measured change in the register.
+Every step keeps the tests that read a link's life, its receive and its close green. R1 changes
+`wz-runtime-coop` and the direct engine's making of a pump; it comes first because each later step
+writes the record R1 leaves.
