@@ -229,12 +229,14 @@ no more room than before (`size_of` and `align_of` of `FaceMarks` equal to its w
 
 No wake is lost, by one order on each side. The read: (1) a try of the lock fails; (2) it sets the
 bit; (3) it tries the lock once more, and, taking it, clears the bit and goes on; (4) failing again,
-it returns. The holder: it lets the lock go, then reads the bit by a swap to clear, and wakes the
-reader where it was set. The bit's set, its swap and the two tries are `SeqCst`: either the read's
-second try comes after the let go and takes the lock, or the holder's swap comes after the set and
-wakes the reader; a schedule where the read's try finds the lock held and the holder's swap finds
-the bit clear would need each to come before the other. What the holder pays where no read waits is
-one load of the bit, its swap made only where the load finds it set.
+it returns. The holder: it lets the lock go, then reads the bit and clears it, and wakes the reader
+where it was set. A `SeqCst` fence stands on each side, between the read's set of the bit and its
+second try, and between the holder's let go and its read of the bit, as in `FaceSite::leave` and
+`FaceSite::after_let_go`: a failed try is a load, and the set before it orders nothing by itself.
+With the two fences either the read's second try comes after the let go and takes the lock, or the
+holder's read comes after the set and wakes the reader. The bit's other writers, under the session's
+lock, write by read-modify-write, so a set made beside them is never lost. What the holder pays where
+no read waits is the fence and one load of the bit, its clear made only where the load finds it set.
 
 A group's row keeps its own wait for its send half (`Session::answer_owed`,
 `Session::group_row_place`); part (c), the group's lane, takes it under the same rule.
