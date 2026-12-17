@@ -383,7 +383,8 @@ config WZ_POLICY_RELIABLE_GAP_RECONNECT_ALLOWS_UNTIL_DECLARATIONS_SYNCED_WHEN_BE
 
 config WZ_POLICY_ENTITY_LINK_RESTRICTION
 	bool "entity-link-restriction"
-	default n
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_SWITCH_DOORS
 	help
 	  Whether an entity may be declared with a set of links it is limited to. Off, the
 	  call that states a set is refused and every entity uses every link, which is
@@ -394,7 +395,8 @@ config WZ_POLICY_ENTITY_LINK_RESTRICTION
 	  the dialling role is one and each listener is one, and the faces a listener
 	  accepts share its slot. A set is never empty. A restricted entity does not use
 	  a link that has no slot, and a link that comes up later is used if its slot
-	  is named.
+	  is named. A build without the switch-doors capability, whose engine keeps no
+	  set, has only off.
 	  Upstream: Lets every entity use every link of the session: a put reaches every
 	  link that wants it, a declaration is made to every link, a query goes to every
 	  link.
@@ -410,6 +412,7 @@ config WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_OFF
 config WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_ON
 	bool "entity-link-restriction allows on" if !WZ_POLICY_ENTITY_LINK_RESTRICTION
 	default y
+	depends on WZ_CAP_SWITCH_DOORS
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -3550,6 +3553,39 @@ config WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK_ALLOWS_ON
 	bool "initial-final-every-peer-link allows on" if !WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK
 	default y
 	depends on WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONGESTION_CONTROL_CHECK
+	bool "congestion-control-check"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_CONGESTION_CONTROL_CHECK
+	help
+	  What a function does with a congestion control its options state that
+	  zenoh-pico's enum does not name. Off, as zenoh-pico, it is taken and the message is sent as
+	  DROP. On, a put, a delete, a get and the declaration of a publisher, a querier
+	  or an advanced publisher, its cache's replies included, are refused as an
+	  invalid argument before anything is sent or declared. A build without the
+	  congestion-control-check capability has only off.
+	  Upstream: zenoh-pico judges no congestion control a program states: a value
+	  its enum does not name is sent as DROP
+	  (`vendor/zenoh-pico/src/net/primitives.c` @
+	  `_z_qos_t qos = _z_n_qos_make(is_express, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK, priority);`).
+
+config WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_OFF
+	bool "congestion-control-check allows off" if WZ_POLICY_CONGESTION_CONTROL_CHECK
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONGESTION_CONTROL_CHECK_ALLOWS_ON
+	bool "congestion-control-check allows on" if !WZ_POLICY_CONGESTION_CONTROL_CHECK
+	default y
+	depends on WZ_CAP_CONGESTION_CONTROL_CHECK
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

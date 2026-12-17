@@ -208,10 +208,12 @@ carries-link-takeover = []
 carries-handshake-regions = []
 carries-close-tells-peers = []
 carries-initial-final-every-peer-link = []
+carries-congestion-control-check = []
 carries-ext-body-rules = []
 carries-outbound-key-canon = []
 carries-tls-material-at-link = []
 carries-tls-empty-roots-refused = []
+carries-switch-doors = []
 
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
@@ -586,6 +588,12 @@ egress-qos-overwrite = ["reply-egress-gate", "storage-profile", "codec-push", "p
 # build with it and an open policy starts with an open gate and may be given a closed one.
 key-set-closed = []
 
+# `row-name-lists`: a member of a row of a configuration document that holds a list of strings, each
+# once (`json5_rows::RowValue::Names`), as the pico ABI's `named-link-sets` reads the group rows a
+# set of links names by their ids. Without it a row's members hold a string, a whole number or a set
+# of numbers, and a document reader that names none of the lists pays no code for them.
+row-name-lists = []
+
 # `rx-key-plans` keeps a delivery plan in the row of each key a peer declared
 # (`session_tables::KeyPlan`): a message that names the key by its alias reaches the rows the plan
 # names, compiled again only after a subscriber was declared or undeclared, and no row's pattern is
@@ -597,7 +605,9 @@ rx-key-plans = []
 
 # `test-doors` opens doors that only tests go through, for the tests of the crates over this one:
 # `SessionTables::plan_moves_at`, which sets the count of moves the delivery plans are read under,
-# so a test reaches its last value without that many moves. No build that ships names it.
+# so a test reaches its last value without that many moves; and `TxRegion::park`, which leaves a
+# frame in a link's ring for a later write where the build's rings hold one batch. No build that
+# ships names it.
 test-doors = []
 
 # `key-wire-forms` compiles in how each link names its keys (`shared_key_ids`): the values of the
@@ -1905,7 +1915,7 @@ tx-held-wait = []
 # (`SessionLinkActions::set_chain_sender`) where a fragment past the first finds no room, and
 # goes on with it when that sender comes back with the same message, so a sender that may not wait
 # under the place sends a chain the link takes a fragment at a time. Where the one thread of the
-# session runs its one link, the link waits for its room in place and no sender comes back, so a
+# session runs its links, each link waits for its room in place and no sender comes back, so a
 # build of that form leaves it out: a named sender is then held by no place and keeps nothing, and
 # a sender that may not wait has a chain its link cannot take whole sent as one that waits.
 tx-kept-chain = ["alloc"]
@@ -1952,6 +1962,13 @@ tcp-mss-batch = []
 # that link. Without it the name is no link's, and a build that carries no QUIC holds no row for it.
 # Said to direct dependents as `DEP_WZ_SESSION_CORE_QUIC_DATAGRAM`, for their matches of the tag.
 link-quic-datagram = []
+
+# `link-dtls`: `dtls/`, a link of datagrams sealed by DTLS 1.2 (RFC 6347), wz's own beyond the
+# links upstream names, is a scheme of the endpoint grammar (`Scheme::Dtls`), a kind of link
+# (`LinkKind::Dtls`) and a protocol a rule names (`InterceptorLink::Dtls`), turned on by the
+# runtime that carries that link. Without it the name is no link's and the build holds no row for
+# it. Said to direct dependents as `DEP_WZ_SESSION_CORE_DTLS`, for their matches of the tag.
+link-dtls = []
 
 # `link-loss-count`: a count, on each link's transmit half, of the frames the session handed the
 # link that it did not write (`transport_tx::LinkTx::lost_frames`): each write its driver answered
@@ -2213,13 +2230,12 @@ log = { version = "0.4", optional = true }
 # ES256 is a port each profile fills with the signature code it links, so no signature library
 # comes with it.
 wz-command-seal = { path = "../wz-command-seal", default-features = false, optional = true }
-# R311ei — HMAC-SHA256 anti-amplification cookie primitive (the
-# signing_key module). default-features = false keeps the RustCrypto
-# stack no_std so the Accepting-side cookie path cross-compiles to the
-# Layer G MCU targets (the OS-entropy constructor stays AP-only as a
-# free fn in wz-runtime-tokio; getrandom is NOT pulled here). zeroize's
-# `alloc` feature supplies the `Zeroizing<Vec<u8>>` key wrapper.
-hmac = { version = "0.12", default-features = false }
+# R311ei — the SHA-256 the anti-amplification cookie's HMAC (the signing_key
+# module, which spells RFC 2104 itself) is built on where the image's secure
+# channel brings none of its own (`signing_key::Sha256Two`).
+# default-features = false keeps it no_std so the Accepting-side cookie path
+# cross-compiles to the Layer G MCU targets (the OS-entropy constructor stays
+# AP-only as a free fn in wz-runtime-tokio; getrandom is NOT pulled here).
 sha2 = { version = "0.10", default-features = false }
 # `sha3` is not a runtime dependency of this crate: its one consumer, the usrpwd method's
 # HMAC-SHA3-256, is the `wz-auth` crate's. R2776 moved the SHAKE128 of an Open body's

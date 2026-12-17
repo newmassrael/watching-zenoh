@@ -530,6 +530,9 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // 72, for `wz_dissect_pcap_transfers` and `wz_dissect_live_transfers_since`:
     // the transfers a declaration text describes, one row each, as the
     // `transfers` document. The memory rule does not move.
+    // 73, for `wz_dissect_declarations_from_proto_many`: one declaration text
+    // for a list of keys and root messages of one `.proto` schema, as the
+    // `declarations_from_proto_many` document. The memory rule does not move.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -547,7 +550,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 72;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 73;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -1969,6 +1972,9 @@ pub struct WzDissectProtoFile {
 /// `.proto` SCHEMA TEXT TURNED INTO DECLARATION TEXT, so a consumer that links
 /// this library never parses `.proto` itself.
 ///
+/// For many keys of one schema, [`wz_dissect_declarations_from_proto_many`] reads
+/// the files once and carries them once.
+///
 /// # Why this is a door
 ///
 /// protobuf's wire format carries field numbers and no names, so a payload
@@ -2063,6 +2069,126 @@ pub unsafe extern "C" fn wz_dissect_declarations_from_proto(
 
     let result = wz_capture::proto_schema::declarations_from_proto(key, root, &given, root_file);
     write_string(proto_verdict(&result), out)
+}
+
+/// A key pattern and the message its payloads carry, as
+/// [`wz_dissect_declarations_from_proto_many`] takes them.
+///
+/// The C name is `wz_dissect_proto_binding`. The layout is two pointers in this
+/// order, fixed once shipped as [`WzDissectProtoFile`]'s is;
+/// `the_proto_binding_layout_is_pinned` and the C consumer's `offsetof` block
+/// hold it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct WzDissectProtoBinding {
+    /// NUL-terminated UTF-8: a key expression as its author means it, not
+    /// declaration text.
+    pub key_pattern: *const c_char,
+    /// NUL-terminated UTF-8: the message's full name, package included.
+    pub root_message: *const c_char,
+}
+
+/// (ABI 73) ONE DECLARATION TEXT FOR MANY KEYS OF ONE `.proto` SCHEMA: what
+/// [`wz_dissect_declarations_from_proto`] writes for each pair of a list, with
+/// the schema's files read once and carried once.
+///
+/// # Why this is a door
+///
+/// A message database binds hundreds of keys to the messages of one schema.
+/// Asked one key at a time, the schema is compiled once a key and every answer
+/// carries its files whole, so a consumer either pays both a key or writes the
+/// dialect's rule lines itself, which is a second writer of a text this library
+/// reads. [`wz_capture::proto_schema::declarations_from_proto_many`] documents the
+/// text; the header carries the same account for a C reader.
+///
+/// # Arguments
+///
+/// * `bindings`, `binding_count` -- the pairs, in the order their rules are to
+///   be tried. A count of zero declares nothing, and `bindings` may then be null.
+/// * `files`, `file_count`, `root_file` -- the schema, exactly as
+///   [`wz_dissect_declarations_from_proto`] takes it.
+///
+/// # Result
+///
+/// [`WZ_DISSECT_OK`] with a verdict, for any arguments that are well formed:
+///
+/// ```text
+/// {"document":{"name":"declarations_from_proto_many","revision":1},
+///  "ok":true,"declarations":"#@a.proto=\"...\"\ndemo/a=protobuf@pkg.A\ndemo/a:1=value\n",
+///  "installed":3,
+///  "refused":[{"pair":1,"file":"a.proto","line":9,"column":3,"reason":"...",
+///              "message":"a.proto: line 9: ..."}]}
+/// {"document":{...},"ok":false,"file":"a.proto","line":3,"column":9,
+///  "reason":"...","message":"a.proto: line 3: ..."}
+/// ```
+///
+/// `ok` is false when the schema itself is refused, which no pair can be declared
+/// without. A pair that is refused is a row of `refused` and takes nothing from
+/// the others.
+///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for what
+/// [`wz_dissect_declarations_from_proto`] returns it for, the pairs' texts
+/// included: one that is null or not UTF-8 is the caller's own bug wherever in
+/// the list it stands.
+///
+/// # Safety
+/// `bindings` must point to `binding_count` readable [`WzDissectProtoBinding`]
+/// values whose members are NUL-terminated C strings, or may be null when
+/// `binding_count` is zero; `files` must point to `file_count` readable
+/// [`WzDissectProtoFile`] values, each `name` a NUL-terminated C string and each
+/// `text` readable for `text_len` bytes; `out` must be a writable pointer to a
+/// `*mut c_char`. Neither `files` nor `out` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_declarations_from_proto_many(
+    bindings: *const WzDissectProtoBinding,
+    binding_count: usize,
+    files: *const WzDissectProtoFile,
+    file_count: usize,
+    root_file: usize,
+    out: *mut *mut c_char,
+) -> c_int {
+    if (bindings.is_null() && binding_count != 0)
+        || files.is_null()
+        || out.is_null()
+        || file_count == 0
+        || root_file >= file_count
+    {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    let pairs: &[WzDissectProtoBinding] = if binding_count == 0 {
+        &[]
+    } else {
+        // SAFETY: caller contract above; non-null was checked just now.
+        unsafe { core::slice::from_raw_parts(bindings, binding_count) }
+    };
+    let mut asked = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        if pair.key_pattern.is_null() || pair.root_message.is_null() {
+            return WZ_DISSECT_ERR_INVALID_ARG;
+        }
+        // SAFETY: caller contract above.
+        let (Ok(key_pattern), Ok(root_message)) = (
+            unsafe { std::ffi::CStr::from_ptr(pair.key_pattern) }.to_str(),
+            unsafe { std::ffi::CStr::from_ptr(pair.root_message) }.to_str(),
+        ) else {
+            return WZ_DISSECT_ERR_INVALID_ARG;
+        };
+        asked.push(wz_capture::proto_schema::ProtoBinding {
+            key_pattern,
+            root_message,
+        });
+    }
+    // SAFETY: caller contract above.
+    let given = match unsafe { proto_files(files, file_count) } {
+        Ok(given) => given,
+        Err(rc) => return rc,
+    };
+    write_string(
+        wz_capture::proto_schema_json::declarations_from_proto_many_json(&asked, &given, root_file),
+        out,
+    )
 }
 
 /// The caller's list of `.proto` files as the reader takes it, or the status to
@@ -7635,6 +7761,10 @@ mod tests {
     // the boundary: what a row says is held in `wz-capture`.
     mod transfers;
 
+    // `wz_dissect_declarations_from_proto_many` across the boundary: the text it
+    // writes is held in `wz-capture`.
+    mod from_proto_many;
+
     /// How `document` opens: `{` and its envelope, at the revision its history
     /// names newest. The revision a consumer branches on is pinned as a literal
     /// by the C consumer (`tests/c_abi_consumer.c`), the consumer these doors
@@ -11663,7 +11793,10 @@ mod tests {
         // `wz_dissect_live_transfers_since`: two symbols, each a `char*`
         // released by `wz_dissect_string_free` out. The handle keeps the rows it
         // wrote; no struct is new.
-        assert_eq!(wz_dissect_abi_version(), 72);
+        // 73, for `wz_dissect_declarations_from_proto_many`: one symbol, a
+        // `char*` released by `wz_dissect_string_free`, and a new struct it
+        // takes, `wz_dissect_proto_binding`, read during the call.
+        assert_eq!(wz_dissect_abi_version(), 73);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -12457,6 +12590,11 @@ mod tests {
             // file, a whole file, and an argument. The key set differs by
             // branch, so a pin over one would leave the others' keys unwatched.
             (rev::DECLARATIONS_FROM_PROTO, from_proto_documents()),
+            // And the many-key door's, over the same shapes and a refused pair.
+            (
+                rev::DECLARATIONS_FROM_PROTO_MANY,
+                from_proto_many::documents(),
+            ),
             // The three doors of ABI 34, each over every shape it writes, for the
             // same reason: a success and each refusal carry different keys.
             (rev::KEYEXPR_RELATE, keyexpr_relate_documents()),
@@ -12658,6 +12796,13 @@ mod tests {
             (
                 rev::DECLARATIONS_FROM_PROTO,
                 from_proto_documents()
+                    .into_iter()
+                    .next()
+                    .expect("a document"),
+            ),
+            (
+                rev::DECLARATIONS_FROM_PROTO_MANY,
+                from_proto_many::documents()
                     .into_iter()
                     .next()
                     .expect("a document"),
@@ -12918,6 +13063,11 @@ mod tests {
             // All four shapes: the failure branch OMITS its position keys and
             // must never write a `null` in their place.
             (rev::DECLARATIONS_FROM_PROTO, from_proto_documents()),
+            // The many-key door's: neither a refusal nor a refused pair does.
+            (
+                rev::DECLARATIONS_FROM_PROTO_MANY,
+                from_proto_many::documents(),
+            ),
             // Every shape of the three doors of ABI 34, for the same reason: no
             // refusal writes a top-level `null`, and the `null` members of a
             // field row or of a match are members and not a plane.

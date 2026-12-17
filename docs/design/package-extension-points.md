@@ -167,7 +167,8 @@ Nothing, by two facts that already hold in this tree:
 - The preset's result numbers stay `const` items, `code(ResultKind::X)`, an immediate wherever
   one is used. On the preset API lane (branch `preset-api-b-1215` at 3674599b38) every `code(..)`
   call is inside a `const` item of `crates/wz-capi-pico/src/result.rs`; none takes a kind at run
-  time. The final tip of that lane is read again before the code lands.
+  time. Read again at the lane's final tip, b92d646df4: all 66 calls are inside `const` items, and
+  none takes a kind at run time.
 
 A build that allows `package` for a policy pays for the session's choice of it (a byte at most) and
 for the package's code. For result numbers it pays a translation at each door that has a session:

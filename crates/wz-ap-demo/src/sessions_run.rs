@@ -46,8 +46,9 @@ use wz::runtime_tokio::session_glue::{
     drive_session_until_terminal, CloseReason, DriverOutcome, SessionTimeouts, WhatAmI,
 };
 use wz::runtime_tokio::session_open::{
-    accept_and_open_session, accept_bound_on, bind_endpoint, dial_endpoint,
-    initiate_and_open_session, DialConfig, DialedLink, OpenedSession, DEFAULT_OPEN_TICK_MS,
+    accept_and_open_session, accept_bound_on, bind_endpoint_with_config, dial_endpoint,
+    initiate_and_open_session, AcceptConfig, DialConfig, DialedLink, OpenedSession,
+    DEFAULT_OPEN_TICK_MS,
 };
 use wz::runtime_tokio::zid_hex::{zenoh_hex_to_zid, zid_to_zenoh_hex};
 
@@ -289,7 +290,11 @@ async fn run_connect(
             Err(end) => return end,
         };
         let open = async {
-            let link = dial_endpoint(endpoint, &DialConfig::default())
+            // A sessions document has no `zext` member: its streams keep alive as the demo's own
+            // snapshot states.
+            let dial = DialConfig::default()
+                .with_tcp_keepalive(crate::args::resolve_policy().tcp_keepalive());
+            let link = dial_endpoint(endpoint, &dial)
                 .await
                 .map_err(|e| e.to_string())?;
             initiate_and_open_session(link, params, TokioTime::new(), None, DEFAULT_OPEN_TICK_MS)
@@ -460,7 +465,9 @@ async fn run_listen(
     asked: &Asked<'_>,
     mut stop: watch::Receiver<bool>,
 ) -> SessionEnd {
-    let mut listener = match bind_endpoint(endpoint).await {
+    let accept =
+        AcceptConfig::default().with_tcp_keepalive(crate::args::resolve_policy().tcp_keepalive());
+    let mut listener = match bind_endpoint_with_config(endpoint, &accept).await {
         Ok(l) => l,
         Err(e) => {
             eprintln!("wz-ap-demo session {name}: failed: cannot listen on {endpoint}: {e}");
