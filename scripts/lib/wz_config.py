@@ -1230,7 +1230,8 @@ PACKAGE_FEATURE_KEYS = {"package", "feature", "os_needs", "help"}
 PARITY_KEYS = {"need", "capabilities", "runtime_features", "help"}
 PLATFORM_KEYS = {
     "id", "triple", "os", "libc", "network_stack", "std", "toolchain_env_extra",
-    "os_provides", "system_assumed", "bundle_from_sdk", "lane", "support", "sdk_kind", "libc_floor", "help",
+    "os_provides", "system_assumed", "loader", "bundle_from_sdk", "lane", "support", "sdk_kind", "libc_floor",
+    "help",
 }
 # The two answers to "where does a NEEDED come from" (docs/target-build-contract.md T5). A SONAME in
 # `system_assumed` is one every device of the platform's kind has, because a process cannot start
@@ -1241,6 +1242,11 @@ PLATFORM_KEYS = {
 # such a file from the SDK into the package when an artifact needs it. A name is in at most one list,
 # and a platform with no named SDK has nothing to bundle from.
 SONAME_RE = re.compile(r"^[A-Za-z0-9_+.-]+\.so(\.[0-9]+)*$")
+# The dynamic loader of a platform (`loader`), by the path its executables name as their interpreter
+# (PT_INTERP) and the kernel starts: stated by the row and never read off a name's form, which is each
+# system's own (`ld-linux-x86-64.so.2`, `linker64`, `ldqnx-64.so.2`). It is stated with
+# `system_assumed`, what else a device of the kind has.
+LOADER_RE = re.compile(r"^(/[A-Za-z0-9_+-][A-Za-z0-9_+.-]*)+$")
 # What identifies the SDK a cross build used (docs/target-build-contract.md T2): the entry knows how
 # to read each kind, and a platform that names one the entry cannot read is refused by the entry.
 SDK_KINDS = ("android-ndk", "yocto", "qnx-sdp", "gcc-multilib")
@@ -1357,6 +1363,11 @@ def validate_platforms(data: dict) -> list[str]:
             if key in p and (not isinstance(p[key], list) or not p[key]
                              or not all(isinstance(x, str) and x for x in p[key])):
                 out.append(f"{who}: `{key}` is not a non-empty list of names (leave it out when unassessed)")
+        if "loader" in p and (not isinstance(p["loader"], str) or not LOADER_RE.match(p["loader"])):
+            out.append(f"{who}: loader `{p['loader']}` is not the absolute path of a file")
+        if ("loader" in p) != ("system_assumed" in p):
+            out.append(f"{who}: `loader` and `system_assumed` are stated together: what a device of the kind "
+                       "has to start a program, and to load what it needs")
         bundled = p.get("bundle_from_sdk")
         if isinstance(bundled, list) and bundled and all(isinstance(x, str) and x for x in bundled):
             for name in bundled:
@@ -14438,7 +14449,14 @@ Close early.
            any("states no floor" in f for f in validate_decl(read_decl_toml(SAMPLE.replace(
                'libc = "glibc"', 'libc = "msvc"').replace('support = "built"', 'support = "built"\nlibc_floor = "14"'))))
            and caps_refused('support = "built"', 'support = "built"\nlibc_floor = "30"', "is not a glibc release"))
-    yocto = 'support = "built"\nsdk_kind = "yocto"\nsystem_assumed = ["libc.so.6"]'
+    assumed = 'system_assumed = ["libc.so.6"]\nloader = "/lib/ld-x.so.1"'
+    yocto = f'support = "built"\nsdk_kind = "yocto"\n{assumed}'
+    expect("a platform that assumes libraries states its loader, and one that states a loader assumes libraries",
+           caps_refused('support = "built"', 'support = "built"\nsystem_assumed = ["libc.so.6"]', "stated together")
+           and caps_refused('support = "built"', 'support = "built"\nloader = "/lib/ld-x.so.1"', "stated together"))
+    for loader in ('"ld-x.so.1"', '"/lib/../ld-x.so.1"', '"/lib/"', "1"):
+        expect(f"a loader that is not the absolute path of a file is refused ({loader})",
+               caps_refused('support = "built"', yocto.replace('"/lib/ld-x.so.1"', loader), "is not the absolute path"))
     expect("a library bundled from a named SDK validates",
            validate_decl(read_decl_toml(SAMPLE.replace(
                'support = "built"', yocto + '\nbundle_from_sdk = ["libstdc++.so.6"]'))) == [])
@@ -14446,7 +14464,7 @@ Close early.
            caps_refused('support = "built"', yocto + '\nbundle_from_sdk = ["libc.so.6"]',
                         "both assumed on the device and bundled"))
     expect("a bundle with no SDK to take it from is refused",
-           caps_refused('support = "built"', 'support = "built"\nsystem_assumed = ["libc.so.6"]\n'
+           caps_refused('support = "built"', f'support = "built"\n{assumed}\n'
                         'bundle_from_sdk = ["libstdc++.so.6"]', "names no sdk_kind"))
     expect("a bundle on a platform that assumes nothing is refused",
            caps_refused('support = "built"', 'support = "built"\nsdk_kind = "yocto"\n'
