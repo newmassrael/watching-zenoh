@@ -19752,8 +19752,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let untold_holder = false;
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
-        /// The row's key as the program is lent it and the word the port names the row by.
-        type Lent = (KeyView, EntityRow);
         let declared = self.planned_whole(
             |core, legs| -> Result<(Made<'k>, KeyView, EntityRow), DeclareRefusal> {
                 // What the row's making reads of the session, read before the tables are taken.
@@ -21807,6 +21805,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         on: MatchingOn<'_>,
         sink: Abi::Matching,
     ) -> Result<MatchId, Declined> {
+        let on_filter = matches!(on, MatchingOn::Filter(_));
         let declare = |core: &mut EngineState<L, C, Abi>| -> MatchingDeclared<Abi::Matching> {
             let on = match on {
                 MatchingOn::Key {
@@ -21847,7 +21846,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
             // its row is owed its first verdict whether or not a filter's status changed here.
             self.read_matching(core);
-            Ok(named(tables(&core.app), watching.handle))
+            // One on a filter is named by its word, as an entity is (`SessionTables::entity_word`),
+            // so the one undeclaration of every entity retracts it; one on a key by its handle's.
+            Ok(if on_filter {
+                tables(&core.app)
+                    .entity_word(DeclaredRow::of(watching.handle))
+                    .unwrap_or(0)
+            } else {
+                watching.handle.to_word()
+            })
         });
         drop(refused_call);
         match declared {
@@ -23369,8 +23376,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(filter).ok_or(Declined::Closed)?;
         // The listener is a callback of the filter's row, which it reads and goes with, and asks
         // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
-        // named by its handle's word under a listener's tag, so the one undeclaration of every
-        // entity retracts it.
+        // named by its word, as an entity's (`SessionTables::entity_word`), under a listener's
+        // tag, so the one undeclaration of every entity retracts it.
         self.declare_matching(MatchingOn::Filter(handle), sink)
             .map(EntityRow::of_matching)
     }
