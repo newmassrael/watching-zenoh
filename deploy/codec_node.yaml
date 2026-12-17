@@ -58,6 +58,9 @@ codecs:
   wireexpr_nonlocal:
     capacity:
       suffix: 128
+  wire_expr_ext_body:
+    capacity:
+      suffix: 128
   hello:
     capacity:
       locators: 64

@@ -1694,11 +1694,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         get: wz_session_core::session_tables::PendingGetHandle,
         keyexpr: &str,
     ) {
-        let interest_id = u64::from(wz_session_core::session_tables::snapshot_interest_of(get));
-        let reply = wz_session_core::declare::liveliness_get::token_reply(interest_id, keyexpr);
         let Some(mut held) = self.live() else {
             return;
         };
+        // A get that stands no more is handed nothing.
+        let Some(interest_id) = tables(&held.0.app).snapshot_interest(get) else {
+            return;
+        };
+        let reply =
+            wz_session_core::declare::liveliness_get::token_reply(u64::from(interest_id), keyexpr);
         let call = held.0.hand().admit_routed_token(get, &reply);
         drop(held);
         if let Some(call) = call {

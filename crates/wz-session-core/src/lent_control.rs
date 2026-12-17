@@ -1731,6 +1731,31 @@ impl WrittenDeclaration<'_, '_> {
     pub fn in_interest(self, interest: Option<u64>) -> Self {
         Self { interest, ..self }
     }
+
+    /// The bytes the one writer writes for the declaration, the `Declare` record whole: what a
+    /// sender that keeps or inspects a declaration holds, and a fixture puts on a wire.
+    #[cfg(feature = "alloc")]
+    pub fn to_vec(&self) -> Result<alloc::vec::Vec<u8>, CodecError> {
+        let mut bytes = alloc::vec![0; self.encoded_len()];
+        let mut out = Layout::window(&mut bytes);
+        self.declaration.lay(self.form, self.interest, &mut out)?;
+        match out.left() {
+            Some(0) => Ok(bytes),
+            _ => Err(CodecError::BufferOverflow),
+        }
+    }
+
+    /// The declaration as a receiver reads the bytes [`Self::to_vec`] writes: the owned record a
+    /// router forwards and a tool renders, made by the one writer and the one reader, never by a
+    /// builder of its own.
+    #[cfg(all(feature = "alloc", feature = "codec-frame"))]
+    pub fn read_back(&self) -> Result<crate::transport_profile::owned::DeclareOwned, CodecError> {
+        let mut messages = crate::network_message::parse_frame_payload(&self.to_vec()?)?;
+        match (messages.pop(), messages.is_empty()) {
+            (Some(crate::network_message::NetworkMessage::Declare(declare)), true) => Ok(*declare),
+            _ => Err(CodecError::LengthOutOfRange),
+        }
+    }
 }
 
 #[cfg(all(
@@ -3491,5 +3516,54 @@ mod tests {
         );
         // No suffix at all is not a refusal.
         assert!(declare_subscriber(DeclareQosExt::Stamped, 1, 5, None).is_ok());
+    }
+
+    /// The bytes the one writer writes are the record whole, and the owned record a reader
+    /// makes of them is those bytes again: what a router forwards and a tool renders. A key
+    /// past the protocol's length is refused by both, nothing written.
+    #[cfg(all(feature = "declare-subscriber", feature = "codec-frame"))]
+    #[test]
+    fn a_written_declaration_is_its_bytes_and_reads_back_as_them() {
+        let declaration = LentDeclaration::Subscriber {
+            id: 3,
+            mapping_id: 0,
+            suffix: Some("demo/a"),
+        };
+        for (form, interest) in [
+            (DeclareQosExt::Stamped, None),
+            (DeclareQosExt::Stamped, Some(4)),
+            (DeclareQosExt::Implied, Some(4)),
+        ] {
+            let written = declaration.written_as(form).in_interest(interest);
+            let bytes = written.to_vec().expect("a subscriber is written");
+            assert_eq!(bytes.len(), written.encoded_len(), "{form:?} {interest:?}");
+            let owned = match interest {
+                Some(interest_id) => {
+                    owned::build_declare_subscriber_reply_with_id(form, interest_id, 3, "demo/a")
+                }
+                None => owned::build_declare_subscriber(form, 3, 0, Some("demo/a")),
+            }
+            .expect("the owned subscriber");
+            assert_eq!(bytes, owned_declare(&owned), "{form:?} {interest:?}");
+            let read = written.read_back().expect("the bytes read back");
+            assert_eq!(
+                read.interest_id,
+                Maybe::from(interest),
+                "{form:?} {interest:?}"
+            );
+            assert_eq!(owned_declare(&read), bytes, "{form:?} {interest:?}");
+        }
+        let past_bound = "k".repeat(usize::from(u16::MAX) + 1);
+        let refused = LentDeclaration::Subscriber {
+            id: 3,
+            mapping_id: 0,
+            suffix: Some(&past_bound),
+        };
+        let written = refused.written_as(DeclareQosExt::Stamped);
+        assert_eq!(written.to_vec().err(), Some(CodecError::LengthOutOfRange));
+        assert_eq!(
+            written.read_back().err(),
+            Some(CodecError::LengthOutOfRange)
+        );
     }
 }

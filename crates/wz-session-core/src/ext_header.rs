@@ -299,6 +299,11 @@ pub mod network_eid {
     /// `pub type ResponderId = zextzbuf!(0x3, false);`).
     pub const RESPONDER: u8 = ext_identity(0x3, false, super::EXT_ENC_ZBUF);
 
+    /// The stack of timestamps the nodes record on a `Push`, a `Request` and a `Response`, a
+    /// ZBuf with id `0x7` that is not mandatory: named here whatever the build reads of it, for a
+    /// reader that asks only whether a chain carries one.
+    pub const TS_STACK: u8 = ext_identity(0x7, false, super::EXT_ENC_ZBUF);
+
     /// The transport QoS on `Frame` and `Fragment`, `zextz64!(0x1, true)`:
     /// `0x31`, MANDATORY where the network one is not
     /// (`commons/zenoh-protocol/src/transport/frame.rs` @

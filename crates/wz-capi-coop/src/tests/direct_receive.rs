@@ -2374,7 +2374,7 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 /// A read reaches every face of the session's table once, after one wait: the dial role's (unless
 /// it rests beside another, `FaceMarks::rests` of its row), and each past it whose row holds a face, and no
 /// row that holds none; each turned whole, or stepped with no look where its last look found it
-/// quiet (`Session::row_turn`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
+/// quiet (`Session::row_turn`, with `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
 /// would (`DirectFace::init_at`, `Session::pump` over `Session::turned`).
@@ -2396,9 +2396,9 @@ fn a_read_turns_every_face_once() {
         );
         // A face is reached by a whole turn or by a step with no look.
         let reached = || {
-            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            #[cfg(any(feature = "listen", feature = "group"))]
             let quiet = engine.takes.quiet_steps.load(Ordering::SeqCst);
-            #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+            #[cfg(not(any(feature = "listen", feature = "group")))]
             let quiet = 0;
             engine.takes.face_turns.load(Ordering::SeqCst) + quiet
         };

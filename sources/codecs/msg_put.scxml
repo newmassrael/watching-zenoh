@@ -146,6 +146,10 @@
   <sce:import src="encoding.scxml" kind="codec" as="codec_zenoh_encoding"/>
   <sce:import src="ext_entry.scxml" kind="codec" as="codec_zenoh_ext_entry"/>
   <sce:import src="zbuf_slice.scxml" kind="codec" as="codec_zenoh_zbuf_slice"/>
+  <sce:import src="source_info_ext.scxml" kind="codec" as="codec_zenoh_source_info_ext"/>
+  <sce:admission-set name="pico" unknown-mandatory="refuse"/>
+  <sce:admission-set name="strict" unknown-mandatory="refuse" reserved="refuse"
+                     unread-body="refuse"/>
   <datamodel>
     <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
       <sce:flag name="mid" bit="0" width="5" value="0x01"/>
@@ -160,7 +164,22 @@
     <sce:tlv-chain id="extensions" type="codec_zenoh_ext_entry" sce:byte="3"
                    sce:present-if="header.Z"
                    terminate-on="entry-flag" entry-flag-name="Z"
-                   entry-id="header" entry-id-except="header.Z"/>
+                   entry-id="header" entry-id-except="header.Z"
+                   unknown-mandatory="refuse" mandatory-flag="header.M"
+                   reserved-flag="header.enc" reserved-value="0b11">
+      <!-- Each identity with the mark upstream declares it with; an entry
+           of the identity that bears the other mark is of no identity the
+           chain knows (docs/adr/0199, amendment A1, of the pinned SCE).
+           0x41: `commons/zenoh-protocol/src/zenoh/put.rs` @
+             `pub type SourceInfo = zextzbuf!(0x1, false);`
+           0x02 mandatory: `commons/zenoh-protocol/src/zenoh/put.rs` @
+             `pub type Shm = zextunit!(0x2, true);`
+           0x43: `commons/zenoh-protocol/src/zenoh/put.rs` @
+             `pub type Attachment = zextzbuf!(0x3, false);` -->
+      <sce:known id="0x41" mandatory="false" keep="source_info" body="codec_zenoh_source_info_ext"/>
+      <sce:known id="0x02" mandatory="true" feature="shm"/>
+      <sce:known id="0x43" mandatory="false" keep="attachment"/>
+    </sce:tlv-chain>
     <sce:field id="payload_len" sce:type="uint64" sce:byte="4" sce:bit-size="vle"
                sce:present-if="!extensions.has(0x12)"/>
     <sce:field id="payload" sce:type="bytes" sce:byte="5" sce:bit-size="length-ref"

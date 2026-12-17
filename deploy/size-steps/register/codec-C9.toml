@@ -1,9 +1,7 @@
 title = "the admission rule as document data, judged by the scan"
 design = "docs/size/steps/codec-parity.md"
 section = "11.4"
-status = "branch"
-branch = "sz-codec-c6-1210"
-change = "Ibe57d87c8e8899b2946debc5b6e690efb7a488c7"
+status = "not-started"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-codec-1210"
