@@ -10745,6 +10745,9 @@ def cmd_write() -> int:
         print(f"  wz-config FAIL: a derived file cannot be derived, so none is written: {exc}", file=sys.stderr)
         return 1
     for path, text in files.values():
+        # The landing runs this in a copy that holds the inputs alone, where a generated file's
+        # directory may hold nothing else and so is not there.
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         print(f"  wz-config: wrote {path.relative_to(ROOT)}")
     try:

@@ -1491,6 +1491,54 @@ def hook_modules(root: pathlib.Path) -> list[str]:
     return sorted(n for n in outside if n not in sys.stdlib_module_names and n not in ours)
 
 
+def _input_files(root: pathlib.Path, pattern: str) -> Iterator[str]:
+    """Each file under `root` a pattern of an action's inputs covers, by its path there: walked from
+    the part of the pattern before its first wildcard, git's own directories left out."""
+    parts = pattern.split("/")
+    static: list[str] = []
+    for part in parts:
+        if any(c in part for c in "*?["):
+            break
+        static.append(part)
+    base = root.joinpath(*static)
+    if base.is_file():
+        if _covered([pattern], "/".join(static)):
+            yield "/".join(static)
+        return
+    for here, dirs, names in os.walk(base):
+        dirs[:] = [d for d in dirs if d != ".git" and d != "__pycache__"]
+        for name in names:
+            rel = pathlib.Path(here, name).relative_to(root).as_posix()
+            if name != ".git" and _covered([pattern], rel):
+                yield rel
+
+
+def inputs_alone_findings(bx_text: str, root: pathlib.Path) -> list[str]:
+    """Where the landing's derive of the generated files does not run as bx runs a kept action: in a
+    copy of `root` that holds its declared inputs alone, its command ends in an error, or writes a
+    generated file other than the one `root` holds. A directory that holds only outputs is not in
+    such a copy, so a generator that writes into it without making it fails there and nowhere else."""
+    made = generation(bx_text)
+    if made is None:
+        return []
+    inputs, outputs = made
+    with tempfile.TemporaryDirectory(prefix="wz-derived-alone-") as held:
+        copy = pathlib.Path(held)
+        for pattern in inputs:
+            for rel in _input_files(root, pattern):
+                (copy / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(root / rel, copy / rel)
+        done = subprocess.run([sys.executable, *shlex.split(GENERATE_RUN)[1:]], cwd=copy, capture_output=True,
+                              text=True, check=False)
+        if done.returncode != 0:
+            said = (done.stdout + done.stderr).strip().splitlines()[-3:]
+            return [f"[actions.{GENERATE_ACTION}] ends in {done.returncode} in a copy that holds its inputs alone: "
+                    + " / ".join(said)]
+        return [f"{path}: [actions.{GENERATE_ACTION}] writes it otherwise in a copy that holds its inputs alone"
+                for path in sorted(outputs)
+                if not (copy / path).is_file() or (copy / path).read_bytes() != (root / path).read_bytes()]
+
+
 def generation_findings(bx_text: str, root: pathlib.Path, generated: dict[str, str]) -> list[str]:
     """Where `[actions.<GENERATE_ACTION>]` of a bx.toml text is not the landing's derive of exactly
     the files of `generated` (generated_paths): [land] derive does not name it, its command is not
@@ -2306,6 +2354,15 @@ def selftest() -> int:
         found = generation_findings(other_bx, top, both)
         expect("a [land] that does not derive the generated files is a finding",
                len(found) == 1 and "does not name " + GENERATE_ACTION in found[0], found)
+
+    # The landing's derive as bx runs a kept action, on this tree: a copy that holds its inputs alone.
+    if (ROOT / "vendor" / "zenoh-pico" / "include" / "zenoh-pico" / "config.h.in").is_file():
+        alone = inputs_alone_findings((ROOT / BX_TOML).read_text(encoding="utf-8"), ROOT)
+        # Red if the generator writes into a directory it does not make, which only such a copy lacks.
+        expect("the landing's derive of the generated files writes them in a copy that holds its inputs alone",
+               alone == [], alone)
+    else:
+        print("  derived_merge selftest: vendor/zenoh-pico is not checked out; the derive is not run on its inputs alone")
 
     # git's own merge, with the driver registered: two branches whose copies of the view differ.
     with Fixture() as fx:
