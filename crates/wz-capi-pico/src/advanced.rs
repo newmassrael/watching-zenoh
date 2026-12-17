@@ -67,7 +67,7 @@ use wz_session_core::link_restriction::{EntityLinks, RowLinks};
 use wz_session_core::policy::HeldPayloadPieces;
 use wz_session_core::WhatAmI;
 
-use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
+use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
 use crate::door_links::DoorRetry;
 use crate::ffi::{guard_val, guarded};
@@ -79,8 +79,8 @@ use crate::pubsub::{
     z_owned_subscriber_t, CClosure, WriteOf, WriteSource,
 };
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
-    Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::{engine_held, z_loaned_session_t, EngineHold, PicoSessionHandle};
 use crate::write_filter::PicoSession;
@@ -285,9 +285,82 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete_options_default(
     unsafe { write_defaults(options.cast(), &DELETE_DEFAULTS) };
 }
 
-/// The padding after the handle of an advanced publisher: to pico's 224 B on a 64-bit host, none
-/// on a 32-bit one (`crate::abi::element_bytes`).
-const PUBLISHER_PAD: usize = crate::abi::element_bytes(224) - core::mem::size_of::<*mut c_void>();
+/// The bytes of an advanced publisher's or subscriber's owned block whose 64-bit measurement is
+/// `lp64`: pico's on a 64-bit host, and on a 32-bit one the handle and the weak hold of its
+/// session ([`AdvBlock`]), which pico's block, holding a plain entity and its state's count, is
+/// never smaller than (`crate::abi::element_bytes`).
+const fn adv_block_bytes(lp64: usize) -> usize {
+    let element = crate::abi::element_bytes(lp64);
+    let block = core::mem::size_of::<AdvBlock<c_void>>();
+    if element > block {
+        element
+    } else {
+        block
+    }
+}
+
+/// The padding after the handle of an advanced publisher, to [`adv_block_bytes`]'s.
+const PUBLISHER_PAD: usize = adv_block_bytes(224) - core::mem::size_of::<*mut c_void>();
+
+/// What an advanced publisher's or subscriber's owned block holds: its state in the place its
+/// session lent it, first, so the block's first word is never null while the entity stands and a
+/// block of zero bits is null, and a weak hold of the session's engine, which keeps the engine
+/// standing no longer than the session's own holders do, as zenoh-pico's advanced entities hold
+/// their session (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `_z_session_rc_t sess_rc = _z_session_weak_upgrade_if_open(&publisher->_zn);`).
+/// Once the engine went, its last holder retired the place, and the block reaches nothing of it.
+#[repr(C)]
+pub(crate) struct AdvBlock<T> {
+    state: *mut T,
+    engine: crate::session::EngineWeak,
+}
+
+/// An advanced entity a loaned block names, reached for one call.
+pub(crate) enum Reached<T> {
+    /// A null pointer, or a block its undeclaration or its drop left null.
+    Vacant,
+    /// The session's engine went, and the entity's place with it.
+    Gone,
+    /// The state, which stands while the engine is held.
+    Live(*mut T, EngineHold),
+}
+
+/// The advanced entity the owned or loaned block at `block` names, its session's engine held for
+/// the call while one of its holders is left.
+///
+/// # Safety
+/// `block` is null or an owned or loaned advanced entity's block whose state is a `T`, standing for
+/// the call.
+pub(crate) unsafe fn reach_block<T>(block: *const c_void) -> Reached<T> {
+    if block.is_null() {
+        return Reached::Vacant;
+    }
+    let at = block.cast::<AdvBlock<T>>();
+    // SAFETY: the caller's: the block's first word is its state, null in a vacant block.
+    let state = unsafe { (*at).state };
+    if state.is_null() {
+        return Reached::Vacant;
+    }
+    // SAFETY: as above: a block whose state is not null holds the weak hold written with it.
+    match unsafe { &(*at).engine }.hold() {
+        Some(engine) => Reached::Live(state, engine),
+        None => Reached::Gone,
+    }
+}
+
+/// Write the block of an advanced entity just declared, its state at `state` on the session whose
+/// engine `engine` holds weakly, over the null block at `block`.
+///
+/// # Safety
+/// `block` is a writable owned block of an advanced entity, null, laid out for an [`AdvBlock`].
+unsafe fn write_block<T>(block: *mut c_void, state: *mut T, engine: crate::session::EngineWeak) {
+    // SAFETY: the caller's.
+    unsafe {
+        block
+            .cast::<AdvBlock<T>>()
+            .write(AdvBlock { state, engine })
+    }
+}
 
 /// Owned advanced publisher (pico `ze_owned_advanced_publisher_t`, 224 B
 /// measured on a 64-bit host). Handle in slot 0, zero-padded to pico's size.
@@ -323,8 +396,8 @@ impl ze_owned_advanced_publisher_t {
 /// Behind a `ze_owned_advanced_publisher_t` handle: a plain publisher and the option block beside
 /// it ([`Block`]), as pico's advanced publisher is its plain publisher plus options. It lies in a
 /// place of its session's ([`AdvPubPlace`]), which keeps past it what its cache's queryable reads,
-/// and whose lender holds the session's engine
-/// (`crate::object_slot::entity_engine`), which every door hands the block; its undeclare
+/// and whose lender reaches the session's engine uncounted
+/// (`crate::object_slot::entity_engine`); its undeclare
 /// retracts the block's parts in pico's order ([`free_advanced_publisher`]), so an implicit
 /// `z_drop` and an explicit `ze_undeclare_advanced_publisher` take the identical path.
 pub(crate) struct AdvPubState {
@@ -349,7 +422,7 @@ impl crate::object_slot::SessionEntity for AdvPubState {
 /// back now, or with its cache's queryable when a query of it is under way.
 ///
 /// # Safety
-/// `state` is a live state handle, let go of once.
+/// `state` is a live state handle, let go of once, its engine whole for the call.
 pub(crate) unsafe fn free_advanced_publisher(state: *mut AdvPubState) {
     // SAFETY: the caller's.
     let engine = unsafe { crate::object_slot::entity_engine(state) };
@@ -666,7 +739,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
                 storage,
             ) {
                 Ok(state) => {
-                    (*pub_).handle = state.cast::<c_void>();
+                    write_block(pub_.cast(), state, EngineHold::weak(engine_held(handle)));
                     Z_OK
                 }
                 Err(code) => code,
@@ -676,20 +749,49 @@ pub(crate) unsafe fn declare_advanced_publisher(
     }
 }
 
-/// What lets go of a live advanced publisher's handle, its family's drop
-/// ([`free_advanced_publisher`]).
+/// What lets go of a live advanced publisher's block, its family's drop and its undeclaration
+/// ([`free_advanced_publisher`]) under a hold of its session, answering `Z_OK` as zenoh-pico's
+/// does; a publisher whose session went was retired with it, and its block lets go of its weak hold
+/// alone, answering `Z_OK` as a plain publisher's does.
 ///
 /// # Safety
-/// `handle` is a live advanced publisher's state, let go of once.
-unsafe fn drop_advanced_publisher(handle: *mut c_void) {
-    free_advanced_publisher(handle.cast::<AdvPubState>());
+/// `block` is a live advanced publisher's owned block, let go of once.
+unsafe fn release_advanced_publisher(block: *mut u8) -> ZResult {
+    // SAFETY: the caller's: a live block, read out once.
+    let AdvBlock { state, engine } = unsafe { block.cast::<AdvBlock<AdvPubState>>().read() };
+    if let Some(held) = engine.hold() {
+        // SAFETY: the caller's: the engine held keeps the state's place standing.
+        unsafe { free_advanced_publisher(state) };
+        drop(held);
+    }
+    Z_OK
+}
+
+/// Retire the advanced publisher at `state` for the engine's last holder, which found its place
+/// standing: retracted as its owner's release retracts it where its owner still holds it, then
+/// its place given back whatever still counts in it (`crate::object_slot::retire_orphan`).
+///
+/// # Safety
+/// `state` begins an [`AdvPubPlace`] the engine's last holder took as an orphan, its engine whole
+/// and closed, retired once, here.
+pub(crate) unsafe fn retire_orphan_publisher(state: *mut AdvPubState) {
+    // SAFETY: the caller's.
+    unsafe {
+        if crate::object_slot::owner_holds::<AdvPubState, AdvPubKept>(state) {
+            let engine = crate::object_slot::entity_engine(state);
+            (*core::ptr::addr_of_mut!((*state).block))
+                .retract(&*core::ptr::addr_of!((*state).publisher), engine);
+            core::ptr::drop_in_place(state);
+        }
+        crate::object_slot::give_back_orphan::<AdvPubState, AdvPubKept>(state);
+    }
 }
 
 crate::abi::impl_handle_ownership7!(
     ze_owned_advanced_publisher_t,
     ze_loaned_advanced_publisher_t,
     ze_moved_advanced_publisher_t,
-    drop_advanced_publisher,
+    block release_advanced_publisher,
     ze_internal_advanced_publisher_null,
     ze_internal_advanced_publisher_check,
     ze_advanced_publisher_loan,
@@ -985,7 +1087,7 @@ mod option_default_tests {
 
 /// The padding after the handle of an advanced subscriber: to pico's 152 B on a 64-bit host, none
 /// on a 32-bit one (`crate::abi::element_bytes`).
-const SUBSCRIBER_PAD: usize = crate::abi::element_bytes(152) - core::mem::size_of::<*mut c_void>();
+const SUBSCRIBER_PAD: usize = adv_block_bytes(152) - core::mem::size_of::<*mut c_void>();
 
 /// Owned advanced subscriber (pico `ze_owned_advanced_subscriber_t`, 152 B
 /// measured on a 64-bit host).
@@ -1027,7 +1129,7 @@ pub(crate) struct AdvSubState {
     /// declared in the order the runtime's own subscriber does; a background subscriber is read
     /// out to run on with its entities standing. Hosted on the engine as the build names it, so a
     /// build of one engine makes no table of the session's operations for it.
-    subscriber: core::mem::MaybeUninit<EngineSubscriber<EngineHold>>,
+    subscriber: core::mem::MaybeUninit<EngineSubscriber<crate::session::EngineUnder>>,
     /// R311y559 — as `AdvPubState`, for `ze_advanced_subscriber_keyexpr`: a borrow of the key the
     /// subscriber keeps, which no copy of this state's doubles.
     loaned_keyexpr: crate::abi::z_loaned_keyexpr_t,
@@ -1099,7 +1201,7 @@ pub(crate) struct AdvSubKept {
     /// listener is declared: what a listener's handle retracts by after the owner let go, while its
     /// keep holds the place. `0` before.
     miss_row: AtomicU64,
-    core: SubscriberCore<EngineHold>,
+    core: SubscriberCore<crate::session::EngineUnder>,
 }
 
 impl AdvSubKept {
@@ -1146,12 +1248,12 @@ impl crate::object_slot::SessionEntity for AdvSubState {
 }
 
 /// The engine of the session of the advanced subscriber whose place `state` begins, which stands
-/// while the place does: the lender's on the cooperative engine.
+/// while the place does, as the place's lender reaches it.
 ///
 /// # Safety
 /// `state` begins an [`AdvSubPlace`], which stands for `'a`.
-unsafe fn place_engine<'a>(state: *const AdvSubState) -> &'a EngineHold {
-    // SAFETY: the caller's: the place's lender holds the engine until the place goes back.
+unsafe fn place_engine<'a>(state: *const AdvSubState) -> &'a crate::session::EngineUnder {
+    // SAFETY: the caller's: the engine stands while the place does.
     unsafe { crate::object_slot::entity_engine(state) }
 }
 
@@ -1220,13 +1322,13 @@ impl PlainEntities {
     }
 }
 
-impl Declarer<EngineHold> for PlainEntities {
+impl Declarer<crate::session::EngineUnder> for PlainEntities {
     // Out of line: each entity of a subscriber, its token's included, is declared through this one
     // body.
     #[inline(never)]
     fn entity(
         &self,
-        engine: &EngineHold,
+        engine: &crate::session::EngineUnder,
         keyexpr: &str,
         role: EntityRole,
         order: EntityOrder<crate::session::Callbacks>,
@@ -1237,7 +1339,7 @@ impl Declarer<EngineHold> for PlainEntities {
         // The caller's key names the entity by its declaration only where that was told every link
         // the entity is told to.
         let announced_on = facts.announced_on(self.keys, || {
-            let session = EngineHold::as_ref(engine);
+            let session: &crate::session::Engine = engine;
             let told = RowLinks::keeping(self.links.set());
             match role {
                 // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
@@ -1359,7 +1461,7 @@ impl AdvSubState {
     }
 
     /// The subscriber, which every state a handle names holds.
-    fn subscriber(&self) -> &EngineSubscriber<EngineHold> {
+    fn subscriber(&self) -> &EngineSubscriber<crate::session::EngineUnder> {
         // SAFETY: the field's: the subscriber is written before a handle names the state, and the
         // release that lets go of it is the handle's last use.
         unsafe { self.subscriber.assume_init_ref() }
@@ -1505,8 +1607,8 @@ pub(crate) unsafe fn declare_advanced_subscriber(
         #[cfg(feature = "link-history-gate")]
         link_history,
     ) {
-        Ok(state) => {
-            (*subscriber).handle = state.cast::<c_void>();
+        Ok((state, engine)) => {
+            write_block(subscriber.cast(), state, engine);
             Z_OK
         }
         Err(code) => code,
@@ -1579,7 +1681,7 @@ unsafe fn declare_subscriber_state(
         crate::history_storage::HistoryStorage,
     >,
     #[cfg(feature = "link-history-gate")] link_history: bool,
-) -> Result<*mut AdvSubState, ZResult> {
+) -> Result<(*mut AdvSubState, crate::session::EngineWeak), ZResult> {
     // Consume the moved closure FIRST (consume-on-all-paths).
     let closure = take_sample_closure(callback);
     // The lent bytes are checked before anything is taken; a refusal drops their give-back, which
@@ -1716,9 +1818,12 @@ unsafe fn declare_subscriber_state(
     // The subscriber is declared in the state's place, which was filled with none.
     // SAFETY: as above; nothing else reaches the field until the state is handed out.
     let place = unsafe { &mut *core::ptr::addr_of_mut!((*state).subscriber) };
+    // SAFETY: the subscriber and every part of it lie in the place, which its owner's release, or
+    // the engine's last holder, retires before the engine goes.
+    let under = unsafe { crate::session::under(engine) };
     let declared = EngineSubscriber::declare_in(
         place,
-        engine,
+        &under,
         ke,
         &opts,
         &entities,
@@ -1731,7 +1836,7 @@ unsafe fn declare_subscriber_state(
     match declared {
         Ok(_) => {
             (*state).bind();
-            Ok(state)
+            Ok((state, EngineHold::weak(engine)))
         }
         Err(refused) => {
             // The refusal dropped the sample callback, which let the closure go, and the host's
@@ -1789,17 +1894,42 @@ unsafe fn free_advanced_subscriber(state: *mut AdvSubState) -> wz_capi_port::Ret
 }
 
 /// What lets go of a live advanced subscriber's block, its family's drop and its undeclaration
-/// ([`free_advanced_subscriber`]): the state its handle names let go of, answering as zenoh-pico's
-/// undeclaration does, `Z_ERR_SESSION_CLOSED` for one its session's close had ended
-/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// ([`free_advanced_subscriber`]) under a hold of its session: the state its block names let go
+/// of, answering as zenoh-pico's undeclaration does, `Z_ERR_SESSION_CLOSED` for one its session's
+/// close had ended and for one whose session went, which retired it, and whose block lets go of
+/// its weak hold alone (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
 /// `z_result_t ret = z_undeclare_subscriber(z_subscriber_move(&sub->_subscriber));`).
 ///
 /// # Safety
 /// `block` is a live advanced subscriber's owned block, let go of once.
 unsafe fn release_advanced_subscriber(block: *mut u8) -> ZResult {
-    // SAFETY: the caller's: the block's first word is a live state, read out once.
-    let state = unsafe { block.cast::<*mut AdvSubState>().read() };
-    crate::entity_handle::retraction_code(free_advanced_subscriber(state))
+    // SAFETY: the caller's: a live block, read out once.
+    let AdvBlock { state, engine } = unsafe { block.cast::<AdvBlock<AdvSubState>>().read() };
+    let Some(held) = engine.hold() else {
+        return Z_ERR_SESSION_CLOSED;
+    };
+    // SAFETY: the caller's: the engine held keeps the state's place standing.
+    let found = unsafe { free_advanced_subscriber(state) };
+    drop(held);
+    crate::entity_handle::retraction_code(found)
+}
+
+/// Retire the advanced subscriber at `state` for the engine's last holder, which found its place
+/// standing: undeclared as its owner's release undeclares it where its owner still holds it, then
+/// its place given back whatever still counts in it (`crate::object_slot::retire_orphan`).
+///
+/// # Safety
+/// `state` begins an [`AdvSubPlace`] the engine's last holder took as an orphan, its engine whole
+/// and closed, retired once, here.
+pub(crate) unsafe fn retire_orphan_subscriber(state: *mut AdvSubState) {
+    // SAFETY: the caller's.
+    unsafe {
+        if crate::object_slot::owner_holds::<AdvSubState, AdvSubKept>(state) {
+            let _ = (*state).subscriber.assume_init_read().undeclare();
+            core::ptr::drop_in_place(state);
+        }
+        crate::object_slot::give_back_orphan::<AdvSubState, AdvSubKept>(state);
+    }
 }
 
 crate::abi::impl_handle_ownership7!(
@@ -1918,11 +2048,12 @@ unsafe fn declare_miss_listener_on(
             }
             *listener = ze_owned_sample_miss_listener_t::null_value();
         }
-        // The state as its place was filled, as the row and the keep are read past it.
-        let Some(state) =
-            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
-        else {
-            return Z_ERR_ENTITY_UNKNOWN;
+        // The state as its place was filled, as the row and the keep are read past it; none of a
+        // subscriber whose session went, which retired it.
+        let (state, engine) = match reach_block::<AdvSubState>(subscriber.cast()) {
+            Reached::Vacant => return Z_ERR_ENTITY_UNKNOWN,
+            Reached::Gone => return crate::result::Z_ERR_SESSION_CLOSED,
+            Reached::Live(state, engine) => (state.cast_const(), engine),
         };
         let name = match declare_miss_row(state, parts) {
             Ok(name) => name,
@@ -1930,12 +2061,16 @@ unsafe fn declare_miss_listener_on(
         };
         if let Some(listener) = out {
             // The handle keeps the subscriber's place, whose kept part holds the subscription's row,
-            // in its one word, its name in the next; the subscriber's undeclare does not wait for
-            // it.
+            // in its one word, its name in the next, and a weak hold of its session in the last,
+            // so it reaches the place no more once the engine's last holder retired it; the
+            // subscriber's undeclare does not wait for it.
             (*listener).handle = crate::object_slot::keep_entity::<AdvSubState, AdvSubKept>(state)
                 .into_place()
                 .as_ptr();
             (*listener)._pad = [name_word(name), core::ptr::null_mut()];
+            core::ptr::addr_of_mut!((*listener)._pad[1])
+                .cast::<crate::session::EngineWeak>()
+                .write(EngineHold::weak(&engine));
         }
         Z_OK
     })
@@ -2105,6 +2240,14 @@ unsafe fn release_miss_listener(block: *mut u8) -> ZResult {
     let listener = block.cast::<ze_owned_sample_miss_listener_t>();
     let [name, _] = (*listener)._pad;
     let state = (*listener).handle.cast::<AdvSubState>();
+    // The weak hold of the session written with the handle, read out once. A listener whose
+    // session went finds its subscriber's place retired with it, and its keep with the place.
+    let engine = core::ptr::addr_of!((*listener)._pad[1])
+        .cast::<crate::session::EngineWeak>()
+        .read();
+    let Some(held) = engine.hold() else {
+        return Z_OK;
+    };
     // A live listener's handle is a keep of its subscriber's place parted into its word
     // (`KeptIn::into_place`), taken back once, here, and let go of after the listener is
     // retracted in its subscription's column's turn: outside a callback of that column the
@@ -2115,6 +2258,7 @@ unsafe fn release_miss_listener(block: *mut u8) -> ZResult {
     let row = EntityRow::from_bits(miss_row_of(state).load(Ordering::Acquire));
     retract_miss_callback(place_engine(state), row, name_of(name));
     drop(kept);
+    drop(held);
     Z_OK
 }
 
@@ -2166,7 +2310,8 @@ unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
 /// listeners, and is not counted here. wz's own door, declared in `zext.h`.
 ///
 /// `Z_OK` and the count; `Z_ERR_NULL` for a NULL `out` or subscriber; `Z_EINVAL` for a
-/// `struct_size` short of the struct. A refusal writes nothing.
+/// `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a subscriber whose session went,
+/// which retired it. A refusal writes nothing.
 ///
 /// # Safety
 /// `subscriber` must be null or a live loaned advanced subscriber; `out` null or a struct of
@@ -2182,11 +2327,11 @@ pub unsafe extern "C" fn zext_advanced_subscriber_get_losses(
             Ok(out) => out,
             Err(code) => return code,
         };
-        // SAFETY: the caller's: a live loan, whose place stands while it is loaned.
-        let Some(state) = (unsafe {
-            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
-        }) else {
-            return Z_ERR_NULL;
+        // SAFETY: the caller's: a live loan, whose place stands while its engine is held.
+        let (state, _engine) = match unsafe { reach_block::<AdvSubState>(subscriber.cast()) } {
+            Reached::Vacant => return Z_ERR_NULL,
+            Reached::Gone => return crate::result::Z_ERR_SESSION_CLOSED,
+            Reached::Live(state, engine) => (state, engine),
         };
         // SAFETY: the state was filled with what its place keeps, read through a shared borrow of
         // the count alone.
@@ -2259,11 +2404,13 @@ unsafe fn detect_publishers_on(
         if out.is_some_and(|handle| handle.is_null()) {
             return Z_ERR_NULL;
         }
-        let Some(state) = handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
-        else {
-            return Z_ERR_ENTITY_UNKNOWN;
+        // The engine held for the call; a subscriber whose session went was retired with it.
+        let (state, engine) = match reach_block::<AdvSubState>(subscriber.cast()) {
+            Reached::Vacant => return Z_ERR_ENTITY_UNKNOWN,
+            Reached::Gone => return crate::result::Z_ERR_SESSION_CLOSED,
+            Reached::Live(state, engine) => (&*state, engine),
         };
-        if out.is_none() && state.subscriber().engine().is_closed() {
+        if out.is_none() && engine.is_closed() {
             return crate::result::Z_ERR_SESSION_CLOSED;
         }
         let mut key = wz_ext_pubsub::advanced_ke::AdvKey::new();
@@ -2273,7 +2420,6 @@ unsafe fn detect_publishers_on(
             return Z_ERR_GENERIC;
         };
         let history = !options.is_null() && (*options).history;
-        let engine = state.subscriber().engine().clone();
         // SAFETY: the count kept in the state is its session's, read only for the background
         // form, whose session was found open above.
         let session = match out {
@@ -2316,16 +2462,20 @@ unsafe fn detect_publishers_on(
 // caller's frame, not a Rust error, so it is pinned at build time.
 //
 // The miss is a global id and a count, the same bytes on every host; the closure and the
-// listener are three words on any host; the publisher and the subscriber are a handle padded to
-// the 64-bit measurement, and the handle alone elsewhere (`crate::abi::element_bytes`).
+// listener are three words on any host; the publisher and the subscriber are a handle and a weak
+// hold of their session padded to the 64-bit measurement, and the two alone elsewhere
+// (`adv_block_bytes`).
 const _: () = {
     use core::mem::size_of;
     const WORD: usize = size_of::<*mut c_void>();
     assert!(size_of::<ze_miss_t>() == 24);
     assert!(size_of::<ze_owned_closure_miss_t>() == 3 * WORD);
-    assert!(size_of::<ze_owned_advanced_publisher_t>() == crate::abi::element_bytes(224));
-    assert!(size_of::<ze_owned_advanced_subscriber_t>() == crate::abi::element_bytes(152));
+    assert!(size_of::<ze_owned_advanced_publisher_t>() == adv_block_bytes(224));
+    assert!(size_of::<ze_owned_advanced_subscriber_t>() == adv_block_bytes(152));
+    assert!(size_of::<AdvBlock<c_void>>() == 2 * WORD);
     assert!(size_of::<ze_owned_sample_miss_listener_t>() == 3 * WORD);
+    // A listener's block holds its session's weak hold in its last word.
+    assert!(size_of::<crate::session::EngineWeak>() == WORD);
 };
 
 // The option structs, as the 64-bit host lays them out. They mix pointers, `size_t`, `bool`,
@@ -2396,7 +2546,9 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
     matching_status: *mut crate::matching::z_matching_status_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        crate::matching::status_on_filter(advanced_publisher_filter(publisher), matching_status)
+        with_advanced_publisher_filter(publisher, |filter| {
+            crate::matching::status_on_filter(filter, matching_status)
+        })
     })
 }
 
@@ -2416,12 +2568,9 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
     callback: *mut crate::matching::z_moved_closure_matching_status_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        crate::matching::declare_on_filter(
-            advanced_publisher_filter(publisher),
-            publisher.cast(),
-            listener,
-            callback,
-        )
+        with_advanced_publisher_filter(publisher, |filter| {
+            crate::matching::declare_on_filter(filter.ok(), publisher.cast(), listener, callback)
+        })
     })
 }
 
@@ -2449,16 +2598,24 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_background_matching_liste
 /// subscribed to what I publish", and what an advanced publisher publishes is the plain
 /// keyexpr.
 ///
+/// `body` is run on the filter, its session's engine held for the call, or on the code a matching
+/// door answers where there is none: `Z_ERR_NULL` for a null pointer or a vacant block and
+/// `Z_ERR_SESSION_CLOSED` for a publisher whose session went, as a plain publisher's are
+/// (`crate::pubsub::with_publisher_filter`).
+///
 /// # Safety
 /// `pub_` must be null or a live loaned advanced publisher.
-unsafe fn advanced_publisher_filter<'a>(
+unsafe fn with_advanced_publisher_filter<R>(
     pub_: *const ze_loaned_advanced_publisher_t,
-) -> Option<crate::write_filter::FilterOn<'a>> {
-    let state = crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)?;
-    // SAFETY: the caller's: a live loaned publisher names a live state in its place.
-    let engine = unsafe { crate::object_slot::entity_engine(state) };
-    // SAFETY: as above.
-    Some(unsafe { &(*state).publisher }.filter_on(engine))
+    body: impl FnOnce(Result<crate::write_filter::FilterOn<'_>, ZResult>) -> R,
+) -> R {
+    // SAFETY: the caller's.
+    match unsafe { reach_block::<AdvPubState>(pub_.cast()) } {
+        Reached::Vacant => body(Err(crate::result::Z_ERR_NULL)),
+        Reached::Gone => body(Err(Z_ERR_SESSION_CLOSED)),
+        // SAFETY: the engine held keeps the state's place standing for the call.
+        Reached::Live(state, engine) => body(Ok(unsafe { &(*state).publisher }.filter_on(&engine))),
+    }
 }
 
 /// Declare a miss listener that lives as long as its subscriber (pico
@@ -2491,13 +2648,14 @@ pub(crate) unsafe fn advanced_publisher_identity(
 ) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
     // The wrapped publisher's entity id, as pico's `ze_advanced_publisher_id` is
     // `z_publisher_id` of the publisher it wraps.
-    let state = crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)?;
-    // SAFETY: the caller's: a live loaned publisher names a live state in its place.
-    let engine = unsafe { crate::object_slot::entity_engine(state) };
-    // SAFETY: as above.
+    // SAFETY: the caller's.
+    let Reached::Live(state, engine) = (unsafe { reach_block::<AdvPubState>(pub_.cast()) }) else {
+        return None;
+    };
+    // SAFETY: the engine held keeps the state's place standing for the call.
     Some((
         engine.zid(),
-        unsafe { &(*state).publisher }.entity_id(engine),
+        unsafe { &(*state).publisher }.entity_id(&engine),
     ))
 }
 
@@ -2511,14 +2669,13 @@ pub(crate) unsafe fn advanced_publisher_identity(
 pub(crate) unsafe fn advanced_publisher_keyexpr(
     pub_: *const ze_loaned_advanced_publisher_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
-    let Some(state) = crate::abi::handle_at::<ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
-    else {
+    // SAFETY: the caller's.
+    let Reached::Live(state, engine) = (unsafe { reach_block::<AdvPubState>(pub_.cast()) }) else {
         return core::ptr::null();
     };
-    // SAFETY: the caller's: a live loaned publisher names a live state in its place.
-    let engine = unsafe { crate::object_slot::entity_engine(state) };
-    // SAFETY: as above.
-    unsafe { &(*state).publisher }.lend(engine)
+    // SAFETY: the engine held keeps the state's place standing for the call; the loan lies in
+    // the filter's row, which stands while the publisher does.
+    unsafe { &(*state).publisher }.lend(&engine)
 }
 
 /// The `(zid, eid)` identity behind a loaned advanced subscriber, for
@@ -2529,10 +2686,12 @@ pub(crate) unsafe fn advanced_publisher_keyexpr(
 pub(crate) unsafe fn advanced_subscriber_identity(
     sub: *const ze_loaned_advanced_subscriber_t,
 ) -> Option<([u8; 16], wz_session_core::wire_id::EntityId)> {
-    crate::abi::handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(sub).map(|state| {
-        let subscriber = state.subscriber();
-        (subscriber.engine().zid(), subscriber.id().eid())
-    })
+    // SAFETY: the caller's.
+    let Reached::Live(state, engine) = (unsafe { reach_block::<AdvSubState>(sub.cast()) }) else {
+        return None;
+    };
+    // SAFETY: the engine held keeps the state's place standing for the call.
+    Some((engine.zid(), unsafe { &*state }.subscriber().id().eid()))
 }
 
 /// The cached keyexpr borrow behind a loaned advanced subscriber.
@@ -2542,9 +2701,12 @@ pub(crate) unsafe fn advanced_subscriber_identity(
 pub(crate) unsafe fn advanced_subscriber_keyexpr(
     sub: *const ze_loaned_advanced_subscriber_t,
 ) -> *const crate::abi::z_loaned_keyexpr_t {
-    match crate::abi::handle_ref::<ze_loaned_advanced_subscriber_t, AdvSubState>(sub) {
-        Some(state) => &state.loaned_keyexpr as *const crate::abi::z_loaned_keyexpr_t,
-        None => core::ptr::null(),
+    // SAFETY: the caller's.
+    match unsafe { reach_block::<AdvSubState>(sub.cast()) } {
+        // SAFETY: the engine held keeps the state's place standing for the call; the borrow lies
+        // in the place, which stands while the subscriber does.
+        Reached::Live(state, _engine) => unsafe { core::ptr::addr_of!((*state).loaned_keyexpr) },
+        Reached::Vacant | Reached::Gone => core::ptr::null(),
     }
 }
 
@@ -2582,7 +2744,7 @@ pub unsafe extern "C" fn ze_declare_background_advanced_subscriber(
             #[cfg(feature = "link-history-gate")]
             false,
         ) {
-            Ok(state) => {
+            Ok((state, _)) => {
                 // No handle is left, so nothing will retract what the subscriber declared: it
                 // runs in the background, its entities standing until the session ends. Its owner
                 // lets go of the place at once, with no wait, and the place stays with the sample
@@ -3240,13 +3402,14 @@ mod tests {
     /// are the place's lender's and two of the publisher's key (each kept text holds the engine):
     /// the declaration the cache keeps, retracted after the cache's samples as zenoh-pico's is, and
     /// the text the answer names its samples with, in the place's kept part, since a query on its
-    /// way reads it after the publisher is retracted. The cache memory is reached through no count
-    /// of its own, and the undeclare gives the place and every count back.
+    /// way reads it after the publisher is retracted. None of them counts the engine, which the
+    /// place lies in, and the undeclare gives the place back.
     ///
     /// # Control
     ///
-    /// A cache that keeps a reach of the cache memory with a count of its own reds the first
-    /// assertion; a queryable whose keep of the place is never let go of reds the second.
+    /// A cache key, an answer's text or a lender that counts the engine (`PlacedKey::of` keeping
+    /// its hold) reds the first assertion; a queryable whose keep of the place is never let go of
+    /// reds the second.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -3279,10 +3442,10 @@ mod tests {
         options.cache.max_samples = 2;
         let mut publisher = declared_advanced_publisher(loaned, c"demo/adv/cached", &options);
         assert_eq!(
-            EngineHold::holders(&engine) - before,
-            3,
-            "the place's lender, the key the cache keeps and the text its answer names hold the \
-             engine, the memory's reach none"
+            EngineHold::holders(&engine),
+            before,
+            "the place's lender, the key the cache keeps and the text its answer names reach the \
+             engine without a count, as the memory's reach does"
         );
         // SAFETY: the publisher is live and owned here, and given up by this call.
         let code =
@@ -3357,10 +3520,11 @@ mod tests {
         }
     }
 
-    /// An advanced publisher holds its session's engine through its place alone: its publisher,
-    /// its block and its liveliness token are used and retracted on the count the place's lender
-    /// keeps, and its undeclare gives it back. Turned red by a state, a block or a token that keeps
-    /// a count of the engine of its own, or an undeclare that leaves one held.
+    /// An advanced publisher holds its session's engine weakly, as zenoh-pico's does: its place, its
+    /// publisher, its beacon and its liveliness token reach the engine without a count, which the
+    /// engine's last holder makes sound by retiring them first, and only its owned block holds a
+    /// weak hold. Turned red by a lender, a beacon or a token that counts the engine
+    /// (`crate::session::under` replaced by a clone), or an undeclare that leaves one held.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -3396,9 +3560,9 @@ mod tests {
         let code = unsafe { ze_declare_advanced_publisher(loaned, &mut publisher, ke, &options) };
         assert_eq!(code, Z_OK);
         assert_eq!(
-            EngineHold::holders(&engine) - before,
-            1,
-            "the place's lender holds the engine, the state and the token do not"
+            EngineHold::holders(&engine),
+            before,
+            "neither the place's lender nor the state nor the token counts the engine"
         );
         // SAFETY: the publisher is live and owned here, and given up by this call.
         let code =
@@ -3407,7 +3571,7 @@ mod tests {
         assert_eq!(
             EngineHold::holders(&engine),
             before,
-            "the undeclare gave both counts back"
+            "the undeclare leaves none held"
         );
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
@@ -3417,7 +3581,7 @@ mod tests {
     /// Declare an advanced publisher on `key` of the session `loaned` with `options`, answering its
     /// owned handle.
     #[cfg(feature = "peer")]
-    fn declared_advanced_publisher(
+    pub(super) fn declared_advanced_publisher(
         loaned: *const z_loaned_session_t,
         key: &core::ffi::CStr,
         options: &ze_advanced_publisher_options_t,
@@ -3459,7 +3623,7 @@ mod tests {
     /// Options with miss detection on, and a heartbeat of `mode` an hour apart, so no run of its
     /// job falls inside a test.
     #[cfg(feature = "peer")]
-    fn sequenced_options(
+    pub(super) fn sequenced_options(
         mode: ze_advanced_publisher_heartbeat_mode_t,
     ) -> ze_advanced_publisher_options_t {
         // SAFETY: the options are plain data, filled by their default before they are read.
@@ -4513,14 +4677,15 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// An advanced subscriber reaches its session's engine through two counts: its place's lender,
-    /// which its listener rows are reached through after its owner let go, and its subscriber's,
-    /// which retracts its entities; its place keeps none of its own, and its undeclare gives both
-    /// back.
+    /// An advanced subscriber reaches its session's engine without a count, as zenoh-pico's holds
+    /// it weakly: its place's lender, which its listener rows are reached through after its owner
+    /// let go, and its subscriber, which retracts its entities, reach it through the place the
+    /// engine's last holder retires first, and its undeclare leaves none held.
     ///
     /// # Control
     ///
-    /// A kept part that keeps a count of the engine beside the lender's reds the first assertion.
+    /// A lender or a subscriber that counts the engine (`crate::session::under` replaced by a
+    /// clone) reds the first assertion.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -4562,16 +4727,16 @@ mod tests {
         };
         assert_eq!(code, Z_OK);
         assert_eq!(
-            EngineHold::holders(&engine) - before,
-            2,
-            "the place's lender and the subscriber's rows hold the engine, the kept part does not"
+            EngineHold::holders(&engine),
+            before,
+            "neither the place's lender nor the subscriber's rows count the engine"
         );
         // SAFETY: the subscriber is live and owned here, and given up by this call.
         let code = unsafe {
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
         };
         assert_eq!(code, Z_OK);
-        assert_eq!(EngineHold::holders(&engine), before, "both went back");
+        assert_eq!(EngineHold::holders(&engine), before, "and none after");
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
@@ -4670,6 +4835,298 @@ mod tests {
         drop(engine);
         // SAFETY: the session is owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// An advanced publisher kept past its session keeps none of its engine, as zenoh-pico's holds
+    /// its session weakly: the session's drop drops the engine, whose last holder retires the
+    /// publisher's place first, its cache's key and its beacon with it, and then every door
+    /// answers what pico's does with no session: a put and a delete `Z_ERR_SESSION_CLOSED`, a
+    /// matching status `Z_ERR_SESSION_CLOSED`, a matching listener `Z_ERR_GENERIC`, no key and
+    /// the empty id, and the undeclaration `Z_OK`, leaving the block null.
+    ///
+    /// # Control
+    ///
+    /// A place's lender, a cache key or a beacon that counts the engine keeps it standing past the
+    /// session's drop, and reds the first assertion; a block that reaches its state with no hold of
+    /// its session reads a place the last holder retired.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn an_advanced_publisher_kept_past_its_session_answers_what_pico_does() {
+        use crate::matching::{
+            z_closure_matching_status, z_closure_matching_status_move, z_matching_status_t,
+            z_owned_closure_matching_status_t,
+        };
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move, ze_advanced_publisher_id, ze_advanced_publisher_keyexpr, EngineHold,
+        };
+
+        unsafe extern "C" fn ignore(_status: *const z_matching_status_t, _context: *mut c_void) {}
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = EngineHold::weak(engine_held(handle));
+        let mut options = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC);
+        options.cache.is_enabled = true;
+        options.publisher_detection = true;
+        let mut publisher = declared_advanced_publisher(loaned, c"demo/adv/past", &options);
+        // SAFETY: every pointer is live or null as each door takes it; the publisher is let go of
+        // once, through its moved owned value.
+        unsafe {
+            let loaned_pub = ze_advanced_publisher_loan(&publisher);
+            assert!(
+                !ze_advanced_publisher_keyexpr(loaned_pub).is_null(),
+                "CONTROL: the publisher lends its key while its session stands"
+            );
+            z_session_drop(z_session_move(&mut session));
+            assert!(
+                engine.hold().is_none(),
+                "the session's drop dropped its engine"
+            );
+            let mut payload = crate::z_owned_bytes_t::null_value();
+            let copied = crate::bytes::z_bytes_copy_from_buf(&mut payload, b"late".as_ptr(), 4);
+            assert_eq!(copied, Z_OK);
+            assert_eq!(
+                ze_advanced_publisher_put(
+                    loaned_pub,
+                    crate::bytes::z_bytes_move(&mut payload),
+                    core::ptr::null_mut()
+                ),
+                Z_ERR_SESSION_CLOSED
+            );
+            assert_eq!(
+                ze_advanced_publisher_delete(loaned_pub, core::ptr::null()),
+                Z_ERR_SESSION_CLOSED
+            );
+            let mut status = z_matching_status_t { matching: true };
+            assert_eq!(
+                ze_advanced_publisher_get_matching_status(loaned_pub, &mut status),
+                Z_ERR_SESSION_CLOSED
+            );
+            let mut closure: z_owned_closure_matching_status_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_matching_status(&mut closure, Some(ignore), None, core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(
+                ze_advanced_publisher_declare_matching_listener(
+                    loaned_pub,
+                    core::ptr::null_mut(),
+                    z_closure_matching_status_move(&mut closure),
+                ),
+                crate::result::Z_ERR_GENERIC
+            );
+            assert!(
+                ze_advanced_publisher_keyexpr(loaned_pub).is_null(),
+                "no key is lent"
+            );
+            assert_eq!(
+                ze_advanced_publisher_id(loaned_pub).zid.id,
+                [0; 16],
+                "the empty id"
+            );
+            assert_eq!(
+                ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+                Z_OK
+            );
+            assert!(publisher.handle.is_null(), "the block is null");
+        }
+    }
+
+    /// An advanced subscriber kept past its session keeps none of its engine, as zenoh-pico's
+    /// holds its session weakly: the session's drop drops the engine, whose last holder retires
+    /// the subscriber's place first, though a miss listener's handle still keeps it, letting its
+    /// sample closure go; then its losses, a new miss listener and its undeclaration answer
+    /// `Z_ERR_SESSION_CLOSED` as pico's do with no session, it lends no key, and the listener's
+    /// undeclaration, which finds its place retired, answers `Z_OK`.
+    ///
+    /// # Control
+    ///
+    /// A lender or a subscriber that counts the engine keeps it standing past the session's drop,
+    /// and reds the first assertion; a listener whose release takes back its keep with no hold of
+    /// the session (`let Some(held) = engine.hold()` in `release_miss_listener`) gives back a
+    /// place the last holder already gave back.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn an_advanced_subscriber_kept_past_its_session_answers_what_pico_does() {
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move, ze_advanced_subscriber_keyexpr, EngineHold,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        unsafe extern "C" fn no_miss(_miss: *const ze_miss_t, _context: *mut c_void) {}
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = EngineHold::weak(engine_held(handle));
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/past".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let drops = AtomicUsize::new(0);
+        let mut callback = counted_sample_closure(&drops);
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        let mut listener = ze_owned_sample_miss_listener_t::null_value();
+        let on_miss = || ze_moved_closure_miss_t {
+            _this: ze_owned_closure_miss_t {
+                context: core::ptr::null_mut(),
+                call: Some(no_miss),
+                drop: None,
+            },
+        };
+        // SAFETY: every pointer is live or null as each door takes it; null options are pico's
+        // defaults; each handle is let go of once, through its moved owned value.
+        unsafe {
+            let code = ze_declare_advanced_subscriber(
+                loaned,
+                &mut subscriber,
+                ke,
+                &mut callback,
+                core::ptr::null_mut(),
+            );
+            assert_eq!(code, Z_OK);
+            let loaned_sub = ze_advanced_subscriber_loan(&subscriber);
+            let mut first = on_miss();
+            assert_eq!(
+                ze_advanced_subscriber_declare_sample_miss_listener(
+                    loaned_sub,
+                    &mut listener,
+                    &mut first
+                ),
+                Z_OK
+            );
+            assert!(
+                !ze_advanced_subscriber_keyexpr(loaned_sub).is_null(),
+                "CONTROL: the subscriber lends its key while its session stands"
+            );
+            z_session_drop(z_session_move(&mut session));
+            assert!(
+                engine.hold().is_none(),
+                "the session's drop dropped its engine"
+            );
+            assert_eq!(
+                drops.load(Ordering::SeqCst),
+                1,
+                "the last holder let the sample closure go"
+            );
+            let mut out = zext_advanced_subscriber_losses_t {
+                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+                struct_size: core::mem::size_of::<zext_advanced_subscriber_losses_t>(),
+                unattributed: 7,
+            };
+            assert_eq!(
+                zext_advanced_subscriber_get_losses(loaned_sub, &mut out),
+                crate::result::Z_ERR_SESSION_CLOSED
+            );
+            let mut second = on_miss();
+            let mut late = ze_owned_sample_miss_listener_t::null_value();
+            assert_eq!(
+                ze_advanced_subscriber_declare_sample_miss_listener(
+                    loaned_sub,
+                    &mut late,
+                    &mut second
+                ),
+                crate::result::Z_ERR_SESSION_CLOSED
+            );
+            assert!(late.handle.is_null(), "no listener is written");
+            assert!(
+                ze_advanced_subscriber_keyexpr(loaned_sub).is_null(),
+                "no key is lent"
+            );
+            assert_eq!(
+                ze_undeclare_sample_miss_listener(ze_sample_miss_listener_move(&mut listener)),
+                Z_OK
+            );
+            assert!(listener.handle.is_null(), "the listener's block is null");
+            assert_eq!(
+                ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
+                crate::result::Z_ERR_SESSION_CLOSED
+            );
+            assert!(
+                subscriber.handle.is_null(),
+                "the subscriber's block is null"
+            );
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "and no closure twice");
+    }
+
+    /// A background advanced subscriber, whose owner let go of its place at its declaration,
+    /// goes with its session's engine: the session's drop leaves no holder, the engine's last
+    /// holder closes the session and gives the place back whatever still counts in it, and the
+    /// sample closure is let go of once.
+    ///
+    /// # Control
+    ///
+    /// A place's lender or a subscriber that counts the engine keeps it past the session's drop,
+    /// and reds the first assertion; a place given back twice (by the close and by the walk of
+    /// the orphans) faults or reds the count of the closure's drops.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn a_background_advanced_subscriber_goes_with_its_sessions_engine() {
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move, EngineHold,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = EngineHold::weak(engine_held(handle));
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/background".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let drops = AtomicUsize::new(0);
+        let mut callback = counted_sample_closure(&drops);
+        // SAFETY: every pointer is live; null options are pico's defaults.
+        let code = unsafe {
+            ze_declare_background_advanced_subscriber(
+                loaned,
+                ke,
+                &mut callback,
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the closure stands"
+        );
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+        assert!(
+            engine.hold().is_none(),
+            "the session's drop dropped its engine"
+        );
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "the closure was let go of once"
+        );
     }
 
     /// A miss listener undeclared from inside its own call: the undeclare answers `Z_OK` and
@@ -5608,5 +6065,139 @@ mod tests {
         // SAFETY: as above.
         let code = unsafe { zext_advanced_subscriber_storage_size(usize::MAX, 1, &mut span) };
         assert_eq!((code, span), (Z_ERR_SYSTEM_OUT_OF_MEMORY, 0));
+    }
+}
+
+/// The engine's last holder on a thread of the host: a put the test holds inside its door while
+/// the test's thread drops the session.
+#[cfg(all(test, feature = "peer", feature = "link-tcp"))]
+mod last_holder_tests {
+    use super::tests::{declared_advanced_publisher, sequenced_options};
+    use super::*;
+
+    /// What the history clock of the put the test holds open reads: the put tells it entered the
+    /// clock, and waits there until the test let it go.
+    struct PutGate {
+        entered: std::sync::mpsc::SyncSender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    /// A history clock that holds its put inside the publisher's door until the test lets it go,
+    /// its session's engine held by the door the whole time.
+    unsafe extern "C" fn held_put_clock(
+        secs: *mut u64,
+        nanos: *mut u32,
+        context: *mut c_void,
+    ) -> i8 {
+        // SAFETY: the context is the test's `PutGate`, which outlives the put.
+        let gate = unsafe { &*context.cast::<PutGate>() };
+        let _ = gate.entered.send(());
+        let released = gate.release.lock().expect("the gate's lock").recv();
+        assert!(released.is_ok(), "the test let the put go");
+        // SAFETY: the library hands writable places.
+        unsafe {
+            *secs = 10;
+            *nanos = 0;
+        }
+        Z_OK
+    }
+
+    /// A put under way when its session is dropped keeps the engine to its end, and its door's
+    /// hold is then the engine's last: the put's own thread closes the session at no count and
+    /// retires the publisher's place, which the program still holds, before the engine goes; the
+    /// program's undeclaration after answers `Z_OK` and leaves the block null. The put is held
+    /// inside the door by the session's history clock, so the order is the test's, not the
+    /// scheduler's.
+    ///
+    /// # Control
+    ///
+    /// A place's lender that counts the engine keeps it past the put, and reds the assertion on the
+    /// put's thread; a last holder that retires no orphan, or one that retires it with the engine
+    /// already gone, faults or hangs.
+    #[test]
+    fn a_put_running_past_its_sessions_drop_is_the_engines_last_holder() {
+        use crate::history_storage::zext_session_set_history_clock;
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move, EngineHold,
+        };
+        use std::sync::mpsc::{sync_channel, TryRecvError};
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = EngineHold::weak(engine_held(handle));
+        let mut publisher = declared_advanced_publisher(
+            loaned,
+            c"demo/adv/held-put",
+            &sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE),
+        );
+        let (entered, entered_rx) = sync_channel(1);
+        let (release_tx, release) = sync_channel(1);
+        let gate = PutGate {
+            entered,
+            release: std::sync::Mutex::new(release),
+        };
+        // SAFETY: the session is live; the gate outlives every read, as the put is joined below.
+        let code = unsafe {
+            zext_session_set_history_clock(
+                loaned,
+                Some(held_put_clock),
+                core::ptr::from_ref(&gate).cast_mut().cast(),
+            )
+        };
+        assert_eq!(code, Z_OK);
+        // The loan crosses to the put's thread as an address: the block stands in this frame
+        // until the undeclaration below, after the join.
+        // SAFETY: the publisher is live.
+        let loan = unsafe { ze_advanced_publisher_loan(&publisher) } as usize;
+        std::thread::scope(|scope| {
+            let put = scope.spawn(|| {
+                let mut payload = crate::z_owned_bytes_t::null_value();
+                // SAFETY: the payload is a live owned value, the buffer four live bytes.
+                let copied = unsafe {
+                    crate::bytes::z_bytes_copy_from_buf(&mut payload, b"held".as_ptr(), 4)
+                };
+                assert_eq!(copied, Z_OK);
+                // SAFETY: the loan names the live publisher; null options are pico's defaults.
+                let code = unsafe {
+                    ze_advanced_publisher_put(
+                        loan as *const ze_loaned_advanced_publisher_t,
+                        crate::bytes::z_bytes_move(&mut payload),
+                        core::ptr::null_mut(),
+                    )
+                };
+                assert!(
+                    engine.hold().is_none(),
+                    "the put's hold was the engine's last, let go of on the put's thread"
+                );
+                code
+            });
+            assert_eq!(entered_rx.recv(), Ok(()), "the put entered its door");
+            // SAFETY: the session is live and owned here, and given up by this call.
+            unsafe { z_session_drop(z_session_move(&mut session)) };
+            assert!(
+                engine.hold().is_some(),
+                "the put under way holds the engine past the session's drop"
+            );
+            release_tx.send(()).expect("the put waits at the gate");
+            let code = put.join().expect("the put's thread ends");
+            assert!(
+                code == Z_OK || code == Z_ERR_SESSION_CLOSED,
+                "the put answers as a put on a session closed under it: {code}"
+            );
+        });
+        assert_eq!(
+            entered_rx.try_recv(),
+            Err(TryRecvError::Empty),
+            "one put read the clock once"
+        );
+        // SAFETY: the publisher's block is owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
+        assert_eq!(code, Z_OK);
+        assert!(publisher.handle.is_null(), "the block is null");
     }
 }

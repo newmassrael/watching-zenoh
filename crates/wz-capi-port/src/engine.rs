@@ -1514,6 +1514,40 @@ impl<E: SessionApi + ?Sized> EngineHolder for Arc<E> {
     }
 }
 
+/// A child of its session that lies in its session's own places reads the engine without counting
+/// it (`wz_own::Under`), so the engine's last holder is never one of its own children: the engine
+/// retires each such child before its value goes (invariant I12 of docs/design/own-kernel.md), and
+/// while the child stands the engine does. Its reach is itself, as a count's reach is a `Weak`.
+impl<E: SessionApi> EngineHolder for wz_own::Under<E> {
+    type Handle = Self;
+
+    fn downgrade(this: &Self) -> Self {
+        *this
+    }
+
+    /// A holder while the session is open, as a count's reach is one: by I12 the engine stands
+    /// while any child that holds a reach of it does, so the question is the session's alone.
+    fn upgrade(handle: &Self) -> Option<Self> {
+        (!SessionApi::is_closed(&**handle)).then_some(*handle)
+    }
+
+    fn ptr_eq(this: &Self, other: &Self) -> bool {
+        this.as_ptr() == other.as_ptr()
+    }
+
+    fn address(this: &Self) -> core::ptr::NonNull<E> {
+        this.as_ptr()
+    }
+
+    unsafe fn hold_at(engine: core::ptr::NonNull<E>) -> Option<Self> {
+        // SAFETY: the caller's: the address is of an engine a child holding it stands for, and
+        // what is made of it here is held by such a child alone, retired with it before the
+        // engine goes (I12).
+        let under = unsafe { wz_own::Under::of(engine) };
+        (!SessionApi::is_closed(&*under)).then_some(under)
+    }
+}
+
 #[cfg(test)]
 mod filter_words_tests {
     use super::FilterWords;

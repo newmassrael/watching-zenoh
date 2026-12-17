@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Answer an Interest and push a new peer's declarations in zenoh-pico's order, subscribers, queryables, tokens, then the Final, through one walk; with the advanced weak hold, re-merged with main.
+'''
+changes = '''
+- SessionTables::next_declared walks the entities kind after kind; answer_interest goes through it; deleted ORDER, AnswerAt, the slot loop, places_before, Slots::live_at and Slots::places.
+- Advanced sends reach their block by the weak hold and answer SESSION_CLOSED for a gone session; ListenerKind import gated as its one use.
+'''
+verification = '''
+- coop 9 and session-core 6 named tests passed; clippy rc0 in six forms; static gates rc0.
+- Kind: defect fix (preset wire parity); RAM: AnswerProgress.from shrinks to one word.
+'''
+carry = '''
+- link_interest client Ask reds on main, owned by the preset-wire lane; size measured.
+'''

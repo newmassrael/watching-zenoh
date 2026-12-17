@@ -187,7 +187,10 @@ unsafe fn get_settings(
         Ok(out) => out,
         Err(code) => return code,
     };
-    match SessionApi::entity_settings(&**handle.engine(), handle.row()) {
+    let Some(engine) = handle.engine() else {
+        return Z_ERR_SESSION_CLOSED;
+    };
+    match SessionApi::entity_settings(&*engine, handle.row()) {
         Ok(read) => {
             out.put(&settings_of(read, kind));
             Z_OK
@@ -221,8 +224,10 @@ unsafe fn set_settings(
         Ok(change) => change,
         Err(code) => return code,
     };
-    SessionApi::change_entity(&**handle.engine(), handle.row(), change)
-        .map_or_else(code_of, |()| Z_OK)
+    let Some(engine) = handle.engine() else {
+        return Z_ERR_SESSION_CLOSED;
+    };
+    SessionApi::change_entity(&*engine, handle.row(), change).map_or_else(code_of, |()| Z_OK)
 }
 
 /// Write the settings of `subscriber` into `out`: its allowed origin, as a change last left it,

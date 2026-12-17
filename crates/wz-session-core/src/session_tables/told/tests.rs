@@ -51,6 +51,11 @@ type Tables = SessionTables<Kept, Built>;
 
 const LINK: FaceLink = FaceLink::UNNAMED;
 
+/// Whether a row whose links are `links` is told to the face whose link is [`LINK`].
+fn reach(links: RowLinks) -> bool {
+    links.admits(LINK)
+}
+
 /// The faces the tests tell: the places below this one.
 const FACES: usize = 4;
 
@@ -231,7 +236,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
     let next = |from: &mut usize, wanted: &dyn Fn(ToldTable) -> bool| {
         tables.next_declared::<Said<'_>>(
             from,
-            LINK,
+            reach,
             Telling::AsMade,
             |table, _| wanted(table),
             &mut None,
@@ -952,7 +957,7 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         let mut said = None;
         while let Some(row) = tables.next_declared::<Said<'_>>(
             &mut from,
-            LINK,
+            reach,
             Telling::AsMade,
             |_, _| true,
             &mut said,
@@ -1042,12 +1047,12 @@ fn a_walk_writes_what_it_tells_into_the_writers_place() {
     let mut from = 0;
     let mut said = Some(stale);
     assert_eq!(
-        tables.next_declared(&mut from, LINK, Telling::AsMade, |_, _| true, &mut said),
+        tables.next_declared(&mut from, reach, Telling::AsMade, |_, _| true, &mut said),
         Some(DeclaredRow::of(key.handle))
     );
     assert_eq!(said, Some(Said::Keyexpr(key.id, "demo/slot")));
     assert_eq!(
-        tables.next_declared::<Said<'_>>(&mut from, LINK, Telling::AsMade, |_, _| true, &mut said),
+        tables.next_declared::<Said<'_>>(&mut from, reach, Telling::AsMade, |_, _| true, &mut said),
         None,
         "the entity went"
     );
@@ -1174,10 +1179,8 @@ fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
     }
     assert_eq!(tables.told.owed, 0..usize::MAX, "CONTROL");
     let first = subscribe(&mut tables, "demo/marks/a");
-    let place = |row: &Declared<kind::Subscriber>| {
-        let (table, place, _) = told_slot(sub_row(row)).expect("a told row");
-        places_before(table).saturating_add(place)
-    };
+    let place =
+        |row: &Declared<kind::Subscriber>| Tables::told_place(sub_row(row)).expect("a told row");
     let at = place(&first);
     assert_eq!(
         tables.told.owed,
@@ -1351,3 +1354,79 @@ fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
 // A standing entity's origin and completeness changed in place, as each face is owed them.
 #[cfg(feature = "entity-change")]
 mod entity_change;
+
+/// A face is told the entities one kind after another whatever order they were declared in: every
+/// subscriber, then every queryable, then every token, as zenoh-pico pushes them to a new peer, and
+/// a walk stopped past a kind's last row goes on at the next kind's first, each row handed once.
+/// The CONTROL is the slot order the kinds were declared in, which mixes them. Turned red by a step
+/// of `next_declared` that reads no `entity_pass` (the slot order), by a `told_place` other than
+/// the place the walk moves past, or by an `owe_row` span that leaves a later kind's row out.
+#[test]
+fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_the_next() {
+    let mut tables = faces_up();
+    let token = tables
+        .declare_token("demo/kinds/t", KeyForm::default())
+        .expect("a token");
+    let token = DeclaredRow::of(token.handle);
+    owe(&mut tables, token);
+    let queryable = |tables: &mut Tables, key: &str| {
+        let declared = tables
+            .declare_queryable(key, Locality::Any, false, KeyForm::default(), 0)
+            .expect("a queryable");
+        let row = DeclaredRow::of(declared.handle);
+        owe(tables, row);
+        row
+    };
+    let first_queryable = queryable(&mut tables, "demo/kinds/q1");
+    let first_sub = sub_row(&subscribe(&mut tables, "demo/kinds/s1"));
+    let second_queryable = queryable(&mut tables, "demo/kinds/q2");
+    let second_sub = sub_row(&subscribe(&mut tables, "demo/kinds/s2"));
+    let declared = [
+        token,
+        first_queryable,
+        first_sub,
+        second_queryable,
+        second_sub,
+    ];
+    let slots = declared.map(|row| RawHandle::from_bits(row.row).expect("a handle").place());
+    assert!(
+        slots.windows(2).all(|pair| pair[0] < pair[1]),
+        "CONTROL: the kinds lie mixed in the slots, in the order declared: {slots:?}"
+    );
+    let told = [
+        first_sub,
+        second_sub,
+        first_queryable,
+        second_queryable,
+        token,
+    ];
+    let mut from = 0;
+    let mut walked = std::vec::Vec::new();
+    while let Some(row) =
+        tables.next_declared::<Said<'_>>(&mut from, reach, Telling::AsMade, |_, _| true, &mut None)
+    {
+        assert_eq!(Tables::told_place(row), Some(from - 1), "{row:?}");
+        walked.push(row);
+        assert!(walked.len() < 64, "a walk that does not end");
+    }
+    assert_eq!(walked, told, "subscribers, then queryables, then the token");
+    for (stopped_past, next) in [(second_sub, first_queryable), (second_queryable, token)] {
+        let mut from = Tables::told_place(stopped_past).expect("a place") + 1;
+        assert_eq!(
+            tables.next_declared::<Said<'_>>(
+                &mut from,
+                reach,
+                Telling::AsMade,
+                |_, _| true,
+                &mut None
+            ),
+            Some(next),
+            "a walk stopped past {stopped_past:?} goes on at {next:?}"
+        );
+    }
+    assert_eq!(
+        tell_all(&mut tables, 0),
+        told.map(Owed::Declared),
+        "a face that came up is owed them in the same order"
+    );
+}

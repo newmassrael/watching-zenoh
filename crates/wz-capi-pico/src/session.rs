@@ -1213,6 +1213,31 @@ pub(crate) type Engine = wz_capi_coop::Session<PicoLinks, SessionClockOf, Callba
 /// The cooperative engine lies in its session's arena, counted there by its holders.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 
+/// A holder of the engine that keeps it standing no longer than its session's other holders do:
+/// what an entity's block holds of its session ([`crate::entity_handle::EntityHandle`]).
+pub(crate) type EngineWeak = wz_capi_coop::EngineWeak<Engine>;
+
+/// What lies in the session's own places reaches its engine by, counting nothing
+/// (`wz_own::Under`): the engine's last holder retires each such child before the engine goes
+/// (`wz_own::RetiresFirst`, `crate::session_places::PicoPlaces`'s orphans), so the place keeps
+/// no cycle with the engine that would hold it for ever.
+pub(crate) type EngineUnder = wz_own::Under<Engine>;
+
+/// The reach a child of `engine`'s session's own places holds the engine by.
+///
+/// # Safety
+/// What holds the reach, and every copy of it, lies in the session's own places and is retired by
+/// the engine's last holder before the engine goes, or before it by its owner: invariant I12 of
+/// docs/design/own-kernel.md.
+#[cfg(any(
+    feature = "advanced",
+    all(test, feature = "peer", feature = "query", feature = "link-tcp")
+))]
+pub(crate) unsafe fn under(engine: &EngineHold) -> EngineUnder {
+    // SAFETY: the caller's: the engine is live, read shared alone, and outlives the holders.
+    unsafe { wz_own::Under::of(EngineHold::address(engine)) }
+}
+
 /// A write filter's row of the engine, lent under one hold of its session
 /// (`wz_capi_coop::Session::change_write_filter`).
 #[cfg(feature = "publisher-settings")]
@@ -7266,7 +7291,8 @@ pub unsafe extern "C" fn z_session_is_closed(zs: *const z_loaned_session_t) -> b
     })
 }
 
-/// Borrow a publisher's keyexpr (pico `z_publisher_keyexpr`).
+/// Borrow a publisher's keyexpr (pico `z_publisher_keyexpr`): null once its session is gone, whose
+/// engine kept the key in the publisher's row.
 ///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher.
@@ -7276,9 +7302,9 @@ pub unsafe extern "C" fn z_publisher_keyexpr(
 ) -> *const crate::abi::z_loaned_keyexpr_t {
     crate::ffi::guard_val(|| {
         // SAFETY: the caller's: a null or live loaned publisher.
-        match unsafe { crate::pubsub::publisher_at(publisher.cast()) } {
-            Some(handle) => handle.loaned_keyexpr(),
-            None => core::ptr::null(),
+        match unsafe { crate::pubsub::publisher_on(publisher) } {
+            Ok(on) => on.loaned_keyexpr(),
+            Err(_) => core::ptr::null(),
         }
     })
 }
@@ -7294,7 +7320,9 @@ pub unsafe extern "C" fn z_publisher_id(
 ) -> crate::entity::z_entity_global_id_t {
     // SAFETY: the caller's: a null or live loaned publisher.
     entity_id_of(
-        unsafe { crate::pubsub::publisher_at(publisher.cast()) }.map(|handle| handle.global_id()),
+        unsafe { crate::pubsub::publisher_on(publisher) }
+            .ok()
+            .map(|on| on.global_id()),
     )
 }
 
@@ -7327,7 +7355,7 @@ pub unsafe extern "C" fn z_querier_id(
 ) -> crate::entity::z_entity_global_id_t {
     // SAFETY: the caller's: a null or live loaned querier.
     entity_id_of(
-        unsafe { crate::querier::querier_at(querier.cast()) }.map(|handle| handle.global_id()),
+        unsafe { crate::querier::querier_at(querier.cast()) }.and_then(|handle| handle.global_id()),
     )
 }
 
@@ -7379,9 +7407,9 @@ unsafe fn row_entity_id(loaned: *const c_void) -> crate::entity::z_entity_global
     entity_id_of(
         // SAFETY: the caller's.
         unsafe { crate::entity_handle::entity_of(loaned) }.and_then(|handle| {
-            let engine = handle.engine();
-            let eid = wz_capi_port::SessionApi::entity_id_of(&**engine, handle.row())?;
-            Some((wz_capi_port::SessionApi::zid(&**engine), eid))
+            let engine = handle.engine()?;
+            let eid = wz_capi_port::SessionApi::entity_id_of(&*engine, handle.row())?;
+            Some((wz_capi_port::SessionApi::zid(&*engine), eid))
         }),
     )
 }

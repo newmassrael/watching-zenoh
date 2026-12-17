@@ -37,7 +37,8 @@ pub(crate) fn result_of(told: Result<usize, wz_capi_port::RedeclareRefusal>) -> 
 
 /// Tell the peers the declaration of the entity whose block `loaned` is again: one body for the
 /// three kinds, each block holding the entity's handle (`crate::entity_handle::EntityHandle`).
-/// `Z_ERR_NULL` for a null block, or one whose entity was undeclared through its handle.
+/// `Z_ERR_NULL` for a null block, or one whose entity was undeclared through its handle, and
+/// `Z_ERR_SESSION_CLOSED` for one whose session is gone.
 ///
 /// # Safety
 /// `loaned` is null or a live loaned subscriber, queryable or liveliness token of this library.
@@ -47,8 +48,11 @@ unsafe fn redeclare_entity(loaned: *const core::ffi::c_void) -> ZResult {
     let Some(handle) = (unsafe { crate::entity_handle::entity_of(loaned) }) else {
         return Z_ERR_NULL;
     };
+    let Some(engine) = handle.engine() else {
+        return crate::result::Z_ERR_SESSION_CLOSED;
+    };
     result_of(wz_capi_port::SessionApi::redeclare_entity(
-        &**handle.engine(),
+        &*engine,
         handle.row(),
     ))
 }

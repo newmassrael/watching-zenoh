@@ -39,7 +39,7 @@ named only as a build-dependency.
 
 | rank | layer | kind | members |
 |---:|---|---|---|
-| 0 | `sys` | runtime-free | `lwip-sys`, `freertos-sys`, `zephyr-sys`, `zenoh-pico-sys`, `wz-host-sync`, `wz-dgram-dest`, `wz-link-cause` |
+| 0 | `sys` | runtime-free | `lwip-sys`, `freertos-sys`, `zephyr-sys`, `zenoh-pico-sys`, `wz-host-sync`, `wz-dgram-dest`, `wz-link-cause`, `wz-own` |
 | 1 | `provider` | runtime-free | `wz-msvc-runtime`, `wz-cdylib-runtime` |
 | 2 | `foundation` | runtime-free | `wz-codecs`, `wz-keyexpr-match`, `wz-runtime-core`, `wz-abi-stamp`, `wz-heap`, `wz-command-seal`, `wz-quic`, `wz-switchboard-schema`, `wz-workload`, `wz-tls-pem`, `wz-plugin-abi`, `wz-volume-abi`, `wz-platform`, `zenoh-result` |
 | 3 | `core` | runtime-free | `wz-session-core` |
