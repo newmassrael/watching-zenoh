@@ -110,6 +110,9 @@ wz-tls-record = { path = "../wz-tls-record", features = ["fixtures"] }
 #
 # A dev-dependency for the reason `wz-capture`'s says: the command line READS a
 # Final off the wire and never builds one.
+#
+# `declare-subscriber`: the fixture's subscriber and its reply are written by the session's
+# one writer (`lent_control::LentDeclaration`), whose kinds are a build's planes.
 [dev-dependencies.wz-session-core]
 path = "../wz-session-core"
-features = ["declare-final"]
+features = ["declare-final", "declare-subscriber"]

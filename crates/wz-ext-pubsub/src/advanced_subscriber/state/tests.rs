@@ -20,6 +20,17 @@ use wz_session_core::sample::SourceInfo;
 #[cfg(feature = "advanced-recovery")]
 const NOW: u64 = 1_000;
 
+/// The job outlet of a machine written in place with no host of its jobs: it takes none.
+#[cfg(feature = "engine-host")]
+fn no_jobs() -> HostOut {
+    /// Takes no job.
+    unsafe fn refuse(_at: *const (), _job: JobOut) -> bool {
+        false
+    }
+    // SAFETY: `refuse` reads nothing.
+    unsafe { HostOut::new(core::ptr::null(), refuse) }
+}
+
 /// The [`Miss`] a source of `zid`/`eid` reports for `nb` skipped samples.
 #[cfg(feature = "advanced-recovery")]
 fn miss_of(zid: &[u8], eid: u32, nb: u32) -> Miss {
@@ -264,6 +275,7 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
                 held,
                 overflow: Overflow::EvictOldest,
             },
+            no_jobs(),
             true,
             1,
             usize::MAX,
@@ -272,7 +284,7 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
         )
     };
     // A state written in its place hands nothing on itself until a callback is set.
-    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+    state.on_sample = OnSample::boxed_mut(owned_samples(Box::new(move |s: Sample| {
         d.lock().unwrap().push(s.payload[0])
     })));
     // A reply of the history get, which asks nothing of its source.
@@ -1505,7 +1517,7 @@ fn a_boxed_closure_is_called_through_the_lent_form_and_dropped_once() {
     let calls = std::sync::Arc::new(AtomicUsize::new(0));
     let guard = Dropped(std::sync::Arc::clone(&dropped));
     let counted = std::sync::Arc::clone(&calls);
-    let mut on_sample = OnSample::boxed(Box::new(move |_: Delivery<'_>| {
+    let on_sample = OnSample::boxed(Box::new(move |_: Delivery<'_>| {
         let _kept = &guard;
         counted.fetch_add(1, Ordering::SeqCst);
     }));
@@ -1567,76 +1579,74 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
     );
 }
 
-/// The one drain of a source's held records goes least key first, hands on each record that goes
-/// past the last delivered and lets the others go unseen, and leaves none of the source's held and
-/// another source's untouched. Turned red by a drain that skips the least key, hands on a record
-/// at or before the last delivered, or leaves one held.
+/// The one drain of a source's held records goes least key first, takes out each record that
+/// goes past the last delivered, with the hole before it, and lets the others go unseen, and leaves
+/// none of the source's held and another source's untouched. Turned red by a drain that skips the
+/// least key, takes out a record at or before the last delivered, or leaves one held (`next_of`).
 #[cfg(feature = "advanced-recovery")]
 #[test]
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut span = PendingSpan::empty();
     let mut share = CacheTable::none();
-    let delivered = Arc::new(Mutex::new(Vec::new()));
-    let d = Arc::clone(&delivered);
-    let mut on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-        d.lock().unwrap().push(s.with_view(|view| view.payload[0]));
-    }));
-    let mut miss_handlers = MissHandlers::default();
     #[cfg(feature = "advanced-history")]
     let mut lost = 0;
     let mut on_job: OnJob = None;
     let source = SourceKey::Sequenced(src(&[0x02], 7));
     let mut drained = source_at(Some(4));
-    // The outlet borrows the callback for this block alone, which then reads what it was handed.
-    {
-        // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back, which the
-        // share and the span outlive.
-        let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut span)), &mut share) };
-        let mut out = Outlet {
-            held,
-            overflow: Overflow::EvictOldest,
-            on_sample: &mut on_sample,
-            miss_handlers: &mut miss_handlers,
-            #[cfg(feature = "engine-host")]
-            host: None,
-            #[cfg(feature = "advanced-history")]
-            lost: &mut lost,
-            source_jobs: false,
-            on_job: &mut on_job,
+    // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back, which the share
+    // and the span outlive.
+    let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut span)), &mut share) };
+    let mut out = Outlet {
+        held,
+        overflow: Overflow::EvictOldest,
+        #[cfg(feature = "engine-host")]
+        host: None,
+        #[cfg(feature = "advanced-history")]
+        lost: &mut lost,
+        source_jobs: false,
+        on_job: &mut on_job,
+    };
+    let mut other = Chain::default();
+    for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {
+        let mut sample = Sample::new_put("demo/data", vec![sn as u8]);
+        sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
+        let chain = if in_drained {
+            &mut drained.held
+        } else {
+            &mut other
         };
-        let mut other = Chain::default();
-        for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {
-            let mut sample = Sample::new_put("demo/data", vec![sn as u8]);
-            sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
-            let chain = if in_drained {
-                &mut drained.held
-            } else {
-                &mut other
-            };
-            assert!(
-                out.hold(
-                    chain,
-                    Order::Sn,
-                    &Delivery(&WalkedSample::of(&sample.record()))
-                ),
-                "the span has chunks free"
-            );
-        }
-        out.drain(&source, &mut drained);
-        assert_eq!(drained.held.len(), 0, "nothing of the source is left held");
-        assert_eq!(
-            drained.last_delivered,
-            Some(7),
-            "the last handed on is the last delivered"
+        assert!(
+            out.hold(
+                chain,
+                Order::Sn,
+                &Delivery(&WalkedSample::of(&sample.record()))
+            ),
+            "the span has chunks free"
         );
-        assert_eq!(other.len(), 1, "another source's record stays");
-        assert!(out.first(&other, Order::Sn).is_some());
+    }
+    let mut held = held.expect("the test's hold-back");
+    let (mut handed, mut holes) = (Vec::new(), Vec::new());
+    let mut how = How::All;
+    while let Some(Out { miss, kept }) = next_of(&mut held, &source, &mut drained, &mut how) {
+        holes.push(miss.map(|miss| miss.nb()));
+        let runs = held.read(&kept).expect("the record");
+        handed.push(Delivery(&runs.sample()).with_view(|view| view.payload[0]));
+        held.let_go(kept);
     }
     assert_eq!(
-        *delivered.lock().unwrap(),
+        handed,
         [5, 7],
         "least key first; the one at or before the last delivered went unseen"
     );
+    assert_eq!(holes, [None, Some(1)], "6 is the hole before 7");
+    assert_eq!(drained.held.len(), 0, "nothing of the source is left held");
+    assert_eq!(
+        drained.last_delivered,
+        Some(7),
+        "the last handed on is the last delivered"
+    );
+    assert_eq!(other.len(), 1, "another source's record stays");
+    assert!(held.chain_first(&other, Order::Sn).is_some());
 }
 
 /// Two sequenced sources whose samples arrive interleaved, each with a hole, and a timestamped one
@@ -1827,6 +1837,7 @@ unsafe fn over_lent<'p>(
         State::write_in(
             place,
             HoldIn { held, overflow },
+            no_jobs(),
             true,
             0,
             usize::MAX,
@@ -1834,7 +1845,7 @@ unsafe fn over_lent<'p>(
             crate::advanced_contract::AdvancedContract::default(),
         )
     };
-    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+    state.on_sample = OnSample::boxed_mut(owned_samples(Box::new(move |s: Sample| {
         d.lock().unwrap().push(s.source_info.unwrap().sn)
     })));
     state.miss_handlers = recording_miss_handlers(Arc::clone(misses));
@@ -1979,7 +1990,7 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
     };
     let seen = Arc::new(Mutex::new(Vec::new()));
     let into = Arc::clone(&seen);
-    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+    state.on_sample = OnSample::boxed_mut(owned_samples(Box::new(move |s: Sample| {
         into.lock()
             .unwrap()
             .push((s.source_info.unwrap().sn, s.payload.as_slice().to_vec()))
@@ -2005,7 +2016,13 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
         source_info: Some(&one),
         ..ReplyRef::new(1, "demo/data", ReplyKind::Put, &[])
     };
-    let _ = state.handle_recovered_reply(&walked_one, NOW);
+    // As an engine's host walks a reply, each step's run handed on here.
+    let recover = |state: &mut State, reply: &ReplyRef<'_>| {
+        let walked = WalkedSample::of_reply(reply).expect("a put reply");
+        let run = state.admit(Delivery(&walked), false, NOW);
+        let _ = state.run_here(run, Some(Delivery(&walked)));
+    };
+    recover(state, &walked_one);
     assert_eq!(
         sns(),
         [0, 1, 2, 3],
@@ -2025,7 +2042,7 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
         source_info: Some(&four),
         ..ReplyRef::new(4, "demo/data", ReplyKind::Put, &[])
     };
-    let _ = state.handle_recovered_reply(&walked_four, NOW);
+    recover(state, &walked_four);
     assert_eq!(
         seen.lock().unwrap().last(),
         Some(&(4, b"\x04four".to_vec())),
@@ -2065,7 +2082,7 @@ fn a_timestamped_sample_a_full_ring_refuses_is_counted_lost() {
     };
     let times = Arc::new(Mutex::new(Vec::new()));
     let t = Arc::clone(&times);
-    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+    state.on_sample = OnSample::boxed_mut(owned_samples(Box::new(move |s: Sample| {
         t.lock()
             .unwrap()
             .push(s.timestamp.expect("a timestamped sample").time)

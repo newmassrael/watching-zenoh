@@ -983,7 +983,7 @@ pub(crate) use chain::ChainAdmission;
         feature = "session-unicast"
     )
 ))]
-pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmission<'a, 'a> {
+pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmission<'a> {
     ChainAdmission::new(rules, ExtCarrier::Transport(mid))
 }
 

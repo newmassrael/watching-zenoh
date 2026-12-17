@@ -1823,9 +1823,8 @@ impl<'f> ResponseExts<'f> {
 }
 
 /// A Request as its reader read it: the codec's view, which keeps the entries its dispatch reads
-/// of the Request's own chain (`target`, `qos`, `ts_stack`), and, where the session tier is
-/// compiled, the entries its dispatch reads of its Query's chain, kept by the reader's hook from
-/// the read's one decode (`RequestExts`), so the dispatch walks no chain again.
+/// of the Request's own chain (`target`, `qos`, `ts_stack`) and of its Query's (`source_info`,
+/// `value`, `attachment`) from the read's one decode, so the dispatch walks no chain again.
 #[cfg(feature = "codec-request")]
 #[derive(Debug, Default)]
 pub struct RequestRead<'f> {
@@ -1834,73 +1833,6 @@ pub struct RequestRead<'f> {
     /// The bytes the record occupies where its frame lies, as its reader read them: what a reader
     /// that dispatches the Request later keeps (`lend_kept_request`).
     pub(crate) wire: &'f [u8],
-    /// What the dispatch reads of its Query's chain.
-    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
-    pub(crate) exts: RequestExts<'f>,
-}
-
-/// The extensions of a Request's Query its dispatch reads, each the LAST entry of its identity in
-/// the Query's chain, as [`crate::ext_view::last_of_each_in`] picks it out of a walk of the chain:
-/// the attachment, the source info and the value. The Query's document states no admission, so
-/// its view keeps none of them and the reader's hook does (`query`'s `in_place` reads them). A
-/// build that reads no Query reads its body past by its framing and keeps nothing of it.
-#[cfg(all(feature = "request-query", feature = "storage-profile"))]
-#[derive(Debug, Default)]
-#[cfg_attr(test, derive(PartialEq))]
-pub(crate) struct RequestExts<'f> {
-    /// The attachment entry of the Query's chain.
-    #[cfg(feature = "query-attachment")]
-    pub(crate) attachment: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
-    /// The source-info entry of the Query's chain.
-    #[cfg(feature = "query-source-info")]
-    pub(crate) source_info: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
-    /// The value's entry of the Query's chain, read for its shape (a value of slices takes the
-    /// owned path) whatever the build delivers of it.
-    pub(crate) value: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
-}
-
-// Built for the reader's tests (`request_read`, which a build without `alloc` compiles where its
-// sessions receive) and the dispatch's (`query::in_place`, tested with `alloc`).
-#[cfg(all(
-    test,
-    feature = "request-query",
-    feature = "rx-request",
-    feature = "storage-profile",
-    any(
-        all(
-            feature = "alloc",
-            any(feature = "codec-frame", feature = "query-queryable")
-        ),
-        all(
-            feature = "codec-frame",
-            any(feature = "session-unicast", wz_group_frames)
-        )
-    )
-))]
-impl<'f> RequestExts<'f> {
-    /// The extensions walks of `view`'s Query's chain find after its reading, each the last entry of
-    /// its identity: what the reader keeps, for a test that holds the reader to it or that decodes
-    /// a Request with the codec alone.
-    pub(crate) fn walked(view: &wz_codecs::request::RequestView<'f>) -> Self {
-        use crate::ext_header::body_eid;
-        use crate::ext_view::{last_by_eid_in, walked};
-        let query = match &view.body {
-            wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) => Some(query),
-            _ => None,
-        };
-        let body = || {
-            walked(
-                query.and_then(|query| query.extensions.as_option().map(core::ops::Deref::deref)),
-            )
-        };
-        Self {
-            #[cfg(feature = "query-attachment")]
-            attachment: last_by_eid_in(body(), body_eid::QUERY_ATTACHMENT),
-            #[cfg(feature = "query-source-info")]
-            source_info: last_by_eid_in(body(), body_eid::SOURCE_INFO),
-            value: last_by_eid_in(body(), body_eid::QUERY_VALUE),
-        }
-    }
 }
 
 /// The last attachment entry (of the body's own identity) and the last source-info entry of the
@@ -2296,6 +2228,11 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         handed
     }
 
+    #[cfg(feature = "log")]
+    fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
+        self.each.leave_undecoded(undecoded);
+    }
+
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-multicast",
@@ -2409,6 +2346,11 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
 
     fn read_alone(&mut self, wire: &[u8]) {
         self.each.read_alone(wire);
+    }
+
+    #[cfg(feature = "log")]
+    fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
+        self.each.leave_undecoded(undecoded);
     }
 
     fn admit(
@@ -2534,6 +2476,11 @@ pub(crate) trait EachRecord<'f> {
 
     /// The Push just handed is `wire` ([`Self::asks_known`]).
     fn read_alone(&mut self, _wire: &[u8]) {}
+
+    /// The walk found `undecoded`, a message of a kind the build reads nothing of, and passed
+    /// over it and the rest of the payload, which it then hands as [`WalkedRecord::Skipped`].
+    #[cfg(feature = "log")]
+    fn leave_undecoded(&mut self, _undecoded: crate::dropped::Undecoded) {}
 
     /// Whether the record is kept: what `ask` answers of the session's namespace, which strips the
     /// record's key in place or drops it, and `true` for a consumer with none. Asked only by the

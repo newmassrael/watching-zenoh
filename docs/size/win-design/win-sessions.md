@@ -130,7 +130,7 @@ into the engine moves that round trip, it deletes nothing. The changes untold he
 (each place's `Untold`, ordered by the plane's ring of seats) stay too: a change made while a history is read must be held for after it
 (the held test `a_history_is_one_state_whatever_changes_while_it_is_read`).
 
-**Step 2 of 3 of the CONN replacement (WS-1s): a queue of seats in place of the stamps.** The
+**Step 2 of the CONN replacement (WS-1s): a queue of seats in place of the stamps.** The
 earlier reading ("an epoch ring, about 200 B either way, no structural win") assumed the stamps and
 the walk that orders by them stay beside a ring. They do not: the plane keeps one ring of seats,
 a seat a change, each naming the cell (a face's place, a joined link's place, a member's row) whose
@@ -154,19 +154,28 @@ flags: 32 to 40 B (+8). So no build grows: one cell, the least a build holds, is
 cell more is 8 B less or better. On a 64-bit host `Order` is 48 B (+16) and a face cell at least
 8 B less, so a host build of one face would be +8 B; the ship image (an x64 host) reads that.
 
-**Step 3 of 3 of the CONN replacement (WS-1o): the order's marks in one word.** The ring's
+**Step 3 of the CONN replacement (WS-1o): the order's marks in one word.** The ring's
 fields lie flat in `Order` (no `SeatQueue` of its own, whose pointer and three counts padded to
 a word more), and its three flags (`owed`, `telling`, the heap's cells) share one 32-bit word
 with the count of histories read (`Marks`: the flags in the top bits, the count, at most 2^29 - 1
-and held there as the word's count was at its most, below them). `Order` is then the pointer, four
-32-bit words and its two 64-bit counts: 40 B on either width (the test
-`an_order_takes_its_counts_and_no_padding`). Against the stamps' `Order` (32 B): +8 B once a
-plane, and each cell 8 B less or better, so a build of one cell is 0 B and of more cells less, on a
-32-bit target and on a 64-bit host alike: the replacement grows no build's RAM.
-**Why at most zenoh-pico's.** zenoh-pico's watchers are a list the transport calls at the change
-plus a door each to declare, undeclare and drop them. After WS-1 a program's listeners are one list
-too, the rows the plane tells, and the doors write into it; the hub that watched the plane as one of
-its sinks, kept a second table and fanned each row out again is gone.
+and held there as the word's count was at its most, below them).
+
+**Step 4 of the CONN replacement (WS-1f): the fold.** Measured, step 3 moved its RAM into code
+(api +370, ship +345 against step 2): each arrival's and departure's hold of the ring was copied
+into every site that holds one, and the ship image, built for speed, copies each listener row's
+call into every row of the hand-out's walk and again into a declare's history. The hold of a
+change (`Order::hold`) and a row's call (`ListenerGate::tell`) are each one body out of line.
+The count of faces refused for places their departures held (`Order::refused_held`,
+`FacePlane::refused_for_untold`, `refusals_held`, `FaceReports::refused_for_untold` and its
+forwards, `SessionState::note_refused_for_untold`, and the walk of every place each refusal ran to
+feed it, `Telling::full_for_untold`) is withdrawn: nothing read it outside its tests and no preset
+counts it. The refusal itself stays, observed by its outcome
+(`a_place_owing_a_departure_refuses_a_face_until_it_is_told`). `Order` is then the pointer,
+four 32-bit words and the count of the changes taken: 32 B on either width, the stamps' `Order`
+(the test `an_order_takes_its_counts_and_no_padding`). So a plane is 0 B and each cell 8 B less
+or better, on a 32-bit target and on a 64-bit host alike.
+
+
 
 **RAM.** The listeners lie in the plane's place in the session's region; the hub's array of kept
 listeners, its table and its watch go. The unit test above states both.

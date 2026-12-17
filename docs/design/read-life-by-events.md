@@ -38,6 +38,38 @@ The bodies of those two parts, by the symbol sizes of the api image built at `2c
 `Session::pump` (4,546) and `Session::link_wait` (2,949) are the pass and its wait, which zenoh-pico has as
 well (its read task and its socket wait); they stay, and are not counted here.
 
+### 1.1 The L0 reading
+
+The explain reading of `pico-api-coop-nostd` with the bodies of section 6, wz at L1's tip `ebc1d8824f`
+against the zenoh-pico reference `8a5b922d52b4` **L**:
+
+| wz body | bytes | zenoh-pico body | bytes |
+|---|---:|---|---:|
+| `Session::session_turn` | 5,025 | `_zp_unicast_read_task_fn` | 1,712 |
+| `SessionState::look` | 5,002 | `_zp_unicast_lease_task_fn` | 726 |
+| `Session::pump` | 4,758 | `_z_socket_wait_readable` | 396 |
+| `Session::look` | 1,874 | `_z_unicast_process_messages` | 334 |
+| `Session::row_turn` | 1,796 | `_zp_unicast_read` | 285 |
+| | | `_z_unicast_client_read` | 264 |
+| sum | 18,455 | sum | 3,717 |
+
+`Session::walk` is inlined into `row_turn` (the explain's one `walk` body is another crate's). Of
+zenoh-pico's read task, `src/transport/unicast/read.c` holds 1,300 B and `transport.h`, `executor.h` and
+`iobuf.h` the rest. Its largest lines are the wait over its peers' sockets, 80 B
+(`src/transport/unicast/read.c` @ `_z_socket_wait_iter_t iter = {`), three makes of a peer's flow buffer,
+55 B each (`src/transport/unicast/read.c` @ `peer->flow_buff = _z_zbuf_make(`), and the let-go of a peer
+whose read failed, 40 B (`src/transport/unicast/read.c` @ `_z_connectivity_peer_disconnected(`). No
+line of it, nor of the lease task, looks at a link that brought nothing.
+
+The cells this replacement moves, per case on the api image:
+
+| cell | wz now | zenoh-pico | target after L4 |
+|---|---:|---|---:|
+| the look (`Session::look`, `SessionState::look`) | 6,876 | none | 0 as bodies; the carry stays |
+| the session's own turn (`session_turn`) | 5,025 | none (the lease task, 726) | the entries and marks that replace it, at most 1,000 |
+| the pass (`pump`, `row_turn`) | 6,554 | read task and its calls, 2,991 | unchanged here; the pass is the read turn's other steps |
+
+
 ## 2. The contract
 
 A link's life is told an input only where the input happens, and the read looks at no life:
@@ -50,8 +82,8 @@ A link's life is told an input only where the input happens, and the read looks 
    keep-alive, a handshake's or a dial's bound, a redial's pace) is a timer entry of the row. The pass serves
    the entries that came and carries `LinkInput::Tick` for each. A row whose entry did not come is not
    looked at.
-3. **A program's ask at its call.** The open carries `LinkInput::Open` itself (today `LookOf::Open` through
-   the look). A close, or anything else the program asks of a link, is a word on the row that the next pass
+3. **A program's ask at its call.** The open's input is read off the life: a life at `Idle` while the open
+   is not over is owed `LinkInput::Open`, as a group's life reads it (L3). A close, or anything else the program asks of a link, is a word on the row that the next pass
    carries, as the room word is.
 4. **The session's own work as entries and marks.** The carry sets a mark where it leaves work for the session:
    the tokens of a lost link to retract, the gets it ended, the matching to tell, the endpoints owed a dial.
@@ -79,24 +111,38 @@ Each step deletes what it names, lands alone, and is measured on the api image b
 | L0 | explain reading of the bodies of section 1 on both sides (section 6) | - | - |
 | L1 | the loss carried at the step | the look after the step and its due armed at once | a batch whose last message is the peer's Close is answered as a loss by the same read; a pass over a silent link that is up takes the session's lock zero times |
 | L2 | the life's due an entry of the row | the look at the life's due in `row_turn` and its first look | a lease that expires is carried by the pass its entry came in, and a pass before it carries nothing |
-| L3 | the open carries its own input | `LookOf`, `LinkTurn`, `face_look`, `look_input`, `begin_look`, `step_look` | the open's first dial and its refusal codes, as the existing open tests read them |
-| L4 | the session's own work split into marks and entries | `session_turn`, the per-pass `tell_found` | a lost link's tokens retracted and its gets ended in the pass that carried the loss; an accept made by the listen row's step |
+| L3 | the open's input read off the life, as a group's is: a life at `Idle` while the open is not over is owed the open | `LookOf`, `face_look` (`LinkTurn`, `begin_look` and `step_look` went before L1; `look_input` stays, the one read of a face's and a group's input) | a look after an open that left the life at `Idle` opens nothing; the open's first dial and its refusal codes, as the existing open tests read them |
+| L4 | the session's own work split into marks and entries, in four parts: (a) a port's wait entry names its row and the pass asks the ports its waits found off those waits; (b) a dial's answer is its face row's own entry; (c) with nothing left to tell, the pass tells no wait; (d) the session's bookkeeping, seat calls, ticker, besides, gossip and router are reached by the `SessionDue` entry and the marks the carry sets, in one out-of-line body | (a) `LinkSupervisor::seen`, the port's ready mark and its walk of the ports; (b) `look_at_answered_dials` and its walk of the faces; (c) the per-pass `tell_found`; (d) `session_turn` and the double wiring `SessionServed` to `SeatCalls` | (a) a port the pass's wait found is asked off it, and a port not found is not; (d) a lost link's tokens retracted and its gets ended in the pass that carried the loss |
+| L5 | WW-R2's rest, folded into this replacement: the look's lock order in `row_site` and the placing a look owes | `Session::owe_placing` (62 B), `FaceSite::empty_or_next` (inlined) | named when the step is designed |
 
 ## 5. The estimate
 
--6,000 to -11,000 B on the api image **R**: the deleted bodies of section 1 less the entries, marks and calls
-that replace them. It is `win-wire.md` WW-R1's -5,000 to -7,500 with the session's own turn added. It is
-read from symbol sizes, so it is an upper bound until L0's reading and each step's measurement.
+Two readings, which differ, and the step is judged on the image:
+
+| reading | L1 to L4 | why |
+|---|---:|---|
+| the `read_pass` cell | -9,000 to -11,000 B | the cell counts `session_turn` whole, so the accept (2,555 B) and the ticker (1,396 B) it inlines leave the cell when they leave `session_turn` |
+| the api image | not read yet, far less than the cell | the accept and the ticker move to cells of their own and stay; what goes is the look's bodies (L1 to L3) and the session's wiring (L4: about 560 B of `session_turn`'s own, `seen`'s 281 B, the ready mark); each step's measurement reads it |
+
+The accept (`accept_at` 1,234 B against zenoh-pico's `_z_tcp_accept`, accept task and `_z_unicast_handshake_listen`)
+and the ticker (1,396 B) are cells of their own, with lanes of their own, not this replacement's.
+
+After L4 the `read_pass` cell still holds `pump` (4,544 B: the pass on the kept set 874 B, `walk_rows`'s
+`next_declared` 884 B, the kept set's `keep` 391 B) and `Session::look` (`look_input` 1,389 B, the carry).
+The next replacement's candidates: the kept set, which a pass whose wait names its rows' entries
+(as L4 (a) names the ports') no longer needs to hold apart from the walk; and the look's body, which
+L1 to L3 left as the one carry of a face's input, against zenoh-pico's `_z_unicast_process_messages`.
+Each step's measurement is the register row's (`deploy/size-steps/register/l3-W1.toml`).
 
 ## 6. The measurement asked for (L0)
 
-The explain reading of `pico-api-coop-nostd` with `--bodies` **M**:
+The explain reading of `pico-api-coop-nostd` with `--bodies`, read in section 1.1 **L**:
 
 - wz: `Session<.*>::(look|face_look|row_turn|row_step|walk|session_turn|serve_session|pump|link_wait)$|SessionState<.*>::look|DirectFace<.*>::(begin_look|step_look)`
 - zenoh-pico: `_zp_unicast_read_task_fn|_zp_unicast_read$|_zp_unicast_lease_task_fn|_z_unicast_process_messages|_z_unicast_recv_t_msg|_z_link_recv_t_msg|_z_socket_wait_readable`
 
 ## 7. What this note does not claim
 
-It claims no figure past section 5 until L0 is read. It does not change the life machine's transitions or
+It claims no figure past sections 1.1 and 5 before each step is measured. It does not change the life machine's transitions or
 their effects (bring-up, loss, let-go), which stay bounded in the handshake and close jobs. It does not take
 the read turn's other steps (`win-wire.md` section 10 lists their owner).

@@ -23,6 +23,7 @@ use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
 use crate::bounded::{Storage, ZeroEmpty};
+use crate::dropped::DroppedLog;
 use crate::limits::SessionLimits;
 use crate::link_life::{FaceLife, LinkRole, LinkTimes, UnicastLink};
 use crate::peer_tables::PeerTables;
@@ -44,6 +45,9 @@ pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
     /// liveliness subscribers: they stay in `peer` until each `Delete` is taken, or until the
     /// face goes.
     pub retracting: bool,
+    /// What the session dropped of what the face's peer sent since its link came up, as its log is
+    /// told of it: nothing in a build that writes no log.
+    pub dropped: DroppedLog,
 }
 
 impl<P: Storage, R: Default> FaceRow<P, R> {
@@ -63,12 +67,14 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
                 peer: _,
                 replies: _,
                 retracting: _,
+                dropped: _,
             } = row;
         };
         // SAFETY: the caller's contract; each column is written once through a pointer to it.
         unsafe {
             addr_of_mut!((*at).replies).write(R::default());
             addr_of_mut!((*at).retracting).write(false);
+            addr_of_mut!((*at).dropped).write(DroppedLog::default());
         }
     }
 
@@ -103,6 +109,7 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
     pub fn give_back(&mut self) {
         self.peer.forget_peer();
         self.retracting = false;
+        self.dropped = DroppedLog::default();
     }
 }
 
