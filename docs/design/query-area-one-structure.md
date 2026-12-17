@@ -312,8 +312,10 @@ the session made as the query arrived (`Session::accepts`, the row's `ANY_KEY`),
 `z_query_accepts_replies` reads it, as zenoh-pico reads `_anyke`. Deleted: the door's second
 parse (`parameters_has_anyke` in `lent_query.rs`).
 
-**Q5d, one projection.** The lent query's projection and the owned one's are one body over the
-parts both read. Read line by line before its commit; its estimate stands until then.
+**Q5d, one projection, withdrawn:** no image links the owned projection (the pico ABI's sessions
+read only what the session lends), so one body over the two deletes nothing an image holds; the
+register row gives the receipts. What was written of it: the lent query's projection and the
+owned one's are one body over the parts both read. Read line by line before its commit; its estimate stands until then.
 
 | step | target | estimate |
 |---|---|---:|
