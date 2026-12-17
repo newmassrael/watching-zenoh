@@ -79,15 +79,19 @@ impl Besides {
         let Self::Dialled { settled, up } = self else {
             return false;
         };
-        let reached = (0..dials)
-            .filter(|&row| {
-                row != usize::from(settled)
-                    && up
-                        .get(row / 8)
-                        .is_some_and(|bits| bits & 1 << (row % 8) != 0)
+        // A byte of rows at a time: the rows below `dials` but the settled one are owed a face, and
+        // one owed whose bit is clear is short; a row past the bits can never be counted up.
+        let settled = usize::from(settled);
+        let owed_past = dials > up.len().wrapping_mul(8);
+        owed_past
+            || up.iter().enumerate().any(|(at, &bits)| {
+                let owed = dials.saturating_sub(at.wrapping_mul(8)).min(8);
+                let mut want = (1u16 << owed).wrapping_sub(1) as u8;
+                if settled / 8 == at {
+                    want &= !(1 << (settled % 8));
+                }
+                bits & want != want
             })
-            .count();
-        reached < dials.saturating_sub(1)
     }
 
     pub(super) fn at_open(set: DialSet, dials: usize) -> Self {
