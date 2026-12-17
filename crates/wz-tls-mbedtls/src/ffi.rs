@@ -235,19 +235,3 @@ locked_calls! {
         slen: usize,
     ) -> c_int;
 }
-
-// The one call outside the lock: it reads and writes only its arguments and the stack, and
-// allocates nothing, so no other call can overlap with anything of it. The core's handshake
-// hashes through it, and a cookie is then not held behind another link's handshake.
-#[cfg(feature = "vendored")]
-extern "C" {
-    /// SHA-256 over `head` then `tail` into the 32 bytes at `out`: 0, or the library's
-    /// negative error (`csrc/wz_tls.h`).
-    pub fn wz_tls_sha256_two(
-        head: *const u8,
-        head_len: usize,
-        tail: *const u8,
-        tail_len: usize,
-        out: *mut u8,
-    ) -> c_int;
-}
