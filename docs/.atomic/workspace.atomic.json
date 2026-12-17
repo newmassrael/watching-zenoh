@@ -6914,6 +6914,88 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6139": {
+      "decision_summary": "Replacement gen-out step 4 (R1): the features word is made in the build from the declaration, so no generated file is merged.",
+      "changes_bullets": [
+        "New build helper crate wz-decl-build; wz-session-core build.rs writes feature_bits into OUT_DIR and lib.rs includes it; the 19 Cargo.lock files gain the build dependency (host-only, resolver 2).",
+        "Deleted old bodies: the committed feature_bits_generated.rs, wz_config emit_rust_feature_bits with its usage and selftest arms, its bx.toml outputs and derived-merge entry, .gitattributes line, files.md and S3.md rows."
+      ],
+      "verification_bullets": [
+        "wz-decl-build feature_bits 8 and session-core lib feature 8 passed (the byte comparison with the Python output passed before it was deleted); clippy both crates rc0; check wz-node-time rc0; wz_config selftest and check, static gates, logic census rc0.",
+        "Kind: structural replacement gen-out, step 4 first output."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The next step-4 output: per-crate limits; MCU, Zephyr and pinned-library builds run by their lanes."
+      ]
+    },
+    "Round 6140": {
+      "decision_summary": "Repay a main red: the snapshot test spends its idle waits after the Close, so the closing wait ends the leg as the session now answers a peer's Close.",
+      "changes_bullets": [
+        "capi-coop tests::snapshot: sim.spend_idle_waits() after the Close; the leg is asserted ended within one second of the Close (measured 101 ms)."
+      ],
+      "verification_bullets": [
+        "tests::snapshot 12 passed (liveliness-get, get-legs-by-face); clippy capi-coop that form all-targets rc0.",
+        "Kind: defect fix (test red from 7a25095dc1, found by bisect)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Closing does not end early on the link's EOF; ruled as a session defect for the reds lane."
+      ]
+    },
+    "Round 6141": {
+      "decision_summary": "Replacement OL-8d1 design, corrected: the message value OutboundMessage and Outbound stays, as pico's network message; the one send folds the route and the group send's repeated stage.",
+      "changes_bullets": [
+        "put-transport-one-send.md and OL-8d1.toml: deletes are TxRoute::write and push (one body), PushOn, FrameEmit, DispatchPass, dispatch's rewrapping, GroupTx::send_within's repeated fence, deadline, take, wrap and express drain, and send_lent_on's window read."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; documents only.",
+        "Kind: structural replacement OL-8d1, design correction."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "OL-8d1 step 1."
+      ]
+    },
+    "Round 6142": {
+      "decision_summary": "Repay a main red: the MCU dial test holds a dial to its node under either establishment-failure policy, since the default became fin, as pico's dial does.",
+      "changes_bullets": [
+        "session-mcu dial test runs both policy values: close-with-reason keeps its old assertions; fin asserts the dial ended before established and the acceptor neither established nor sent a Close.",
+        "nondefault_test_legs gains the wz-session-mcu dial leg."
+      ],
+      "verification_bullets": [
+        "session-mcu dial tests 6 passed over both branches; clippy session-mcu dial rc0; row_table and nondefault_feature_legs --check rc0; static gates rc0.",
+        "Kind: defect fix (test red from 117cb9bf94, found by bisect), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6143": {
+      "decision_summary": "Repay a main red: the tokio aggregate-subscriber test expects the retraction in the shape the session's retraction-naming policy writes.",
+      "changes_bullets": [
+        "runtime-tokio session tests: the expected bytes come from session.actions().retraction_names(Subscriber, None, ..); the checked id is still the one the declaration was made under."
+      ],
+      "verification_bullets": [
+        "The test failed before at tests.rs:11129 and passes after (1 passed); clippy runtime-tokio all-targets rc0; logic_census, reason_citation, soft_job and deterministic gates rc0.",
+        "Kind: defect fix (test red from d4201d4540 and 1c1ad84102), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
