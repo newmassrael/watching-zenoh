@@ -194,6 +194,9 @@ carries-handshake-sieve = []
 carries-reconnect-pace = []
 # A peer's Close taken as the end of the dials of its endpoint (`link_life::Reconnect`).
 carries-peer-close-final = []
+# A link's keep-alive an interval after its last send (`keep-alive-pace`'s `after-last-send`): the
+# stamp every send writes of the clock, and the judge that reads it (`drive::keepalive_deadlines`).
+carries-keep-alive-after-send = ["transport-keepalive"]
 carries-listen-in-background = []
 carries-accept-pending-close = []
 carries-concurrent-reads = []

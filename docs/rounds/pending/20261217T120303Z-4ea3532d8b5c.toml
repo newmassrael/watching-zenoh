@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Wire legality lane joins main: each wire difference from the zenoh presets is a defect fixed or a named policy whose default is pico.
+'''
+changes = '''
+- 23 commits cherry-picked onto the merge-base with their Change-Ids; peer-lease and its follow-up left out as the same behaviour as main's link-lease; the open_origin test left out (main's open-initial-sn default zero).
+- Conflicts resolved: loss-close test on established_as, ring_lend hand_on through route.emit, coop begin rid from begun.asked, .request() in main's new test.
+'''
+verification = '''
+- session-core 59, 24 and 247 passed in their forms; coop wire_legality, interest_ids, snapshot and liveliness 38 of 40 and tokio keepalive 14 of 15, the reds reproduced on the base; clippy session-core, coop, capi-c, capi-core rc0; static gates rc0.
+- Kind: defect fixes and named policies.
+'''
+carry = '''
+- The open_origin test re-armed under open-initial-sn = zid-hash.
+'''
