@@ -11,8 +11,6 @@
 use std::sync::{Arc, Mutex};
 use wz_session_core::query_sink::AnswerParts;
 
-#[cfg(feature = "replay-cache")]
-use wz_capi_port::SessionApi;
 use wz_capi_port::{QueryRow, QueryableSink, SessionDrive, WireKey};
 #[cfg(feature = "replay-cache")]
 use wz_runtime_coop::ClockSource;
