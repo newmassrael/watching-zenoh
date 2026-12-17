@@ -3273,11 +3273,13 @@ impl ArenaMemory for Recorded {
 }
 
 /// An open refused once its arena has lent every table (an endpoint's text longer than a row,
-/// which the source writes after the lend) lets go of what it was lent whole: the runtime the lend
-/// made in its span and the places it reserved, its tables, then the arena, given back once and
-/// every byte of it. Turned red by a value of the lent tables that keeps the arena past a refusal,
-/// a hold whose drop passes over the runtime (which holds a count of the arena's memory), or one
-/// that gives it back twice.
+/// which the lend writes into its row after its one pass) lets go of what it was lent whole: the
+/// runtime the lend made in its span and the places it reserved, its tables, then the arena, given
+/// back once and every byte of it; where the block holds the tables the refusal comes before any
+/// part is written where the engine is kept, and where they take their memory on use the lend's
+/// hold lets go of the parts written. Turned red by a value of the lent tables that keeps the arena
+/// past a refusal, a refusal that passes over the runtime (which holds a count of the arena's
+/// memory), or one that gives it back twice.
 #[test]
 fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
     use crate::arena::{OpenStorage, PlanFrom};
@@ -3451,10 +3453,11 @@ fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
 }
 
 /// An open refused at its last refusal, the heap's book of its udp ports (links whose book the heap
-/// refuses), once its lend made its runtime and reserved its places, its ports were handed to its
-/// links and its faces were made beside the lend, lets go of the lend once, where it lies: what it
-/// made beside the lend, then the tables, then the arena, given back
-/// once and every byte of it. Turned red by a refusal there that leaves the lend held (its arena
+/// refuses), once its lend made its runtime, reserved its places and lent its links their records,
+/// lets go of what it was lent once: the runtime and the places, then the tables, then the arena,
+/// given back once and every byte of it. Where the block holds the tables the book is made before
+/// any part is written where the engine is kept; where they take their memory on use it is the
+/// lend's hold's last refusal. Turned red by a refusal there that leaves the lend held (its arena
 /// kept), lets go of it twice, or keeps the runtime that holds a count of the arena's memory.
 #[cfg(feature = "udp-listen")]
 #[test]

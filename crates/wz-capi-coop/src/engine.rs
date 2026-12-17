@@ -154,8 +154,8 @@ use wz_capi_port::Refusal as Declined;
 use wz_capi_port::{Tick, TickerId};
 use wz_runtime_coop::faces::DialNamed;
 use wz_runtime_coop::faces::{
-    CloseDrain, DialEndpoint, EndpointTexts, FacePlaces, FaceRecord, FaceSession, IdleWait,
-    LendsSession, Link, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
+    CloseDrain, DialEndpoint, FacePlaces, FaceRecord, FaceSession, IdleWait, LendsSession, Link,
+    LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
 };
 // The rows of the session's ports, lent by the open or taken on use.
 #[cfg(feature = "listen")]
@@ -369,11 +369,8 @@ mod replies;
 mod queries;
 
 mod registry;
-// The open's lend, a body for each form of the session's tables, and the open's hold of what it
-// lent.
+// The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
-#[cfg(feature = "udp-listen")]
-use open::PortsLent;
 use open::{image_block_layout, lend_session, LentBeside, OpenPlaces};
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
@@ -15351,30 +15348,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_runtime_coop::session_drive::LinkWait,
                 >()))
             })?;
-        #[cfg(feature = "udp-listen")]
-        let mut ports_at = core::mem::MaybeUninit::<PortsLent>::uninit();
-        // What the arena lent, written where the engine keeps it, held there from here and let go
-        // of there by any refusal below (`OpenHold`); the hold is given up once nothing refuses.
-        let mut held = lend_session::<L, C, Abi>(
-            #[cfg(feature = "udp-listen")]
-            &mut ports_at,
+        // The link admission, a row for each link the plan holds buffers for, asked by the lend of the
+        // heap before the image (`admission_rows`): a link the session takes after its open is
+        // admitted in place. A link taken off a port supersedes the ones its node held that the
+        // session's `link-takeover` answers it takes the place of.
+        #[cfg(feature = "link-admission")]
+        let admit = |rows| {
+            let admission = Admission::<C>::try_with_order(&wire, policy.link_tie_order(), rows)?
+                .judging(policy.link_admission());
+            #[cfg(feature = "link-takeover")]
+            let admission = admission.taking_over(takeover_answer(&policy));
+            Some(admission)
+        };
+        // What the open makes of its image, written where the engine keeps it: every refusal of
+        // the open after the image is taken is the lend's, asked before it writes a part, or, where
+        // the tables take their memory on use, in its hold of the written parts. Nothing of the
+        // open refuses after it.
+        let open::Lent {
+            claim,
+            beside,
+            places,
+            #[cfg(any(feature = "listen", feature = "group"))]
+                faces: taken,
+            #[cfg(feature = "group")]
+                groups: group_rows,
+            #[cfg(wz_on_use)]
+            dial_place,
+            #[cfg(wz_leaders)]
+            claim_room,
+            #[cfg(feature = "connectivity")]
+            watchers,
+        } = lend_session::<L, C, Abi>(
             &mut links,
             &from,
             memory,
-            &config,
-            #[cfg(all(
-                not(any(feature = "listen", feature = "group")),
-                feature = "reassembly-router"
-            ))]
-            &policy,
-            tables,
-            &clock,
+            open::LendAsks {
+                config: &config,
+                texts: &endpoints,
+                #[cfg(feature = "reassembly-router")]
+                policy: &policy,
+                #[cfg(feature = "group")]
+                groups: (planned.group_rows, member_keys),
+                tables,
+                clock: &clock,
+            },
+            #[cfg(feature = "link-admission")]
+            admit,
         )?;
-        // SAFETY: the lend answered Ok, so it wrote the ports in `ports_at`, read out once, here: a
-        // value the open holds until its links take them, let go of by a refusal before then, before
-        // the lend, being made after the hold.
-        #[cfg(feature = "udp-listen")]
-        let ports = unsafe { ports_at.assume_init() };
         // The authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
         // room the links' buffers hold: the config the engine keeps holds no password and no
@@ -15383,57 +15403,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let usrpwd = config.usrpwd.take();
         #[cfg(feature = "auth-pubkey")]
         let pubkey = config.pubkey.take();
-        // The texts of the endpoints, each read and written once into the row the plan laid out
-        // for it: the session names an endpoint by its row from here, and a text that has no row
-        // is refused here, before anything is bound or dialled.
-        let written = endpoints.write_into(held.endpoints());
-        // The locators a lookup finds are read as the endpoints the ABI states are.
-        #[cfg(feature = "lookup-walk")]
-        if let Some(lookup) = held.lookup() {
-            lookup.read_found_by(endpoints.reading);
-        }
-        // Every step from here that can refuse reads what the arena lent where the lend wrote it,
-        // and the runtime takes of it only its span, which has nothing to drop: a refusal lets go
-        // of each part where it lies, and gives the engine's place back, by its hold (`OpenHold`),
-        // after what the open made beside it since, and of the ports where the build has them,
-        // which the hold holds none of. What the open fills or keeps of the memory the lend made
-        // with the parts, before any refusal of its own (`OpenPlaces`).
-        written?;
-        // The gossip over the rows the plan lent it, each row filled before the table is made over
-        // it: where the rows are taken on use, a fill the allocator refuses is memory the open
-        // could not be given.
-        #[cfg(wz_gossip_rows)]
-        let session_gossip = match held.beside().gossip.take() {
-            Some(rows) => {
-                gossip::SessionGossip::of(&wire, config.whatami, config.gossip, rows.filled()?)
-            }
-            None => None,
-        };
-        #[cfg(all(feature = "gossip", not(wz_gossip_rows)))]
-        let session_gossip = gossip::SessionGossip::of(&wire, config.whatami, config.gossip);
-        // The dial role's place, which the open fills below where nothing may refuse, made here
-        // where the table makes its places at their first face.
-        #[cfg(wz_on_use)]
-        let dial_place = held.dial_place()?;
-        // The read slots and send places of the faces, the dial role's first, each with a Router
-        // of its own over the session's chain buffers, lent to its pump in a cell of its own.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let taken = held.face_slots(
-            #[cfg(feature = "reassembly-router")]
-            &policy,
-        );
-        // Lent in the lend's one pass where the arena holds the rows; counted here where the
-        // tables take their memory on use, which the allocator may refuse.
-        #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
-        let taken = taken?;
-        // The rows of the groups the config states, as many as the open makes a place for (one, the
-        // session's transport, unless `multicast-beside-unicast` holds groups beside its links),
-        // each made where it lies and kept there for the session's life: the arena's, or, where the
-        // tables take their memory on use, the allocator's, taken now.
-        #[cfg(feature = "group")]
-        let group_rows = held.group_table(planned.group_rows, member_keys);
-        #[cfg(all(feature = "group", wz_on_use))]
-        let group_rows = group_rows?;
         // The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, made with the
         // session's other holds wherever another thread can cause the session work: a get asked
         // from another thread wakes its wait through the ledger, and a clock the program moves
@@ -15455,63 +15424,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ledger = Ledger::watching(wake.as_ref().map(|wake| unsafe { wake.waker() }));
         #[cfg(not(all(feature = "threads", feature = "query")))]
         let ledger = Ledger::new();
-        // No watcher yet: the plane holds its watchers itself and each face's place its changes,
-        // so a program that watches after the open is told its faces with nothing allocated. The
-        // plane lies in the region where the build fixes the session's shape, or in the session's
-        // own state where its tables take their memory on use, never in this frame.
-        // SAFETY: the state's places were placed by the open's lend and its faces' field is
-        // reached by this write alone; the block is held by the state's held parts after its other parts,
-        // which holds the plane's owner, and neither moves nor goes back before it.
-        #[cfg(feature = "connectivity")]
-        let watchers = unsafe {
-            StatePlaces::faces(
-                StateLayout::places_at(held.state().as_ptr()),
-                &config.limits,
-            )
-        };
-        // A row for each link the plan holds buffers for, reserved here: a link the session takes
-        // after its open is admitted in place. The admission lies in the row the plan laid out for
-        // it (`ArenaPlan::lay_admission`); its rows are the heap's, and a heap that refuses them
-        // refuses the open.
-        #[cfg(feature = "link-admission")]
-        let admission = {
-            let link_rows = held.beside().link_rows;
-            Admission::<C>::try_with_order(
-                &wire,
-                policy.link_tie_order(),
-                wz_session_core::limit_binding::Quota::at_most(link_rows),
-            )
-            .ok_or_else(|| heap_refused(link_rows.saturating_mul(LinkBook::row_bytes())))?
-            .judging(policy.link_admission())
-        };
-        // A link taken off a port supersedes the ones its node held that the session's
-        // `link-takeover` answers it takes the place of.
-        #[cfg(all(feature = "link-admission", feature = "link-takeover"))]
-        let admission = admission.taking_over(takeover_answer(&policy));
-        // The place of each face's claim, reserved as the room of the waits is: a read that leads
-        // a pass holds what it claims there, and nothing of it in its frame.
-        #[cfg(wz_leaders)]
-        let claim_room = {
-            #[cfg(any(feature = "listen", feature = "group"))]
-            let rows = held.beside().face_rows.max(1);
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            let rows = 1;
-            direct::ClaimRoom::<L, C, Abi>::reserved(rows)
-                .ok_or_else(|| lend_exhausted(direct::ClaimRoom::<L, C, Abi>::bytes(rows)))?
-        };
-        // The ports go to the links first: their book is the heap's, the open's last refusal, and
-        // the lend holds none of them (`PortsLent`).
-        #[cfg(feature = "udp-listen")]
-        links.lend_ports(ports).map_err(heap_refused)?;
-        // Nothing of the open refuses from here. The hold is given up: the parts the lend wrote stay
-        // where they lie, the engine's from here, and what was lent beside them is taken apart once,
-        // below, into the part of the engine that keeps it. A part added to what is lent beside the
-        // engine and not taken here fails this pattern.
-        let (claim, beside, places) = held.let_go();
         let OpenPlaces {
             rooms_at,
             #[cfg(feature = "link-admission")]
             admission_at,
+            #[cfg(feature = "link-admission")]
+            admission,
             #[cfg(feature = "listen")]
             port_rows,
             runtime,
@@ -15543,15 +15461,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "reassembly-router"
             ))]
             router,
-            #[cfg(all(any(feature = "listen", feature = "group"), any(wz_on_use, wz_leaders)))]
-                face_rows: _,
-            #[cfg(feature = "link-admission")]
-                link_rows: _,
             room_places,
-            // Taken above into the session's gossip.
             #[cfg(wz_gossip_rows)]
-                gossip: _,
+            gossip,
         } = beside;
+        // The gossip over the rows the lend filled.
+        #[cfg(wz_gossip_rows)]
+        let session_gossip = gossip
+            .and_then(|rows| gossip::SessionGossip::of(&wire, config.whatami, config.gossip, rows));
+        #[cfg(all(feature = "gossip", not(wz_gossip_rows)))]
+        let session_gossip = gossip::SessionGossip::of(&wire, config.whatami, config.gossip);
         #[cfg(feature = "group")]
         links.lend_groups(groups);
         // A stream dial is left under way only under the session's `dial-in-flight` policy, and
