@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the --all-features forms of capi-coop, session-core and runtime-tokio build and pass clippy and their tests again.
+'''
+changes = '''
+- capi-coop tests read the zid config_zid now returns; session-core names its PushRead fields per form; tokio's pool test meets PushOutcome::Lost.
+- lent_push reads a RunRef where a0361e7512 changed the type.
+'''
+verification = '''
+- clippy --all-features --all-targets rc0 for capi-coop and session-core; tokio multicast test ran 10 ok; static gates rc0.
+- Kind: defect fix.
+'''
+carry = '''
+- None.
+'''
