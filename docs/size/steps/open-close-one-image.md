@@ -727,11 +727,11 @@ open finds the kind from the config at run time. There are two ways to reach the
   the placer's refusals and bump (`cells_record`, `place_rows`, `short`, `lent_from`), not the
   reading. Estimate **R**: api -400 to -900; peer between the two, by its shapes.
 
-**Judgment.** OI-R is worth a step for the builds of one shape (the client, the MCU images), where
-it is the ultimate structure. For the api build it is a diet of the placer unless the build lays
-one region for every kind, as zenoh-pico has one session struct. Taking that region at its
-largest costs RAM for each session, and that is the owner's call (MCU RAM ruling). It is to be
-measured after OI-1, whose lend it replaces, on one shape first.
+**Judgment** (main session, 2026-12-17). OI-R1: the builds of one shape (the client, the MCU
+images) take the typed region after OI-1, the ultimate structure there. OI-R2: a build of several
+shapes reads each region as a table of constant offsets, with no bump and no refusal. One region
+at the largest for every kind is not taken: it adds RAM to every session, and no RAM increase is a
+condition of the verdict.
 
 ## 9. What this note does not claim
 
