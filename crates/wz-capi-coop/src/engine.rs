@@ -13949,7 +13949,9 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     FaceLinks<L, C, Abi> for EngineState<L, C, Abi>
 {
+    // Out of line: an added face's and a group's face are made by this one body.
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
     fn take_row(
         &mut self,
         held: HeldFace,
@@ -13976,6 +13978,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         .is_some()
     }
 
+    // Out of line: a link's placing and a group's face tell the tables by this one body.
+    #[inline(never)]
     fn link_tables(&mut self, face: HeldFace, of: TablesOf) {
         let answer = self.engine.policy.query_unanswerable_final();
         let reply_keys = self.engine.config.reply_keys;
