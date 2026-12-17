@@ -30,11 +30,6 @@ use crate::transport_profile::owned::DeclareOwned;
 use hashbrown::HashMap;
 
 use crate::decl_sink::DeclView;
-use crate::declare_build::{
-    build_declare_final, build_declare_final_reply, build_declare_queryable_with_id_info,
-    build_declare_subscriber, build_declare_token, build_declare_token_reply,
-    build_undeclare_queryable, build_undeclare_subscriber, build_undeclare_token,
-};
 use crate::driver_loop::InPlaceRecord;
 use crate::locality::Locality;
 use crate::network_message::NetworkMessage;
@@ -100,12 +95,10 @@ fn a_lent_subscriber_declaration_reaches_the_remote_subscribers_as_the_owned_one
     }
     let table: HashMap<u64, String> = HashMap::new();
     for declare in [
-        build_declare_subscriber(crate::policy::DeclareQosExt::Stamped, 1, 0, Some("a/b"))
-            .expect("build"),
-        build_declare_subscriber(crate::policy::DeclareQosExt::Stamped, 2, 0, Some("c/d"))
-            .expect("build"),
-        build_undeclare_subscriber(crate::policy::DeclareQosExt::Stamped, 1),
-        build_declare_final(crate::policy::DeclareQosExt::Stamped),
+        fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some("a/b")))),
+        fx::stamped(fx::declare(fx::decl_subscriber(2, 0, Some("c/d")))),
+        fx::stamped(fx::declare(fx::undecl_subscriber(1))),
+        fx::stamped(fx::declare(fx::decl_final())),
     ] {
         both_declare(
             &declare,
@@ -141,8 +134,8 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
     let mut lent = RemoteSubscriberRegistry::new();
     let table: HashMap<u64, String> = HashMap::new();
     for declare in [
-        build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 7),
-        build_declare_final(crate::policy::DeclareQosExt::Stamped),
+        fx::stamped(fx::answering(fx::declare(fx::decl_final()), 7)),
+        fx::stamped(fx::declare(fx::decl_final())),
     ] {
         both_declare(
             &declare,
@@ -159,10 +152,10 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
         "another interest's final and an unsolicited one end nothing"
     );
     both_declare(
-        &build_declare_final_reply(
-            crate::policy::DeclareQosExt::Stamped,
+        &fx::stamped(fx::answering(
+            fx::declare(fx::decl_final()),
             crate::extbound::INITIAL_INTEREST_ID,
-        ),
+        )),
         |messages| owned.dispatch_messages(messages, &table),
         |record| lent.dispatch_record(record, &table),
     );
@@ -194,12 +187,11 @@ fn a_lent_answer_to_an_interest_is_read_as_the_owned_one_is() {
     let mut lent = RemoteSubscriberRegistry::new();
     let table: HashMap<u64, String> = HashMap::new();
     let pushed = [
-        build_declare_subscriber(crate::policy::DeclareQosExt::Stamped, 1, 0, Some("home/**"))
-            .expect("build"),
-        build_declare_final_reply(
-            crate::policy::DeclareQosExt::Stamped,
+        fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some("home/**")))),
+        fx::stamped(fx::answering(
+            fx::declare(fx::decl_final()),
             crate::extbound::INITIAL_INTEREST_ID,
-        ),
+        )),
     ];
     for declare in &pushed {
         both_declare(
@@ -219,7 +211,7 @@ fn a_lent_answer_to_an_interest_is_read_as_the_owned_one_is() {
         );
     }
     both_declare(
-        &build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 7),
+        &fx::stamped(fx::answering(fx::declare(fx::decl_final()), 7)),
         |messages| owned.dispatch_messages(messages, &table),
         |record| lent.dispatch_record(record, &table),
     );
@@ -274,26 +266,22 @@ fn a_lent_queryable_declaration_carries_its_completeness_as_the_owned_one_does()
             .expect("no quota is stated on this table");
     }
     let table: HashMap<u64, String> = HashMap::new();
-    let info = |complete| QueryableInfo {
-        complete,
-        distance: 0,
-    };
     for declare in [
-        build_declare_queryable_with_id_info(
-            crate::policy::DeclareQosExt::Stamped,
+        fx::stamped(fx::declare(fx::decl_queryable_with_info(
             1,
-            "q/complete",
-            info(true),
-        )
-        .expect("build"),
-        build_declare_queryable_with_id_info(
-            crate::policy::DeclareQosExt::Stamped,
+            0,
+            Some("q/complete"),
+            true,
+            0,
+        ))),
+        fx::stamped(fx::declare(fx::decl_queryable_with_info(
             2,
-            "q/partial",
-            info(false),
-        )
-        .expect("build"),
-        build_undeclare_queryable(crate::policy::DeclareQosExt::Stamped, 2),
+            0,
+            Some("q/partial"),
+            false,
+            0,
+        ))),
+        fx::stamped(fx::declare(fx::undecl_queryable(2))),
     ] {
         both_declare(
             &declare,
@@ -354,9 +342,8 @@ fn a_lent_token_declaration_is_announced_as_the_owned_one_is() {
     }
     let table: HashMap<u64, String> = HashMap::new();
     for declare in [
-        build_declare_token(crate::policy::DeclareQosExt::Stamped, 3, 0, Some("live/a"))
-            .expect("build"),
-        build_undeclare_token(crate::policy::DeclareQosExt::Stamped, 3),
+        fx::stamped(fx::declare(fx::decl_token(3, 0, Some("live/a")))),
+        fx::stamped(fx::declare(fx::undecl_token(3))),
     ] {
         both_declare(
             &declare,
@@ -387,19 +374,18 @@ fn peers_declarations() -> HashMap<u64, String> {
     table
 }
 
-/// The retraction of the entity `id`, built by `id_only` where `names` is none and by `named`
-/// with the key `names` gives otherwise.
-fn retraction<E: core::fmt::Debug>(
-    id_only: impl Fn(crate::policy::DeclareQosExt, u64) -> DeclareOwned,
-    named: impl Fn(crate::policy::DeclareQosExt, u64, u16, &str) -> Result<DeclareOwned, E>,
+/// A peer's retraction of the entity `id` in the stamped form, its body made by `id_only` where
+/// `names` is none and by `named` with the key `names` gives otherwise.
+fn retraction<U: fx::DeclarationBody, N: fx::DeclarationBody>(
+    id_only: impl Fn(u64) -> U,
+    named: impl Fn(u64, u16, &str) -> N,
     id: u64,
     names: Option<(u16, &str)>,
 ) -> DeclareOwned {
-    let form = crate::policy::DeclareQosExt::Stamped;
-    match names {
-        None => id_only(form, id),
-        Some((mapping, rest)) => named(form, id, mapping, rest).expect("a key within the bound"),
-    }
+    fx::stamped(match names {
+        None => fx::declare(id_only(id)),
+        Some((mapping, rest)) => fx::declare(named(id, mapping, rest)),
+    })
 }
 
 /// A peer's retraction of a subscriber takes it out by its id in every form its key is named in,
@@ -408,7 +394,6 @@ fn retraction<E: core::fmt::Debug>(
 #[test]
 fn a_subscribers_retraction_takes_it_out_by_its_id_in_every_form() {
     use super::subscriber::RemoteSubscriberRegistry;
-    use crate::declare_build::build_undeclare_subscriber_on_wire;
     for names in RETRACTION_FORMS {
         let (owned_log, lent_log) = (log(), log());
         let mut owned = RemoteSubscriberRegistry::new();
@@ -431,23 +416,11 @@ fn a_subscribers_retraction_takes_it_out_by_its_id_in_every_form() {
         }
         let table = peers_declarations();
         for declare in [
-            build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                1,
-                0,
-                Some("demo/a/b"),
-            )
-            .expect("build"),
-            build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                2,
-                0,
-                Some("demo/a/c"),
-            )
-            .expect("build"),
+            fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some("demo/a/b")))),
+            fx::stamped(fx::declare(fx::decl_subscriber(2, 0, Some("demo/a/c")))),
             retraction(
-                build_undeclare_subscriber,
-                build_undeclare_subscriber_on_wire,
+                fx::undecl_subscriber,
+                fx::undecl_subscriber_naming,
                 1,
                 names,
             ),
@@ -478,7 +451,6 @@ fn a_subscribers_retraction_takes_it_out_by_its_id_in_every_form() {
 #[test]
 fn a_queryables_retraction_takes_it_out_by_its_id_in_every_form() {
     use super::queryable::{QuerierCriterion, RemoteQueryableRegistry};
-    use crate::declare_build::build_undeclare_queryable_on_wire;
     let info = QueryableInfo {
         complete: false,
         distance: 0,
@@ -505,26 +477,21 @@ fn a_queryables_retraction_takes_it_out_by_its_id_in_every_form() {
         }
         let table = peers_declarations();
         for declare in [
-            build_declare_queryable_with_id_info(
-                crate::policy::DeclareQosExt::Stamped,
+            fx::stamped(fx::declare(fx::decl_queryable_with_info(
                 1,
-                "demo/a/b",
-                info,
-            )
-            .expect("build"),
-            build_declare_queryable_with_id_info(
-                crate::policy::DeclareQosExt::Stamped,
+                0,
+                Some("demo/a/b"),
+                info.complete,
+                info.distance,
+            ))),
+            fx::stamped(fx::declare(fx::decl_queryable_with_info(
                 2,
-                "demo/a/c",
-                info,
-            )
-            .expect("build"),
-            retraction(
-                build_undeclare_queryable,
-                build_undeclare_queryable_on_wire,
-                1,
-                names,
-            ),
+                0,
+                Some("demo/a/c"),
+                info.complete,
+                info.distance,
+            ))),
+            retraction(fx::undecl_queryable, fx::undecl_queryable_naming, 1, names),
         ] {
             both_declare(
                 &declare,
@@ -555,7 +522,6 @@ fn a_queryables_retraction_takes_it_out_by_its_id_in_every_form() {
 #[test]
 fn a_tokens_retraction_takes_it_out_by_its_id_in_every_form() {
     use super::liveliness::LivelinessRegistry;
-    use crate::declare_build::build_undeclare_token_on_wire;
     for names in RETRACTION_FORMS {
         let (owned_log, lent_log) = (log(), log());
         let mut owned = LivelinessRegistry::new();
@@ -578,26 +544,9 @@ fn a_tokens_retraction_takes_it_out_by_its_id_in_every_form() {
         }
         let table = peers_declarations();
         for declare in [
-            build_declare_token(
-                crate::policy::DeclareQosExt::Stamped,
-                3,
-                0,
-                Some("demo/a/b"),
-            )
-            .expect("build"),
-            build_declare_token(
-                crate::policy::DeclareQosExt::Stamped,
-                4,
-                0,
-                Some("demo/a/c"),
-            )
-            .expect("build"),
-            retraction(
-                build_undeclare_token,
-                build_undeclare_token_on_wire,
-                3,
-                names,
-            ),
+            fx::stamped(fx::declare(fx::decl_token(3, 0, Some("demo/a/b")))),
+            fx::stamped(fx::declare(fx::decl_token(4, 0, Some("demo/a/c")))),
+            retraction(fx::undecl_token, fx::undecl_token_naming, 3, names),
         ] {
             both_declare(
                 &declare,
@@ -640,14 +589,12 @@ fn a_lent_token_reaches_a_liveliness_subscriber_and_a_current_replays_final_comp
     }
     let table: HashMap<u64, String> = HashMap::new();
     for declare in [
-        build_declare_token(crate::policy::DeclareQosExt::Stamped, 3, 0, Some("live/a"))
-            .expect("build"),
+        fx::stamped(fx::declare(fx::decl_token(3, 0, Some("live/a")))),
         // A token this subscriber's pattern does not cover.
-        build_declare_token(crate::policy::DeclareQosExt::Stamped, 4, 0, Some("other/b"))
-            .expect("build"),
-        build_undeclare_token(crate::policy::DeclareQosExt::Stamped, 3),
+        fx::stamped(fx::declare(fx::decl_token(4, 0, Some("other/b")))),
+        fx::stamped(fx::declare(fx::undecl_token(3))),
         // The terminator of the subscriber's own CURRENT replay (interest 4).
-        build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 4),
+        fx::stamped(fx::answering(fx::declare(fx::decl_final()), 4)),
     ] {
         both_declare(
             &declare,
@@ -699,16 +646,12 @@ fn a_lent_reply_to_a_liveliness_get_is_delivered_and_its_final_ends_the_get_as_t
     let table: HashMap<u64, String> = HashMap::new();
     for declare in [
         // An unsolicited token is not a get reply, on either form.
-        build_declare_token(
-            crate::policy::DeclareQosExt::Stamped,
-            1,
-            0,
-            Some("not/a/reply"),
-        )
-        .expect("build"),
-        build_declare_token_reply(crate::policy::DeclareQosExt::Stamped, 9, "live/x")
-            .expect("build"),
-        build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 9),
+        fx::stamped(fx::declare(fx::decl_token(1, 0, Some("not/a/reply")))),
+        fx::stamped(fx::answering(
+            fx::declare(fx::decl_token(0, 0, Some("live/x"))),
+            9,
+        )),
+        fx::stamped(fx::answering(fx::declare(fx::decl_final()), 9)),
     ] {
         both_declare(
             &declare,
@@ -859,7 +802,6 @@ fn a_lent_response_final_ends_the_pending_get_as_the_owned_one_does() {
 #[cfg(feature = "interest-future")]
 #[test]
 fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() {
-    use crate::declare_build::build_declare_kexpr;
     use crate::interest_build::{build_interest_final, build_interest_subscribers};
     use crate::pubsub::SubscriberRegistry;
     use crate::sink::BoxedSink;
@@ -877,7 +819,7 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
     }
     // The alias a peer minted: the same id must name the same keyexpr afterwards.
     both_declare(
-        &build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 5, "i/area").expect("build"),
+        &fx::stamped(fx::declare(fx::decl_kexpr(5, "i/area"))),
         |messages| {
             for message in messages {
                 owned.dispatch(message, crate::reliability::Reliability::Reliable);

@@ -4913,7 +4913,7 @@ mod cut {
     /// refused while the row's places are taken has its Final dropped and counted as a reply the
     /// group's congestion drops. The CONTROL is the first refused Request,
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
-    /// not counted (`GroupTx::count_reply_drop` left out of `Session::keep_refused_final`),
+    /// not counted (`GroupTx::count_reply_drop` left out of `Session::send_owed_at`),
     /// or one kept in the place of the first.
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
@@ -6127,7 +6127,6 @@ mod in_place {
     use std::sync::Arc;
 
     use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
-    use wz_session_core::declare_build::build_declare_subscriber;
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core::limits::SessionLimits;
@@ -6139,6 +6138,7 @@ mod in_place {
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
     use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
     use wz_session_core::WhatAmI;
+    use wz_session_core_test_support as fx;
 
     use super::{eventually, member_config, open_member, source, subscribe, Network, GROUP};
 
@@ -6234,13 +6234,7 @@ mod in_place {
             let mut datagram = beacon(member);
             datagram.extend_from_slice(&encode_frame_with_declare(
                 0,
-                build_declare_subscriber(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    2,
-                    0,
-                    Some(key),
-                )
-                .expect("a subscriber"),
+                fx::stamped(fx::declare(fx::decl_subscriber(2, 0, Some(key)))),
                 true,
             ));
             hand_in(&network, 1, member, &datagram);
@@ -6904,13 +6898,7 @@ mod in_place {
         let mut datagram = beacon(7);
         datagram.extend_from_slice(&encode_frame_with_declare(
             0,
-            build_declare_subscriber(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                2,
-                0,
-                Some(KEY),
-            )
-            .expect("a subscriber"),
+            fx::stamped(fx::declare(fx::decl_subscriber(2, 0, Some(KEY)))),
             true,
         ));
         hand_in(&network, 1, 7, &datagram);
@@ -7389,11 +7377,11 @@ mod member_keyexprs {
     use std::sync::Arc;
 
     use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
-    use wz_session_core::declare_build::{build_declare_kexpr, build_declare_subscriber};
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core::locality::Locality;
     use wz_session_core::push_build::build_push_aliased;
+    use wz_session_core_test_support as fx;
 
     use super::in_place::{beacon, hand_in};
     use super::{eventually, member_config, open_member, subscribe, Network, GROUP};
@@ -7408,8 +7396,7 @@ mod member_keyexprs {
             let mut datagram = beacon(member);
             datagram.extend_from_slice(&encode_frame_with_declare(
                 0,
-                build_declare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, 1, key)
-                    .expect("a keyexpr"),
+                fx::stamped(fx::declare(fx::decl_kexpr(1, key))),
                 true,
             ));
             hand_in(network, 1, member, &datagram);
@@ -7477,13 +7464,7 @@ mod member_keyexprs {
         );
         declare_one_id_for_two_keys(&network);
         for (member, _) in MEMBERS {
-            let subscriber = build_declare_subscriber(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                2,
-                1,
-                None,
-            )
-            .expect("a subscriber by the id");
+            let subscriber = fx::stamped(fx::declare(fx::decl_subscriber(2, 1, None)));
             hand_in(
                 &network,
                 1,
@@ -7524,13 +7505,7 @@ mod member_keyexprs {
         let (on_a, on_b) = (filter("demo/alias/a"), filter("demo/alias/b"));
         declare_one_id_for_two_keys(&network);
         for (member, _) in MEMBERS {
-            let subscriber = build_declare_subscriber(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                2,
-                1,
-                None,
-            )
-            .expect("a subscriber by the id");
+            let subscriber = fx::stamped(fx::declare(fx::decl_subscriber(2, 1, None)));
             hand_in(
                 &network,
                 1,
@@ -7600,9 +7575,8 @@ mod member_keyexprs {
             // One member may not declare as many as one peer's bound: the face is never full.
             return;
         }
-        let declare = |id, key: &str| {
-            build_declare_kexpr(wz_session_core::policy::DeclareQosExt::Stamped, id, key)
-                .expect("a keyexpr")
+        let declare = |id: wz_session_core::wire_id::ExprId, key: &str| {
+            fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)))
         };
         for (told, kept) in [
             (GroupDeclarations::Mapped, true),

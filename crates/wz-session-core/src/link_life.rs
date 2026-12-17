@@ -1394,6 +1394,15 @@ impl UnicastLink {
         }
     }
 
+    /// The endpoint row of the dial the link asked for and its owner has not answered yet: one the
+    /// owner left unbegun, told nothing of it, to begin at a later look. `None` where no dial is
+    /// owed an answer.
+    pub fn owed_dial(&self) -> Option<usize> {
+        (matches!(self.engine.get_current_state(), UnicastLinkState::Dialing)
+            && self.data.stage == DialStage::Owed)
+            .then_some(self.data.row)
+    }
+
     /// When the owner is next to look at the link though it brings no input, `now_us` being
     /// the time now: at once while a dial or a handshake it asked for is owed a report, at the
     /// next look of a dial under way or its deadline when that is sooner, at a handshake's
@@ -1892,6 +1901,9 @@ impl UnicastLink {
 pub struct LifeCensus {
     handshakes: u16,
 }
+
+// No handshake counted, `Self::NONE`.
+crate::zero_empty!(LifeCensus { handshakes });
 
 impl LifeCensus {
     /// The census of a session none of whose faces runs a handshake.
@@ -3107,6 +3119,16 @@ mod state_look_tests {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    /// The census an open leaves as its zeroed image holds it is the census of no handshake. Turned
+    /// red by a census whose empty value is not all zero bytes.
+    #[test]
+    fn a_zeroed_census_counts_no_handshake() {
+        // SAFETY: the census is `ZeroEmpty`: all zero bytes are a valid value of it.
+        let zeroed: LifeCensus = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed, LifeCensus::NONE);
+        assert_eq!(zeroed.handshakes(), 0);
+    }
 
     /// The clock is the test's: every input carries the time it is reported at, in microseconds.
     const MS: u64 = 1000;

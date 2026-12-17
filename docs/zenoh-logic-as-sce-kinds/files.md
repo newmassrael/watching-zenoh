@@ -450,7 +450,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/one_thread.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_turn.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/open_walk_time.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-capi-coop/src/tests/owed_placement.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/placing_left.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/peer_open_memory.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/plain_put.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/program_clock.rs` | excluded: test | Test-only file by its name. |
@@ -1150,6 +1150,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/node_declaration.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/node_stats.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/observer.rs` | S5 | |
+| `crates/wz-runtime-tokio/src/owned_declare.rs` | S2 | |
 | `crates/wz-runtime-tokio/src/peer_board.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/peer_identity.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/periodic.rs` | S5 | |
@@ -1310,7 +1311,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/declare/queryable.rs` | S2 | |
 | `crates/wz-session-core/src/declare/remote.rs` | S2 | |
 | `crates/wz-session-core/src/declare/subscriber.rs` | S2 | |
-| `crates/wz-session-core/src/declare_build.rs` | S2 | |
 | `crates/wz-session-core/src/declare_ext_keyexpr.rs` | S2 | |
 | `crates/wz-session-core/src/declare_ext_qos.rs` | S2 | |
 | `crates/wz-session-core/src/declare_form.rs` | S2 | |

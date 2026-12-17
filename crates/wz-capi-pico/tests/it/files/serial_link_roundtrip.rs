@@ -23,7 +23,7 @@
 //! the same limit).
 //!
 //! RED reproduction: on the cooperative engine, open the session over its sockets' links alone
-//! (drop `coop_host::with_serial` from `open_on_coop` in `src/session.rs`), and the listener's
+//! (drop `coop_host::with_serial` from `session_links` in `src/session.rs`), and the listener's
 //! `z_open` fails, its `serial/` locator refused as `Unsupported`; on the tokio engine, drop
 //! `wz-runtime-tokio/transport-link-serial` from `wz-capi-core`'s `transport-link-serial`.
 

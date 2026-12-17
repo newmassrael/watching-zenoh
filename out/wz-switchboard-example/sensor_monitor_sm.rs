@@ -212,29 +212,29 @@ pub const SENSOR_MONITOR_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
     };
     DocumentTables {
         states: &[
-            // 0: idle
+            // idle
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: hot
+            // hot
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: alarm
+            // alarm
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: idle, transition 0
+            // idle, transition at 45:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: idle, transition 1
+            // idle, transition at 54:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 2: hot, transition 0
+            // hot, transition at 61:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 3: hot, transition 1
+            // hot, transition at 64:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, false),
-            // 4: alarm, transition 0
+            // alarm, transition at 72:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, false),
-            // 5: alarm, transition 1
+            // alarm, transition at 73:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, false),
-            // 6: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -243,15 +243,15 @@ pub const SENSOR_MONITOR_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         null_event: ::sce_rust_runtime::EventId(3),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4), EntryRow::at(4)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* idle, transition at 45:5 */ EntryRow::at(0), /* idle, transition at 54:5 */ EntryRow::at(0), /* hot, transition at 61:5 */ EntryRow::at(2), /* hot, transition at 64:5 */ EntryRow::at(4), /* alarm, transition at 72:5 */ EntryRow::at(4), /* alarm, transition at 73:5 */ EntryRow::at(4), /* the document's initial transition */ EntryRow::at(4)],
+        entry_paths: &[/* entering hot */ EntryStep::count(1), /* hot */ EntryStep::new(StateId(1), false), /* entering alarm */ EntryStep::count(1), /* alarm */ EntryStep::new(StateId(2), false), /* entering idle */ EntryStep::count(1), /* idle */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 2, 4, 6],
-            cells: &[CandidateCell::new(EventId(0), 0), CandidateCell::new(EventId(2), 2), CandidateCell::new(EventId(1), 4), CandidateCell::new(EventId(2), 6), CandidateCell::new(EventId(1), 8), CandidateCell::new(EventId(2), 10)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(4))],
+            first_cell: &[/* idle */ 0, /* hot */ 2, /* alarm */ 4, /* end */ 6],
+            cells: &[/* idle on humidity_update */ CandidateCell::new(EventId(0), 0), /* idle on temp_update */ CandidateCell::new(EventId(2), 2), /* hot on reset */ CandidateCell::new(EventId(1), 4), /* hot on temp_update */ CandidateCell::new(EventId(2), 6), /* alarm on reset */ CandidateCell::new(EventId(1), 8), /* alarm on temp_update */ CandidateCell::new(EventId(2), 10)],
+            candidates: &[/* idle, transition at 54:5 */ Candidate::count(1), /* idle, transition at 54:5 */ Candidate::new(TransitionId(1)), /* idle, transition at 45:5 */ Candidate::count(1), /* idle, transition at 45:5 */ Candidate::new(TransitionId(0)), /* hot, transition at 64:5 */ Candidate::count(1), /* hot, transition at 64:5 */ Candidate::new(TransitionId(3)), /* hot, transition at 61:5 */ Candidate::count(1), /* hot, transition at 61:5 */ Candidate::new(TransitionId(2)), /* alarm, transition at 73:5 */ Candidate::count(1), /* alarm, transition at 73:5 */ Candidate::new(TransitionId(5)), /* alarm, transition at 72:5 */ Candidate::count(1), /* alarm, transition at 72:5 */ Candidate::new(TransitionId(4))],
         }),
     }
 };
@@ -681,12 +681,14 @@ impl StatePolicy for SensorMonitorPolicy {
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => SensorMonitorState::Idle,
-            1 => SensorMonitorState::Hot,
-            2 => SensorMonitorState::Alarm,
+        match id {
+            SensorMonitorState::ID_Idle => SensorMonitorState::Idle,
+            SensorMonitorState::ID_Hot => SensorMonitorState::Hot,
+            SensorMonitorState::ID_Alarm => SensorMonitorState::Alarm,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -698,11 +700,11 @@ impl StatePolicy for SensorMonitorPolicy {
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => SensorMonitorEvent::HumidityUpdate,
-            1 => SensorMonitorEvent::Reset,
-            2 => SensorMonitorEvent::TempUpdate,
-            3 => SensorMonitorEvent::Null,
+        match id {
+            SensorMonitorEvent::ID_HumidityUpdate => SensorMonitorEvent::HumidityUpdate,
+            SensorMonitorEvent::ID_Reset => SensorMonitorEvent::Reset,
+            SensorMonitorEvent::ID_TempUpdate => SensorMonitorEvent::TempUpdate,
+            SensorMonitorEvent::ID_Null => SensorMonitorEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1102,7 +1104,7 @@ impl SensorMonitorCompiled {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_1();
+        self.sce_effect_55311792ca8a2a57();
         Ok(())
     }
 
@@ -1173,14 +1175,14 @@ impl SensorMonitorCompiled {
                 SensorMonitorEvent::HumidityUpdate => {
                     if self.policy.sce_guard_1(sce_event_data) {
                         self.run.observe(SensorMonitorState::Idle, 1);
-                        self.sce_effect_0();
+                        self.sce_effect_8495e4b77c4dc39d();
                         return;
                     }
                 }
                 SensorMonitorEvent::TempUpdate => {
                     if self.policy.sce_guard_0(sce_event_data) {
                         self.run.observe(SensorMonitorState::Idle, 0);
-                        self.sce_effect_0();
+                        self.sce_effect_8495e4b77c4dc39d();
                         return;
                     }
                 }
@@ -1189,13 +1191,13 @@ impl SensorMonitorCompiled {
             SensorMonitorState::Hot => match event {
                 SensorMonitorEvent::Reset => {
                     self.run.observe(SensorMonitorState::Hot, 1);
-                    self.sce_effect_1();
+                    self.sce_effect_55311792ca8a2a57();
                     return;
                 }
                 SensorMonitorEvent::TempUpdate => {
                     if self.policy.sce_guard_2(sce_event_data) {
                         self.run.observe(SensorMonitorState::Hot, 0);
-                        self.sce_effect_2();
+                        self.sce_effect_8651368e0f10eb26();
                         return;
                     }
                 }
@@ -1204,13 +1206,13 @@ impl SensorMonitorCompiled {
             SensorMonitorState::Alarm => match event {
                 SensorMonitorEvent::Reset => {
                     self.run.observe(SensorMonitorState::Alarm, 1);
-                    self.sce_effect_1();
+                    self.sce_effect_55311792ca8a2a57();
                     return;
                 }
                 SensorMonitorEvent::TempUpdate => {
                     if self.policy.sce_guard_4(sce_event_data) {
                         self.run.observe(SensorMonitorState::Alarm, 0);
-                        self.sce_effect_1();
+                        self.sce_effect_55311792ca8a2a57();
                         return;
                     }
                 }
@@ -1233,15 +1235,18 @@ impl SensorMonitorCompiled {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.run.enter(SensorMonitorState::Hot);
-    }
-
-    fn sce_effect_1(&mut self) {
+    // exits [], runs [], enters [], is in idle
+    fn sce_effect_55311792ca8a2a57(&mut self) {
         self.run.enter(SensorMonitorState::Idle);
     }
 
-    fn sce_effect_2(&mut self) {
+    // exits [], runs [], enters [], is in hot
+    fn sce_effect_8495e4b77c4dc39d(&mut self) {
+        self.run.enter(SensorMonitorState::Hot);
+    }
+
+    // exits [], runs [], enters [], is in alarm
+    fn sce_effect_8651368e0f10eb26(&mut self) {
         self.run.enter(SensorMonitorState::Alarm);
     }
 }

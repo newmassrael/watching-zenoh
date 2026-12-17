@@ -1,0 +1,9 @@
+title = "a put's record, its own leg, its router's leg and its keep take the payload as a run"
+design = "docs/size/steps/t-bytes.md"
+section = "6.3"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "e2e-core-c-1215"
+estimate = [-600, 0]
+after = ["TB-PUT-a3"]

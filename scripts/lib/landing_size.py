@@ -42,8 +42,9 @@ sides, each part's move, the symbols that moved most, the capabilities turned on
 `unmeasured` (a side has no reading, with why) or `incomparable` (the two were built by different
 tools: `size_verdict.unlike`'s lines, never a number); the Change-Ids of the commits the landing
 brought; the register's steps it filed (rows of `deploy/size-steps/landed.toml` its parent does not
-have) and those whose `change` it carries unfiled, each with the `measured` line its step file is
-to hold.
+have) and those whose `change` it carries unfiled. A record is the measurement of the steps whose
+change it names: the size register reads it by that change (`records_by_change`,
+`size_register_gate.py --measured`) and copies it into no step file.
 
 ## Modes
 
@@ -258,6 +259,13 @@ def measured_line(images: dict[str, dict]) -> str | None:
     return f"measured = [{', '.join(words)}]" if words else None
 
 
+def image_cells(rec: dict) -> dict[str, str]:
+    """A record's images as the size register says a step's: each measured image's flash move, and
+    the state of one that was not measured."""
+    return {image: (f"{one['flash'][1] - one['flash'][0]:+d}" if one.get("state") == MEASURED else one["state"])
+            for image, one in rec["images"].items()}
+
+
 def record_lines(rec: dict) -> list[str]:
     """A record as the tier prints it."""
     lines = [f"{SUMMARY}{rec['landing'][:12]} against its first parent {rec['parent'][:12]}"]
@@ -285,7 +293,7 @@ def record_lines(rec: dict) -> list[str]:
                          f"off: {', '.join(one['capabilities']['off']) or '-'}")
     line = measured_line(rec["images"])
     if line is not None and (rec.get("filed") or rec.get("carried")):
-        lines.append(f"  the step files' line: {line}")
+        lines.append(f"  the measurement of its steps, read by their change: {line}")
     return lines
 
 
@@ -383,6 +391,29 @@ def record_bytes(where: Path, rec: dict) -> tuple[Path, bytes]:
 
     data = gate_ledger.encode(rec)
     return where / f"{hashlib.sha256(data).hexdigest()}.json", data
+
+
+def by_change(records: list[dict]) -> dict[str, dict]:
+    """The record of the landing that brought each Change-Id, the newest where two name one."""
+    out: dict[str, dict] = {}
+    for rec in sorted(records, key=lambda r: int(r.get("recorded_ns") or 0)):
+        for change in rec.get("changes") or []:
+            out[change] = rec
+    return out
+
+
+def records_by_change(root: Path) -> dict[str, dict]:
+    """`by_change` over the newest record of every landing this clone's store holds: what the size
+    register reads a landed step's measurement from, by the step's change."""
+    import postsubmit  # noqa: E402
+
+    tips = postsubmit.tips_dir(root, "x").parent
+    records = []
+    for where in sorted(tips.glob(f"*/{SIZE_DIR}")) if tips.is_dir() else ():
+        rec = newest(where, where.parent.name)
+        if rec is not None:
+            records.append(rec)
+    return by_change(records)
 
 
 def keep(where: Path, rec: dict) -> Path:
@@ -607,6 +638,10 @@ def selftest() -> int:
            measured_line(images) == 'measured = ["nostd=+64", "pdef=+0"]', measured_line(images))
     expect("... and there is none when nothing was measured",
            measured_line({"ship": {"state": UNMEASURED, "why": "x"}}) is None)
+    # Red if the register said an image not measured with a number, or a measured one by its state.
+    cells = image_cells({"images": {**images, "ship": {"state": UNMEASURED, "why": "x"}}})
+    expect("the register's cells: the flash move of a measured image, the state of another",
+           cells.get("nostd") == "+64" and cells.get("pdef") == "+0" and cells.get("ship") == UNMEASURED, cells)
 
     # The lane's reading: red if an image is left out, a failure passes, or the DLL is read where
     # it cannot be linked.
@@ -715,7 +750,7 @@ def selftest() -> int:
         expect("the printed record names the landing, its steps, each image and the step files' line",
                lines[0].startswith(f"{SUMMARY}{landing[:12]}") and any("steps filed: s1" in x for x in lines)
                and any(x.startswith("  nostd  flash 5120 -> 5184 (+64)") for x in lines)
-               and lines[-1] == '  the step files\' line: measured = ["nostd=+64"]', lines)
+               and lines[-1] == '  the measurement of its steps, read by their change: measured = ["nostd=+64"]', lines)
         where = Path(tmp) / "store" / landing / SIZE_DIR
         where.mkdir(parents=True)
         later = dict(rec, recorded_ns=5)
@@ -728,6 +763,13 @@ def selftest() -> int:
                path.stem == hashlib.sha256(data).hexdigest() and json.loads(data) == rec
                and newest(where, landing) == later)
         expect("... and never one that names another landing", newest(where, parent) is None)
+        # Red if a step's measurement is read off a landing that did not bring its change, or off an
+        # older record of the one that did.
+        other_landing = dict(rec, landing="b" * 40, changes=["I" + "3" * 40], recorded_ns=7)
+        found = by_change([later, other_landing, rec])
+        expect("each Change-Id leads to the newest record of the landing that brought it",
+               found["I" + "1" * 40] is later and found["I" + "2" * 40] is later
+               and found["I" + "3" * 40] is other_landing and len(found) == 3, sorted(found))
 
     for failure in failures:
         print(f"landing_size selftest: FAIL {failure}")

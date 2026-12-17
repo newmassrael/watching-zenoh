@@ -695,3 +695,25 @@ unmeasured = "read in one verdict with WW-H1 on 49e90ef42c against dd18a6457f, i
 [[landed]]
 step = "l3-W1-L3"
 change = "I89e399e4304911ab88438f43135cbb68de6591e6"
+
+[[landed]]
+step = "dtls-slot"
+change = "I165450dd648a9b6d5762a527bdc4f9b6d0433815"
+
+[[landed]]
+step = "ADV-3"
+change = "Id575c0e6e126567c1e2f2d6a65113e4b42c4e199"
+commit = "bccfb15a93"
+unmeasured = "landed unfiled with ADV-1 and ADV-2; the three are measured together by the coordinator once the size verdict runs again"
+
+[[landed]]
+step = "TB-PUT-a1"
+change = "Ib9d6b28e4744ee645c484d464e2ab94acd43c29d"
+
+[[landed]]
+step = "TB-PUT-a2"
+change = "Ia8749305fa3890f9f984b4fa813ba473e808f633"
+
+[[landed]]
+step = "WW-ROW-R3b"
+change = "I3375cb4ef0f6bb292db747ccf44df2a742bb2c2e"

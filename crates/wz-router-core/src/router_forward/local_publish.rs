@@ -381,10 +381,10 @@ mod tests {
             "a put that may be dropped waits a bounded time and is not owed"
         );
         let declare = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_final_reply(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                1,
-            ),
+            wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id: 1 }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
+                .expect("an answer's end"),
         ));
         assert!(!defers(&declare), "only a put is owed");
 

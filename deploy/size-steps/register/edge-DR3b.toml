@@ -1,7 +1,8 @@
 title = "the querier declared by the declaration's one step, its own body gone"
 design = "docs/design/edge-parity-2.md"
 section = "8.6"
-status = "not-started"
+status = "folded"
+into = ["L3-1"]
 families = ["doors"]
 cases = ["*"]
 owner = "a5aed"

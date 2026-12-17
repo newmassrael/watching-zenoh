@@ -70,9 +70,12 @@ The entry in `scripts/lib/lanes.toml`: `class = "E"` (the images' bytes are link
 C start files and linker driver, and the DLL's profile is resolved with kconfiglib, which the key does
 not hold, as for C1pd), `tier = "postsubmit"`, `cadence = "change"`,
 `packages = [".:wz-capi-pico-lib"]` and the DLL's profile and cargo configuration as `decl`. Every
-lane is a step of a hosted workflow (`unwired_lane_lint.py`); it is a step of ci.yml's
-`capability-cost` job after C1tw, where the cases C1cs just built are read again from their target
-directories.
+lane is a step of a hosted workflow (`unwired_lane_lint.py`); it is the one lane of ci.yml's job
+`landing-size`, on the night's run as `capability-cost` is. Not a step of that job: each of its two
+shards runs near its 1,200 s budget, and four release builds more would take a shard past it. The
+job has no apt step and does not run in the build image, as `pico-client-only`: the cases' graph
+reaches no `bindgen`, `cmake` or `pkg-config`; the readings a landing record keeps are the fleet's,
+and a reading names its tools in its fingerprint.
 
 ### 3.2 A reading per tree, a delta per landing
 
@@ -125,10 +128,14 @@ A record names, from the history alone:
   not have, which the landing's derive wrote for this item;
 - the steps whose `change` is one of those Change-Ids but that no landed row files.
 
-For each such step it prints the line its file is to hold,
-`measured = ["nostd=-56", "pdef=+0", "api=-120", "ship=+0"]` (the flash moves of the measured images),
-so the measurement of a step is the landing's, read against its first parent, and never one a
-person composed.
+The record is the measurement of those steps, and no step file copies it: a copy drifts from what
+it copies. `size_register_gate.py --measured` reads each landed step's measurement from the record
+whose Change-Ids hold the step's `change` (`landing_size.records_by_change`), and refuses a step
+file that states a `measured` its record also gives. A step file states `measured` only for a step
+that landed before the records. `--check` does not ask a landed step for its record: `--check` is
+a function of the tree, and the record arrives after the landing, in the clone whose store keeps
+it; `--measured` says which landed steps it has not read yet. The view
+(`docs/size/README.md`) shows `record` in the image columns of a landed step that states none.
 
 ### 3.6 What it replaces
 
@@ -136,21 +143,26 @@ person composed.
   <landing>`) is the record. `--head` existed for that alone and is deleted, and with it `--base`:
   a base is the merge base a command computes (author) or the first parent (landing), never one
   named by hand.
-- `size-verdict.sh` stays as the author's reading of a tip against its merge base before landing,
-  which needs a product laid here and so waits on defect 626; nothing in this design depends on it.
+- `size-verdict.sh` stays as the author's reading of a tip against its merge base before landing
+  (D2): a diet step is held to "no image grows" at each step before it lands, which a record of the
+  landing cannot give. It needs a product laid here and so waits on defect 626; nothing in this
+  design depends on it.
+- The hand-written `measured` of a landed step: the record is its measurement (3.5).
 
-## 4. Decisions for the coordinator
+## 4. Decisions
 
-- **D1.** The sheriff writes the `measured` line of each step a landing filed into its step file and
-  lands it, as it lowers the twin's ceilings (gate 0t widened to a landing that changes only
-  `measured` lines of `deploy/size-steps/register/`), and `size_register_gate.py` check (c) takes a
-  step filed by a landing whose record is not yet written as not yet measured. Not implemented: until
-  decided, the record prints the line and a person commits it.
-- **D2.** Whether the author's `size-verdict.sh` goes too, once the records have run for a week:
-  the per-landing record judges what landed, against the right base, with no product laid here.
-- **D3.** A landing that turns a capability of the release profile on: the record gives the whole
-  DLL's move and names the capabilities that changed; the split into the common capabilities' DLL
-  and the value of the new one (`size_verdict.py`, "A capability turned on") is not made here.
+Decided by the coordinator on 2026-12-17:
+
+- **D1, the register reads the record.** Neither a sheriff that commits the `measured` line nor a
+  person: the landing record is the one place a landed step's measurement is, and the register reads
+  it by the step's `change` (3.5). The hand `measured` stays on the steps that landed before the
+  records.
+- **D2, `size-verdict.sh` stays**, for the author's reading before landing against the merge base a
+  command computes (3.6).
+- **D3, deferred.** A landing that turns a capability of the release profile on: the record gives the
+  whole DLL's move and names the capabilities that changed, which is enough for now; the split into
+  the common capabilities' DLL and the value of the new one (`size_verdict.py`, "A capability turned
+  on") is not made here.
 
 ## 5. Steps
 
@@ -158,14 +170,15 @@ person composed.
 |---|---|---|
 | S1 | `image_argv`, the one place an image's build is named | `scripts/lib/size_image.py` |
 | S2 | `landing_size.py`: `read`, `plan`, `record`, `show`, `--selftest` | `scripts/lib/landing_size.py`, `scripts/lib/tool_budgets.toml` |
-| S3 | the lane `C1ls` | `scripts/run-ci.sh`, `scripts/lib/lanes.toml`, `.github/workflows/ci.yml` |
+| S3 | the lane `C1ls`, in ci.yml's job `landing-size` | `scripts/run-ci.sh`, `scripts/lib/lanes.toml`, `.github/workflows/ci.yml`, `.github/cache-classes.json` |
 | S4 | `keep_sizes` and the record mode `reading` | `scripts/postsubmit.sh`, `scripts/lib/postsubmit.py` |
 | S5 | `--head` and `--base` deleted | `scripts/size-verdict.sh`, `scripts/lib/size_verdict.py` (its selftest) |
+| S6 | the register reads a landed step's measurement from its record (D1) | `scripts/lib/size_register_gate.py`, `scripts/lib/landing_size.py` |
 
 ## 6. What this note does not claim
 
 - How long `C1ls` takes: four release builds where nothing was built before, fewer after C1cs on one
-  machine. Its first postsubmit runs measure it, and the `capability-cost` job's budget margin says
-  whether the hosted step still fits its 20 minutes.
+  machine. Its first postsubmit runs measure it, and the first hosted run of `landing-size` sets its
+  budget; its 30 minutes are a ceiling until then.
 - That two fleet machines always read one tree alike: the fingerprint says when they did not, and the
   record then holds no number.

@@ -1,0 +1,13 @@
+title = "the face of a taken connection taken in one body"
+design = "docs/size/steps/accept-one-outcome.md"
+section = "5"
+status = "folded"
+into = ["WW-ROW"]
+families = ["read-turn", "peers"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "sz-get"
+estimate = [150, 300]
+# Handed to WW-ROW R4 (ww-u-row.md 6.2): the ports' walk, the take and the faces' room are its
+# bodies (room_for_taken, the row's place handed to the accept, take_link through
+# begin_handshake), one design on one seam. The bodies this step was to delete
+# (DirectFace::take_link, DirectFace::drop_taken, faces_added::Untaken) are R4's to judge.

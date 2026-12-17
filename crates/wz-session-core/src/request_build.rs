@@ -1408,6 +1408,68 @@ pub fn build_request_query_with_target(
 // The builders are re-exported by session_glue, so the runtime crate
 // kept duplicate copies of these tests after the move; this is the
 // dedup. TestWire mirrors the session_glue owned->wire projection.
+/// A Request(Query) as a peer writes it, laid out byte by byte so a test of a build that writes no
+/// Query (`request-query` off) has one to read, its body crossed: the reader of such a build reads
+/// the Request and passes its Query over by its framing.
+#[cfg(test)]
+pub(crate) mod laid_out {
+    use alloc::vec::Vec;
+
+    /// The Request's header naming a literal key: MID 0x1C, N (a suffix) 0x20, M (the sender's
+    /// mapping) 0x40.
+    const REQUEST_LITERAL: u8 = 0x7C;
+    /// The bare Query body's header: MID 0x03, no flag.
+    const QUERY: u8 = 0x03;
+
+    /// The bytes of a Request(Query) numbered `rid` on the literal `key`, each of whose fields
+    /// fits one byte of its VLE: what [`super::build_request_query`] writes for it.
+    pub(crate) fn literal(rid: u8, key: &str) -> Vec<u8> {
+        assert!(rid < 0x80 && key.len() < 0x80, "one-byte VLE fields");
+        let mut wire = alloc::vec![REQUEST_LITERAL, rid, 0x00, key.len() as u8];
+        wire.extend_from_slice(key.as_bytes());
+        wire.push(QUERY);
+        wire
+    }
+
+    /// The bytes laid out by hand are the ones the session's builder writes. Turned red by a
+    /// header, field or body byte of `literal` the builder does not write.
+    #[cfg(feature = "request-query")]
+    #[test]
+    fn a_request_laid_out_by_hand_is_the_one_the_builder_writes() {
+        for rid in [1, 2] {
+            let key = crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
+            let built = super::build_request_query(u32::from(rid), key).expect("request");
+            assert_eq!(
+                built.try_as_borrowed().expect("a view").encode_to_vec(),
+                literal(rid, "demo/q")
+            );
+        }
+    }
+
+    /// Where the build writes no Query, the codec reads the bytes laid out by hand whole, the
+    /// Query passed over as a body it crosses. Turned red by a layout the codec stops short of
+    /// or reads past, or whose body is not the Query.
+    #[cfg(not(feature = "request-query"))]
+    #[test]
+    fn a_request_laid_out_by_hand_reads_whole_with_its_query_crossed() {
+        use sce_forge_runtime::codec::SceCursor;
+        use wz_codecs::request::{RequestView, RequestViewVariant};
+        let bytes = literal(1, "demo/q");
+        let mut cursor = SceCursor::new(&bytes);
+        let view = cursor
+            .read_frame(|reader| RequestView::read_with(reader, &mut wz_codecs::Observer))
+            .expect("the Request reads");
+        assert_eq!(cursor.remaining(), 0, "read whole");
+        match &view.body {
+            RequestViewVariant::Crossed(crossed) => {
+                assert_eq!(crossed.tag(), QUERY);
+                assert_eq!(crossed.body().as_slice(), &[QUERY][..]);
+            }
+            other => panic!("the Query is crossed; got {other:?}"),
+        }
+    }
+}
+
 #[cfg(all(test, feature = "request-query"))]
 mod tests {
     use super::*;

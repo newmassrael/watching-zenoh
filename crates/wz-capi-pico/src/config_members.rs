@@ -43,12 +43,7 @@ use crate::config::{
 };
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
-/// pico `Z_CONFIG_MULTICAST_SCOUTING_KEY` (`config.h.in`): whether the open scouts for a peer.
-const MULTICAST_SCOUTING_KEY: u8 = 0x45;
-/// pico `Z_CONFIG_MULTICAST_LOCATOR_KEY`: the scouting group, a `udp/` locator.
-const MULTICAST_LOCATOR_KEY: u8 = 0x46;
-/// pico `Z_CONFIG_SCOUTING_TIMEOUT_KEY`: the scout's budget in milliseconds.
-const SCOUTING_TIMEOUT_KEY: u8 = 0x47;
+use crate::config::{MULTICAST_LOCATOR_KEY, MULTICAST_SCOUTING_KEY, SCOUTING_TIMEOUT_KEY};
 /// pico `Z_CONFIG_ADD_TIMESTAMP_KEY`: whether a sent sample is stamped.
 const ADD_TIMESTAMP_KEY: u8 = 0x4A;
 /// pico `Z_CONFIG_CONNECT_TIMEOUT_KEY`: how long the open dials, in milliseconds.

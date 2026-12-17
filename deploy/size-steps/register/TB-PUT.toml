@@ -1,0 +1,10 @@
+title = "the put writes each piece of a payload into the batch"
+design = "docs/size/steps/t-bytes.md"
+section = "6.3"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "e2e-core-c-1215"
+estimate = [0, 200]
+deletes = ["MovedBytes::joined_for_send"]
+after = ["TB-PUT-a4"]

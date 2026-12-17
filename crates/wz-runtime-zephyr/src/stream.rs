@@ -31,7 +31,9 @@ use core::net::SocketAddr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::session_drive::LinkProto;
-use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{
+    DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+};
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::session_init_params::{TcpConnection, TcpMss};
@@ -582,16 +584,16 @@ impl StreamListen for ZephyrTcpListener {
 
     /// The connection waiting, if one does. A connection the stack could not give a descriptor
     /// to, and one whose peer left before it was taken, fail the same way (`errno` is out of
-    /// reach), and both are [`LinkOpenError::Exhausted`]: the first stays queued and the next
-    /// call tries again, and the second is gone, so the next call finds the port quiet.
-    fn accept(&self) -> Result<Option<ZephyrTcpSocket>, LinkOpenError> {
+    /// reach), and both are [`Taken::NoRoom`]: the first stays queued and the next call tries
+    /// again, and the second is gone, so the next call finds the port quiet.
+    fn accept(&self, into: &mut Option<ZephyrTcpSocket>) -> Taken {
         match poll_in(self.fd, 0) {
             Ok(true) => {}
-            Ok(false) => return Ok(None),
+            Ok(false) => return Taken::Nothing,
             // A listener `poll` cannot read is broken, and no later call mends it.
             Err(e) => {
                 self.failed.set(Some(e));
-                return Err(LinkOpenError::Unsupported);
+                return Taken::Gone;
             }
         }
         let mut name = RawAddr::empty();
@@ -600,14 +602,17 @@ impl StreamListen for ZephyrTcpListener {
         let fd = unsafe { accept(self.fd, name.as_mut_ptr(), name.size_mut()) };
         if fd < 0 {
             self.failed.set(Some(ZephyrNetError::Accept(fd)));
-            return Err(LinkOpenError::Exhausted);
+            return Taken::NoRoom;
         }
         match ZephyrTcpSocket::accepted(fd, name.to_socket_addr(), self.keepalive) {
-            Ok(socket) => Ok(Some(socket)),
+            Ok(socket) => {
+                *into = Some(socket);
+                Taken::Link
+            }
             // The socket owns the descriptor from `accepted`'s first line, so it is closed.
             Err(e) => {
                 self.failed.set(Some(e));
-                Err(LinkOpenError::Exhausted)
+                Taken::NoRoom
             }
         }
     }

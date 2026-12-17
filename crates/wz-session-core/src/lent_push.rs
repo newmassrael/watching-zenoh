@@ -247,7 +247,7 @@ pub fn write_plain_put(
     sink: &mut crate::tx_buf::TxSink<'_>,
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
-    value: &[u8],
+    value: &crate::byte_run::RunRef<'_>,
     qos: crate::sample::QosLevel,
 ) -> Result<(), CodecError> {
     #[cfg(test)]
@@ -263,7 +263,7 @@ pub fn write_plain_put(
 pub fn plain_put_len(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
-    value: &[u8],
+    value: &crate::byte_run::RunRef<'_>,
     qos: crate::sample::QosLevel,
 ) -> usize {
     plain_push_len(mapping_id, suffix, true, value, qos)
@@ -279,7 +279,7 @@ pub fn publication_len(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     kind: crate::sample::SampleKind,
-    value: &[u8],
+    value: &crate::byte_run::RunRef<'_>,
     meta: &crate::metadata::PushMetadata,
 ) -> Option<usize> {
     let put = kind == crate::sample::SampleKind::Put;
@@ -298,7 +298,7 @@ fn plain_push_len(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     put: bool,
-    value: &[u8],
+    value: &crate::byte_run::RunRef<'_>,
     qos: crate::sample::QosLevel,
 ) -> usize {
     if refuses(suffix, put, value) {
@@ -332,7 +332,7 @@ fn plain_push_len(
 /// Whether `lay_push` refuses a Put (`put`) or a Del on `suffix` with no body field: a key
 /// past the protocol's `u16` length, or a Put's payload past its `u32` length.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
-fn refuses(suffix: Option<&str>, put: bool, value: &[u8]) -> bool {
+fn refuses(suffix: Option<&str>, put: bool, value: &crate::byte_run::RunRef<'_>) -> bool {
     suffix.is_some_and(|text| text.len() > usize::from(u16::MAX))
         || (put && u32::try_from(value.len()).is_err())
 }
@@ -489,7 +489,7 @@ pub fn write_publication(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     kind: crate::sample::SampleKind,
-    value: &[u8],
+    value: &crate::byte_run::RunRef<'_>,
     meta: &crate::metadata::PushMetadata,
 ) -> Result<(), CodecError> {
     let put = kind == crate::sample::SampleKind::Put;
@@ -513,7 +513,7 @@ fn store_push(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     put: bool,
-    value: &[u8],
+    value: &crate::byte_run::RunRef<'_>,
     qos: crate::sample::QosLevel,
     body: &BodyParts<'_>,
 ) -> Result<(), CodecError> {
@@ -547,15 +547,16 @@ fn lay_push(
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
     put: bool,
-    value: &[u8],
+    value: &crate::byte_run::RunRef<'_>,
     qos: crate::sample::QosLevel,
     body: &BodyParts<'_>,
 ) -> Result<(), CodecError> {
     // The key: the id in the sender's space (the `M` flag), and the suffix when one rides (the
-    // `N` flag).
+    // `N` flag), held here for the parts to lend it.
+    let suffix = suffix.map(suffix_field).transpose()?;
     let local = WireexprLocalParts {
         id: mapping_id,
-        suffix: suffix.map(suffix_field).transpose()?.into(),
+        suffix: suffix.as_ref().map(Bounded::lent).into(),
     };
     let keyexpr = WireexprParts {
         body: WireexprPartsBody::WireexprLocal(local),
@@ -662,7 +663,8 @@ fn lay_push(
             packed_id: encoding.packed_id,
             schema: schema.as_ref().map(Bounded::lent).into(),
         });
-        let payload: Bytes<'_, 4294967295> = crate::codec_owned::sent(value)?;
+        let mut held_payload = None;
+        let payload = crate::byte_run::frame_run::<4294967295>(value, &mut held_payload)?;
         let message = MsgPutParts {
             header: PUT_HEADER,
             timestamp: timestamp().into(),
@@ -670,7 +672,7 @@ fn lay_push(
             extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
                 // `None` for a chain of no entry.
                 extensions: sce_forge_runtime::codec::Chain::new(chain.as_slice()),
-                payload: Bounded::lent(&payload),
+                payload,
             },
         };
         let Ok(()) = PushWire::encode_codec_zenoh_msg_put(&envelope, &message, out);
@@ -736,7 +738,16 @@ impl PutHead {
         // statement of the Put. A head past the room leaves the window short and is no head.
         let mut laid = [0u8; PUT_HEAD_ROOM + 1];
         let mut out = Layout::window(&mut laid);
-        lay_push(&mut out, mapping_id, None, true, &[], qos, &BodyParts::NONE).ok()?;
+        lay_push(
+            &mut out,
+            mapping_id,
+            None,
+            true,
+            &crate::byte_run::RunRef::EMPTY,
+            qos,
+            &BodyParts::NONE,
+        )
+        .ok()?;
         let left = out.left()?;
         let head_len = laid.len().checked_sub(left)?.checked_sub(1)?;
         let mut bytes = [0u8; PUT_HEAD_ROOM];
@@ -802,7 +813,7 @@ impl PutHead {
     }
 
     /// The bytes [`Self::write`] writes for `value`.
-    pub fn len_with(&self, value: &[u8]) -> usize {
+    pub fn len_with(&self, value: &crate::byte_run::RunRef<'_>) -> usize {
         usize::from(self.len)
             .saturating_add(vle_len(value.len() as u64))
             .saturating_add(value.len())
@@ -812,15 +823,25 @@ impl PutHead {
     /// the payload, the bytes [`write_plain_put`] writes for the head's key and QoS. A payload past
     /// the protocol's `u32` length is refused with `LengthOutOfRange` before a byte is written, as
     /// that writer refuses it.
-    pub fn write<S: SceSink>(&self, sink: &mut S, value: &[u8]) -> Result<(), CodecError>
+    pub fn write<S: SceSink>(
+        &self,
+        sink: &mut S,
+        value: &crate::byte_run::RunRef<'_>,
+    ) -> Result<(), CodecError>
     where
         CodecError: From<S::Error>,
     {
         let mut out = [0u8; PUT_ROOM];
         let front = self.write_front(&mut out, value)?;
         sink.write_bytes(out.get(..front).unwrap_or(&out))?;
-        sink.write_bytes(value)?;
-        Ok(())
+        // Each piece where it lies, as the codec writes a walked run; the first refusal ends it.
+        let mut written = Ok(());
+        value.each(&mut |piece| {
+            if written.is_ok() {
+                written = sink.write_bytes(piece);
+            }
+        });
+        written.map_err(CodecError::from)
     }
 
     /// The Put carrying `value` into `room` from `at`: where it ends. The room of the longest head
@@ -837,7 +858,7 @@ impl PutHead {
         &self,
         room: &mut [u8],
         at: usize,
-        value: &[u8],
+        value: &crate::byte_run::RunRef<'_>,
     ) -> Result<usize, CodecError> {
         let front = room
             .get_mut(at..)
@@ -845,9 +866,10 @@ impl PutHead {
             .ok_or(CodecError::BufferOverflow)?;
         let payload = at.saturating_add(self.write_front(front, value)?);
         let end = payload.saturating_add(value.len());
-        room.get_mut(payload..end)
-            .ok_or(CodecError::BufferOverflow)?
-            .copy_from_slice(value);
+        value.copy_into(
+            room.get_mut(payload..end)
+                .ok_or(CodecError::BufferOverflow)?,
+        );
         Ok(end)
     }
 
@@ -858,7 +880,11 @@ impl PutHead {
     ///
     /// `LengthOutOfRange`, with nothing written, for a payload past the protocol's `u32` length.
     #[inline(always)]
-    fn write_front(&self, out: &mut [u8; PUT_ROOM], value: &[u8]) -> Result<usize, CodecError> {
+    fn write_front(
+        &self,
+        out: &mut [u8; PUT_ROOM],
+        value: &crate::byte_run::RunRef<'_>,
+    ) -> Result<usize, CodecError> {
         let length = u32::try_from(value.len()).map_err(|_| CodecError::LengthOutOfRange)?;
         let head_len = usize::from(self.len);
         // All eight bytes are stored, which is one store, and the length lies over those past the
@@ -938,14 +964,14 @@ mod tests {
                         &mut crate::tx_buf::TxSink::new(&mut want),
                         id,
                         None,
-                        payload,
+                        &crate::byte_run::RunRef::of(payload),
                         qos,
                     )
                     .expect("a Vec grows");
                     let mut got = alloc::vec::Vec::new();
                     head.write(
                         &mut sce_forge_runtime::codec::VecSink::new(&mut got),
-                        payload,
+                        &crate::byte_run::RunRef::of(payload),
                     )
                     .expect("a Vec grows");
                     assert_eq!(
@@ -954,7 +980,11 @@ mod tests {
                         "id {id} qos {raw:#04x} {} payload bytes",
                         payload.len()
                     );
-                    assert_eq!(head.len_with(payload), got.len(), "the stated length");
+                    assert_eq!(
+                        head.len_with(&crate::byte_run::RunRef::of(payload)),
+                        got.len(),
+                        "the stated length"
+                    );
                     compared += 1;
                 }
             }
@@ -1074,7 +1104,7 @@ mod tests {
                             &mut crate::tx_buf::TxSink::new(&mut got),
                             id,
                             suffix,
-                            payload,
+                            &crate::byte_run::RunRef::of(payload),
                             qos,
                         )
                         .expect("a Vec grows");
@@ -1316,11 +1346,12 @@ mod tests {
                             &mut crate::tx_buf::TxSink::new(&mut written),
                             id,
                             suffix,
-                            payload,
+                            &crate::byte_run::RunRef::of(payload),
                             qos,
                         )
                         .expect("a Vec grows");
-                        let len = plain_put_len(id, suffix, payload, qos);
+                        let len =
+                            plain_put_len(id, suffix, &crate::byte_run::RunRef::of(payload), qos);
                         assert_eq!(
                             len,
                             written.len(),
@@ -1344,14 +1375,17 @@ mod tests {
             &mut crate::tx_buf::TxSink::new(&mut written),
             3,
             Some(&past),
-            b"x",
+            &crate::byte_run::RunRef::of(b"x"),
             qos,
         ) {
             Ok(()) => written.len(),
             Err(_) => 0,
         };
         assert_eq!(counted, 0, "a refused Put is no bytes");
-        assert_eq!(plain_put_len(3, Some(&past), b"x", qos), counted);
+        assert_eq!(
+            plain_put_len(3, Some(&past), &crate::byte_run::RunRef::of(b"x"), qos),
+            counted
+        );
     }
 
     /// Working out a Put's length runs its writer no times, so a plain put is written once, into
@@ -1361,14 +1395,19 @@ mod tests {
         let qos = crate::sample::QosLevel::DEFAULT;
         let runs = || WRITER_RUNS.with(core::cell::Cell::get);
         let before = runs();
-        let len = plain_put_len(0, Some("demo/thr"), b"payload", qos);
+        let len = plain_put_len(
+            0,
+            Some("demo/thr"),
+            &crate::byte_run::RunRef::of(b"payload"),
+            qos,
+        );
         assert_eq!(runs(), before, "no run of the writer to learn the length");
         let mut written = alloc::vec::Vec::new();
         write_plain_put(
             &mut crate::tx_buf::TxSink::new(&mut written),
             0,
             Some("demo/thr"),
-            b"payload",
+            &crate::byte_run::RunRef::of(b"payload"),
             qos,
         )
         .expect("within the bounds");
@@ -1402,7 +1441,7 @@ mod tests {
                 id,
                 suffix,
                 kind,
-                payload,
+                &crate::byte_run::RunRef::of(payload),
                 meta,
             ) {
                 Ok(()) => written.len(),
@@ -1419,8 +1458,14 @@ mod tests {
                             ..PushMetadata::default()
                         };
                         for payload in [&b""[..], &b"x"[..], &[7u8; 128][..], &[9u8; 16_384][..]] {
-                            let len = publication_len(id, suffix, kind, payload, &meta)
-                                .expect("no body field rides");
+                            let len = publication_len(
+                                id,
+                                suffix,
+                                kind,
+                                &crate::byte_run::RunRef::of(payload),
+                                &meta,
+                            )
+                            .expect("no body field rides");
                             assert_eq!(
                                 len,
                                 counted(id, suffix, kind, payload, &meta),
@@ -1439,7 +1484,13 @@ mod tests {
         let plain = PushMetadata::default();
         for kind in [SampleKind::Put, SampleKind::Del] {
             assert_eq!(
-                publication_len(3, Some(&past), kind, b"x", &plain),
+                publication_len(
+                    3,
+                    Some(&past),
+                    kind,
+                    &crate::byte_run::RunRef::of(b"x"),
+                    &plain
+                ),
                 Some(0),
                 "a key past its bound, refused by the writer"
             );
@@ -1449,7 +1500,13 @@ mod tests {
             attachment: Some(&b"att"[..]),
             ..PushMetadata::default()
         };
-        let len = publication_len(7, None, SampleKind::Put, b"x", &attached);
+        let len = publication_len(
+            7,
+            None,
+            SampleKind::Put,
+            &crate::byte_run::RunRef::of(b"x"),
+            &attached,
+        );
         assert_eq!(
             len.is_none(),
             cfg!(feature = "pubsub-attachment"),
@@ -1457,6 +1514,75 @@ mod tests {
         );
         if let Some(len) = len {
             assert_eq!(len, counted(7, None, SampleKind::Put, b"x", &attached));
+        }
+    }
+
+    /// A Put whose payload lies in pieces is the Put of their bytes in one slice, written plain,
+    /// as a publication and from its publisher's head (into a sink and into a room), each with
+    /// the length worked out for it. Turned red by a writer that writes the first piece alone, a
+    /// length that counts it alone, or a lay that leaves a piece out.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_put_of_pieces_is_the_put_of_their_bytes() {
+        use crate::byte_run::{Pieces, Rest, RunRef};
+        use crate::metadata::PushMetadata;
+        use crate::sample::{QosLevel, SampleKind};
+        use crate::tx_buf::TxSink;
+
+        let pieces = Pieces(&[&b"cd"[..], &b"e"[..]]);
+        let rest = Rest::walked(&pieces);
+        let Some(walked) = RunRef::along(b"ab", &rest) else {
+            // A build whose run is its slice has no put of pieces to write.
+            return;
+        };
+        let whole = RunRef::of(b"abcde");
+        let qos = QosLevel::from_raw(0x05);
+        let plain = |value: &RunRef<'_>| {
+            let mut out = alloc::vec::Vec::new();
+            write_plain_put(&mut TxSink::new(&mut out), 3, Some("k"), value, qos)
+                .expect("a plain put");
+            out
+        };
+        assert_eq!(plain(&walked), plain(&whole), "plain");
+        assert_eq!(
+            plain_put_len(3, Some("k"), &walked, qos),
+            plain(&whole).len()
+        );
+        let meta = PushMetadata {
+            qos: Some(qos),
+            ..PushMetadata::default()
+        };
+        let publication = |value: &RunRef<'_>| {
+            let mut out = alloc::vec::Vec::new();
+            write_publication(
+                &mut TxSink::new(&mut out),
+                3,
+                Some("k"),
+                SampleKind::Put,
+                value,
+                &meta,
+            )
+            .expect("a publication");
+            out
+        };
+        assert_eq!(publication(&walked), publication(&whole), "publication");
+        let head = PutHead::new(3, qos).expect("a declaration's head");
+        let headed = |value: &RunRef<'_>| {
+            let mut out = alloc::vec::Vec::new();
+            head.write(&mut sce_forge_runtime::codec::VecSink::new(&mut out), value)
+                .expect("a Vec grows");
+            out
+        };
+        assert_eq!(headed(&walked), headed(&whole), "from the head");
+        assert_eq!(head.len_with(&walked), headed(&whole).len());
+        #[cfg(wz_rest_puts)]
+        {
+            let laid = |value: &RunRef<'_>| {
+                let mut room = [0u8; 64];
+                let end = head.lay(&mut room, 2, value).expect("a room that holds it");
+                room[..end].to_vec()
+            };
+            assert_eq!(laid(&walked), laid(&whole), "laid in a room");
         }
     }
 
@@ -1481,7 +1607,7 @@ mod tests {
                 &mut crate::tx_buf::TxSink::new(&mut got),
                 3,
                 Some(&past),
-                b"x",
+                &crate::byte_run::RunRef::of(b"x"),
                 qos,
             )
             .err(),
@@ -1493,7 +1619,7 @@ mod tests {
             &mut crate::tx_buf::TxSink::new(&mut got),
             3,
             Some(&at),
-            b"x",
+            &crate::byte_run::RunRef::of(b"x"),
             qos,
         )
         .expect("a key at the bound is written");
@@ -1568,7 +1694,7 @@ mod tests {
                             id,
                             suffix,
                             kind,
-                            payload,
+                            &crate::byte_run::RunRef::of(payload),
                             &meta,
                         )
                         .expect("a Vec grows");
@@ -1650,7 +1776,7 @@ mod tests {
                 3,
                 suffix,
                 SampleKind::Put,
-                b"x",
+                &crate::byte_run::RunRef::of(b"x"),
                 &meta,
             );
             if refused {
@@ -1685,15 +1811,21 @@ mod tests {
                     ..PushMetadata::default()
                 };
                 let mut plain = alloc::vec::Vec::new();
-                write_plain_put(&mut TxSink::new(&mut plain), 3, suffix, b"payload", qos)
-                    .expect("plain");
+                write_plain_put(
+                    &mut TxSink::new(&mut plain),
+                    3,
+                    suffix,
+                    &crate::byte_run::RunRef::of(b"payload"),
+                    qos,
+                )
+                .expect("plain");
                 let mut publication = alloc::vec::Vec::new();
                 write_publication(
                     &mut TxSink::new(&mut publication),
                     3,
                     suffix,
                     SampleKind::Put,
-                    b"payload",
+                    &crate::byte_run::RunRef::of(b"payload"),
                     &meta,
                 )
                 .expect("publication");
@@ -1709,7 +1841,7 @@ mod tests {
                         3,
                         suffix,
                         SampleKind::Put,
-                        b"payload",
+                        &crate::byte_run::RunRef::of(b"payload"),
                         &meta,
                     )
                     .expect("the slot holds it");
@@ -1717,7 +1849,13 @@ mod tests {
                     let mut short = [0u8; 8];
                     let mut slot = SliceTxBuf::new(&mut short);
                     assert_eq!(
-                        write_plain_put(&mut TxSink::new(&mut slot), 3, suffix, b"payload", qos),
+                        write_plain_put(
+                            &mut TxSink::new(&mut slot),
+                            3,
+                            suffix,
+                            &crate::byte_run::RunRef::of(b"payload"),
+                            qos
+                        ),
                         Err(CodecError::BufferOverflow)
                     );
                     assert_eq!(slot.len(), 0, "nothing of a Put that does not fit");

@@ -261,8 +261,9 @@ pub(super) struct LentRequest<'r, 'f> {
     #[cfg(feature = "alloc")]
     pub(super) effective_qos: Option<crate::sample::QosLevel>,
     /// The frame the Request lies in, where the link lent one as shareable storage
-    /// ([`InPlaceRecord::frame`]): what its value and attachment are handed on as ranges of.
-    #[cfg(feature = "rx-shared-bytes")]
+    /// ([`InPlaceRecord::frame`]): what its Query's value and attachment are handed on as ranges
+    /// of. A build that reads no Query body has nothing to hand on.
+    #[cfg(all(feature = "rx-shared-bytes", feature = "request-query"))]
     pub(super) frame: Option<&'r crate::link::RxBytes>,
 }
 

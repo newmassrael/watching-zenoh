@@ -297,7 +297,7 @@ impl Answering {
     /// One turn: take a dial, read it, and answer what came.
     fn turn(&self) {
         let mut state = self.state.borrow_mut();
-        if let Some(stream) = self.listener.accept().expect("the port listens") {
+        if let Some(stream) = self.listener.accepted().expect("the port listens") {
             *state = Taken {
                 stream: Some(stream),
                 dials: state.dials + 1,

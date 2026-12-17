@@ -151,6 +151,156 @@ impl RowsLent for LentRows<'_> {
     }
 }
 
+/// What a face's row gives a read's wait ([`face_waits`]), read off the row's facts with nothing
+/// of the session's record held ([`super::row_wait`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceEntry {
+    /// The link holds input it already took from its stack: the read waits for nothing.
+    Holds,
+    /// Its input waits in its stack until another link gives a receive buffer back, which that
+    /// link's own input wakes the read for: no entry, and a wait the reader gathers again, since
+    /// one made once more on the same entries would not find this face's input.
+    Unnamed,
+    /// The link waits in its own loop: no entry, and the wait is a look.
+    OwnLoop,
+    /// An entry of the wait, named by the face's row (`LinkWait::face_row`), so the read steps
+    /// the face a wait found ready with no list of the faces beside the wait.
+    Wait {
+        /// The entry.
+        on: LinkWait,
+        /// The time left, in milliseconds, on a timer the link's stack keeps of its own, which
+        /// steps the link when it falls due whatever its input.
+        #[cfg(wz_link_steps)]
+        left_ms: Option<u64>,
+    },
+}
+
+impl FaceEntry {
+    /// What the link of the face at the row `at` gives, as its read last told it (`look`), `on`
+    /// what its input is waited on by (none for a link that waits in its own loop), in the order
+    /// the wait takes them. A link that owes its stack a write, or whose reader answers it had no
+    /// room for, is waited on for its room as well as its input: its read goes on, so its peer's
+    /// stream drains and the peer finds room for what it owes in turn. A link whose reader stopped
+    /// reading it is woken by its room alone: the input it holds stays unread until the room lets
+    /// the reader send what it owes, and a wait on that input would end at once.
+    pub fn of(
+        at: usize,
+        look: WireLook,
+        on: Option<WaitOn>,
+        #[cfg(wz_link_steps)] left_ms: Option<u64>,
+    ) -> Self {
+        let on = match look {
+            WireLook::HoldsInput => return FaceEntry::Holds,
+            WireLook::WaitsForBuffer => return FaceEntry::Unnamed,
+            look => match on {
+                None => return FaceEntry::OwnLoop,
+                Some(on) => match look {
+                    WireLook::StoppedForRoom => LinkWait::room(on),
+                    WireLook::OwesWrite | WireLook::WaitsForRoom => LinkWait::input_or_room(on),
+                    _ => LinkWait::input(on),
+                },
+            },
+        };
+        // A stack timer due now is read as a link that holds input: a call over another user of
+        // the same socket (its listener, a keep-alive's write) may have taken its input off the
+        // port into the stack, where no wait on the port finds it, so a look of no time on the
+        // port would leave it unread. quinn, at the version upstream's lock pins (0.11.12), wakes
+        // a blocked reader so, on the stream's `Readable` event whichever task drove the
+        // connection (`src/connection.rs`, `wake_stream(id, &mut self.blocked_readers)`).
+        #[cfg(wz_link_steps)]
+        if left_ms == Some(0) {
+            return FaceEntry::Holds;
+        }
+        FaceEntry::Wait {
+            on: on.of_face(at),
+            #[cfg(wz_link_steps)]
+            left_ms,
+        }
+    }
+}
+
+/// The faces' half of a read's wait, gathered in the reader's buffer ([`face_waits`]) before the
+/// supervisor adds the dials, the ports and the others to it ([`LinkSupervisor::idle_wait`]).
+pub struct FacesWaited<'r> {
+    room: &'r mut WaitRoom,
+    /// The buffer out of the room; `None` where a wait gathered in it was not put back.
+    waits: Option<Vec<LinkWait>>,
+    holds: bool,
+    unnamed: bool,
+    own_loop: bool,
+    look_again: bool,
+    /// The earliest time left on a timer a link's stack keeps of its own, in microseconds.
+    #[cfg(wz_link_steps)]
+    stack_left_us: Option<u64>,
+}
+
+impl FacesWaited<'_> {
+    /// No wait after all: the buffer back in the room.
+    pub fn none(self) -> IdleWait {
+        if let Some(mut waits) = self.waits {
+            waits.clear();
+            self.room.waits = Some(waits);
+        }
+        IdleWait::None
+    }
+}
+
+/// Gather the entries `faces` give in the buffer of `room`, the reader's: a face that holds
+/// input ends the gather, the read then waiting for nothing. A wait past the room the open
+/// reserved is not made: the read looks again rather than grow the buffer after the open.
+pub fn face_waits(
+    room: &mut WaitRoom,
+    faces: impl IntoIterator<Item = FaceEntry>,
+) -> FacesWaited<'_> {
+    // The room is the one reader's, which puts each wait gathered in it back before it gathers
+    // the next: a buffer out here is a wait a read never put back, and the read looks again after
+    // a tick rather than gather into a buffer of the heap (`LinkSupervisor::idle_wait`).
+    let mut waits = room.waits.take();
+    debug_assert!(
+        waits.is_some(),
+        "a wait gathered in the room was not put back"
+    );
+    let (mut holds, mut unnamed, mut own_loop, mut look_again) = (false, false, false, false);
+    #[cfg(wz_link_steps)]
+    let mut stack_left_us: Option<u64> = None;
+    if let Some(waits) = waits.as_mut() {
+        debug_assert!(waits.is_empty(), "the room's buffer came back emptied");
+        for entry in faces {
+            match entry {
+                FaceEntry::Holds => {
+                    holds = true;
+                    break;
+                }
+                FaceEntry::Unnamed => unnamed = true,
+                FaceEntry::OwnLoop => own_loop = true,
+                FaceEntry::Wait {
+                    on,
+                    #[cfg(wz_link_steps)]
+                    left_ms,
+                } => {
+                    #[cfg(wz_link_steps)]
+                    if let Some(left_ms) = left_ms {
+                        let left_us = left_ms.saturating_mul(1_000);
+                        stack_left_us =
+                            Some(stack_left_us.map_or(left_us, |held| held.min(left_us)));
+                    }
+                    look_again |= !put_wait(waits, on);
+                }
+            }
+        }
+    }
+    FacesWaited {
+        room,
+        waits,
+        holds,
+        unnamed,
+        own_loop,
+        look_again,
+        #[cfg(wz_link_steps)]
+        stack_left_us,
+    }
+}
+
 /// What a read waits for before it steps the session, with nothing of the session held.
 pub enum IdleWait {
     /// Nothing: a link holds input already, or the wait is bounded at nothing and no link or port
@@ -303,112 +453,60 @@ impl<
     /// session's clock moved on, and the read task's stop), ends whatever wait the read makes, a
     /// sleep among them. Bounded at nothing, the wait is a look of no time
     /// at the same entries, made all the same: a port it finds ready is asked as any wait's is
-    /// ([`LinkWait::port_row`]). The wait is gathered in `room`, the reader's buffer,
-    /// which a wait on entries keeps until the reader puts it back ([`WaitRoom::put_back`]); one
-    /// on none leaves it there. A face of `faces` whose row is lent is passed over: its input, what
-    /// its link holds and its time are the step's that holds it.
+    /// ([`LinkWait::port_row`]). The faces' entries come gathered off their rows (`faces`,
+    /// [`face_waits`]) in the reader's buffer, which a wait on entries keeps until the reader puts
+    /// it back ([`WaitRoom::put_back`]); one on none leaves it in the room. A dial of a place of
+    /// `dials` whose row is lent is passed over: its answer is the step's that holds the row.
     #[allow(clippy::too_many_arguments)]
     pub fn idle_wait<P: FacePlaces<F, N, Dial = L::Dial>, R: RowsLent>(
         &mut self,
-        room: &mut WaitRoom,
-        faces: WaitedFaces<'_, P, R>,
+        faces: FacesWaited<'_>,
+        dials: WaitedFaces<'_, P, R>,
         most_us: u64,
         others: impl IntoIterator<Item = LinkWait>,
         beside: Option<LinkWait>,
     ) -> IdleWait {
-        // The room is the one reader's, which puts each wait gathered in it back before it
-        // gathers the next: a buffer out here is a wait a read never put back, and the read looks
-        // again after a tick rather than gather into a buffer of the heap.
-        let Some(mut waits) = room.waits.take() else {
-            debug_assert!(false, "a wait gathered in the room was not put back");
+        let FacesWaited {
+            room,
+            waits,
+            holds,
+            unnamed,
+            own_loop,
+            mut look_again,
+            #[cfg(wz_link_steps)]
+            mut stack_left_us,
+        } = faces;
+        // A buffer a read never put back (`face_waits`): the read looks again after a tick.
+        let Some(mut waits) = waits else {
             return if most_us > 0 {
                 IdleWait::Sleep(most_us.min(LOOK_US))
             } else {
                 IdleWait::None
             };
         };
-        debug_assert!(waits.is_empty(), "the room's buffer came back emptied");
-        let mut holds = false;
-        // A wait past the room the open reserved is not made: the read looks again at once rather
-        // than grow the buffer after the open.
-        let mut look_again = false;
-        let mut own_loop = false;
-        // A face that names no input of its own here (its link waits for a buffer) leaves the wait
-        // one the reader gathers again: a wait made once more on the same entries would not find
-        // that face's input.
-        let mut unnamed = false;
-        // A stack's own timer is the one time the wait reads off a link or port: no row holds it.
-        // `faces` is the heap profile's, where a link or a port keeps a timer exactly here.
-        #[cfg(wz_link_steps)]
-        let mut stack_left_us: Option<u64> = None;
-        let WaitedFaces { table, lent } = faces;
-        for (at, place) in table.placed() {
-            if lent.holds(at) {
-                continue;
-            }
-            // A face waiting, dialling or standing by brings no input of its own: its row's due,
-            // which bounds `most_us`, is what wakes the read for it.
-            if let Some(wire) = place.face.link().wire() {
-                match wire.look() {
-                    WireLook::HoldsInput => holds = true,
-                    // Its input waits in the stack until another link gives a receive buffer
-                    // back, which that link's own input wakes the read for.
-                    WireLook::WaitsForBuffer => unnamed = true,
-                    // A link that owes its stack a write, or its reader answers it had no room
-                    // for, is waited on for its room as well as its input: its read goes on, so
-                    // its peer's stream drains and the peer finds room for what it owes in turn.
-                    look => match wire.input_wait() {
-                        Some(on) => {
-                            // A link whose stack has a timer of its own is stepped when it falls
-                            // due, whatever its input. One due now is read as a link that holds
-                            // input: a call over another user of the same socket (its listener, a
-                            // keep-alive's write) may have taken its input off the port into the
-                            // stack, where no wait on the port finds it, so a look of no time on
-                            // the port would leave it unread. quinn, at the version upstream's
-                            // lock pins (0.11.12), wakes a blocked reader so, on the stream's
-                            // `Readable` event whichever task drove the connection
-                            // (`src/connection.rs`, `wake_stream(id, &mut self.blocked_readers)`).
-                            #[cfg(wz_link_steps)]
-                            if let Some(left_ms) = wire.step_due_ms() {
-                                holds |= left_ms == 0;
-                                let left_us = left_ms.saturating_mul(1_000);
-                                stack_left_us =
-                                    Some(stack_left_us.map_or(left_us, |held| held.min(left_us)));
-                            }
-                            // A link whose reader stopped reading it is woken by its room alone:
-                            // the input it holds stays unread until the room lets the reader
-                            // send what it owes, and a wait on that input would end at once.
-                            // Named by its row, so the read steps the face a wait found ready
-                            // with no list of the faces beside the wait (`LinkWait::face_row`).
-                            let wait = match look {
-                                WireLook::StoppedForRoom => LinkWait::room(on),
-                                WireLook::OwesWrite | WireLook::WaitsForRoom => {
-                                    LinkWait::input_or_room(on)
-                                }
-                                _ => LinkWait::input(on),
-                            }
-                            .of_face(at);
-                            look_again |= !put_wait(&mut waits, wait);
-                        }
-                        None => own_loop = true,
-                    },
-                }
-            } else if let Some(on) = place
-                .dials
-                .as_ref()
-                .filter(|_| self.dials_name_answers())
-                .and_then(|dial| dial.pending.answer_wait())
-            {
-                // A dial whose stack gives word of its answer is waited on for it, beside its
-                // paced look: the word ends the wait, and the face's life is looked at once the
-                // wait is told (`Self::dials_answered`).
-                look_again |= !put_wait(&mut waits, LinkWait::room(on));
-            }
-        }
         if holds {
             waits.clear();
             room.waits = Some(waits);
             return IdleWait::None;
+        }
+        // A dial whose stack gives word of its answer is waited on for it, beside its paced look:
+        // the word ends the wait, and the face's life is looked at once the wait is told
+        // (`Self::dials_answered`). A face waiting, dialling or standing by brings no input of
+        // its own: its row's due, which bounds `most_us`, is what wakes the read for it.
+        if self.dials_name_answers() {
+            let WaitedFaces { table, lent } = dials;
+            for (at, place) in table.placed() {
+                if lent.holds(at) || place.face.link().wire().is_some() {
+                    continue;
+                }
+                if let Some(on) = place
+                    .dials
+                    .as_ref()
+                    .and_then(|dial| dial.pending.answer_wait())
+                {
+                    look_again |= !put_wait(&mut waits, LinkWait::room(on));
+                }
+            }
         }
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
         // that takes no connection now gives no wait on its port until that changes. Held ports
@@ -536,12 +634,48 @@ impl<
         }
     }
 
+    /// The faces' half of a wait read off the wires the records of `faces` keep, each face whose
+    /// row is lent passed over: what a test of the supervisor, whose faces lie in no rows, hands
+    /// [`Self::idle_wait`] in the place of the rows' half (`super::row_wait`).
+    #[cfg(test)]
+    pub(crate) fn wire_waits<'r, P: FacePlaces<F, N, Dial = L::Dial>, R: RowsLent>(
+        &self,
+        room: &'r mut WaitRoom,
+        faces: WaitedFaces<'_, P, R>,
+    ) -> FacesWaited<'r> {
+        let WaitedFaces { table, lent } = faces;
+        face_waits(
+            room,
+            table
+                .placed()
+                .filter(move |(at, _)| !lent.holds(*at))
+                .filter_map(|(at, place)| {
+                    let wire = place.face.link().wire()?;
+                    let look = wire.look();
+                    let on = wire.input_wait();
+                    #[cfg(wz_link_steps)]
+                    let left_ms = on
+                        .filter(|_| {
+                            !matches!(look, WireLook::HoldsInput | WireLook::WaitsForBuffer)
+                        })
+                        .and_then(|_| wire.step_due_ms());
+                    Some(FaceEntry::of(
+                        at,
+                        look,
+                        on,
+                        #[cfg(wz_link_steps)]
+                        left_ms,
+                    ))
+                }),
+        )
+    }
+
     /// Whether the session's dials may name their answers to a wait
     /// ([`PendingDial::NAMES_ANSWER`]): known when compiled, so a stack whose dials never do
     /// builds neither the entry nor the look for one.
     #[inline(always)]
     pub fn dials_name_answers(&self) -> bool {
-        <L::Dial as PendingDial<L::Pump, N>>::NAMES_ANSWER
+        <L::Dial as PendingDial<L::Body, N>>::NAMES_ANSWER
     }
 
     /// The places of `faces` whose dial under way named an answer `wait` found ready

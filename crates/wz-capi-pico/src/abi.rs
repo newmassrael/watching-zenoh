@@ -215,8 +215,8 @@ pub struct z_view_slice_t {
     pub(crate) _pad: [usize; 2],
 }
 
-/// Owned slice (32 B): our handle → a heap `HeldRun`. Its loan derives a
-/// `z_loaned_slice_t` from the state's cached self-view.
+/// Owned slice (32 B): a payload of one piece in its own words (`crate::bytes`), its start and
+/// size the `z_loaned_slice_t` its loan hands out, its block the third word.
 #[repr(C)]
 pub struct z_owned_slice_t {
     pub(crate) handle: Handle,
@@ -368,8 +368,8 @@ pub struct z_view_string_t {
     pub(crate) _pad: [usize; 2],
 }
 
-/// Owned string (32 B): our handle → a heap `HeldRun`. Its loan derives a
-/// `z_loaned_string_t` from the state's cached self-view.
+/// Owned string (32 B): laid out as an owned slice, its bytes followed by a terminator the
+/// `z_loaned_string_t` its loan hands out does not count.
 #[repr(C)]
 pub struct z_owned_string_t {
     pub(crate) handle: Handle,
@@ -502,8 +502,8 @@ unsafe fn copy_into_block(
 
 /// The one body of the doors that copy a loaned element of a type nothing in this build makes (a
 /// hello in a build that does not scout, an error reply in one without gets): the block at `dst`,
-/// of the type `facts` describes, nulled, and no copy, as [`element_copy_into`] answers for a
-/// `src` that names none: `Z_ERR_NULL` for a null `dst` or `src`, `Z_EINVAL` for any other.
+/// of the type `facts` describes, nulled, and no copy, as the type's copy answers for a `src`
+/// that names none: `Z_ERR_NULL` for a null `dst` or `src`, `named` for any other.
 /// Not [`element_copy_into`] over a copy that refuses: where every door of that body hands it one
 /// copy, that copy is compiled into it, and a second, even one that refuses, has it call each copy
 /// through a pointer instead.
@@ -519,8 +519,9 @@ pub(crate) unsafe fn element_copy_none(
     dst: *mut u8,
     src: *const c_void,
     facts: TypeFacts,
+    named: crate::result::ZResult,
 ) -> crate::result::ZResult {
-    copy_none_block(dst, src, usize::from(facts.size))
+    copy_none_block(dst, src, usize::from(facts.size), named)
 }
 
 /// [`element_copy_none`]'s body.
@@ -532,7 +533,12 @@ pub(crate) unsafe fn element_copy_none(
     not(feature = "query")
 ))]
 #[inline(never)]
-unsafe fn copy_none_block(dst: *mut u8, src: *const c_void, size: usize) -> crate::result::ZResult {
+unsafe fn copy_none_block(
+    dst: *mut u8,
+    src: *const c_void,
+    size: usize,
+    named: crate::result::ZResult,
+) -> crate::result::ZResult {
     if dst.is_null() {
         return crate::result::Z_ERR_NULL;
     }
@@ -540,7 +546,7 @@ unsafe fn copy_none_block(dst: *mut u8, src: *const c_void, size: usize) -> crat
     if src.is_null() {
         return crate::result::Z_ERR_NULL;
     }
-    crate::result::Z_EINVAL
+    named
 }
 
 // ---------------------------------------------------------------------------
@@ -1340,19 +1346,22 @@ mod tests {
         // the body reads no handle.
         unsafe {
             assert_eq!(
-                element_copy_none(core::ptr::null_mut(), named, facts),
+                element_copy_none(core::ptr::null_mut(), named, facts, crate::result::Z_EINVAL),
                 crate::result::Z_ERR_NULL
             );
             let mut dst = block(9, [4, 5, 6]);
             let at = (&mut dst as *mut z_owned_config_t).cast::<u8>();
             assert_eq!(
-                element_copy_none(at, core::ptr::null(), facts),
+                element_copy_none(at, core::ptr::null(), facts, crate::result::Z_EINVAL),
                 crate::result::Z_ERR_NULL
             );
             assert_eq!(words(&dst), [0; 4]);
             let mut dst = block(9, [4, 5, 6]);
             let at = (&mut dst as *mut z_owned_config_t).cast::<u8>();
-            assert_eq!(element_copy_none(at, named, facts), crate::result::Z_EINVAL);
+            assert_eq!(
+                element_copy_none(at, named, facts, crate::result::Z_EINVAL),
+                crate::result::Z_EINVAL
+            );
             assert_eq!(words(&dst), [0; 4]);
         }
     }

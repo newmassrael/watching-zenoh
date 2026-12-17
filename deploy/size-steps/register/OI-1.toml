@@ -1,0 +1,12 @@
+title = "nothing refuses after the parts are written: one take, one lend, one refusal"
+design = "docs/size/steps/open-close-one-image.md"
+section = "6.1"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# The api case's estimate; the client's and the peer's are section 6's. Its steps are OI-1a
+# to OI-1c, one commit each; the step is judged when the last of them lands.
+estimate = [500, 900]
+deletes = ["region::OpenHold", "region::LentRows", "open::PortsLent", "Written::Lent (region form)", "OpenHold::vacant", "OpenHold::place", "OpenHold::runtime", "OpenHold::listen_rows"]
+after = ["OI-1a", "OI-1b", "OI-1c"]

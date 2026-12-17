@@ -1961,7 +1961,7 @@ jobs:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   verify-miri:
-    name: the arena and lock units under Miri (Layer Vmiri)
+    name: the modules of unsafe code under Miri (Layer Vmiri)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-miri')) }}
     runs-on: ubuntu-22.04
@@ -1991,6 +1991,11 @@ jobs:
 
       - name: Layer Vmiri — the units under the interpreter
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'verify-miri/Vmiri') }}
+        # Past this many seconds of scripts/verify.sh no further part starts, and the parts left are
+        # named as a red with no verdict for them, inside the job's limit: the 20 minutes left hold
+        # the steps before it and the part last started.
+        env:
+          WZ_VERIFY_BUDGET_S: "4200"
         run: bash scripts/run-ci.sh --layer Vmiri
 
       - name: Keep the run-ci logs of a failed lane

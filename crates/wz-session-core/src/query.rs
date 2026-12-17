@@ -3821,7 +3821,7 @@ impl QueryPeer {
                     read: request,
                     #[cfg(feature = "alloc")]
                     effective_qos: record.effective_qos(),
-                    #[cfg(feature = "rx-shared-bytes")]
+                    #[cfg(all(feature = "rx-shared-bytes", feature = "request-query"))]
                     frame: record.frame(),
                 },
                 MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),

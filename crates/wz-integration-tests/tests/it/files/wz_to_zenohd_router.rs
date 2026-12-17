@@ -2499,7 +2499,7 @@ fn wz_publish_routes_through_zenohd_to_pico_zsub_over_udp() {
 /// and the Put routes through zenohd to a zenoh-pico `z_sub` on `myns/**`: the
 /// namespace-prefixing cross-impl. The wz app publishes the BARE keyexpr `data`,
 /// but wz's routing-namespace egress prefixes it to `myns/data` ON THE WIRE
-/// (`set_namespace` -> `namespace::apply_egress`, transport.rs), so a pico
+/// (the session made in it -> `namespace::apply_egress`, transport.rs), so a pico
 /// subscriber on `myns/**` receives `myns/data`. The received keyexpr `myns/data`
 /// (NOT the bare `data` the app published) is the load-bearing witness that the
 /// prefix was applied on the wire; a publish WITHOUT `--namespace` would land on

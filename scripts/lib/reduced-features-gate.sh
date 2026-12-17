@@ -50,7 +50,8 @@
 # crate declares without one feature its changed files name, through
 # `reduced_points_gate.py`. Its docstring says why that family, how it bounds
 # the cost and what it does not reach. The sweep grades the bare point only:
-# the reduced points of a crate nobody changed are Layer C1bzr's to compile.
+# the reduced points of a crate nobody changed are Layer C1bzr's to compile,
+# but for the named points of tier 5 below, which the sweep grades beside it.
 #
 # Usage:
 #   reduced-features-gate.sh            # every workspace member (the sweep)
@@ -95,6 +96,24 @@ excluded="wz-ap-demo"
 # smaller one too. It is also in tier 2: its tests open sessions on the tokio engine (`z_open`),
 # so its cooperative form is graded on its library alone, as its documentation's `host` set is.
 profile_min="wz-session-mcu:session-slot wz-session-lwip:session-slot wz-mcu-session-acceptor:fixed-memory wz-runtime-zephyr:session-slot wz-mcu-multicast-e2e:fixed-memory wz-runtime-posix:session-slot wz-capi-pico:os-host wz-capi-pico-lib:abi/os-host wz-capi-c:os-host"
+
+# Tier 5: named points the SWEEP grades beside the bare one, `<crate>:<features>`, all
+# targets, never in the pre-push shape, so no landing waits on them. `wz-capi-coop`'s host tests
+# are a build of `std` (`src/lib.rs`, `all(test, feature = "std")`), and an item a test-only
+# `cfg(test)` keeps that only those tests read is dead code in a test build without `std`, which
+# neither the bare point nor any largest set compiles. Each point reaches a different part of the
+# crate: the listening role with groups, queries and a read team, and the publishing role.
+sweep_points="wz-capi-coop:listen,group,query,queryable,read-team wz-capi-coop:push,listen"
+
+# The features of each tier 5 point of $1, a line each, or nothing.
+sweep_points_of() {
+    local entry
+    for entry in $sweep_points; do
+        if [[ "${entry%%:*}" == "$1" ]]; then
+            echo "${entry#*:}"
+        fi
+    done
+}
 
 # The cargo profile an artifact crate is graded with, `<crate>:<profile>`, beside its tier: the one
 # it ships with, with the configuration named after it (`.cargo/<profile>.toml`) and the host's own
@@ -259,6 +278,20 @@ for pkg in "${members[@]}"; do
     started=$SECONDS
     cargo "${args[@]}" -- -D warnings >"$logs/$pkg.log" 2>&1
     built=$?
+    if [[ $# -eq 0 ]]; then
+        while read -r point; do
+            [[ -n "$point" ]] || continue
+            if ! cargo clippy -p "$pkg" --no-default-features --features "$point" --all-targets \
+                --quiet -- -D warnings >"$logs/$pkg.point.log" 2>&1; then
+                echo "  reduced-features FAIL: $pkg does not build clean under" \
+                     "--no-default-features --features $point (all targets, tier 5): an item" \
+                     "a build of these features keeps and only another form reads, often a" \
+                     "cfg(test) item whose readers are the tests of std"
+                wz_build_evidence "$logs/$pkg.point.log" 30
+                fail=1
+            fi
+        done < <(sweep_points_of "$pkg")
+    fi
     echo "  C1cf cost: $pkg $((SECONDS - started))"
     if [[ $built -ne 0 ]]; then
         echo "  reduced-features FAIL: $pkg does not build clean under" \
@@ -278,7 +311,7 @@ done
 # of them. Same rule the literal-key gate and the C1bz budget already follow.
 if [[ $# -eq 0 ]]; then
     profile_names=""
-    for entry in $profile_min $ship_profile; do
+    for entry in $profile_min $ship_profile $sweep_points; do
         profile_names="$profile_names ${entry%%:*}"
     done
     for named in $lib_only $excluded $profile_names; do

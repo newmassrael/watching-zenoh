@@ -69,7 +69,6 @@ pub fn set_declare_source(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::declare_build::build_declare_subscriber;
     use crate::ext_nodeid::{EXT_ENC_Z64, EXT_FLAG_Z, MESSAGE_FLAG_Z};
     use alloc::vec;
     use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
@@ -78,13 +77,7 @@ mod tests {
     /// A sourced literal-keyexpr DeclareSubscriber (`id == 0`, the zenoh
     /// sourced-subscription sentinel; literal keyexpr via mapping id 0).
     fn declare_sub() -> DeclareOwned {
-        build_declare_subscriber(
-            crate::policy::DeclareQosExt::Stamped,
-            0,
-            0,
-            Some("demo/sub"),
-        )
-        .expect("build declare sub")
+        fx::stamped(fx::declare(fx::decl_subscriber(0, 0, Some("demo/sub"))))
     }
 
     /// A non-nodeid ext (id 0x1, Z64) to exercise chain coexistence — a
@@ -99,10 +92,10 @@ mod tests {
     #[test]
     fn absent_ext_reads_as_self_originated_zero() {
         let d = declare_sub();
-        // R311y801 — the builder now emits ONE Declare-level ext, the `ext_qos`
-        // zenoh stamps on every Declare. What this test gates is unchanged: no
-        // ext_nodeid means self-originated, and the reader must not be confused
-        // by a chain that exists but holds someone else's extension.
+        // The Declare carries ONE envelope ext, the `ext_qos` zenoh stamps on
+        // every Declare: no ext_nodeid means self-originated, and the reader must
+        // not be confused by a chain that exists but holds someone else's
+        // extension.
         assert_eq!(d.extensions.as_option().map(|e| e.len()), Some(1));
         assert_eq!(read_declare_source(&d), 0);
     }
@@ -119,7 +112,7 @@ mod tests {
         let mut d = declare_sub();
         set_declare_source(&mut d, 7).unwrap();
         let exts = d.extensions.as_option().expect("ext present after set");
-        assert_eq!(exts.len(), 2, "the builder's ext_qos, then the nodeid");
+        assert_eq!(exts.len(), 2, "the stamped ext_qos, then the nodeid");
         // 0x03 (id) | 0x10 (M) | 0x20 (Z64), Z clear (last entry).
         assert_eq!(exts[1].header, 0x33);
         // Declare-level Z bit set because a chain is now present.
@@ -132,7 +125,7 @@ mod tests {
         set_declare_source(&mut d, 7).unwrap();
         set_declare_source(&mut d, 0).unwrap();
         assert_eq!(read_declare_source(&d), 0);
-        // R311y801 — the nodeid entry is dropped, the builder's ext_qos stays,
+        // The nodeid entry is dropped, the stamped ext_qos stays,
         // so the chain (and the header Z bit) survive. Removing one ext must
         // not silently take the rest of the chain with it.
         assert_eq!(d.extensions.as_option().map(|e| e.len()), Some(1));
@@ -229,27 +222,18 @@ mod tests {
     /// then a VLE `node_id`) — not captured from a live peer, the capture-based
     /// cross-check being the tracked interop gap — the field order from
     /// `commons/zenoh-codec/src/network/declare.rs` (exts before body), and the
-    /// DeclSubscriber body from the `build_declare_subscriber` literal golden in
-    /// `declare_build`. Unlike the Push twin, this asserts a FULL literal vector.
+    /// DeclSubscriber body as zenoh-pico writes it (`_z_decl_commons_encode`). Unlike the Push
+    /// twin, this asserts a FULL literal vector.
     #[test]
     fn declare_with_nodeid_matches_zenoh_golden_bytes() {
-        use crate::declare_build::build_declare_subscriber;
         use wz_codecs_test_support::TestWire;
 
-        let mut d = build_declare_subscriber(
-            crate::policy::DeclareQosExt::Stamped,
-            0,
-            0,
-            Some("demo/sub"),
-        )
-        .expect("build declare sub");
+        let mut d = fx::stamped(fx::declare(fx::decl_subscriber(0, 0, Some("demo/sub"))));
         set_declare_source(&mut d, 7).unwrap();
         let mut expected = vec![
             0x9E, // Declare header: N_MID_DECLARE 0x1E | Z 0x80 (ext chain present)
-            // R311y801 — the builder's ext_qos leads the chain, which is also
-            // zenoh's write order (qos, tstamp, nodeid — zenoh-codec
-            // declare.rs:118-129), so this vector gained two bytes rather than
-            // changing shape.
+            // The ext_qos leads the chain, which is zenoh's write order (qos,
+            // tstamp, nodeid — zenoh-codec declare.rs:118-129).
             0xA1, // ext_qos header: id 0x01 | ENC_Z64 0x20 | Z 0x80 (more follows)
             0x08, // QoSType::DECLARE -> Priority::Control | nodrop -> VLE(8)
             0x33, // ext_nodeid header: id 0x3 | M 0x10 | ENC_Z64 0x20 (terminal, Z clear)

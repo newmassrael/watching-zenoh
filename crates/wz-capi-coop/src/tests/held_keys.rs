@@ -1388,6 +1388,66 @@ fn a_filtered_requests_key_is_refused_before_its_unbuilt_filter() {
     });
 }
 
+/// A request's key is refused before its entity of a kind this build keeps no row of: a key past
+/// a row of the session is the key's refusal, which a key the session holds meets next as the
+/// entity's, by name, with nothing declared and each callback let go of with its refusal.
+///
+/// # Control
+///
+/// The entity's kind read before the key reds the first match with the entity's refusal.
+#[cfg(not(feature = "queryable"))]
+#[test]
+fn a_requests_key_is_refused_before_its_unbuilt_kind() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let too_long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
+        assert_eq!(
+            engine
+                .declare_entity(unbuilt_queryable(&too_long, &dropped))
+                .err(),
+            Some(DeclareRefusal::Key(Refusal::KeyTooLong))
+        );
+        assert_eq!(
+            engine
+                .declare_entity(unbuilt_queryable("demo/nq", &dropped))
+                .err(),
+            Some(DeclareRefusal::Entity(Refusal::NotBuilt))
+        );
+        assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            2,
+            "each callback goes with its refusal"
+        );
+    });
+}
+
+/// A queryable's request on `keyexpr` with its own declaration of the key's non-wild prefix,
+/// its callback counting its drop in `dropped`: a kind a build without queryables keeps no row of.
+#[cfg(not(feature = "queryable"))]
+fn unbuilt_queryable<'a>(keyexpr: &'a str, dropped: &Arc<AtomicUsize>) -> DeclareRequest<'a> {
+    let guard = Dropped(dropped.clone());
+    let sink = wz_capi_port::QueryableSink::shared(
+        move |_query: &wz_session_core::query_sink::QueryRef<'_>,
+              _row: wz_capi_port::QueryRow,
+              _queryable: wz_capi_port::QblId| {
+            let _held = &guard;
+        },
+    );
+    DeclareRequest {
+        keyexpr,
+        own: OwnPrefix::NonWild,
+        held: None,
+        announced_on: None,
+        retracts_naming_key: true,
+        links: wz_session_core::link_restriction::EntityLinks::ANY,
+        order: EntityOrder::queryable(Locality::Remote, false, false, sink),
+    }
+}
+
 /// A refused filtered request holds nothing and leaves nothing declared, and says which step
 /// refused it: a key past a row of the session and a closed session at the key; no id left at the
 /// id, its key's declaration given back; a table at its bound at the filter, likewise. A
@@ -1508,6 +1568,44 @@ fn a_filter_refused_for_want_of_an_id_leaves_a_handed_hold_with_its_caller() {
         program.release(&*engine);
         assert!(engine.keyexpr_declarations().is_empty());
     });
+}
+
+/// A filter whose rule asks while some peer is a router asks its Interest only where the session's
+/// peer is one, read as the filter is declared; one that always asks asks of a peer that is not a
+/// router too, which is the CONTROL that such a peer is asked at all. Turned red by a filter that
+/// asks whatever its peers are, or by one that asks nothing of a router (`Asking::asks` in
+/// `SessionTables::declare`, `router_among`).
+#[test]
+fn a_filter_asked_while_a_router_peer_asks_only_where_its_peer_is_a_router() {
+    use super::sim::STAND_IN_AT;
+    use super::ROUTER_ZID;
+    use wz_session_core::WhatAmI;
+
+    let request = |keyexpr, interest| FilteredRequest {
+        interest,
+        ..publisher_request(keyexpr, None)
+    };
+    for (whatami, routed) in [(WhatAmI::Router, true), (WhatAmI::Peer, false)] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, whatami, CatchAll::None);
+            let engine = sim.open(sim.config());
+            sim.rest(&engine);
+            let before = peer.seen(|s| s.interests);
+            engine
+                .declare_filtered(request("demo/w/r", InterestRule::WhileRouterPeer))
+                .expect("a filter with room");
+            engine
+                .declare_filtered(request("demo/w/a", InterestRule::Aggregated))
+                .expect("a filter with room");
+            sim.rest(&engine);
+            assert_eq!(
+                peer.seen(|s| s.interests) - before,
+                if routed { 2 } else { 1 },
+                "a peer that is a {whatami:?}"
+            );
+        });
+    }
 }
 
 /// A publisher's request on `keyexpr`, a client's: it always asks, for an aggregated answer.
