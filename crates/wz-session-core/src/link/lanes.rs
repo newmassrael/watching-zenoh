@@ -500,6 +500,14 @@ impl<F: CellFlag> TxLanes<F> {
         })
     }
 
+    /// The byte at `at` of the record lent as `slot`.
+    pub(super) fn byte(&self, slot: TxSlot, at: usize) -> Option<u8> {
+        let (_, base, room) = self.lent(slot)?;
+        // SAFETY: the record is the writer's, lent `room` bytes from `base`, which stay where they
+        // are while it holds it; `at` is inside them.
+        (at < room).then(|| unsafe { base.add(at).read() })
+    }
+
     /// Let the record lent as `slot` go unsent.
     pub(super) fn abort(&self, slot: TxSlot) {
         if let Some((at, _, _)) = self.lent(slot) {

@@ -359,7 +359,6 @@ wz-capi-pico:session_memory_door::a_document:99049e0e 0  # wz-capi-pico --featur
 wz-capi-pico:sim_world:::e4da4c78 0  # wz-capi-pico --features <4> sim_world::
 wz-capi-pico:time_base:0a17fd74 0  # wz-capi-pico --features <1> time_base
 wz-capi-pico:time_base:967b38c0 0  # wz-capi-pico --features <7> time_base
-wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975 0  # wz-capi-pico --features <2> time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken
 wz-capi-pico:token_state:::f5cfddca 0  # wz-capi-pico --features <2> token_state::
 wz-capi-pico:transfer_receiver:::89c4c275 0  # wz-capi-pico --features <2> transfer_receiver::
 wz-capi-pico:transfer_receiver:::fc6e5d0e 0  # wz-capi-pico --features <1> transfer_receiver::

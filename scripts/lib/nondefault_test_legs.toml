@@ -2827,6 +2827,20 @@
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 threads" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 window-joins" = ""
 
+# A put on a link at rest sent in one step (`rest-puts`) in the one-thread form: each face its own
+# place (`face-send-places`) with no `threads`, over links that lend their one ring record.
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8" = "wz-capi-coop|hook|tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step|"
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 -default" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 face-send-places" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 key-matching-listener" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 listen" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 push" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 query" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 queryable" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 rest-puts" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 std" = ""
+"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 tx-lend-only" = ""
+
 # The same in the send-lock form (zenoh-pico's three locks, the multi-threaded library's
 # default): its group legs sent after the take, each noting its group in the write's report.
 "wz-capi-coop:tests::publish_fallback:::88fb8192" = "wz-capi-coop|hook|tests::publish_fallback::|"
@@ -3390,6 +3404,11 @@
 "wz-capi-core:drive:::67d9b8f3 raweth-transport" = ""
 "wz-capi-core:drive:::67d9b8f3 serial-drive-own-thread" = ""
 
+# A multicast group's face in a build that counts what the node received (`resource-snapshot`): what
+# the group delivered is in the session's count, and stays in it once the group has left.
+"wz-capi-core:drive::multicast_face_tests:::a128c2a0" = "wz-capi-core|hook|drive::multicast_face_tests::|"
+"wz-capi-core:drive::multicast_face_tests:::a128c2a0 resource-snapshot" = ""
+
 # The router node's own face (`drive::router_node::local_face`): what a program is told of the
 # liveliness tokens of the faces a router node holds, and where its own are counted. The module
 # is built only with `router-node`, which no leg named, so its six tests were compiled by
@@ -3431,6 +3450,11 @@
 "wz-capi-core:faces::face_reception_tests:::e5734ccf router-node" = ""
 "wz-capi-core:faces::face_reception_tests:::e5734ccf scout" = ""
 "wz-capi-core:faces::face_reception_tests:::e5734ccf shared-key-ids" = ""
+
+# A session that delivers to none of its own subscribers counts none of them, in the build that
+# has neither local value compiled (`local-subscriber`, `local-queryable`), which is zenoh-pico's.
+"wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51" = "wz-capi-core|hook|faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them|"
+"wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51 -default" = ""
 
 # A put of an shm chunk nobody in the node hears lets the chunk go without waiting on the local
 # plane (`faces::shm_owner_release_tests::`, built with `transport-shm` on Linux). Same build.
@@ -5623,18 +5647,6 @@
 "wz-capi-pico:time_base:967b38c0 peer" = ""
 "wz-capi-pico:time_base:967b38c0 time-base" = ""
 
-# The bound a session on a time base gives the links over the program's transport is the clock
-# their every bounded wait counts on, woken at each move of the time by a watch of its own.
-"wz-capi-pico:time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on:d91b0b77" = "wz-capi-pico|hook|time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on|"
-"wz-capi-pico:time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on:d91b0b77 app-transport" = ""
-"wz-capi-pico:time_base::tests::the_bound_of_a_sessions_opens_is_the_clock_its_links_waits_count_on:d91b0b77 time-base" = ""
-
-# The cooperative opens on a time base waiting on the one sleep each open set aside, over the
-# program's transport: the time base and the program's transport together.
-"wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975" = "wz-capi-pico|hook|time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken|"
-"wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975 app-transport" = ""
-"wz-capi-pico:time_base::tests::the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken:f217a975 time-base" = ""
-
 # The TLS library's memory door refuses a null base or no length (Mbed TLS, built as the row
 # that names the link's certificate names).
 "wz-capi-pico:tls_memory::tests:::6780813d" = "wz-capi-pico|hook|tls_memory::tests::|"
@@ -6712,6 +6724,14 @@
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd alloc" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd session-unicast" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd std" = ""
+
+# The datagram link of the slot profile with its fragments paced, built without the allocator:
+# the one form whose kept frames read their header and last byte out of the ring, which no other
+# leg compiles.
+"wz-runtime-coop:udp_link:::62975aee" = "wz-runtime-coop|hook|udp_link::|"
+"wz-runtime-coop:udp_link:::62975aee -default" = ""
+"wz-runtime-coop:udp_link:::62975aee fragment-pacing" = ""
+"wz-runtime-coop:udp_link:::62975aee session-slot" = ""
 
 # The cooperative engine's vsock links (`vsock`): a dial and a listener naming their ends by their
 # addresses, and the refusals. The host's sockets need the kernel's loopback transport and run in
@@ -9660,6 +9680,11 @@
 "wz-tls-mbedtls:tests::es256:::f2e1c77f es256" = ""
 "wz-tls-mbedtls:tests::es256:::f2e1c77f host-lock" = ""
 "wz-tls-mbedtls:tests::es256:::f2e1c77f vendored" = ""
+
+# The material a channel is made of, in the build that runs no channel (`channel` off) and links no
+# runtime: an identity, the roots and a chain's expiry. No filter, so a test added there is claimed.
+"wz-tls-rustls:*:43253f51" = "wz-tls-rustls|hook||"
+"wz-tls-rustls:*:43253f51 -default" = ""
 
 # The wire format where there is no `std`, the build of a node with an allocator alone: its integers
 # at each length of their encoding, which every other field is written with.
