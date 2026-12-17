@@ -1119,6 +1119,11 @@ impl KeyexprRules {
             KeyexprStage::OnWire
         }
     }
+
+    /// Whether a told declaration whose last holder goes is kept, `Retired`.
+    fn retires(self) -> bool {
+        self.retire_at_close || self.close_begun
+    }
 }
 
 /// A key expression the session declares. `Len` is the integer its key's length is kept in
@@ -1178,7 +1183,7 @@ impl<Key: KeyBacking, Len> KeyexprRow<Key, Len> {
 /// The count is the declaration's one count: the table's own declarations and entities take and
 /// give back holds of it under the session's lock, and a holder that keeps the row's address takes
 /// and gives back its own at its count ([`KeyexprCount`]), by the row it holds. The last hold is let go of only by the table
-/// ([`SessionTables::undeclare_keyexpr`]), which removes the row and has the declaration retracted.
+/// ([`SessionTables::let_go_of_keyexpr`]), which removes the row and has the declaration retracted.
 ///
 /// A holder names the row by its address, so the count's word carries only what tells the row's
 /// declarations apart: the generation of the row's slot, which moves each time a row leaves it.
@@ -1409,7 +1414,7 @@ impl KeyexprCount {
     /// Let go of one hold of the declaration in `row` when it is not the last: `false`, taking
     /// nothing, when it is the last, or the row holds no declaration at `row`'s generation. The
     /// last is let go of by the table, under the session's lock
-    /// ([`SessionTables::undeclare_keyexpr`]), which removes the row: a count that reached none
+    /// ([`SessionTables::let_go_of_keyexpr`]), which removes the row: a count that reached none
     /// here would leave a row no one removes.
     pub fn release_shared(&self, row: KeyexprHandle) -> bool {
         let generation = Self::generation_of(row);
@@ -3398,7 +3403,7 @@ pub struct Refused<C> {
     /// declaration's last as it was given back: every other holder let go of it meanwhile, which a
     /// holder outside the session's lock may, and only the table lets go of a declaration's last
     /// hold. The caller lets it go as a holder's last hold goes, through the session, which
-    /// retracts the declaration ([`SessionTables::undeclare_keyexpr`] and the retraction on the
+    /// retracts the declaration ([`SessionTables::let_go_of_keyexpr`] and the retraction on the
     /// wire), so a refusal leaves no declaration held by no one. None otherwise.
     pub kept: HeldKeyexprs,
 }
@@ -4206,16 +4211,26 @@ pub struct KeyexprGone {
     pub told: bool,
 }
 
+/// How the last hold of a declaration goes ([`SessionTables::let_go_of_keyexpr`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyGoes {
+    /// As the session rules it: a told declaration its `declared-key-retire` or a begun close
+    /// keeps stays, `Retired`, under its id.
+    AsRuled,
+    /// With its row whatever the session rules: what a declaration no link took, one the session
+    /// refused, or a hold given back on a session a step ended, is let go of by.
+    WithRow,
+}
+
 /// Take one hold of the declaration `handle` names off it: what its retraction is told by
 /// ([`KeyexprGone`]) when that was the last, and the declaration is gone. A told declaration
-/// whose last holder goes under `rules` that retire it at the close stays, `Retired`, and
-/// nothing is told.
+/// whose last holder goes where the rules `retire` it stays, `Retired`, and nothing is told.
 // Out of line: each undeclaration inlined the release of its prefix's hold.
 #[inline(never)]
 fn release_keyexpr<P: Storage>(
     keyexprs: KeyexprsMut<'_, P>,
     handle: KeyexprHandle,
-    rules: KeyexprRules,
+    retires: bool,
 ) -> Option<KeyexprGone> {
     let mut entry = keyexprs.into_entry(handle)?;
     let row = entry.get()?;
@@ -4228,7 +4243,7 @@ fn release_keyexpr<P: Storage>(
         links: row.links(),
         told: row.told(),
     };
-    if (rules.retire_at_close || rules.close_begun) && row.stage == KeyexprStage::OnWire {
+    if retires && row.stage == KeyexprStage::OnWire {
         if let Some(row) = entry.get_mut() {
             row.stage = KeyexprStage::Retired;
         }
@@ -5207,31 +5222,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
-    /// Let go of one hold of the declaration `handle` names: its id when that was the last and
-    /// the peers were told it, for its retraction to go on the wire. The last hold's going takes
-    /// the row whatever the session's `declared-key-retire` says: what a declaration no link took,
-    /// or one the session refused, is let go of by.
-    // Out of line: a release on a session a step ended and a key a client's one link refused
-    // each inlined it, the table's lookup of its row with it.
+    /// Let go of one hold of the declaration `handle` names, the one exit of every hold: what its
+    /// retraction is told by ([`KeyexprGone`]) when that was the last and the row went, the
+    /// retraction owed to the faces it was told to. A told declaration whose last hold goes
+    /// [`KeyGoes::AsRuled`] where the session's `declared-key-retire` or a begun close keeps it
+    /// stays, `Retired`, and nothing is answered.
+    // Out of line: a holder's release, a release on a session a step ended and a key a client's
+    // one link refused each inlined it, the table's lookup of its row with it.
     #[inline(never)]
-    pub fn undeclare_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
-        let rules = KeyexprRules {
-            retire_at_close: false,
-            close_begun: false,
-            ..self.keyexpr_rules
-        };
-        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
-        self.owe_keyexpr_retraction(&gone);
-        gone.told.then_some(gone.id)
-    }
-
-    /// Let go of one hold of the declaration `handle` names, as its holder does: what its
-    /// retraction is told by ([`KeyexprGone`]) when that was the last and the row went. A told
-    /// declaration the session's `declared-key-retire` keeps to the close stays, `Retired`, and
-    /// nothing is answered.
-    pub fn let_go_of_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprGone> {
-        let rules = self.keyexpr_rules;
-        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
+    pub fn let_go_of_keyexpr(
+        &mut self,
+        handle: KeyexprHandle,
+        goes: KeyGoes,
+    ) -> Option<KeyexprGone> {
+        let retires = goes == KeyGoes::AsRuled && self.keyexpr_rules.retires();
+        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, retires)?;
         self.owe_keyexpr_retraction(&gone);
         Some(gone)
     }

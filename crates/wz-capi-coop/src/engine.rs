@@ -117,8 +117,8 @@ use wz_session_core::session_tables::own_key::{
 use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, InterestKind, InterestName,
-    KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused, Retracting,
-    RowCallbacks, RowKey, SessionTables, Undone, Watching, WriteFilterHandle,
+    KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused,
+    Retracting, RowCallbacks, RowKey, SessionTables, Undone, Watching, WriteFilterHandle,
     WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
@@ -138,9 +138,9 @@ use wz_capi_port::EntityRow;
 use wz_capi_port::FanoutError;
 use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_ROWS};
 use wz_capi_port::{
-    BatchStep, DeclareRefusal, Declared, EngineDeliveries, FilterId, FilterPlane, HoldRefused,
-    KeyAnchor, KeyHold, KeyView, MatchId, PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused,
-    SessionApi, SessionClosed, SessionDrive, StepRefused, TransmitHoldRefused, WireKey,
+    BatchStep, DeclareRefusal, Declared, EngineDeliveries, FilterId, FilterPlane, KeyAnchor,
+    KeyHold, KeyView, MatchId, PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused, SessionApi,
+    SessionClosed, SessionDrive, StepRefused, TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 use wz_platform::os::{self, Mutex, MutexGuard};
@@ -5004,14 +5004,20 @@ impl RoomTable {
     /// is not of `set`, and into the line of each it is not in yet. A line out of every one
     /// (`Line::lined`) is counted out of all it counts in, and one that would count past
     /// [`LINE_SENDS`] on a face goes out of every line, so it waits outside them. A place let go
-    /// of since holds none of its counts, nor one a later face took. Answers whether the send is
-    /// passed over on every face of `set` for a wait ahead of it (`Line::behind_at`), and
-    /// whether a send stands in the line of any face now.
+    /// of since holds none of its counts, nor one a later face took. Where no send is ahead of it,
+    /// its generation is served once its pass since its last stand looked at the links
+    /// (`Line::looked`), or where it counts alone (`FaceLine`).
+    /// Answers whether the send is passed over on every face of `set` for a wait ahead of it
+    /// (`Line::behind_at`), and whether a send stands in the line of any face now.
     ///
     /// One walk of the table: every change of a send's lines is this one.
     #[cfg(wz_behind_waiters)]
     fn stand(&mut self, line: &mut Line, set: &DroppedOn) -> (bool, bool) {
         let mark = *line.mark.get_or_insert(self.mark);
+        // The most sends a generation may count for the send's stand to serve it: any once its pass
+        // looked at the links since its last stand, else itself alone, which looks next with no
+        // sleeper beside it.
+        let serves_up_to = if line.looked { LINE_SENDS } else { 1 };
         loop {
             let mut behind = 0_usize;
             let mut lined = false;
@@ -5038,13 +5044,17 @@ impl RoomTable {
                     if place.line.holds_back(own) {
                         behind = behind.saturating_add(1);
                     } else if let Some(second) = own {
-                        // It looked and found no room: its generation is the one served.
-                        place.line.joins = !second;
+                        // It looked and found no room, or looks next with no sleeper beside
+                        // it: its generation is the one served.
+                        if *place.line.count(second) <= serves_up_to {
+                            place.line.joins = !second;
+                        }
                     }
                 }
                 lined |= place.line.counts();
             }
             if !full {
+                line.looked = behind == 0;
                 return (behind == set.len(), lined);
             }
             line.lined = false;
@@ -5131,12 +5141,16 @@ pub(crate) const LINE_SENDS: LineCount = LineCount::MAX;
 /// no send in, nor past its own wait, at whose end it leaves every line
 /// (`WaitingOnSet::leave_every_line`).
 ///
-/// The other generation is served once a send of it found no room (`RoomTable::stand`), and not as
-/// the served one empties: until then its sends sleep the tick they were passed over for, on a link
-/// that may have room, and hold back no send. Held back by those alone, the sends of threads that
-/// put one after another would each sleep a tick behind the others', for as long as they put. A
-/// send that comes meanwhile and finds no room joins that generation, so the room its sends are owed
-/// is taken ahead of them for that one tick at most.
+/// The other generation is served once a send of it looked at the link and found no room
+/// (`RoomTable::stand`), and not as the served one empties: until then its sends sleep the tick they
+/// were passed over for, on a link that may have room, and hold back no send. Held back by those
+/// alone, the sends of threads that put one after another would each sleep a tick behind the
+/// others', for as long as they put. A stand alone does not say that its send looked: the send may
+/// have been passed over for one that left before the stand. The line says it, under the table's
+/// lock: a send that stood with none ahead of it on any face looks before it stands again
+/// (`Line::looked`), and one its generation counts alone looks next, with no sleeper beside it. A
+/// send that comes meanwhile joins that generation, so the room its sends are owed is taken ahead of
+/// them for those ticks at most.
 #[cfg(wz_behind_waiters)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FaceLine {
@@ -5212,6 +5226,12 @@ pub(crate) struct Line {
     /// Whether it waits in the lines: a send that would have counted past [`LINE_SENDS`] on a
     /// face counts in none.
     lined: bool,
+    /// Whether its last stand found no send ahead of it on any face it stood on: its pass since
+    /// then looked at every one of their links, as no send is served ahead of one in the generation
+    /// that comes next. One flag, not a set of faces: a send held back on one face at a stand serves
+    /// its generation at its next stand only where it counts alone, though its pass looked at its
+    /// other faces, and elsewhere once it stood with none ahead of it on any.
+    looked: bool,
 }
 
 #[cfg(wz_behind_waiters)]
@@ -5222,6 +5242,7 @@ impl Line {
         second: DroppedOn::none(0),
         mark: None,
         lined: true,
+        looked: false,
     };
 
     /// Whether the send is passed over on the face at place `at`, whose place is `place`, for
@@ -17755,8 +17776,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held();
     }
 
-    /// Run `held` while holding the session as a read working out its wait holds it.
-    #[cfg(all(feature = "push", all(test, feature = "std", feature = "threads")))]
+    /// Run `held` while holding the session as a read working out its wait holds it, which a
+    /// droppable publish that tries the session's lock finds (`Self::live_to_publish`).
+    #[cfg(all(
+        feature = "push",
+        all(test, feature = "std", feature = "threads"),
+        not(wz_send_lock)
+    ))]
     pub(crate) fn holding_as_a_read_wait(&self, held: impl FnOnce()) {
         let _core = self.live();
         let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
@@ -22538,11 +22564,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[inline(always)]
-    fn retain_keyexpr(&self, row: KeyexprHandle) -> Result<(), HoldRefused> {
-        Session::retain_keyexpr(self, row)
-    }
-
-    #[inline(always)]
     fn declared_prefix(&self, row: KeyexprHandle, key: &str) -> Option<(ExprId, usize)> {
         Session::declared_prefix(self, row, key)
     }
@@ -23897,7 +23918,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             };
             if core.tell_keys(&told, legs) == 0 {
-                tables_mut(&mut core.app).undeclare_keyexpr(declared.handle);
+                tables_mut(&mut core.app).let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
                 return Err(Declined::ExceedsCapacity);
             }
             if declared.new {
@@ -23908,7 +23929,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // SAFETY: the hold just taken keeps the row standing, and the session's rows lie in its
             // region, in the span lent at its open, or in the rows their table took at its first
             // (`RowPolicy`), none of which moves while the session's state stands.
-            Ok(unsafe { KeyHold::taken(declared.id, declared.handle).placed_at(declared.count()) })
+            Ok(unsafe { KeyHold::taken(declared.id, declared.handle, declared.count()) })
         });
         let Some((held, refused_at_write)) = held else {
             return Err(Declined::Closed);
@@ -25017,26 +25038,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         if let Some(mut core) = self.unreleased() {
-            let _ = tables_mut(&mut core.0.app).undeclare_keyexpr(row);
-        }
-    }
-
-    /// The session's [`wz_capi_port::KeyHolds::retain_keyexpr`].
-    #[inline(never)]
-    pub(crate) fn retain_keyexpr(&self, row: KeyexprHandle) -> Result<(), HoldRefused> {
-        let Some(mut core) = self.live() else {
-            return Err(HoldRefused::Gone);
-        };
-        // One more hold of the row in the session's one table set; nothing goes on the wire.
-        let tables = tables_mut(&mut core.0.app);
-        if tables.retain_keyexpr(row) {
-            #[cfg(test)]
-            self.takes.holds.fetch_add(1, Ordering::Relaxed);
-            Ok(())
-        } else if tables.keyexpr(row).is_some() {
-            Err(HoldRefused::Full)
-        } else {
-            Err(HoldRefused::Gone)
+            let _ = tables_mut(&mut core.0.app).let_go_of_keyexpr(row, KeyGoes::WithRow);
         }
     }
 
