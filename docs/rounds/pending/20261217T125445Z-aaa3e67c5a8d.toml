@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Generated ABI files leave the merge surface: only the landing writes them, by the abi-file action whose condition names what they are generated from.
+'''
+changes = '''
+- bx.toml abi-file runs when pending, the two registers, abi_register.py or the five generated files move; without a record it runs abi_register generate --whole.
+- derived_merge owns landing_written (fixtures and the five ABI files) and the item and landed write checks; gate 1l reads it in pre-push, land preflight and the default region.
+- Deleted old bodies: wz_package corpus_specs, _git_out, _corpus_changed, item_writes, landed_writes, derive_message and their CLI modes.
+'''
+verification = '''
+- derived_merge 166, abi_register 323, derive_outputs, wz_package, land_preflight, merge_keeps_parents selftests ok; wz-verify hook_default_region 12 passed; clippy wz-verify rc0; static gates and shellcheck rc0.
+- Kind: defect fix (landing process).
+'''
+carry = '''
+- Step 4: generation at build time removes these files from commits.
+'''
