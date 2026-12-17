@@ -425,7 +425,7 @@ named in two rows is split between them, never counted twice.
 |  |  |  |  | WW-E, its life half | unowned | -700 / -1,200 |
 | handshake | 6,568 | 4,378 | +2,190 | WW-E, its handshake half | unowned | -1,500 / -2,190 |
 | region and close | 3,724 | 0 | +3,724 | OC1-OC4 | session-open | -1,000 / -1,800 |
-|  |  |  |  | WW-H, the arena's lenders | unowned | -300 / -500 |
+|  |  |  |  | WW-H, the arena's lenders | session-open-s1c-1216 | -300 / -500 |
 |  |  |  |  | the session's end a Close a face | readturn | -300 / -600 |
 | scouting and interfaces | 2,698 | 723 | +1,975 | WW-S | unowned | -800 / -1,500 |
 | lease | 1,904 | 1,812 | +92 | irb-R2 | drv-wait | -0 / -92 |
@@ -464,7 +464,7 @@ are measured, not before (**M**).
 
 | job | wz | bound | over | step | owner | estimate |
 |---|---:|---:|---:|---|---|---:|
-| heap | 5,917 | 1,521 | +4,396 | WW-H | unowned | -2,500 / -3,800 |
+| heap | 5,917 | 1,521 | +4,396 | WW-H | session-open-s1c-1216 | -2,500 / -3,800 |
 
 ### 8.4 The four areas
 

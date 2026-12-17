@@ -7,6 +7,60 @@ ruling (c9, 2026-12-17) is that the one store of fixed blocks is `ChunkTable`
 are taken from the same free list, and the body of that list serves a holder behind a lock and a
 holder with none.
 
+## 0. The cell, zenoh-pico line by line, and the target
+
+The cell is the heap area of the size ledger (`deploy/size_ledger.json`, area `heap`): the
+bytes of every body that keeps a place of memory. Read on 2026-12-17 from the ledger's explain
+reports (`size_ledger_gate.py --explain <case>`, zenoh-pico pin `6a881c21dad1`, main before this
+step), function bytes, each body once.
+
+zenoh-pico keeps no store of its own: every place it holds is the C library's allocator, linked
+into the image, the same four bodies in every case.
+
+| zenoh-pico body | file | bytes |
+|---|---|---:|
+| `realloc` | `allocator/libc/stdlib/realloc.c`, `local-malloc.h` | 465 |
+| `malloc` | `allocator/libc/stdlib/malloc.c`, `local-malloc.h` | 430 |
+| `__malloc_grow_chunk` | `allocator/libc/stdlib/malloc.c`, `local-malloc.h` | 325 |
+| `cfree` | `allocator/libc/stdlib/free.c`, `local-malloc.h` | 301 |
+| total | | 1,521 |
+
+wz, by owner, in the three cases the ledger reads (bytes of the area, the inlined core and
+alloc bodies counted with the owner that called them):
+
+| wz owner | api-coop-nostd | client-coop-nostd | peer-coop | this replacement |
+|---|---:|---:|---:|---|
+| `wz_session_core::chunks` (pools, chains, `give_place`) | 1,703 | 466 | 466 | one free list, `wz_heap::chunks` |
+| `wz_session_core::byte_cells` (flag walk, claims, counts) | 997 | 568 | 680 | goes: a class of the free list |
+| `wz_runtime_coop::link_cells` (`lent_head`, `heap_head`, `CellHead`) | 738 | 594 | 656 | goes: a class of the free list |
+| `wz_heap` (`take_block`) | 3 | 3 | 3 | the one block take |
+| `wz_runtime_coop::kept` | 756 | 487 | 461 | stays: what a session keeps, not a store |
+| `wz_capi_pico::object_slot` | 1,063 | 260 | 279 | stays: section 1 |
+| `wz_capi_pico::process_pool` | 643 | 559 | 568 | stays: a table of the free list already |
+| total | 5,903 | 2,937 | 3,113 | |
+
+The target of this replacement, by case: the three owners it replaces (`chunks`,
+`byte_cells`, `link_cells`; api 3,438, client 1,628, peer 1,802) become one free list, a take
+and a give of the form of its head the case links (one task's in a build of one thread, the
+atomic one where a cell is given back on another thread; each case links one): about 700 bytes.
+So the heap area at most 3,200 in
+api-coop-nostd, 2,000 in client-coop-nostd and 2,100 in peer-coop, against zenoh-pico's 1,521.
+What is left over zenoh-pico's bytes is `kept`, `object_slot` and `process_pool`, which keep
+a session's places and not a store of them, and is not this replacement's.
+
+The steps, in the order they land (`deploy/size-steps/register/WW-H1.toml` for steps 1 to 3,
+`WW-H.toml` for the rest):
+
+1. The shared class of chunks in `wz_heap`: one record for every form of its head (section 2).
+2. The byte cells' tables are classes of it: the flag walk, its hint, `CellRecord`,
+   `shape_of` and the cell count's walk go (section 1).
+3. A class's link width is chosen at build by its kind (`LinkWord`), not asked at each take.
+4. `link_cells`' heads (`lent_head`, `heap_head`, `CellHead`) on the same classes.
+5. `CountedByteCells` and `HeapByteCells` on the classes, and `LentByteCells` the class
+   itself: the three types go.
+6. The session image's own block (`image::take_block`, `take_tail`) takes the one block take, and
+   the static blocks of a build with no host pages go.
+
 ## 1. What goes, and what stays
 
 Read at `7ae8f21e7a` in `pico-api-coop-nostd`, by the ledger's owner rule of the heap job
@@ -114,9 +168,9 @@ word.
   takes the cell given back last. Nothing read the order: the hint's own comment says it decides
   nothing. The test that held it, `a_claim_goes_round_to_a_free_cell_before_the_last_one_taken`,
   becomes one of the free list's order.
-- **RAM.** A table keeps a link a cell where it kept a flag a cell, a byte up to 255 cells, and
-  its record stays 16 bytes, so its span is the bytes it was in every form. Past 255 cells a link
-  is two bytes. A `static` table writes its shape at its first claim, so its bytes stay zero and
+- **RAM.** A table keeps a link of two bytes a cell where it kept a flag of one, and its record
+  stays 16 bytes; the links end at the next multiple of sixteen, so a table of up to eight cells
+  is the bytes it was in every form, and a larger one a byte a cell more, to sixteen. A `static` table writes its shape at its first claim, so its bytes stay zero and
   it stays in `.bss`.
 - **Code.** The take and the give are a loop of a load, a read and a swap. The flag walk, the hint
   and the count's walk go (section 1).

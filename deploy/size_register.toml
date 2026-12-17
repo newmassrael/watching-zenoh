@@ -391,6 +391,10 @@ path = "docs/size/steps/one-session-config.md"
 about = "cfg-L1: one session config the runtime holds, each link borrowing it"
 
 [[document]]
+path = "docs/size/steps/one-store-of-chunks.md"
+about = "WW-H: one free list of chunks taken under a lock and with none, the byte cells its holders"
+
+[[document]]
 path = "docs/size/steps/panic-report-parts.md"
 about = "a panic's report written as its parts, with no buffer and no formatting state"
 
