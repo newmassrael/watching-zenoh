@@ -15,7 +15,7 @@
 //! its slice.
 
 #[cfg(feature = "advanced-cache")]
-use crate::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
+use wz_heap::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 
 /// A byte string lent for `'a`: its bytes in the slice it starts in and, where it lies along a
 /// chain of chunks, the rest of them in the chunks after that slice's, as a `ChainRun` lends it.

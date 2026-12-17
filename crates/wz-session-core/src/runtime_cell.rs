@@ -312,6 +312,7 @@ mod modelled {
         type Word = AtomicU64;
         #[cfg(feature = "alloc")]
         type Own = core::convert::Infallible;
+        type Head = wz_heap::chunks::NativeHead;
 
         // As the core's: one exchange, its `Acquire` ordering the claim after the last holder's
         // `Release`; a flag already taken is written the value it holds.
@@ -443,11 +444,12 @@ impl WordCell for Cell<u64> {
     }
 }
 
-/// The flag that says a cell of a [`LentByteCells`] table is lent, and the form of the counts of
-/// a [`CountedByteCells`] one, as the table's holders need: `Cell<bool>` where one task claims
-/// and releases, `AtomicBool` where a release may come from any thread while a claim is made, so
-/// a cell is taken in one step and given back after every write to it. Its all-zero byte is
-/// `false` ([`ZeroEmpty`]), so a table laid over zeroed memory has every cell free.
+/// A flag taken in one step and given back after every write behind it, and the form of a table
+/// of byte cells, as its holders need: `Cell<bool>` where one task claims and releases,
+/// `AtomicBool` where a release may come from any thread while a claim is made. It names the head
+/// of a [`LentByteCells`] table's free list and the counts of a [`CountedByteCells`] one, each
+/// free as its zero bytes, as the flag's all-zero byte is `false` ([`ZeroEmpty`]), so a table laid
+/// over zeroed memory has every cell free.
 ///
 /// [`LentByteCells`]: crate::byte_cells::LentByteCells
 /// [`CountedByteCells`]: crate::byte_cells::CountedByteCells
@@ -468,6 +470,13 @@ pub trait CellFlag: FlagCell + ZeroEmpty + 'static {
     #[cfg(feature = "alloc")]
     type Own: crate::byte_cells::KeptOwn;
 
+    /// The head of the free list a table of byte cells of this form lends its cells from
+    /// ([`LentByteCells`]): a cell where one task claims and releases, the target's atomic word
+    /// where a cell may be given back on any thread.
+    ///
+    /// [`LentByteCells`]: crate::byte_cells::LentByteCells
+    type Head: wz_heap::chunks::HeadWord;
+
     /// Take the flag when it is free: `true` when this call took it, `false` when it was taken.
     fn take(&self) -> bool;
 }
@@ -477,6 +486,7 @@ impl CellFlag for Cell<bool> {
     type Word = Cell<u64>;
     #[cfg(feature = "alloc")]
     type Own = crate::byte_cells::OwnBuf;
+    type Head = Cell<u32>;
 
     #[inline]
     fn take(&self) -> bool {
@@ -494,6 +504,7 @@ impl CellFlag for AtomicBool {
     type Word = AtomicWord;
     #[cfg(feature = "alloc")]
     type Own = core::convert::Infallible;
+    type Head = wz_heap::chunks::NativeHead;
 
     #[inline]
     // One exchange, which takes a free flag and writes a taken one the value it holds: a claim
@@ -504,13 +515,14 @@ impl CellFlag for AtomicBool {
     }
 }
 
-/// A flag the last holder of what lies behind it may give back on any thread: [`CellFlag::take`]
-/// and [`CellFlag::Count`] take and count in one atomic step each, ordered as the core's are.
+/// A flag the last holder of what lies behind it may give back on any thread: [`CellFlag::take`],
+/// [`CellFlag::Head`] and [`CellFlag::Count`] take and count in one atomic step each, ordered as
+/// the core's are.
 ///
 /// # Safety
-/// The flag's and its count's steps are atomic read-modify-writes of the orders [`CellFlag`] and
-/// [`CountCell`](crate::byte_cells::CountCell) state, so threads that take and give back through them never hold one cell
-/// together.
+/// The flag's, the head's and the count's steps are atomic read-modify-writes of the orders
+/// [`CellFlag`] and [`CountCell`](crate::byte_cells::CountCell) state, so threads that take and
+/// give back through them never hold one cell together.
 pub unsafe trait AtomicFlag: CellFlag {}
 
 // SAFETY: the core's atomics, taken by a compare-and-swap and counted by fetch-adds.

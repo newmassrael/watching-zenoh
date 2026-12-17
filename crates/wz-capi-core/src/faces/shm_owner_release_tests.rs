@@ -100,7 +100,7 @@ impl BoxedLinkDriver for GateLink {
         RoomAnswer::at_once(LinkRoom::Free)
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// Opens the gate when dropped, so a failed assertion does not leave the sender held.

@@ -808,12 +808,12 @@ unsafe fn let_go_set(row: &mut RowHold) {
     };
 }
 
-/// One link of a face as its watchers are told it changed: its row and the texts the row names,
-/// copied as the change was made.
+/// One link of a face as its watchers are told it changed: its row and the names of its ends the
+/// row names, kept as the change was made, which its ends are written from as it is told.
 #[cfg(all(feature = "connectivity", wz_face_joins))]
 pub(super) type JoinedLink = (
     wz_session_core::face::FaceLinkRow,
-    wz_session_core::face::LinkTexts,
+    wz_session_core::face::EndNames,
 );
 
 /// What a face's watchers are still to be told of it, a column of its place: its arrival and
@@ -830,12 +830,12 @@ pub(super) struct Told {
     pub(super) said: Option<wz_session_core::face::SnapshotFacts>,
     /// The arrival and the departure of one link of a face that stands its watchers are not told
     /// yet: a link that joined the face of another place, held in its own place, or the face's own
-    /// link, lost while joined links carry the face. A departure holds the texts its row names as
+    /// link, lost while joined links carry the face. A departure holds the names its row names as
     /// they read when the link went: the place's names may name another link by its telling.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     pub(super) links: wz_session_core::face_plane::Untold<JoinedLink>,
-    /// The link of this place that joined the face of another, as it joined, with the texts its
-    /// row names copied then: what its arrival is told by and its departure goes as.
+    /// The link of this place that joined the face of another, as it joined, with the names its
+    /// row names kept then: what its arrival is told by and its departure goes as.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     pub(super) joined: Option<JoinedLink>,
     /// The face went: its place, with its set, is kept for what it still owes, and holds no face
@@ -3205,16 +3205,26 @@ pub(super) mod test_faces {
         };
         #[cfg(feature = "connectivity")]
         let watchers = {
-            let mut place = alloc::boxed::Box::<super::super::FacePlane>::new_uninit();
+            let mut place = alloc::boxed::Box::<super::super::FacePlane<wz_capi_port::PortCallbacks>>::new_uninit();
             // SAFETY: the box's place is valid for writes of a plane, which stays there.
             unsafe {
-                super::super::FacePlane::init_at(core::ptr::NonNull::from(&mut *place).cast())
+                super::super::FacePlane::<wz_capi_port::PortCallbacks>::init_at(
+                    core::ptr::NonNull::from(&mut *place).cast(),
+                    &SessionLimits::BUILD,
+                    wz_session_core::face_plane::SeatCells::none(),
+                )
             };
             let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(place))
-                .cast::<super::super::FacePlane>();
+                .cast::<super::super::FacePlane<wz_capi_port::PortCallbacks>>();
             // SAFETY: `init_at` wrote a whole plane, in a box that is leaked, unmoved, and this
             // owner is its one owner.
-            unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
+            let plane = unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) };
+            // The queue of the changes of every cell of the session's faces, on the heap.
+            assert!(
+                plane.room_for(super::super::told::FACE_CELLS),
+                "the heap has room for the faces' cells"
+            );
+            plane
         };
         SessionState {
             engine: (),
@@ -4571,7 +4581,8 @@ mod tests {
                 faces, watchers, ..
             } = &mut held.state;
             let place = faces.get_mut(five.at()).expect("held");
-            watchers.went(&mut place.told.untold, row);
+            let seat = super::super::told::RowAt::Face(five.at()).seat();
+            watchers.went(&mut place.told.untold, row, seat);
             place.told.departed = true;
         }
         assert_eq!(told(&held), (true, true), "the departure is the place's");
