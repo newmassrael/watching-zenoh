@@ -112,6 +112,12 @@ impl ::sce_forge_runtime::codec::HoldsBytes<super::encoding::EncodingSchemaField
 }
 
 
+// `entity_global_id`
+impl ::sce_forge_runtime::codec::HoldsBytes<super::entity_global_id::EntityGlobalIdZidField> for Node {
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<16, ::sce_forge_runtime::portable::Inline>;
+}
+
+
 // `err`
 #[cfg(feature = "codec-response")]
 impl ::sce_forge_runtime::codec::HoldsList<super::err::ErrExtensionsField> for Node {
@@ -630,6 +636,13 @@ impl ::sce_forge_runtime::codec::HoldsList<super::undecl_token::UndeclTokenExten
 #[cfg(feature = "codec-declare")]
 unsafe impl ::sce_forge_runtime::table::StatesList<super::undecl_token::UndeclTokenExtensionsField> for Node {
     const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::undecl_token::UndeclTokenExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
+
+
+// `wire_expr_ext_body`
+#[cfg(feature = "codec-declare")]
+impl ::sce_forge_runtime::codec::HoldsBytes<super::wire_expr_ext_body::WireExprExtBodySuffixField> for Node {
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<128, ::sce_forge_runtime::portable::Inline>;
 }
 
 

@@ -900,29 +900,33 @@ mod tests {
         assert_eq!(encode_join(&p, &tx), expected);
     }
 
-    /// A JOIN whose chain ends in a mandatory entry of an identity no rule names is read whole by
-    /// `read_join`, which shows its chain to the crate's chain hook, and to the same length as the
-    /// read with no hook: the hook judges the entry and refuses none of the read. Turned red by a
-    /// read hook that refuses an entry where the read with no hook reads it.
+    /// A JOIN whose chain ends in a mandatory entry of an identity no rule names is no JOIN to a
+    /// reader of a group, as upstream's decoder refuses it, while an observer reads it whole; the
+    /// same entry not mandatory is read by both. Turned red by a document of the JOIN that states
+    /// no admission, or an observer that refuses what a participant does.
     #[test]
-    fn a_join_read_through_the_chain_hook_refuses_what_the_read_without_one_refuses() {
+    fn a_join_whose_chain_a_participant_refuses_is_read_by_an_observer_alone() {
         let silent = join_without_chain(&join0(&params(&[0x5A, 0x01])));
         let mut beacon = silent.clone();
         beacon[0] |= wire_const::FLAG_T_Z;
         beacon.push(0x0f | crate::ext_header::EXT_FLAG_M);
         let mut cursor = sce_forge_runtime::codec::SceCursor::new(&beacon);
-        let without = wz_codecs::transport_join::TransportJoinView::decode(&mut cursor)
-            .expect("the read with no hook reads the JOIN");
-        assert_eq!(
-            cursor.remaining(),
-            0,
-            "the read with no hook reads it whole"
-        );
-        let (with, len) = crate::join_decode::read_join(&beacon).expect("read_join reads it");
+        let observed = cursor
+            .read_frame(|reader| {
+                wz_codecs::transport_join::TransportJoinView::read_with(
+                    reader,
+                    &mut wz_codecs::Observer,
+                )
+            })
+            .expect("an observer reads the JOIN");
+        assert_eq!(cursor.remaining(), 0, "an observer reads it whole");
+        assert!(observed.extensions.is_some(), "its chain with it");
+        assert!(crate::join_decode::read_join(&beacon).is_none());
+
+        *beacon.last_mut().expect("the entry") &= !crate::ext_header::EXT_FLAG_M;
+        let (read, len) = crate::join_decode::read_join(&beacon).expect("read_join reads it");
         assert_eq!(len, beacon.len());
-        assert_eq!(with.header, without.header);
-        assert_eq!(with.extensions.is_some(), without.extensions.is_some());
-        assert!(with.extensions.is_some(), "the chain is read, not left out");
+        assert!(read.extensions.is_some(), "the chain is read, not left out");
     }
 
     /// A zid the cbyte cannot state never reaches the encoder: the cbyte holds

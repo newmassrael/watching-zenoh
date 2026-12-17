@@ -14,7 +14,6 @@
 use wz_codecs::wire_const;
 
 use crate::driver_loop::EventSink;
-use crate::ext_admit::ExtAdmission;
 use crate::inbound::{FrameHead, InPlaceExtChain};
 
 /// Why a receive refused a `Frame` or a `Fragment` whole (`drive::DatagramPath::Refused`): a
@@ -63,20 +62,16 @@ pub(crate) enum Head {
 pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
     match unit.first().map(|header| header & 0x1F) {
         Some(wire_const::T_MID_FRAME) => match crate::inbound::frame_head_in_place(rules, unit) {
+            Ok((head, payload_at)) => Head::Frame(head, payload_at),
+            Err(error) if error.is_chain_refusal() => Head::Refused(Refused::FrameExt, None),
             Err(error) => Head::Refused(Refused::FrameHead, Some(error)),
-            Ok((head, payload_at)) => match head.ext_admission() {
-                ExtAdmission::Admissible => Head::Frame(head, payload_at),
-                _ => Head::Refused(Refused::FrameExt, None),
-            },
         },
         #[cfg(feature = "reassembly")]
         Some(wire_const::T_MID_FRAGMENT) => {
             match crate::inbound::fragment_head_in_place(rules, unit) {
+                Ok((head, payload_at)) => Head::Fragment(head, payload_at),
+                Err(error) if error.is_chain_refusal() => Head::Refused(Refused::FragmentExt, None),
                 Err(error) => Head::Refused(Refused::FragmentHead, Some(error)),
-                Ok((head, payload_at)) => match head.ext_admission() {
-                    ExtAdmission::Admissible => Head::Fragment(head, payload_at),
-                    _ => Head::Refused(Refused::FragmentExt, None),
-                },
             }
         }
         _ => Head::Control,
@@ -89,7 +84,7 @@ pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Hea
 #[inline(always)]
 pub(crate) fn read_link_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
     #[cfg(wz_group_walk)]
-    if let Some((head, payload_at)) = crate::inbound::bare_frame_head(rules, unit) {
+    if let Some((head, payload_at)) = crate::inbound::bare_frame_head(unit) {
         return Head::Frame(head, payload_at);
     }
     read_head(rules, unit)
