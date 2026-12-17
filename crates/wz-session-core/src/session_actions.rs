@@ -5982,6 +5982,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
+    /// Answer the peer's Close with a Close of this end's carrying EXPIRED, as a session whose
+    /// `loss-close` owes a Close on a link it lets go of does (`drive::decide_admitted`): written
+    /// on this link as the machine's own Close is, while the session ends as its peer's Close.
+    #[cfg(feature = "codec-close")]
+    pub(crate) fn answer_peer_close(&self) {
+        self.write_close_on_this_link(CloseReason::Expired as u8);
+    }
+
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
     /// application's ([`Self::send_close_with_reason`]) and the session machine's
     /// (`send_close_frame_with_reason`) alike, as zenoh-pico has one (`_z_unicast_send_close`).
@@ -6029,13 +6037,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
         // A build that lends outbound slots writes through its one closed handle, which a slice
         // converts into; the heap build's handle is its vector, so there the sink holds the
-        // slice's own borrow. Either way a build writes the Close through one form of the body.
-        #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-        let mut sink = crate::tx_buf::TxSink::new(&mut buf);
-        #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
-        let mut sink = crate::tx_buf::TxSink::over(&mut buf);
-        let written = crate::handshake_encode::write_close(&mut sink, reason, session).is_ok();
-        drop(sink);
+        // slice's own borrow. Either way a build writes the Close through one form of the body,
+        // and the sink ends with the block, so the slice is read only once it holds the Close.
+        let written = {
+            #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+            let mut sink = crate::tx_buf::TxSink::new(&mut buf);
+            #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
+            let mut sink = crate::tx_buf::TxSink::over(&mut buf);
+            crate::handshake_encode::write_close(&mut sink, reason, session).is_ok()
+        };
         if written {
             self.route()
                 .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);

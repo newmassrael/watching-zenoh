@@ -1,0 +1,10 @@
+title = "the replacement's debt: the rejoin's walks back in the body that rejoins, the free list's take and give no larger than the claims they replaced"
+design = "docs/size/steps/one-store-of-chunks.md"
+section = "10"
+status = "not-started"
+families = ["heap"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "ws-conn-1216"
+estimate = [240, 500]
+deletes = ["drive::fragment_in_face::{closure#0}", "MemberRejoin::hand::{closure#0}"]
+after = ["WW-H2"]

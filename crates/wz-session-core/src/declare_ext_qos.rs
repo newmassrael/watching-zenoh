@@ -592,6 +592,7 @@ mod overwrite_tests {
     use super::*;
     use crate::ext_nodeid::MESSAGE_FLAG_Z;
     use crate::push_build::build_push_literal;
+    #[cfg(feature = "request-query")]
     use crate::request_build::build_request_query;
 
     fn express_real_time() -> QosLevel {
@@ -611,6 +612,8 @@ mod overwrite_tests {
         assert!(push.extensions.is_none());
     }
 
+    /// The Request is a Query's, which only a build that writes Query bodies makes.
+    #[cfg(feature = "request-query")]
     #[test]
     fn a_request_carries_the_qos_it_was_set_to_and_loses_it_on_the_default() {
         let mut request = build_request_query(

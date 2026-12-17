@@ -48,6 +48,17 @@ pub struct DtlsStack<U: DatagramSocket, D, L, O, H = core::convert::Infallible> 
     opener: O,
 }
 
+impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, O: Copy, H> Clone
+    for DtlsStack<U, D, L, O, H>
+{
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+// A slot node hands its stack by value to the host and the dialler, as it does an `IpStack`.
+impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, O: Copy, H> Copy for DtlsStack<U, D, L, O, H> {}
+
 impl<U, D, L, H> IpStack<U, D, L, H>
 where
     U: DatagramSocket + 'static,

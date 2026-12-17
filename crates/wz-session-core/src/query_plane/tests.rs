@@ -13,9 +13,7 @@ use core::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
 /// A plane over `holds`, made in a box of its own.
-fn plane<C: PlaneCalls>(
-    holds: FinalHolds<C::TablePolicy, C::Keeps>,
-) -> alloc::boxed::Box<QueryPlane<C>> {
+fn plane<C: PlaneCalls>(holds: FinalHolds<C::TablePolicy>) -> alloc::boxed::Box<QueryPlane<C>> {
     // SAFETY: the box's place is valid for writes of the plane, which stays there.
     crate::plane_lock::boxed_at(|at| unsafe { QueryPlane::init_at(at, holds) })
 }
@@ -52,7 +50,6 @@ impl RoundCalls for Local {
 impl PlaneCalls for Local {
     type LocalAnswers = Present;
     type Queues = StdLocks;
-    type Keeps = NoKeeps;
 }
 
 /// A session whose queries only its links ask: its plane notes no call of its own.
@@ -66,7 +63,6 @@ impl RoundCalls for Linked {
 impl PlaneCalls for Linked {
     type LocalAnswers = Absent;
     type Queues = StdLocks;
-    type Keeps = NoKeeps;
 }
 
 /// [`Linked`] in a session whose tables take their rows at their first value.
@@ -80,7 +76,6 @@ impl RoundCalls for LinkedOnUse {
 impl PlaneCalls for LinkedOnUse {
     type LocalAnswers = Absent;
     type Queues = StdLocks;
-    type Keeps = NoKeeps;
 }
 
 /// A query of request id `rid`, with no part but its key.

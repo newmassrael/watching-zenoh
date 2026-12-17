@@ -58,8 +58,8 @@ use crate::reassembly_rx::{
 #[cfg(feature = "group")]
 use crate::session_drive::LinkWait;
 use crate::session_drive::{
-    place_session_with_router, DynLink, LinkReadiness, OpenedLink, PumpFields, SessionDatagramLink,
-    SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump, WaitOn,
+    place_record_with_router, DynLink, LinkReadiness, LinkRecord, OpenedLink, PumpFields,
+    SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
 use crate::stream_link::DialPeer;
@@ -98,10 +98,10 @@ type LinkPlaceOf<T> = <LinkRuntime<T> as SessionRuntime>::LinkPlace;
 pub type LinkFields<T, P> =
     PumpFields<<T as TransportFaces>::Clock, P, SinkOf<T>, <T as TransportFaces>::Lock>;
 
-/// The session of a link over the transport of `T` whose pump its owner holds and steps itself
-/// ([`TransportState::place_link`]): it stages its fragments in what the engine names
-/// ([`TransportFaces::LinkStage`]).
-pub type LinkPump<T, P> = SessionPump<
+/// The record of a link over the transport of `T` its owner holds in its row and steps itself
+/// ([`TransportState::place_link`]), with no loop and no runtime of its own: it stages its
+/// fragments in what the engine names ([`TransportFaces::LinkStage`]).
+pub type LinkRecordOf<T, P> = LinkRecord<
     <T as TransportFaces>::Clock,
     P,
     SinkOf<T>,
@@ -428,8 +428,8 @@ pub struct OpenedAs<'e> {
 
 /// Where the session of a link its owner steps itself is built ([`TransportState::place_wire`]).
 pub struct PumpPlace<'p, T: TransportFaces> {
-    /// The place the pump is built in, which its owner drops it in.
-    pub place: &'p mut MaybeUninit<LinkPump<T, LinkOf<T>>>,
+    /// The place the link's record is built in, which its owner drops it in.
+    pub place: &'p mut MaybeUninit<LinkRecordOf<T, LinkOf<T>>>,
     /// What the pump's receive stages its fragments in ([`TransportFaces::LinkStage`]): where it
     /// looks for the Router its owner lends it for each step, a place of the face the link serves,
     /// which no other face's pump looks in, so a pump reaches its own face's Router alone while
@@ -594,7 +594,8 @@ impl<T: TransportFaces> Drop for RowWritten<T> {
 }
 
 /// A link whose session its owner steps itself, made ([`TransportState::place_wire`]): what its
-/// face's place keeps of it, what the session hands its reads to, and the pump, in its place.
+/// face's place keeps of it, what the session hands its reads to, and the link's record, in its
+/// place.
 pub struct PlacedWire<
     'p,
     T: TransportFaces,
@@ -612,8 +613,8 @@ pub struct PlacedWire<
     pub room_wait: Option<WaitOn>,
     /// What the owner hands each step of the pump.
     pub dispatch: K::Dispatch,
-    /// The pump, in its place.
-    pub pump: &'p mut LinkPump<T, LinkOf<T>>,
+    /// The link's record, in its place.
+    pub record: &'p mut LinkRecordOf<T, LinkOf<T>>,
     /// The cell the link lies in, where the link was placed in the owner's row
     /// ([`PumpPlace::gate`]): the owner keeps it until no send holds the link, and lets the link's
     /// bytes go with it, its drop retiring the gate first. `None` where the actions keep the cell.
@@ -849,23 +850,22 @@ impl<T: TransportFaces> TransportState<T> {
         self.link_settings.of(Some(endpoint)).carrier()
     }
 
-    /// The session of a link built in `place`, which its owner
+    /// The record of a link built in `place`, which its owner
     /// holds, steps itself and drops once no step of it is under way
-    /// ([`place_session_with_router`]). Its receive stages its fragments in `stage`, written in
-    /// the pump's field. `None` when it could not be written in its place.
+    /// ([`place_record_with_router`]). Its receive stages its fragments in `stage`, written in
+    /// the transport's field. `None` when it could not be written in its place.
     // Always inlined: its one caller holds these values in its own frame.
     #[inline(always)]
     pub fn place_link<'p, P>(
         &self,
-        place: &'p mut MaybeUninit<LinkPump<T, P>>,
-        runtime: CoopRuntime<T::Clock, SinkOf<T>, T::Lock>,
+        place: &'p mut MaybeUninit<LinkRecordOf<T, P>>,
         fields: LinkFields<T, P>,
         stage: T::LinkStage,
-    ) -> Option<&'p mut LinkPump<T, P>>
+    ) -> Option<&'p mut LinkRecordOf<T, P>>
     where
         P: SessionDatagramLink + 'static,
     {
-        place_session_with_router(place, runtime, fields, stage)
+        place_record_with_router(place, fields, stage)
     }
 
     /// Read the group endpoint `endpoint` into the plan its joins are opened from
@@ -1073,7 +1073,6 @@ impl<T: TransportFaces> TransportState<T> {
     where
         K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>, Link = StackLinkOf<T>>,
     {
-        let runtime = making.local.runtime().retyped();
         let PumpPlace {
             place,
             stage,
@@ -1092,8 +1091,8 @@ impl<T: TransportFaces> TransportState<T> {
         };
         let mut written = RowWritten(None);
         let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
-        let pump = self
-            .place_link(place, runtime, built.fields, stage)
+        let record = self
+            .place_link(place, built.fields, stage)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
         written.keep();
         Ok(PlacedWire {
@@ -1102,7 +1101,7 @@ impl<T: TransportFaces> TransportState<T> {
             input_wait: built.input_wait,
             room_wait: built.room_wait,
             dispatch: built.dispatch,
-            pump,
+            record,
             held: Some(built.held),
         })
     }
