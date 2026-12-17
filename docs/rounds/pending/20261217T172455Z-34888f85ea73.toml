@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement OL-8d1, step 2: the express drain is part of the one send body, read from the message's own QoS as upstream does; a relayed express push drains like upstream.
+'''
+changes = '''
+- TxRoute::send drains by the message's express bit; test call sites that passed a flag different from the message's QoS now set the QoS.
+- Deleted old bodies: flush_express, flush_if_express and their eleven calls.
+'''
+verification = '''
+- session-core group form 24 incl. two new express tests, egress form 18, ring_lend 1, capi-coop 1, stream_link 2, tokio express 1 passed; checks rc0; static gates rc0.
+- Kind: structural replacement OL-8d1, step 2.
+'''
+carry = '''
+- step 3 removes the public express argument; two tokio qos fixtures and one egress test cfg.
+'''
