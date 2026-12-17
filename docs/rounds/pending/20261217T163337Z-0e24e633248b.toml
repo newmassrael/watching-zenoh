@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the eager-drop defect class: a gate refuses an eager argument that builds a holder, and two posix doors no longer build one from a refused fd.
+'''
+changes = '''
+- wz-verify eager_drop_gate: then_some, or, xor, and, unwrap_or, ok_or, map_or first argument, get_or_insert building a Drop type of the workspace, or an unsafe block, is a finding; C0s lane runs selftest and --check.
+- runtime-posix: a refused eventfd builds no wake (1fef583c47); a refused fd builds no netlink Socket.
+'''
+verification = '''
+- eager_drop_gate --check rc0 (3337 files, 4459 calls, 837 holders, 0 findings) run by the coordinator; selftest rc0; posix tests 1 and 1 passed; clippy rc0.
+- Kind: defect fix.
+'''
+carry = '''
+- a closure fixture; dylint promotion if a miss appears.
+'''
