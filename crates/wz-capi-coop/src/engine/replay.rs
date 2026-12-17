@@ -60,10 +60,10 @@ use super::LinkActions;
 use super::{DynSink, SinkOf};
 use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
 use wz_runtime_coop::ClockSource;
-#[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
-use wz_session_control::owed::write_ahead;
+#[cfg(all(not(feature = "replay-cache"), not(wz_told_at_once)))]
+use wz_session_control::owed::write_owed as write_face;
 #[cfg(not(wz_told_at_once))]
-use wz_session_control::owed::{write_owed, WriteEnd, Wrote};
+use wz_session_control::owed::{WriteEnd, Wrote};
 #[cfg(all(wz_plans, feature = "group"))]
 use wz_session_control::Texts;
 use wz_session_control::{Change, ControlMsg};
@@ -115,6 +115,25 @@ use super::{EngineHalf, EngineState};
 
 #[cfg(wz_told_at_once)]
 mod at_once;
+
+/// The one walk of what a face is owed (`wz_session_control::owed::write_owed`), out of line where
+/// a row is also written ahead of a replay's turns: the two writes share one body of it.
+#[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+#[inline(never)]
+fn write_face<
+    F: wz_session_core::session_tables::RowCallbacks,
+    P: wz_session_core::bounded::Storage,
+>(
+    tables: &mut wz_session_core::session_tables::SessionTables<F, P>,
+    at: usize,
+    link: wz_session_core::link_restriction::FaceLink,
+    telling: Telling,
+    budget: usize,
+    ahead: Option<DeclaredRow>,
+    sink: &mut wz_session_control::owed::OwedSink<'_, F, P>,
+) -> WriteEnd {
+    wz_session_control::owed::write_owed(tables, at, link, telling, budget, ahead, sink)
+}
 
 /// What a turn of a replay leaves of the link it was told over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1442,12 +1461,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.up.facts.declare_to();
             #[cfg(feature = "interest-answer")]
             let mut asked = asked_by(asks, face.up.facts.get(), held.row);
-            let ended = write_ahead(
+            let ended = write_face(
                 tables,
                 at,
                 link,
                 Telling::Again,
-                row,
+                usize::MAX,
+                Some(row),
                 &mut |read, _, change| {
                     #[cfg(feature = "interest-answer")]
                     let took = tell_face_by(
@@ -1492,12 +1512,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             Telling::AsMade
         };
-        let ended = write_owed(
+        let ended = write_face(
             tables,
             at,
             link,
             telling,
             budget,
+            None,
             &mut |read, owed, change| {
                 let (Owed::Declared(row) | Owed::Retraction(row)) = owed;
                 // What the peer is not asked it holds as told, with nothing written.

@@ -121,6 +121,7 @@ fn write(tables: &mut Tables, at: usize, budget: usize, link: &mut Link) -> Writ
         LINK,
         Telling::AsMade,
         budget,
+        None,
         &mut |_, owed, change| link.write(owed, change),
     )
 }
@@ -188,12 +189,13 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
 }
 
 fn write_first(tables: &mut Tables, at: usize, row: DeclaredRow, link: &mut Link) -> WriteEnd {
-    write_ahead(
+    write_owed(
         tables,
         at,
         LINK,
         Telling::Again,
-        row,
+        usize::MAX,
+        Some(row),
         &mut |_, owed, change| link.write(owed, change),
     )
 }
@@ -291,7 +293,7 @@ fn a_declaration_that_went_is_written_nothing_ahead() {
 /// told it: told again, a subscriber whose row holds the declaration of its own key is named by
 /// that one, which goes first though the subscriber was made naming its key whole; a link with
 /// room for the key expression alone is written the entity once it has room. The CONTROL is the
-/// same subscriber written as made, alone. Turned red by `write_ahead` reading the key expression
+/// same subscriber written as made, alone. Turned red by `write_owed` reading the key expression
 /// as the declaration was made where it is told again.
 #[test]
 fn a_declaration_written_ahead_goes_after_the_key_expression_it_is_named_by() {
@@ -306,12 +308,13 @@ fn a_declaration_written_ahead_goes_after_the_key_expression_it_is_named_by() {
     tables.owe_declared(row);
     let mut made = Link::with_room(8);
     assert_eq!(
-        write_ahead(
+        write_owed(
             &mut tables,
             1,
             LINK,
             Telling::AsMade,
-            row,
+            usize::MAX,
+            Some(row),
             &mut |_, owed, change| made.write(owed, change),
         ),
         WriteEnd::Done
