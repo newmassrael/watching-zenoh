@@ -6022,6 +6022,24 @@
       "carry_forward_bullets": [
         "The liveliness lost-link test red at seed 0x5eed0001 predates this branch and is owned by the reds lane."
       ]
+    },
+    "Round 6088": {
+      "decision_summary": "A required-connect open stays short until each endpoint beside it came up once: a face that came up twice no longer stands in for an endpoint never reached.",
+      "changes_bullets": [
+        "faces_added Besides::Dialled.up becomes row bits RowsUp ([u8; MAX_STATIC_CONNECT.div_ceil(8)], 1 byte by default, was u16).",
+        "came_up(row) sets one bit (rows out of range ignored); short_of(dials) counts rows 0..dials that are not settled and not up.",
+        "The open answers OpenError::PartialConnectivity through open_besides as before."
+      ],
+      "verification_bullets": [
+        "faces_added::tests (listen) 3 ok with an_open_is_short_until_each_endpoint_besides_came_up_once; tests::dial_set (listen) 9 ok; check wz-capi-pico rc0; deterministic_test_layer rc0.",
+        "Kind: defect fix; RAM 1 byte less per open."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "clippy wz-capi-coop waits on the R1a lint red, owned by link-slots."
+      ]
     }
   },
   "inventory_entries": {
