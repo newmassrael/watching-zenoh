@@ -178,13 +178,17 @@ since none of them can be built on a path where nothing was taken (3.2).
 ### 3.1 Where it lies
 
 A crate of its own, `crates/wz-own`, layer `sys` (rank 0 of `docs/design/crate-layers.md`),
-`no_std`, no allocator, no dependency but `portable-atomic` where the target has no native atomics
-and `wz-host-sync` under `model` alone, for the model checker's atomics (the same seam as
-`wz-runtime-coop/src/atomic_model.rs`). A crate and not a module of `wz-runtime-coop`, because the
+`no_std`, no allocator, no feature, no dependency but `portable-atomic` where the target has no native
+atomics and, for its own tests under `cfg(loom)`, loom (a dev-dependency, so no other workspace's
+lock file carries it). Every atomic of the kernel goes through one module, `sync`, which is
+`core`'s (or the polyfill's) in every build and loom's in a test build with `--cfg loom`: the
+interleavings loom searches are those of the code that ships, not of a copy (coordinator's ruling,
+section 8). A crate and not a module of `wz-runtime-coop`, because the
 counts of section 2.3 lie in crates below the runtime (`wz-session-core` at rank 3, `wz-capi-port`
 and `wz-node-time` at rank 4) and beside it, and because a crate is the unit every verifier of
-section 4 is pointed at: Kani, Miri, the model checker, cargo-mutants and the inventory gate each
-take one package.
+section 4 is pointed at: Kani, Miri, loom, cargo-mutants and the inventory gate each
+take one package. `cfg(loom)` is declared to the compiler by the crate's build script, so the
+workspace's denied warnings accept it.
 
 The kernel states `#![no_std]`, `#![deny(unsafe_op_in_unsafe_fn)]`, and the clippy lints
 `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` and `missing_safety_doc` at deny. Its
@@ -192,13 +196,14 @@ modules, each the owner of one contract:
 
 | module | owns | public face |
 |---|---|---|
-| `count` | a count of holders: its word, retain, retain while live, release, the last run | `Count<W>` (W the word's width, `usize` or `u32`, so no count grows), `DynCount` (the word and its `last` function, for holders that keep only the count's place: `Kept` today) |
+| `sync` | the atomics, the one place they are named | crate-private: `core`'s, the polyfill's, or loom's under `cfg(loom)` |
+| `count` | a count of holders: its word, retain, retain while live, release, the last run | `DynCount` (the word and its `last` function, for holders that keep only the count's place: `Kept` today, from OK-1), `MOST_HOLDERS`; `Count<W>` (W the word's width, `usize` or `u32`, so no count grows) when OK-3 ports the first protocol whose last is static |
 | `owed` | the evidence that one count was taken and is owed back | `Owed<L>`, `unsafe trait CountLayout` |
-| `claim` | a one-holder flag | `ClaimFlag`, `Claim<'a>` |
+| `claim` | a place one holder has at a time | `ClaimCell<T>`, `Claim<'a, T>` |
 | `lent` | a place of an arena lent once, by its generation | `Lent<'a, T>`, `LendSlot` (step OK-4a) |
 | `zero` | the all-zero-valid promise | `unsafe trait ZeroEmpty`, `zero_empty!` (step OK-4b) |
 | `raw` | the counts a C program holds by pointer, which no Rust type can carry | `unsafe fn retain_raw`, `release_raw`, `upgrade_raw` (the doors' face) |
-| `fatal` | the end of the program for a broken invariant | `fn trap() -> !` |
+| `fatal` | the end of the program for a broken invariant (OK-2) | `fn trap() -> !` |
 
 ### 3.2 The evidence token (typestate)
 
@@ -206,69 +211,89 @@ The single rule: **a value whose drop gives something back is made only from the
 was taken.** The evidence is a type only the kernel constructs.
 
 ```rust
-/// One count taken of the value at `at`, owed back: given back by its drop, or carried by the holder
-/// made from it. Only `Count` makes one; nothing makes one on a path where no count was taken.
+/// One count of the value at its place, owed back: given back by its drop, or carried by the
+/// holder made from it. Made by a take that succeeded, or handed over by a caller that states it
+/// holds one; nothing makes one on a path where no count was taken.
 #[must_use = "a count taken and not kept is given back at once"]
 pub struct Owed<L: CountLayout> {
-    at: NonNull<L::Target>, // private: no struct literal outside this module
-    _owns: PhantomData<L>,
+    at: NonNull<L::Target>, // private: no struct literal outside the kernel
+    layout: PhantomData<fn() -> L>,
 }
 
-/// Where a held value's count lies, and what its last holder does.
+/// Where a held value's count lies, read from the value's place.
 /// # Safety
-/// `count` answers the count of the value at `at` while a count of it is held, and `last` is run
-/// once, by the last release, on that value alone.
+/// For every value an `Owed` of this layout is made for, `count(at)` is the place of its
+/// `DynCount`, which stands while a count of it is held.
 pub unsafe trait CountLayout {
     type Target;
     fn count(at: NonNull<Self::Target>) -> NonNull<DynCount>;
-    unsafe fn last(at: NonNull<Self::Target>);
 }
 
 impl<L: CountLayout> Owed<L> {
-    /// The count of a value just written, its first holder's.
-    /// # Safety: `at` is a value whose count was written by `DynCount::first` and handed to no one.
-    pub unsafe fn first(at: NonNull<L::Target>) -> Self;
-    /// Another count of the value `self` holds; saturates as `Kept::retain` does today.
-    pub fn another(&self) -> Self;
-    /// A count of the value at `at` while a holder is left; `None`, and nothing taken, at 0.
+    /// The count the caller holds, taken over: the first of a value just made (`DynCount::new`),
+    /// or one handed out with its pointer (`into_raw`).
+    /// # Safety: one count of `at` is the caller's, handed over once.
+    pub const unsafe fn from_raw(at: NonNull<L::Target>) -> Self;
+    /// Another count, taken while some holder keeps one (a place that names the value by pointer).
+    /// # Safety: a count of `at` is held for the length of the call.
+    pub unsafe fn another_of(at: NonNull<L::Target>) -> Self;
+    /// A count while a holder is left; `None`, and nothing taken, at 0.
     /// # Safety: the count's place stands.
     pub unsafe fn retain_live(at: NonNull<L::Target>) -> Option<Self>;
-    pub fn at(&self) -> NonNull<L::Target>;
-    /// The pointer, the count handed over to a holder that keeps only the pointer.
+    pub const fn at(&self) -> NonNull<L::Target>;
     pub fn into_raw(self) -> NonNull<L::Target>;
-    /// # Safety: `at` is what `into_raw` answered, handed back once.
-    pub unsafe fn from_raw(at: NonNull<L::Target>) -> Self;
+    pub fn holders(&self) -> usize;
 }
-impl<L: CountLayout> Drop for Owed<L> { fn drop(&mut self) { /* DynCount::release; last on 1 */ } }
+impl<L: CountLayout> Clone for Owed<L> { /* DynCount::retain, saturating at MOST_HOLDERS */ }
+impl<L: CountLayout> Drop for Owed<L> { /* DynCount::release; `last` on 1 */ }
+// Sent and shared as an Arc<T> is: where L::Target is Send + Sync.
 ```
+
+The `last` of a count is the word's own function pointer (`DynCount`), so the layout trait states
+only where the word lies; a protocol whose last is static (OK-3) gets `Count<W>` and a layout trait
+of its own when it is ported, not before.
 
 A holder is a newtype over `Owed` and has no `Drop` of its own:
 `pub struct Shared<T>(Owed<HeldAt<T>>)`, `pub struct EngineHold<E>(Shared<E>)`. So:
 
 - the refused path of `retain_live` holds no `Owed` and cannot make a holder: `then_some(Shared(..))`
   does not compile without an `Owed` in scope, and the only one is inside the `Some` the caller
-  maps (`Owed::retain_live(at).map(Shared)`); the `if taken` of the fix becomes the only form the
-  compiler accepts;
+  maps (`Owed::retain_live(at).map(Shared)`); the one `if taken` left is the kernel's own, in
+  `Owed::retain_live`, under its tests and loom;
 - a holder's drop is the `Owed`'s, so a holder gives back exactly the count it was made from;
 - `count = number of live Owed` holds by construction, `Owed` being affine (moved, never copied):
   every increment produces one `Owed`, every `Owed` is dropped once.
 
-The trusted surface that remains is `Owed::first` and `Owed::from_raw` (two `unsafe fn`, the
-places a raw pointer re-enters the typed world) and the `CountLayout` implementations (one per
-layout: `HeldAt<T>` of `kept.rs`, and one per protocol of 2.3 ported in OK-3). The inventory gate
-holds the number of `unsafe impl CountLayout` and of `from_raw` calls outside the kernel (OK-5).
+The trusted surface that remains is `Owed::from_raw` and `Owed::another_of` (two `unsafe fn`, the
+places a raw pointer re-enters the typed world; a holder of the runtime calls them as
+`KeptHold::of` and `KeptHold::another_of`) and the `CountLayout` implementations (one per layout:
+`HeldAt<T>` of `kept.rs`, `DynCount` itself, and one per protocol of 2.3 ported in OK-3). The
+inventory gate holds the number of `unsafe impl CountLayout` and of those calls outside the kernel
+(OK-5).
 
-The claim is the same rule over a flag:
+The claim is the same rule over a place:
 
 ```rust
-pub struct ClaimFlag(AtomicBool); // the byte the Cell<bool> of TransmitPlace holds today
-pub struct Claim<'a>(&'a ClaimFlag); // private field: made by try_claim alone
-impl ClaimFlag { pub fn try_claim(&self) -> Option<Claim<'_>>; } // swap(true, Acquire)
-impl Drop for Claim<'_> { fn drop(&mut self) { self.0 .0.store(false, Ordering::Release) } }
+pub struct ClaimCell<T> { taken: AtomicBool, value: UnsafeCell<T> } // Sync where T: Send
+pub struct Claim<'a, T> { cell: &'a ClaimCell<T>, value: PhantomData<&'a mut T> } // private
+impl<T> ClaimCell<T> { pub fn try_claim(&self) -> Option<Claim<'_, T>>; } // swap(true, Acquire)
+impl<T> Deref, DerefMut for Claim<'_, T> { /* the value */ }
+impl<T> Drop for Claim<'_, T> { /* store(false, Release) */ }
 ```
 
-`PlacedBatch` holds a `Claim<'static>`: a refused claim holds no `Claim`, and the flag is cleared
-by nobody but the holder that set it.
+`TransmitPlace` is a `ClaimCell` of its bytes and `PlacedBatch` a `Claim` of them: a refused claim
+holds no `Claim`, the place is freed by nobody but the holder that took it, and the batch's bytes are
+reached through the claim with no `unsafe` left in the session crate. The claim is one pointer, as
+the handle was; its flag is an atomic exchange where the place's `Cell` was set under a critical
+section.
+
+A child that lies in its parent's places and reads the parent (an advanced publisher or subscriber in
+the engine's arena) does not count it: a count would make a cycle the parent's last holder never
+reaches. Its reference is the kernel's `Under<T>`: one pointer, `Copy`, no count, read as `&T`,
+made by `unsafe fn Under::of(parent: NonNull<T>)`, whose contract is I12 (the parent's last holder
+retires every child holding one before the parent's value goes). It is not `Lent` (OK-4a), which
+lends a place of an arena once, by its generation. No second definition of that reference stands
+outside the kernel; a lane that needs one takes it from here (coordinator's assignment).
 
 ### 3.3 The release's refusal at 0 becomes unreachable, then a trap
 
@@ -281,24 +306,40 @@ OK-1 makes the branch unreachable by type: every release is the drop of an `Owed
 misused, the two places the inventory gate counts. The Kani proof of I3 states it: over every
 sequence of kernel operations without `from_raw`, the refusal is never reached.
 
-OK-2 then says in the code what the type shows. A branch that cannot be reached is not a case to
-tolerate: reached, the kernel is broken and some holder's value is gone or about to be, and there is
-no safe way on. So the compare-and-swap loop returns to one `fetch_sub` (smaller: one locked
-exchange where the loop holds a load, a compare and a retry), and its `before == 0` calls
-`fatal::trap()`: `std::process::abort()` with `std`, and the architecture's trap instruction without
-it (`udf` on Arm, `ud2` on x86, `unimp` on RISC-V, what `core::intrinsics::abort` lowers to, written
-with `asm!` because the intrinsic is unstable). Not a panic: a panic unwinds in a `std` build and runs
-drops of values whose counts are already wrong. A `fetch_sub` on 0 writes the wrapped word before the
-trap, which is harmless because nothing runs after the trap. This is `Arc`'s answer to its broken
-invariant at the top (it aborts past `isize::MAX`) applied to the bottom; the kernel keeps wz's
-saturation at the top (`MOST_HOLDERS`, the Linux `refcount_t` policy: a count past the bound is
-leaked, never wrapped), since a leak is safe. Section 8 asks the coordinator to confirm the change
-from "refuse and continue" to "trap".
+OK-2 then says in the code what the type shows, and only after OK-1 has landed (coordinator's
+ruling, section 8): a branch that cannot be reached is not a case to tolerate. Reached, the kernel
+is broken and some holder's value is gone or about to be, and there is no safe way on. So the
+compare-and-swap loop returns to one `fetch_sub` (smaller: one locked exchange where the loop holds a
+load, a compare and a retry), and its `before == 0` calls `fatal::trap()`. A `fetch_sub` on 0
+writes the wrapped word before the trap, which is harmless because nothing runs after it. This is
+`Arc`'s answer to its broken invariant at the top (it aborts past `isize::MAX`) applied to the
+bottom; the kernel keeps wz's saturation at the top (`MOST_HOLDERS`, the Linux `refcount_t`
+policy: a count past the bound is leaked, never wrapped), since a leak is safe.
+
+The trap's conditions, as ruled:
+
+- **not a panic.** No unwinding, no formatting, no string: `std::process::abort()` with `std`, and
+  without it one instruction the processor faults on, written with `asm!` because
+  `core::intrinsics::abort` is unstable (`udf` on Arm, `ud2` on x86, `unimp` on RISC-V; on
+  Windows without `std`, the fast-fail interrupt `int 0x29` with `FAST_FAIL_FATAL_APP_EXIT`, which
+  nothing in the process intercepts). A panic would unwind in a `std` build and run the drops of
+  values whose counts are already wrong, and would put a panic path where the no-panic gate (P6)
+  reads none.
+- **one fatal statement in the repository.** The process-ending statements that stand today
+  (`wz-cdylib-runtime`'s `abort`, the end of a panic of the C library; `wz-runtime-posix`'s
+  `abort_after_panic`; `wz-platform`'s end of a session lock taken again while unwinding, in a
+  test build; `wz-capi-pico`'s end on a host with no readable entropy) move onto `fatal::trap` in
+  OK-5, so the program ends by one body, and `unsafe_inventory_gate` holds its location: a
+  process-ending statement (`abort()`, `process::abort`, a trap instruction) anywhere else outside a
+  test fails the gate.
+- **after the type.** OK-2 lands only on top of OK-1: the trap replaces the guard once the kernel's
+  types make the guard's branch unreachable, never as the guard.
 
 The `_z_rc_*` doors keep zenoh-pico's observable behaviour (`src/collections/refcount.c` @
 `if (_z_atomic_size_fetch_add(&c->_strong_cnt, 1, _z_memory_order_relaxed) >= _Z_RC_MAX_COUNT)`):
-the preset's contract is pico's. They call the kernel's `raw` face, which states pico's lazy bound
-as its own policy, so the policy is written once and named, not repeated.
+the preset's contract is pico's, and the doors keep pico's lazy bound and gain no trap (coordinator's
+ruling, section 8: the promise layer). They call the kernel's `raw` face, which states pico's lazy
+bound as its own policy, so the policy is written once and named, not repeated.
 
 ### 3.4 What stays outside, and its rule
 
@@ -320,14 +361,15 @@ as its own policy, so the policy is written once and named, not repeated.
 |---|---|---|
 | I1 | the count equals the number of live `Owed` of it | type (3.2: `Owed` affine, private constructor); Kani: for every sequence of `first`, `another`, `retain_live`, drop and `into_raw`/`from_raw` up to length 8 over 3 holders, the word equals the model's live set; the exhaustive enumeration below; the fix's seeded test (64 seeds of 256 steps) kept |
 | I2 | no holder exists on a path where no count was taken | type (a holder carries an `Owed`, made by `Count` alone); a `compile_fail` doctest per holder type that writes the `then_some` shape |
-| I3 | a count is never given back below zero; reached, the program ends | OK-1: unreachable by type, Kani proves it over every sequence without `from_raw`; OK-2: `fatal::trap` in the release; a test under `std` that `from_raw` twice aborts (in a child process) |
-| I4 | the last release runs `last` exactly once, and after every holder's use | the model checker (`wz-host-sync` `model`, C11 release/acquire): two and three holders releasing on threads, `last` counted, a holder's write read in `last`; Kani: once per sequence |
-| I5 | a count that reached 0 stays 0 (no resurrection by `retain_live`) | Kani over every sequence; the model checker over `retain_live` racing the last release |
+| I3 | a count is never given back below zero; reached, the program ends | OK-1: unreachable by type, Kani proves it over every sequence without `from_raw` and `another_of`; until OK-2 a test build stops on the guard (`count::a_release_at_no_holder_stops_a_test_build`); OK-2: `fatal::trap` in the release; a test under `std` that `from_raw` twice aborts (in a child process) |
+| I4 | the last release runs `last` exactly once, and after every holder's use | loom (`interleavings::the_last_of_two_holders_reads_both_and_ends_the_value_once`): two holders write cells loom tracks and release on two threads; the last reads both, so a release order too weak is a race loom reports; Kani: once per sequence |
+| I5 | a count that reached 0 stays 0 (no resurrection by `retain_live`) | the enumeration; Kani over every sequence; loom over `retain_live` racing the last release (`interleavings::a_reach_racing_the_last_release_never_holds_an_ended_value`) |
 | I6 | a count past `MOST_HOLDERS` saturates and is never freed | Kani with the word started near the bound |
-| I7 | a claim excludes: one `Claim` of a flag at a time; a refused claim changes nothing | type (`Claim` private); Kani; the model checker over two claimers |
+| I7 | a claim excludes: one `Claim` of a place at a time; a refused claim changes nothing | type (`Claim` private); the enumeration; Kani; loom over two claimers writing the claimed value (`interleavings::two_takes_of_a_place_never_hold_it_together`) |
 | I8 | a held value lies where its layout says (`VALUE_AT`), the pointer arithmetic is in bounds and keeps provenance | Miri under both Stacked and Tree Borrows with `-Zmiri-strict-provenance`; Kani's pointer checks |
 | I9 | a `ZeroEmpty` type's zero bytes are a valid empty value | `zero_empty!` (field by field, compile time); the inventory gate refuses a hand-written impl |
 | I10 | a lent place is lent to one borrower at a time, by its generation | `Lent<'a, T>` (OK-4a); Kani; Miri |
+| I12 | the engine's last holder lets go of its children first: when it leaves (`PicoPlaces::drop`), the objects of the session's arena places (an advanced publisher, an advanced subscriber, the keys and answers their caches keep, and the like) are retired before the engine's value goes; a child reads its parent through `wz_own::Under` and does not count it, so no count cycle keeps the engine, no `Under` outlives its parent, and a block outside holds the engine weakly, only to tell whether it is gone | structure: the retiring walk is the one body a close runs to let a listener go, so the last holder's drop and a close retire the same children in the same order; `Under::of` is `unsafe` with this row as its contract, and the inventory gate counts its calls; the engine's own tests (a last holder's drop with every kind of child placed, each retired before the engine's value is dropped); Miri over those tests (Vmiri), since what the order prevents is a child's read of a freed engine. Not loom: the walk is one thread's, and the atomics it reaches are the kernel's, which loom already searches. Not Kani: the walk runs over the engine's whole state, past any bound a harness holds; the kernel's part of it, a weak hold refused once the engine's last count is given back, is I5 |
 | I11 | every test of the kernel reads the invariant, not only the result | cargo-mutants scope `own-kernel` with a row of `missed = 0`: a mutant of `Count`, `Owed` or `Claim` that no test kills fails the lane (`mutation_ratchet_gate` refuses a row's `missed` that grows, so a row of 0 holds 0) |
 
 The model-based test (I1, I5, I7) is deterministic and needs no new dependency: every sequence of
@@ -338,21 +380,21 @@ of live tokens, and the two compared after every step (the small-scope hypothesi
 every short one. The same enumerator drives the Kani harness, with `kani::any()` choices in place of
 the loop, so the two read one specification.
 
-Why each verifier and not one: Kani proves the sequential contract of every `unsafe fn` over every
-input to a bound, but models no interleaving; the model checker searches interleavings and memory
-orders, but only of the scenarios written; Miri judges the pointer and aliasing rules of the runs it
-interprets, which neither of the others models; the type removes the defect class before any of
-them runs; mutation testing measures whether the tests would notice a change, which is how a
-result-only test (section 1) is found by machine.
+Why each verifier and not one (coordinator's ruling, section 8: each its own share): Kani proves the
+sequential contract of every `unsafe fn` and the bounded states of every sequence of operations,
+but models no interleaving; loom proves the atomic orders, searching every interleaving of the
+scenarios written under the C11 memory model, with a cell it tracks standing for each holder's use
+of the value; Miri judges undefined behaviour, the pointer and aliasing rules of the runs it
+interprets, which neither of the others models; the type removes the defect class before any of them
+runs; mutation testing measures whether the tests would notice a change, which is how a result-only
+test (section 1) is found by machine.
 
-On loom: the brief names loom for the interleavings. The tree already has a model checker of the
-same school (`crates/wz-host-sync/src/model.rs`: CHESS with iterative context bounding, PCT
-sampling, and the C11 store and fence semantics of CDSChecker and loom), behind the atomics alias the
-kernel will use, so its scenarios run with no second implementation of the memory model. Its search
-is bounded by `Bounds.preemptions` (2 by default); the kernel's scenarios are small enough to raise
-it (three threads, a few steps each). loom 0.7.2 is in `Cargo.lock` already, as the model
-dependency of the vendored SCE forge runtime (`cfg(loom)`), so adding it costs no supply; this note
-proposes the house checker and asks the coordinator to rule (section 8).
+loom, not the house model checker of `wz-host-sync`: a test build with `--cfg loom` makes every
+atomic of the kernel loom's through the one `sync` module, so the searched code is the shipped
+code; loom 0.7.2 is in the workspace lock already. The house checker keeps its own share, the locks
+and condition variables of `wz-host-sync` and the scenarios of the runtime's `model` feature; the
+counts of `kept` leave its scenarios, which now see the kernel's `core` atomics as plain accesses,
+and are searched by loom instead.
 
 ## 5. Lanes and gates (d)
 
@@ -360,7 +402,7 @@ proposes the house checker and asks the coordinator to rule (section 8).
 
 | lane / gate | what it runs | class, tier | key (what moves it) | estimate |
 |---|---|---|---|---|
-| `Kown` (new, `layer_kown_ownership_kernel`) | legs: `tests` (`cargo test -p wz-own`, the enumeration), `model` (the kernel's `model` feature, raised bound), `miri-sb` and `miri-tb` (the pinned nightly of `crates/wz-fuzz/rust-toolchain.toml`), `kani` (after OK-7), `mutants` (`WZ_CMUT_PART=own-kernel`) | E (the nightly, Kani and cargo-mutants are the machine's), presubmit once measured | `packages = [".:wz-own"]`: the kernel's sources, manifest and lock lines | tests 20-40 s, model 30-90 s, Miri 60-150 s each, Kani 2-10 min in parts of at most 300 s, mutants 60-200 s with 4 jobs [estimate] |
+| `Kown` (new, `layer_kown_ownership_kernel`) | legs: `tests` (`cargo test -p wz-own`, the enumeration), `loom` (`RUSTFLAGS="--cfg loom" cargo test -p wz-own --release interleavings`, in a target directory of its own), `miri-sb` and `miri-tb` (the pinned nightly of `crates/wz-fuzz/rust-toolchain.toml`), `kani` (after OK-7), `mutants` (`WZ_CMUT_PART=own-kernel`) | E (the nightly, Kani and cargo-mutants are the machine's), presubmit once measured | `packages = [".:wz-own"]`: the kernel's sources, manifest and lock lines | tests 20-40 s, loom 30-90 s, Miri 60-150 s each, Kani 2-10 min in parts of at most 300 s, mutants 60-200 s with 4 jobs [estimate] |
 | `unsafe_inventory_gate` (wz-verify, Layer C0) | counts unsafe per crate, class and contract (`unsafe impl ZeroEmpty`, `unsafe impl CountLayout`, `Owed::from_raw` calls) against `deploy/unsafe_inventory.toml`; a crate of class `none` holding `unsafe` fails; a count above its row fails (ratchet); a crate of class `none` without `#![forbid(unsafe_code)]` fails | D, presubmit | `crates/**.rs`, the table | seconds |
 | Vmiri (exists) | gains the units of the ownership crates that use the kernel (`kept` and the ports of OK-3) | E, postsubmit | as today | as today |
 | Cmut (exists) | its `own-kernel` scope runs in `Kown` instead; the others as today | E, postsubmit | as today | as today |
@@ -378,8 +420,8 @@ OK-6 moves it once its parts are measured under the bound.
 
 The kernel's unsafe code lies in `crates/wz-own/src/{count,owed,claim,lent,zero,raw,fatal}.rs`. Its
 tests are named by module, so a lane, Vmiri or a filter names them by prefix: `count::`, `owed::`,
-`claim::`, `lent::`, `zero::`, `raw::` (unit), `sequences::` (the enumeration), `interleavings::` (the
-model checker's scenarios, under the kernel's `model` feature), `proofs::` (the Kani harnesses, `cfg(kani)`, run by
+`claim::`, `lent::`, `zero::`, `raw::` (unit), `sequences::` (the enumeration), `interleavings::` (loom's
+scenarios, `cfg(loom)`), `proofs::` (the Kani harnesses, `cfg(kani)`, run by
 `cargo kani` alone).
 
 ### 5.3 What belongs to the gate-layer lane
@@ -401,9 +443,8 @@ nothing else, so a tool the tree does not declare is unknown on a fleet machine,
 |---|---|---|---|
 | workspace compiler 1.100.0 (`rust-toolchain.toml`) | installed | `rust-pinned` ok on all four | none |
 | Miri | the component `miri` with `rust-src` on `nightly-2026-06-07`, the nightly `crates/wz-fuzz/rust-toolchain.toml` pins | not declared: `scripts/verify.sh` installs the nightly and its components with `rustup` at run time | OK-6: declare the verification nightly with its components (`miri`, `rust-src`, `llvm-tools`) as a bx tool keyed to that file, so provisioning installs it before a run and the lane stops fetching |
-| the model checker | in the tree (`wz-host-sync` `model`) | in the tree | none |
-| loom | the crate 0.7.2 is in `Cargo.lock` | the same | none, if the coordinator chooses it (section 4) |
-| Kani | absent: no `cargo-kani` on `PATH`, no Kani home | not declared, so unknown | OK-7: a pinned Kani release, an install script in the shape of `scripts/install-cargo-mutants.sh` (into the tool store, with its own toolchain and solver bundle), a `[platform.linux.tools.kani]` entry whose version file is in the tree, then `bx-provision --apply`; the vendored SCE already declares `cfg(kani)` in its `check-cfg` (`vendor/sce/Cargo.toml`), which the supply reads before choosing the release |
+| loom (ruled, section 8) | the crate 0.7.2 is in `Cargo.lock`; the kernel names it as a dev-dependency under `cfg(loom)` | the same | none |
+| Kani | absent: no `cargo-kani` on `PATH`, no Kani home | not declared, so unknown | OK-7a, a step of its own: the fleet declaration through `bx-provision` (the coordinator asks for the install at bx-00); then a pinned Kani release, an install script in the shape of `scripts/install-cargo-mutants.sh` (into the tool store, with its own toolchain and solver bundle), a `[platform.linux.tools.kani]` entry whose version file is in the tree, then `bx-provision --apply`; the vendored SCE already declares `cfg(kani)` in its `check-cfg` (`vendor/sce/Cargo.toml`), which the supply reads before choosing the release |
 | cargo-mutants 27.1.0 (`deploy/mutation_ratchet.json`) | the installed binary answers 27.1.0, but `bx-provision .` reports it missing (its check and the binary disagree; to read before OK-6, not routed around) | ok on all four | none for the fleet |
 
 pc4 also lacks the declared `cc` and `tlaps`, and this workstation `cc` and `shellcheck`, which no
@@ -469,33 +510,38 @@ judged. Targets for the finished replacement [estimate]:
 
 | step | what | sections | deletes (wz bodies) | estimate, bytes removed |
 |---|---|---|---|---|
-| OK-1 | the crate, `DynCount`, `Owed`, `ClaimFlag`/`Claim`, `fatal`; `kept.rs` holders over `Owed` (no `Drop` of their own) so the release's refusal at 0 is unreachable by type; `TransmitPlace` over `Claim`; the `compile_fail` tests of I2; the enumeration of I1/I5/I7; the model scenarios of I4 | 3.1, 3.2, 3.3 | `Kept::retain`, `Kept::retain_live`, `Kept::release` (moved into `DynCount`), `impl Drop for Shared`, `Shared::from_counted`, `impl Drop for KeptHold`, `impl Drop for PlacedBatch`, `TransmitPlace::claim`'s `Cell` flag | -16 to 16 |
-| OK-2 | the release back to one `fetch_sub`, its unreachable `before == 0` the trap; its abort test | 3.3 | the release's compare-and-swap loop and its `debug_assert_ne!` | 0 to 16 |
+| OK-1 | the crate (`sync`, `count`'s `DynCount`, `owed`, `claim`, `under`), `kept.rs` holders over `Owed` (no `Drop` of their own) so the release's refusal at 0 is unreachable by type; `RuntimePlace`, the placed values and the task store's wakers holding `KeptHold`s; `TransmitPlace` over `ClaimCell`; the `compile_fail` tests of I2; the enumeration of I1/I5/I7; loom's scenarios of I4/I5/I7 | 3.1, 3.2, 3.3 | `Kept::retain`, `Kept::retain_live`, `Kept::release` (moved into `DynCount`), `impl Drop for Shared`, `impl Clone for Shared`'s count, `Shared::from_counted`, `impl Drop for KeptHold`, `impl Drop for PlacedBatch`, `TransmitPlace::claim`'s `Cell` flag and critical section, `kept::give_back`, the runtime's `AtomicUsize` alias and `TryUpdate` shim for the count | -16 to 16 |
+| OK-2 | `fatal::trap` (3.3, its conditions as ruled); the release back to one `fetch_sub`, its unreachable `before == 0` the trap; its abort test; only on top of OK-1 | 3.3 | the release's compare-and-swap loop and its `debug_assert_ne!` | 0 to 16 |
 | OK-3a | `ColumnHold`, lodge strong/weak, `kernel_holds`, `joined_links` and deliveries `active` onto `Count`/`Owed` | 2.3 | `column::release`, `ColumnHold::another`, `impl Drop for ColumnHold`, `lodge::own_hold`, `lodge::own_hold_if_standing`, `lodge::own_let_go`, `lodge::own_keep`, `lodge::own_release_place`, `release_kernel` | 0 to 60 |
 | OK-3b | the pico counts: `SharedLast`, payload `refs`, reply `Holders`, query `copies` onto `Owed`; the `_z_rc_*` doors onto `raw` | 2.3, 3.3 | `SharedLast::clone`, `impl Drop for SharedLast`, the payload block's `share` count, `Holders::hold_once_more`, `Holders::let_go_once`, the query's `hold_once_more` and `let_go_once` | -20 to 60 |
 | OK-3c | the rest of 2.3: `TimeBaseHold`, `RowHold`, the linkstate fan, `Session`'s `strong_counter`, posted `owed` | 2.3 | `impl Clone for TimeBaseHold`, `impl Drop for TimeBaseHold`, the `hold` count of `row_link`, `holder_ended`, the `strong_counter` of `Session::drop` | 0 to 40 |
 | OK-4a | `Lent<'a, T>`: the arena's lending (`slot_map` pins, `row_pool` places, `byte_cells` claims, `link_cells` give-backs, `object_slot::Lender`) | 3.1 | the hand-written lend and give-back flags of those modules, listed body by body in a section of this note written before its code | -40 to 150 |
 | OK-4b | `ZeroEmpty` and `zero_empty!` into the kernel; every hand-written impl replaced | 2.4 | the hand-written `unsafe impl ZeroEmpty` lines (about 70) | 0 |
-| OK-5 | `deploy/unsafe_inventory.toml` and `unsafe_inventory_gate`; `#![forbid(unsafe_code)]` in the 64 crates with none | 2.1, 5.1 | none | no image |
-| OK-6 | lane `Kown` (tests, model, Miri SB/TB, mutants), the verification nightly as a bx tool, the `own-kernel` mutation scope at `missed = 0`; `wz-host-sync` and `wz-heap` under the kernel's lints | 4, 5, 6 | none | no image |
-| OK-7 | Kani supplied and pinned; the `proofs::` harnesses of I1, I3, I5, I6, I7, I10 and the contracts of every `unsafe fn` of the kernel; the `kani` leg of `Kown` | 4, 6 | none | no image |
+| OK-5 | `deploy/unsafe_inventory.toml` and `unsafe_inventory_gate` (holding the one fatal statement's location, the `CountLayout` impls and the `from_raw`, `another_of` and `Under::of` calls); the repository's other process-ending statements moved onto `fatal::trap`; `#![forbid(unsafe_code)]` in the 64 crates with none | 2.1, 3.3, 5.1 | the process-ending bodies 3.3 lists | no image |
+| OK-6 | lane `Kown` (tests, loom, Miri SB/TB, mutants), the verification nightly as a bx tool, the `own-kernel` mutation scope at `missed = 0`; `wz-host-sync` and `wz-heap` under the kernel's lints | 4, 5, 6 | none | no image |
+| OK-7a | Kani supplied: the fleet declaration through `bx-provision` (a `[platform.linux.tools.kani]` entry and its version file, an install script in the shape of `scripts/install-cargo-mutants.sh`); the coordinator asks bx-00 for the install | 6 | none | no image |
+| OK-7b | the `proofs::` harnesses of I1, I3, I5, I6, I7, I10 and the contracts of every `unsafe fn` of the kernel; the `kani` leg of `Kown` | 4 | none | no image |
 
 OK-1 is built on the preset-wire fix once it lands: the fix and the step change the same lines, and
 the step makes the fixed form the only one that compiles. OK-3a..c and OK-4a are independent of
 each other after OK-1; OK-4b follows the `zero_empty!` branch's landing; OK-5 may land at any point
-and freezes the counts it finds; OK-6 follows OK-1; OK-7 follows OK-6. The steps with no image
-(OK-5..7) have no register row: the register is the size work's, and they move no byte.
+and freezes the counts it finds; OK-6 follows OK-1; OK-7a may go at any point, OK-7b follows OK-6 and OK-7a. The steps with no image
+(OK-5..7b) have no register row: the register is the size work's, and they move no byte.
 
 Completion (the judgement of the finished replacement): no count protocol of 2.3 is written outside
 `wz-own` (the inventory gate's `CountLayout` and `from_raw` counts are the only ones, each named);
 no old body stands beside its new one; the targets of this section hold; no RAM grows; and `Kown` is
 green with every leg, presubmit.
 
-## 8. For the coordinator to rule
+## 8. The coordinator's rulings (2026-12-17)
 
-1. loom or the house model checker for the interleavings (section 4): this note proposes the house
-   checker, one model of the memory order in the tree.
-2. At 0, the fix refuses and continues (a release build does nothing). This note proposes, once OK-1
-   makes it unreachable by type, to trap instead (3.3), keeping saturation at the top
-   (`refcount_t`) rather than aborting at both ends (`Arc`).
-3. The `_z_rc_*` doors keep pico's lazy bound (the preset's contract) and gain no trap.
+1. loom, not the house model checker: a `sync` module of the kernel becomes loom's atomics under
+   `cfg(loom)`, and every atomic operation of the kernel goes through it. Atomic orders are
+   loom's to prove, bounded states Kani's, undefined behaviour Miri's: each its own share.
+2. At 0, the release traps (`fatal::trap`), on three conditions: the trap is not a panic (no
+   unwinding, no formatting, no string, nothing the no-panic rule P6 reads), it is the one fatal
+   statement of the repository and `unsafe_inventory_gate` knows its location, and OK-2 changes
+   `checked_sub` to the trap only after OK-1's types make the branch unreachable.
+3. The `_z_rc_*` doors keep zenoh-pico's bound (the promise layer) and gain no trap.
+4. A child that lies in its parent's places reads the parent without counting it, through the
+   kernel's `Under` (3.2, I12); no second definition stands outside the kernel.
