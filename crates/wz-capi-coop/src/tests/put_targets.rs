@@ -144,7 +144,7 @@ fn a_put_to_a_set_of_nodes_reaches_each_of_them_once_or_none() {
                 heard[1].load(Ordering::SeqCst),
             ]
         };
-        let id = |byte| padded(config_zid(byte).expect("the config's id"));
+        let id = |byte| padded(config_zid(byte).expect("the config's id").zid());
         let (me, x, y) = (id(0xa1), id(0xc1), id(0xc2));
         let nobody = [0xee; MAX_PEER_ID_BYTES];
 
@@ -243,7 +243,7 @@ fn a_put_to_a_list_of_nodes_goes_to_each_of_them_reached_once() {
                 heard[1].load(Ordering::SeqCst),
             ]
         };
-        let id = |byte| padded(config_zid(byte).expect("the config's id"));
+        let id = |byte| padded(config_zid(byte).expect("the config's id").zid());
         let (x, nobody) = (id(0xc1), [0xee; MAX_PEER_ID_BYTES]);
 
         assert_eq!(
@@ -429,7 +429,7 @@ impl TwoClients {
         key: &str,
         options: PublishOptions<'_>,
     ) -> Result<usize, FanoutError> {
-        let id = |byte| padded(config_zid(byte).expect("the config's id"));
+        let id = |byte| padded(config_zid(byte).expect("the config's id").zid());
         let list = [id(0xc1), id(0xc2)];
         let nodes = TargetNodes::reached(&list).expect("a list of nodes");
         self.listener.publish_on_wire_all(
@@ -450,7 +450,7 @@ impl TwoClients {
         congestion: CongestionControl,
         payload: &[u8],
     ) -> Result<usize, FanoutError> {
-        let id = |byte| padded(config_zid(byte).expect("the config's id"));
+        let id = |byte| padded(config_zid(byte).expect("the config's id").zid());
         let set = [id(0xc1), id(0xc2)];
         let nodes = TargetNodes::new(&set).expect("a set of nodes");
         self.listener.publish_on_wire_all(
@@ -790,7 +790,7 @@ impl wz_session_core::link_report::LinkReport for Noted {
 impl Noted {
     /// What became of the one send to the client whose zid is `byte`.
     fn of(&self, byte: u8) -> wz_session_core::link_report::LinkOutcome {
-        let zid = config_zid(byte).expect("the config's id");
+        let zid = config_zid(byte).expect("the config's id").zid();
         let entries = self.0.lock().unwrap();
         assert_eq!(entries.len(), 2, "one entry for each node: {entries:?}");
         entries

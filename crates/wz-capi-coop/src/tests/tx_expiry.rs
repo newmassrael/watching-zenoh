@@ -929,7 +929,7 @@ fn a_put_to_a_set_ends_at_the_first_wait_spent() {
         let set = [ROUTER_ZID, 0xc8].map(|byte| {
             let mut id = [0_u8; MAX_PEER_ID_BYTES];
             let zid = config_zid(byte).expect("the peer's id");
-            id[..zid.as_slice().len()].copy_from_slice(zid.as_slice());
+            id[..zid.len()].copy_from_slice(&zid);
             id
         });
         sim.withhold_room(STAND_IN_AT);
