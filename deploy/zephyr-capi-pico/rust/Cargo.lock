@@ -816,6 +816,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-own"
+version = "0.1.0"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
 name = "wz-package-face"
 version = "0.1.0"
 
@@ -848,6 +855,7 @@ dependencies = [
  "sce-forge-runtime",
  "wz-heap",
  "wz-host-sync",
+ "wz-own",
  "wz-runtime-core",
  "wz-session-core",
 ]
