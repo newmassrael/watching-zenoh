@@ -45,10 +45,10 @@ use super::decl_watch::DeclWatches;
 use super::query;
 #[cfg(not(wz_on_use))]
 use super::registry::FACE_SETS;
-#[cfg(feature = "connectivity")]
-use super::FacePlane;
 #[cfg(feature = "queryable")]
 use super::QueryPlane;
+#[cfg(feature = "connectivity")]
+use super::{FacePlane, SeatedFaces};
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
 use super::{FinalHold, KeptRow};
 #[cfg(not(wz_on_use))]
@@ -62,7 +62,7 @@ use crate::StatePolicy;
     feature = "declarations-synced-event"
 ))]
 use wz_session_core::limit_binding::Quota;
-#[cfg(wz_on_use)]
+#[cfg(any(feature = "connectivity", wz_on_use))]
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_on_use)]
 use wz_session_core::on_use::{BudgetKeys, KeyBudget};
@@ -105,7 +105,7 @@ pub(crate) struct StatePlaces<Rec: 'static, Abi: EngineCallbacks> {
     #[cfg(feature = "queryable")]
     queries: MaybeUninit<QueryPlane<Abi>>,
     #[cfg(feature = "connectivity")]
-    faces: MaybeUninit<FacePlane>,
+    faces: SeatedFaces<Abi>,
     /// The program's watches of what the peers declare: of the build's size, so a field here,
     /// which the open writes, and nothing taken of a heap.
     #[cfg(any(
@@ -127,7 +127,8 @@ pub(crate) struct StatePlaces<Rec: 'static, Abi: EngineCallbacks> {
     kept_answers: [MaybeUninit<KeptRow>; caps::MAX_PENDING_FINALS],
 }
 
-// SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes.
+// SAFETY: every field is a `MaybeUninit`, an array of them or a plane's place made of them
+// (`SeatedPlace`), which holds no value at any bytes.
 #[cfg(any(not(wz_on_use), wz_state_planes))]
 unsafe impl<Rec: 'static, Abi: EngineCallbacks> ZeroEmpty for StatePlaces<Rec, Abi> {}
 
@@ -135,7 +136,14 @@ unsafe impl<Rec: 'static, Abi: EngineCallbacks> ZeroEmpty for StatePlaces<Rec, A
 ///
 /// # Safety
 /// `field` is projected from a pointer to a value that is not null.
-#[cfg(wz_state_planes)]
+#[cfg(all(
+    wz_state_planes,
+    any(
+        feature = "queryable",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )
+))]
 unsafe fn value_at<T>(field: *mut MaybeUninit<T>) -> NonNull<T> {
     // SAFETY: the caller's contract: a field of a value that lies at a pointer that is not null
     // is not null either.
@@ -214,20 +222,26 @@ impl<Rec: 'static, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
     }
 
     /// The plane of the watchers of the faces, made in its field of the places at `at` with its
-    /// locks.
+    /// locks, its program's listeners bounded as `limits` say, its queue of the changes held
+    /// untold lent the seats beside it.
     ///
     /// # Safety
     /// `at` points at the places of a region that nothing else reaches the faces' field of,
     /// called once for it; the region neither moves nor is given back while the plane placed there
     /// lives.
     #[cfg(feature = "connectivity")]
-    pub(super) unsafe fn faces(at: NonNull<Self>) -> Placed<FacePlane> {
-        // SAFETY: the caller's contract; the field is aligned for the plane, the owner's alone,
-        // and stays where it is.
+    pub(super) unsafe fn faces(
+        at: NonNull<Self>,
+        limits: &SessionLimits,
+    ) -> Placed<FacePlane<Abi>> {
+        // SAFETY: the caller's contract; the field is aligned for the place, the owner's alone,
+        // and stays where it is, and the plane `init_at` wrote whole there is dropped by its owner.
         unsafe {
-            Placed::written_at(value_at(addr_of_mut!((*at.as_ptr()).faces)), |place| {
-                FacePlane::init_at(NonNull::new_unchecked(place))
-            })
+            let plane = SeatedFaces::<Abi>::init_at(
+                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).faces)),
+                limits,
+            );
+            Placed::written_at(plane, |_| {})
         }
     }
 

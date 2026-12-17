@@ -19,9 +19,9 @@ use core::ptr::NonNull;
 
 use crate::lent::Lent;
 use wz_capi_coop::arena::ArenaMemory;
-use wz_platform::sync::Lock;
 #[cfg(feature = "commit-rows")]
-use wz_session_core::late_commit::CommitDoor;
+use wz_heap::late_commit::CommitDoor;
+use wz_platform::sync::Lock;
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_OK};

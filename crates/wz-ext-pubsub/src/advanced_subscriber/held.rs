@@ -6,7 +6,7 @@
 //! and read through the bodies the cache's chains are ([`crate::advanced_cache::chunks`]).
 //!
 //! The chunks are a table the subscriber holds alone: chunks of its session's table reserved for
-//! it ([`wz_session_core::chunks::ChunkPool::reserve`]), or every chunk of a span its host lent or it keeps. A record's
+//! it ([`wz_heap::chunks::ChunkPool::reserve`]), or every chunk of a span its host lent or it keeps. A record's
 //! first chunk holds, after the table's link, the link to the next record of its source's chain, the
 //! sample's fixed header and its key's length; its key, encoding schema, payload and attachment
 //! follow as one stream across the chain. A record takes only chunks no other record holds and
@@ -19,8 +19,8 @@
 
 use core::ptr::NonNull;
 
+use wz_heap::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 use wz_session_core::byte_run::RunRef;
-use wz_session_core::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 
 use super::state::sn_follows;
 use super::walked::WalkedSample;

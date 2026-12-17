@@ -80,6 +80,11 @@ const fn generation(mark: u32) -> u32 {
     mark & !(CLAIMED | ENDED | WITHHELD)
 }
 
+/// The last generation of a row: a close that moves the row to it retires the row, which no open
+/// takes again ([`Row::is_vacant`]), so the generation never wraps to name a later engine of the
+/// row by a reach kept past an earlier one's close.
+const RETIRED: u32 = generation(u32::MAX);
+
 /// What the rows' lock lends while it is held, and nothing else makes: the one way to a word that
 /// is read and written only under that lock ([`UnderLock`]).
 struct Locked;
@@ -147,10 +152,13 @@ impl Row {
         self.mark.store(value, Ordering::Release);
     }
 
-    /// Whether an open may take the row: it holds no engine, no open has claimed it and no count of
-    /// sessions withholds it.
+    /// Whether an open may take the row: it holds no engine, no open has claimed it, no count of
+    /// sessions withholds it and it is not retired ([`RETIRED`]).
     fn is_vacant(&self, locked: &Locked) -> bool {
-        self.engine.get(locked).is_none() && self.mark() & (CLAIMED | WITHHELD) == 0
+        let mark = self.mark();
+        self.engine.get(locked).is_none()
+            && mark & (CLAIMED | WITHHELD) == 0
+            && generation(mark) != RETIRED
     }
 
     /// Whether a session holds the row: its engine is in it, or an open claimed it for the engine
@@ -341,8 +349,9 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
         self.fixed.iter().chain(grown.map(|kept| &kept.row))
     }
 
-    /// Take a vacant row for an engine an open is about to make: a row of the table that holds no
-    /// engine, that no open took and that no count withholds, and past them on the heap policy one
+    /// Take a vacant row for an engine an open is about to make: of the rows of the table that hold
+    /// no engine, that no open took and that no count withholds, the one at the lowest generation,
+    /// so the opens wear the rows evenly toward their retirement, and past them on the heap policy one
     /// more row of the heap, kept by the table from then on. `None` when every row of a fixed table
     /// is held, taken or withheld, when the table is held to a count every row of which is open, or
     /// when the heap has no room for one more row. The one body every open calls, out of line.
@@ -350,7 +359,8 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
     fn claim(&'static self) -> Option<RowClaim> {
         ROWS_LOCK.with(|locked| {
             let locked: &Locked = locked;
-            if let Some(row) = self.rows(locked).find(|row| row.is_vacant(locked)) {
+            let vacant = self.rows(locked).filter(|row| row.is_vacant(locked));
+            if let Some(row) = vacant.min_by_key(|row| generation(row.mark())) {
                 row.set_mark(row.mark() | CLAIMED);
                 return Some(RowClaim { row });
             }
@@ -1231,5 +1241,81 @@ mod tests {
             1,
             "a closed engine is not reached"
         );
+    }
+
+    /// A row whose close reaches its last generation is retired: no open takes it again, so its
+    /// generation never wraps, and a reach kept past the close reaches nothing. The CONTROL is the
+    /// open made at the generation before the last. Turned red by a retired row taken again
+    /// (`RETIRED` in `Row::is_vacant`).
+    #[test]
+    fn a_row_closed_at_its_last_generation_is_retired() {
+        static TABLE: EngineRows<1, false> = EngineRows::new();
+        let last = RETIRED.wrapping_sub(GENERATION_STEP);
+        ROWS_LOCK.with(|_| {
+            if let Some(row) = TABLE.fixed.first() {
+                row.set_mark(last);
+            }
+        });
+        let held = engine();
+        let reach = put(&TABLE, &held).expect("CONTROL: the row before its last generation");
+        assert_eq!(reach.at.generation, last);
+        reach.clear();
+        assert!(
+            TABLE.claim().is_none(),
+            "the retired row is taken by no open"
+        );
+        assert!(
+            reach.reach().is_none(),
+            "a reach kept past the close reaches nothing"
+        );
+    }
+
+    /// On the heap policy a retired row is kept and the table grows by another for the next open.
+    /// The CONTROL is the row reopened before its last generation. Turned red by a retired row
+    /// taken again, or a table that grows no row past it.
+    #[test]
+    fn a_heap_table_grows_past_a_retired_row() {
+        static TABLE: EngineRows<0, true> = EngineRows::new();
+        let held = engine();
+        put(&TABLE, &held).expect("a row of the heap").clear();
+        ROWS_LOCK.with(|locked| {
+            let locked: &Locked = locked;
+            if let Some(row) = TABLE.rows(locked).next() {
+                row.set_mark(RETIRED.wrapping_sub(GENERATION_STEP));
+            }
+        });
+        put(&TABLE, &held).expect("CONTROL: the row kept").clear();
+        assert_eq!(grown(&TABLE), 1, "CONTROL: the kept row was reopened");
+        let next = put(&TABLE, &held).expect("a row past the retired one");
+        assert_eq!(grown(&TABLE), 2, "the table grew past the retired row");
+        next.clear();
+    }
+
+    /// An open takes the vacant row at the lowest generation, so the opens wear the rows evenly:
+    /// after a close the next open takes the row no session has closed yet. The CONTROL is the
+    /// first open, which takes the first row. Turned red by a claim that takes the first vacant
+    /// row whatever its generation (`min_by_key` in `EngineRows::claim`).
+    #[test]
+    fn an_open_takes_the_vacant_row_at_the_lowest_generation() {
+        static TABLE: EngineRows<2, false> = EngineRows::new();
+        let held = engine();
+        let rows: Vec<*const ()> = TABLE.fixed.iter().map(Row::at).collect();
+        let first = put(&TABLE, &held).expect("a vacant row");
+        assert_eq!(Some(&first.at.row), rows.first(), "CONTROL");
+        first.clear();
+        let second = put(&TABLE, &held).expect("a vacant row");
+        assert_eq!(
+            Some(&second.at.row),
+            rows.get(1),
+            "the row no close moved on"
+        );
+        second.clear();
+        let third = put(&TABLE, &held).expect("a vacant row");
+        assert_eq!(
+            Some(&third.at.row),
+            rows.first(),
+            "both at one generation: the first"
+        );
+        third.clear();
     }
 }

@@ -454,7 +454,7 @@ pub use in_place::ReassemblyArena;
 #[cfg(feature = "reassembly-slots")]
 mod in_place {
     #[cfg(not(feature = "session-slot"))]
-    use alloc::boxed::Box;
+    use wz_heap::Block;
 
     use wz_session_core::chain_staging::{ChainStaging, StagingError};
     use wz_session_core::policy::SessionPolicy;
@@ -480,7 +480,7 @@ mod in_place {
         /// one. Absent under `session-slot`: a session in a slot has a table in
         /// its pump's cell, never one it allocates.
         #[cfg(not(feature = "session-slot"))]
-        Owned(Box<ReassemblyPoolMcu>),
+        Owned(Block<ReassemblyPoolMcu>),
     }
 
     impl PoolStorage {
@@ -524,12 +524,9 @@ mod in_place {
         /// assertion re-establishes that against the built table.
         #[cfg(not(feature = "session-slot"))]
         pub fn try_owned() -> Option<Self> {
-            let layout = core::alloc::Layout::new::<ReassemblyPoolMcu>();
-            let raw = wz_heap::take_block(layout, true)?.cast::<ReassemblyPoolMcu>();
-            // SAFETY: the block is the global allocator's, zeroed, of the table's
-            // layout; the all-zero pattern is a valid table (above), so the block
-            // holds an initialised value before `from_raw` takes ownership of it.
-            let pool = unsafe { Box::from_raw(raw.as_ptr()) };
+            // SAFETY: the all-zero pattern is a valid table (above), which the
+            // assertion below reads back.
+            let pool = unsafe { Block::<ReassemblyPoolMcu>::try_zeroed() }?;
             assert_eq!(
                 pool.free_count(),
                 SLOT_COUNT,
@@ -933,7 +930,7 @@ mod in_place_tests {
         // test cannot declare (the emit's constructor is not `const`).
         let placed: &'static mut ReassemblyPoolMcu =
             match PoolStorage::try_owned().expect("the heap has room") {
-                PoolStorage::Owned(table) => alloc::boxed::Box::leak(table),
+                PoolStorage::Owned(table) => wz_heap::Block::leak(table),
                 PoolStorage::Static(_) => unreachable!("try_owned() owns"),
             };
         let placed_at = placed as *const ReassemblyPoolMcu as usize;

@@ -39,7 +39,7 @@ use crate::atomic::AtomicUsize as CountWord;
 use portable_atomic::AtomicUsize as CountWord;
 
 use wz_session_core::bounded::ARENA_ALIGN;
-use wz_session_core::byte_cells::{ByteBuf, CellFlag, LentByteCells};
+use wz_session_core::byte_cells::{CellFlag, LentByteCells, PlaceClaim};
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::placed::PlacedRef;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -641,8 +641,9 @@ type DropWhole = unsafe fn(*mut u8);
 
 /// Where a cell's memory came from, which is where it goes back.
 enum Owner<F: CellFlag = Cell<bool>> {
-    /// A claim of a session's table: dropping it gives the cell back.
-    Table(ByteBuf<F>),
+    /// A cell of a session's table ([`LentByteCells::take`]), given back from the head's place,
+    /// which is the cell's.
+    Table(PlaceClaim<F>),
     /// A block of its own on the heap, of this layout.
     Heap(Layout),
 }
@@ -771,17 +772,17 @@ fn table_head<F: CellFlag>(
     if !fits_layout(cells.size(), layout) {
         return None;
     }
-    let claim = cells.claim()?;
-    let (base, _) = claim.raw();
+    let (base, claim) = cells.take()?;
     // A table's cells start on its span's alignment, and each is a whole number of alignments
-    // long (`fits_layout`), so this holds; a table laid out otherwise is refused, the claim
-    // given back as it goes.
-    if (base as usize).checked_rem(layout.align()) != Some(0) {
+    // long (`fits_layout`), so this holds; a table laid out otherwise is refused, the cell given
+    // back at once.
+    if (base.as_ptr() as usize).checked_rem(layout.align()) != Some(0) {
+        // SAFETY: the cell was taken just above, at `base`, and nothing was written in it.
+        unsafe { claim.give(base) };
         return None;
     }
-    let base = NonNull::new(base)?;
-    // SAFETY: the claim lends this cell to this call alone, of the slot's layout and aligned for
-    // it, and moves into the head, which keeps the cell until the last handle gives it back.
+    // SAFETY: the take lends this cell to this call alone, of the slot's layout and aligned for
+    // it; the head keeps its claim, which gives the cell back when the last handle goes.
     Some(unsafe { write_head(base, Owner::Table(claim), whole, place) })
 }
 
@@ -835,7 +836,12 @@ unsafe fn give_back<F: CellFlag>(head: NonNull<CellHead<F>>) {
     // moved out before the memory it lies in is given back, so it is not read again.
     let owner = unsafe { core::ptr::addr_of!((*head.as_ptr()).owner).read() };
     match owner {
-        Owner::Table(claim) => drop(claim),
+        Owner::Table(claim) => {
+            // SAFETY: the cell the claim took starts at the head; its value is dropped and nothing
+            // reaches it after this call.
+            let given = unsafe { claim.give(head.cast::<u8>()) };
+            debug_assert!(given, "a head's cell is its claim's and held");
+        }
         // SAFETY: the block is the heap's, taken with this layout by `heap_head`, and nothing
         // reaches it after this call.
         Owner::Heap(layout) => unsafe { wz_heap::give_block(head.cast::<u8>(), layout) },
@@ -2208,11 +2214,23 @@ mod tests {
             value_at(Slot::<Wide>::PLACE),
             core::mem::offset_of!(Slot<Wide>, value)
         );
-        assert!(value_at(Slot::<Wide>::PLACE) > size_of::<CellHead>());
+        // A value aligned past the head's whole size lies past padding after it.
+        // Named for its layout alone, never made.
+        #[allow(dead_code)]
+        #[repr(align(64))]
+        struct Widest(u8);
+        assert_eq!(
+            value_at(Slot::<Widest>::PLACE),
+            core::mem::offset_of!(Slot<Widest>, value)
+        );
+        assert!(value_at(Slot::<Widest>::PLACE) > size_of::<CellHead>());
         assert_eq!(
             size_of::<CellHead>(),
             size_of::<(CountWord, Owner, DropWhole)>()
         );
+        // A cell of a table keeps a claim of the table alone, its place the head's: no larger
+        // than what a block of the heap keeps.
+        assert_eq!(size_of::<Owner>(), size_of::<Layout>());
     }
 
     /// A value of several threads that counts its drops.

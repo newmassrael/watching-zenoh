@@ -42,16 +42,14 @@ use core::task::Waker;
 use crate::atomic::{AtomicPtr, Ordering};
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use alloc::boxed::Box;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec::Vec;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use core::alloc::Layout;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use core::ops::{Deref, DerefMut};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use core::ptr::{self, NonNull};
 use critical_section::{CriticalSection, Mutex};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_heap::Block;
 
 /// The due wakers [`TimerQueue::pop_expired`] takes out in one section: a few, because they are
 /// on the stack of the pass, and enough that a pass rarely needs a second section.
@@ -124,11 +122,14 @@ enum Slots {
     /// A `static` table the image declares.
     #[cfg(feature = "session-slot")]
     Table(&'static Entries<[TimerSlot]>),
-    /// The runtime's own table: reserved when the runtime was made, or grown by an entry when
-    /// every entry is taken (`TimerQueue::grow`). One form for both, so every look at the entries
-    /// is one body and not one for each.
+    /// The runtime's own table that grows by an entry when every entry is taken
+    /// (`TimerQueue::grow`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     Owned(Mutex<RefCell<Vec<TimerSlot>>>),
+    /// The runtime's own table reserved when the runtime was made, in a block of the heap's one
+    /// body (`wz_heap`), which a build of its pool lends too: a table that never grows.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    Reserved(Mutex<RefCell<Block<[TimerSlot]>>>),
     /// Entries in memory the table does not own, placed with the runtime's state
     /// (`TimerQueue::placed`): a table that never grows.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -233,9 +234,9 @@ impl TimerQueue {
     /// allocates.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn reserved(timers: usize) -> Self {
-        Self::over(Slots::Owned(Mutex::new(RefCell::new(
-            empty_slots(timers).into_vec(),
-        ))))
+        Self::over(Slots::Reserved(Mutex::new(RefCell::new(empty_slots(
+            timers,
+        )))))
     }
 
     /// `count` empty entries written at `first`, in memory the table does not own: a deadline
@@ -265,7 +266,7 @@ impl TimerQueue {
     #[inline(always)]
     pub(crate) fn of_rows(timers: usize) -> Self {
         if timers == 0 {
-            Self::over(Slots::Owned(Mutex::new(RefCell::new(Vec::new()))))
+            Self::over(Slots::Reserved(Mutex::new(RefCell::new(Block::empty()))))
         } else {
             Self::reserved(timers)
         }
@@ -292,6 +293,12 @@ impl TimerQueue {
             Slots::Table(entries) => entries.borrow(cs).try_borrow_mut().ok(),
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             Slots::Owned(owned) => owned
+                .borrow(cs)
+                .try_borrow_mut()
+                .ok()
+                .map(|slots| RefMut::map(slots, DerefMut::deref_mut)),
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            Slots::Reserved(reserved) => reserved
                 .borrow(cs)
                 .try_borrow_mut()
                 .ok()
@@ -462,23 +469,8 @@ fn grow_by_one(slots: &mut Vec<TimerSlot>, entry: TimerEntry) -> Result<(), Time
 /// `count` empty entries in one allocation of their size; none for a count past the address
 /// space or one the heap has no room for, whose table then refuses every sleep an entry, counted.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-fn empty_slots(count: usize) -> Box<[TimerSlot]> {
-    let layout = match Layout::array::<TimerSlot>(count) {
-        Ok(layout) if layout.size() > 0 => layout,
-        _ => return Box::default(),
-    };
-    let Some(block) = wz_heap::take_block(layout, false) else {
-        return Box::default();
-    };
-    let first = block.cast::<TimerSlot>().as_ptr();
-    for at in 0..count {
-        // SAFETY: `at` is below `count`, so the place is one of the allocation's entries, aligned
-        // for one, written once here.
-        unsafe { first.add(at).write(TimerSlot::new()) };
-    }
-    // SAFETY: the global allocator made the allocation with the layout a boxed slice of `count`
-    // entries has (`Layout::array`), and every entry is written above.
-    unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(first, count)) }
+fn empty_slots(count: usize) -> Block<[TimerSlot]> {
+    Block::try_from_fn(count, |_| TimerSlot::new()).unwrap_or_else(Block::empty)
 }
 
 /// Take the waker of the entry of `slots` due first at `until_us` or before out of the table,

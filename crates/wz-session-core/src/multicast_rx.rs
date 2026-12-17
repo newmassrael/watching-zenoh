@@ -623,9 +623,11 @@ where
                         patch: crate::multicast_join::join_patch(&view),
                         now_ms,
                     };
-                    let met = dispatcher
-                        .exclusive(on_event.hold())
-                        .meet_join(heard, &mut *on_evict);
+                    let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
+                        heard,
+                        &mut *on_evict,
+                        || on_event.room_for_member(),
+                    );
                     if let Some(lost) = met.left {
                         on_event.event(IterationEvent::MulticastPeerLost(lost));
                     }
