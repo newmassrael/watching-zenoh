@@ -4605,9 +4605,12 @@ mod tests {
             held.state.faces.set_mut(five).is_none(),
             "a departed place holds no face"
         );
-        let mut walked = 0;
-        held.state.faces.each(&mut |_, _| walked += 1);
-        assert_eq!(walked, 1, "the dial role's face alone");
+        // Every walk of the rows steps through the one standing walk, built in every form.
+        assert_eq!(
+            super::standing(&held.state.faces).count(),
+            1,
+            "the dial role's face alone"
+        );
         assert_eq!(
             held.state.faces.held(5).at(),
             usize::MAX,
