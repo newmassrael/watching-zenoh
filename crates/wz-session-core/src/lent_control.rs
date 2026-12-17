@@ -2909,7 +2909,7 @@ mod tests {
             false,
             false,
             0,
-            Some(&at_bound)
+            Some(&FrameText::new(&at_bound))
         )
         .is_ok());
         assert_eq!(
