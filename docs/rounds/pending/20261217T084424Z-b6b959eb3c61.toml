@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read WW-ROW on main's image and name its five steps: a link becomes one row record, its session parts read from the machine binding and the row.
+'''
+changes = '''
+- docs/size/steps/ww-u-row.md: main cc803f479b api reading (place_link_session 2,887, LinkRx take+serve 1,381, init_in+due_ms 531, link_cells 386, FaceSite 494) and pico placing line by line.
+- Steps R1-R5 with api targets summing to -1,200 to -2,500 B.
+'''
+verification = '''
+- Document only; no image moves.
+- Kind: replacement WW-ROW design.
+'''
+carry = '''
+- R1 (LinkSession runtime, actions and clock deleted) lands next; the register estimate is revisited after R1 is measured.
+'''
