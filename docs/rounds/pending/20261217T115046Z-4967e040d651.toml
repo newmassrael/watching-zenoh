@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement DW step 2, sub-step B4: tools and fixtures use the bytes one writer writes, and a router can read a written declaration back.
+'''
+changes = '''
+- session-core WrittenDeclaration::to_vec and read_back (alloc, codec-frame) to DeclareOwned.
+- capture, capi-dissect and analyze build declarations as LentDeclaration written_as(Stamped).to_vec().
+- Register row router-egress-one-form not-started and its note paragraph.
+'''
+verification = '''
+- session-core 1, capture 121 and 25, capi-dissect 38, analyze 2 passed; clippy four crates rc0; static gates, 0m and size_register rc0.
+- Kind: structural replacement DW, step 2 of 3, sub-step 4 of 5.
+'''
+carry = '''
+- B2, B3, B5, then DW-N.
+'''
