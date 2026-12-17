@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A client no longer dies asking a peer south of it for what it cannot answer: liveliness subscribers, write filters and snapshots ask no client, and the interest record is gated on declare-interest alone, with every kind's send gathered in one send_interest body.
+'''
+changes = '''
+wz-session-core send_interest one body and the interest record gate; wz-capi-coop tests south_interest and wire_legality.
+'''
+verification = '''
+Defect repair: the six south_interest and wire_legality tests that died on unreachable pass. Size verdict against 7ae8f21e7a: nostd +196, pdef +112, api +112, ship +104, RAM 0; no copy per instance, accepted as the repair's bytes.
+'''
+carry = '''
+The router-beside-router interest repair follows as its own item.
+'''

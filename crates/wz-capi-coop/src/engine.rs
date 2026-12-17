@@ -9845,11 +9845,12 @@ struct GetSend<'a> {
     /// (`Ending::passes_ended_links`), read by the decision under the session's lock.
     passes_ended: core::cell::Cell<bool>,
     /// Whether the link of the face sent to last ended under its send, which the session passes
-    /// over (`face_took`), or before a plan's write reached the face (`Self::told_no_link`):
-    /// what that face's `Self::told` notes.
+    /// over (`face_took`), or before a plan's write reached the face (`Self::told_no_link`), or
+    /// carries no liveliness get to its peer (`SendWireError::NotCarried`): what that face's
+    /// `Self::told` notes.
     ended_now: core::cell::Cell<bool>,
-    /// The places of the faces whose link ended under the send and which the session passes over:
-    /// no refusal of theirs is the get's.
+    /// The places of the faces the session passes over, whose link ended under the send or carries
+    /// no such request: no refusal of theirs is the get's.
     ended: core::cell::Cell<registry::LinkLegs>,
     /// Whether the link of the face sent to last refused the request as a stream whose end its
     /// write found (`replay::ended_stream`): what that face's `Self::told` notes.
@@ -9895,10 +9896,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
             || !actions.sends_open(),
             || self.send_now(actions),
         );
-        self.ended_now.set(took == FaceTook::Ended);
+        // Set by `Self::took` where the link carries no such request to its peer, a face never
+        // asked: passed over as one whose link ended, its link left as it stands.
+        let passed = self.ended_now.get();
         #[cfg(feature = "declaration-refusal-excludes")]
         self.left_now
-            .set(took != FaceTook::Sent && replay::ended_stream(actions));
+            .set(took != FaceTook::Sent && (passed || replay::ended_stream(actions)));
+        self.ended_now.set(passed || took == FaceTook::Ended);
         #[cfg(feature = "link-report")]
         self.cut_now.set(!actions.sends_open());
         took == FaceTook::Sent
@@ -10252,8 +10256,9 @@ impl GetSend<'_> {
     }
 
     /// Whether a link whose send of the request answered `sent` took it: one that sent it, and
-    /// one whose egress gate refused it, whose leg is answered at once (`Self::answered`). Why
-    /// any other refused it is kept for the get's refusal.
+    /// one whose egress gate refused it, whose leg is answered at once (`Self::answered`). One
+    /// that carries no such request to its peer took nothing and refused nothing
+    /// (`Self::ended_now`). Why any other refused it is kept for the get's refusal.
     fn took(&self, sent: Result<(), SendWireError>) -> bool {
         match sent {
             Ok(()) => true,
@@ -10261,6 +10266,11 @@ impl GetSend<'_> {
             Err(SendWireError::EgressRefused) => {
                 self.answered_now.set(true);
                 true
+            }
+            #[cfg(feature = "liveliness-get")]
+            Err(SendWireError::NotCarried) => {
+                self.ended_now.set(true);
+                false
             }
             Err(why) => {
                 self.refused.set(Some(why));
@@ -10483,6 +10493,28 @@ fn a_gets_answered_column_keeps_each_note() {
         "CONTROL: not taken, not answered"
     );
     assert!(send.took.get().owes(1) && send.took.get().owes(2));
+}
+
+/// A face whose link carries no snapshot to its peer is passed over: neither a leg issued nor a
+/// refusal of the get's, beside a face whose link took the request. The note is that face's alone.
+/// Turned red by a `took` that keeps it for the get's refusal, or a `told` that counts such a face
+/// as taken.
+#[cfg(all(test, feature = "query", feature = "std", feature = "liveliness-get"))]
+#[test]
+fn a_gets_face_whose_link_carries_no_snapshot_is_no_leg_of_it() {
+    use crate::tests::HostLinks;
+    use wz_runtime_posix::host;
+    use wz_session_core::get_legs::LegColumn;
+    let send = GetSend::of_test(false);
+    let told =
+        |at, took| <GetSend<'_> as SendTo<host::Clock, SinkOf<HostLinks>>>::told(&send, at, took);
+    told(1, send.took(Err(SendWireError::NotCarried)));
+    told(2, send.took(Ok(())));
+    assert!(send.ended.get().owes(1), "passed over");
+    assert!(!send.took.get().owes(1), "not issued");
+    assert!(send.refused.get().is_none(), "no refusal of the get's");
+    assert!(send.took.get().owes(2), "CONTROL: a link that took it");
+    assert!(!send.ended.get().owes(2), "CONTROL: not passed over");
 }
 
 /// Whether a get the call answers `outcome` for is refused: an error other than its token's cancel,

@@ -235,6 +235,8 @@ impl From<SendWireError> for LivelinessGetError {
             SendWireError::Expired => LivelinessGetError::NotEstablished,
             // Answered by a link's egress gate, which no session of this engine installs.
             SendWireError::EgressRefused => LivelinessGetError::NotEstablished,
+            // A link whose peer is never asked holds nobody the get could ask.
+            SendWireError::NotCarried => LivelinessGetError::NotEstablished,
             // A link that refuses a frame it lends no slot for exists only in a lend-only build,
             // which this crate refuses to be built in (`lib.rs`): the arm keeps the match whole
             // there, so the refusal stays the one error such a build reports.
@@ -403,6 +405,8 @@ impl From<SendWireError> for QueryAliasError {
             SendWireError::Expired => QueryAliasError::TransportUnavailable,
             // Answered by a link's egress gate, which no session of this engine installs.
             SendWireError::EgressRefused => QueryAliasError::TransportUnavailable,
+            // Answered of a liveliness get alone, never of a query.
+            SendWireError::NotCarried => QueryAliasError::TransportUnavailable,
             // A link that refuses a frame it lends no slot for exists only in a lend-only build,
             // which this crate refuses to be built in (`lib.rs`): the arm keeps the match whole
             // there, so the refusal stays the one error such a build reports.
@@ -844,7 +848,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
                 };
                 let interest_id = u64::from(interest_id);
                 // Recorded for reconnect replay and sent through the seam, as one step.
-                let emit = self.session.actions().declare_matching_interest_recorded(
+                let emit = self.session.actions().declare_interest_recorded(
                     interest_id,
                     wz_session_core::session_actions::InterestAsk {
                         kinds: wz_session_core::interest_build::InterestKinds::QUERYABLES,
