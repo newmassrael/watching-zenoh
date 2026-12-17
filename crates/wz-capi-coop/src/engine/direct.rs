@@ -10870,16 +10870,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: &mut RowRead<L, C, Abi>,
         wait: Option<&IdleWait>,
     ) -> Option<Looked> {
-        #[cfg(not(wz_one_lock))]
+        #[cfg(wz_place_waits)]
         let mut row = None;
         let look = self.group_first(
             face,
             slot,
-            #[cfg(not(wz_one_lock))]
+            #[cfg(wz_place_waits)]
             &mut row,
         );
         let Some(mut held) = self.live() else {
-            #[cfg(not(wz_one_lock))]
+            #[cfg(wz_place_waits)]
             drop(row);
             self.leave_group_row(face, slot);
             return None;
@@ -10904,15 +10904,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_place_waits)]
             &mut placing,
         );
-        let read = self.group_input(
-            face,
-            core,
-            now_us,
-            input,
-            look,
-            #[cfg(not(any(wz_one_lock, wz_place_waits)))]
-            &mut row,
-        );
+        let read = self.group_input(face, core, now_us, input, look);
         let mut ended = false;
         if read.moves {
             #[cfg(test)]
@@ -10966,7 +10958,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             slot,
             seated,
             ended,
-            #[cfg(not(wz_one_lock))]
+            #[cfg(wz_place_waits)]
             row,
         );
         // The gets the look ended, the row's send place let go of.
