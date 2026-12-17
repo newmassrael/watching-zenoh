@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read an IPv6 scope given by interface name the way pico does: a name is asked of the host's interface table where the build reads it.
+'''
+changes = '''
+- session-core address_text: read_socket_addr_v6 reads %scope through scope_of (a number as it is, else host::interface_index = if_nametoindex where host-address-text is built, else none).
+- host module: c_text, posix libc and Windows iphlpapi raw-dylib.
+- The v6 doc names that a named scope differs from core; the locator_text refusal row uses wz-no-such-if0.
+'''
+verification = '''
+- session-core host-address-text and default forms address_text:: ran=6 each; runtime-coop bracketed IPv6 dial ran=1.
+- clippy session-core (both forms) and runtime-coop rc0; static gates rc0.
+- Kind: preset defect fixed (we refused what pico accepts). Size of ee034d0c2c: nostd 0, pdef +176, api +176, ship +248.
+'''
+carry = '''
+- The Windows form is judged by the hosted run.
+'''
