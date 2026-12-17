@@ -1747,7 +1747,9 @@ unsafe fn key_pair(
     };
     if asks & ask::EQUALS != 0 && a == b {
         Z_KEYEXPR_INTERSECTION_LEVEL_EQUALS
-    } else if asks & ask::INCLUDES != 0 && wz_session_core::keyexpr_match::keyexpr_includes(a, b) {
+    } else if asks & ask::INCLUDES != 0
+        && wz_session_core::keyexpr_canon::keyexpr_includes_as_canon(a, b)
+    {
         Z_KEYEXPR_INTERSECTION_LEVEL_INCLUDES
     } else if asks & ask::INTERSECTS != 0
         && wz_session_core::keyexpr_match::keyexpr_intersects(a, b)
