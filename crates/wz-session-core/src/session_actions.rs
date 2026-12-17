@@ -18464,6 +18464,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// exists across feature states; minus `transport-keepalive` the
     /// body silently no-ops (the FSM cannot enter the keepalive cadence
     /// there, per the `start_keepalive_worker` gate).
+    ///
+    /// Out of line: the tick's judge, the owed KeepAlive's retry and the control plane's write
+    /// each send through it, and a copy of the flush and the write inlined into each cost more
+    /// than the call.
+    #[inline(never)]
     pub fn send_keep_alive(&self) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-keepalive")]
         {
