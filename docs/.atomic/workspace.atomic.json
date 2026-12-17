@@ -6433,6 +6433,44 @@
       "carry_forward_bullets": [
         "WW-P1 to WW-P3."
       ]
+    },
+    "Round 6111": {
+      "decision_summary": "A size explanation and its frames name the source they measured: the commit, its tree and whether tracked files differed.",
+      "changes_bullets": [
+        "size_ledger_gate.measured_source() returns HEAD commit, tree and changed (submodules included), each None where git does not answer.",
+        "explain-<case>.json gains a measured key (EXPLAIN_SCHEMA stays 6); frames-<case>.json.gz carries it (FRAMES_SCHEMA 3; older records read as FramesUnread and are rewritten).",
+        "The DLL explain is left as it is."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --selftest 254/254 (new arms: round trip, refusal of a record without the key or of a wrong type, HEAD and tree, None outside git); static gates 0.",
+        "Kind: defect fix (measurement provenance)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size_ledger_gate --check exit 1 on a lane machine is read on the landing lane."
+      ]
+    },
+    "Round 6112": {
+      "decision_summary": "Replacement DTLS engine step 2: a DTLS dial wakes only on its socket's input, its own timer or its deadline, not every millisecond.",
+      "changes_bullets": [
+        "session-core LinkInput::DialAwaiting and DialStage::Awaiting (link-dtls): looked at only at the deadline.",
+        "runtime-coop PendingDial::input_wait and step_due_ms; idle_wait waits on the dial input bounded by its timer; dials_answered returns the faces whose dial answered.",
+        "tls-mbedtls DtlsSocket::step_due_ms is the Mbed TLS timer or the deadline, None once the handshake ends.",
+        "Deleted old bodies: the 1 ms look at a DTLS dial."
+      ],
+      "verification_bullets": [
+        "Measured against merge-base: nostd 0, pdef 0, api 0, ship 0.",
+        "session-core 1/1, runtime-coop 6/6, tls-mbedtls datagram 10/10, capi-coop host_dtls and dtls_keys 6/6, capi-pico dtls_coop_roundtrip 3/3; clippy four crates rc0.",
+        "Kind: required feature, step 2 of 6."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3: close_notify on close and cookies on the engine clock."
+      ]
     }
   },
   "inventory_entries": {
