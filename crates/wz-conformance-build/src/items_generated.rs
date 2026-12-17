@@ -1294,6 +1294,14 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
 /// capability. A build without that capability's feature runs its first value alone.
 pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_ENTITY_LINK_RESTRICTION", "switch-doors"),
+    (
+        "WZ_POLICY_DECLARATION_SYNC_TIMEOUT",
+        "declaration-sync-lose-link",
+    ),
+    (
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        "keyexpr-declare-on-interest",
+    ),
     ("WZ_POLICY_MULTICAST_DECLARATIONS", "multicast-declarations"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "local-subscriber"),
     ("WZ_POLICY_LOCAL_QUERYABLE", "local-queryable"),

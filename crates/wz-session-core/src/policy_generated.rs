@@ -14632,8 +14632,10 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 38] = [
+const CARRIED: [bool; 40] = [
     cfg!(feature = "carries-switch-doors"),
+    cfg!(feature = "carries-declaration-sync-lose-link"),
+    cfg!(feature = "carries-keyexpr-declare-on-interest"),
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -15018,6 +15020,10 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(HandshakeStrayMessage, handshake_stray_message),
     field_held!(HandshakeCookie, handshake_cookie),
     field_held!(KeyWireForm, key_wire_form),
+    #[cfg(feature = "carries-declaration-sync-lose-link")]
+    field_held!(DeclarationSyncTimeout, declaration_sync_timeout),
+    #[cfg(feature = "carries-keyexpr-declare-on-interest")]
+    field_held!(KeyDeclarationDemand, key_declaration_demand),
     field_held!(HeldPublishDrop, held_publish_drop),
     field_held!(WriteFilterScope, write_filter_scope),
     field_held!(QuerierMatchingIncludes, querier_matching_includes),
@@ -15262,7 +15268,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 91] = [
+pub const STATABLE_POLICY_NAMES: [&str; 93] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
@@ -15654,7 +15660,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 93] = [
+const OWN_ZENOH_PICO: [OwnValue; 95] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16231,7 +16237,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 93] = [
+const OWN_ZENOH_C: [OwnValue; 95] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -16808,7 +16814,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 93] = [
+const OWN_ZENOH: [OwnValue; 95] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
