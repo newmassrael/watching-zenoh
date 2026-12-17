@@ -60,6 +60,7 @@
   <sce:feature name="carries-tls-material-at-link"/>
   <sce:feature name="carries-tx-fragment-credit"/>
   <sce:feature name="carries-tx-held-wait"/>
+  <sce:feature name="carries-zenoh-session-rules"/>
   <sce:feature name="clock-quality"/>
   <sce:feature name="clock-source" requires="clock-quality"/>
   <sce:feature name="close-scope-link" requires="codec-close"/>

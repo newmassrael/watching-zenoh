@@ -10,7 +10,6 @@
 //! | --- | --- | --- |
 //! | sessions, accepted and dialled | `STORAGE.sessions`, `pumps`, the runtime's task table | [`SESSIONS`] |
 //! | the link's receive buffer, the frame being sent | `STORAGE.rx`, `STORAGE.tx`, claimed by the session's driver | [`RX`], [`TX`] bytes |
-//! | the two rings of each secure stream | `STORAGE.rings`, claimed by the stream | [`RINGS`] cells |
 //! | the observer, with the admin queryable and the config subscriber | [`install_observer`]'s `APP` | the registries' own capacities |
 //! | the commanders of each verb | [`COMMANDERS`], read from the build when it compiles | [`MAX_COMMANDERS`] a verb |
 //! | the counter of each commander of a sealed command | [`SEAL`], sized from the lists when the image is built | a slot per zid the lists name |
@@ -82,7 +81,7 @@ use wz_session_mcu::slot_dial::{EventsOf, SessionFactory};
 use wz_session_mcu::slot_host::SessionHost;
 use wz_tls_mbedtls::channel::Identity;
 use wz_tls_mbedtls::es256::{random_echo, PsaEs256, PsaSigner};
-use wz_tls_mbedtls::stream::{AcceptBudget, TlsDial, TlsListener, RING_CELL_BYTES};
+use wz_tls_mbedtls::stream::{AcceptBudget, TlsDial, TlsListener};
 
 use crate::fixed_tls::{self, Stack};
 use crate::{resolve_limits, resolve_policy, BATCH_SIZE, IDLE_SLEEP_US, STACK_CHECK_MS, TICK_HZ};
@@ -120,9 +119,6 @@ const RX_SLACK: usize = 64;
 /// The receive buffer of a session's driver, and the storage its frames are encoded into.
 const RX: usize = BATCH_SIZE as usize + RX_SLACK;
 const TX: usize = BATCH_SIZE as usize;
-/// The secure channel's streams at once, each holding a cell of the ring table: one for each
-/// session, accepted or dialled, and the one handshake the listener runs before its session is.
-const RINGS: usize = SESSIONS + 1;
 /// The longest the listener lets one inbound handshake take, in milliseconds: a software P-256
 /// handshake takes about a second and a half per role on the kit (Round 3495).
 const ACCEPT_TIMEOUT_MS: u64 = 20_000;
@@ -220,9 +216,6 @@ struct Statics {
     rx: ByteCells<RX, SESSIONS>,
     /// The buffers the links' frames are encoded into, one batch long each.
     tx: ByteCells<TX, SESSIONS>,
-    /// The two rings of each secure stream, out of the stream so that a link moves into its slot
-    /// without them.
-    rings: ByteCells<RING_CELL_BYTES, RINGS>,
     /// The machines of what the node holds by its zid or dials, some 10 KB: here, with the other
     /// tables, and not on the stack of the thread that runs the node.
     peers: PeerStore,
@@ -242,7 +235,6 @@ impl Statics {
             pumps: PumpSlots::new(),
             rx: ByteCells::new(),
             tx: ByteCells::new(),
-            rings: ByteCells::new(),
             peers: PeerStore::new(),
             run: RunArena::new(),
         }
@@ -606,15 +598,8 @@ fn start() -> Result<Running, i32> {
     };
     let policy = resolve_policy();
     let dial = ZephyrTcpDial::DEFAULT.keeping_alive(policy.tcp_keepalive());
-    let stack = fixed_tls::accepting_stack(
-        address,
-        &STORAGE.rx,
-        &STORAGE.tx,
-        &STORAGE.rings,
-        channel,
-        budget,
-        dial,
-    );
+    let stack =
+        fixed_tls::accepting_stack(address, &STORAGE.rx, &STORAGE.tx, channel, budget, dial);
     let Ok(port) = ZephyrTcpListener::listen_with(
         core::net::SocketAddr::from((address, TLS_PORT)),
         BACKLOG,
@@ -625,7 +610,6 @@ fn start() -> Result<Running, i32> {
     };
     let Ok(listener) = TlsDial::new(dial, channel)
         .with_accept(budget)
-        .with_rings(&STORAGE.rings)
         .listener(port)
     else {
         log(c"wz: FAIL - the node's listener could not take secure channels");

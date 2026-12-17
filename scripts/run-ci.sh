@@ -20634,6 +20634,15 @@ layer_ewirez_zenohd_wire_dissection() {
                 timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
                 "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
 
+            # `join-sn-resolution` -- the width a Join states, a stock zenohd's group of a width
+            # that is not the default against the Join wz writes under each original's policy.
+            wz_test_args wz-integration-tests join_sn_resolution_zenohd_differential
+            _runci_leg stock-zenoh-join-width -- _ewirez_then_say \
+                "  Ewirez: a Join states the width a stock zenohd's states under zenoh's policy" \
+                _runci_guarded_test "Ewirez stock-zenoh join width" \
+                timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+
             # Open-debt item 175 -- the CLOSE SCOPE of an established session. Layer Z's
             # close scope witness reads the establishment reject; this reads the Close a
             # stock zenoh client writes when it drops a session it established with
@@ -28696,6 +28705,73 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_zenoh_peer_that_dials_a_pico_listener_is_not_left_waiting_on_wz_and_zenoh_pico"
+    # `reply-err-qos`: an Err-answering queryable on each original and on wz in its place, asked
+    # by a real zenoh-c peer; each wz arm is held to its original's recording.
+    wz_test_args wz-integration-tests reply_err_qos_twice_and_diff
+    _runci_leg an-err-goes-at-its-originals-qos --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc an Err goes at its original's QoS" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}an_err_goes_at_the_qos_its_original_gives_it_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests open_initial_sn_twice_and_diff
+    _runci_leg an-open-announces-its-originals-origin --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc an Open announces its original's origin" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}an_open_announces_the_origin_its_original_does_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests link_lease_twice_and_diff
+    _runci_leg a-quiet-peer-is-held-as-its-original-holds-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a quiet peer is held as its original holds it" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_for_the_lease_its_original_holds_it_for_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests group_leave_twice_and_diff
+    _runci_leg a-member-leaves-its-group-as-its-original-does --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a member leaves its group as its original does" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_member_leaves_its_group_as_its_original_does_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests droppable_twice_and_diff
+    _runci_leg a-best-effort-put-is-dropped-as-its-original-drops-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a best-effort put is dropped as its original drops it" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_best_effort_put_that_blocks_is_dropped_as_its_original_drops_it_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests close_answer_twice_and_diff
+    _runci_leg a-client-answers-its-peers-close-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a client answers its peer's Close as its original does" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_client_answers_its_peers_close_as_its_original_does_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests initial_push_remote_twice_and_diff
+    _runci_leg a-peer-ends-its-push-to-a-router-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a peer ends its push to a router as its original does" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_peer_ends_its_push_to_a_router_as_its_original_does_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests handshake_cookie_twice_and_diff
+    _runci_leg a-listener-admits-another-cookie-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a listener admits another cookie as its original does" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_listener_admits_another_cookie_as_its_original_does_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests fragment_rx_twice_and_diff
+    _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is kept or lost as its original does" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_first_after_a_gap_is_kept_or_lost_as_its_original_does_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests fragment_rx_twice_and_diff
+    _runci_leg a-message-at-and-past-the-rejoin-bound --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a message past the rejoin bound is kept as its original does" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_message_at_and_past_the_rejoin_bound_is_kept_as_its_original_does_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests fragment_rx_twice_and_diff
+    _runci_leg a-stale-frame-amid-fragments --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a stale Frame amid fragments ends the message as its original does" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_stale_frame_amid_fragments_ends_the_message_as_its_original_does_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests reply_ext_chain_twice_and_diff
+    _runci_leg a-reply-carrying-an-extension-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a Reply carrying an extension is handed over as its original does" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_reply_carrying_an_extension_is_handed_over_as_its_original_does_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests empty_batch_twice_and_diff
+    _runci_leg an-empty-batch-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc an empty batch is read as its original reads it" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}an_empty_batch_is_read_as_its_original_reads_it_on_wz_and_on_the_original"
     # R2281 (open-debt item 617) — the SHARED-MEMORY legs, which lived on Layer
     # C1ce while that lane was believed to hold the only SHM header. It does not
     # and never did: `install-zenoh-c.sh` unpacks upstream's published archive

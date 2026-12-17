@@ -66,7 +66,6 @@ mod lock;
 // (`config/wz_tls_crypto_config.h` selects the program's source there, `csrc/wz_tls.c` defines it).
 #[cfg(all(test, windows, feature = "vendored"))]
 mod windows_entropy;
-mod wire;
 
 pub mod channel;
 // DTLS as the cooperative runtime's datagram socket, over another one.

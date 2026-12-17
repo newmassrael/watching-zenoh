@@ -554,13 +554,13 @@ pub struct PlaceMessage {
 
 #[cfg(wz_data_send)]
 impl PlaceMessage {
-    /// What the place reads of `outbound`.
-    pub fn of(outbound: &Outbound) -> Self {
+    /// What the place reads of `outbound`, sent through `queue`.
+    pub fn of(outbound: &Outbound, queue: &crate::session_init_params::TxQueueConf) -> Self {
         Self {
             priority: outbound.conduit.priority,
             reliable: outbound.conduit.reliable,
             express: outbound.express(),
-            droppable: outbound.droppable(),
+            droppable: outbound.droppable(queue),
             #[cfg(feature = "link-loss-detail")]
             control: outbound.conduit.priority == Priority::Control,
         }

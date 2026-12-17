@@ -367,6 +367,10 @@ CAPABILITY_FEATURES = frozenset({
     "local-queryable",
     "interest-answer",
     "interest-future",
+    # The rules of a session zenoh's follows and zenoh-pico's does not, each turned on by a policy at
+    # zenoh-c's value: what a session does with what it holds, no door and no type, so none moves an
+    # axis.
+    "zenoh-session-rules",
     # A listen locator tried once behind the open, and a connection past the handshakes closed at
     # once, each on in the default as zenoh-c's session does them: behaviours of the session, no
     # door and no type, so neither moves an axis.

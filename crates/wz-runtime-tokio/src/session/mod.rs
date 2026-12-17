@@ -3793,7 +3793,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             let keyexprs = keyexprs.clone();
             let producer = tx.downgrade();
             let declare_form = policy.declare_qos_ext();
-            let err_key = policy.reply_err_key();
+            let err_form = wz_session_core::policy::ErrForm::of(&policy);
             #[cfg(feature = "access-acl-multicast")]
             let reply_gate = reply_gate.clone();
             tx.set_after_join(Arc::new(move || {
@@ -3811,7 +3811,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 let sink = wz_session_core::multicast_reply_sink::MulticastReplySink::new(
                     backing,
                     declare_form,
-                    err_key,
+                    err_form,
                 );
                 // Written by the dispatch that read the member's Interest, sent with the observer let
                 // go: a push onto the group waits for room on its lane
@@ -3837,7 +3837,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                     feature = "codec-push",
                     feature = "codec-response-final"
                 ))]
-                reply_err_key: policy.reply_err_key(),
+                err_form: wz_session_core::policy::ErrForm::of(&policy),
                 #[cfg(feature = "access-acl-multicast")]
                 link: group_link,
                 #[cfg(all(
