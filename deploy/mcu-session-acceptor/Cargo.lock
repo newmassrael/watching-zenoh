@@ -1132,6 +1132,7 @@ dependencies = [
  "wz-capi-port",
  "wz-heap",
  "wz-host-sync",
+ "wz-own",
  "wz-platform",
  "wz-runtime-coop",
  "wz-runtime-core",
@@ -1154,6 +1155,7 @@ dependencies = [
  "wz-codecs",
  "wz-conformance-build",
  "wz-heap",
+ "wz-own",
  "wz-package-face",
  "wz-package-slot",
  "wz-platform",
@@ -1164,6 +1166,7 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
+ "wz-own",
  "wz-platform",
  "wz-session-core",
 ]
@@ -1290,6 +1293,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-own"
+version = "0.1.0"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
 name = "wz-package-face"
 version = "0.1.0"
 
@@ -1325,6 +1335,7 @@ dependencies = [
  "sce-forge-runtime",
  "wz-heap",
  "wz-host-sync",
+ "wz-own",
  "wz-runtime-core",
  "wz-session-core",
 ]
@@ -1414,6 +1425,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "wz-admin",
+ "wz-own",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-session-core",

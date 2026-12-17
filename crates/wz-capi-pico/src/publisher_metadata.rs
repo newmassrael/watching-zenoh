@@ -14,10 +14,8 @@
 
 use crate::encoding::{encoding_view, z_loaned_encoding_t};
 use crate::publisher_record::{MetadataAt, MetadataChange, MetadataRoom};
-use crate::pubsub::{publisher_at, source_info_hint_of, z_loaned_publisher_t, z_source_info_t};
-use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
-};
+use crate::pubsub::{publisher_on, source_info_hint_of, z_loaned_publisher_t, z_source_info_t};
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 use crate::sized::{Out, SizedOut};
 
 /// The `encoding` member is stated.
@@ -194,7 +192,8 @@ unsafe fn change_of<'a>(
 /// by puts alone. A member stated and null is carried no more; a write in flight on another thread
 /// carries wholly what stood before the change or wholly what stands after it.
 ///
-/// Refused, nothing changes: `Z_ERR_NULL` for a null argument; `Z_EINVAL` for a short struct or a
+/// Refused, nothing changes: `Z_ERR_NULL` for a null argument; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone;
+/// `Z_EINVAL` for a short struct or a
 /// length with no attachment; `ZEXT_ERR_UNSUPPORTED` for a bit of `stated` or a reserved byte this
 /// library does not have; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a schema or an attachment past the
 /// bytes the publisher was declared with, and where the session has no room left for what is
@@ -212,8 +211,9 @@ pub unsafe extern "C" fn zext_publisher_set_metadata(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's: a null or live loaned publisher.
-        let Some(handle) = (unsafe { publisher_at(publisher.cast()) }) else {
-            return Z_ERR_NULL;
+        let handle = match unsafe { publisher_on(publisher) } {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
         // SAFETY: the caller's.
         let change = unsafe { crate::sized_in::read_in(metadata) }.and_then(|metadata| {
@@ -235,7 +235,7 @@ pub unsafe extern "C" fn zext_publisher_set_metadata(
 /// is undeclared; the encoding it was declared with is not among them
 /// (`zext_publisher_get_encoding`). Handed back to a change whole, it changes nothing. `Z_OK`;
 /// `Z_ERR_NULL` for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the
-/// struct, nothing written.
+/// struct; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone. Nothing is written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
@@ -247,8 +247,9 @@ pub unsafe extern "C" fn zext_publisher_get_metadata(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's: a null or live loaned publisher.
-        let Some(handle) = (unsafe { publisher_at(publisher.cast()) }) else {
-            return Z_ERR_NULL;
+        let handle = match unsafe { publisher_on(publisher) } {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
         // SAFETY: the caller's.
         let out = match unsafe { Out::of(out) } {
@@ -267,7 +268,8 @@ pub unsafe extern "C" fn zext_publisher_get_metadata(
 /// Write what `publisher`'s declaration reserved for it into `out` (`zext_publisher_options_t`):
 /// the members a change of its metadata may state, the most bytes of an encoding's schema and of
 /// an attachment, and the matching listeners, 0 for a publisher declared with none. `Z_OK`; `Z_ERR_NULL` for a
-/// null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing written.
+/// null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a publisher whose session is gone.
+/// Nothing is written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
@@ -279,8 +281,9 @@ pub unsafe extern "C" fn zext_publisher_get_capacity(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's: a null or live loaned publisher.
-        let Some(handle) = (unsafe { publisher_at(publisher.cast()) }) else {
-            return Z_ERR_NULL;
+        let handle = match unsafe { publisher_on(publisher) } {
+            Ok(handle) => handle,
+            Err(code) => return code,
         };
         // SAFETY: the caller's.
         let out = match unsafe { Out::of(out) } {
@@ -298,6 +301,7 @@ pub unsafe extern "C" fn zext_publisher_get_capacity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::result::Z_ERR_NULL;
 
     /// The structs have no padding on this target: their members' bytes add up to their sizes.
     /// Turned red by a member added or resized without the reserved bytes moving with it.

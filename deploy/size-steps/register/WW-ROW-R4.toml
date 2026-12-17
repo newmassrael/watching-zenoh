@@ -1,0 +1,16 @@
+title = "the send half under the row's lock: the place holds the parts, no lend"
+design = "docs/size/steps/ww-u-row.md"
+section = "6.2"
+status = "branch"
+branch = "ww-row-r4"
+change = "If3fe66735dca3b126a59cafcc2739816bbb5f755"
+families = ["peers", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "link-slots"
+estimate = [370, 580]
+# Step 1 of R4, read whole against 5fba0f26e4 (size-verdict, RAM 0 in both): the place holds the
+# parts as they are and FaceHeld goes; close_held +30, PlacedLink::lend_link -8. The bytes of R4
+# are in the lend's objects and the parts' fill, which the steps after it take (note 6.2).
+measured = ["pico-api-coop-nostd=+32", "pico-client-coop-nostd=+0"]
+deletes = ["FaceHeld", "FaceHeld::gather", "FaceHeld::gathered", "FaceHeld::lend", "FaceHeld::parts_mut"]
+after = ["WW-ROW-R3b"]

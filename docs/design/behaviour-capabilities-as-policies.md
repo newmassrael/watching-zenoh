@@ -304,14 +304,20 @@ these capabilities, so its scout holds each off.
 
 ## 7. Differences left as they are
 
-Each was built on a lane of the pico preset and folded: its code grew an image, and what it changed
-is a peer's malformed input or an order no receiver reads.
+The first and the last were built on a lane of the pico preset and folded: the code of each grew an
+image, and what it changed is a peer's malformed input or flags no receiver reads. The second is an
+order neither side holds to.
 
 - A batch of no bytes during a handshake: both originals fail the open on it, wz passes it over. The
   judgement needs the session's state in each stream reader or in the datagram's dispatch.
-- The order of an Interest's answer: zenoh-pico sends every subscriber, then every queryable, then
-  every token, and wz the one table of its entities as declared. The answer is the same set before
-  the same `DeclareFinal`; a kind at a time walks that table three times.
+- The order within one kind of an Interest's answer and of the push to a new peer: zenoh-pico
+  sends its subscribers and its queryables newest first, as its lists take each new one at their
+  head (`vendor/zenoh-pico/src/collections/list.c` @ `node_data->next = node;`), and its tokens
+  in the order of its hash map, which moves with their ids; wz sends each kind in the order of the
+  slots of its one table of entities. Neither is a contract, the order of the kinds is: both send
+  every subscriber, then every queryable, then every token, by one walk in wz
+  (`SessionTables::next_declared`). A capture compared against zenoh-pico's reads the
+  declarations within one kind as a set.
 - A peer's write filter on a group a router stands on: zenoh-pico's peer adds the keyexprs and the
   declarations to come to the Interest it asks (`vendor/zenoh-pico/src/net/filtering.c` @
   `flags |= _Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_FUTURE;`), and wz asks for the current

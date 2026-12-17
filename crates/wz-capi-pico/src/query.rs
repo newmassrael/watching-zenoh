@@ -1433,11 +1433,8 @@ impl PlainQueryable {
 
     /// Retract the queryable from `engine`, the session it was declared on: once, by its owner,
     /// which lets go of it with this.
-    pub(crate) fn retract(self, engine: &crate::session::EngineHold) {
-        wz_capi_port::SessionApi::undeclare_entity(
-            crate::session::EngineHold::as_ref(engine),
-            self.row,
-        );
+    pub(crate) fn retract(self, engine: &crate::session::Engine) {
+        wz_capi_port::SessionApi::undeclare_entity(engine, self.row);
     }
 }
 

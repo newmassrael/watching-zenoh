@@ -20,7 +20,7 @@ use wz_session_core::ws_link::{
 
 use super::*;
 use crate::session_drive::{LinkProto, SessionDatagramLink};
-use crate::stream_link::{NoDial, NoStream, StreamEnds};
+use crate::stream_link::{NoDial, NoStream, StreamEnds, Taken};
 use crate::udp_link::{NoDatagram, SERVICE_WAIT_MS};
 
 /// The test's clock, which a wait for input moves on by the time it waited.
@@ -134,8 +134,14 @@ impl StreamListen for Port {
         SocketAddr::from(([0, 0, 0, 0], 7447))
     }
 
-    fn accept(&self) -> Result<Option<Conn>, LinkOpenError> {
-        Ok(self.0.borrow_mut().pop_front())
+    fn accept(&self, into: &mut Option<Conn>) -> Taken {
+        match self.0.borrow_mut().pop_front() {
+            Some(conn) => {
+                *into = Some(conn);
+                Taken::Link
+            }
+            None => Taken::Nothing,
+        }
     }
 }
 

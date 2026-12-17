@@ -66,6 +66,9 @@ use wz_session_core::session_fsm_unicast::SessionFsmUnicastState;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::text_out::{FixedText, TextOut};
 use wz_session_core::transport_refusal::LinkOpenError;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::stream_link::Taken;
 use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
 use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
 
@@ -3362,28 +3365,33 @@ pub trait LinkListener<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::
     /// for was 0.
     fn local(&self) -> Locator;
 
-    /// The link of the connection waiting on the port, taken without blocking and written in
-    /// `place`: `Ok(true)` with the place written, `Ok(false)` when none waits.
-    /// [`LinkOpenError::Exhausted`] when the stack had no socket or buffer for it (the
-    /// connection is closed or stays queued, as the stack's listener says, and a later call tries
-    /// again); [`LinkOpenError::Unsupported`] when the listener is broken for good. `place` is
-    /// written exactly when the answer is `Ok(true)`.
-    fn accept_in(&self, place: &mut dyn BodyPlace<B>) -> Result<bool, LinkOpenError>;
+    /// Take the link of the connection waiting on the port without blocking, written in `place`
+    /// when one is taken ([`Taken::Link`], and only then). [`Taken::Nothing`] when none waits,
+    /// [`Taken::NoRoom`] when the stack had no socket or buffer for it (the connection is closed
+    /// or stays queued, as the stack's listener says, and a later call tries again),
+    /// [`Taken::Gone`] when the listener is broken for good.
+    fn accept_in(&self, place: &mut dyn BodyPlace<B>) -> Taken;
 
     /// The cells a link the port takes is placed in by a holder that keeps it in a cell of its
-    /// own ([`Self::accept`]): those the session lent the stack that opened the port, the heap
+    /// own ([`Self::accepted`]): those the session lent the stack that opened the port, the heap
     /// while it lent none. A port that wraps another's hands that one's.
     fn link_cells(&self) -> N::Cells {
         N::Cells::default()
     }
 
-    /// [`Self::accept_in`] for a holder that keeps the link in a cell of [`Self::link_cells`]
-    /// ([`LinkBody::held`]): [`LinkOpenError::Exhausted`] past them, the port not asked.
-    fn accept(&self) -> Result<Option<OpenedLink<B::Pump, N>>, LinkOpenError> {
-        B::held(&self.link_cells(), |place| {
-            self.accept_in(place).map(|written| (written, ()))
-        })
-        .map(|(made, ())| made)
+    /// [`Self::accept_in`] read as one value, for a caller that holds no place of its own: the
+    /// link taken, held in a cell of [`Self::link_cells`] ([`LinkBody::held`]), `Ok(None)` when
+    /// none waited, and the refusal otherwise ([`Taken::refused`]); no cell left is
+    /// [`LinkOpenError::Exhausted`], the port not asked.
+    fn accepted(&self) -> Result<Option<OpenedLink<B::Pump, N>>, LinkOpenError> {
+        let (made, taken) = B::held(&self.link_cells(), |place| {
+            let taken = self.accept_in(place);
+            Ok((taken == Taken::Link, taken))
+        })?;
+        match taken.refused() {
+            None => Ok(made),
+            Some(refused) => Err(refused),
+        }
     }
 
     /// What a thread other than the one that accepts waits on for a connection
@@ -3489,7 +3497,7 @@ impl<B: LinkBody<N>, N: crate::link_cells::CountKind> LinkListener<B, N> for NoL
         match self.0 {}
     }
 
-    fn accept_in(&self, _: &mut dyn BodyPlace<B>) -> Result<bool, LinkOpenError> {
+    fn accept_in(&self, _: &mut dyn BodyPlace<B>) -> Taken {
         match self.0 {}
     }
 }
@@ -3519,7 +3527,7 @@ where
         }
     }
 
-    fn accept_in(&self, place: &mut dyn BodyPlace<L>) -> Result<bool, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<L>) -> Taken {
         match self {
             Self::Stack(port) => port.accept_in(place),
             Self::Own(port) => port.accept_in(place),
@@ -3599,7 +3607,7 @@ impl<B: LinkBody<N>, N: crate::link_cells::CountKind, T: LinkListener<B, N> + ?S
         (**self).local()
     }
 
-    fn accept_in(&self, place: &mut dyn BodyPlace<B>) -> Result<bool, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<B>) -> Taken {
         (**self).accept_in(place)
     }
 

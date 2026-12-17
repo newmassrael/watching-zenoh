@@ -102,14 +102,15 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     let region = region_of(&config);
     let plan = plan_of(&region, &config).expect("the region admits its own");
     let bytes = plan.reserved_bytes().expect("within the address space");
-    let (Taken { state, engine }, rows, tail) = crate::image::take_with_arena::<Region, ()>(
-        crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>(),
-        bytes,
-        #[cfg(wz_rows_late)]
-        false,
-        &OPENED,
-    )
-    .expect("the host has it");
+    let (Taken { state, engine }, rows, tail) =
+        crate::image::take_with_arena::<Region, crate::image::NoChildren>(
+            crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>(),
+            bytes,
+            #[cfg(wz_rows_late)]
+            false,
+            &OPENED,
+        )
+        .expect("the host has it");
     let arena = SessionArena::over(tail);
     // SAFETY: the state is a zeroed `StateRegion` this test alone reaches, its half's rows the
     // image's after its head; no key or table of the region outlives the block, which the arena
@@ -187,7 +188,7 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
         Arena::span(core::mem::size_of::<ImageHead<Region, ()>>()).expect("an image in the space");
     let rows = crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>();
     assert_eq!(
-        crate::image::take_with_arena::<Region, ()>(
+        crate::image::take_with_arena::<Region, crate::image::NoChildren>(
             rows,
             bytes,
             #[cfg(wz_rows_late)]

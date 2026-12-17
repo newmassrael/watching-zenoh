@@ -1,0 +1,9 @@
+title = "an accepted socket's options as one row"
+design = "docs/size/steps/accept-one-outcome.md"
+section = "5"
+status = "not-started"
+families = ["links"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "sz-get"
+estimate = [50, 150]
+deletes = ["PosixTcpListener::accept"]

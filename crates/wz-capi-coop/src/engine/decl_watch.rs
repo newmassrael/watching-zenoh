@@ -464,7 +464,11 @@ struct Table<W> {
     rows: WatchRows<W>,
     most: usize,
     observers: PlaneObservers,
+    /// The number the last watch was given within its session ([`WATCH_NUMBER_BITS`]).
     next_id: DeclWatchId,
+    /// The floor the session's tables were seeded at, which names the session among those its
+    /// engine's row held: the bits of a watch's id above its number ([`DeclWatches::seed`]).
+    session: u32,
     /// The link being dispatched, while one is; none while a group's frame is.
     hearing: Option<Hearing>,
     /// What the dispatch of the last record held for the watches, until the delivery after it
@@ -473,6 +477,14 @@ struct Table<W> {
     /// A caller hands the watches' calls out now (`DeclWatches::tell`).
     telling: bool,
 }
+
+/// The bits of a watch's id its number within its session takes; the session's floor lies above
+/// them, so a watch of a session its engine's row held before names none of a later one's, as an
+/// entity's word does (`SessionTables::entity_word`).
+const WATCH_NUMBER_BITS: u32 = 30;
+// A floor and a number under the two bits a port's row of a watch keeps as its tag
+// (`EntityRow::of_decl_watch`).
+const _: () = assert!(u32::BITS + WATCH_NUMBER_BITS <= 62);
 
 /// The rows of a table: one for each watch the build holds at most.
 type WatchRows<W> = [Row<W>; caps::MAX_DECL_WATCHES];
@@ -506,6 +518,7 @@ impl<W> Table<W> {
             addr_of_mut!((*at).most).write(most.min(Self::ROWS));
             addr_of_mut!((*at).observers).write(PlaneObservers::default());
             addr_of_mut!((*at).next_id).write(0);
+            addr_of_mut!((*at).session).write(0);
             addr_of_mut!((*at).hearing).write(None);
             addr_of_mut!((*at).room).write(Room::empty());
             addr_of_mut!((*at).telling).write(false);
@@ -846,6 +859,25 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         }
     }
 
+    /// Number the session's watches past those of every session its engine's row held before:
+    /// `floor`, which its tables were seeded at, above each watch's number. Seeded before the
+    /// session declares any.
+    #[cfg(any(feature = "engine-rows", test))]
+    pub(super) fn seed(&self, floor: u32) {
+        let mut table = lock(&self.table);
+        debug_assert!(
+            table.next_id == 0,
+            "a watch declared before its session was seeded"
+        );
+        table.session = floor;
+    }
+
+    /// Whether `id` names a watch of a session its engine's row held before this one, which a
+    /// close took with it, as an entity's word of one does (`StaleWord::EarlierSession`).
+    pub(super) fn of_earlier_session(&self, id: DeclWatchId) -> bool {
+        id >> WATCH_NUMBER_BITS < DeclWatchId::from(lock(&self.table).session)
+    }
+
     /// A watch of `plane` on a key `key` admits told through `sink` from now on, owed first what
     /// the peers hold now ([`Self::owes`]): its id. The observers of `plane` are installed in
     /// `app` with the first watch of that kind. Refused, with `sink` handed back for the caller to let go of with
@@ -890,14 +922,19 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
             most,
             observers,
             next_id,
+            session,
             ..
         } = &mut *table;
         let Some(free) = rows.iter_mut().take(*most).find(|row| row.is_free()) else {
             return Err((Declined::TableFull, sink));
         };
-        let Some(id) = next_id.checked_add(1) else {
+        let Some(number) = next_id
+            .checked_add(1)
+            .filter(|number| number >> WATCH_NUMBER_BITS == 0)
+        else {
             return Err((Declined::NoEntityId, sink));
         };
+        let id = (DeclWatchId::from(*session) << WATCH_NUMBER_BITS) | number;
         // Taken before the observers are installed, so a store with no room installs nothing.
         let key = match key.keyexpr {
             None => None,
@@ -913,7 +950,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
                 Err(refused) => return Err((refused, sink)),
             }
         }
-        *next_id = id;
+        *next_id = number;
         *lock(&free.cell.slot) = Slot {
             sink: Some(sink),
             gone: false,
@@ -1835,17 +1872,17 @@ mod tests {
         assert_eq!(lock(&watches.table).watches().count(), 1);
     }
 
-    /// A watch past the last id is refused, and installs nothing.
+    /// A watch past the last number of its session is refused, and installs nothing.
     ///
     /// # Control
     ///
-    /// An `add` that wraps `next_id` to zero, or installs the observers before it reads the id,
-    /// reds the assertions.
+    /// An `add` that numbers a watch into the session's bits, or installs the observers before it
+    /// reads the number, reds the assertions.
     #[test]
     fn a_watch_past_the_last_id_is_refused_and_installs_nothing() {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
         let mut app = SlotObserver::new();
-        lock(&watches.table).next_id = DeclWatchId::MAX;
+        lock(&watches.table).next_id = (1 << WATCH_NUMBER_BITS) - 1;
         let (sink, log) = recording();
         let Err((refused, handed_back)) = watches.add(
             &mut app,
@@ -1869,6 +1906,33 @@ mod tests {
             "no observer installed"
         );
         assert_eq!(lock(&watches.table).watches().count(), 0, "no row taken");
+    }
+
+    /// A seeded table numbers its watches above the floor it was seeded at: a watch's id names its
+    /// session, so an id of a session seeded lower is of an earlier one, and one of this session's
+    /// number but another session's floor finds no watch. The highest floor still fits under a
+    /// port's tag. Turned red by an `add` that leaves the session's floor out of the id, or an
+    /// `of_earlier_session` that reads the number's bits.
+    #[test]
+    fn a_seeded_table_numbers_its_watches_above_its_sessions_floor() {
+        let watches = watches_of(caps::MAX_DECL_WATCHES);
+        let mut app = SlotObserver::new();
+        watches.seed(3);
+        let (sink, _log) = recording();
+        let id = added(watches, &mut app, DeclPlane::Subscribers, sink);
+        assert_eq!(id, (3 << WATCH_NUMBER_BITS) | 1);
+        assert!(
+            !watches.of_earlier_session(id),
+            "CONTROL: its own session's"
+        );
+        let before = (2 << WATCH_NUMBER_BITS) | 1;
+        assert!(watches.of_earlier_session(before));
+        assert!(watches.undeclare(&mut app, before, false).is_none());
+        assert!(!watches.of_earlier_session((4 << WATCH_NUMBER_BITS) | 1));
+        assert!(watches.undeclare(&mut app, id, false).is_some());
+        let highest = (DeclWatchId::from(u32::MAX) << WATCH_NUMBER_BITS) | 1;
+        let row = wz_capi_port::EntityRow::of_decl_watch(highest);
+        assert_eq!(row.as_decl_watch(), Some(highest));
     }
 
     /// The session's limit sets the rows a table admits, under the build's.

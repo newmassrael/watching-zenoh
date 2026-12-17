@@ -246,7 +246,7 @@ fn meet_at(
     let mut accepted = None;
     until(|| {
         if accepted.is_none() {
-            accepted = listening.accept().expect("a sound listener");
+            accepted = listening.accepted().expect("a sound listener");
         }
         match dial.connected() {
             Ok(true) => accepted.is_some().then_some(()),
@@ -451,7 +451,7 @@ fn a_dial_of_datagrams_is_refused_by_a_listener_that_offers_no_legacy_protocol()
         .dial(listening.local(), QuicCarriage::Datagrams, DialPeer::NONE)
         .expect("a dial");
     until(|| {
-        assert!(listening.accept().expect("a sound listener").is_none());
+        assert!(listening.accepted().expect("a sound listener").is_none());
         match dial.connected() {
             Ok(false) => None,
             Ok(true) => panic!("a handshake with no protocol both offer"),
@@ -476,7 +476,7 @@ fn a_connection_is_due_at_once_for_input_the_endpoint_holds() {
     write_all(&dial, &sent, Priority::Control);
     // The listener's calls drive the endpoint the accepted end shares with it.
     until(|| {
-        assert!(listening.accept().expect("a sound listener").is_none());
+        assert!(listening.accepted().expect("a sound listener").is_none());
         (accepted.step_due_ms() == Some(0)).then_some(())
     });
     assert_eq!(read(&accepted, &dial, sent.len()), sent);
@@ -770,7 +770,7 @@ fn answer_sent_again_when_its_first_datagram_is(spoiled: fn(&Tally) -> &AtomicBo
     // The listener takes the dial's first flight and answers it, and the dialler loses the first
     // datagram of the answer.
     until(|| {
-        assert!(listening.accept().expect("a sound listener").is_none());
+        assert!(listening.accepted().expect("a sound listener").is_none());
         (server.sent() > 0).then_some(())
     });
     until(|| {
@@ -778,20 +778,20 @@ fn answer_sent_again_when_its_first_datagram_is(spoiled: fn(&Tally) -> &AtomicBo
         (!spoiled(&client).load(Ordering::SeqCst)).then_some(())
     });
     // What the dialler sent back, if anything, is taken in before the count.
-    assert!(listening.accept().expect("a sound listener").is_none());
+    assert!(listening.accepted().expect("a sound listener").is_none());
     let (sent, received) = (server.sent(), server.received());
     until(|| {
         let due = listening
             .step_due_ms()
             .expect("the timer of the handshake under way");
         thread::sleep(Duration::from_millis(due));
-        assert!(listening.accept().expect("a sound listener").is_none());
+        assert!(listening.accepted().expect("a sound listener").is_none());
         assert_eq!(server.received(), received, "nothing came in on the port");
         (server.sent() > sent).then_some(())
     });
     let _accepted = until(|| {
         let _ = dial.connected();
-        listening.accept().expect("a sound listener")
+        listening.accepted().expect("a sound listener")
     });
     assert_eq!(dial.connected(), Ok(true));
 }
@@ -818,7 +818,7 @@ fn a_listener_is_due_at_once_for_a_connection_another_call_drove_in() {
         assert_eq!(accepted.try_read(&mut [0u8; 8]), Ok(None));
         (listening.step_due_ms() == Some(0)).then_some(())
     });
-    assert!(listening.accept().expect("a sound listener").is_some());
+    assert!(listening.accepted().expect("a sound listener").is_some());
 }
 
 /// A waker that counts its wakes.
@@ -873,7 +873,7 @@ fn a_listener_wakes_its_owner_for_a_connection_another_call_drove_in() {
         "a connection waiting to be taken is asked at every step"
     );
     let taken = listening
-        .accept()
+        .accepted()
         .expect("a sound listener")
         .expect("the connection waiting");
     assert!(
@@ -910,7 +910,7 @@ fn a_listener_wakes_its_owner_for_input_another_call_took_off_a_taken_connection
     let sent = frame(b"driven in by a call that reads nothing");
     write_all(&dial, &sent, Priority::Control);
     until(|| {
-        assert!(listening.accept().expect("a sound listener").is_none());
+        assert!(listening.accepted().expect("a sound listener").is_none());
         (accepted.step_due_ms() == Some(0)).then_some(())
     });
     assert!(
@@ -1017,7 +1017,7 @@ fn a_server_the_dials_roots_do_not_reach_is_refused() {
         )
         .expect("a dial");
     let refused = until(|| {
-        assert!(listening.accept().expect("a sound listener").is_none());
+        assert!(listening.accepted().expect("a sound listener").is_none());
         match dial.connected() {
             Ok(false) => None,
             Ok(true) => panic!("a server no root vouches for"),

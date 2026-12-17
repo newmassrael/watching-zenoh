@@ -11287,17 +11287,18 @@ fn the_close_retracts_every_declarations_count_where_its_row_lies() {
 
 /// A row a declaration was retracted from whatever held it, taken again by the next declaration,
 /// counts the new declaration's holders only: a hold of the first given back at the address lets
-/// go of nothing, and none is taken there for it, as long as the slot was taken again fewer than
-/// 65536 times since. At 65536 the generation in the count's word has come round, and the stale
-/// hold reads as the new declaration's: the bound [`KeyexprHead`] states, pinned here.
+/// go of nothing, and none is taken there for it. The slot serves 65536 declarations and is spent
+/// before the generation in the count's word comes round, so the next declaration takes another
+/// row and the stale hold never reads as a later declaration's: the bound [`KeyexprHead`]
+/// states, pinned here.
 ///
 /// # Control
 ///
 /// A word that does not carry the slot's generation reds the assertions on the first
-/// declaration's hold after the second declaration took its row; a generation wider or narrower
-/// than the handle's reds the last assertion.
+/// declaration's hold after the second declaration took its row; a slot taken again past its
+/// 65536th declaration reds the last assertions.
 #[test]
-fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_reuses() {
+fn a_retracted_declarations_hold_spares_every_later_declaration_of_its_row() {
     let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/row/first").unwrap();
     let at: *const _ = tables.keyexprs().get(first.handle).unwrap().head().count();
@@ -11325,7 +11326,7 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
     );
     assert_eq!(head.holds(), 2);
     assert_eq!(tables.retract_keyexpr(second.handle), Some(second.id));
-    // The slot taken again until its generation is the first declaration's once more.
+    // The slot taken again through every generation it serves.
     let mut last = second.handle;
     for _ in 2..=u32::from(u16::MAX) {
         let taken = tables.declare_keyexpr("demo/row/again").unwrap();
@@ -11337,14 +11338,14 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
         "65535 reuses: the generation has not come round"
     );
     let round = tables.declare_keyexpr("demo/row/round").unwrap();
-    assert_eq!(
-        round.handle, first.handle,
-        "the 65536th takes the first's generation"
+    assert_ne!(
+        round.handle.place(),
+        first.handle.place(),
+        "the row's slot is spent: the next declaration takes another"
     );
-    assert_eq!(head.retain(round.handle), Ok(()));
     assert!(
-        head.release_shared(first.handle),
-        "past the bound the stale hold reads as the new declaration's"
+        !head.release_shared(first.handle),
+        "the stale hold still lets go of nothing"
     );
 }
 
@@ -15353,6 +15354,88 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     assert!(
         !tables.write_filters().get(handle).unwrap().count_local(),
         "an entity that does not send to its own session counts none of it"
+    );
+}
+
+/// An entity's word names its row by the whole generation the row was taken at: read back while
+/// the row stands, and of no row once it went, nor for a word whose generation differs from the
+/// row's above the 16 bits a handle names. The CONTROL is the word read back as it was made.
+/// Turned red by `row_of_entity_word` comparing the low half alone, or answering for a row gone.
+#[test]
+fn an_entitys_word_names_its_row_by_the_whole_generation() {
+    let mut tables = of_build::<Calls>();
+    let sub = tables
+        .declare_subscriber("demo/s", Locality::Any, KeyForm::default(), 1)
+        .unwrap();
+    let row = DeclaredRow::of(sub.handle);
+    let word = tables.entity_word(row).expect("a standing entity's word");
+    assert_ne!(word, 0);
+    assert_eq!(tables.row_of_entity_word(word), Ok(row), "CONTROL");
+    let higher = word + (1 << 32);
+    assert_eq!(
+        tables.row_of_entity_word(higher),
+        Err(StaleWord::Unknown),
+        "the same low half, another generation"
+    );
+    assert!(tables.undeclare_subscriber(sub.handle).is_some());
+    assert_eq!(tables.row_of_entity_word(word), Err(StaleWord::Unknown));
+    assert_eq!(tables.entity_word(row), None, "no word of a row gone");
+}
+
+/// A word of no table, or of an index of zero, names no row; a key expression's row is named by
+/// its own table's word, which names no entity. Turned red by `DeclaredRow::in_word` reading a
+/// word of no table or of no index as a row.
+#[test]
+fn a_word_of_no_row_names_none() {
+    let mut tables = of_build::<Calls>();
+    let key = DeclaredRow::of(tables.declare_keyexpr("demo").unwrap().handle);
+    let key_word = tables.entity_word(key).expect("a key's word");
+    assert_eq!(tables.row_of_entity_word(key_word), Ok(key));
+    let sub = tables
+        .declare_subscriber("demo/s", Locality::Any, KeyForm::default(), 1)
+        .unwrap();
+    let word = tables
+        .entity_word(DeclaredRow::of(sub.handle))
+        .expect("CONTROL: an entity's word");
+    for refused in [word & !0xFFFF, word | (0x3F << ENTITY_WORD_TABLE_SHIFT)] {
+        assert_eq!(tables.row_of_entity_word(refused), Err(StaleWord::Unknown));
+    }
+}
+
+/// Tables seeded at the floor the tables before them left take their rows past every generation
+/// those took theirs at: a word of the earlier tables names no row of the later ones, even at the
+/// same place, and is told apart as one of an earlier session; the later tables' own word names
+/// their row (the CONTROL). Seeding is refused once the table added a slot. Turned red by a seed
+/// that leaves the slots added at generation zero (`Core::adopt`), or a floor not past the
+/// highest generation (`next_generation_floor`).
+#[test]
+fn tables_seeded_past_the_ones_before_take_no_generation_of_theirs() {
+    let mut before = of_build::<Calls>();
+    let kept = before
+        .declare_subscriber("demo/s", Locality::Any, KeyForm::default(), 1)
+        .unwrap();
+    let stale = before.entity_word(DeclaredRow::of(kept.handle)).unwrap();
+    let floor = before.next_generation_floor().expect("generations left");
+    assert_eq!(floor, 1, "past the generation of the row held");
+    assert!(!before.seed_generations(floor), "a table that added a slot");
+
+    let mut after = of_build::<Calls>();
+    assert!(after.seed_generations(floor));
+    let sub = after
+        .declare_subscriber("demo/s", Locality::Any, KeyForm::default(), 1)
+        .unwrap();
+    assert_eq!(sub.handle.place(), kept.handle.place(), "the same place");
+    let row = DeclaredRow::of(sub.handle);
+    let word = after.entity_word(row).unwrap();
+    assert_eq!(after.row_of_entity_word(word), Ok(row), "CONTROL");
+    assert_eq!(
+        after.row_of_entity_word(stale),
+        Err(StaleWord::EarlierSession)
+    );
+    assert_eq!(
+        (word >> 16) as u32,
+        floor,
+        "the first row is taken at the floor"
     );
 }
 

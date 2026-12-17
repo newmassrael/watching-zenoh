@@ -90,7 +90,7 @@ use wz_runtime_coop::faces::{
     FaceSite, LentLink, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteRow, SiteWire, WireParts,
     WriteMark,
 };
-use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
+use wz_runtime_coop::link_cells::FaceParts;
 use wz_runtime_coop::pump_rows::PumpRows;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_runtime_coop::pump_rows::RowMarks;
@@ -1892,11 +1892,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(all(wz_plans, wz_face_places))]
         let face = engine.direct.get(self.records.face.at());
         #[cfg(all(wz_plans, wz_face_places))]
-        let place = face.map_or(Lend::Empty, |face| {
-            // SAFETY: no handle on a cell of the link leaves the parts or comes into them: the
-            // hold is only kept, and the answer reaches the link through the read's own actions.
-            unsafe { face.site.try_hold_send() }
-        });
+        let place = face.map_or(Lend::Empty, |face| face.site.try_hold_send());
         #[cfg(all(wz_plans, wz_face_places))]
         let held_off = matches!(place, Lend::Held);
         let owed = engine
@@ -2711,11 +2707,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     /// # Safety
     ///
     /// `site` is the place of the face this lies in, which lies where it is until it is dropped,
-    /// and `me` is the calling thread's word. Nothing reaches the send part through the hold.
+    /// and `me` is the calling thread's word.
     unsafe fn try_keep(&self, site: &DirectSite<L, C, Abi>, me: usize) -> Lend<()> {
-        // SAFETY: the hold reaches nothing of the link's send part (the caller's contract): no
-        // handle on a cell of the link leaves the parts and none comes into them.
-        let send = match unsafe { site.try_hold_send() } {
+        let send = match site.try_hold_send() {
             Lend::Lent(send) => ManuallyDrop::new(send),
             Lend::Empty => return Lend::Empty,
             Lend::Held => return Lend::Held,
@@ -4664,6 +4658,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
 // transmit state in its row of the table of groups, which outlives every row of the face table,
 // and other handles on the same state lie in the group's join; each reach of that state, through
 // this handle or another, is made with the session's lock held, so one thread at a time.
+// A holder of the place reaches the parts by a plain borrow: their fields are this module's, its
+// makers (`DirectParts::holding`, `DirectParts::group`) take what the link's making made, and
+// what a holder reads of them (the send part, the link's session and facts) is lent by reference,
+// so no handle on a cell of the link leaves them through the borrow and none comes in.
 unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceParts
     for DirectParts<L, C, Abi>
 {
@@ -5014,7 +5012,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         drop_receive(read);
         // No pump reads the link's input from here on, so no wait names it: a face carried over
         // its joined links, or an engine's drop, leaves the wire placed past its pump.
-        self.site.facts().tell_wait(None);
+        self.site.facts().end_wait();
         // A deadline of the pump left behind would have each read's wait end at once while no
         // pump is stepped to move it on.
         self.read.due.pump.clear();
@@ -5902,9 +5900,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
         mut f: super::group::LendTx<'_, SinkOf<L>, C, GroupOf<L>>,
     ) -> bool {
         let lent = self.site.try_lend_under(key, |parts| {
-            // SAFETY: the send reaches the send part only as a shared borrow of the lend, which
-            // ends before it, and puts nothing into the parts.
-            let Some(group) = unsafe { parts.parts_mut() }.tx().group() else {
+            let Some(group) = parts.tx().group() else {
                 return false;
             };
             f.call(group);
@@ -5918,8 +5914,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
         key: PlaceKey<'_>,
         mut f: super::group::LendTx<'_, SinkOf<L>, C, GroupOf<L>>,
     ) -> bool {
-        // SAFETY: as in `Self::try_tx`: the hold reaches the send part shared, for this call alone.
-        let Some(mut send) = (unsafe { self.site.hold_send_under(key) }) else {
+        let Some(mut send) = self.site.hold_send_under(key) else {
             return false;
         };
         let Some(group) = send.tx().and_then(|tx| tx.group()) else {
@@ -5939,17 +5934,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         &'h self,
         key: PlaceKey<'h>,
     ) -> Option<GroupRowHold<'h, L, C, Abi>> {
-        // SAFETY: the hold reaches the group's send part only shared, through
-        // `GroupRowHold::tx`, and puts nothing into the parts.
-        let send = unsafe { self.site.hold_send_under(key) }?;
+        let send = self.site.hold_send_under(key)?;
         Some(GroupRowHold::of(send))
     }
 
     /// [`Self::group_place`] by a try of the place, which waits for nothing: `None` too while
     /// another holder has it.
     fn try_group_place<'h>(&'h self, key: PlaceKey<'h>) -> Option<GroupRowHold<'h, L, C, Abi>> {
-        // SAFETY: as [`Self::group_place`]'s.
-        match unsafe { self.site.try_hold_send_under(key) } {
+        match self.site.try_hold_send_under(key) {
             Lend::Lent(send) => Some(GroupRowHold::of(send)),
             Lend::Empty | Lend::Held => None,
         }
@@ -5966,10 +5958,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         tx: GroupTxOf<L, C>,
         seated: impl FnOnce(&GroupTxOf<L, C>),
     ) {
-        let carried = OnThisThread(tx);
         self.site.fill_under(key, move || {
-            seated(&carried.0);
-            FaceHeld::gather(move || DirectParts::group(carried.get()))
+            seated(&tx);
+            DirectParts::group(tx)
         });
     }
 
@@ -6141,15 +6132,15 @@ unsafe impl Sync for ReadHalf {}
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
     /// `f` on the actions of the face's link, the send place waited for, what the lend left owed
     /// on the link told to the place as it lets go; `None` while the place holds no link.
-    pub(super) fn lend_actions<U: Send>(
+    pub(super) fn lend_actions<U>(
         &self,
-        f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U + Send,
+        f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U,
     ) -> Option<U> {
         let site = &self.site;
-        site.lend(|held| {
+        site.lend(|parts| {
             let mark = site.facts().write_mark();
-            let lent = held.lend(|parts| parts.tx.wire().map(|wire| f(&wire.actions)));
-            site.tell_written(mark, held);
+            let lent = parts.tx.wire().map(|wire| f(&wire.actions));
+            site.tell_written(mark, parts);
             lent
         })
         .flatten()
@@ -6173,7 +6164,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// holds no group's send part, before the group's first join is seated.
     pub(super) fn relay_to_group(&self, send: &wz_session_core::owned_send::OwnedSend) -> bool {
         self.site
-            .lend(|held| held.lend(|parts| parts.tx.group().is_some_and(|group| group.relay(send))))
+            .lend(|parts| parts.tx.group().is_some_and(|group| group.relay(send)))
             .unwrap_or(false)
     }
 }
@@ -6184,15 +6175,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
     /// [`Self::lend_actions`] that waits for nothing: [`Lend::Held`] while another holder has the
     /// place, [`Lend::Empty`] while it holds no link.
-    pub(super) fn try_lend_actions<U: Send>(
+    pub(super) fn try_lend_actions<U>(
         &self,
-        f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U + Send,
+        f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U,
     ) -> Lend<U> {
         let site = &self.site;
-        let lent = site.try_lend(|held| {
+        let lent = site.try_lend(|parts| {
             let mark = site.facts().write_mark();
-            let lent = held.lend(|parts| parts.tx.wire().map(|wire| f(&wire.actions)));
-            site.tell_written(mark, held);
+            let lent = parts.tx.wire().map(|wire| f(&wire.actions));
+            site.tell_written(mark, parts);
             lent
         });
         match lent {
@@ -10731,8 +10722,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key = PlaceKey::under(&core.0);
         #[cfg(not(wz_one_lock))]
         let key = PlaceKey::unlocked();
-        let due = face.site.try_lend_under(key, |held| {
-            held.lend(|parts| parts.link().and_then(|link| link.step_due_ms()))
+        let due = face.site.try_lend_under(key, |parts| {
+            parts.link().and_then(|link| link.step_due_ms())
         });
         matches!(due, Lend::Lent(Some(0)))
     }
@@ -12724,7 +12715,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *awaits = (us > 0).then_some(us);
             return Some(IdleWait::None);
         }
-        let wait = held.0.idle_wait(room, dues, lent, most_us);
+        // The faces' half off their rows, the session's record read for the rest.
+        let faces = wz_runtime_coop::faces::face_waits(room, self.face_entries(lent));
+        let wait = held.0.idle_wait(faces, dues, lent, most_us);
         // A wait on one group's input, with the session's wake beside it or not, is made in the
         // group's receive, one system call a datagram and no turn of the session between them.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
@@ -12818,6 +12811,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         own.room.put_back(gathered);
         Ok(wz_runtime_coop::session_drive::wait_ms(us))
+    }
+
+    /// What each face the read may turn gives its wait, read off its row with nothing of the
+    /// session held (`row_wait`), a face whose row is `lent` to another read's step passed over.
+    #[inline(always)]
+    fn face_entries<'s>(
+        &'s self,
+        lent: impl RowsLent + 's,
+    ) -> impl Iterator<Item = wz_runtime_coop::faces::FaceEntry> + 's {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let faces = self.direct.walked();
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let faces = core::iter::once(self.direct.dial());
+        faces
+            .filter(move |face| !lent.holds(face.at()))
+            .filter_map(|face| wz_runtime_coop::faces::row_wait(face, face.at()))
     }
 
     /// Whether a face the read may turn holds input its link already took from its stack, as the
@@ -13283,16 +13292,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(face) = self.direct.get(at) else {
             return Lend::Empty;
         };
-        let step = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
+        let step = |actions: &LinkHandle<C, SinkOf<L>>| {
             self.passes_over(at, None, || false) || self.tell_owed_for(slot, at, actions)
-        });
+        };
         if wait {
-            return match face.lend_actions(move |actions| OnThisThread(step.get()(actions))) {
+            return match face.lend_actions(step) {
                 Some(_) => Lend::Lent(()),
                 None => Lend::Empty,
             };
         }
-        match face.try_lend_actions(move |actions| OnThisThread(step.get()(actions))) {
+        match face.try_lend_actions(step) {
             Lend::Lent(_) => Lend::Lent(()),
             Lend::Empty => Lend::Empty,
             Lend::Held => Lend::Held,
@@ -13352,7 +13361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(face) = self.direct.get(at) else {
                 continue;
             };
-            let write = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
+            let write = |actions: &LinkHandle<C, SinkOf<L>>| {
                 if self.passes_over(at, None, || false) {
                     return;
                 }
@@ -13360,8 +13369,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if core.tell_owed(at, None, &reach, whole).whole_refused {
                     slot.note_refused_whole();
                 }
-            });
-            match face.try_lend_actions(move |actions| write.get()(actions)) {
+            };
+            match face.try_lend_actions(write) {
                 Lend::Held => {
                     waits.set(at);
                 }
@@ -13499,11 +13508,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_place_waits))]
         let mut turn = self.place_turn();
         let (key, session) = turn.split();
-        // SAFETY: no handle on a cell of the link leaves the parts or comes into them: each answer
-        // reaches the send part only as the link's actions, a borrow of the hold that ends before
-        // it.
         #[cfg(wz_place_waits)]
-        let mut send = match unsafe { face.site.try_hold_send_under(key) } {
+        let mut send = match face.site.try_hold_send_under(key) {
             Lend::Lent(send) => Some(send),
             Lend::Empty => None,
             Lend::Held => {
@@ -13511,9 +13517,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return false;
             }
         };
-        // SAFETY: as above.
         #[cfg(not(wz_place_waits))]
-        let mut send = unsafe { face.site.hold_send_under(key) };
+        let mut send = face.site.hold_send_under(key);
         // Taken with the place held and before its rows are read: a Final left in one after this
         // marks the face again, and one this send leaves is marked again below.
         let rows = self.answers_owed.take_row(&face.owes);
@@ -14341,14 +14346,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The place held no parts from the drop of the last link; the link's go in whole, as the
         // parts' making takes it, the parts made where the place keeps them, and what was left to
         // the last link is let go of (`SitePlacing::fill`).
-        let carried = OnThisThread(PartsMade {
+        let made = PartsMade {
             session,
             facts,
             placed: PlacedActions::of(face, link_cell),
             #[cfg(feature = "threads")]
             reader: self.link_reader(face.at()),
-        });
-        let make = move || FaceHeld::gather(move || DirectParts::holding(carried.get()));
+        };
+        let make = move || DirectParts::holding(made);
         #[cfg(wz_place_waits)]
         placing.fill(make);
         #[cfg(not(wz_place_waits))]
@@ -14783,9 +14788,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
         let face = self.direct.get(at)?;
-        // SAFETY: no handle on a cell of the link leaves the parts or comes into them: the lap
-        // reaches the send part only as `LinkTx`, a shared borrow of the hold that ends before it.
-        let mut send = unsafe { face.site.hold_send() };
+        let mut send = face.site.hold_send();
         let wire = send
             .as_mut()
             .and_then(|send| send.tx())
@@ -15080,14 +15083,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass: PlanPass<'_>,
         wait: bool,
     ) -> LegWrite {
-        // SAFETY: the leg reaches the send part only as the link's actions or the group's send
-        // part, a borrow of the hold that ends before it, and what it sends is the plan's.
         let held = if wait {
             #[cfg(test)]
             self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
-            unsafe { face.site.hold_send() }.map_or(Lend::Empty, Lend::Lent)
+            face.site.hold_send().map_or(Lend::Empty, Lend::Lent)
         } else {
-            unsafe { face.site.try_hold_send() }
+            face.site.try_hold_send()
         };
         let mut send = match held {
             Lend::Held => return LegWrite::Held,
@@ -15661,9 +15662,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Result<Option<Result<usize, FanoutError>>, bool> {
-        // SAFETY: no handle on a cell of the link leaves the parts or comes into them: `leg`
-        // reaches the send part only as `LinkTx`, a shared borrow of the hold that ends before it.
-        let Some(mut send) = (unsafe { self.leg_place_of(face, at, droppable) })? else {
+        let Some(mut send) = self.leg_place_of(face, at, droppable)? else {
             return Ok(None);
         };
         // Read with the place held: a link given the place since the take is not the one it found.
@@ -15690,14 +15689,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`SiteFacts`), as zenoh-pico's read takes no transmit lock to look at its transport, so a
     /// place found held is a transmit lock found taken. `Ok(None)` while the place holds no parts;
     /// `Err` where the leg is dropped on this row, with whether the caller is told.
-    ///
-    /// # Safety
-    ///
-    /// As `FaceSite::hold_send`.
     // Out of line: every leg of a put takes its row's place through this one body.
     #[cfg(any(wz_face_places, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
     #[inline(never)]
-    unsafe fn leg_place_of<'f>(
+    fn leg_place_of<'f>(
         &self,
         row: &'f DirectFace<L, C, Abi>,
         at: usize,
@@ -15708,8 +15703,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "push")]
         if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
             loop {
-                // SAFETY: the caller's.
-                match unsafe { row.site.try_hold_send() } {
+                match row.site.try_hold_send() {
                     Lend::Lent(send) => return Ok(Some(send)),
                     Lend::Empty => return Ok(None),
                     Lend::Held => {}
@@ -15723,8 +15717,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(feature = "push"))]
         let _ = (at, droppable);
-        // SAFETY: the caller's.
-        Ok(unsafe { row.site.hold_send() })
+        Ok(row.site.hold_send())
     }
 
     /// The groups' legs of a publish `put` where each face's leg is sent apart
@@ -15810,9 +15803,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &GroupPut<'_>,
         droppable: bool,
     ) -> Option<GroupsSent> {
-        // SAFETY: the leg reaches the send part only as a shared borrow of the hold, which ends
-        // before it, and puts nothing into the parts.
-        let mut send = match unsafe { self.leg_place_of(row, at, droppable) } {
+        let mut send = match self.leg_place_of(row, at, droppable) {
             Ok(send) => send?,
             Err(told) => return Some(GroupsSent::row(self.dropped_on_face(told), false)),
         };
@@ -15867,9 +15858,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if reached.is_some_and(|reached| !reached.contains(at)) {
                 continue;
             }
-            // SAFETY: the leg reaches the send part only as a shared borrow of the hold, which ends
-            // before it, and puts nothing into the parts.
-            let Some(mut send) = (unsafe { row.site.hold_send() }) else {
+            let Some(mut send) = row.site.hold_send() else {
                 #[cfg(wz_write_reports)]
                 Self::note_group(put, at, None);
                 continue;
@@ -16016,9 +16005,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = skip;
         let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
         let lent = row.site.try_lend_under(PlaceKey::under(core), |parts| {
-            // SAFETY: the publish reaches the send part only as a shared borrow of the lend,
-            // which ends before it, and puts nothing into the parts.
-            let group = unsafe { parts.parts_mut() }.tx().group()?;
+            let group = parts.tx().group()?;
             #[cfg(test)]
             self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
             Some(group.publish(&put))
@@ -16087,11 +16074,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(not(any(feature = "listen", feature = "group")), not(wz_one_lock)))]
     #[inline(never)]
     fn hold_dial(&self) -> Option<DialHeld<'_, L, C, Abi>> {
-        // SAFETY: an operation reaches the link's send part only as `LinkTx`, a shared borrow of
-        // the hold that ends before it (`DialHeld::parts`), and what it sends is made of the
-        // session's state: no handle on a cell of the link leaves the parts and none comes into
-        // them.
-        let mut send = unsafe { self.direct.dial().site.hold_send() };
+        let mut send = self.direct.dial().site.hold_send();
         // Found here, once, so an operation's body reads the wire and walks no hold.
         let wire = send
             .as_mut()
@@ -16210,9 +16193,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 // The dial role's face is at the first place.
-                // SAFETY: as in `Self::hold_dial`: `send` reaches the send part only as `LinkTx`.
-                let mut held = match unsafe { self.leg_place_of(face, 0, droppable && first_pass) }
-                {
+                let mut held = match self.leg_place_of(face, 0, droppable && first_pass) {
                     Ok(Some(held)) => held,
                     Ok(None) => return Ok(0),
                     Err(told) => return dropped.take().map_or(Ok(0), |dropped| dropped(told)),
@@ -16243,8 +16224,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn on_dial<U>(&self, put: impl FnOnce(LinkTxOf<'_, C, L>) -> U) -> (U, bool) {
         use wz_session_core::session_actions::RoomAsk;
 
-        // SAFETY: as in `Self::hold_dial`: `put` reaches the send part only as `LinkTx`.
-        let mut held = unsafe { self.direct.dial().site.hold_send() };
+        let mut held = self.direct.dial().site.hold_send();
         let tx = FaceTx {
             wire: held
                 .as_mut()
@@ -17222,8 +17202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn holding_the_dial_send_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         let face = self.direct.dial();
-        // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
-        let send = unsafe { face.site.hold_send() }?;
+        let send = face.site.hold_send()?;
         #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&face.put_holds);
         // A wait on the place this thread holds would never end: `held` runs barred from a wait
@@ -17254,8 +17233,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         held: impl FnOnce() -> U,
     ) -> Option<U> {
-        // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
-        let send = unsafe { self.direct.dial().site.hold_send() }?;
+        let send = self.direct.dial().site.hold_send()?;
         let answer = {
             let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
             held()
@@ -17287,8 +17265,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: impl FnOnce() -> U,
     ) -> Option<U> {
         let face = self.direct.get(at)?;
-        // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
-        let send = unsafe { face.site.hold_send() }?;
+        let send = face.site.hold_send()?;
         #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&face.put_holds);
         // A wait on the place this thread holds would never end: `held` runs barred from a wait
@@ -17323,8 +17300,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: impl FnOnce() -> U,
     ) -> Option<U> {
         let face = self.direct.get(at)?;
-        // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
-        let send = unsafe { face.site.hold_send() }?;
+        let send = face.site.hold_send()?;
         let answer = {
             let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
             held()
@@ -17350,8 +17326,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn holding_the_group_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         let (_, row) = self.direct.group_rows().next()?;
-        // SAFETY: the hold lends nothing of the group's send part: no handle on a cell is made.
-        let send = unsafe { row.site.hold_send() }?;
+        let send = row.site.hold_send()?;
         #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&row.put_holds);
         let answer = held();
@@ -17378,8 +17353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: impl FnOnce() -> U,
     ) -> Option<U> {
         let (_, row) = self.direct.group_rows().next()?;
-        // SAFETY: the hold lends nothing of the group's send part: no handle on a cell is made.
-        let send = unsafe { row.site.hold_send() }?;
+        let send = row.site.hold_send()?;
         let answer = held();
         drop(send);
         Some(answer)
@@ -17484,9 +17458,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         for (_, row) in self.direct.group_rows() {
             let turn = self.place_turn();
-            // SAFETY: the hold lends nothing of the group's send part past this call: no handle on
-            // a cell is made.
-            let mut send = unsafe { row.site.hold_send_under(turn.key()) };
+            let mut send = row.site.hold_send_under(turn.key());
             let tx = send.as_mut().and_then(|send| send.tx());
             if let Some(group) = tx.and_then(|tx| tx.group()) {
                 for _ in 0..count {

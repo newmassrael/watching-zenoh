@@ -25,7 +25,9 @@ use crate::keyexpr::DeclaredKeyexpr;
 use crate::link_slots::zext_link_set_t;
 #[cfg(feature = "keyexpr-on-links")]
 use crate::result::Z_EINVAL;
-use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
+#[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
+use crate::result::Z_ERR_NULL;
+use crate::result::{ZResult, Z_OK};
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_SESSION_CLOSED};
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
@@ -95,14 +97,18 @@ unsafe impl SizedOut for zext_matching_links_t {
 /// # Safety
 /// `out` must be null or a struct of `struct_size` writable bytes.
 #[cfg(feature = "matching-links")]
-unsafe fn matching_links(filter: Option<FilterOn<'_>>, out: *mut zext_matching_links_t) -> ZResult {
+unsafe fn matching_links(
+    filter: Result<FilterOn<'_>, ZResult>,
+    out: *mut zext_matching_links_t,
+) -> ZResult {
     // SAFETY: the caller's.
     let out = match unsafe { Out::of(out) } {
         Ok(out) => out,
         Err(code) => return code,
     };
-    let Some(filter) = filter else {
-        return Z_ERR_NULL;
+    let filter = match filter {
+        Ok(filter) => filter,
+        Err(code) => return code,
     };
     match read_of(filter.engine, || filter.links()) {
         Ok(links) => {
@@ -147,7 +153,9 @@ pub unsafe extern "C" fn zext_publisher_get_matching_links(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        unsafe { matching_links(crate::pubsub::publisher_filter(publisher), out) }
+        unsafe {
+            crate::pubsub::with_publisher_filter(publisher, |filter| matching_links(filter, out))
+        }
     })
 }
 
@@ -166,7 +174,9 @@ pub unsafe extern "C" fn zext_querier_get_matching_links(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        unsafe { matching_links(crate::querier::querier_filter(querier), out) }
+        unsafe {
+            crate::querier::with_querier_filter(querier, |filter| matching_links(filter, out))
+        }
     })
 }
 
@@ -215,42 +225,35 @@ enum SetHolder<'a> {
     Filter(FilterOn<'a>),
 }
 
-#[cfg(feature = "link-set-reads")]
-impl SetHolder<'_> {
-    fn engine(&self) -> &EngineHold {
-        match self {
-            Self::Row(handle) => handle.engine(),
-            Self::Filter(filter) => filter.engine,
-        }
-    }
-
-    fn link_set(&self) -> Option<LinkRestriction> {
-        match self {
-            Self::Row(handle) => wz_capi_port::SessionApi::entity_link_set(
-                EngineHold::as_ref(handle.engine()),
-                handle.row(),
-            ),
-            Self::Filter(filter) => filter.link_set(),
-        }
-    }
-}
-
 /// The body of every `zext_*_link_set` door: `out` judged first, then the entity, then the
 /// engine's answer.
 ///
 /// # Safety
 /// `out` must be null or a struct of `struct_size` writable bytes.
 #[cfg(feature = "link-set-reads")]
-unsafe fn entity_links(holder: Option<SetHolder<'_>>, out: *mut zext_entity_links_t) -> ZResult {
+unsafe fn entity_links(
+    holder: Result<SetHolder<'_>, ZResult>,
+    out: *mut zext_entity_links_t,
+) -> ZResult {
     // SAFETY: the caller's.
     let out = match unsafe { Out::of(out) } {
         Ok(out) => out,
         Err(code) => return code,
     };
-    let Some(holder) = holder else {
-        return Z_ERR_NULL;
+    let read = match holder {
+        Err(code) => return code,
+        Ok(SetHolder::Row(handle)) => {
+            // A session gone is one closed before it.
+            let Some(engine) = handle.engine() else {
+                return Z_ERR_SESSION_CLOSED;
+            };
+            read_of(&engine, || {
+                wz_capi_port::SessionApi::entity_link_set(EngineHold::as_ref(&engine), handle.row())
+            })
+        }
+        Ok(SetHolder::Filter(filter)) => read_of(filter.engine, || filter.link_set()),
     };
-    match read_of(holder.engine(), || holder.link_set()) {
+    match read {
         Ok(links) => put_links(&out, links),
         Err(code) => code,
     }
@@ -315,9 +318,11 @@ pub unsafe extern "C" fn zext_keyexpr_get_link_set(
 /// # Safety
 /// `block` is null or a live block of such an entity.
 #[cfg(feature = "link-set-reads")]
-unsafe fn row_holder<'a>(block: *const core::ffi::c_void) -> Option<SetHolder<'a>> {
+unsafe fn row_holder<'a>(block: *const core::ffi::c_void) -> Result<SetHolder<'a>, ZResult> {
     // SAFETY: the caller's.
-    unsafe { entity_of(block) }.map(SetHolder::Row)
+    unsafe { entity_of(block) }
+        .map(SetHolder::Row)
+        .ok_or(Z_ERR_NULL)
 }
 
 /// The set of links a publisher was declared on (`zext_declare_publisher`'s `links`), which every
@@ -341,10 +346,9 @@ pub unsafe extern "C" fn zext_publisher_get_link_set(
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
         unsafe {
-            entity_links(
-                crate::pubsub::publisher_filter(publisher).map(SetHolder::Filter),
-                out,
-            )
+            crate::pubsub::with_publisher_filter(publisher, |filter| {
+                entity_links(filter.map(SetHolder::Filter), out)
+            })
         }
     })
 }
@@ -401,10 +405,9 @@ pub unsafe extern "C" fn zext_querier_get_link_set(
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
         unsafe {
-            entity_links(
-                crate::querier::querier_filter(querier).map(SetHolder::Filter),
-                out,
-            )
+            crate::querier::with_querier_filter(querier, |filter| {
+                entity_links(filter.map(SetHolder::Filter), out)
+            })
         }
     })
 }
@@ -430,7 +433,7 @@ pub unsafe extern "C" fn zext_liveliness_token_get_link_set(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::result::Z_EINVAL;
+    use crate::result::{Z_EINVAL, Z_ERR_NULL};
     use crate::sized::a_short_struct_is_refused_untouched;
 
     /// A struct of no publisher or querier is refused `Z_ERR_NULL` and left as it was, and one

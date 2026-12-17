@@ -1,0 +1,10 @@
+title = "W2 (a)2A: the faces' half of the wait gathered off the rows"
+design = "docs/design/read-life-by-events.md"
+section = "5.1"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+estimate = [-150, 150]
+after = ["l3-W2-a1"]
+deletes = ["LinkSupervisor::idle_wait's walk of the faces' wires", "LinkSupervisor::idle_wait's own_loop branch"]

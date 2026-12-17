@@ -619,7 +619,7 @@ mod tests {
         use wz_session_core::row_pool::PeerSlot;
         let crate::image::Taken { state, engine } = crate::image::take::<
             OwnState<(), wz_capi_port::PortCallbacks>,
-            (),
+            crate::image::NoChildren,
         >(&crate::arena::AllocatorMemory)
         .expect("the test allocator answers");
         let limits = SessionLimits::BUILD;

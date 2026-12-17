@@ -24,7 +24,7 @@ use std::rc::Rc;
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource};
 
 use crate::executor::{yield_now, Refusals};
-use crate::kept::Kept;
+use crate::kept::{Kept, KeptHold};
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimePlace, RuntimeRows};
 use core::ptr::NonNull;
 use wz_runtime_core::error::SpawnRefusal;
@@ -890,9 +890,11 @@ fn a_runtime_that_hosts_no_task_holds_no_cell_and_refuses_a_spawn() {
     let memory = NonNull::from(std::boxed::Box::leak(std::boxed::Box::new(Kept::new(
         taskless_given_back,
     ))));
+    // SAFETY: the memory's count of one holder, made just above, is the test's, handed over once.
+    let hold = unsafe { KeptHold::of(memory) };
     // SAFETY: the span is the layout's bytes, used by nothing else while a count of its memory is
-    // held; the memory's count is live until it is given back below.
-    let place = unsafe { RuntimePlace::new(span, layout.size(), memory) };
+    // held.
+    let place = unsafe { RuntimePlace::new(span, layout.size(), hold.clone()) };
     let (runtime, local) = CoopRuntime::placed(Hand(&NOW), rows, place).expect("the span fits");
     assert_eq!(
         local
@@ -918,8 +920,8 @@ fn a_runtime_that_hosts_no_task_holds_no_cell_and_refuses_a_spawn() {
     );
     drop(local);
     drop(runtime);
-    // SAFETY: the memory's own holder lets go of its count, once.
-    unsafe { Kept::release(memory) };
+    // The memory's own holder lets go of its count.
+    drop(hold);
     assert_eq!(
         TASKLESS_GIVEN_BACK.load(Ordering::SeqCst),
         1,

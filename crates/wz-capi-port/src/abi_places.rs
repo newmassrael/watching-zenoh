@@ -165,6 +165,46 @@ pub trait AbiPlaces: Sized + Send + Sync + 'static {
     /// The same tables where the session's tables take their memory on use: counted by the
     /// session's `rows`, nothing taken until a place is.
     fn counted(rows: &KindRows) -> Self;
+
+    /// The next object of these places that still stands, whether its owner still holds it or
+    /// only what its owner lent it to does, taken out of their hands, or `None` once there is
+    /// none: what the engine's last holder retires, one at a time under the session's lock and
+    /// each retired with the lock let go of, before the engine's value goes (invariant I12 of
+    /// docs/design/own-kernel.md). An owner that holds its session weakly finds the engine gone
+    /// from then on and reaches nothing of the place. None for places that hold no owned object.
+    fn take_orphan(&mut self, _: ()) -> Option<Orphan> {
+        None
+    }
+}
+
+/// An object of an ABI's places whose owner still held it as its engine's last holder let go,
+/// taken out of its owner's hands ([`AbiPlaces::take_orphan`]): retired once, by the body its
+/// owner's release runs, with the engine whole.
+#[must_use = "an orphan taken out of its places is retired, or it stays in them for ever"]
+pub struct Orphan {
+    at: core::ptr::NonNull<u8>,
+    retire: unsafe fn(core::ptr::NonNull<u8>),
+}
+
+impl Orphan {
+    /// The object at `at`, retired by `retire`.
+    ///
+    /// # Safety
+    /// `retire` run on `at` once, with no lock of the session held and its engine whole, lets go
+    /// of the object as its owner's release would; nothing else lets go of it after.
+    pub const unsafe fn new(
+        at: core::ptr::NonNull<u8>,
+        retire: unsafe fn(core::ptr::NonNull<u8>),
+    ) -> Self {
+        Self { at, retire }
+    }
+
+    /// Retire the object, as its owner's release would. Run with no lock of the session held and
+    /// its engine whole: by the engine's last holder, before the engine's value goes.
+    pub fn retire(self) {
+        // SAFETY: as `Self::new` states, run once, here.
+        unsafe { (self.retire)(self.at) }
+    }
 }
 
 /// The places of an ABI that keeps none of its own: no row, no field, no code.
@@ -186,6 +226,27 @@ impl AbiPlaces for NoPlaces {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the orphan of the test retires: it counts each retirement of the object it is handed.
+    unsafe fn count_retired(at: core::ptr::NonNull<u8>) {
+        // SAFETY: the test's object is a live `Cell<usize>` it hands as its orphan.
+        let retired = unsafe { at.cast::<core::cell::Cell<usize>>().as_ref() };
+        retired.set(retired.get() + 1);
+    }
+
+    /// An orphan is retired once, by the body it was made with, on the object it was made of; and
+    /// places that keep no owned object have none to hand. Turned red by an orphan whose retire runs
+    /// another body or none, or by places of no object that hand one.
+    #[test]
+    fn an_orphan_is_retired_once_by_its_owners_body() {
+        let retired = core::cell::Cell::new(0_usize);
+        // SAFETY: the object is the cell above, which stands for the test, and retired once below.
+        let orphan =
+            unsafe { Orphan::new(core::ptr::NonNull::from(&retired).cast(), count_retired) };
+        orphan.retire();
+        assert_eq!(retired.get(), 1);
+        assert!(NoPlaces.take_orphan(()).is_none());
+    }
 
     /// A row for the session holds one place, and a row of a kind as many as the session keeps rows
     /// of that kind, read at the kind's own place; a row of no bytes holds none, whatever counts
