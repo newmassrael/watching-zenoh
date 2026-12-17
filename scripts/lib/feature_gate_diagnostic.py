@@ -451,6 +451,15 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "gates one variant of the public `Scheme`, its element and its match arms, which "
             "the census re-derives every run"
         ),
+        # `link-dtls` gates the variants `endpoint::Scheme::Dtls`, `link::LinkKind::Dtls` and
+        # `link::InterceptorLink::Dtls` of enums every build has, their elements of the lists of
+        # each and their match arms (`endpoint.rs`, `link.rs`); the row count beside them is a
+        # `cfg!`. A variant is no item with a path of its own, and one that goes is an E0599.
+        "link-dtls": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "gates one variant each of the public `Scheme`, `LinkKind` and `InterceptorLink`, "
+            "their elements and their match arms, which the census re-derives every run"
+        ),
         # `group-role` gates the variant `link_life::LinkRole::Group` of an enum every build has,
         # its match arms, the private `UnicastLink::dropped` and the statements and parameter of
         # `lost` that reach it (`link_life.rs`), and the `link.dropped` transition of the
@@ -537,6 +546,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-dial-in-flight",
             "carries-dial-address-reader",
             "carries-interest-future",
+            "carries-switch-doors",
             # `carries-interest-answer` LEFT this list for `DEFERRED` as `compound-cfg`: what a
             # link's read keeps owed of its peer's Interests while an answer is under way exists
             # only where the policy can turn a link's answer on, and the methods the engine keeps
