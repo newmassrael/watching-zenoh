@@ -1765,13 +1765,27 @@ measured = ["pico-api-coop-nostd=-4935", "pico-client-coop-nostd=+0"]
 id = "pp-F5"
 title = "the look and the wait of many faces"
 design = "docs/size/steps/peer-proportion.md"
-section = "9.8"
-status = "not-started"
+section = "9.9"
+status = "folded"
+into = ["l3-W1"]
 families = ["read-turn"]
 cases = ["pico-peer-coop"]
 owner = "sz-get"
 estimate = [0, 3000]
 after = ["rem-P7"]
+
+[[step]]
+id = "l3-W1"
+title = "one standing wait set: each row writes its entry, the read waits with nothing held"
+design = "docs/size/steps/peer-proportion.md"
+section = "9.9"
+status = "not-started"
+families = ["read-turn"]
+cases = ["*"]
+owner = "l3-readturn"
+# l3-W1 to l3-W3 together: the gathering goes in the first, the look's split may span the next two.
+estimate = [900, 5300]
+deletes = ["link_wait", "LinkSupervisor::idle_wait", "LinkSupervisor::seen", "tell_found", "WaitRoom", "Session::look", "SessionState::look", "carry_look"]
 
 [[step]]
 id = "irb-R1"
@@ -3053,7 +3067,8 @@ cases = ["pico-api-coop-nostd"]
 owner = "unowned"
 estimate = [5000, 7500]
 deletes = ["SessionState::look", "DirectFace::begin_look", "DirectFace::step_look", "LinkTurn"]
-after = ["WW-E"]
+# l3-W1 folds the look first, in the read-turn lane that owns it; this step finds it gone.
+after = ["WW-E", "l3-W1"]
 
 [[step]]
 id = "WW-R2"
@@ -3338,6 +3353,10 @@ about = "cfg-L1: one session config the runtime holds, each link borrowing it"
 [[document]]
 path = "docs/size/steps/panic-report-parts.md"
 about = "a panic's report written as its parts, with no buffer and no formatting state"
+
+[[document]]
+path = "docs/size/steps/peer-one-form.md"
+about = "The peer and the client in one form: one body for each duty, the client a table of one face"
 
 [[document]]
 path = "docs/size/steps/peer-proportion.md"

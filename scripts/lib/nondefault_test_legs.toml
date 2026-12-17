@@ -6410,6 +6410,14 @@
 "wz-runtime-coop:faces::tests:::233372a0 listen-in-background" = ""
 "wz-runtime-coop:faces::tests:::233372a0 session-unicast" = ""
 
+# The unicast faces of a node that also joins a group and takes links off its ports, without the
+# link admission (`group`, `listen`): the crossing links its session is told to tie by zid.
+"wz-runtime-coop:faces::tests:::4444886b" = "wz-runtime-coop|hook|faces::tests::|"
+"wz-runtime-coop:faces::tests:::4444886b alloc" = ""
+"wz-runtime-coop:faces::tests:::4444886b group" = ""
+"wz-runtime-coop:faces::tests:::4444886b listen" = ""
+"wz-runtime-coop:faces::tests:::4444886b session-unicast" = ""
+
 # The link admission on the unicast faces (`link-admission`): a crossing link beside one that is up
 # is refused and the up one kept, and one in its handshake ends no link that came up.
 "wz-runtime-coop:faces::tests::a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept:8cd72ffe" = "wz-runtime-coop|hook|faces::tests::a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept|"

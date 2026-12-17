@@ -374,11 +374,13 @@ pub trait Storage: 'static {
     /// Where the peer's side of a table of this policy composes a key it cannot lend while it
     /// delivers one of the peer's messages (a mapping's literal with the message's suffix after
     /// it, or a literal of the session's own space): the delivering call's own buffer on the
-    /// growable and the static policy, and on the lent one a row lent at open
-    /// ([`ComposeRow`](crate::wireexpr_resolve::ComposeRow)), so composing a key takes no
-    /// memory after it.
+    /// growable and the static policy; a row inline in the table where the tables keep what the
+    /// peer writes inline ([`ComposeInline`](crate::wireexpr_resolve::ComposeInline)); and where
+    /// the session keeps it in its pools, the session's one row, kept with their directory
+    /// (`wireexpr_resolve::SessionRoom`), so a face holds no room of its own. Composing a key
+    /// takes no memory after the open on every bounded policy.
     #[cfg(feature = "storage-profile")]
-    type Compose: crate::wireexpr_resolve::ComposeRoom;
+    type Compose: crate::wireexpr_resolve::ComposeRoom<Self::Keys>;
 }
 
 /// When a table of a [`Storage`] policy takes the memory its rows lie in ([`Storage::TAKEN`]): a
@@ -1186,8 +1188,10 @@ impl Storage for Lent {
         crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
-    #[cfg(feature = "storage-profile")]
-    type Compose = crate::wireexpr_resolve::ComposeRow;
+    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+    type Compose = crate::wireexpr_resolve::ComposeInSession;
+    #[cfg(all(feature = "storage-profile", not(feature = "peer-row-pools")))]
+    type Compose = crate::wireexpr_resolve::ComposeInline;
 
     #[inline(always)]
     fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
@@ -1208,7 +1212,8 @@ impl Storage for Lent {
 /// the region's [`KeyArena`](crate::key_arena::KeyArena), as [`Lent`]'s does in the arena's. A table
 /// a peer writes keeps its rows inline at its build capacity, as the static policy's do: the
 /// region holds one face, so there is no pool to share. A key composed while a peer's message is
-/// delivered is composed in a row inline in the table (`wireexpr_resolve::ComposeInline`).
+/// delivered is composed in a row inline in the table, the session's one as the region holds one
+/// face ([`ComposeInline`](crate::wireexpr_resolve::ComposeInline)).
 pub struct Region;
 
 impl Storage for Region {
@@ -1440,8 +1445,8 @@ unsafe impl ZeroSeqs for OnUse {}
 unsafe impl ZeroTables for Region {}
 // SAFETY: with `peer-row-pools` its ids and its aliases are each a `PooledIdMap` and its pooled
 // sequences `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`);
-// without it, as `Region`'s. Its key handle, its epoch as `Region`'s; its room to compose in a
-// `ComposeRow` lent no row (`ZeroEmpty`).
+// without it, as `Region`'s. Its key handle and its epoch as `Region`'s; its room to compose in
+// a `ComposeInSession`, of no bytes, with the pools, and without them a `ComposeInline`.
 unsafe impl ZeroTables for Lent {}
 
 /// The policy this build's features choose, and the default of every container's
@@ -7729,16 +7734,25 @@ mod tests {
         assert_eq!(Span::default().room(), 0);
     }
 
-    /// The region's room composes a key in the row it holds, and of all zero bytes holds none.
+    /// A room inline in a table composes a key in the row it holds, and of all zero bytes holds
+    /// none.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn an_inline_room_composes_in_its_own_row() {
         use crate::wireexpr_resolve::{ComposeInline, ComposeRoom};
         let mut room = zeroed::<ComposeInline>();
         // The trait ties the buffer to the frame's borrow, so each use takes it again.
-        assert_eq!(room.buffer(&mut ()).as_str(), "");
-        assert!(room.buffer(&mut ()).push_str("demo/key").is_ok());
-        assert_eq!(room.buffer(&mut ()).as_str(), "demo/key");
+        assert_eq!(
+            ComposeRoom::<()>::buffer(&mut room, &(), &mut ()).as_str(),
+            ""
+        );
+        assert!(ComposeRoom::<()>::buffer(&mut room, &(), &mut ())
+            .push_str("demo/key")
+            .is_ok());
+        assert_eq!(
+            ComposeRoom::<()>::buffer(&mut room, &(), &mut ()).as_str(),
+            "demo/key"
+        );
     }
 
     /// A set's column holds the span its description lent it, not a pointer nor its bound: a list's
