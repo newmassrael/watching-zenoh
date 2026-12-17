@@ -117,8 +117,9 @@ use wz_session_core::session_tables::own_key::{
 use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, InterestKind, InterestName,
-    KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused, Retracting,
-    RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle, WRITE_FILTERS_KEEP_PEERS,
+    KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused,
+    Retracting, RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle,
+    WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -137,9 +138,9 @@ use wz_capi_port::EntityRow;
 use wz_capi_port::FanoutError;
 use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_ROWS};
 use wz_capi_port::{
-    BatchStep, DeclareRefusal, Declared, EngineDeliveries, FilterId, FilterPlane, HoldRefused,
-    KeyAnchor, KeyHold, KeyView, MatchId, PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused,
-    SessionApi, SessionClosed, SessionDrive, StepRefused, TransmitHoldRefused, WireKey,
+    BatchStep, DeclareRefusal, Declared, EngineDeliveries, FilterId, FilterPlane, KeyAnchor,
+    KeyHold, KeyView, MatchId, PeerIdentity, ReadTaskStartRefused, ReadTaskStopRefused, SessionApi,
+    SessionClosed, SessionDrive, StepRefused, TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 use wz_platform::os::{self, Mutex, MutexGuard};
@@ -13085,7 +13086,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     where
         C: Clone,
     {
-        let gone = tables_mut(&mut self.app).let_go_of_keyexpr(row);
+        let gone = tables_mut(&mut self.app).let_go_of_keyexpr(row, KeyGoes::AsRuled);
         // The row went before the links are told: a send never finds the table borrowed.
         self.retract_keyexpr(gone, legs);
     }
@@ -22723,11 +22724,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[inline(always)]
-    fn retain_keyexpr(&self, row: KeyexprHandle) -> Result<(), HoldRefused> {
-        Session::retain_keyexpr(self, row)
-    }
-
-    #[inline(always)]
     fn declared_prefix(&self, row: KeyexprHandle, key: &str) -> Option<(ExprId, usize)> {
         Session::declared_prefix(self, row, key)
     }
@@ -24086,7 +24082,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             };
             if core.tell_keys(&told, legs) == 0 {
-                tables_mut(&mut core.app).undeclare_keyexpr(declared.handle);
+                tables_mut(&mut core.app).let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
                 return Err(Declined::ExceedsCapacity);
             }
             if declared.new {
@@ -24097,7 +24093,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // SAFETY: the hold just taken keeps the row standing, and the session's rows lie in its
             // region, in the span lent at its open, or in the rows their table took at its first
             // (`RowPolicy`), none of which moves while the session's state stands.
-            Ok(unsafe { KeyHold::taken(declared.id, declared.handle).placed_at(declared.count()) })
+            Ok(unsafe { KeyHold::taken(declared.id, declared.handle, declared.count()) })
         });
         let Some((held, refused_at_write)) = held else {
             return Err(Declined::Closed);
@@ -25206,26 +25202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         if let Some(mut core) = self.unreleased() {
-            let _ = tables_mut(&mut core.0.app).undeclare_keyexpr(row);
-        }
-    }
-
-    /// The session's [`wz_capi_port::KeyHolds::retain_keyexpr`].
-    #[inline(never)]
-    pub(crate) fn retain_keyexpr(&self, row: KeyexprHandle) -> Result<(), HoldRefused> {
-        let Some(mut core) = self.live() else {
-            return Err(HoldRefused::Gone);
-        };
-        // One more hold of the row in the session's one table set; nothing goes on the wire.
-        let tables = tables_mut(&mut core.0.app);
-        if tables.retain_keyexpr(row) {
-            #[cfg(test)]
-            self.takes.holds.fetch_add(1, Ordering::Relaxed);
-            Ok(())
-        } else if tables.keyexpr(row).is_some() {
-            Err(HoldRefused::Full)
-        } else {
-            Err(HoldRefused::Gone)
+            let _ = tables_mut(&mut core.0.app).let_go_of_keyexpr(row, KeyGoes::WithRow);
         }
     }
 

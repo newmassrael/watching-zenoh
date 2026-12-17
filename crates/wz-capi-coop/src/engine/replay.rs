@@ -3330,7 +3330,7 @@ mod tests {
     fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
         use wz_capi_port::{SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
-        use wz_session_core::session_tables::{KeyForm, Retraction};
+        use wz_session_core::session_tables::{KeyForm, KeyGoes, Retraction};
 
         with_placed_tables(|tables| {
             let declared = tables
@@ -3357,7 +3357,9 @@ mod tests {
                 .map_err(|refused| refused.why)
                 .expect("the subscriber is declared");
             assert_eq!(
-                tables.undeclare_keyexpr(declared.handle),
+                tables
+                    .let_go_of_keyexpr(declared.handle, KeyGoes::WithRow)
+                    .map(|gone| gone.id),
                 None,
                 "the subscriber holds the declaration"
             );
