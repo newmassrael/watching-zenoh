@@ -293,7 +293,6 @@ fuzz_target!(|data: &[u8]| {
         Feed(&DATAGRAMS),
         actions.clone(),
         entropy,
-        CoopTime::new(&runtime),
         config,
     ) else {
         panic!("the pump cell is free when an input begins");
