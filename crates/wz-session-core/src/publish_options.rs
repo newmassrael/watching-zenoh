@@ -1425,8 +1425,8 @@ mod plain_put_tests {
         assert_eq!(record.keyexpr, "demo/k");
         assert_eq!(record.kind, SampleKind::Put);
         assert_eq!(
-            record.payload.as_ptr(),
-            payload.as_ptr(),
+            record.payload.flat().map(<[u8]>::as_ptr),
+            Some(payload.as_ptr()),
             "the payload is lent"
         );
         assert!(record.payload_shared.is_none());

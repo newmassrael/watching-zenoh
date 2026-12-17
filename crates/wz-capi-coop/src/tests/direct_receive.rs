@@ -999,7 +999,7 @@ fn the_answer_to_a_sample_leaves_within_the_read_that_handed_it() {
                                 .publish_on_wire_all(
                                     "demo/pong",
                                     &WireKey::literal(),
-                                    sample.payload,
+                                    &sample.payload.to_vec(),
                                     &PublishOptions::put(),
                                 )
                                 .is_ok();

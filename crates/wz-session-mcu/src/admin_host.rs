@@ -372,11 +372,9 @@ pub fn host_connect_writes(
             &pattern,
             Locality::Any,
             BoxedSink::new(move |sample: &SampleRef<'_>| {
-                let body = match sample.kind {
-                    SampleKind::Put => ConfigWriteBody::Put(sample.payload),
-                    SampleKind::Del => ConfigWriteBody::Del,
-                };
-                control.apply(&zid_hex, &whatami, sample.keyexpr, body);
+                if let Some(body) = body_of(sample) {
+                    control.apply(&zid_hex, &whatami, sample.keyexpr, body);
+                }
             }),
         )
         .map(|_id| ())
@@ -444,13 +442,22 @@ pub type ConnectWriteSink = FnSink<ConnectWriteState>;
 
 #[cfg(feature = "session-slot")]
 fn apply_connect_write(state: &mut ConnectWriteState, sample: &SampleRef<'_>) {
-    let body = match sample.kind {
-        SampleKind::Put => ConfigWriteBody::Put(sample.payload),
+    if let Some(body) = body_of(sample) {
+        state
+            .control
+            .apply(state.zid.prefix(), state.whatami, sample.keyexpr, body);
+    }
+}
+
+/// The config write `sample` is, its payload read where it lies. `None` for a payload in
+/// pieces, which the decoder, holding no memory to join them in, cannot read: a session of this
+/// host neither puts one nor receives one, since only a C program's chained bytes are put in
+/// pieces, so no write of it is passed over.
+fn body_of<'a>(sample: &SampleRef<'a>) -> Option<ConfigWriteBody<'a>> {
+    Some(match sample.kind {
+        SampleKind::Put => ConfigWriteBody::Put(sample.payload.flat()?),
         SampleKind::Del => ConfigWriteBody::Del,
-    };
-    state
-        .control
-        .apply(state.zid.prefix(), state.whatami, sample.keyexpr, body);
+    })
 }
 
 // The tests drive an `ApplicationLayerObserver`, the growable profile's; the slot
@@ -467,6 +474,37 @@ mod tests {
 
     const ZID: &str = "a1b2";
     const KEY: &str = "@/a1b2/peer/config/connect/endpoints";
+
+    /// A put in one slice is the write of its bytes and a delete the write of none; a put in
+    /// pieces is no write the decoder reads. Turned red by a body read from the first piece alone.
+    #[test]
+    fn a_put_in_pieces_is_no_write_the_decoder_reads() {
+        use wz_session_core::byte_run::{Rest, RunRef};
+        let put = SampleRef::new(
+            KEY,
+            b"[]",
+            SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
+        assert_eq!(body_of(&put), Some(ConfigWriteBody::Put(b"[]")));
+        let del = SampleRef {
+            kind: SampleKind::Del,
+            ..put
+        };
+        assert_eq!(body_of(&del), Some(ConfigWriteBody::Del));
+        let tail = RunRef::of(b"]");
+        let rest = Rest::walked(&tail);
+        let run = RunRef::along(b"[", &rest);
+        assert_eq!(
+            run.is_some(),
+            RunRef::LENDS_REST,
+            "a rest only where a run holds one"
+        );
+        let Some(payload) = run else {
+            return;
+        };
+        assert_eq!(body_of(&SampleRef { payload, ..put }), None);
+    }
 
     fn put(key: &str, payload: &[u8]) -> NetworkMessage {
         let mut push = Push {

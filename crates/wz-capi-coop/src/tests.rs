@@ -4745,7 +4745,7 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
                             let put = engine.publish_on_wire_all(
                                 "echo/two",
                                 &WireKey::literal(),
-                                sample.payload,
+                                &sample.payload.to_vec(),
                                 &PublishOptions::put().with_locality(Locality::Remote),
                             );
                             published.lock().unwrap().push(put.is_ok());

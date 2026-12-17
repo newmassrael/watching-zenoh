@@ -315,7 +315,7 @@ impl<R: SessionRuntime> DigestSubscriber<R> {
                     return;
                 };
                 if let Some(diff) =
-                    peer_divergence(&state, &config, view.payload, wall_clock_ntp64())
+                    peer_divergence(&state, &config, &view.payload.as_cow(), wall_clock_ntp64())
                 {
                     on_diff(peer_zid_hex, diff);
                 }

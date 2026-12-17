@@ -155,7 +155,7 @@ fn hearing(session: &IpEngine, key: &str, payload: &[u8]) -> Arc<AtomicUsize> {
             wz_capi_port::EntityOrder::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    if sample.payload == payload {
+                    if sample.payload == payload[..] {
                         count.fetch_add(1, Ordering::SeqCst);
                     }
                 }),

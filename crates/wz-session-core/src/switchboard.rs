@@ -423,7 +423,8 @@ mod alloc_impl {
                 }
                 match entry.kind {
                     SwitchboardRowKind::Value => {
-                        if injector.inject_value(&entry.event_name, sample.payload) {
+                        // A decoder reads the value whole: a run of pieces is joined for it.
+                        if injector.inject_value(&entry.event_name, &sample.payload.as_cow()) {
                             injected = injected.saturating_add(1);
                         }
                     }

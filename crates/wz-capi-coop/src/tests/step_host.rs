@@ -47,7 +47,9 @@ fn two_steps_at_once_hand_each_sample_out_once() {
             wz_capi_port::EntityOrder::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().extend_from_slice(sample.payload);
+                    into.lock()
+                        .unwrap()
+                        .extend_from_slice(&sample.payload.to_vec());
                 }),
             ),
         )

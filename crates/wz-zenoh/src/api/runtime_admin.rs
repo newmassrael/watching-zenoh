@@ -226,7 +226,9 @@ fn write_storage_intent(
 
     let payload = sample.payload().to_bytes();
     let body = match sample.kind() {
-        SampleKind::Put => AdminConfigWriteBody::Put(&payload[..]),
+        SampleKind::Put => {
+            AdminConfigWriteBody::Put(wz_session_core::byte_run::RunRef::of(&payload[..]))
+        }
         SampleKind::Delete => AdminConfigWriteBody::Del,
     };
     let space =

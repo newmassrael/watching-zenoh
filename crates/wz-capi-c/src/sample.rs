@@ -368,8 +368,12 @@ impl SampleMarshal {
 unsafe fn lent_payload_of(view: &SampleRef<'_>) -> Payload {
     match view.payload_shared_owned() {
         Some(shared) => Payload::Shared(shared),
-        // SAFETY: the caller's contract.
-        None => Payload::Lent(unsafe { LentBytes::of(view.payload) }),
+        None => match view.payload.flat() {
+            // SAFETY: the caller's contract.
+            Some(bytes) => Payload::Lent(unsafe { LentBytes::of(bytes) }),
+            // A payload this session's own put made of pieces: the ABI's payload reads one slice.
+            None => Payload::Owned(view.payload.to_vec()),
+        },
     }
 }
 
@@ -784,6 +788,33 @@ mod tests {
                 ..SampleRef::new(self.keyexpr, self.payload, self.kind, Reliability::Reliable)
             }
         }
+    }
+
+    /// A sample in one slice lends its bytes where they lie; one whose payload lies in pieces is
+    /// handed their bytes joined, as the ABI's payload reads one slice. Turned red by a payload
+    /// that holds the first piece alone.
+    #[test]
+    fn a_payload_in_pieces_is_handed_joined() {
+        use wz_session_core::byte_run::{Rest, RunRef};
+        let flat = SampleRef::new("k", b"PAYLOAD", SampleKind::Put, Reliability::Reliable);
+        // SAFETY: the payload is let go before `flat`.
+        let lent = unsafe { lent_payload_of(&flat) };
+        assert!(matches!(&lent, Payload::Lent(bytes) if bytes.as_slice() == b"PAYLOAD"));
+        let tail = RunRef::of(b"LOAD");
+        let rest = Rest::walked(&tail);
+        let run = RunRef::along(b"PAY", &rest);
+        assert_eq!(
+            run.is_some(),
+            RunRef::LENDS_REST,
+            "a rest only where a run holds one"
+        );
+        let Some(payload) = run else {
+            return;
+        };
+        let pieces = SampleRef { payload, ..flat };
+        // SAFETY: as above.
+        let joined = unsafe { lent_payload_of(&pieces) };
+        assert!(matches!(&joined, Payload::Owned(bytes) if bytes == b"PAYLOAD"));
     }
 
     /// Read a loaned bytes back the way upstream's `z_sub.c` does.

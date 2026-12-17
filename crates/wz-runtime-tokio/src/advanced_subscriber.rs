@@ -2168,7 +2168,8 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
                                 else {
                                     return;
                                 };
-                                let Ok(hb_sn) = z_deserialize::<u32>(hb_view.payload) else {
+                                let Ok(hb_sn) = z_deserialize::<u32>(&hb_view.payload.as_cow())
+                                else {
                                     return;
                                 };
                                 let request = lock_state(&hb_state).handle_heartbeat(

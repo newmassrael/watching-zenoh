@@ -1731,7 +1731,7 @@ mod tests {
         let out = parse_admin_config_write(
             &space,
             "@/z/peer/config/storage-add",
-            AdminConfigWriteBody::Put(b"demo:demo/**"),
+            AdminConfigWriteBody::Put(wz_session_core::byte_run::RunRef::of(b"demo:demo/**")),
             true,
             // R2658 — the decoder takes the config-key vocabulary as a
             // parameter, and this one says EVERY name is a config key. That is
@@ -1766,7 +1766,7 @@ mod tests {
         let out = parse_admin_config_write(
             &space,
             "@/z/peer/config/storage-del",
-            AdminConfigWriteBody::Put(b"demo"),
+            AdminConfigWriteBody::Put(wz_session_core::byte_run::RunRef::of(b"demo")),
             true,
             &|_| true,
         );

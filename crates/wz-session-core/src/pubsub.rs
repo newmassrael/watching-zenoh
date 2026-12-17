@@ -9848,7 +9848,11 @@ mod tests {
         let seen = delivered.clone();
         registry
             .register("demo/shm", move |sample| {
-                seen.store(sample.payload.as_ptr() as usize, Ordering::SeqCst);
+                let at = sample
+                    .payload
+                    .flat()
+                    .map_or(0, |payload| payload.as_ptr() as usize);
+                seen.store(at, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");
         registry.set_shm_negotiated(true);

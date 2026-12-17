@@ -375,12 +375,16 @@ impl Pair {
                 KEY,
                 Locality::Any,
                 BoxedSink::new(move |sample| {
+                    let payload = sample
+                        .payload
+                        .flat()
+                        .expect("a received payload is one slice");
                     let mut bytes = [0u8; 8];
-                    bytes.copy_from_slice(sample.payload);
+                    bytes.copy_from_slice(payload);
                     let key = sample.keyexpr.as_bytes();
                     let mut key_bytes = [0u8; 16];
                     key_bytes[..key.len()].copy_from_slice(key);
-                    let at = sample.payload.as_ptr() as usize;
+                    let at = payload.as_ptr() as usize;
                     seen.lock()
                         .expect("not poisoned")
                         .push((bytes, key_bytes, key.len(), at));

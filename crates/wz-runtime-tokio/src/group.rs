@@ -404,7 +404,7 @@ where
                 &event_keyexpr,
                 SubscribeOptions::default(),
                 move |v: &SampleRef<'_>| {
-                    if let Ok(evt) = decode_net_event(v.payload) {
+                    if let Ok(evt) = decode_net_event(&v.payload.as_cow()) {
                         handle_net_event(&sub_state, &sub_session, &sub_clock, evt);
                     }
                 },

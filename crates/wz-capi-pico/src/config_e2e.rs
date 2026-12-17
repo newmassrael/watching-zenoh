@@ -395,10 +395,12 @@ impl SampleJudge for SessionE2e {
         }
         let row = row_of(&self.receives, sample.keyexpr, |row| &*row.key)?;
         let now = self.now_ms();
-        // A frame whose counter does not fit the judge is of no stream of the message.
-        let verdict = row.receiver.lock().receive(0, sample.payload, now).ok()?;
+        // A frame the judge's protector wrote is one slice (`protect` hands one), so a run of
+        // pieces is no frame of a stream, as one whose counter does not fit the judge is not.
+        let frame = sample.payload.flat()?;
+        let verdict = row.receiver.lock().receive(0, frame, now).ok()?;
         #[cfg(feature = "e2e-supervision")]
-        self.mark_received(row, &verdict, sample.payload);
+        self.mark_received(row, &verdict, frame);
         Some(verdict)
     }
 

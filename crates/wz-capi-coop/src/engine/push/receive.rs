@@ -141,7 +141,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // takes a share of that buffer.
                 #[cfg(wz_links_lent)]
                 let sample = SampleRef {
-                    payload_cell: held.0.payload_cell(sample.payload),
+                    payload_cell: sample
+                        .payload
+                        .flat()
+                        .and_then(|payload| held.0.payload_cell(payload)),
                     ..sample
                 };
                 Some(sample)
@@ -342,7 +345,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_links_lent)]
         let sample = SampleRef {
-            payload_cell: super::payload_cell_in(&face.rx_shares, sample.payload),
+            payload_cell: sample
+                .payload
+                .flat()
+                .and_then(|payload| super::payload_cell_in(&face.rx_shares, payload)),
             ..sample
         };
         // As the hand with the session held stamps it, before any subscriber is handed it.

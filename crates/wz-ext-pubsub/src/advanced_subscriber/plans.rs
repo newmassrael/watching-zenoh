@@ -555,10 +555,13 @@ pub enum AdvPublisherSource {
 /// The last sequence number a heartbeat beacon carries: the four bytes `z_serialize::<u32>` writes
 /// (least significant first), as the publisher writes them in place (`heartbeat_payload`), so
 /// reading one needs no deserializer. `None` for a payload of any other length, which
-/// `z_deserialize::<u32>` refuses too: too short, or with bytes past the number.
+/// `z_deserialize::<u32>` refuses too: too short, or with bytes past the number. Read wherever its
+/// bytes lie, one slice or the pieces this session's own put was made of.
 #[cfg(feature = "advanced-recovery")]
-pub fn heartbeat_number(payload: &[u8]) -> Option<u32> {
-    <[u8; 4]>::try_from(payload).ok().map(u32::from_le_bytes)
+pub fn heartbeat_number(payload: &RunRef<'_>) -> Option<u32> {
+    let mut number = [0u8; 4];
+    (payload.len() == number.len() && payload.copy_into(&mut number) == number.len())
+        .then(|| u32::from_le_bytes(number))
 }
 
 /// The zid a token's hex chunk spells, as [`zenoh_hex_to_zid`](wz_session_core::zid_hex::zenoh_hex_to_zid)

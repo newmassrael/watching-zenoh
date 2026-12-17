@@ -107,12 +107,10 @@ impl AdminConfig {
             }
             Err(_) => return Written::NotOurs,
         };
-        let document = match body {
-            AdminConfigWriteBody::Put(payload) => match core::str::from_utf8(payload) {
-                Ok(text) => inserted(&self.document, key, text),
-                Err(_) => return Written::NotUtf8,
-            },
-            AdminConfigWriteBody::Del => removed(&self.document, key),
+        let document = match body.joined().as_deref().map(core::str::from_utf8) {
+            Some(Ok(text)) => inserted(&self.document, key, text),
+            Some(Err(_)) => return Written::NotUtf8,
+            None => removed(&self.document, key),
         };
         let read = document.and_then(|document| {
             AdminSpaceStatement::of_written(&document)
@@ -314,7 +312,10 @@ mod tests {
     }
 
     fn put(config: &mut AdminConfig, sub: &str, text: &str) -> Written {
-        config.write(&key(sub), AdminConfigWriteBody::Put(text.as_bytes()))
+        config.write(
+            &key(sub),
+            AdminConfigWriteBody::Put(wz_session_core::byte_run::RunRef::of(text.as_bytes())),
+        )
     }
 
     fn del(config: &mut AdminConfig, sub: &str) -> Written {
@@ -413,17 +414,26 @@ mod tests {
             ("@/**/config/metadata", Written::AmbiguousSpaceAddress),
         ] {
             assert_eq!(
-                config.write(keyexpr, AdminConfigWriteBody::Put(b"1")),
+                config.write(
+                    keyexpr,
+                    AdminConfigWriteBody::Put(wz_session_core::byte_run::RunRef::of(b"1"))
+                ),
                 written,
                 "{keyexpr}"
             );
         }
         assert_eq!(
-            config.write(&key("metadata"), AdminConfigWriteBody::Put(&[0xff])),
+            config.write(
+                &key("metadata"),
+                AdminConfigWriteBody::Put(wz_session_core::byte_run::RunRef::of(&[0xff]))
+            ),
             Written::NotUtf8
         );
         assert_eq!(
-            config.write("@/*/peer/config/metadata", AdminConfigWriteBody::Put(b"3")),
+            config.write(
+                "@/*/peer/config/metadata",
+                AdminConfigWriteBody::Put(wz_session_core::byte_run::RunRef::of(b"3"))
+            ),
             Written::Applied
         );
         assert_eq!(config.statement().metadata_json, "3");

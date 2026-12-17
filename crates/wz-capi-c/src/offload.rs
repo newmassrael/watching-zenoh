@@ -432,7 +432,9 @@ mod tests {
         let seen: Seen = Arc::default();
         let (record, release) = (seen.clone(), release.clone());
         let lane = SubscriberLane::spawn(&SessionLimits::defaults(), overload, move |view| {
-            let n = u16::from_le_bytes([view.payload[0], view.payload[1]]);
+            let mut number = [0u8; 2];
+            view.payload.copy_into(&mut number);
+            let n = u16::from_le_bytes(number);
             let first = {
                 let mut seen = record.lock();
                 seen.push((n, std::thread::current().id()));
@@ -534,7 +536,9 @@ mod tests {
             SubscriberOverload::Reject,
             move |view| {
                 let _ = &flag;
-                let n = u16::from_le_bytes([view.payload[0], view.payload[1]]);
+                let mut number = [0u8; 2];
+                view.payload.copy_into(&mut number);
+                let n = u16::from_le_bytes(number);
                 record.lock().push((n, std::thread::current().id()));
             },
         )

@@ -133,7 +133,7 @@ impl RepeatedPush {
     pub fn sample<'r>(&'r self, payload: &'r [u8]) -> SampleRef<'r> {
         SampleRef {
             keyexpr: self.key.as_str(),
-            payload,
+            payload: crate::byte_run::RunRef::of(payload),
             ..self.sample
         }
     }

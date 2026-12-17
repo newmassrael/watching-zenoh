@@ -395,8 +395,8 @@ impl SampleMarshal {
         let parts = &*sample;
         Self {
             _pico_keyexpr: [0u8; PICO_SAMPLE_PAYLOAD_OFFSET],
-            pico_payload: z_owned_bytes_t::borrowed(&ByteBuf::lent_in(
-                parts.payload,
+            pico_payload: z_owned_bytes_t::borrowed(&ByteBuf::lent_sample(
+                &parts.payload,
                 parts.payload_cell,
             )),
             sample,
@@ -419,7 +419,7 @@ impl SampleMarshal {
         // SAFETY: the caller's.
         let parts = unsafe { &*self.sample };
         self.pico_payload =
-            z_owned_bytes_t::borrowed(&ByteBuf::lent_in(parts.payload, parts.payload_cell));
+            z_owned_bytes_t::borrowed(&ByteBuf::lent_sample(&parts.payload, parts.payload_cell));
     }
 
     /// View `payload` as the sample's payload in place of the sample's own slice: a reply's payload
@@ -686,7 +686,12 @@ impl SampleParts {
     ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
-        let shared = sample.payload_cell.and_then(Block::share_of_cell);
+        // Only a payload in one slice lies in a receive buffer.
+        let shared = sample
+            .payload
+            .flat()
+            .and(sample.payload_cell)
+            .and_then(Block::share_of_cell);
         // The payload as the marshal lends it, a lent chain among them, which is laid whole.
         let payload = marshal.payload();
         let unlaid = ByteBuf::new();
@@ -712,11 +717,11 @@ impl SampleParts {
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block = Block::laid(&lent, &mut starts).ok_or(NoRoom)?;
         let [key_at, copied_at, attachment_at, schema_at, zid_at] = starts;
-        let payload_at = if shared.is_some() {
-            sample.payload.as_ptr()
-        } else {
-            copied_at
-        };
+        let payload_at = sample
+            .payload
+            .flat()
+            .filter(|_| shared.is_some())
+            .map_or(copied_at, <[u8]>::as_ptr);
         // SAFETY: `laid` wrote each part's bytes at its start of `block`, the key's valid
         // UTF-8 as they were, and a shared payload's bytes lie in the receive buffer, which its
         // link does not write while a share is held. The parts hold the block and the share, so
@@ -6533,7 +6538,7 @@ mod tests {
                 return false;
             };
             at += 1;
-            sample.payload = payload;
+            sample.payload = wz_session_core::byte_run::RunRef::of(payload);
             true
         });
         assert_eq!(
@@ -7535,7 +7540,10 @@ mod tests {
         assert_eq!(kept.sample.keyexpr, "demo/lent");
         assert_ne!(kept.sample.keyexpr.as_ptr(), view.key.as_ptr());
         assert_eq!(kept.sample.payload, b"payload");
-        assert_ne!(kept.sample.payload.as_ptr(), view.payload.as_ptr());
+        assert_ne!(
+            kept.sample.payload.flat().expect("one slice").as_ptr(),
+            view.payload.as_ptr()
+        );
         assert_eq!(kept.sample.attachment, Some(&b"attachment"[..]));
         assert_ne!(
             kept.sample.attachment.map(<[u8]>::as_ptr),
@@ -7543,6 +7551,52 @@ mod tests {
         );
         assert_eq!(clone.as_slice(), b"payload");
         assert_ne!(clone.as_slice().as_ptr(), view.payload.as_ptr());
+    }
+
+    /// A sample whose own payload lies in pieces lends the program a chain of them, read where they
+    /// lie, and a sample kept past its callback copies them whole, into one slice. Turned red by a
+    /// marshal that lends the first piece alone, or a kept copy that reads it.
+    #[test]
+    fn a_sample_of_pieces_lends_them_as_a_chain_and_is_kept_whole() {
+        use wz_session_core::byte_run::{Rest, RunRef};
+        use wz_session_core::reliability::Reliability;
+        use wz_session_core::sample::SampleKind;
+        let tail = RunRef::of(b"LOAD");
+        let rest = Rest::walked(&tail);
+        let run = RunRef::along(b"PAY", &rest);
+        assert_eq!(
+            run.is_some(),
+            RunRef::LENDS_REST,
+            "a rest only where a run holds one"
+        );
+        let Some(payload) = run else {
+            return;
+        };
+        let sample = SampleRef {
+            payload,
+            ..SampleRef::new("demo/pieces", b"", SampleKind::Put, Reliability::Reliable)
+        };
+        // SAFETY: the marshal is let go before `sample` and the run it lends.
+        let marshal = unsafe { SampleMarshal::lent(&sample, false) };
+        assert_eq!(
+            marshal.payload().pieces(),
+            2,
+            "the pieces, lent as they lie"
+        );
+        assert_eq!(
+            marshal
+                .payload()
+                .copied()
+                .expect("room for the join")
+                .as_slice(),
+            b"PAYLOAD"
+        );
+        let kept = SampleParts::kept(&marshal).expect("room for the copy");
+        assert_eq!(
+            kept.sample.payload.flat(),
+            Some(&b"PAYLOAD"[..]),
+            "kept in one slice"
+        );
     }
 
     /// A sample kept past its callback copies the bytes its view reads once, into one block, one
@@ -7564,7 +7618,7 @@ mod tests {
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         let kept = SampleParts::kept(&marshal).expect("room for the copy");
-        let payload = kept.sample.payload.as_ptr();
+        let payload = kept.sample.payload.flat().expect("one slice").as_ptr();
         let attachment = kept.sample.attachment.expect("carried").as_ptr();
         let schema = kept
             .sample
@@ -7637,7 +7691,7 @@ mod tests {
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         let kept = SampleParts::kept(&marshal).expect("a share and room for the key");
         assert_eq!(
-            kept.sample.payload.as_ptr(),
+            kept.sample.payload.flat().expect("one slice").as_ptr(),
             at,
             "read where the link lent it"
         );
@@ -7924,7 +7978,10 @@ mod tests {
         // SAFETY: the loaned bytes have the owned bytes' layout.
         let read = unsafe { bytes_at(core::ptr::from_ref(field).cast::<z_loaned_bytes_t>()) };
         assert_eq!(read, Some(&b"payload"[..]));
-        assert_eq!(read.map(<[u8]>::as_ptr), Some(sample.payload.as_ptr()));
+        assert_eq!(
+            read.map(<[u8]>::as_ptr),
+            Some(sample.payload.flat().expect("one slice").as_ptr())
+        );
         assert!(
             crate::abi::HandleOwnership::handle_is_borrowed(field),
             "a copy of the view is a borrow"
@@ -7995,7 +8052,13 @@ mod tests {
             assert_eq!(copy.loaned_keyexpr._start, key.as_ptr());
             assert_eq!(
                 copy.pico_payload.handle as usize,
-                (*second).parts.sample.payload.as_ptr() as usize
+                (*second)
+                    .parts
+                    .sample
+                    .payload
+                    .flat()
+                    .expect("one slice")
+                    .as_ptr() as usize
             );
             assert_eq!(
                 copy.written(),
@@ -8313,7 +8376,13 @@ mod tests {
             assert_eq!(payload, b"payload");
             assert_eq!(
                 payload.as_ptr(),
-                (*copy).parts.sample.payload.as_ptr(),
+                (*copy)
+                    .parts
+                    .sample
+                    .payload
+                    .flat()
+                    .expect("one slice")
+                    .as_ptr(),
                 "the payload's view is bound to the copy"
             );
             let attachment = bytes_at(z_sample_attachment(loaned)).expect("an attachment");

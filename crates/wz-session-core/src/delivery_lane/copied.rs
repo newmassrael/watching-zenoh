@@ -30,6 +30,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroUsize;
 
 use super::{DeliveryLane, Next, Overload, Refusal, Stats};
+use crate::byte_run::RunRef;
 use crate::caps;
 use crate::limits::SessionLimits;
 use crate::policy::SubscriberOverload;
@@ -83,7 +84,7 @@ struct Kept<X> {
 /// A view's parts and what is not bytes, taken once, so the direct path and the held one write the
 /// same thing.
 struct Captured<'a> {
-    slices: [Option<&'a [u8]>; 4],
+    parts: [Option<RunRef<'a>>; 4],
     total: usize,
     meta: SampleMeta,
 }
@@ -92,9 +93,14 @@ impl<'a> Captured<'a> {
     fn of(record: &SampleRef<'a>) -> Self {
         let key = record.keyexpr.as_bytes();
         let schema = record.encoding.and_then(|(_, schema)| schema);
-        let slices = [Some(key), Some(record.payload), record.attachment, schema];
+        let parts = [
+            Some(RunRef::of(key)),
+            Some(record.payload),
+            record.attachment.map(RunRef::of),
+            schema.map(RunRef::of),
+        ];
         Self {
-            total: slices.iter().flatten().map(|part| part.len()).sum(),
+            total: parts.iter().flatten().map(RunRef::len).sum(),
             meta: SampleMeta {
                 key: key.len(),
                 payload: record.payload.len(),
@@ -115,15 +121,15 @@ impl<'a> Captured<'a> {
                 #[cfg(feature = "link-peer")]
                 link_peer: record.link_peer,
             },
-            slices,
+            parts,
         }
     }
 
     /// The sample in one buffer, with what the host keeps beside it, to hold it outside the lane.
     fn held<X>(self, extra: X) -> Held<X> {
         let mut bytes = Vec::with_capacity(self.total);
-        for part in self.slices.into_iter().flatten() {
-            bytes.extend_from_slice(part);
+        for part in self.parts.into_iter().flatten() {
+            part.each(&mut |piece| bytes.extend_from_slice(piece));
         }
         Held {
             bytes,
@@ -280,7 +286,7 @@ impl<X> CopiedLane<X> {
         if overload == SubscriberOverload::KeepLatest {
             self.make_room(captured.total);
         }
-        match self.write(captured.slices, captured.total, captured.meta, extra) {
+        match self.write(captured.parts, captured.total, captured.meta, extra) {
             Ok(()) => Admission::Admitted,
             Err(_) => {
                 self.lose(reliability);
@@ -386,7 +392,7 @@ impl<X> CopiedLane<X> {
     /// Write a sample into the lane, or say why it was refused. The parts are cut by `meta`.
     fn write(
         &mut self,
-        parts: [Option<&[u8]>; 4],
+        parts: [Option<RunRef<'_>>; 4],
         total: usize,
         meta: SampleMeta,
         extra: X,
@@ -412,7 +418,7 @@ impl<X> CopiedLane<X> {
 
     /// Copy `parts` one after another into the area from `at`: `false`, with what fitted
     /// written, when they run past the area.
-    fn copy_in(&mut self, mut at: usize, parts: [Option<&[u8]>; 4]) -> bool {
+    fn copy_in(&mut self, mut at: usize, parts: [Option<RunRef<'_>>; 4]) -> bool {
         for part in parts.into_iter().flatten() {
             let Some(end) = at.checked_add(part.len()) else {
                 return false;
@@ -420,7 +426,7 @@ impl<X> CopiedLane<X> {
             let Some(place) = self.area.get_mut(at..end) else {
                 return false;
             };
-            place.copy_from_slice(part);
+            part.copy_into(place);
             at = end;
         }
         true
@@ -440,10 +446,10 @@ impl<X> CopiedLane<X> {
         let parts = parts_of(&bytes, &meta);
         self.write(
             [
-                Some(parts.key),
-                Some(parts.payload),
-                parts.attachment,
-                parts.schema,
+                Some(RunRef::of(parts.key)),
+                Some(RunRef::of(parts.payload)),
+                parts.attachment.map(RunRef::of),
+                parts.schema.map(RunRef::of),
             ],
             total,
             meta,
@@ -590,10 +596,41 @@ mod tests {
         let mut scratch = Vec::new();
         let meta = lane.take_head(&mut scratch)?;
         let sample = LaneSample::of(&scratch, &meta);
-        let payload = sample.record().payload;
-        let n = u16::from_le_bytes([payload[0], payload[1]]);
+        let mut payload = [0u8; 2];
+        sample.record().payload.copy_into(&mut payload);
+        let n = u16::from_le_bytes(payload);
         lane.complete();
         Some(n)
+    }
+
+    /// A sample whose payload lies in pieces goes into the lane joined and comes out in one slice.
+    /// Turned red by a copy of its first piece alone.
+    #[test]
+    fn a_payload_in_pieces_comes_back_joined() {
+        let tail = RunRef::of(b"LOAD");
+        let rest = crate::byte_run::Rest::walked(&tail);
+        let run = RunRef::along(b"PAY", &rest);
+        assert_eq!(
+            run.is_some(),
+            RunRef::LENDS_REST,
+            "a rest only where a run holds one"
+        );
+        let Some(payload) = run else {
+            return;
+        };
+        let sample = SampleRef {
+            payload,
+            ..SampleRef::new("k", b"", SampleKind::Put, Reliability::Reliable)
+        };
+        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        assert_eq!(
+            lane.admit(&sample, SubscriberOverload::Reject),
+            Admission::Admitted
+        );
+        let mut scratch = Vec::new();
+        let meta = lane.take_head(&mut scratch).expect("the head is published");
+        let back = LaneSample::of(&scratch, &meta);
+        assert_eq!(back.record().payload.flat(), Some(&b"PAYLOAD"[..]));
     }
 
     /// Parts that run past the byte area are not written past it: the copy says so, and the lane
@@ -603,11 +640,12 @@ mod tests {
     fn a_copy_past_the_area_says_so() {
         let mut lane = CopiedLane::new(&SessionLimits::defaults());
         let end = lane.area.len();
-        assert!(lane.copy_in(end - 2, [Some(&b"ab"[..]), None, None, None]));
+        let run = |bytes: &'static [u8]| Some(RunRef::of(bytes));
+        assert!(lane.copy_in(end - 2, [run(b"ab"), None, None, None]));
         assert_eq!(&lane.area[end - 2..], b"ab");
-        assert!(!lane.copy_in(end - 2, [Some(&b"ab"[..]), Some(&b"c"[..]), None, None]));
-        assert!(!lane.copy_in(usize::MAX, [Some(&b"a"[..]), None, None, None]));
-        assert!(lane.copy_in(end, [None, Some(&b""[..]), None, None]));
+        assert!(!lane.copy_in(end - 2, [run(b"ab"), run(b"c"), None, None]));
+        assert!(!lane.copy_in(usize::MAX, [run(b"a"), None, None, None]));
+        assert!(lane.copy_in(end, [None, run(b""), None, None]));
     }
 
     /// A sample goes into the lane with every part it holds and comes out of it the same: the key,

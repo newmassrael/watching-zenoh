@@ -1918,7 +1918,7 @@ mod tests {
                     id,
                     suffix,
                     kind,
-                    b"value",
+                    &crate::byte_run::RunRef::of(b"value"),
                     &meta,
                 )
                 .expect("a Vec grows");

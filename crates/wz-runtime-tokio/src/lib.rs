@@ -1077,7 +1077,7 @@ mod admin_write_vocabulary_tests {
         parse_admin_config_write(
             &space,
             &space.key_for(subkey),
-            AdminConfigWriteBody::Put(b"x"),
+            AdminConfigWriteBody::Put(wz_session_core::byte_run::RunRef::of(b"x")),
             true,
             &admin_write_knows_config_key,
         )

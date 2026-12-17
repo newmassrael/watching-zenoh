@@ -64,6 +64,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::admin_reply::{AdminBuffer, AdminReplyError};
+use wz_session_core::byte_run::RunRef;
 use wz_session_core::text_out::{Overflow, TextOut};
 
 /// One link of a connected transport — the `{src,dst}` pair zenoh's
@@ -4515,8 +4516,9 @@ pub enum AdminConfigWriteOutcome {
 /// so `Del` carries nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdminConfigWriteBody<'a> {
-    /// A `MsgPut` body and its payload bytes.
-    Put(&'a [u8]),
+    /// A `MsgPut` body and its payload bytes, in one slice or the pieces a session's own put
+    /// was made of.
+    Put(RunRef<'a>),
     /// A `MsgDel` body, which carries no payload.
     Del,
 }
@@ -4544,6 +4546,16 @@ impl<'a> AdminConfigWriteBody<'a> {
         match sample.kind {
             wz_session_core::sample_kind::SampleKind::Put => Self::Put(sample.payload),
             wz_session_core::sample_kind::SampleKind::Del => Self::Del,
+        }
+    }
+
+    /// The payload's bytes in one slice, joined only where the run lies in pieces: what a decode
+    /// of a write's text reads. `None` for a `Del`.
+    #[cfg(feature = "alloc")]
+    pub fn joined(&self) -> Option<alloc::borrow::Cow<'a, [u8]>> {
+        match self {
+            Self::Put(payload) => Some(payload.as_cow()),
+            Self::Del => None,
         }
     }
 }
@@ -4661,12 +4673,11 @@ pub fn parse_admin_config_write(
     // touching it. And it sits BEFORE the sub-key match, so a broken byte
     // outranks `UnknownKey`, which is again upstream's order: it decides whether
     // the key is one it holds at `insert`, after the decode.
-    let text = match body {
-        AdminConfigWriteBody::Put(payload) => match core::str::from_utf8(payload) {
-            Ok(text) => Some(text),
-            Err(_) => return AdminConfigWriteOutcome::NotUtf8,
-        },
-        AdminConfigWriteBody::Del => None,
+    let joined = body.joined();
+    let text = match joined.as_deref().map(core::str::from_utf8) {
+        Some(Ok(text)) => Some(text),
+        Some(Err(_)) => return AdminConfigWriteOutcome::NotUtf8,
+        None => None,
     };
     match subkey {
         "acl-deny" => {
@@ -5382,7 +5393,7 @@ mod tests {
             parse_admin_config_write(
                 &space,
                 &key,
-                AdminConfigWriteBody::Put(b"tcp/127.0.0.1:7447"),
+                AdminConfigWriteBody::Put(RunRef::of(b"tcp/127.0.0.1:7447")),
                 true,
                 &stub_config_key
             ),
@@ -5807,13 +5818,54 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config/acl-deny",
-            AdminConfigWriteBody::Put(b"  mesh/data  "),
+            AdminConfigWriteBody::Put(RunRef::of(b"  mesh/data  ")),
             true,
             &stub_config_key,
         );
         assert_eq!(
             out,
             AdminConfigWriteOutcome::Apply(AdminConfigWrite::AclDeny(String::from("mesh/data")))
+        );
+    }
+
+    /// A write whose payload lies in pieces decodes as the text its pieces join to, and a byte
+    /// that breaks UTF-8 in a later piece is refused as one in the first is. Turned red by a decode
+    /// that reads the first piece alone.
+    #[test]
+    fn a_write_in_pieces_decodes_as_the_text_they_join_to() {
+        let tail = RunRef::of(b"ta  ");
+        let rest = wz_session_core::byte_run::Rest::walked(&tail);
+        let run = RunRef::along(b"  mesh/da", &rest);
+        assert_eq!(
+            run.is_some(),
+            RunRef::LENDS_REST,
+            "a rest only where a run holds one"
+        );
+        let Some(run) = run else {
+            return;
+        };
+        assert_eq!(
+            parse_admin_config_write(
+                &write_space(),
+                "@/a1b2/peer/config/acl-deny",
+                AdminConfigWriteBody::Put(run),
+                true,
+                &stub_config_key,
+            ),
+            AdminConfigWriteOutcome::Apply(AdminConfigWrite::AclDeny(String::from("mesh/data")))
+        );
+        let broken = RunRef::of(b"a\x80");
+        let rest = wz_session_core::byte_run::Rest::walked(&broken);
+        let run = RunRef::along(b"mesh/dat", &rest).expect("a rest where the last one held");
+        assert_eq!(
+            parse_admin_config_write(
+                &write_space(),
+                "@/a1b2/peer/config/acl-deny",
+                AdminConfigWriteBody::Put(run),
+                true,
+                &stub_config_key,
+            ),
+            AdminConfigWriteOutcome::NotUtf8
         );
     }
 
@@ -5824,7 +5876,7 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config/adminspace/permissions/read",
-            AdminConfigWriteBody::Put(b"  true  "),
+            AdminConfigWriteBody::Put(RunRef::of(b"  true  ")),
             true,
             &stub_config_key,
         );
@@ -5846,7 +5898,7 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config/acl-denyy",
-            AdminConfigWriteBody::Put(b"mesh/data"),
+            AdminConfigWriteBody::Put(RunRef::of(b"mesh/data")),
             true,
             &stub_config_key,
         );
@@ -5863,7 +5915,7 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config/adminspace/permissions/read",
-            AdminConfigWriteBody::Put(b"true"),
+            AdminConfigWriteBody::Put(RunRef::of(b"true")),
             false,
             &stub_config_key,
         );
@@ -5877,7 +5929,7 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config/acl-deny",
-            AdminConfigWriteBody::Put(b"mesh/data"),
+            AdminConfigWriteBody::Put(RunRef::of(b"mesh/data")),
             false,
             &stub_config_key,
         );
@@ -5892,7 +5944,7 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config/acl-deny",
-            AdminConfigWriteBody::Put(b""),
+            AdminConfigWriteBody::Put(RunRef::of(b"")),
             false,
             &stub_config_key,
         );
@@ -5908,7 +5960,7 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config/connect-add",
-            AdminConfigWriteBody::Put(b" tcp/127.0.0.1:7447 , tcp/127.0.0.1:7448 "),
+            AdminConfigWriteBody::Put(RunRef::of(b" tcp/127.0.0.1:7447 , tcp/127.0.0.1:7448 ")),
             true,
             &stub_config_key,
         );
@@ -5938,7 +5990,7 @@ mod tests {
                 parse_admin_config_write(
                     &write_space(),
                     "@/a1b2/peer/config/connect-add",
-                    AdminConfigWriteBody::Put(payload),
+                    AdminConfigWriteBody::Put(RunRef::of(payload)),
                     true,
                     &stub_config_key,
                 ),
@@ -5956,7 +6008,7 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config/connect-add",
-            AdminConfigWriteBody::Put(b"tcp/127.0.0.1:7447"),
+            AdminConfigWriteBody::Put(RunRef::of(b"tcp/127.0.0.1:7447")),
             false,
             &stub_config_key,
         );
@@ -5968,7 +6020,7 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config/acl-deny",
-            AdminConfigWriteBody::Put(b"   "),
+            AdminConfigWriteBody::Put(RunRef::of(b"   ")),
             true,
             &stub_config_key,
         );
@@ -5987,7 +6039,7 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config/batch-size",
-            AdminConfigWriteBody::Put(b"100"),
+            AdminConfigWriteBody::Put(RunRef::of(b"100")),
             true,
             &stub_config_key,
         );
@@ -6038,7 +6090,7 @@ mod tests {
                 parse_admin_config_write(
                     &write_space(),
                     keyexpr,
-                    AdminConfigWriteBody::Put(b"\x80"),
+                    AdminConfigWriteBody::Put(RunRef::of(b"\x80")),
                     true,
                     &stub_config_key,
                 ),
@@ -6057,7 +6109,7 @@ mod tests {
             parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/batch-size",
-                AdminConfigWriteBody::Put(b"100"),
+                AdminConfigWriteBody::Put(RunRef::of(b"100")),
                 true,
                 &stub_config_key,
             ),
@@ -6067,7 +6119,7 @@ mod tests {
             parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/acl-deny",
-                AdminConfigWriteBody::Put(b"mesh/data"),
+                AdminConfigWriteBody::Put(RunRef::of(b"mesh/data")),
                 true,
                 &stub_config_key,
             ),
@@ -6095,7 +6147,7 @@ mod tests {
                 parse_admin_config_write(
                     &write_space(),
                     &keyexpr,
-                    AdminConfigWriteBody::Put(b"  [{\"rate\": 1}]  "),
+                    AdminConfigWriteBody::Put(RunRef::of(b"  [{\"rate\": 1}]  ")),
                     true,
                     &stub_config_key,
                 ),
@@ -6129,7 +6181,10 @@ mod tests {
     fn no_name_wz_owns_decodes_as_a_config_write() {
         for action in ADMIN_CONFIG_WRITE_ACTIONS {
             let keyexpr = write_space().key_for(action);
-            for body in [AdminConfigWriteBody::Put(b"x"), AdminConfigWriteBody::Del] {
+            for body in [
+                AdminConfigWriteBody::Put(RunRef::of(b"x")),
+                AdminConfigWriteBody::Del,
+            ] {
                 let out = parse_admin_config_write(&write_space(), &keyexpr, body, true, &|_| true);
                 assert!(
                     !matches!(
@@ -6160,7 +6215,7 @@ mod tests {
                 parse_admin_config_write(
                     &write_space(),
                     &keyexpr,
-                    AdminConfigWriteBody::Put(b"x"),
+                    AdminConfigWriteBody::Put(RunRef::of(b"x")),
                     true,
                     &|_| true,
                 ),
@@ -6323,7 +6378,7 @@ mod tests {
         let out = parse_admin_config_write(
             &write_space(),
             "@/a1b2/peer/config",
-            AdminConfigWriteBody::Put(b"x"),
+            AdminConfigWriteBody::Put(RunRef::of(b"x")),
             true,
             &stub_config_key,
         );
@@ -6340,7 +6395,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/admin-read",
-                AdminConfigWriteBody::Put(payload),
+                AdminConfigWriteBody::Put(RunRef::of(payload)),
                 true,
                 &stub_config_key,
             );
@@ -6357,7 +6412,7 @@ mod tests {
             parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/admin-read",
-                AdminConfigWriteBody::Put(b" false\n"),
+                AdminConfigWriteBody::Put(RunRef::of(b" false\n")),
                 true,
                 &stub_config_key
             ),
@@ -6379,7 +6434,7 @@ mod tests {
                 parse_admin_config_write(
                     &write_space(),
                     "@/a1b2/peer/config/admin-read",
-                    AdminConfigWriteBody::Put(payload),
+                    AdminConfigWriteBody::Put(RunRef::of(payload)),
                     true,
                     &stub_config_key
                 ),
@@ -6400,7 +6455,7 @@ mod tests {
             parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/admin-read",
-                AdminConfigWriteBody::Put(b"true"),
+                AdminConfigWriteBody::Put(RunRef::of(b"true")),
                 false,
                 &stub_config_key
             ),
@@ -6673,7 +6728,7 @@ mod tests {
             let decoded = |subkey: &str, payload: &[u8]| match parse_admin_config_write(
                 &write_space(),
                 &format!("@/a1b2/peer/config/{subkey}"),
-                AdminConfigWriteBody::Put(payload),
+                AdminConfigWriteBody::Put(RunRef::of(payload)),
                 true,
                 &stub_config_key,
             ) {
@@ -6720,7 +6775,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-add",
-                AdminConfigWriteBody::Put(b"demo:demo/**"),
+                AdminConfigWriteBody::Put(RunRef::of(b"demo:demo/**")),
                 true,
                 &stub_config_key,
             );
@@ -6743,7 +6798,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-add",
-                AdminConfigWriteBody::Put(b"demo:demo/**"),
+                AdminConfigWriteBody::Put(RunRef::of(b"demo:demo/**")),
                 true,
                 &stub_config_key,
             );
@@ -6765,7 +6820,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-add",
-                AdminConfigWriteBody::Put(b"demo@wzvol_example:demo/**"),
+                AdminConfigWriteBody::Put(RunRef::of(b"demo@wzvol_example:demo/**")),
                 true,
                 &stub_config_key,
             );
@@ -6801,7 +6856,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-add",
-                AdminConfigWriteBody::Put(b"mirror:@/a1b2/peer/**"),
+                AdminConfigWriteBody::Put(RunRef::of(b"mirror:@/a1b2/peer/**")),
                 true,
                 &stub_config_key,
             );
@@ -6823,7 +6878,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-add",
-                AdminConfigWriteBody::Put(b"a@b@fsdyn:demo/**"),
+                AdminConfigWriteBody::Put(RunRef::of(b"a@b@fsdyn:demo/**")),
                 true,
                 &stub_config_key,
             );
@@ -6849,7 +6904,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-add",
-                AdminConfigWriteBody::Put(b"demo@fsdyn?dir=/tmp/wz&mode=rw:demo/**"),
+                AdminConfigWriteBody::Put(RunRef::of(b"demo@fsdyn?dir=/tmp/wz&mode=rw:demo/**")),
                 true,
                 &stub_config_key,
             );
@@ -6884,9 +6939,9 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-add",
-                AdminConfigWriteBody::Put(
+                AdminConfigWriteBody::Put(RunRef::of(
                     br#"demo@fs?dir=sub&read_only=true&keep_mime_types="true"&size=3:demo/**"#,
-                ),
+                )),
                 true,
                 &stub_config_key,
             );
@@ -6919,7 +6974,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-add",
-                AdminConfigWriteBody::Put(b"demo@fsdyn:demo/**"),
+                AdminConfigWriteBody::Put(RunRef::of(b"demo@fsdyn:demo/**")),
                 true,
                 &stub_config_key,
             );
@@ -6947,7 +7002,7 @@ mod tests {
                     parse_admin_config_write(
                         &write_space(),
                         "@/a1b2/peer/config/storage-add",
-                        AdminConfigWriteBody::Put(payload),
+                        AdminConfigWriteBody::Put(RunRef::of(payload)),
                         true,
                         &stub_config_key,
                     ),
@@ -6967,7 +7022,7 @@ mod tests {
                 parse_admin_config_write(
                     &write_space(),
                     "@/a1b2/peer/config/storage-add",
-                    AdminConfigWriteBody::Put(b"demo@?dir=/tmp:demo/**"),
+                    AdminConfigWriteBody::Put(RunRef::of(b"demo@?dir=/tmp:demo/**")),
                     true,
                     &stub_config_key,
                 ),
@@ -6982,7 +7037,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-add",
-                AdminConfigWriteBody::Put(b"  demo : foo:bar/**  "),
+                AdminConfigWriteBody::Put(RunRef::of(b"  demo : foo:bar/**  ")),
                 true,
                 &stub_config_key,
             );
@@ -7014,7 +7069,7 @@ mod tests {
                 let out = parse_admin_config_write(
                     &write_space(),
                     "@/a1b2/peer/config/storage-add",
-                    AdminConfigWriteBody::Put(payload),
+                    AdminConfigWriteBody::Put(RunRef::of(payload)),
                     true,
                     &stub_config_key,
                 );
@@ -7031,7 +7086,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-del",
-                AdminConfigWriteBody::Put(b"  demo  "),
+                AdminConfigWriteBody::Put(RunRef::of(b"  demo  ")),
                 true,
                 &stub_config_key,
             );
@@ -7048,7 +7103,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-del",
-                AdminConfigWriteBody::Put(b"  "),
+                AdminConfigWriteBody::Put(RunRef::of(b"  ")),
                 true,
                 &stub_config_key,
             );
@@ -7061,7 +7116,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/volume-add",
-                AdminConfigWriteBody::Put(b"  archive@fs?root=/srv/wz&mode=rw  "),
+                AdminConfigWriteBody::Put(RunRef::of(b"  archive@fs?root=/srv/wz&mode=rw  ")),
                 true,
                 &stub_config_key,
             );
@@ -7090,7 +7145,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/volume-add",
-                AdminConfigWriteBody::Put(b"mem"),
+                AdminConfigWriteBody::Put(RunRef::of(b"mem")),
                 true,
                 &stub_config_key,
             );
@@ -7114,7 +7169,7 @@ mod tests {
                 let out = parse_admin_config_write(
                     &write_space(),
                     "@/a1b2/peer/config/volume-add",
-                    AdminConfigWriteBody::Put(payload),
+                    AdminConfigWriteBody::Put(RunRef::of(payload)),
                     true,
                     &stub_config_key,
                 );
@@ -7136,7 +7191,7 @@ mod tests {
                 let out = parse_admin_config_write(
                     &write_space(),
                     "@/a1b2/peer/config/volume-add",
-                    AdminConfigWriteBody::Put(payload),
+                    AdminConfigWriteBody::Put(RunRef::of(payload)),
                     true,
                     &stub_config_key,
                 );
@@ -7154,7 +7209,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/volume-del",
-                AdminConfigWriteBody::Put(b"  archive  "),
+                AdminConfigWriteBody::Put(RunRef::of(b"  archive  ")),
                 true,
                 &stub_config_key,
             );
@@ -7171,7 +7226,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/volume-del",
-                AdminConfigWriteBody::Put(b"  "),
+                AdminConfigWriteBody::Put(RunRef::of(b"  ")),
                 true,
                 &stub_config_key,
             );
@@ -7194,7 +7249,7 @@ mod tests {
             let out = parse_admin_config_write(
                 &write_space(),
                 "@/a1b2/peer/config/storage-add",
-                AdminConfigWriteBody::Put(b"demo:demo/**"),
+                AdminConfigWriteBody::Put(RunRef::of(b"demo:demo/**")),
                 false,
                 &stub_config_key,
             );
@@ -8186,7 +8241,7 @@ mod tests {
             parse_admin_config_write(
                 &space,
                 path,
-                AdminConfigWriteBody::Put(value.as_bytes()),
+                AdminConfigWriteBody::Put(RunRef::of(value.as_bytes())),
                 true,
                 &|key| key == "a/config/path",
             )

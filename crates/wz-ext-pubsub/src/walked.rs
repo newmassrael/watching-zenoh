@@ -42,7 +42,7 @@ impl<'a> WalkedSample<'a> {
         Self {
             lent: Some(view),
             keyexpr: RunRef::of(sample.keyexpr.as_bytes()),
-            payload: RunRef::of(sample.payload),
+            payload: sample.payload,
             kind: sample.kind,
             encoding: sample
                 .encoding
@@ -227,7 +227,7 @@ mod tests {
             "a sample lent whole is lent as its view"
         );
         let read = flat.flat().expect("every part in one slice");
-        assert_eq!((read.keyexpr, read.payload), ("k/a", &b"pay"[..]));
+        assert_eq!((read.keyexpr, read.payload), ("k/a", RunRef::of(b"pay")));
         assert_eq!(read.attachment, Some(&b"att"[..]));
         let mut span = [0u8; 16];
         let chain = laid_in_chunks(&mut span, 2, b"pay").expect("a chain");
@@ -255,12 +255,15 @@ mod tests {
         assert_eq!(sample.whole_len(), 3 + 7 + 3 + 3);
         let mut whole = [0u8; 16];
         let read = sample.copy_whole(&mut whole);
-        assert_eq!((read.keyexpr, read.payload), ("k/a", &b"PAYLOAD"[..]));
+        assert_eq!(
+            (read.keyexpr, read.payload),
+            ("k/a", RunRef::of(b"PAYLOAD"))
+        );
         assert_eq!(read.attachment, Some(&b"att"[..]));
         assert_eq!(read.encoding, Some((7, Some(&b"sch"[..]))));
         let mut short = [0u8; 6];
         let cut = sample.copy_whole(&mut short);
-        assert_eq!((cut.keyexpr, cut.payload), ("k/a", &b"PAY"[..]));
+        assert_eq!((cut.keyexpr, cut.payload), ("k/a", RunRef::of(b"PAY")));
         assert_eq!(cut.attachment, Some(&b""[..]));
     }
 }

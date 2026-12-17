@@ -447,7 +447,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return false;
                 };
                 after = behind;
-                sample.payload = payload;
+                sample.payload = wz_session_core::byte_run::RunRef::of(payload);
                 #[cfg(wz_links_lent)]
                 {
                     sample.payload_cell = cell.filter(|_| !payload.is_empty());

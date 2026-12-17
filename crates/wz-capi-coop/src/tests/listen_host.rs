@@ -1391,7 +1391,12 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
                     return;
                 };
                 if engine
-                    .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote())
+                    .publish_on_wire_all(
+                        PONG,
+                        &WireKey::literal(),
+                        &sample.payload.to_vec(),
+                        &remote(),
+                    )
                     .is_err()
                 {
                     refused.fetch_add(1, Ordering::SeqCst);
@@ -1995,7 +2000,7 @@ fn two_program_threads_read(open: impl FnOnce(CoopConfig) -> EngineHold<Engine>,
             None,
             wz_capi_port::EntityOrder::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    if let [from, high, low] = *sample.payload {
+                    if let [from, high, low] = *sample.payload.to_vec() {
                         into.lock()
                             .unwrap()
                             .push((from, u16::from_be_bytes([high, low])));
@@ -2532,7 +2537,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
             wz_capi_port::EntityOrder::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    if let [from, high, low] = *sample.payload {
+                    if let [from, high, low] = *sample.payload.to_vec() {
                         into.lock()
                             .unwrap()
                             .push((from, u16::from_be_bytes([high, low])));
@@ -3189,7 +3194,7 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
             None,
             wz_capi_port::EntityOrder::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    if let [from, high, low] = *sample.payload {
+                    if let [from, high, low] = *sample.payload.to_vec() {
                         let n = u16::from_be_bytes([high, low]);
                         into.lock().unwrap().push((from, n));
                         // A callback that takes a while now and then, so a face's step
@@ -3655,7 +3660,12 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
                     return;
                 };
                 if engine
-                    .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote())
+                    .publish_on_wire_all(
+                        PONG,
+                        &WireKey::literal(),
+                        &sample.payload.to_vec(),
+                        &remote(),
+                    )
                     .is_err()
                 {
                     refused.fetch_add(1, Ordering::SeqCst);
@@ -5599,7 +5609,7 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
                 wz_capi_port::EntityOrder::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        let n = <[u8; 4]>::try_from(sample.payload)
+                        let n = <[u8; 4]>::try_from(&*sample.payload.to_vec())
                             .map_or(u32::MAX, u32::from_le_bytes);
                         into.lock()
                             .unwrap()
@@ -5746,8 +5756,8 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
             wz_capi_port::EntityOrder::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    let n =
-                        <[u8; 4]>::try_from(sample.payload).map_or(u32::MAX, u32::from_le_bytes);
+                    let n = <[u8; 4]>::try_from(&*sample.payload.to_vec())
+                        .map_or(u32::MAX, u32::from_le_bytes);
                     into.lock().unwrap().push(n);
                     let (state, told) = &*held;
                     let mut state = state.lock().unwrap();

@@ -763,7 +763,6 @@ impl ByteBuf {
     /// # Safety
     /// `run` stays at its address, valid and unchanged with the bytes it lends, until this payload
     /// is dropped.
-    #[cfg(any(test, feature = "query", feature = "advanced"))]
     pub(crate) unsafe fn lent_run(run: &RunRef<'_>) -> Self {
         match run.flat() {
             // SAFETY: the caller's.
@@ -795,6 +794,24 @@ impl ByteBuf {
                 head: cell.head().cast::<BlockHead>(),
             }),
         })
+    }
+
+    /// A sample's payload as its marshal lends it, read where `run` lies: in one slice, over the
+    /// receive buffer `cell` heads when one is named ([`Self::lent_in`]); in pieces, as a lent chain
+    /// of them ([`Self::lent_run`]), which lie in no one buffer.
+    ///
+    /// # Safety
+    /// As [`Self::lent_run`] and [`Self::lent_in`].
+    pub(crate) unsafe fn lent_sample(
+        run: &RunRef<'_>,
+        cell: Option<wz_session_core::byte_cells::PayloadCell>,
+    ) -> core::mem::ManuallyDrop<Self> {
+        match run.flat() {
+            // SAFETY: the caller's.
+            Some(bytes) => unsafe { Self::lent_in(bytes, cell) },
+            // SAFETY: the caller's.
+            None => core::mem::ManuallyDrop::new(unsafe { Self::lent_run(run) }),
+        }
     }
 
     /// A payload of the `like` size of bytes at `start` of `block`, holding a share of it: a part

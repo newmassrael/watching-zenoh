@@ -490,8 +490,9 @@ mod detached_tests {
         let record = seen.clone();
         let mut first = true;
         let offload = DetachedOffload::spawn(rt.handle(), limits, overload, move |view| {
-            let payload = view.payload;
-            let n = u16::from_le_bytes([payload[0], payload[1]]);
+            let mut payload = [0u8; 2];
+            view.payload.copy_into(&mut payload);
+            let n = u16::from_le_bytes(payload);
             record
                 .lock()
                 .unwrap()

@@ -1630,7 +1630,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     while let Some(Out { miss, kept }) = next_of(&mut held, &source, &mut drained, &mut how) {
         holes.push(miss.map(|miss| miss.nb()));
         let runs = held.read(&kept).expect("the record");
-        handed.push(Delivery(&runs.sample()).with_view(|view| view.payload[0]));
+        handed.push(Delivery(&runs.sample()).with_view(|view| view.payload.to_vec()[0]));
         held.let_go(kept);
     }
     assert_eq!(

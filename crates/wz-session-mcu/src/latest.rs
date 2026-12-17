@@ -256,7 +256,7 @@ impl SampleSink for LatestSink {
             self.index,
             self.capacity,
             sample.keyexpr,
-            RunRef::of(sample.payload),
+            sample.payload,
             sample.kind,
         );
     }

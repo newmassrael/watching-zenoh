@@ -60,8 +60,10 @@ pub struct SampleRef<'a> {
     /// sample past the call may hold the key's block
     /// ([`KeyRef::hold_apart`](crate::key_arena::KeyRef::hold_apart)) rather than copy the text.
     pub held: Option<&'a crate::key_arena::KeyRef>,
-    /// Payload bytes. Empty for a Del sample.
-    pub payload: &'a [u8],
+    /// Payload bytes, where they lie: one slice, or the pieces this session's own put was made
+    /// of, which a reader walks ([`RunRef::each`](crate::byte_run::RunRef::each)). Empty for a
+    /// Del sample.
+    pub payload: crate::byte_run::RunRef<'a>,
     /// The head of the receive buffer `payload` lies in, when it lies in one a holder that keeps
     /// the payload may take a share of rather than copy it; `None` for every other payload.
     pub payload_cell: Option<crate::byte_cells::PayloadCell>,
@@ -187,7 +189,7 @@ impl<'a> SampleRef<'a> {
         Self {
             keyexpr,
             held: None,
-            payload,
+            payload: crate::byte_run::RunRef::of(payload),
             payload_cell: None,
             kind,
             reliability,
@@ -264,12 +266,16 @@ impl<'a> SampleRef<'a> {
     /// payload, and a payload that does not lie in `frame`.
     #[cfg(feature = "rx-shared-bytes")]
     pub fn in_frame(self, frame: &'a crate::link::RxBytes) -> Self {
-        if self.payload_shared.is_some() || self.frame.is_some() || self.payload.is_empty() {
+        // A payload in pieces lies in no one frame.
+        let Some(payload) = self.payload.flat() else {
+            return self;
+        };
+        if self.payload_shared.is_some() || self.frame.is_some() || payload.is_empty() {
             return self;
         }
         let bytes = frame.as_slice();
-        let start = (self.payload.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize);
-        let end = start.and_then(|start| start.checked_add(self.payload.len()));
+        let start = (payload.as_ptr() as usize).checked_sub(bytes.as_ptr() as usize);
+        let end = start.and_then(|start| start.checked_add(payload.len()));
         let range = match (start, end) {
             (Some(start), Some(end)) if end <= bytes.len() => {
                 (u32::try_from(start).ok(), u32::try_from(end).ok())
@@ -757,7 +763,16 @@ mod tests {
         (true, true, false) => 184,
         (true, false, true) => 192,
         (true, true, true) => 208,
-    } + VERDICT_BYTES;
+    } + VERDICT_BYTES
+        + REST_BYTES;
+
+    /// The word a payload's rest is held in, in the builds whose run can lie past its first slice.
+    #[cfg(target_pointer_width = "64")]
+    const REST_BYTES: usize = if crate::byte_run::RunRef::LENDS_REST {
+        8
+    } else {
+        0
+    };
 
     /// The pointer to the verdict a judged record carries, in the one form that keeps it.
     #[cfg(target_pointer_width = "64")]
@@ -907,6 +922,25 @@ mod tests {
         );
         let empty = SampleRef::new("k", &[], SampleKind::Put, Reliability::Reliable);
         assert!(empty.in_frame(&frame).payload_shared_owned().is_none());
+
+        let tail = crate::byte_run::RunRef::of(b"..");
+        let rest = crate::byte_run::Rest::walked(&tail);
+        let run = crate::byte_run::RunRef::along(payload, &rest);
+        assert_eq!(
+            run.is_some(),
+            crate::byte_run::RunRef::LENDS_REST,
+            "a rest only where a run holds one"
+        );
+        if let Some(pieces) = run {
+            let split = SampleRef {
+                payload: pieces,
+                ..sample
+            };
+            assert!(
+                split.in_frame(&frame).frame.is_none(),
+                "a payload in pieces lies in no one frame, though its first does"
+            );
+        }
     }
 
     // A no-heap-style concrete sink: the shape an MCU consumer `enum`
@@ -953,7 +987,10 @@ mod tests {
         let frame = crate::link::RxBytes::from(b"..HELLO..".to_vec());
         let sample = PlainSample::new("k", &frame, (2, 7), Reliability::Reliable, None);
         let record = sample.record();
-        assert_eq!((record.keyexpr, record.payload), ("k", &b"HELLO"[..]));
+        assert_eq!(
+            (record.keyexpr, record.payload.flat()),
+            ("k", Some(&b"HELLO"[..]))
+        );
         assert_eq!(record.kind, SampleKind::Put);
         assert!(record.plain && record.payload_shared.is_none());
         #[cfg(feature = "pubsub-ts-stack")]

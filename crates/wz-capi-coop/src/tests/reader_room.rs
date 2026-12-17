@@ -508,7 +508,7 @@ fn a_callbacks_retraction_on_a_full_link_reaches_the_peer_once_it_has_room() {
                         let put = engine.publish_on_wire_all(
                             "demo/answer",
                             &WireKey::literal(),
-                            sample.payload,
+                            &sample.payload.to_vec(),
                             &blocking(),
                         );
                         if !matches!(put, Err(FanoutError::NoRoom)) {
@@ -592,7 +592,7 @@ fn a_callbacks_declaration_on_a_full_link_reaches_the_peer_once_it_has_room() {
                         let put = engine.publish_on_wire_all(
                             "demo/answer",
                             &WireKey::literal(),
-                            sample.payload,
+                            &sample.payload.to_vec(),
                             &blocking(),
                         );
                         if !matches!(put, Err(FanoutError::NoRoom)) {

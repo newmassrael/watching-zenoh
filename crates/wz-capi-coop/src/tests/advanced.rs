@@ -52,7 +52,7 @@ fn subscribe(
     let subscriber = EngineSubscriber::declare(engine, "demo/data", options, move |sample| {
         into.lock()
             .unwrap()
-            .push(sample.with_view(|view| view.payload[0]));
+            .push(sample.with_view(|view| view.payload.to_vec()[0]));
     })
     .expect("the subscriber declares on the cooperative engine");
     sim.reads_until(engine, "the router to see the subscription", || {

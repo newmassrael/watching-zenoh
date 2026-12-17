@@ -193,7 +193,7 @@ mod tests {
                 return false;
             };
             at += 1;
-            sample.payload = payload;
+            sample.payload = crate::byte_run::RunRef::of(payload);
             true
         });
         assert_eq!(*heard.0.lock().unwrap(), payloads);

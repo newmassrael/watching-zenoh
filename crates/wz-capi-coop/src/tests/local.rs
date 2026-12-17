@@ -646,7 +646,7 @@ fn a_put_made_inside_a_callback_reaches_it_again_to_depth_three() {
                 wz_capi_port::EntityOrder::subscriber(
                     Locality::SessionLocal,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        let depth = sample.payload.first().copied().unwrap_or(0);
+                        let depth = sample.payload.to_vec().first().copied().unwrap_or(0);
                         into.lock().unwrap().push((0, sample.payload.to_vec()));
                         if depth < 3 {
                             if let Some(engine) = session.upgrade() {

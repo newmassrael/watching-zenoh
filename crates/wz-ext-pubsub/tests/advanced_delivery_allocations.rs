@@ -88,8 +88,12 @@ fn recording_machine(heard: &Heard) -> State {
         Box::new(move |delivery: Delivery<'_>| {
             let heard_now = delivery.with_view(|view| {
                 (
-                    view.payload.first().copied(),
-                    view.payload.as_ptr() as usize,
+                    view.payload
+                        .flat()
+                        .and_then(|payload| payload.first().copied()),
+                    view.payload
+                        .flat()
+                        .map_or(0, |payload| payload.as_ptr() as usize),
                 )
             });
             heard

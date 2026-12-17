@@ -312,7 +312,7 @@ fn two_faces(
             wz_capi_port::EntityOrder::subscriber(Locality::Any, {
                 let rejoined = rejoined.clone();
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    let payload = sample.payload;
+                    let payload = sample.payload.to_vec();
                     let mut rejoined = rejoined.lock().unwrap();
                     match payload.first() {
                         Some(&byte)

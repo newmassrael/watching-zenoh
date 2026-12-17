@@ -196,7 +196,7 @@ where
 
         let heard = Arc::clone(&copy);
         let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-            if let Ok(event) = decode_net_event(sample.payload) {
+            if let Ok(event) = decode_net_event(&sample.payload.as_cow()) {
                 heard.heard(event);
             }
         });

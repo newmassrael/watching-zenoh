@@ -1974,7 +1974,7 @@ unsafe fn walk_heartbeat<E: SubscriberHost>(shared: &Shared<E>, view: &SampleRef
     else {
         return;
     };
-    let Some(last_sn) = heartbeat_number(view.payload) else {
+    let Some(last_sn) = heartbeat_number(&view.payload) else {
         return;
     };
     let Some(source) = zid.entity(eid) else {
