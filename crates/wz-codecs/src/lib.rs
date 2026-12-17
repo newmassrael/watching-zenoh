@@ -872,6 +872,16 @@ pub mod network_message {
     ));
 }
 
+// The transport message of any kind, read by its dispatch (`TransportMessageView::dispatch_with`):
+// each kind's arm is under the feature its codec is, so the module is in every build.
+pub mod transport_message {
+    codec_alloc_prelude!();
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-codecs/transport_message.rs"
+    ));
+}
+
 // R311qm — P4 linkstate-peer topology codecs. `linkstate_link` is the
 // bare-VLE-u64 element wrapper for the `links` repeat (SCE repeats only
 // codec types, not scalars); `linkstate` is one LinkState entry
