@@ -16,7 +16,14 @@ are those the reports give each body in each area.
 |---|---:|---:|---:|
 | `pico-api-coop-nostd` | 3,304 | 1,660 | +1,644 |
 | `pico-client-coop-nostd` | 2,042 | 756 | +1,286 |
+| `pico-client-coop-nostd-on-use` | 1,992 | 926 | +1,066 |
 | `pico-peer-coop` | 2,639 | 1,214 | +1,425 |
+
+The client built with its entities placed on use (`pico-client-coop-nostd-on-use`) is read from
+the register's reading of 2026-12-15 (`deploy/size-steps/readings/`; sessions 765 against 47,
+transport 1,183 against 647, driver 44 against 232), the explain reports of 2026-12-17 holding no
+report of it. Its lease and keep-alive are the client's bodies, so the client's columns below stand
+for it, and its steps are the client's.
 
 Three things the cell holds are not the work of zenoh-pico's lease and keep-alive, and are named
 here so that the targets of section 5 do not count them as this replacement's:
@@ -243,10 +250,11 @@ replacement deletes are named in these steps alone.
 |---|---:|---:|---:|
 | `pico-api-coop-nostd` | 3,304 | 320 to 580 | at most 2,980 |
 | `pico-client-coop-nostd` | 2,042 | 140 to 420 | at most 1,900 |
+| `pico-client-coop-nostd-on-use` | 1,992 | 140 to 420 | at most 1,850 |
 | `pico-peer-coop` | 2,639 | 140 to 440 | at most 2,500 |
 
 Read with the family's pattern that leaves `release` out (section 0), each target is lower by 158,
-50 and 50 B. The two tasks' own work in api, `read_due` less its handshake's tracker and with the
+50 and 50 B (and the client's in the case placed on use). The two tasks' own work in api, `read_due` less its handshake's tracker and with the
 two readers (1,323 B, section 2), is to end at or under zenoh-pico's two tasks and send, 1,191 B;
 in client and peer the same reading is made from each case's frames when a step lands, and
 recorded in its register row.

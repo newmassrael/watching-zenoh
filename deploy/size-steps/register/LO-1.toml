@@ -3,6 +3,6 @@ design = "docs/size/steps/lease-two-tasks.md"
 section = "4.1"
 status = "not-started"
 families = ["lease"]
-cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
 owner = "lease-one"
 estimate = [60, 220]
