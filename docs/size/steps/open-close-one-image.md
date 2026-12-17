@@ -995,6 +995,102 @@ regions of a build of several shapes hold 4 B for each table and shape (api's 52
 which OI-R2 was to fold. The cursor and its test, the part the offsets delete, were the smaller
 part of the placer's bytes (`place`, `place_rows`, `short`, `vacant`: 410 on nostd).
 
+### 8.2 OI-Z: a table is empty in zero bytes and laid at its first reach (design, 2026-12-18)
+
+OI-R1 deleted the cursor and kept the make of every table at the open; the completion proof of
+8.1 shows the make is the cost. This section replaces the make itself. zenoh-pico read at
+`6a881c21` (1.10.2); symbol bytes from the explain reports of 2026-12-17 (`abd85582c6`, a
+symbol summed over the areas it is split into), client and api **L**, until the coordinator's
+explain of the four images at the step's base replaces them.
+
+**(1) What zenoh-pico does not lay at its open.**
+
+| what | where | what the open does | bytes (client / api) |
+|---|---|---|---:|
+| the session's lists | `vendor/zenoh-pico/src/session/utils.c` @ `zn->_local_resources = NULL;` | a store of `NULL` each | in `_z_session_init` 764 / 683 |
+| a declaration's row | `vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_rc_slist_push_empty(`, `vendor/zenoh-pico/src/session/queryable.c` @ `_z_session_queryable_rc_slist_push_empty(` | nothing: the declare pushes a node (`vendor/zenoh-pico/src/collections/list.c` @ `_z_slist_t *_z_slist_push_empty(`, which takes a node of `z_malloc`) | `_z_slist_push_empty` 37, `_z_slist_push` 109 |
+| a peer's defragmentation buffers | `vendor/zenoh-pico/src/transport/peer.c` @ `peer->common._dbuf_reliable = _z_wbuf_null();` | `_z_wbuf_null()`, a store | - |
+| the same, at the first fragment | `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `if (*dbuf_state == _Z_DBUF_STATE_NULL) {` | `if (*dbuf_state == _Z_DBUF_STATE_NULL)` makes it, tests its capacity, marks it: the first-use check, in place | in `_z_unicast_handle_transport_message` 191 / 191 |
+| the link's two batch buffers | `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._wbuf = _z_wbuf_make(wbuf_size, false);` | made at the open, two `z_malloc` and one capacity test | `_z_unicast_transport_create` 424 / 571, `_z_wbuf_make` 226, `_z_zbuf_make` 252 |
+
+zenoh-pico lays at its open the two buffers its link cannot run without and nothing else; every
+other table is empty as `NULL` and made where it is first used, by the code that uses it.
+
+**(2) What wz lays at its open.** Every table of the arena, in the open, whatever is used:
+
+| wz body | client | api | what it does |
+|---|---:|---:|---|
+| `Placer::place` | 139 | 139 | the cursor and its test |
+| `Placer::place_rows` | 154 | 144 | a table of rows: ceiling test, span |
+| `Placer::cells_record` | 221 | 221 | a table of cells: span, `lay_record` (checks, shape) |
+| `Placer::short` | 21 | 21 | the refusal |
+| `Placer::vacant` (rooms) | 96 | 96 | a place for one value |
+| `TransportRows::lent_from` | 438 | 517 | the transport's tables, one call each |
+| `PicoPlaces::lent_from` | 57 | 176 | the ABI's places |
+| the lend's runtime span (`lend_session`) | 459 | 515 | the runtime made in its span |
+| the lend inlined in `assemble` (section 8) | 927 | 1,619 | the calls and the handles stored into the engine and the links |
+| `lend_peer_pools` | - | 489 | the peers' pools |
+
+The coordinator reads the same bodies at the step's base in the four images by the expression
+sent with this note; pdef (tables taken on use) lays none of them and is 0.
+
+The record a table of cells is laid with is already empty in zeros: its list and its links are
+"every chunk free" at zero (`wz-heap/src/chunks/shared.rs:21-25`), and `SharedChunks::lay`
+over zeroed memory writes the shape alone, size and count (`shared.rs:596-622`). What the
+open pays for a table is not the store of its shape but everything around it: the cursor, the
+tests of a shape the plan already tested, the zeroing branch, the handle made and stored in its
+owner, and a call for each table.
+
+**(3) The structure: a table is reached, not handed.** The plan's row is the table's
+description (part, count, entry bytes, and its offset, the sum of the rows before it). A table
+is reached through one out-of-line access function of the session's arena, `ArenaTables::cells
+(part)` for a table of cells and `rows(part)` for a table of rows: the record lies at the
+arena's base plus the part's offset, and the shape is laid at the first reach:
+`if record.count == 0 { record.size = row.size; record.count = row.count }`. That is
+zenoh-pico's check of `_Z_DBUF_STATE_NULL`, in one body for every table instead of at each use. The open
+makes no table: no placer, no `lent_from`, no handle stored. The image's block is zero
+where its memory gives zero (the allocator's zeroed block, a static block in `.bss`); where it
+does not, Z1 has the take zero the arena whole, once, as it zeroes the head and the rows today
+(`wz-capi-coop/src/image.rs:183`), so every record is an empty table the moment the block is
+taken.
+
+The check's cost: a load of the count, a compare and a branch in the one body, about 8 B
+**R**, with the shape's two stores in a cold path of about 20 B **R**, paid once for every
+table. A site that loaded a handle from its owner calls the access function with the part as an
+immediate, a few bytes more for each site **R**. Owners that held a handle (the links' tables,
+the chains, the endpoints, the ABI's places) hold the session's arena, its base and its plan,
+two words for every table, or are handed the table by the session at the turn that uses it: RAM
+goes down by the handles. In a build of one shape the offset and the shape are constants and the
+access folds to the base plus an immediate; in a build of several shapes they are read from the
+region the open named (OI-R2's cell).
+
+Not taken: the shape laid at first use through the handle (a handle of the record and its shape)
+widens every copy of a handle, `ByteBuf` among them, by 8 B of RAM; a descriptor table of every
+table walked at the open (as `write_laid_out` walks the region's columns, 98 / 194) keeps the
+make at the open and a row of rodata per table and shape.
+
+**(4) Completion proof.** One experiment, one form, no `dyn` and no closure of its own: the
+transport's tables of cells reached through `ArenaTables::cells` and their make at the open
+deleted, measured against its base in the four images, then the measured fixed cost (the access
+function and its check) and the cost per table and per site set against (2):
+
+| image | (a) deleted at completion | (b) new path | (b) - (a) |
+|---|---:|---:|---:|
+| nostd | read at the experiment | read at the experiment | |
+| pdef | 0 | 0 | 0 |
+| api | read at the experiment | read at the experiment | |
+| ship | read at the experiment | read at the experiment | |
+
+The steps start when (b) - (a) is at most 0 in the four images and RAM does not grow.
+
+**(5) Steps.** Z1: the access function, its first-reach lay, and the transport's tables of cells
+(transmit rings, drivers' cells, reassembly) reached through it; their make at the open deleted.
+Z2: the receive pool (counted cells), the endpoints' tables of rows and the ABI's places. Z3:
+the places of one value (rooms, admission, the runtime's span, kept Requests) and the faces' and
+ports' rows. Z4: `Placer`, `TableLender`'s lend of a set and `SessionArena::placer` deleted,
+`lend_session` left with the image's take and the region's columns. Each step lands as it is
+ready and records its measured deltas in its register row; the replacement is judged at Z4.
+
 ## 9. What this note does not claim
 
 No figure past section 5 until a step is measured. It does not change what a caller sees: no wire
