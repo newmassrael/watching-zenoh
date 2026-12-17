@@ -1,0 +1,11 @@
+title = "the engine one door for a declaration and one for an undeclaration"
+design = "docs/size/steps/one-declaration-table.md"
+section = "6"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-table-1218"
+estimate = [1000, 2000]
+deletes = ["Session::declare_filtered", "Session::order_of"]
+after = ["DT-4"]
+# The replacement is judged when this step lands (the design's section 6).

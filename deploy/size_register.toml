@@ -595,5 +595,9 @@ path = "docs/size/win-design/sessions-one-layer.md"
 about = "The sessions area as one layer: the seam out, one relation, each op once, by the steps OL-1 to OL-7"
 
 [[document]]
+path = "docs/size/steps/one-declaration-table.md"
+about = "One declaration table: a declaration made once, in the tables, on one row (replacement DT)"
+
+[[document]]
 path = "docs/size/steps/one-declaration-writer.md"
 about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"
