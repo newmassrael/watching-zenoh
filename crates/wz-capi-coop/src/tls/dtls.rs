@@ -17,6 +17,7 @@
 //! listen of a host name, and a peer the session found rather than was told are refused as
 //! [`LinkOpenError::Unsupported`], never carried in the clear.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::net::{IpAddr, SocketAddr};
@@ -32,7 +33,7 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::endpoint::{read_endpoint, Scheme};
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{Psk, TlsError};
-pub use wz_tls_mbedtls::datagram::{DtlsPort, DtlsSocket};
+pub use wz_tls_mbedtls::datagram::{DtlsPort, DtlsSocket, PortMemory};
 
 use super::{HostChannel, HostTlsError, MbedTls};
 
@@ -40,8 +41,9 @@ use super::{HostChannel, HostTlsError, MbedTls};
 /// it the session heard from longest ago gives way to a new peer's ([`DtlsPort`]).
 pub const PORT_SESSIONS: usize = 32;
 
-/// The socket of a host's `dtls/` port over the datagram sockets `U`.
-pub type HostPort<U, C> = DtlsPort<U, C, PORT_SESSIONS>;
+/// The socket of a host's `dtls/` port over the datagram sockets `U`, whose memory is a box of
+/// the host's heap.
+pub type HostPort<U, C> = DtlsPort<U, C, PORT_SESSIONS, Box<PortMemory<U, C, PORT_SESSIONS>>>;
 
 /// What a `dtls/` link of these holds in the place of the links it wraps: a dial's sealed socket,
 /// or a port's peer's share of the port's socket.
@@ -189,8 +191,9 @@ where
 
     fn listen(&self, at: SocketAddr) -> Result<Self::Port, LinkOpenError> {
         let psk = channel_key(self.listen_key(at).ok_or(LinkOpenError::Unsupported)?)?;
-        let cookies = super::mbedtls::dtls_cookies().map_err(|_| LinkOpenError::Exhausted)?;
         let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
-        Ok(DtlsPort::new(socket, psk, cookies, self.clock.clone()))
+        let memory = Box::new(PortMemory::new(socket, psk, self.clock.clone()));
+        // A key store with no room for the port's cookie key is worth a later try.
+        DtlsPort::new(memory).map_err(|_| LinkOpenError::Exhausted)
     }
 }

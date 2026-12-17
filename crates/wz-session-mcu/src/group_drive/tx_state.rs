@@ -688,6 +688,12 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         wz_session_core::policy::ErrForm::of(&self.params.policy)
     }
 
+    /// The form the group's session writes the Request of a query in: its params'
+    /// `request-target`.
+    pub fn query_form(&self) -> wz_session_core::policy::QueryForm {
+        wz_session_core::policy::QueryForm::of(&self.params.policy)
+    }
+
     /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
     /// counted. A reply its codec refuses is neither sent nor counted.
     #[cfg(any(

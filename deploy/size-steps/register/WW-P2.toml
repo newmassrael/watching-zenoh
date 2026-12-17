@@ -1,0 +1,11 @@
+title = "one end of a counted value, boxed or placed"
+design = "docs/size/steps/one-give-of-objects.md"
+section = "7"
+status = "withdrawn"
+families = ["heap"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+estimate = [30, 70]
+deletes = ["kept::Shared::last_boxed", "kept::end_boxed", "kept::free_boxed", "kept::box_head"]
+after = ["WW-H"]
+reason = "the measured images link no boxed end: the linker removes it, free_boxed 5 B alone is left, and one end would hand each placed last a layout it does not use"

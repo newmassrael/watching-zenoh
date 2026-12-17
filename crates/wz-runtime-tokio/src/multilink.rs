@@ -715,7 +715,7 @@ mod tests {
             self.inner.send_prioritized(bytes, r, p)
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
         fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
             self.inner.link_subject()
         }

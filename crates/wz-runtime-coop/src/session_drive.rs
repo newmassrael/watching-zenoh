@@ -2709,11 +2709,14 @@ pub trait LinkListener<
     }
 
     /// How long, in milliseconds, until the listener is to be asked for a connection whatever
-    /// input comes: when its stack's own next timer falls due (a QUIC endpoint's timers of the
-    /// handshakes under way on its port), `None` for a listener with none. The node bounds its
+    /// input comes: when its stack's own next timer falls due (a QUIC endpoint's or a DTLS port's
+    /// timers of the handshakes under way on its port), `None` for a listener with none. The node bounds its
     /// wait on the port ([`Self::input_wait`]) by it, and the ask that follows runs what came
     /// due.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(all(
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
@@ -2830,7 +2833,10 @@ where
         }
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(all(
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
     fn step_due_ms(&self) -> Option<u64> {
         match self {
             Self::Stack(port) => port.step_due_ms(),
@@ -2882,7 +2888,10 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
         (**self).wake_on_progress(waker);
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(all(
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
     }
@@ -2922,9 +2931,37 @@ pub trait PendingDial<
         None
     }
 
-    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]): a stack
-    /// whose dials never do leaves the gathering of such an entry, and the look a read owes the
-    /// face of one it found, out of its build.
+    /// The input a dial whose handshake runs over its own socket reads (a DTLS dial's), waited
+    /// on for that input: a dial that names one wakes its owner itself, by that input and by its
+    /// timer ([`Self::step_due_ms`]), so its face's life looks at it then and at its deadline
+    /// alone, not at the pace of a dial under way. A dial that names one names its timer too.
+    /// `None`, the default, for a dial the stack gives no such word of.
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    fn input_wait(&self) -> Option<WaitOn> {
+        None
+    }
+
+    /// Milliseconds until the dial's own timer falls due (a lost flight of its handshake sent
+    /// again, its handshake given up), `Some(0)` once it has: the longest its owner waits before
+    /// asking it again with no input on [`Self::input_wait`]. `None`, the default, for a dial
+    /// with no timer of its own.
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whether a dial of this kind may name its answer to a wait ([`Self::answer_wait`]), or the
+    /// input and the timer its handshake wakes its owner by (`Self::input_wait`): a stack whose
+    /// dials never do leaves the gathering of such an entry, and the look a read owes the face of
+    /// one it found, out of its build.
     const NAMES_ANSWER: bool = false;
 }
 
@@ -2994,7 +3031,7 @@ impl SessionRole {
 /// R311lw — the static parameterization of one `run_session` drive: the
 /// handshake-deadline budget, the FSM activation role, and the test-only
 /// iteration cap, separated from the loop's live collaborators (the
-/// runtime / link / actions / clock handles + the `on_event` observer) via
+/// runtime / link / actions handles + the `on_event` observer) via
 /// the Introduce-Parameter-Object refactor. The unicast MCU sibling of
 /// `wz_session_core::multicast_params::MulticastDriveConfig` (R311ls/R311lt):
 /// it brings `run_session` within clippy's argument-count bound. All three
@@ -3023,10 +3060,9 @@ pub struct SessionDriveConfig {
 ///   tick (spawned keepalive workers + deadline-keyed timers).
 /// - `link` — the [`SessionDatagramLink`]: serviced each tick, and the source
 ///   of inbound frames. Its outbound twin sits inside `actions`.
-/// - `actions` — the session action bundle; its `clock` MUST share an epoch
-///   with `clock` (R263) so the lease comparator's `now_ms` and the recorded
-///   keepalive / established stamps agree. Build one [`CoopTime`], clone it
-///   into `new_generic`, pass the original here.
+/// - `actions` — the session action bundle. Its `clock` is the one the loop
+///   reads too, so the lease comparator's `now_ms` and the recorded
+///   keepalive / established stamps share one epoch by construction.
 /// - `config` — the static run parameterization ([`SessionDriveConfig`]).
 /// - `on_event` — the per-iteration observer (`Poll` with the decoded
 ///   `FramePayload` batch the application dispatches, or `Lease`).
@@ -3042,7 +3078,6 @@ pub fn run_session<C, L, F>(
     link: L,
     actions: &SessionHandle<C>,
     entropy: SessionEntropy,
-    clock: &CoopTime<C>,
     config: SessionDriveConfig,
     mut on_event: F,
 ) -> DriverOutcome
@@ -3051,14 +3086,9 @@ where
     L: SessionDatagramLink,
     F: FnMut(IterationEvent<'_, '_>),
 {
-    let Some(mut pump) = SessionPump::try_new(
-        runtime.clone(),
-        link,
-        actions.clone(),
-        entropy,
-        clock.clone(),
-        config,
-    ) else {
+    let Some(mut pump) =
+        SessionPump::try_new(runtime.clone(), link, actions.clone(), entropy, config)
+    else {
         return DriverOutcome::Refused;
     };
     loop {
@@ -3089,8 +3119,8 @@ pub type DefaultRouter = InPlaceReassembly;
 pub type DefaultRouter = ();
 
 /// What a [`SessionPump`] is built of besides the runtime it runs on, its receive and its
-/// engine, handed to every builder of a pump together: the session's link, its actions, the
-/// source it draws its handshake secrets from, its clock and its drive config.
+/// engine, handed to every builder of a pump together: the session's link, its actions (whose
+/// clock the pump reads), the source it draws its handshake secrets from and its drive config.
 pub struct PumpFields<
     C: ClockSource,
     L,
@@ -3103,8 +3133,6 @@ pub struct PumpFields<
     pub actions: SessionHandle<C, D, K>,
     /// The session's entropy source, which the engine's handshake binding holds.
     pub entropy: EntropyOf<C, D, K>,
-    /// The session's clock.
-    pub clock: CoopTime<C>,
     /// How the session is driven.
     pub config: SessionDriveConfig,
 }
@@ -3138,8 +3166,8 @@ pub struct SessionPump<
     R = DefaultRouter,
     K: LockKind = crate::sync::Shared,
 > {
-    /// The session of the pump's one link: the runtime, the link, the actions, the clock and the
-    /// machine, which the pump's transport is handed at each step.
+    /// The session of the pump's one link: the runtime, the link and the machine with the link's
+    /// actions, which the pump's transport is handed at each step.
     session: LinkSession<C, L, D, K>,
     /// The session's transport over the link it was handed made: its receive (the reassembly
     /// Router its fragments are staged in and the record buffer each inbound record is decoded
@@ -3158,9 +3186,10 @@ pub struct SessionPump<
 pub const EXPIRY_LOOK_MAX_MS: u64 = 600_000;
 
 /// The session of one link a pump steps, apart from the transport it is stepped with: the
-/// runtime it was built against, the link it reads, its actions, its clock and its machine. A
-/// [`SessionPump`] holds one beside a transport of its own; an owner that keeps the transport
-/// of a face for longer than one link holds the transport itself and hands it to each step
+/// runtime it was built against, the link it reads and its machine, whose binding holds its
+/// actions and, in them, the session's clock. A [`SessionPump`] holds one beside a transport of
+/// its own; an owner that keeps the transport of a face for longer than one link holds the
+/// transport itself and hands it to each step
 /// ([`Self::step`], [`Self::service_due`], [`Self::take_input_now`]).
 pub struct LinkSession<
     C: ClockSource,
@@ -3170,8 +3199,8 @@ pub struct LinkSession<
 > {
     runtime: CoopRuntime<C, D, K>,
     link: L,
-    actions: SessionHandle<C, D, K>,
-    clock: CoopTime<C>,
+    /// The machine, and through its binding the link's actions ([`Self::actions`]): the one
+    /// handle on them the session keeps.
     engine: SessionEngine<CoopRuntime<C, D, K>, CoopTime<C>>,
     /// `session-slot` -- the role this pump is to activate the engine with at its
     /// FIRST step, and has not yet. The profile's pump does not speak when it is
@@ -3204,7 +3233,7 @@ impl<
     ///
     /// Takes its collaborators BY VALUE. Every one of them is a cheap
     /// shared handle (`CoopRuntime` is `Arc`-backed; the action bundle is
-    /// `Rc`; `CoopTime` is a clock handle), so owning them costs a refcount
+    /// `Rc`), so owning them costs a refcount
     /// and buys the `'static` that `CoopLocalSet::spawn_local` requires.
     ///
     /// R2965 (open-debt item 847) — never inlined, for the caller's STACK. The
@@ -3233,7 +3262,6 @@ impl<
         link: L,
         actions: SessionHandle<C, D, K>,
         entropy: EntropyOf<C, D, K>,
-        clock: CoopTime<C>,
         config: SessionDriveConfig,
     ) -> Option<Self> {
         // The reassembly is the session's, so it is built from the session's own snapshot.
@@ -3249,7 +3277,6 @@ impl<
             link,
             actions,
             entropy,
-            clock,
             config,
             #[cfg(feature = "reassembly")]
             reasm,
@@ -3268,12 +3295,11 @@ impl<
         link: L,
         actions: SessionHandle<C, D, K>,
         entropy: EntropyOf<C, D, K>,
-        clock: CoopTime<C>,
         config: SessionDriveConfig,
         arena: ReassemblyArena,
     ) -> Self {
         let reasm = in_place_reassembly(arena, &actions.params.policy);
-        Self::build(runtime, link, actions, entropy, clock, config, reasm)
+        Self::build(runtime, link, actions, entropy, config, reasm)
     }
 
     /// `reassembly-slots` with `reassembly` — the session's reassembly Router, and
@@ -3304,11 +3330,10 @@ impl<
         link: L,
         actions: SessionHandle<C, D, K>,
         entropy: EntropyOf<C, D, K>,
-        clock: CoopTime<C>,
         config: SessionDriveConfig,
         reasm: R,
     ) -> Self {
-        Self::build(runtime, link, actions, entropy, clock, config, reasm)
+        Self::build(runtime, link, actions, entropy, config, reasm)
     }
 
     /// [`Self::with_router`] built in `place` and lent back, its Router made in its own field by
@@ -3352,7 +3377,6 @@ impl<
         link: L,
         actions: SessionHandle<C, D, K>,
         entropy: EntropyOf<C, D, K>,
-        clock: CoopTime<C>,
         config: SessionDriveConfig,
         reasm: R,
     ) -> Self {
@@ -3368,7 +3392,6 @@ impl<
                     link,
                     actions,
                     entropy,
-                    clock,
                     config,
                 },
                 |transport, timeouts| {
@@ -3521,7 +3544,6 @@ impl<
             link,
             actions,
             entropy,
-            clock,
             config,
         } = fields;
         let SessionDriveConfig {
@@ -3538,7 +3560,7 @@ impl<
             let engine = new_session_engine_in(
                 &mut *core::ptr::addr_of_mut!((*at).engine)
                     .cast::<MaybeUninit<SessionEngine<CoopRuntime<C, D, K>, CoopTime<C>>>>(),
-                &actions,
+                actions,
                 entropy,
             );
             // `new_session_engine_in` yields an un-initialized engine (the AP
@@ -3561,8 +3583,6 @@ impl<
             core::ptr::addr_of_mut!((*at).expiry_look_ms).write(link.expiry_left_ms().map(|_| 0));
             core::ptr::addr_of_mut!((*at).runtime).write(runtime);
             core::ptr::addr_of_mut!((*at).link).write(link);
-            core::ptr::addr_of_mut!((*at).actions).write(actions);
-            core::ptr::addr_of_mut!((*at).clock).write(clock);
             #[cfg(feature = "session-slot")]
             core::ptr::addr_of_mut!((*at).pending_role).write(Some(role));
             core::ptr::addr_of_mut!((*at).iter).write(0);
@@ -3580,6 +3600,12 @@ impl<
     /// input, what it owes its stack) after a step, with no other handle on it.
     pub fn link(&self) -> &L {
         &self.link
+    }
+
+    /// The link's actions, as the machine's binding holds them.
+    #[inline(always)]
+    fn actions(&self) -> &SessionHandle<C, D, K> {
+        self.engine.actions().actions_handle()
     }
 
     /// Advance the session by one iteration over `transport`. `Some(outcome)` means the
@@ -3614,14 +3640,14 @@ impl<
             Opened::Ready => {}
         }
         self.wait_in_link(transport);
-        self.actions.offer_kept();
+        self.actions().offer_kept();
         // A Router lent to the receive only for its session's step (`RxReassembly::ready`): outside
         // the lend the step walks nothing, and the link keeps its input for a step that can stage
         // it.
         if !transport.ready() {
             return None;
         }
-        let now_ms = self.clock.now_monotonic_ms();
+        let now_ms = self.actions().clock.now_monotonic_ms();
         FaceRead::over(PumpRx {
             session: self,
             transport,
@@ -3649,14 +3675,15 @@ impl<
             Opened::Ready => {}
         }
         self.link.service_within(0);
-        self.actions.offer_kept();
+        self.actions().offer_kept();
         // A session told its link is lost is handed no time in the same turn: the next service
         // finds it finished.
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         if self.lose_expired(transport, now_ms, on_event) {
             return None;
         }
-        transport.on_time(&mut self.engine, &self.actions, now_ms, on_event);
+        let actions = self.actions().clone();
+        transport.on_time(&mut self.engine, &actions, now_ms, on_event);
         None
     }
 
@@ -3689,7 +3716,8 @@ impl<
         if self.engine.is_in_final_state() {
             return Some(now_ms);
         }
-        let due_ms = transport.due_ms(&mut self.engine, &self.actions, now_ms);
+        let actions = self.actions().clone();
+        let due_ms = transport.due_ms(&mut self.engine, &actions, now_ms);
         // The link's expiry is the session's deadline too, though no timer of its transport's.
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         if let Some(expiry_ms) = self.expiry_due_ms(now_ms) {
@@ -3745,26 +3773,26 @@ impl<
     /// The session's clock now, in the milliseconds its timers count: the reading a step of the
     /// session takes ([`Self::step`]).
     pub fn now_ms(&self) -> u64 {
-        self.clock.now_monotonic_ms()
+        self.actions().clock.now_monotonic_ms()
     }
 
     /// Whether something was asked of the session from outside its loop (a close, an exhausted
     /// congestion wait, the transport deleted on another link) that [`Self::service_due`]
     /// raises. Read only: the request stays for the service to take.
     pub fn owes_out_of_band(&self) -> bool {
-        self.actions.out_of_band_owed()
+        self.actions().out_of_band_owed()
     }
 
     /// Whether the session is established, its handshake over and not yet closed: read off its
     /// actions, the one record of it.
     pub fn is_established(&self) -> bool {
-        self.actions.is_established()
+        self.actions().is_established()
     }
 
     /// Whether the session's handshake completed, the session ended since or not: read off its
     /// actions, as [`Self::is_established`] is.
     pub fn handshake_completed(&self) -> bool {
-        self.actions.handshake_completed()
+        self.actions().handshake_completed()
     }
 
     /// The part of an iteration before the clock is read: the role's deferred activation, the end
@@ -3795,7 +3823,8 @@ impl<
         // R2922 — raise what the session was asked from OUTSIDE the loop (a
         // rail close) before servicing the link. This loop polls every
         // iteration, so it needs no wake of its own.
-        if wz_session_core::drive::check_out_of_band(&self.actions, &mut self.engine) {
+        let actions = self.actions().clone();
+        if wz_session_core::drive::check_out_of_band(&actions, &mut self.engine) {
             return Opened::Raised;
         }
         Opened::Ready
@@ -3810,7 +3839,7 @@ impl<
             self.link.service();
             return;
         }
-        let now_us = self.clock.now_monotonic_us();
+        let now_us = self.actions().clock.now_monotonic_us();
         let session_us = self
             .due_ms(transport, now_us / 1000)
             .map_or(u64::MAX, |due_ms| {
@@ -3856,7 +3885,7 @@ impl<
         // The turn's timers come after the lend, once the link has let the datagram go. The
         // datagram is the link's peer's: the link hands over nothing else.
         let link = &self.link;
-        let actions = &self.actions;
+        let actions = &self.actions().clone();
         let engine = &mut self.engine;
         // A unit of a link in its handshake is the last of its walk (`FaceRx::established`).
         let runs = actions.is_established();
@@ -3931,12 +3960,9 @@ impl<
         if self.session.lose_expired(self.transport, now_ms, sink) {
             return true;
         }
-        self.transport.on_time(
-            &mut self.session.engine,
-            &self.session.actions,
-            now_ms,
-            sink,
-        );
+        let actions = self.session.actions().clone();
+        self.transport
+            .on_time(&mut self.session.engine, &actions, now_ms, sink);
         false
     }
 
@@ -3993,7 +4019,6 @@ pub async fn session_task<C, L, F>(
     link: L,
     actions: SessionHandle<C>,
     entropy: SessionEntropy,
-    clock: CoopTime<C>,
     config: SessionDriveConfig,
     mut on_event: F,
 ) -> DriverOutcome
@@ -4002,8 +4027,7 @@ where
     L: SessionDatagramLink,
     F: FnMut(IterationEvent<'_, '_>),
 {
-    let Some(mut pump) = SessionPump::try_new(runtime, link, actions, entropy, clock, config)
-    else {
+    let Some(mut pump) = SessionPump::try_new(runtime, link, actions, entropy, config) else {
         return DriverOutcome::Refused;
     };
     loop {
@@ -4598,7 +4622,7 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 /// ```ignore
 /// static PUMPS: PumpSlots<BoardClock, LwipPump<&'static LwipLink>, 3, LwipBody<&'static LwipLink>> =
 ///     PumpSlots::new();
-/// let pump = PUMPS.claim(runtime.clone(), link, actions, entropy, clock, config)?;
+/// let pump = PUMPS.claim(runtime.clone(), link, actions, entropy, config)?;
 /// spawn_pump(&local, pump, on_event)?;
 /// ```
 ///
@@ -4691,7 +4715,6 @@ impl<
         link: L,
         actions: SessionHandle<C, D>,
         entropy: SessionEntropy,
-        clock: CoopTime<C>,
         config: SessionDriveConfig,
     ) -> Result<PumpRef<C, L, D>, PumpsFull> {
         let cell = self.cells.iter().find(|cell| {
@@ -4740,7 +4763,6 @@ impl<
                     link,
                     actions,
                     entropy,
-                    clock,
                     config,
                 },
                 // `MaybeUninit::write` lends back the place it wrote, so the transport is written.
@@ -4997,7 +5019,7 @@ mod wake_budget_tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     struct Counting(u8);
@@ -5078,7 +5100,7 @@ mod wake_budget_tests {
     fn a_session_whose_pump_the_heap_has_no_room_for_is_refused() {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let (actions, _hold, _key) = held(Null, clock.clone());
+        let (actions, _hold, _key) = held(Null, clock);
         let link = Rc::new(Recording::default());
         let config = || SessionDriveConfig {
             timeouts: SessionTimeouts::from_build(),
@@ -5087,28 +5109,12 @@ mod wake_budget_tests {
         };
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let outcome = crate::table_tests::refused(|| {
-            run_session(
-                &runtime,
-                link.clone(),
-                &actions,
-                entropy,
-                &clock,
-                config(),
-                |_| {},
-            )
+            run_session(&runtime, link.clone(), &actions, entropy, config(), |_| {})
         });
         assert_eq!(outcome, DriverOutcome::Refused);
         assert_eq!(link.reads.get(), 0, "a refused session reads nothing");
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
-        let outcome = run_session(
-            &runtime,
-            link.clone(),
-            &actions,
-            entropy,
-            &clock,
-            config(),
-            |_| {},
-        );
+        let outcome = run_session(&runtime, link.clone(), &actions, entropy, config(), |_| {});
         assert_eq!(outcome, DriverOutcome::IterationLimit);
     }
 
@@ -5127,15 +5133,9 @@ mod wake_budget_tests {
             role: SessionRole::Acceptor,
             max_iters: None,
         };
-        let mut pump = SessionPump::try_new(
-            runtime,
-            link.clone(),
-            actions.clone(),
-            entropy,
-            clock,
-            config,
-        )
-        .expect("the heap has room");
+        let mut pump =
+            SessionPump::try_new(runtime, link.clone(), actions.clone(), entropy, config)
+                .expect("the heap has room");
         // The first step's wait is none: the link's due is read by that step's walk, and the
         // second step's wait is bounded by what it held and the deadline stated between them.
         let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
@@ -5160,7 +5160,7 @@ mod wake_budget_tests {
             role: SessionRole::Acceptor,
             max_iters: None,
         };
-        let mut pump = SessionPump::try_new(runtime, link, actions.clone(), entropy, clock, config)
+        let mut pump = SessionPump::try_new(runtime, link, actions.clone(), entropy, config)
             .expect("the heap has room");
         let mut wakes = 0;
         let _ = pump.step(&mut |event: IterationEvent<'_, '_>| {
@@ -5201,7 +5201,7 @@ mod wake_budget_tests {
             max_iters: None,
         };
         let link = Rc::new(Recording::default());
-        let pump = SessionPump::try_new(runtime, link, actions.clone(), entropy, clock, config)
+        let pump = SessionPump::try_new(runtime, link, actions.clone(), entropy, config)
             .expect("the heap has room");
         // The hold first, so a caller's bindings let the pump and the actions go before it.
         (hold, pump, actions, now_ms)
@@ -5256,9 +5256,10 @@ mod wake_budget_tests {
     /// Hand `pump`'s transport the time `now_ms` with no input, as a step's walk does: its timers
     /// read the link's due and hold it, which a reader of the due is told from then on.
     fn hand_time(pump: &mut SessionPump<Stopped, Rc<Recording>>, now_ms: u64) {
+        let actions = pump.session.actions().clone();
         pump.transport.on_time(
             &mut pump.session.engine,
-            &pump.session.actions,
+            &actions,
             now_ms,
             &mut |_event: IterationEvent<'_, '_>| {},
         );
@@ -5290,7 +5291,7 @@ mod wake_budget_tests {
     fn a_link_that_is_gone_ends_its_session() {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let (actions, _hold, _key) = held(Null, clock.clone());
+        let (actions, _hold, _key) = held(Null, clock);
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let link = Rc::new(Recording::default());
         let config = SessionDriveConfig {
@@ -5298,7 +5299,7 @@ mod wake_budget_tests {
             role: SessionRole::Acceptor,
             max_iters: None,
         };
-        let mut pump = SessionPump::try_new(runtime, link.clone(), actions, entropy, clock, config)
+        let mut pump = SessionPump::try_new(runtime, link.clone(), actions, entropy, config)
             .expect("the heap has room");
         let mut lost = Vec::new();
         let mut record = |event: IterationEvent<'_, '_>| {
@@ -5356,7 +5357,7 @@ mod wake_budget_tests {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let (actions, _hold, _key) = held(Null, clock.clone());
+        let (actions, _hold, _key) = held(Null, clock);
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let link = Rc::new(Recording::default());
         let made = Rc::new(core::cell::Cell::new(0u32));
@@ -5367,7 +5368,6 @@ mod wake_budget_tests {
                 link: Rc::clone(&link),
                 actions: actions.clone(),
                 entropy,
-                clock,
                 config: SessionDriveConfig {
                     timeouts: SessionTimeouts::from_build(),
                     role: SessionRole::Acceptor,
@@ -5426,7 +5426,6 @@ mod wake_budget_tests {
                 link: Rc::clone(&link),
                 actions: actions.clone(),
                 entropy,
-                clock,
                 config: SessionDriveConfig {
                     timeouts: SessionTimeouts::from_build(),
                     role: SessionRole::Acceptor,
@@ -5477,7 +5476,7 @@ mod wake_budget_tests {
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let (actions, _hold, _key) = held(Null, clock.clone());
+        let (actions, _hold, _key) = held(Null, clock);
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let link = Rc::new(Recording::default());
         let lend = RouterLend::<Router>::new();
@@ -5490,7 +5489,6 @@ mod wake_budget_tests {
                 link: Rc::clone(&link),
                 actions,
                 entropy,
-                clock,
                 config: SessionDriveConfig {
                     timeouts: SessionTimeouts::from_build(),
                     role: SessionRole::Acceptor,
@@ -5548,7 +5546,7 @@ mod wake_budget_tests {
             .expect("the heap has room");
             let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
-            let (actions, _hold, _key) = held(Null, clock.clone());
+            let (actions, _hold, _key) = held(Null, clock);
             let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
             let made = Rc::new(core::cell::Cell::new(0u32));
             let spawned = spawn_session_with_router(
@@ -5557,7 +5555,6 @@ mod wake_budget_tests {
                     link: Rc::new(Recording::default()),
                     actions,
                     entropy,
-                    clock,
                     config: SessionDriveConfig {
                         timeouts: SessionTimeouts::from_build(),
                         role: SessionRole::Acceptor,
@@ -5611,7 +5608,6 @@ mod wake_budget_tests {
         )
         .expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let clock = CoopTime::new(&runtime);
         // A runtime of no task holds no session's gate: the actions are held over another's.
         let other = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let (actions, _hold, _key) = held(Null, CoopTime::new(&other));
@@ -5625,7 +5621,6 @@ mod wake_budget_tests {
                 link: Rc::clone(&link),
                 actions: actions.clone(),
                 entropy,
-                clock,
                 config: SessionDriveConfig {
                     timeouts: SessionTimeouts::from_build(),
                     role: SessionRole::Acceptor,
@@ -5696,7 +5691,7 @@ mod wake_budget_tests {
         .expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let (actions, hold, _key) = held(Null, clock.clone());
+        let (actions, hold, _key) = held(Null, clock);
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let task = spawn_session_with_router(
             &local,
@@ -5704,7 +5699,6 @@ mod wake_budget_tests {
                 link: Rc::new(Recording::default()),
                 actions,
                 entropy,
-                clock,
                 config: SessionDriveConfig {
                     timeouts: SessionTimeouts::from_build(),
                     role: SessionRole::Acceptor,
@@ -5781,15 +5775,9 @@ mod wake_budget_tests {
             role: SessionRole::Acceptor,
             max_iters: None,
         };
-        let mut pump = SessionPump::try_new(
-            runtime,
-            link.clone(),
-            actions.clone(),
-            entropy,
-            clock,
-            config,
-        )
-        .expect("the heap has room");
+        let mut pump =
+            SessionPump::try_new(runtime, link.clone(), actions.clone(), entropy, config)
+                .expect("the heap has room");
         let mut sleep = core::pin::pin!(timers.sleep(timer_ms.unwrap_or(u64::MAX / 1000)));
         if timer_ms.is_some() {
             let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
@@ -5840,7 +5828,7 @@ mod wake_budget_tests {
         };
         let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
-        let (actions, _hold, _key) = held(Null, clock.clone());
+        let (actions, _hold, _key) = held(Null, clock);
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         let config = SessionDriveConfig {
             timeouts: SessionTimeouts::from_build(),
@@ -5848,7 +5836,7 @@ mod wake_budget_tests {
             max_iters: None,
         };
         let link = Rc::new(Recording::default());
-        let mut pump = SessionPump::try_new(runtime, link, actions, entropy, clock, config)
+        let mut pump = SessionPump::try_new(runtime, link, actions, entropy, config)
             .expect("the heap has room");
         let engine = &mut pump.session.engine;
         engine.process_event(E::InitAckReceived);
@@ -5869,7 +5857,7 @@ mod wake_budget_tests {
                 "a failing link owed a Close closes the session"
             );
             assert_eq!(
-                pump.session.actions.close_reason(),
+                pump.session.actions().close_reason(),
                 Some(CloseReason::Expired),
                 "the transition's content ran: the close carries the lease's reason"
             );
@@ -5885,7 +5873,7 @@ mod wake_budget_tests {
                 "a failing link ends the session as a lost link does"
             );
             assert_eq!(
-                pump.session.actions.close_reason(),
+                pump.session.actions().close_reason(),
                 None,
                 "with no reason staged"
             );
@@ -5918,7 +5906,7 @@ mod wake_budget_tests {
             max_iters: None,
         };
         let link = Rc::new(Recording::default());
-        let mut pump = SessionPump::try_new(runtime, link, actions, entropy, clock, config)
+        let mut pump = SessionPump::try_new(runtime, link, actions, entropy, config)
             .expect("the heap has room");
         let engine = &mut pump.session.engine;
         engine.process_event(E::InitAckReceived);
@@ -5960,7 +5948,7 @@ mod wake_budget_tests {
         // The hold first, so a caller's bindings let the pump go before the actions it holds.
         (
             hold,
-            SessionPump::try_new(runtime, link, actions, entropy, clock, config)
+            SessionPump::try_new(runtime, link, actions, entropy, config)
                 .expect("the heap has room"),
             now_ms,
         )
@@ -5972,16 +5960,16 @@ mod wake_budget_tests {
     fn the_session_timers_name_the_nearest_deadline() {
         let (_hold, mut pump, now_ms) = acceptor();
         hand_time(&mut pump, now_ms);
-        let unprompted = wz_session_core::transport_timers::due_ms(&pump.session.actions, now_ms);
+        let unprompted = wz_session_core::transport_timers::due_ms(pump.session.actions(), now_ms);
         assert!(
             !unprompted.is_some_and(|due| due <= now_ms + 3),
             "an idle session has nothing due within 3 ms, and named {unprompted:?}"
         );
         pump.session
-            .actions
+            .actions()
             .set_app_wake_deadline_ms(Some(now_ms + 3));
         assert_eq!(
-            wz_session_core::transport_timers::due_ms(&pump.session.actions, now_ms),
+            wz_session_core::transport_timers::due_ms(pump.session.actions(), now_ms),
             Some(now_ms + 3)
         );
     }
@@ -6047,7 +6035,7 @@ mod wake_budget_tests {
             max_iters: None,
         };
         let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
-        let mut pump = SessionPump::try_new(runtime, link.clone(), actions, entropy, clock, config)
+        let mut pump = SessionPump::try_new(runtime, link.clone(), actions, entropy, config)
             .expect("the heap has room");
         hand_time(&mut pump, now_ms);
         let alone = pump.due_ms(now_ms);
@@ -6080,7 +6068,6 @@ mod wake_budget_tests {
             link: Rc::new(Recording::default()),
             actions,
             entropy: SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
-            clock,
             config: SessionDriveConfig {
                 timeouts: SessionTimeouts::from_build(),
                 role: SessionRole::Acceptor,
@@ -6101,9 +6088,10 @@ mod wake_budget_tests {
             Some(now_ms),
             "not due at once where no turn read the link's due yet: the due is read in place"
         );
+        let actions = session.actions().clone();
         transport.on_time(
             &mut session.engine,
-            &session.actions,
+            &actions,
             now_ms,
             &mut |_event: IterationEvent<'_, '_>| {},
         );
@@ -6112,7 +6100,7 @@ mod wake_budget_tests {
             Some(now_ms + 3),
             "nothing of the session's is due at that instant yet"
         );
-        session.actions.set_app_wake_deadline_ms(Some(now_ms + 3));
+        session.actions().set_app_wake_deadline_ms(Some(now_ms + 3));
         assert_eq!(
             session.due_ms(transport, now_ms),
             Some(now_ms + 3),
@@ -6279,14 +6267,15 @@ mod wake_budget_tests {
         .deadline_ms;
         hand_time(&mut pump, now_ms);
         assert_eq!(
-            wz_session_core::transport_timers::due_ms(&pump.session.actions, now_ms),
+            wz_session_core::transport_timers::due_ms(pump.session.actions(), now_ms),
             Some(now_ms + 1 + window)
         );
+        let actions = pump.session.actions().clone();
         let mut events = 0;
         let mut count = |_event: IterationEvent<'_, '_>| events += 1;
         pump.transport.on_time(
             &mut pump.session.engine,
-            &pump.session.actions,
+            &actions,
             now_ms + window,
             &mut count,
         );
@@ -6296,7 +6285,7 @@ mod wake_budget_tests {
         );
         pump.transport.on_time(
             &mut pump.session.engine,
-            &pump.session.actions,
+            &actions,
             now_ms + 1 + window,
             &mut count,
         );
@@ -6384,7 +6373,7 @@ mod wake_budget_tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
         }
 
         /// Step a dialled session, brought to Established, once every `TICK_MS` of its clock up
@@ -6398,7 +6387,7 @@ mod wake_budget_tests {
                 CoopRuntime::try_new(Moved(Arc::clone(&now_us))).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
             let sent = Rc::new(Cell::new(0u32));
-            let (actions, _hold, _key) = held(KeepAlivesSent(Rc::clone(&sent)), clock.clone());
+            let (actions, _hold, _key) = held(KeepAlivesSent(Rc::clone(&sent)), clock);
             assert!(
                 actions.keepalive_interval_ms() + TICK_MS < SPAN_MS,
                 "the span holds a keep-alive interval"
@@ -6421,7 +6410,6 @@ mod wake_budget_tests {
                 Rc::clone(&link),
                 actions,
                 SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
-                clock,
                 config,
             )
             .expect("the heap has room");
@@ -6603,7 +6591,7 @@ mod slot_step_tests {
         fn open_blocking(&self) {
             OPENED.fetch_add(1, Ordering::SeqCst);
         }
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// A link that notes how often the session had opened it when the session first asked it for
@@ -6688,14 +6676,9 @@ mod slot_step_tests {
             role: SessionRole::Initiator,
             max_iters: None,
         };
-        let Ok(mut pump) = PUMPS.claim(
-            runtime.clone(),
-            Noting::default(),
-            actions,
-            entropy,
-            CoopTime::new(&runtime),
-            config,
-        ) else {
+        let Ok(mut pump) =
+            PUMPS.claim(runtime.clone(), Noting::default(), actions, entropy, config)
+        else {
             panic!("a pump cell is free");
         };
         assert_eq!(

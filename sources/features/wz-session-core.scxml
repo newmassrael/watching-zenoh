@@ -40,6 +40,7 @@
   <sce:feature name="carries-initial-final-every-peer-link"/>
   <sce:feature name="carries-interest-answer"/>
   <sce:feature name="carries-interest-future"/>
+  <sce:feature name="carries-keep-alive-after-send" requires="transport-keepalive"/>
   <sce:feature name="carries-keyexpr-declare-on-interest"/>
   <sce:feature name="carries-link-admission"/>
   <sce:feature name="carries-link-takeover"/>
@@ -91,6 +92,7 @@
   <sce:feature name="declare-interest" requires="alloc codec-declare"/>
   <sce:feature name="declare-keyexpr" requires="alloc codec-declare"/>
   <sce:feature name="declare-queryable" requires="codec-declare"/>
+  <sce:feature name="declare-relay" requires="alloc codec-declare declare-final"/>
   <sce:feature name="declare-subscriber" requires="codec-declare declare-final rx-control rx-push"/>
   <sce:feature name="declare-token" requires="codec-declare rx-control"/>
   <sce:feature name="declare-undeclare" requires="codec-declare"/>
@@ -107,6 +109,7 @@
   <sce:feature name="ext-pubsub-group-membership" requires="alloc wire-bincode"/>
   <sce:feature name="ext-pubsub-serde-codec" requires="alloc"/>
   <sce:feature name="face-departures"/>
+  <sce:feature name="face-listener-rows" requires="alloc"/>
   <sce:feature name="filter-listeners"/>
   <sce:feature name="filter-room"/>
   <sce:feature name="fragment-pacing"/>

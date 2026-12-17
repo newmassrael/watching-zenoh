@@ -74,6 +74,7 @@
 "ship_image.py" = "5702"
 "sibling_import_path_gate.py" = "4978"
 "size_form_share.py" = "4994"
+"size_image.py" = "6100"
 "size_register_gate.py" = "5032"
 "size_verdict.py" = "5521"
 "test_legs.py" = "4988"

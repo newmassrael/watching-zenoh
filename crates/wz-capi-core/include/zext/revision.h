@@ -201,5 +201,6 @@
 #define ZEXT_CAP_GET_LEGS_BY_FACE ((zext_capability_t)175)
 #define ZEXT_CAP_DECLARATION_SYNC_LOSE_LINK ((zext_capability_t)176)
 #define ZEXT_CAP_KEYEXPR_DECLARE_ON_INTEREST ((zext_capability_t)177)
+#define ZEXT_CAP_KEEP_ALIVE_AFTER_SEND ((zext_capability_t)178)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */

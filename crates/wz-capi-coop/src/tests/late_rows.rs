@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::Refusal;
+use wz_heap::late_commit::CommitDoor;
 use wz_session_core::caps;
-use wz_session_core::late_commit::CommitDoor;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_memory::MemoryTotal;

@@ -161,7 +161,7 @@ const _: () = assert!(
 );
 
 /// The rows of each table of a session whose memory is committed at its open, in a build that commits
-/// a reservation in two steps (`commit-rows`, [`crate::late_commit`]): the rest of each table is
+/// a reservation in two steps (`commit-rows`, [`wz_heap::late_commit`]): the rest of each table is
 /// committed a chunk at a time as its rows are first used. The default is every row. It sizes no
 /// table, and is read only by a build with that feature: a build without it that states a count does
 /// not compile.
@@ -844,7 +844,7 @@ pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 /// How long, in microseconds, a stream link's close waits for its peer once its own sending half
 /// has ended behind the last byte, for the peer to have every byte and to end its own stream; never
 /// less than the keep-alive interval, which `0` keeps alone. A link the session ends by itself waits
-/// for no end of its peer ([`crate::link::BoxedLinkDriver::close_blocking`]). A time and not a table
+/// for no end of its peer ([`crate::link::BoxedLinkDriver::close`]). A time and not a table
 /// size: it sizes no memory, and only the build decides it, as upstream's TCP link lingers a
 /// constant of its build
 /// (`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`).

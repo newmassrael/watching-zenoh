@@ -836,6 +836,27 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for MsgDelParts<'a> {
 
 
 
+/// The admission set `pico` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value read, the
+/// bytes a known body leaves unread read past.
+pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: false,
+    refuse_unread_body: false,
+    bodies: &[],
+};
+
+/// The admission set `strict` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value refused, the
+/// bytes a known body leaves unread refused.
+pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: true,
+    refuse_unread_body: true,
+    bodies: &[],
+};
+
+
 // ── View (ADR 0049) ──────────────────────────────────────────────────
 /// What a read of `MsgDelView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
@@ -1043,13 +1064,47 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for MsgDelView<'a> {
 /// than spells (docs/adr/0199, D6).
 pub const MSG_DEL_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "msg_del", field: "extensions" };
 
+/// The read of the body of an entry of the identity 0x41 the chain `extensions`
+/// knows, by `codec_zenoh_source_info_ext` (docs/adr/0199, D4).
+fn read_msg_del_extensions_body_0x41(reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
+    let _ = super::source_info_ext::SourceInfoExtView::read(reader);
+}
+
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
 #[allow(dead_code)]
 pub type MsgDelExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-// The chain `extensions` is scanned by the table other chains of its set state
-// alike, printed once in its entry codec's module (docs/adr/0225, D3).
+/// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
+/// the value of its entries' carrier it reserves and the read of each body a
+/// codec of its own reads, which its admission is ruled by.
+const MSG_DEL_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x41, read: read_msg_del_extensions_body_0x41 }]);
+
+/// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
+/// the identities it knows, ascending, each with what a second entry of it does;
+/// the bits of the entry's carrier an identity is; and the flag that marks an
+/// entry mandatory. A participant's read judges each entry by it before its
+/// hook is shown the entry.
+static MSG_DEL_EXTENSIONS_ADMIT: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
+    &[(0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
+    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+    ::sce_forge_runtime::codec::Span::range(4, 1),
+).ruled(MSG_DEL_EXTENSIONS_RULES);
+
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth and the bits of its entry's carrier that end it, as data the
+/// runtime's one scan reads, handed beside the site its entries are shown to a
+/// hook at.
+static MSG_DEL_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+).admitting(&MSG_DEL_EXTENSIONS_ADMIT);
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1057,6 +1112,8 @@ pub struct MsgDelView<'a> {
     pub header: u8,
     pub timestamp: ::sce_forge_runtime::codec::Maybe<TimestampView<'a>>,
     pub extensions: ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>,
+    pub source_info: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>,
+    pub attachment: ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>,
 }
 
 impl<'a> Default for MsgDelView<'a> {
@@ -1065,6 +1122,8 @@ impl<'a> Default for MsgDelView<'a> {
             header: 0x02u8,
             timestamp: Default::default(),
             extensions: Default::default(),
+            source_info: Default::default(),
+            attachment: Default::default(),
         }
     }
 }
@@ -1147,17 +1206,21 @@ impl<'a> MsgDelView<'a> {
         }
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
+        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &super::ext_entry::CHAIN_SCAN_0C22E35667DEEFA5, MSG_DEL_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &MSG_DEL_EXTENSIONS_SCAN, MSG_DEL_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepByIdentity::new(&MSG_DEL_EXTENSIONS_ADMIT, 0, &[(0x41, 0), (0x42, 1)], &mut _slots_extensions)));
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
         }
+        let [_kept_source_info, _kept_attachment] = _slots_extensions;
         Self {
             header,
             timestamp: timestamp.into(),
             extensions: extensions.into(),
+            source_info: _kept_source_info,
+            attachment: _kept_attachment,
         }
 
     }
@@ -1203,15 +1266,19 @@ impl<'a> MsgDelView<'a> {
         }
         #[allow(clippy::needless_late_init)]
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
+        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::ext_entry::CHAIN_SCAN_0C22E35667DEEFA5, MSG_DEL_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &MSG_DEL_EXTENSIONS_SCAN, MSG_DEL_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut ::sce_forge_runtime::codec::KeepByIdentity::new(&MSG_DEL_EXTENSIONS_ADMIT, 0, &[(0x41, 0), (0x42, 1)], &mut _slots_extensions)));
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
         }
+        let [_kept_source_info, _kept_attachment] = _slots_extensions;
         _out.header = header;
         _out.extensions = extensions.into();
+        _out.source_info = _kept_source_info;
+        _out.attachment = _kept_attachment;
 
     }
 
@@ -1295,6 +1362,37 @@ impl<'a> MsgDelView<'a> {
 
 #[allow(dead_code)]
 impl<'a> MsgDelView<'a> {
+    /// The fields the view keeps the entry of a known identity of the chain
+    /// `extensions` in (docs/adr/0180, D6): each identity, the place of
+    /// its field and of the entry within the field's `Maybe`, which the
+    /// chain's row names beside its admission.
+    const LAYOUT_EXTENSIONS_KEPT: &'static [::sce_forge_runtime::codec::KeptEntry] = &[
+        ::sce_forge_runtime::codec::KeptEntry {
+            id: 0x41,
+            at: ::core::mem::offset_of!(Self, source_info),
+            value_at: <::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>>::VALUE_OFFSET,
+        },
+        ::sce_forge_runtime::codec::KeptEntry {
+            id: 0x42,
+            at: ::core::mem::offset_of!(Self, attachment),
+            value_at: <::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>>::VALUE_OFFSET,
+        },
+    ];
+
+    /// What the chain `extensions` adds to the identities it knows
+    /// (docs/adr/0199): the value of its entries' carrier it reserves and the
+    /// read of each body a codec of its own reads, which its admission is
+    /// ruled by.
+    const LAYOUT_EXTENSIONS_RULES: &'static ::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x41, read: read_msg_del_extensions_body_0x41 }]);
+
+    /// What the chain `extensions` admits of the entries it reads
+    /// (docs/adr/0173 decision 5), which the table's read judges each entry by.
+    const LAYOUT_EXTENSIONS_ADMIT: &'static ::sce_forge_runtime::codec::ChainAdmit = &::sce_forge_runtime::codec::ChainAdmit::new(
+        &[(0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
+        ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+        ::sce_forge_runtime::codec::Span::range(4, 1),
+    ).ruled(Self::LAYOUT_EXTENSIONS_RULES);
+
     /// How the table scans the chain `extensions` (docs/adr/0180, D4):
     /// where it ends, its depth and the bits of its entry's carrier that end it.
     const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
@@ -1313,7 +1411,7 @@ impl<'a> MsgDelView<'a> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 5, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(1) }, ::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, timestamp), ::sce_forge_runtime::table::Form::Nested { table: <super::timestamp::TimestampView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, length: None, inputs: &[] }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<TimestampView<'a>>::VALUE_OFFSET),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &MSG_DEL_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &MSG_DEL_EXTENSIONS_SITE, admit: Some(Self::LAYOUT_EXTENSIONS_ADMIT), kept: Self::LAYOUT_EXTENSIONS_KEPT, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 
@@ -1329,8 +1427,10 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for MsgDelView<'a> {
         ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.header);
         ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<TimestampView<'a>>>(|v| &v.timestamp);
         ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>>(|v| &v.extensions);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>>(|v| &v.source_info);
+        ::sce_forge_runtime::table::place_is::<Self, ::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>>(|v| &v.attachment);
         let _: fn(&Self) = |v| {
-            let Self { header: _, timestamp: _, extensions: _ } = v;
+            let Self { header: _, timestamp: _, extensions: _, source_info: _, attachment: _ } = v;
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {

@@ -223,9 +223,7 @@ fn snapshot_asked_of<Abi: EngineCallbacks>(
     at: usize,
 ) -> Option<PendingGetHandle> {
     use wz_session_core::get_legs::LegColumn;
-    let get = tables
-        .snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
-        .ok()?;
+    let get = tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))?;
     let (_, row) = tables.pending_get(wz_session_core::session_tables::request_of(get))?;
     row.owed().owes(at).then_some(get)
 }
@@ -553,19 +551,19 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
 /// The session's snapshots as the observer's fan of one face reads them: the engine hands every
 /// reply, token and Final its faces read to the gets' rows itself (`Dispatch::dispatch_record`),
 /// so the fan hands them none; it only keeps a token that answers a snapshot from the liveliness
-/// subscribers. Every Interest of the snapshots' range is a snapshot's and no subscriber's
-/// (`wz_session_core::wire_id::SNAPSHOT_INTERESTS`), so the keep reads the id alone, under the
-/// fan's hold of the tables: whether the snapshot is pending and asked of the face is the
-/// admission's to read (`Dispatch::admit_token`), which drops a stale answer and counts it.
+/// subscribers. Which token that is the Declare's own entry found, in the one look at the pending
+/// snapshots it makes (`lend_token`), and tells the fan here: the fan reads no table of gets.
 #[cfg(feature = "liveliness-get")]
-pub(super) struct SnapshotAsks;
+#[derive(Default)]
+pub(super) struct SnapshotAsks {
+    /// The Interest id of a pending snapshot asked of the face that the Declare answers.
+    claimed: Option<u64>,
+}
 
 #[cfg(feature = "liveliness-get")]
 impl wz_session_core::slot_observer::RequesterTables for SnapshotAsks {
     fn claims(&self, interest_id: u64) -> bool {
-        wz_session_core::wire_id::interest_id_as_read(interest_id)
-            & wz_session_core::wire_id::SNAPSHOT_INTERESTS
-            != 0
+        self.claimed == Some(interest_id)
     }
 
     // A snapshot's end stages no prune: the engine declares again from its own entries, and keeps
@@ -808,12 +806,12 @@ unsafe fn let_go_set(row: &mut RowHold) {
     };
 }
 
-/// One link of a face as its watchers are told it changed: its row and the texts the row names,
-/// copied as the change was made.
+/// One link of a face as its watchers are told it changed: its row and the names of its ends the
+/// row names, kept as the change was made, which its ends are written from as it is told.
 #[cfg(all(feature = "connectivity", wz_face_joins))]
 pub(super) type JoinedLink = (
     wz_session_core::face::FaceLinkRow,
-    wz_session_core::face::LinkTexts,
+    wz_session_core::face::EndNames,
 );
 
 /// What a face's watchers are still to be told of it, a column of its place: its arrival and
@@ -830,12 +828,12 @@ pub(super) struct Told {
     pub(super) said: Option<wz_session_core::face::SnapshotFacts>,
     /// The arrival and the departure of one link of a face that stands its watchers are not told
     /// yet: a link that joined the face of another place, held in its own place, or the face's own
-    /// link, lost while joined links carry the face. A departure holds the texts its row names as
+    /// link, lost while joined links carry the face. A departure holds the names its row names as
     /// they read when the link went: the place's names may name another link by its telling.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     pub(super) links: wz_session_core::face_plane::Untold<JoinedLink>,
-    /// The link of this place that joined the face of another, as it joined, with the texts its
-    /// row names copied then: what its arrival is told by and its departure goes as.
+    /// The link of this place that joined the face of another, as it joined, with the names its
+    /// row names kept then: what its arrival is told by and its departure goes as.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     pub(super) joined: Option<JoinedLink>,
     /// The face went: its place, with its set, is kept for what it still owes, and holds no face
@@ -1506,7 +1504,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             face,
             SplitWith::new(&mut |set, others| {
                 #[cfg(feature = "liveliness-get")]
-                let mut asks = SnapshotAsks;
+                let mut asks = SnapshotAsks::default();
                 #[cfg(not(feature = "liveliness-get"))]
                 let mut asks = NoRequesters;
                 with(app, delivery, set, &mut asks, others)
@@ -1564,7 +1562,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
                     app,
                     set,
                     #[cfg(feature = "liveliness-get")]
-                    face.at(),
+                    (face.at(), &mut *asks),
                     declare,
                     token,
                 );
@@ -1658,7 +1656,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     fn end_snapshot_leg(&mut self, face: HeldFace, interest_id: u64) {
         let tables = &mut self.app.tables;
         // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
-        if let Ok(get) =
+        if let Some(get) =
             tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
         {
             // A Final of a face the snapshot was not asked of is stray: nothing to say.
@@ -1701,6 +1699,8 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         let face = self.faces.held(id);
         self.with_face(face, true, |app, _, set, _, others| {
             app.flush_declarations_on_link_loss_among(&mut set.peer, &others_of(others));
+            // The next link's drops are told from its first.
+            set.dropped = Default::default();
         });
     }
 }
@@ -1717,7 +1717,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
 fn lend_token<Abi: EngineCallbacks>(
     app: &App<Abi>,
     set: &mut FaceRow,
-    #[cfg(feature = "liveliness-get")] at: usize,
+    #[cfg(feature = "liveliness-get")] (at, asks): (usize, &mut SnapshotAsks),
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
 ) -> TokenLent {
@@ -1756,12 +1756,13 @@ fn lend_token<Abi: EngineCallbacks>(
         if let Some(interest_id) = claimed {
             return TokenLent::Token(interest_id);
         }
-        if declare
+        if let Some(interest_id) = declare
             .interest_id
             .as_option()
             .copied()
-            .is_some_and(pending)
+            .filter(|&id| pending(id))
         {
+            asks.claimed = Some(interest_id);
             return TokenLent::Nothing;
         }
     }
@@ -2951,8 +2952,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             .state
             .app
             .tables
-            .snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
-            .ok()?;
+            .snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))?;
         admit_to(
             &mut self.state.app.tables,
             get,
@@ -3205,16 +3205,26 @@ pub(super) mod test_faces {
         };
         #[cfg(feature = "connectivity")]
         let watchers = {
-            let mut place = alloc::boxed::Box::<super::super::FacePlane>::new_uninit();
+            let mut place = alloc::boxed::Box::<super::super::FacePlane<wz_capi_port::PortCallbacks>>::new_uninit();
             // SAFETY: the box's place is valid for writes of a plane, which stays there.
             unsafe {
-                super::super::FacePlane::init_at(core::ptr::NonNull::from(&mut *place).cast())
+                super::super::FacePlane::<wz_capi_port::PortCallbacks>::init_at(
+                    core::ptr::NonNull::from(&mut *place).cast(),
+                    &SessionLimits::BUILD,
+                    wz_session_core::face_plane::SeatCells::none(),
+                )
             };
             let at = core::ptr::NonNull::from(alloc::boxed::Box::leak(place))
-                .cast::<super::super::FacePlane>();
+                .cast::<super::super::FacePlane<wz_capi_port::PortCallbacks>>();
             // SAFETY: `init_at` wrote a whole plane, in a box that is leaked, unmoved, and this
             // owner is its one owner.
-            unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
+            let plane = unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) };
+            // The queue of the changes of every cell of the session's faces, on the heap.
+            assert!(
+                plane.room_for(super::super::told::FACE_CELLS),
+                "the heap has room for the faces' cells"
+            );
+            plane
         };
         SessionState {
             engine: (),
@@ -4571,7 +4581,8 @@ mod tests {
                 faces, watchers, ..
             } = &mut held.state;
             let place = faces.get_mut(five.at()).expect("held");
-            watchers.went(&mut place.told.untold, row);
+            let seat = super::super::told::RowAt::Face(five.at()).seat();
+            watchers.went(&mut place.told.untold, row, seat);
             place.told.departed = true;
         }
         assert_eq!(told(&held), (true, true), "the departure is the place's");

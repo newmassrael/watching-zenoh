@@ -365,7 +365,7 @@ impl BoxedLinkDriver for RecordingLinkDriver {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// The params every test session is made with: zenoh's own policy, a fixed identity, and the

@@ -185,7 +185,7 @@ impl RingLend {
         }
         #[cfg(not(wz_link_parks))]
         let _ = parks;
-        let sent = wire.route.tx.emit_on_link(
+        let sent = wire.route.emit(
             link,
             &[],
             Some(&mut frame as &mut dyn LentFrame),

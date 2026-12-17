@@ -15,8 +15,7 @@ use wz_session_core::query_sink::AnswerParts;
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{
-    EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback,
-    SessionApi, WireKey,
+    EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
@@ -78,7 +77,12 @@ fn reply_own(
     payload: &[u8],
 ) -> Result<(), ReplyError> {
     let key = query.keyexpr;
-    engine.reply_query(row, key, &AnswerParts::keyed(key, payload).into())
+    engine.reply_query(
+        row,
+        key,
+        &AnswerParts::keyed(key, payload).into(),
+        wz_session_core::query_sink::ReplyFrom::default(),
+    )
 }
 
 /// A queryable that answers each query with `payload`, on the query's own key.
@@ -478,6 +482,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
                 held,
                 "demo/lq/a",
                 &AnswerParts::keyed("demo/lq/a", b"later").into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
             )
             .expect("a reply on the query's own key");
         {
@@ -1051,6 +1056,276 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
     });
 }
 
+/// What a get's callback saw, in order: each reply's kind and payload, and how often the callback
+/// was dropped, which is the get's end.
+#[derive(Default)]
+struct Seen {
+    replies: Mutex<Vec<(ReplyKind, Vec<u8>)>>,
+    dropped: AtomicUsize,
+}
+
+impl Seen {
+    fn replies(&self) -> Vec<(ReplyKind, Vec<u8>)> {
+        self.replies.lock().unwrap().clone()
+    }
+
+    fn dropped(&self) -> usize {
+        self.dropped.load(Ordering::SeqCst)
+    }
+}
+
+/// Owned by a get's callback: counts the callback's drop in what it was seen by.
+struct Owned(Arc<Seen>);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        self.0.dropped.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Ask a get on `keyexpr` with `opts`, each reply recorded in what is returned and then handed
+/// to `inside`, from inside the call.
+fn ask_seen(
+    engine: &EngineHold<IpEngine>,
+    keyexpr: &str,
+    opts: &QueryOptions,
+    inside: impl Fn(&ReplyRef<'_>) + Send + Sync + 'static,
+) -> (Result<usize, Refusal>, Arc<Seen>) {
+    let seen = Arc::new(Seen::default());
+    let owned = Owned(seen.clone());
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr,
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(&opts.ask()),
+        },
+        None,
+        ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+            owned
+                .0
+                .replies
+                .lock()
+                .unwrap()
+                .push((reply.kind, reply.payload.to_vec()));
+            inside(reply);
+        }),
+    );
+    (issued, seen)
+}
+
+/// A queryable on `keyexpr` that keeps each query it is handed in `kept`, after answering it
+/// with `payload` where there is one.
+fn keeping(
+    engine: &EngineHold<IpEngine>,
+    keyexpr: &str,
+    payload: Option<&'static [u8]>,
+) -> Arc<Mutex<Option<QueryRow>>> {
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+    let slot = kept.clone();
+    declare(engine, keyexpr, Locality::Any, move |engine, query, row| {
+        if let Some(payload) = payload {
+            reply_own(engine, query, row, payload).expect("a reply on the query's own key");
+        }
+        *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+    });
+    kept
+}
+
+/// A get its deadline ends while a subscriber and a queryable stand on its key is handed what it
+/// held, then its timeout, by one walk of the one hand-out from its row taken out of the tables,
+/// and no other row is read: no subscriber's or queryable's call is made by its end. What it held
+/// is handed where the build's `held-replies-at-deadline` holds `deliver`, zenoh's, which the
+/// session selects, and let go of under `discard` alone, zenoh-pico's. The CONTROL is the reply,
+/// held and not handed before the deadline. Turned red by the timeout handed
+/// before what the get held, either handed twice, a row of the one table pinned for the end, or
+/// the end handed by a body of its own (the one hand-out's count short of one).
+#[test]
+fn a_gets_deadline_hands_what_it_held_then_its_timeout_and_reads_no_other_row() {
+    use wz_session_core::policy::HeldRepliesAtDeadline;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let config = sim.config();
+        let mut policy = super::delivering_locally(&config);
+        let hands_held = policy
+            .select_held_replies_at_deadline(HeldRepliesAtDeadline::Deliver)
+            .is_ok();
+        let engine = sim
+            .open_ip_keyed(
+                super::sim::SESSION_HOST,
+                config,
+                policy,
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the session opens");
+        settle(&sim, &router, &engine, Command::Silence);
+        let kept = keeping(&engine, "demo/lq/**", Some(b"held"));
+        let samples = Arc::new(AtomicUsize::new(0));
+        let count = samples.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/lq/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(
+                        move |_sample: &wz_session_core::sink::SampleRef<'_>| {
+                            count.fetch_add(1, Ordering::SeqCst);
+                        },
+                    ),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let mut opts = QueryOptions::get()
+            .with_consolidation(ConsolidationMode::Latest)
+            .with_allowed_destination(Locality::SessionLocal);
+        opts.timeout_ms = 300;
+        let (issued, seen) = ask_seen(&engine, "demo/lq/a", &opts, |_| {});
+        assert_eq!(issued, Ok(1));
+        let held = kept
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the queryable kept the query");
+        assert!(
+            seen.replies().is_empty() && seen.dropped() == 0,
+            "CONTROL: the reply is held and the get stands"
+        );
+        let takes = &engine.takes;
+        let (walks, calls, queries) = (
+            takes.hand_outs.load(Ordering::SeqCst),
+            takes.pinned_calls.load(Ordering::SeqCst),
+            takes.pinned_queries.load(Ordering::SeqCst),
+        );
+        sim.steps_with_time(&engine, 10, "the deadline", || seen.dropped() > 0);
+        let held_reply = hands_held.then(|| (ReplyKind::Put, b"held".to_vec()));
+        let expected: Vec<_> = held_reply
+            .into_iter()
+            .chain([(ReplyKind::Err, b"Timeout".to_vec())])
+            .collect();
+        assert_eq!(
+            seen.replies(),
+            expected,
+            "what it held, then its timeout, each once"
+        );
+        assert_eq!(seen.dropped(), 1);
+        assert_eq!(
+            takes.hand_outs.load(Ordering::SeqCst) - walks,
+            1,
+            "one walk of the one hand-out for the get's end"
+        );
+        assert_eq!(
+            (
+                takes.pinned_calls.load(Ordering::SeqCst) - calls,
+                takes.pinned_queries.load(Ordering::SeqCst) - queries,
+                samples.load(Ordering::SeqCst),
+            ),
+            (0, 0, 0),
+            "no subscriber's or queryable's call"
+        );
+        engine.release_query(held);
+    });
+}
+
+/// A reply admitted from inside the call of a subscriber whose sample's pin filled the room, as
+/// many subscribers pinned as the room holds, reaches its get at once, by the one hand-out, its
+/// walk keeping no room. The CONTROL is the sample, handed to every subscriber. Turned red by a
+/// reply that waits for a room or is dropped, or a get's call made by a body of its own (the one
+/// hand-out's count short of the sample's walk and the reply's).
+#[cfg(feature = "local-subscriber")]
+#[test]
+fn a_reply_admitted_inside_a_full_rooms_call_reaches_its_get() {
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::session_tables::PINNED_ROWS;
+
+    const {
+        assert!(
+            PINNED_ROWS <= wz_session_core::caps::MAX_SUBSCRIPTIONS,
+            "the subscribers the build holds fill a pin's room"
+        );
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        settle(&sim, &router, &engine, Command::Silence);
+        let kept = keeping(&engine, "demo/lq/**", None);
+        let (issued, seen) = ask_seen(
+            &engine,
+            "demo/lq/a",
+            &get_for(Locality::SessionLocal),
+            |_| {},
+        );
+        assert_eq!(issued, Ok(1));
+        let held = kept
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the queryable kept the query");
+        let handed = Arc::new(AtomicUsize::new(0));
+        let replied: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
+        for index in 0..PINNED_ROWS {
+            let count = handed.clone();
+            let (session, slot) = (EngineHold::downgrade(&engine), replied.clone());
+            engine
+                .declare_entity_on_wire(
+                    "demo/room/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(
+                            move |_sample: &wz_session_core::sink::SampleRef<'_>| {
+                                count.fetch_add(1, Ordering::SeqCst);
+                                if index + 1 < PINNED_ROWS {
+                                    return;
+                                }
+                                if let Some(engine) = session.upgrade() {
+                                    *slot.lock().unwrap() = Some(engine.reply_query(
+                                        held,
+                                        "demo/lq/a",
+                                        &AnswerParts::keyed("demo/lq/a", b"inside").into(),
+                                        wz_session_core::query_sink::ReplyFrom::default(),
+                                    ));
+                                }
+                            },
+                        ),
+                    ),
+                )
+                .expect("the build holds a pin's room of subscribers");
+        }
+        let walks = engine.takes.hand_outs.load(Ordering::SeqCst);
+        engine
+            .publish_on_wire_all(
+                "demo/room/x",
+                &WireKey::literal(),
+                b"x",
+                &PublishOptions::put().with_locality(Locality::SessionLocal),
+            )
+            .expect("the put is accepted");
+        assert_eq!(
+            handed.load(Ordering::SeqCst),
+            PINNED_ROWS,
+            "CONTROL: the sample reached every subscriber"
+        );
+        assert_eq!(*replied.lock().unwrap(), Some(Ok(())), "the reply is taken");
+        assert_eq!(
+            seen.replies(),
+            [(ReplyKind::Put, b"inside".to_vec())],
+            "the reply reached its get inside the subscriber's call"
+        );
+        assert_eq!(
+            engine.takes.hand_outs.load(Ordering::SeqCst) - walks,
+            2,
+            "the sample's walk and the reply's, each by the one hand-out"
+        );
+        engine.release_query(held);
+        assert_eq!(seen.dropped(), 1, "the kept query let go: the get's end");
+    });
+}
+
 /// What one thread ends while another thread's call of a callback runs, every schedule of the two
 /// run by the model checker: a wait nothing ends is a deadlock, which the checker reports with the
 /// schedule that led there.
@@ -1251,5 +1526,82 @@ mod searches {
             issued_in.load(Ordering::SeqCst) > 0 && refused_in.load(Ordering::SeqCst) > 0,
             "CONTROL: the get came first in some schedules and the cancel in others"
         );
+    }
+    /// A reply's call runs on one thread while another ends its get at its deadline, every
+    /// schedule of the two: the end hands the get its timeout through a call of its own beside the
+    /// running one, and the get's row, retired, is let go of by the call that ends last, the
+    /// reply's. Each call is made by the one hand-out of the session's rows. The CONTROL is the
+    /// reply, handed and its call still running when the deadline passes. Turned red by a row let
+    /// go of while a call of it runs, a timeout lost, or a get's call made by a body of its own
+    /// (the one hand-out's count short of the two calls).
+    #[test]
+    fn a_gets_end_beside_its_running_reply_lets_the_row_go_with_the_last_call() {
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering();
+            settle(sim, &router, &engine, Command::Silence);
+            let kept = keeping(&engine, "demo/lq/**", None);
+            // The reply's call tells the test it runs, then waits to be let go on.
+            let (running, go) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let mut opts = get_for(Locality::SessionLocal);
+            opts.timeout_ms = 300;
+            let (issued, seen) = {
+                let (running, go) = (running.clone(), go.clone());
+                ask_seen(&engine, "demo/lq/a", &opts, move |reply| {
+                    if reply.kind == ReplyKind::Put {
+                        running.unpark();
+                        go.park();
+                    }
+                })
+            };
+            assert_eq!(issued, Ok(1));
+            let held = kept
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the queryable kept the query");
+            let walks = engine.takes.hand_outs.load(Ordering::SeqCst);
+            let session: &IpEngine = &engine;
+            scope(|threads| {
+                let replier = threads.spawn(move || {
+                    session.reply_query(
+                        held,
+                        "demo/lq/a",
+                        &AnswerParts::keyed("demo/lq/a", b"racing").into(),
+                        wz_session_core::query_sink::ReplyFrom::default(),
+                    )
+                });
+                running.park();
+                sim.steps_with_time(&engine, 10, "the deadline", || seen.replies().len() >= 2);
+                assert_eq!(
+                    seen.replies(),
+                    [
+                        (ReplyKind::Put, b"racing".to_vec()),
+                        (ReplyKind::Err, b"Timeout".to_vec())
+                    ],
+                    "the reply, then the timeout beside it"
+                );
+                assert_eq!(
+                    seen.dropped(),
+                    0,
+                    "the retired row stands while the reply's call runs"
+                );
+                go.unpark();
+                replier.join().expect("the reply is taken");
+            });
+            assert_eq!(
+                seen.dropped(),
+                1,
+                "let go of as the reply's call ended, once"
+            );
+            assert_eq!(
+                engine.takes.hand_outs.load(Ordering::SeqCst) - walks,
+                2,
+                "the reply's call and the end's, each by the one hand-out"
+            );
+            engine.release_query(held);
+            sim.rest(&engine);
+            assert_eq!(seen.replies().len(), 2, "nothing after the end");
+        });
     }
 }

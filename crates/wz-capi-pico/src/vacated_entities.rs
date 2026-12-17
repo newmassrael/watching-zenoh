@@ -239,6 +239,36 @@ fn a_write_through_a_publisher_let_go_of_is_refused_as_closed() {
     world.end([dialling, listening]);
 }
 
+/// A publisher let go of once its session was closed is let go of at once, as zenoh-pico's drop
+/// clears the publisher where it stands and waits for nothing
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_write_filter_clear(&pub->_filter);`). The
+/// drop runs on a thread of its own, waited for within a bound, so one that never returns fails
+/// the test. Turned red by an undeclaration after the close that waits for every row its table
+/// still holds (`Session::undeclare_row`), which the close leaves a write filter's row in.
+#[test]
+fn a_publisher_let_go_of_after_its_session_closed_returns() {
+    let (done, returned) = std::sync::mpsc::channel();
+    // The world and its sessions are made, used and ended on the thread that runs the drop.
+    let scenario = std::thread::spawn(move || {
+        let world = World::new();
+        let listening = world.listening();
+        let mut dialling = world.dialling();
+        let mut owned = publisher(&dialling);
+        world.turns_to_rest();
+        assert_eq!(world.close(&mut dialling), Z_OK);
+        // SAFETY: the publisher declared above, let go of once, after its session's close.
+        unsafe { z_publisher_drop(z_publisher_move(&mut owned)) };
+        world.end([dialling, listening]);
+        let _ = done.send(());
+    });
+    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+        returned.recv_timeout(std::time::Duration::from_secs(10))
+    {
+        panic!("the drop of a closed session's publisher did not return within 10 s");
+    }
+    scenario.join().expect("the scenario's own assertions hold");
+}
+
 /// A matching closure that counts its drop into `drops`.
 fn matching_closure(drops: &AtomicUsize) -> z_moved_closure_matching_status_t {
     z_moved_closure_matching_status_t {

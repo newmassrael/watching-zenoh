@@ -30,8 +30,6 @@ use alloc::vec::Vec;
 use crate::arena::ArenaMemory;
 use core::alloc::Layout;
 use wz_platform::os::Mutex;
-#[cfg(feature = "link-dtls")]
-use wz_tls_mbedtls::channel::Cookies;
 #[cfg(feature = "link-tls-psk")]
 use wz_tls_mbedtls::channel::Psk;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
@@ -300,21 +298,6 @@ fn c_string(pem: &[u8]) -> Result<CString, HostTlsError<TlsError>> {
 fn unix_now() -> Option<i64> {
     let (secs, _) = wz_host_sync::wall_clock()?;
     i64::try_from(secs).ok()
-}
-
-/// The key a host's DTLS ports make and check their cookies with (RFC 6347 section 4.2.1): one for
-/// the process, made at the first listen and kept, as the sessions of every port borrow it.
-#[cfg(feature = "link-dtls")]
-pub(super) fn dtls_cookies() -> Result<&'static Cookies, TlsError> {
-    static MADE: Mutex<Option<&'static Kept<Cookies>>> = Mutex::new(None);
-    let mut made = MADE.lock();
-    if let Some(kept) = *made {
-        return Ok(&kept.0);
-    }
-    MbedTls::start()?;
-    let kept: &'static Kept<Cookies> = Box::leak(Box::new(Kept(Cookies::new()?)));
-    *made = Some(kept);
-    Ok(&kept.0)
 }
 
 /// The channel of Mbed TLS: its library started on its arena, its identities and roots made once

@@ -97,6 +97,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "keyexpr-dollar-star",
     "keyexpr-includes",
 ] }
+# The late commits of a block whose tables commit their rows as they first reach them
+# (`commit-rows`).
+wz-heap = { path = "../wz-heap", default-features = false }
 # `single-context` comes with `std` and `host-sys` below: on a host the engine reaches each
 # session's runtime only under the session's lock, so the runtime's critical sections take no lock
 # and no `critical-section` implementation is linked (wz-runtime-coop's src/cs.rs); an MCU image
@@ -197,6 +200,7 @@ default = [
     "handshake-sieve",
     "reconnect-pace",
     "peer-close-final",
+    "keep-alive-after-send",
     "face-send-places",
     "reader-never-waits",
     "prepared-group-puts",
@@ -425,7 +429,12 @@ lookup-walk = [
 # build where another crate turns session-core's reading on hands it all the same. The Final is
 # sent where the build answers queries (`queryable`); a build without them hands the body to its
 # subscribers and leaves the request id unanswered.
-request-put-del = ["wz-session-core/codec-request", "wz-session-core/request-put-del"]
+#
+# It reads a Query body too (`request-query`), though no part of this build answers one: a build
+# without it reads a Query past by its framing, and the runtime reads every such frame by one
+# interpreter, which costs this build more than the Query reader it saves. Dropped here once the
+# crossing is printed as code of its own.
+request-put-del = ["wz-session-core/codec-request", "wz-session-core/request-put-del", "wz-session-core/request-query"]
 # The answering end of a query: a queryable, its replies (with their source info, encoding and
 # attachment, and the error reply) and a query a C program keeps past its callback. What
 # `wz-capi-core`'s `queryable` names on its runtime, named on session-core. A group's stage writes
@@ -1025,6 +1034,11 @@ handshake-sieve = [
 # none of the other values' code.
 reconnect-pace = ["wz-session-core/carries-reconnect-pace"]
 peer-close-final = ["wz-session-core/carries-peer-close-final"]
+# `keep-alive-after-send`: each link's keep-alive an interval after its last send, the session's
+# `keep-alive-pace` policy's `after-last-send`. On in this crate's own build, as zenoh's link writer
+# sends one; off, a link sends one at the end of each interval it was silent in, as zenoh-pico
+# does, and no send reads the clock.
+keep-alive-after-send = ["wz-session-core/carries-keep-alive-after-send"]
 # `face-send-places`: each face its own send place, in a build whose read takes faces past the
 # dial role's (`listen`, `group`): an operation holds the place of every face before the session's
 # lock and sends to each through the wire its hold holds (`Session::live_on_link`), and a
@@ -1793,7 +1807,7 @@ memory-rows = []
 # it adds a row (`wz_session_core::late_commit`). It needs a memory that reserves addresses apart from
 # pages (`ArenaMemory::reserve_late`, `HostPages`); every other memory's block is committed whole as
 # it is given, and a session whose tables take their memory on use reserves none of them.
-commit-rows = ["wz-session-core/commit-rows", "wz-host-sync/commit-rows"]
+commit-rows = ["wz-session-core/commit-rows", "wz-host-sync/commit-rows", "wz-heap/commit-rows"]
 # A session's links take their buffers of the heap as zenoh's pipeline shapes a link's, whatever the
 # tables' policy (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
 # each priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`

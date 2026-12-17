@@ -427,7 +427,6 @@ mod placing_in_slot {
             link,
             actions.clone(),
             entropy,
-            CoopTime::new(runtime),
             config(role),
         ) else {
             panic!("a pump cell is free");
@@ -528,14 +527,7 @@ mod placing_on_the_heap {
         entropy: SessionEntropy,
         role: SessionRole,
     ) -> Pump {
-        Pump::try_new(
-            runtime.clone(),
-            link,
-            entropy,
-            CoopTime::new(runtime),
-            config(role),
-        )
-        .expect("the heap has room")
+        Pump::try_new(runtime.clone(), link, entropy, config(role)).expect("the heap has room")
     }
 
     /// The task a pump is hosted as on every profile but the slot's: the pump
@@ -828,7 +820,6 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
                 extra_link,
                 extra_actions,
                 extra_entropy,
-                CoopTime::new(&runtime),
                 config(SessionRole::Acceptor),
             )
         });

@@ -337,7 +337,9 @@ name. The unclassified and the unattributed bytes are explained as two areas of 
 tables print the head of each list; the whole lists go to `size-ledger/explain-<case>.json`
 under the cost gate's target directory, with every source file of each side, its owner and how the
 owner was read, and the report it replaces is kept beside it as `explain-<case>.previous.json`, so
-two measurements diff.
+two measurements diff. Its header names what was measured (`measured`, `measured_source`): the
+commit and the tree of the checkout, and whether a tracked file differed from them, so a report is
+read again from the tree it names and not from the date beside it.
 The wz side of each area, and the whole wz library, are also split by who wrote their source: a
 file under `out/` of the checkout is GENERATED (SCE's generator wrote it), one under `vendor/sce/`
 is the SCE RUNTIME the generated code calls, any other file (wz's crates, the standard library,
@@ -368,7 +370,8 @@ Layer C1cs, as the leg after the cost gate, whose builds it reads; it builds not
 zenoh-pico's allocator, a few files compiled and linked beside each reference.
 Each case `--check`, `--measure` or `--explain` reads leaves its FRAMES RECORD
 (`frames-<case>.json.gz` beside the explain reports, `frames_path`): the frames of its wz build
-as this gate read them for its areas, with the sha256 of that build's bytes. inline_copies_gate.py,
+as this gate read them for its areas, with the sha256 of that build's bytes and the commit and
+tree it was built from (`measured_source`). inline_copies_gate.py,
 the leg after this one, reads its inline copies from that record, so a case's `.debug_info` is
 parsed once in the layer; a record that cannot be written is a finding.
 With `--shards N --shard K`, or a part of the fleet (`--part case-<id>` or `--part shard-K-of-N`,
@@ -2071,18 +2074,20 @@ def library_digest(lib: pathlib.Path) -> str:
 # A record of the frames this gate read of a case's wz library, written beside its other reports
 # so the inline copies gate (inline_copies_gate.py) reads the case's inline trees without parsing
 # its `.debug_info` a second time. Its schema, written in the record and refused when another.
-FRAMES_SCHEMA = 2
-FRAMES_KEYS = frozenset(("schema", "case", "library_sha256", "strings", "frames"))
+FRAMES_SCHEMA = 3
+FRAMES_KEYS = frozenset(("schema", "case", "library_sha256", "measured", "strings", "frames"))
 
 
 def frames_path(case_id: str) -> pathlib.Path:
     return cost.TARGET / EXPLAIN_DIR / f"frames-{case_id}.json.gz"
 
 
-def frames_bytes(case_id: str, digest: str, frames: Iterable[Frame]) -> bytes:
-    """A case's frames as a record: each frame's numbers (-1 for None), and its call's file, its
-    origin, its function and its home as indices into one table of strings (-1 for None),
-    gzip-compressed with no time in its header, so one reading writes the same bytes."""
+def frames_bytes(case_id: str, digest: str, frames: Iterable[Frame],
+                 measured: Mapping[str, object] | None = None) -> bytes:
+    """A case's frames as a record: what was measured (`measured_source`), each frame's numbers
+    (-1 for None), and its call's file, its origin, its function and its home as indices into one
+    table of strings (-1 for None), gzip-compressed with no time in its header, so one reading
+    writes the same bytes."""
     strings: dict[str, int] = {}
 
     def index(text: str | None) -> int:
@@ -2096,7 +2101,8 @@ def frames_bytes(case_id: str, digest: str, frames: Iterable[Frame]) -> bytes:
     rows = [[f.start, f.end, f.depth, index(f.call), index(f.origin), index(f.function),
              number(f.entry), number(f.call_line), index(f.home), number(f.line)] for f in frames]
     record = {"schema": FRAMES_SCHEMA, "case": case_id, "library_sha256": digest,
-              "strings": list(strings), "frames": rows}
+              "measured": None if measured is None else dict(measured), "strings": list(strings),
+              "frames": rows}
     return gzip.compress(json.dumps(record, separators=(",", ":")).encode("utf-8"), mtime=0)
 
 
@@ -2114,7 +2120,8 @@ def frames_from_bytes(data: bytes) -> tuple[str, str, list[Frame]]:
     strings = record["strings"]
     if (not isinstance(record["case"], str) or not isinstance(record["library_sha256"], str)
             or not isinstance(strings, list) or not all(isinstance(s, str) for s in strings)
-            or not isinstance(record["frames"], list)):
+            or not isinstance(record["frames"], list)
+            or not (record["measured"] is None or isinstance(record["measured"], dict))):
         raise ValueError("the frames record's case, digest, strings or frames are of no form")
 
     def text(at: object) -> str | None:
@@ -2135,14 +2142,15 @@ def frames_from_bytes(data: bytes) -> tuple[str, str, list[Frame]]:
     return record["case"], record["library_sha256"], frames
 
 
-def keep_frames(case_id: str, digest: str, frames: Iterable[Frame]) -> list[str]:
+def keep_frames(case_id: str, digest: str, frames: Iterable[Frame],
+                measured: Mapping[str, object] | None = None) -> list[str]:
     """Write a case's frames record where `frames_path` says, through a file beside it renamed
     over it, so no reader sees half of one; a finding when it cannot be written."""
     path = frames_path(case_id)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         part = path.with_name(path.name + ".part")
-        part.write_bytes(frames_bytes(case_id, digest, frames))
+        part.write_bytes(frames_bytes(case_id, digest, frames, measured))
         os.replace(part, path)
     except OSError as e:
         return [f"the frames record {path}, which the inline copies gate reads, could not be "
@@ -3420,6 +3428,21 @@ def head_commit() -> str | None:
     return head if done.returncode == 0 and COMMIT_ID.fullmatch(head) else None
 
 
+def measured_source(root: pathlib.Path = ROOT) -> dict[str, object]:
+    """What a reading of the checkout at `root` was measured from: its HEAD commit, that commit's
+    tree, and whether a tracked file (a submodule's commit among them) differs from it, so the
+    tree does not stand for what was built (None for each that git does not say)."""
+    def said(*words: str) -> str | None:
+        done = subprocess.run(["git", "-C", str(root), *words], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    commit, tree = said("rev-parse", "--verify", "HEAD^{commit}"), said("rev-parse", "--verify", "HEAD^{tree}")
+    status = said("status", "--porcelain", "--untracked-files=no")
+    return {"commit": commit if commit and COMMIT_ID.fullmatch(commit) else None,
+            "tree": tree if tree and COMMIT_ID.fullmatch(tree) else None,
+            "changed": None if status is None else status != ""}
+
+
 def rebase_lines(table: dict, case_id: str, rows: Mapping[str, object],
                  pieces: Mapping[str, list[Piece]]) -> list[str]:
     """The record and the restated rows of one case under a transition that moves owner rules
@@ -4537,7 +4560,8 @@ def explain_report(case_id: str, pin: str, toolchain: str, date: str, areas: lis
                    pieces: Mapping[str, list[Piece]], demangled: Mapping[str, str],
                    by_symbol: Mapping[str, Tally],
                    sources: Mapping[str, Mapping[str, tuple[str | None, str | None]]],
-                   origins: Mapping[str, str], layers: Mapping[str, str] | None = None) -> dict:
+                   origins: Mapping[str, str], layers: Mapping[str, str] | None = None,
+                   measured: Mapping[str, object] | None = None) -> dict:
     """Each area's explanation on both sides, then the unclassified and the unattributed bytes'
     when there are any, and every source file of each side with its owner, how the owner was read
     and its bytes. The wz side of each area, and the whole wz library (`origins` of the report),
@@ -4545,7 +4569,8 @@ def explain_report(case_id: str, pin: str, toolchain: str, date: str, areas: lis
     file's origin), and each wz source file's row says its origin; the areas are graded as
     before, so the split moves no row."""
     report: dict = {"schema": EXPLAIN_SCHEMA, "case": case_id, "pin": pin, "toolchain": toolchain,
-                    "date": date, "areas": {}, "sources": {}}
+                    "date": date, "measured": None if measured is None else dict(measured),
+                    "areas": {}, "sources": {}}
     listed = list(areas) + [extra for extra in (UNCLASSIFIED_AREA, UNATTRIBUTED_AREA)
                             if any(piece_area(p) == extra for side in SIDES for p in pieces[side])]
     for area in listed:
@@ -5188,7 +5213,7 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
                 + unclassified_findings("zenoh-pico", pico, limit)
                 + unattributed_findings("wz", wz, unlined)
                 + unattributed_findings("zenoh-pico", pico, unlined)
-                + keep_frames(case.id, read.wz_digest, read.frames))
+                + keep_frames(case.id, read.wz_digest, read.frames, measured_source()))
     readings, missing = area_readings(areas, wz, pico, read.pin, read.toolchain, today)
     # An area with no ratio is the area rows' finding, which landing mode does not grade.
     if mode == "landing":
@@ -5313,7 +5338,7 @@ def explain_case(case_id: str, read: CaseRead, areas: list[str],
     for note in notes:
         print(f"  size-ledger: note: {note}")
     report = explain_report(case_id, read.pin, read.toolchain, date, areas, pieces, demangled,
-                            by_symbol, sources, origins)
+                            by_symbol, sources, origins, measured=measured_source())
     path = explain_path(case_id)
     try:
         previous = write_explain(report, path)
@@ -7884,6 +7909,12 @@ def cmd_selftest() -> int:
                                                  "bytes": 4, "origin": HAND_WRITTEN}
            and "origin" not in xreport["sources"]["pico"][0]
            and json.loads(json.dumps(xreport)) == xreport
+           and xreport["measured"] is None
+           and explain_report("c", "p", "cc 1", "d", ["x"], {"wz": [], "pico": ppieces}, xnames,
+                              {"wz": Tally({"x": 0}), "pico": Tally({"x": 42})},
+                              {"wz": {}, "pico": psources}, {},
+                              measured={"commit": "a" * 40, "tree": "b" * 40, "changed": True}
+                              )["measured"] == {"commit": "a" * 40, "tree": "b" * 40, "changed": True}
            and list(explain_report("c", "p", "cc 1", "d", ["x"], {"wz": [], "pico": ppieces},
                                    xnames, {"wz": Tally({"x": 0}), "pico": Tally({"x": 42})},
                                    {"wz": {}, "pico": psources}, {})["areas"]) == ["x"])
@@ -8113,6 +8144,27 @@ def cmd_selftest() -> int:
            and unread(gzip.compress(json.dumps(
                {**record, "frames": [[1, 2, 0, -1, -1, -1, -1, "7", -1, -1]]}).encode(),
                mtime=0)))
+    given_source = {"commit": "a" * 40, "tree": "b" * 40, "changed": False}
+    sourced = json.loads(gzip.decompress(frames_bytes("c", "ab" * 32, kept_frames, given_source)))
+    # Red if a frames record stops naming the commit and the tree its build was read from, or one
+    # without that key (a record of the schema before) reads.
+    expect("a frames record names what was measured, and one without the key is refused",
+           sourced["measured"] == given_source and record["measured"] is None
+           and frames_from_bytes(gzip.compress(json.dumps(sourced).encode(), mtime=0))[2]
+           == kept_frames
+           and unread(gzip.compress(json.dumps(
+               {k: v for k, v in sourced.items() if k != "measured"}).encode(), mtime=0))
+           and unread(gzip.compress(json.dumps({**sourced, "measured": ["a"]}).encode(), mtime=0)))
+    measured_here = measured_source()
+    with tempfile.TemporaryDirectory() as nowhere:
+        measured_lost = measured_source(pathlib.Path(nowhere))
+    # Red if the checkout's commit or tree is not read, or a directory git does not know is given one.
+    expect(f"what was measured is this checkout's HEAD commit and tree, and nothing outside a "
+           f"checkout ({measured_here}, {measured_lost})",
+           measured_here["commit"] == head_commit()
+           and COMMIT_ID.fullmatch(str(measured_here["tree"])) is not None
+           and isinstance(measured_here["changed"], bool)
+           and measured_lost == {"commit": None, "tree": None, "changed": None})
 
     # The heap boundary (module doc, "The heap boundary").
     expect("a compile of the reference reads as its flags, less zenoh-pico's defines, include "

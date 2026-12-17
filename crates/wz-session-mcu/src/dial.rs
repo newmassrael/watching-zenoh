@@ -302,7 +302,6 @@ mod heap {
                 self.local,
                 link,
                 self.entropy.clone(),
-                CoopTime::new(runtime),
                 SessionDriveConfig {
                     timeouts: self.timeouts,
                     role: SessionRole::Initiator,
@@ -520,7 +519,6 @@ mod tests {
             local,
             link,
             SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
-            CoopTime::new(local.runtime()),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::from_build(),
                 role: SessionRole::Acceptor,

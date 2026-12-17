@@ -771,25 +771,29 @@ impl wz_capi_port::SessionApi for SharedSession {
     // the Final once the reply has gone out. The runtime's hold answers under the key it keeps
     // itself, so the caller's is not read.
     #[cfg(feature = "queryable")]
-    fn answer_query(
+    fn reply_query(
         &self,
         row: wz_capi_port::QueryRow,
         _query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+        answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        from: wz_session_core::query_sink::ReplyFrom<'_>,
     ) -> Result<(), wz_session_core::query_sink::ReplyError> {
         if SharedSession::is_closed(self) {
             return Ok(());
         }
         let engine = Arc::as_ptr(&self.kept_queries) as usize;
-        if wz_capi_port::answering::reply(engine, row, |out| write(out)).is_some() {
-            return Ok(());
+        if let Some(staged) =
+            wz_capi_port::answering::reply(engine, row, |out| answer.write_as(from, out))
+        {
+            return staged;
         }
         let kept = self
             .kept_queries
             .get(row)
             .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
-        kept.held.reply(|out| write(out));
-        Ok(())
+        let mut staged = Ok(());
+        kept.held.reply(|out| staged = answer.write_as(from, out));
+        staged
     }
 
     #[cfg(feature = "queryable")]
@@ -931,7 +935,7 @@ impl wz_capi_port::SessionApi for SharedSession {
     )> {
         let mut names = wz_session_core::face::EndNames::default();
         match SharedSession::unicast_link_at(self, at, &mut names) {
-            Ok((_, row)) => Some(wz_session_core::face::LinkTexts::copied(&row, &names)),
+            Ok((_, row)) => Some(wz_session_core::face::LinkTexts::read(&row, &names)),
             #[cfg(feature = "multicast-transport")]
             Err(rest) => self.group_member_link_at(rest),
             #[cfg(not(feature = "multicast-transport"))]
@@ -975,7 +979,7 @@ impl wz_capi_port::SessionApi for SharedSession {
                 );
                 facts.lost_frames = actions.link_lost_frames_at(row.link);
                 facts.messages_lost_this_life = actions.link_messages_lost_at(row.link);
-                let (row, texts) = LinkTexts::copied(&row, &names);
+                let (row, texts) = LinkTexts::read(&row, &names);
                 Some((row, texts, facts))
             }
             #[cfg(feature = "multicast-transport")]
@@ -989,8 +993,8 @@ impl wz_capi_port::SessionApi for SharedSession {
     }
 
     // Every watch of the port is the record's, which watches the registry once: the registry tells
-    // a face from the task that changed it, outside its lock, so only the record orders what a
-    // history reads against what is told after it.
+    // a face from the task that changed it, outside its lock, so only the record orders the
+    // changes two tasks tell.
     fn watch_faces(&self, sink: wz_session_core::face::FaceEventSink) -> Result<u64, Refusal> {
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
@@ -1007,24 +1011,6 @@ impl wz_capi_port::SessionApi for SharedSession {
 
     fn unwatch_faces(&self, id: u64) -> bool {
         self.face_record.unwatch(id)
-    }
-
-    fn begin_face_history(&self, register: &mut dyn FnMut(u64)) {
-        self.face_record.begin_history(self, register);
-    }
-
-    fn announced_face_link_at(
-        &self,
-        at: usize,
-    ) -> Option<(
-        wz_session_core::face::FaceLinkRow,
-        wz_session_core::face::LinkTexts,
-    )> {
-        self.face_record.announced_face_link_at(at)
-    }
-
-    fn end_face_history(&self) {
-        self.face_record.end_history();
     }
 
     // The registry watches its faces' peers in a build with either capability that reads the

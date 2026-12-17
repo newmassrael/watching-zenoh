@@ -100,7 +100,7 @@ use crate::sink::{RowAccess, RowPlace};
 use crate::slot_map::{
     Handle, Removal, RowLayout, SlotMap, SlotRows, Slots, SlotsLend, SlotsMut, SlotsRef, Vacant,
 };
-use crate::wire_id::{EntityId, ExprId, InterestId, RequestId, SNAPSHOT_INTERESTS};
+use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
 use row_fact::RowFact;
 use told::{Quota, Telling, ToldTable};
@@ -2450,9 +2450,12 @@ pub struct PendingGetRow<Key, Cb, L> {
     /// How the get's caller is told that its deadline ended it: a byte of the room the deadline's
     /// alignment leaves beside the row's other small columns.
     told: crate::reply_sink::DeadlineTold,
-    /// Which bound it counts against, where the table holds more than one kind.
+    /// The Interest id a liveliness snapshot is asked under, which every answer of a peer names: an
+    /// id of the session's one count of entities, which its other Interests take theirs from, so no
+    /// Interest of the session standing on a link carries it; 0 for a query, which none carries. So
+    /// it also says which kind the get is, and which bound it counts against.
     #[cfg(feature = "liveliness-get")]
-    kind: GetKind,
+    interest: crate::wire_id::InterestId,
     /// The replies it holds back, a chain of the rows of the tables' hold: a column of the gets'
     /// table, so a get let go of names the rows it hands back.
     #[cfg(feature = "storage-profile")]
@@ -2482,9 +2485,9 @@ pub enum GetEnd {
 const ENDED_LEFT: u64 = 1 << 32;
 
 /// The gets one hold ended, taken under it ([`SessionTables::take_ended_gets`]) for the thread that
-/// held it to hand out once the tables are let go: no other walk of the ended gets picks them
-/// ([`SessionTables::get_end_step`]), so what a get held is handed by the thread that ended it, whatever gets
-/// another thread ends meanwhile. The claim's number, which each row of it keeps, over two bits that
+/// held it to hand out once the tables are let go: no other take of the ended gets picks them
+/// ([`SessionTables::take_get`]), so what a get held is handed by the thread that ended it,
+/// whatever gets another thread ends meanwhile. The claim's number, which each row of it keeps, over two bits that
 /// say whether it holds one get or more.
 #[must_use = "the gets named are handed out by no one else"]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2548,9 +2551,10 @@ impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, 
     /// Whether it is a get of `kind`: a Response answers a query's row, an alive token a
     /// snapshot's. A build with no liveliness get begins queries alone.
     pub fn is_of(&self, kind: GetKind) -> bool {
+        // No entity id is 0, so a snapshot's row holds a nonzero id.
         #[cfg(feature = "liveliness-get")]
         {
-            self.kind == kind
+            (self.interest != 0) == (kind == GetKind::Snapshot)
         }
         #[cfg(not(feature = "liveliness-get"))]
         {
@@ -3937,51 +3941,6 @@ pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
     PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
 }
 
-/// The low bits of a liveliness snapshot's Interest id that carry its get's slot, counted from one
-/// as a handle counts it: as many as the gets' table's bound needs ([`PENDING_GET_ROWS`]).
-pub const SNAPSHOT_SLOT_BITS: u32 = usize::BITS - PENDING_GET_ROWS.leading_zeros();
-
-/// The bits above [`SNAPSHOT_SLOT_BITS`] that carry the low bits of the get's generation: the
-/// whole of a handle's sixteen where they fit below the snapshots' bit, as many as do where not.
-pub const SNAPSHOT_GENERATION_BITS: u32 = {
-    let room = InterestId::BITS - 1 - SNAPSHOT_SLOT_BITS;
-    if room < u16::BITS {
-        room
-    } else {
-        u16::BITS
-    }
-};
-
-const SNAPSHOT_SLOT_MASK: InterestId = (1 << SNAPSHOT_SLOT_BITS) - 1;
-const SNAPSHOT_GENERATION_MASK: InterestId = (1 << SNAPSHOT_GENERATION_BITS) - 1;
-
-// A slot the table holds, and at least one generation bit, fit below the snapshots' bit.
-const _: () = assert!(SNAPSHOT_SLOT_BITS <= u16::BITS && SNAPSHOT_GENERATION_BITS > 0);
-
-/// The generation bits of `handle` a snapshot's id carries.
-fn snapshot_generation_bits(handle: PendingGetHandle) -> InterestId {
-    (handle.to_bits().get() >> u16::BITS) & SNAPSHOT_GENERATION_MASK
-}
-
-/// The Interest id the liveliness snapshot of the get `handle` names is asked under: the
-/// snapshots' bit, the generation's low bits, the slot. One id for each slot and generation, so
-/// no two pending gets share one; [`SessionTables::snapshot_get`] reads it back.
-pub fn snapshot_interest_of(handle: PendingGetHandle) -> InterestId {
-    let slot = handle.to_bits().get() & InterestId::from(u16::MAX);
-    crate::wire_id::snapshot_interest_id(
-        (snapshot_generation_bits(handle) << SNAPSHOT_SLOT_BITS) | (slot & SNAPSHOT_SLOT_MASK),
-    )
-}
-
-/// Why an Interest id names no pending snapshot ([`SessionTables::snapshot_get`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotPending {
-    /// An id of the snapshots' range whose get is no longer pending: a late answer, dropped.
-    Stale,
-    /// An id below that range, which names no snapshot.
-    NotOurs,
-}
-
 /// What a get is begun with ([`SessionTables::begin_get`]): each field a column of the row it
 /// begins, read off the get by its caller. The callback is handed apart, since a refused get hands
 /// it back.
@@ -3999,13 +3958,21 @@ pub struct PendingGetAsk<'k> {
     pub told: crate::reply_sink::DeadlineTold,
 }
 
-/// A get begun: its row and the request id its query carries.
+/// A get begun: its row, and the id each leg's ask carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GetBegun {
     /// Its row.
     pub handle: PendingGetHandle,
-    /// The request id.
-    pub request: RequestId,
+    /// What each leg carries and each answer names: a query's request id, a liveliness
+    /// snapshot's Interest id.
+    pub asked: u32,
+}
+
+impl GetBegun {
+    /// The request id its row is found by ([`request_of`]).
+    pub fn request(&self) -> RequestId {
+        request_of(self.handle)
+    }
 }
 
 /// Which ids a key expression declaration of the session's own may take
@@ -4145,9 +4112,11 @@ fn answers(queryable: &str, complete: bool, key: &str, complete_required: bool) 
     }
 }
 
+/// A queryable's key is held as the program declared it, which may not be in canon form, so its
+/// inclusion is read on its form.
 #[cfg(feature = "keyexpr-includes")]
 fn includes(superset: &str, subset: &str) -> bool {
-    crate::keyexpr_match::keyexpr_includes(superset, subset)
+    crate::keyexpr_canon::keyexpr_includes_as_canon(superset, subset)
 }
 
 /// Without the inclusion matcher a key includes only itself: never an inclusion that is not one.
@@ -7051,7 +7020,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn kind_has_room(&self, kind: GetKind) -> bool {
         let held = self
             .kept_pending_get_rows()
-            .filter(|(_, row)| row.kind == kind)
+            .filter(|(_, row)| row.is_of(kind))
             .count();
         held < self.get_bounds.of_kind(kind)
     }
@@ -7105,6 +7074,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         else {
             return Err(Refused::new(RegisterError::TableFull, callback));
         };
+        // Taken once the row has room, so a refused get spends no id.
+        #[cfg(feature = "liveliness-get")]
+        let interest = match kind {
+            GetKind::Query => 0,
+            GetKind::Snapshot => match self.next_entity.take() {
+                Some(id) => id,
+                None => return Err(Refused::new(RegisterError::IdsExhausted, callback)),
+            },
+        };
         let (handle, _) = vacant.insert(PendingGetRow {
             gate,
             mode,
@@ -7113,7 +7091,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             end: GetEnd::Standing,
             told,
             #[cfg(feature = "liveliness-get")]
-            kind,
+            interest,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldChain::default(),
             #[cfg(feature = "addressed-gets")]
@@ -7121,10 +7099,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             callback: Latched::new(callback),
         });
         self.lower_get_due(deadline);
-        Ok(GetBegun {
-            handle,
-            request: request_of(handle),
-        })
+        #[cfg(feature = "liveliness-get")]
+        let asked = match kind {
+            GetKind::Query => request_of(handle),
+            GetKind::Snapshot => interest,
+        };
+        #[cfg(not(feature = "liveliness-get"))]
+        let asked = request_of(handle);
+        Ok(GetBegun { handle, asked })
     }
 
     /// The query whose legs carry `request`: what a peer's Response is handed to, whatever face
@@ -7144,6 +7126,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let handle = get_of_request(request)?;
         let row = self.kept_pending_get(handle)?;
         Some((handle, row))
+    }
+
+    /// Whether an answer to `request` from the face at place `at` is waited for: a query whose legs
+    /// carry it stands, and that face still owes it a Final. A Response or a ResponseFinal of a
+    /// request that is not is dropped (`Self::admit_reply`, [`Self::answer_leg`]).
+    pub fn awaits_answer(&self, request: RequestId, at: usize) -> bool {
+        use crate::get_legs::LegColumn;
+        self.pending_get(request).is_some_and(|(_, row)| {
+            row.is_query() && row.end == GetEnd::Standing && row.owed.owes(at)
+        })
     }
 
     #[cfg(feature = "storage-profile")]
@@ -7505,30 +7497,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The pending liveliness snapshot the Interest id `id` names ([`snapshot_interest_of`]):
-    /// its slot read from the low bits, and the generation bits above them compared with the
-    /// generation of the get that slot holds. [`NotPending::Stale`] for an id of the snapshots'
-    /// range that names no snapshot pending now (its get retired, or its slot held by a later get
-    /// or a query), [`NotPending::NotOurs`] for an id below that range, which no snapshot of the
-    /// session is asked under.
+    /// The Interest id the liveliness snapshot `handle` names is asked under, which every answer of
+    /// a peer names ([`Self::snapshot_get`]): `None` for a get that stands no more, or a query.
+    #[cfg(feature = "liveliness-get")]
+    pub fn snapshot_interest(
+        &self,
+        handle: PendingGetHandle,
+    ) -> Option<crate::wire_id::InterestId> {
+        let row = self.kept_pending_get(handle)?;
+        row.is_of(GetKind::Snapshot).then_some(row.interest)
+    }
+
+    /// The pending liveliness snapshot asked under the Interest id `id`: the row of a snapshot that
+    /// holds it, `None` for an id no pending snapshot holds, a late answer to one retired or an
+    /// answer to another Interest of the session. Ids are never handed out twice, so a late
+    /// answer names no later snapshot.
     // Out of line: each reader of a snapshot's answer, its declaration, its Final and its lent
     // answer, inlined the lookup.
+    #[cfg(feature = "liveliness-get")]
     #[inline(never)]
-    pub fn snapshot_get(&self, id: InterestId) -> Result<PendingGetHandle, NotPending> {
-        if id & SNAPSHOT_INTERESTS == 0 {
-            return Err(NotPending::NotOurs);
-        }
-        let slot = (id & SNAPSHOT_SLOT_MASK) as usize;
-        let generation = (id >> SNAPSHOT_SLOT_BITS) & SNAPSHOT_GENERATION_MASK;
-        let place = slot.checked_sub(1).ok_or(NotPending::Stale)?;
-        let mut cursor = place;
-        let (handle, row) = self
-            .next_kept_pending_get(&mut cursor)
-            .ok_or(NotPending::Stale)?;
-        let named = handle.place() == place
-            && snapshot_generation_bits(handle) == generation
-            && row.is_of(GetKind::Snapshot);
-        named.then_some(handle).ok_or(NotPending::Stale)
+    pub fn snapshot_get(&self, id: crate::wire_id::InterestId) -> Option<PendingGetHandle> {
+        self.kept_pending_get_rows()
+            .find(|(_, row)| row.is_of(GetKind::Snapshot) && row.interest == id)
+            .map(|(handle, _)| handle)
     }
 
     /// The standing get `handle` names timed out, whatever its legs still owe: it takes no reply
@@ -7559,7 +7550,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Take the gets that ended since the last claim, for the caller to hand out once it lets go of
-    /// the tables ([`Self::get_end_step`]): called by every hold that may have ended one, so a claim
+    /// the tables ([`Self::take_get`]): called by every hold that may have ended one, so a claim
     /// holds what its own hold ended. `None` where none ended. No row is read: each get that ends
     /// keeps the number of the claim it ended under, and the gets that end after this are of the next.
     // Out of line: every hold that may end a get takes its ends through this one body.
@@ -7609,29 +7600,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         any
     }
 
+    /// Give back the replies a get taken out of the table held, lent to its caller whole
+    /// ([`TakenGet::held`]), once it hands them no more: their rows are freed where they lie.
     #[cfg(feature = "storage-profile")]
-    /// Lend out the next reply the get `handle` names held back, for its caller to hand to the
-    /// get's callback from its row once the tables are let go: what a consolidating get delivers at
-    /// its end, before [`Self::cancel_get`] lets go of what is left. The row is the caller's until
-    /// it gives it back ([`Self::give_held_back`]), though the get is retired or lends another
-    /// meanwhile; it is read after the tables are let go only where the policy keeps rows apart
-    /// from the tables ([`Storage::ROWS_STAY_APART`]). `None` once none is left.
-    pub fn lend_held(
-        &mut self,
-        handle: PendingGetHandle,
-    ) -> Option<crate::reply_hold::HeldLent<P>> {
-        let (lend, held) = (self.pending_gets_lend(), self.held_lend());
-        let row =
-            <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
-                .and_then(|gets| gets.get_mut_in(lend, handle))?;
-        self.held.lend(held).lend_next(&mut row.held)
-    }
-
-    /// Give back a row [`Self::lend_held`] lent out, once its caller reads it no more.
-    #[cfg(feature = "storage-profile")]
-    pub fn give_held_back(&mut self, lent: crate::reply_hold::HeldLent<P>) {
+    pub fn give_held_back(&mut self, lent: crate::reply_hold::HeldLentChain<P>) {
         let held = self.held_lend();
-        self.held.lend(held).give_back(lent);
+        self.held.lend(held).give_chain_back(lent);
     }
 
     /// How many replies the consolidating gets could not hold back, for want of room.
@@ -9691,7 +9665,7 @@ pub mod own_key;
 mod plans;
 mod row_fact;
 
-pub use get_end::{EndsGets, GetEndStep, GetEndWalk, GetsPicked, RetiredGet};
+pub use get_end::{EndsGets, GetsPicked, TakenGet};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 
