@@ -8654,6 +8654,23 @@
       "carry_forward_bullets": [
         "None; the lane moves to the driver area."
       ]
+    },
+    "Round 6242": {
+      "decision_summary": "Structural replacement step WW-ROW R4-3a: a link's parts are written where its place keeps them; PartsMade and DirectParts::holding are gone.",
+      "changes_bullets": [
+        "fill writes DirectParts in place; PartsMade and DirectParts::holding deleted.",
+        "Note 6.2 records the fill measured at 0 bytes and re-reads R4's target."
+      ],
+      "verification_bullets": [
+        "check and clippy rc0 in capi-coop forms; static gates rc0.",
+        "Kind: structural replacement step (WW-ROW-R4); api 0, nostd 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R4-3 drop share, close_held read and RAM per row."
+      ]
     }
   },
   "inventory_entries": {
