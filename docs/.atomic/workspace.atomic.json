@@ -8485,6 +8485,39 @@
       "carry_forward_bullets": [
         "R4-2 and R4-3; three model-form tests blocked by a main red."
       ]
+    },
+    "Round 6232": {
+      "decision_summary": "Defect fix: the model form of wz-runtime-coop names OpenedLink again, which 9618a20ef9 took out of app_link.rs's imports.",
+      "changes_bullets": [
+        "The model search test imports OpenedLink and SessionDatagramLink from session_drive itself."
+      ],
+      "verification_bullets": [
+        "model form: searches 47 ran, 0 failed; clippy --all-targets rc0; static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6233": {
+      "decision_summary": "Answer an Interest and push a new peer's declarations in zenoh-pico's order, subscribers, queryables, tokens, then the Final, through one walk; with the advanced weak hold, re-merged with main.",
+      "changes_bullets": [
+        "SessionTables::next_declared walks the entities kind after kind; answer_interest goes through it; deleted ORDER, AnswerAt, the slot loop, places_before, Slots::live_at and Slots::places.",
+        "Advanced sends reach their block by the weak hold and answer SESSION_CLOSED for a gone session; ListenerKind import gated as its one use."
+      ],
+      "verification_bullets": [
+        "coop 9 and session-core 6 named tests passed; clippy rc0 in six forms; static gates rc0.",
+        "Kind: defect fix (preset wire parity); RAM: AnswerProgress.from shrinks to one word."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "link_interest client Ask reds on main, owned by the preset-wire lane; size measured."
+      ]
     }
   },
   "inventory_entries": {
