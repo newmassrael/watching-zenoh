@@ -6574,6 +6574,23 @@
       "carry_forward_bullets": [
         "The open_origin test re-armed under open-initial-sn = zid-hash."
       ]
+    },
+    "Round 6119": {
+      "decision_summary": "Replacement WW-P ends at step 1: steps 2 and 3 are withdrawn as read in the linked images.",
+      "changes_bullets": [
+        "one-give-of-objects.md section 7: the boxed end bodies are not linked in any image and the lent branch folds per door in client and peer, so steps 2 and 3 delete nothing; what remains in the three owners is their callers' use.",
+        "WW-P folded into WW-P1; WW-P2 and WW-P3 withdrawn with reasons."
+      ],
+      "verification_bullets": [
+        "size_register --check, static gates and merge_keeps_parents rc0; documents only.",
+        "Kind: structural replacement WW-P, closing record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The heap cell's next structure is read in the session store."
+      ]
     }
   },
   "inventory_entries": {
