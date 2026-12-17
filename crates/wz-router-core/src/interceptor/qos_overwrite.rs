@@ -505,12 +505,14 @@ mod tests {
     #[test]
     fn nothing_but_a_push_or_a_request_carries_a_qos_a_rule_may_set() {
         let declare = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_queryable(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                0,
-                0,
-                Some("a/q"),
-            )
+            wz_session_core::lent_control::LentDeclaration::Queryable {
+                id: 0,
+                mapping_id: 0,
+                suffix: Some("a/q"),
+                info: wz_session_core::queryable_info::QueryableInfo::DEFAULT,
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
             .expect("build declare"),
         ));
         assert!(JudgedFacts::of_message(&declare, true).qos().is_none());

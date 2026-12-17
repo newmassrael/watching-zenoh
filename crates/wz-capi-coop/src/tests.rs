@@ -1914,17 +1914,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::AnswerPushes(id) => self.echo.set(Some(id)),
             #[cfg(all(feature = "threads", feature = "push", feature = "liveliness-get"))]
             Command::AnswerSubscriberByAlias(interest, id, key) => {
-                let mut subscriber =
-                    wz_session_core::declare_build::build_declare_subscriber_nonlocal(
-                        wz_session_core::policy::DeclareQosExt::Stamped,
-                        id,
-                        key,
-                        None,
-                    )
-                    .expect("a declaration naming an id");
-                // The Interest's id and the envelope's flag that says it is there go together.
-                subscriber.header |= wz_session_core::wire_const::FLAG_N_DECLARE_I;
-                subscriber.interest_id = Some(interest).into();
+                use wz_session_core_test_support as fx;
+                let subscriber = fx::stamped(fx::answering(
+                    fx::declare(fx::decl_subscriber_nonlocal(id, key, None)),
+                    interest,
+                ));
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(subscriber)),
@@ -1932,12 +1926,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
                 let _ = self.actions.send_network_message(
-                    NetworkMessage::Declare(Box::new(
-                        wz_session_core::declare_build::build_declare_final_reply(
-                            wz_session_core::policy::DeclareQosExt::Stamped,
-                            interest,
-                        ),
-                    )),
+                    NetworkMessage::Declare(Box::new(fx::stamped(fx::answering(
+                        fx::declare(fx::decl_final()),
+                        interest,
+                    )))),
                     true,
                     false,
                 );
@@ -1948,12 +1940,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 all(feature = "listen", feature = "interest-answer", feature = "queryable")
             ))]
             Command::DeclareKeyexpr(id, key) => {
-                let declare = wz_session_core::declare_build::build_declare_kexpr(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                    key,
-                )
-                .expect("a declaration");
+                use wz_session_core_test_support as fx;
+                let declare = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)));
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
                     true,
@@ -1969,18 +1957,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(feature = "push")]
             Command::DeclarePushKeepAlivePush(id, key, first, second) => {
+                use wz_session_core_test_support as fx;
                 let aliased = |value: &[u8]| {
                     NetworkMessage::Push(Box::new(
                         wz_session_core::push_build::build_push_aliased(id, None, value)
                             .expect("a Push naming an id"),
                     ))
                 };
-                let declare = wz_session_core::declare_build::build_declare_kexpr(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                    key,
-                )
-                .expect("a declaration");
+                let declare = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)));
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
@@ -2008,16 +1992,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(feature = "push")]
             Command::PushAliasThenUndeclare(id, value) => {
+                use wz_session_core_test_support as fx;
                 let aliased = || {
                     NetworkMessage::Push(Box::new(
                         wz_session_core::push_build::build_push_aliased(id, None, value)
                             .expect("a Push naming an id"),
                     ))
                 };
-                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                );
+                let undeclare = fx::stamped(fx::declare(fx::undecl_kexpr(id.into())));
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(aliased(), true, false);
                 let _ = self.actions.send_network_message(
@@ -2030,18 +2012,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "push", feature = "listen"))]
             Command::DeclaredPutThenClose(id, key, value) => {
-                let declare = wz_session_core::declare_build::build_declare_kexpr(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                    key,
-                )
-                .expect("a declaration");
+                use wz_session_core_test_support as fx;
+                let declare = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)));
                 let push = wz_session_core::push_build::build_push_aliased(id, None, value)
                     .expect("a Push naming an id");
-                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    id,
-                );
+                let undeclare = fx::stamped(fx::declare(fx::undecl_kexpr(id.into())));
                 for message in [
                     NetworkMessage::Declare(Box::new(declare)),
                     NetworkMessage::Push(Box::new(push)),

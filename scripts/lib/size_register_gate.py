@@ -56,7 +56,8 @@ of work inside one area of one case, read from the explain report the size ledge
   by the steps it names in `into`, withdrawn; none once it landed, below), the branch it is
   built on, the `families` and `cases` it reaches (`*` every case), its estimate before measurement (`estimate`, bytes
   removed, low and high), what was measured (`measured`, `<image>=+-bytes` of an image the landing's
-  verdict judges, `nostd`, `pdef`, `api` or `ship` as scripts/size-verdict.sh names them, or
+  verdict judges, `nostd`, `pdef`, `api` or `ship` as scripts/size-verdict.sh names them (or by
+  the case `size_image.py` builds it as), or
   `<case>=+-bytes` of a case of the ledger it names; the view gives each image a column), its `owner`, the
   `change` that carries it (the Change-Id of the commit that completes it, or of the last one built
   of it), which a step on a branch names, the
@@ -144,6 +145,7 @@ from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402  the floor interpreter's TOML reader
+import size_image  # noqa: E402  the images the verdict builds, and the release DLL's name
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 REGISTER = pathlib.Path("deploy/size_register.toml")
@@ -189,11 +191,12 @@ SIDES = ("wz", "pico")
 MARK = "# ---- readings and rows: written by size_register_gate.py --refresh, never by hand ----"
 MEASURED = re.compile(r"([A-Za-z0-9_.-]+)=([+-]\d+)")
 #: The images a landing is judged by, by the names scripts/size-verdict.sh gives them (its `ACTION`),
-#: each with the case of the size ledger that is the same image, None where the ledger has none. A
-#: step's `measured` names a verdict's images so, whether or not the step reaches the case: a verdict
-#: measures every image of the tip it judges, and a growth of an image no step reaches is the one a
-#: register must not lose.
-VERDICT_IMAGES = {"nostd": "pico-client-coop-nostd", "pdef": None, "api": "pico-api-coop-nostd", "ship": None}
+#: each with the case of the cost gate it is built as, None for the release DLL, which is no case:
+#: read from the program that builds them (`size_image.py`, `IMAGES` and `SHIP`), so a name is
+#: written once. A step's `measured` names a verdict's images so, or by that case, whether or not
+#: the step reaches the case: a verdict measures every image of the tip it judges, and a growth of an
+#: image no step reaches is the one a register must not lose.
+VERDICT_IMAGES: dict[str, str | None] = {**size_image.IMAGES, size_image.SHIP: None}
 #: The script whose `ACTION` names the verdict's images (`VERDICT_IMAGES` is held to it).
 VERDICT_SCRIPT = pathlib.Path("scripts/size-verdict.sh")
 STEP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -723,7 +726,8 @@ def state_of(step: dict, landed: set[str]) -> str | None:
 
 
 def image_of(key: str) -> str:
-    """The verdict's image a `measured` key names: itself, or the image a ledger case is, or the case."""
+    """The verdict's image a `measured` key names: itself, or the image built as that case, or the
+    case."""
     return next((image for image, case in VERDICT_IMAGES.items() if case == key), key)
 
 
@@ -739,8 +743,8 @@ def measured_problems(label: str, step: dict, cases: list[str]) -> list[str]:
             found.append(f"{label}: measured {measured!r} is not `<image or case>=<+ or -><bytes>`")
             continue
         key = match.group(1)
-        if key not in VERDICT_IMAGES and (key not in cases or ("*" not in step["cases"]
-                                                               and key not in step["cases"])):
+        if image_of(key) not in VERDICT_IMAGES and (key not in cases or ("*" not in step["cases"]
+                                                                         and key not in step["cases"])):
             found.append(f"{label}: measured on `{key}`, no image of the verdict "
                          f"({', '.join(VERDICT_IMAGES)}) and no case of the ledger it names")
             continue
@@ -1534,6 +1538,14 @@ def selftest() -> int:
         expect("the view gives each image of the verdict a column and the other cases one",
                "| estimate | nostd | pdef | api | ship | measured on a case |" in view
                and "| - | +12 | - | +2772 | peer=-120 |" in view, view)
+        # Red if an image were known by its verdict's name alone, and not by the case it is built as.
+        by_case = filed.replace('measured = ["peer=-120"]', 'measured = ["peer=-120", "pico-default=-1064"]')
+        found_now, _ = check(by_case, root, git)
+        expect("a step measured on an image by the case size_image.py builds it as passes",
+               found_now == [], found_now)
+        expect("the view gives an image measured by its case in the image's column",
+               "| - | -1064 | - | - | peer=-120 |" in render_view(parse(by_case)[0], rows),
+               render_view(parse(by_case)[0], rows))
         refused("a step measured on a name that is no image and no case is refused",
                 filed.replace('"peer=-120"', '"peer=-120", "zz=+1"'), "no image of the verdict (nostd, pdef, api, ship)")
         refused("a step measured on a case of the ledger it does not name is refused",
