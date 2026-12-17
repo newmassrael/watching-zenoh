@@ -884,7 +884,8 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// face whose link was told nothing yet holds its peer's reading of the put to the whole key,
     /// as zenoh names a put on each face by the declaration that face holds
     /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
-    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`).
+    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). Its answer for `0`, which
+    /// names no declaration, is not read: such a key goes whole either way.
     #[cfg(feature = "push")]
     fn names_everywhere(&self, id: ExprId) -> bool;
 
@@ -1554,9 +1555,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         id == 0 || self.told_every_link()
     }
 
+    // The id is not asked: a key named by no declaration goes whole either way.
     #[cfg(all(wz_told_at_once, feature = "push"))]
-    fn names_everywhere(&self, id: ExprId) -> bool {
-        id == 0 || self.told_every_link()
+    fn names_everywhere(&self, _id: ExprId) -> bool {
+        self.told_every_link()
     }
 
     // Out of line: the dues of a read's wait and the settle of the ledger each read it, one body.

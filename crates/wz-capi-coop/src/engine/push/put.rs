@@ -4615,9 +4615,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // and the put is a plain Put carrying the head's QoS, and the parts otherwise.
         // One leg goes to every face, so the key goes whole while a face was not told the
         // declaration (`Replays::names_everywhere`), and the put waits for no replay.
-        let declared = Some(put.wire.get().declared())
-            .filter(|declared| core.names_everywhere(declared.id))
-            .unwrap_or(wz_session_core::session_tables::KeyexprRef::by_id(0));
+        let declared = put.wire.get().declared();
+        let declared = if core.names_everywhere(declared.id) {
+            declared
+        } else {
+            wz_session_core::session_tables::KeyexprRef::by_id(0)
+        };
         let named = tables(&core.app).named_at(put.keyexpr, declared)?;
         Some(LinkLeg {
             put: &put.body,
