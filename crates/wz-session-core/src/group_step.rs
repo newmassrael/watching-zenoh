@@ -705,71 +705,25 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         Some(MulticastOutcome::Stopped)
     }
 
-    /// Stop the session over `parts`' table and link: what its holder holds back leaves, then the
-    /// Close where the session `tells_peers` (its queue's `TxQueueConf::tells_its_end`), and its
-    /// link goes, under the table's lock, `held` since. Nothing is read. What the session ended as, which a session
-    /// that ended before is asked its stop answers as it ended.
-    // Out of line, apart from the step: a holder that leaves its group makes this one call, and no
-    // step of a session that runs on carries it.
-    #[inline(never)]
-    pub fn stop<L, H, Q, R, const MAX_PEERS: usize, G, W2>(
-        &mut self,
-        parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
-        stats: &R,
-        held: Hold<'_>,
-        tells_peers: bool,
-    ) -> MulticastOutcome
-    where
-        L: GroupLink + ?Sized,
-        H: GroupHost<L>,
-        R: MulticastStatsRecorder + ?Sized,
-        G: TableGrowth,
-        W2: MemberRow,
-    {
-        let table = &mut *parts.table;
-        let link = &mut *parts.link;
-        let host = &mut *parts.host;
-        if let Some(ended) = self.over(table, link, held) {
-            return ended;
-        }
-        // What the holder holds back leaves ahead of the Close, as zenoh-pico sends its batch
-        // before a transport message, then the Close, before the machine lets the link go.
-        host.flush_before_close(link, stats);
-        // zenoh tells the group it leaves (`io/zenoh-transport/src/multicast/transport.rs` @
-        // `pipeline.push_transport_message(msg, Priority::Background);`); zenoh-pico's close of a
-        // group writes nothing, as nothing calls its `_z_multicast_send_close`.
-        let mut dgram = [0u8; 2];
-        if let Some(close) = encode_multicast_close_into_slice(&mut dgram)
-            .ok()
-            .and_then(|len| dgram.get(..len))
-            .filter(|_| tells_peers)
-        {
-            host.write_close(link, close, stats);
-        }
-        host.sent();
-        link.service();
-        host.pass();
-        let dispatcher = table.exclusive(held);
-        let stopped = dispatcher.stop();
-        perform_link_duties(dispatcher, link, stopped);
-        MulticastOutcome::Stopped
-    }
-
     /// What a step of the session at `now` reads against: the group's parameters, that reading of
-    /// the session's clock, and whether a read may stop inside a datagram `link` keeps. Whether
-    /// the step's due came is the step's begin's ([`Self::begin`]), made where the step's time
-    /// came; a step whose time did not come reads what the socket holds and judges nothing.
+    /// the session's clock, whether a read may stop inside a datagram `link` keeps, and whether
+    /// the session is to `stop` at the step, which its begin makes instead of its sends and reads
+    /// nothing after. Whether the step's due came is the step's begin's ([`Self::begin`]), made
+    /// where the step's time came; a step whose time did not come reads what the socket holds and
+    /// judges nothing.
     pub fn reading<'i, L: GroupLink + ?Sized>(
         &self,
         params: &'i MulticastParams,
         now: u64,
         link: &L,
+        stop: bool,
     ) -> Begun<'i> {
         Begun {
             params,
             now_ms: now,
             due_came: false,
             may_stop: link.keeps_input(),
+            stop,
         }
     }
 
@@ -779,6 +733,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     /// (`GroupHost::sent`), under the table's lock, `held` since. Whether the step's due came is
     /// left in `begun`, which its end judges the members' leases by ([`Self::judge`]). The
     /// session's end where it ended, when nothing is read.
+    ///
+    /// A step whose session is to stop (`Begun::stop`) makes the stop instead of those sends:
+    /// what the holder holds back leaves, then the Close where the session tells its peers (its
+    /// queue's `TxQueueConf::tells_its_end`), and its link goes; it ends the session, so nothing
+    /// is read. A session that ended before answers its stop as it ended.
     pub fn begin<L, H, Q, R, const MAX_PEERS: usize, G, W2>(
         &mut self,
         begun: &mut Begun<'_>,
@@ -793,13 +752,65 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         G: TableGrowth,
         W2: MemberRow,
     {
-        let (params, now) = (begun.params, begun.now_ms);
+        let params = begun.params;
         let table = &mut *parts.table;
         let link = &mut *parts.link;
         let host = &mut *parts.host;
         if let Some(ended) = self.over(table, link, held) {
             return Some(ended);
         }
+        if begun.stop {
+            // What the holder holds back leaves ahead of the Close, as zenoh-pico sends its batch
+            // before a transport message, then the Close, before the machine lets the link go.
+            host.flush_before_close(link, stats);
+            // zenoh tells the group it leaves (`io/zenoh-transport/src/multicast/transport.rs` @
+            // `pipeline.push_transport_message(msg, Priority::Background);`); zenoh-pico's close of
+            // a group writes nothing, as nothing calls its `_z_multicast_send_close`.
+            let mut dgram = [0u8; 2];
+            if let Some(close) = encode_multicast_close_into_slice(&mut dgram)
+                .ok()
+                .and_then(|len| dgram.get(..len))
+                .filter(|_| params.tx_queue.tells_its_end)
+            {
+                host.write_close(link, close, stats);
+            }
+        } else if let Some(ended) = self.own_sends(begun, table, link, host, stats, held) {
+            return Some(ended);
+        }
+        host.sent();
+        link.service();
+        host.pass();
+        if begun.stop {
+            let dispatcher = table.exclusive(held);
+            let stopped = dispatcher.stop();
+            perform_link_duties(dispatcher, link, stopped);
+            return Some(MulticastOutcome::Stopped);
+        }
+        None
+    }
+
+    /// The sends of the step `begun` reads at that runs on (`Self::begin`): the carrier, the
+    /// holder's budget, what the socket refused, the beacon and what the holder sends of its own.
+    /// The session's end where the carrier went or the budget was spent, when nothing is sent.
+    // Inlined whole: the begin is its one caller.
+    #[inline(always)]
+    fn own_sends<L, H, R, const MAX_PEERS: usize, G, W2>(
+        &mut self,
+        begun: &mut Begun<'_>,
+        table: &mut TableRef<'_, MAX_PEERS, G, W2>,
+        link: &mut L,
+        host: &mut H,
+        stats: &R,
+        held: Hold<'_>,
+    ) -> Option<MulticastOutcome>
+    where
+        L: GroupLink + ?Sized,
+        H: GroupHost<L>,
+        R: MulticastStatsRecorder + ?Sized,
+        G: TableGrowth,
+        W2: MemberRow,
+    {
+        let (params, now) = (begun.params, begun.now_ms);
         // A carrier that went is the session's link lost; no Close can leave over it.
         if !link.carrier_up() {
             let dispatcher = table.exclusive(held);
@@ -843,9 +854,6 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             let _ = reached;
         }
         host.drain(link, full, stats);
-        host.sent();
-        link.service();
-        host.pass();
         None
     }
 
@@ -962,8 +970,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// One step of the session over `parts`' table and link, with its holder's parts and its
-    /// members' chains: stopped where `input` asks it ([`Self::stop`]), else walked as a face's
-    /// read is walked where its time came (`FaceRead::walk`, `ReadInput::Due`) over its reads
+    /// members' chains, stopped where `input` asks it (its begin's, [`Self::begin`]), walked as a
+    /// face's read is walked where its time came (`FaceRead::walk`, `ReadInput::Due`) over its reads
     /// (`StepReads`): begun ([`Self::begin`]), the first datagram read into `events`, the members
     /// judged ([`Self::judge`]), up to `input.most` datagrams read while it takes another
     /// ([`Self::read_one`]), then ended ([`Self::settle`]). `Some(outcome)` once the session
@@ -984,12 +992,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         G: TableGrowth,
         W2: MemberRow,
     {
-        if input.stop {
-            let held = Held::of(&mut *events);
-            let tells_peers = input.params.tx_queue.tells_its_end;
-            return Some(self.stop(&mut parts, stats, held.hold(), tells_peers));
-        }
-        let begun = self.reading(input.params, input.now_ms, &*parts.link);
+        let begun = self.reading(input.params, input.now_ms, &*parts.link, input.stop);
         let mut reads = self.reads(begun, input.most, &mut parts, stats);
         FaceRead::over(&mut reads).walk(ReadInput::Due, input.now_ms, events);
         reads.settle(events);
@@ -1027,14 +1030,16 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
 
 /// What a step's reads are made against ([`GroupStep::reading`]): the group's parameters, the
 /// session's reading of its clock, whether the step's due came and its members are yet to be
-/// judged ([`GroupStep::begin`], [`GroupStep::judge`]), and whether a read may stop inside a
-/// datagram the socket keeps.
+/// judged ([`GroupStep::begin`], [`GroupStep::judge`]), whether a read may stop inside a
+/// datagram the socket keeps, and whether the session is to stop at the step.
 #[derive(Clone, Copy)]
 pub struct Begun<'a> {
     params: &'a MulticastParams,
     now_ms: u64,
     due_came: bool,
     may_stop: bool,
+    /// Whether the session is to stop at the step: its begin makes the stop, and nothing is read.
+    stop: bool,
 }
 
 /// What one read of a step took ([`GroupStep::read_one`]).
@@ -1632,7 +1637,7 @@ mod tests {
             host: &mut Beacon,
             chains: &mut NoChains,
         };
-        let begun = step.reading(&mine, now_ms, &*parts.link);
+        let begun = step.reading(&mine, now_ms, &*parts.link, false);
         let mut reads = step.reads(begun, most, &mut parts, &());
         FaceRead::over(&mut reads).walk(ReadInput::Due, now_ms, hand);
         reads.settle(hand);
@@ -1804,7 +1809,7 @@ mod tests {
             host: &mut Beacon,
             chains: &mut NoChains,
         };
-        let begun = step.reading(&mine, 0, &*parts.link);
+        let begun = step.reading(&mine, 0, &*parts.link, false);
         let mut reads = step.reads(begun, most, &mut parts, &());
         reads.run(reader, 0, deadline_us);
         assert_eq!(reads.ended(), None, "the step begins");
@@ -2002,7 +2007,7 @@ mod tests {
                 host: &mut Beacon,
                 chains: &mut StopsInside { stops },
             };
-            let begun = step.reading(&mine, 0, &*parts.link);
+            let begun = step.reading(&mine, 0, &*parts.link, false);
             let mut reads = step.reads(begun, NonZeroUsize::MIN, &mut parts, &());
             reads.run(&mut reader, 0, 100);
             assert_eq!(reads.ended(), None, "the step begins");
@@ -2052,15 +2057,16 @@ mod tests {
         assert_eq!(wire.inbound.len(), 1, "CONTROL: room for one, one read");
     }
 
-    /// A session that is stopped sends its Close where it tells its peers and nothing where it does
-    /// not, no beacon either way, and reads nothing; one stopped again, or begun again, answers
-    /// that it ended and sends nothing more. Turned red by a stop that beacons or reads, by one that
-    /// sends a second Close (`GroupStep::over` unread), or by one that sends a Close it was told
-    /// not to.
+    /// A session whose step is to stop sends its Close where its queue tells its peers and nothing
+    /// where it does not, no beacon either way, and reads nothing; one stopped again, or begun
+    /// again, answers that it ended and sends nothing more. Turned red by a stop that beacons or
+    /// reads (the begin's sends made beside the stop), by one that sends a second Close
+    /// (`GroupStep::over` unread), or by one that sends a Close its queue says not to.
     #[test]
     fn a_stop_sends_its_close_alone_once_where_it_tells_peers_and_reads_nothing() {
-        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        let mut mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
         for tells_peers in [false, true] {
+            mine.tx_queue.tells_its_end = tells_peers;
             let closes = usize::from(tells_peers);
             let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
             let mut wire = Wire::default();
@@ -2077,9 +2083,10 @@ mod tests {
             };
             let mut unread = crate::driver_loop::Unread;
             for ask in ["the stop", "a stop of a session that ended"] {
+                let mut begun = step.reading(&mine, 0, &*parts.link, true);
                 assert_eq!(
-                    step.stop(&mut parts, &(), Held::of(&mut unread).hold(), tells_peers),
-                    MulticastOutcome::Stopped,
+                    step.begin(&mut begun, &mut parts, &(), Held::of(&mut unread).hold()),
+                    Some(MulticastOutcome::Stopped),
                     "{ask}"
                 );
                 assert_eq!(
@@ -2088,7 +2095,7 @@ mod tests {
                     "the Close where it tells peers, and no beacon: {ask}"
                 );
             }
-            let mut begun = step.reading(&mine, 0, &*parts.link);
+            let mut begun = step.reading(&mine, 0, &*parts.link, false);
             let ended = step.begin(&mut begun, &mut parts, &(), Held::of(&mut unread).hold());
             assert!(
                 matches!(ended, Some(MulticastOutcome::Stopped)),

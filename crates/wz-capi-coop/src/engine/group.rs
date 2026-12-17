@@ -3499,8 +3499,7 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// Router of the group's face or the members' own buffers: a JOIN the face asked is made due,
     /// the step taken, and a session that runs on says when it is next due. Whether the session
     /// ended, how left in the join's cells for the face to read; a place that holds none steps
-    /// nothing and answers an end no join's cells take. A stop the session's close asked in the
-    /// join's cells is made instead of the step ([`Self::stop`]).
+    /// nothing and answers an end no join's cells take.
     ///
     /// The chains are the group's across its joins, and a member's chains are keyed by its
     /// row in the dispatcher, which the next session gives again: a session's first step ends
@@ -3513,6 +3512,10 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// are one run for `reader` up to `deadline_us`, `most` datagrams after each wait
     /// (`StepReads::run`); then it is ended with its departures told the reader's hand. What the
     /// session reads of the group's row is `run`'s.
+    ///
+    /// A stop the session's close asked in the join's cells is the step's (`GroupStep::begin`):
+    /// what the stage holds back and, where the session tells its peers, the Close leave through
+    /// `host`, nothing is read, the members' chains end, and the end is left in the join's cells.
     #[allow(clippy::too_many_arguments)]
     fn step<C: ClockSource + 'static, X, H, D>(
         &mut self,
@@ -3530,10 +3533,6 @@ impl<T: GroupTransport> GroupPlace<T> {
         H: for<'l> GroupHost<StepLink<'l, T>>,
         D: RunReader,
     {
-        if self.holds() && run.cells.stop.get() {
-            self.stop(host, chains, run);
-            return true;
-        }
         let Self {
             transport,
             step,
@@ -3580,7 +3579,12 @@ impl<T: GroupTransport> GroupPlace<T> {
             host,
             chains: &mut *chains,
         };
-        let begun = step.reading(run.params, clock.ms_at(now_us), &*parts.link);
+        let begun = step.reading(
+            run.params,
+            clock.ms_at(now_us),
+            &*parts.link,
+            run.cells.stop.get(),
+        );
         let mut reads = step.reads(begun, most, &mut parts, stats);
         reads.run(reader, now_us, deadline_us);
         reads.settle(reader.hand());
@@ -3590,46 +3594,6 @@ impl<T: GroupTransport> GroupPlace<T> {
         chains.let_go_every();
         run.cells.write_end(outcome);
         true
-    }
-
-    /// Stop the session the place holds (`wz_session_core::group_step::GroupStep::stop`): what
-    /// the stage holds back and, where the session tells its peers, the Close leave through
-    /// `host`, the members' chains in `chains` end, and the end is left in the join's cells for
-    /// the face to read. A place that holds no session stops nothing. What the session reads of
-    /// the group's row is `run`'s.
-    // Out of line: the leave of the group and a step that finds the stop asked are this one body.
-    #[inline(never)]
-    fn stop<X, H>(&mut self, host: &mut H, chains: &mut X, run: RunRow<'_>)
-    where
-        X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
-        H: for<'l> GroupHost<StepLink<'l, T>>,
-    {
-        let Self {
-            transport, step, ..
-        } = self;
-        let (Some(transport), Some(step)) = (transport.as_mut(), step.as_mut()) else {
-            return;
-        };
-        let tells_peers = run.params.tx_queue.tells_its_end;
-        // SAFETY: as [`Self::step`]'s; a stop reads nothing, so nothing is handed out under it.
-        let dispatcher = unsafe { run.table.handle() };
-        let outcome = dispatcher.map_or(MulticastOutcome::Stopped, |mut dispatcher| {
-            #[cfg(feature = "transport-stats")]
-            let stats = run.stats;
-            #[cfg(not(feature = "transport-stats"))]
-            let stats = &();
-            let mut parts = StepParts {
-                table: &mut dispatcher,
-                link: &mut StepLink(transport),
-                host,
-                chains: &mut *chains,
-            };
-            // SAFETY: the stop is made with the session's lock held (`Session::step_group`,
-            // `Session::leave_group_row`), and it hands nothing out.
-            step.stop(&mut parts, stats, unsafe { Hold::assume() }, tells_peers)
-        });
-        chains.let_go_every();
-        run.cells.write_end(outcome);
     }
 }
 
@@ -4306,13 +4270,13 @@ impl<
         }
     }
 
-    /// End the group's session by its stop (`GroupPlace::stop`), which tells the group it
-    /// leaves and ends its members' chains in `reasm`, the Router of the group's face
-    /// (`reassembly-router`, its policy on), or else in the members' own buffers in the group's
-    /// row. A slot whose session ended already has nothing to tell. The stop's own sends (a batch
-    /// window's open frames, then the Close) leave through `held`, the hold of the group's row's
-    /// send place its caller took before the session's lock; with none, the place holds no
-    /// group's send part.
+    /// End the group's session by its stop, a step of the session whose stop is asked
+    /// (`GroupPlace::step`), which tells the group it leaves, reads nothing and ends its members'
+    /// chains in `reasm`, the Router of the group's face (`reassembly-router`, its policy on), or
+    /// else in the members' own buffers in the group's row. A slot whose session ended already has
+    /// nothing to tell. The stop's own sends (a batch window's open frames, then the Close) leave
+    /// through `held`, the hold of the group's row's send place its caller took before the
+    /// session's lock; with none, the place holds no group's send part.
     pub(super) fn leave<H: HeldRow>(
         mut self,
         #[cfg(feature = "reassembly-router")] reasm: Option<&mut SessionReassembly>,
@@ -4321,33 +4285,52 @@ impl<
         if !self.holds_session() {
             return;
         }
-        let mut host = RowSends {
-            held,
-            shared: self.row.slot.row().cells(),
-        };
-        let run = self.row.slot.run();
-        // SAFETY: as `Self::place_mut`; the stop borrows the slot's other fields alone.
-        let place = unsafe { self.row.place.as_mut() };
-        let mut rejoin = self.row.slot.member_rejoin();
+        self.row.slot.row().cells().stop.set(true);
+        let most = self.row.most;
+        let GroupLent { step, clock, .. } = self.lend();
+        let now_us = clock.now_us();
         // The stop leaves the end in the join's cells, where the face takes it
         // (`GroupFace::take_outcome`).
-        #[cfg(feature = "reassembly-router")]
-        {
-            let mut chains = match reasm {
-                Some(reasm) => ChosenChains::Router(reasm),
-                // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's
-                // row.
-                None => ChosenChains::Own(unsafe { rejoin.as_mut() }),
-            };
-            place.stop(&mut host, &mut chains, run);
-        }
-        #[cfg(not(feature = "reassembly-router"))]
-        {
-            // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's row.
-            let rejoin = unsafe { rejoin.as_mut() };
-            place.stop(&mut host, rejoin, run);
-        }
+        step.run(
+            &mut Leaving {
+                hand: wz_session_core::driver_loop::Unread,
+                clock,
+            },
+            #[cfg(feature = "reassembly-router")]
+            reasm,
+            most,
+            now_us,
+            now_us,
+            held,
+        );
         self.take_due_back();
+    }
+}
+
+/// What the stop of a group's session (`GroupPump::leave`) is read for: it reads nothing, so its
+/// hand lets every event go, and it owes no turn of its own.
+struct Leaving<'a, C: ClockSource + 'static> {
+    hand: wz_session_core::driver_loop::Unread,
+    clock: GroupClock<'a, C>,
+}
+
+impl<C: ClockSource + 'static> RunReader for Leaving<'_, C> {
+    type Hand = wz_session_core::driver_loop::Unread;
+
+    fn hand(&mut self) -> &mut Self::Hand {
+        &mut self.hand
+    }
+
+    fn now_us(&self) -> u64 {
+        self.clock.now_us()
+    }
+
+    fn ms_at(&self, now_us: u64) -> u64 {
+        self.clock.ms_at(now_us)
+    }
+
+    fn owed(&mut self, _now_us: u64) -> bool {
+        true
     }
 }
 
@@ -6258,26 +6241,30 @@ mod place_tests {
         assert_eq!(taken(&gone), ["join"], "no Close on a link that went away");
     }
 
-    /// The stop of the session a place holds (`GroupPump::leave`), asked of no step, sends the
-    /// group its Close and no beacon, releases the link and leaves the end in the join's cells, and
-    /// a place that holds no session stops nothing. Turned red by a stop that beacons or reads,
-    /// that sends no Close, or that leaves no end (`GroupPlace::stop`).
+    /// The stop of the session a place holds (`GroupPump::leave`), a step whose stop the join's
+    /// cells ask, sends the group its Close and no beacon, reads nothing, releases the link and
+    /// leaves the end in the join's cells, and a place that holds no session stops nothing. Turned
+    /// red by a stop that beacons or reads (`GroupStep::begin` making its sends beside the stop),
+    /// that sends no Close, or that leaves no end (`GroupPlace::step`).
     #[test]
     fn a_places_stop_sends_its_close_alone_and_leaves_the_end() {
         let shell = Shell::new();
         let wire = Rc::new(RefCell::new(Wire::default()));
         let shared = join_cells();
         let mut place = Placed::empty();
-        let stop = |placed: &mut Placed<Socket>| {
-            let Placed { place, row } = placed;
-            place.stop(&mut Beacon, &mut *shell.router.borrow_mut(), row.run());
-        };
-        stop(&mut place);
+        shared.stop.set(true);
+        assert_eq!(shell.step(&mut place), Some(MulticastOutcome::Stopped));
         assert_eq!(shared.end(), None, "CONTROL: an empty place leaves no end");
 
         build(&mut place, seed(&wire, &shared));
-        stop(&mut place);
+        wire.borrow_mut().inbound.push_back((
+            member_beacon(&shell),
+            SocketAddr::from(([192, 0, 2, 7], 7447)),
+        ));
+        shared.stop.set(true);
+        assert_eq!(shell.step(&mut place), Some(MulticastOutcome::Stopped));
         assert_eq!(taken(&wire), ["close"]);
+        assert_eq!(wire.borrow().inbound.len(), 1, "nothing read");
         assert!(wire.borrow().closed, "the stop released the link");
         assert_eq!(shared.end(), Some(MulticastOutcome::Stopped));
     }

@@ -1635,7 +1635,7 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 /// it, as zenoh-pico's close of a group writes nothing, and one whose session tells them leaves it
 /// with one Close (CONTROL). Both speak zenoh-pico's dialect, whose queue tells nothing unless its
 /// ABI says so (`close-tells-peers`), so only the queue's tell differs between them. Turned red by a
-/// group's stop that writes its Close whatever the session's queue says (`GroupStep::stop`).
+/// group's stop that writes its Close whatever the session's queue says (`GroupStep::begin`).
 #[cfg(not(feature = "tx-lend-only"))]
 #[test]
 fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
