@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay two refcount defects: a refused reach made a holder whose drop wound the count from 0 to MAX, and a refused claim freed a group send place it did not hold.
+'''
+changes = '''
+- kept.rs retain_live makes a holder only when the count was taken; Kept::release never goes below zero and test builds stop there.
+- lent_tx.rs TransmitPlace::claim makes a PlacedBatch only when the place was free.
+'''
+verification = '''
+- model test over 64 seeds of 256 random steps checks the count against a model each step; kept 14, reach and entity tables 47, place 1 passed; static gates rc0.
+- Kind: defect fix.
+'''
+carry = '''
+- holders only from a proof token (own-kernel); net.rs eventfd close fix from the E3 branch.
+'''
