@@ -275,6 +275,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.hold();
     }
 
+    fn room_for_member(&self) -> bool {
+        self.0.room_for_member()
+    }
+
     #[cfg(feature = "alloc")]
     fn judges(&self) -> bool {
         self.0.judges()

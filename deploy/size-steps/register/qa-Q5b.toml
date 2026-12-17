@@ -1,0 +1,10 @@
+title = "a query's keeps counted in its row, no second column"
+design = "docs/design/query-area-one-structure.md"
+section = "7.3"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [150, 300]
+deletes = ["KeptAnswers", "NoKeeps", "Kept", "KeptRow", "KeptRows", "FinalHolds::put_row", "FinalHolds::take_row"]
+after = ["qa-Q5a"]

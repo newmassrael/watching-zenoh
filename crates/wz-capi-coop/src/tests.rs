@@ -259,10 +259,9 @@ where
     let session = H::downgrade(engine);
     wz_capi_port::QueryableSink::shared(move |query, row, _queryable| {
         if let Some(engine) = H::upgrade(&session) {
-            let answered =
-                wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
-                    answer(query, out)
-                });
+            let answered = wz_capi_port::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+                answer(query, out)
+            });
             assert_eq!(
                 answered,
                 Ok(()),
@@ -6363,6 +6362,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PlacedCallbacks {
 
 impl wz_capi_port::EngineCallbacks for PlacedCallbacks {
     type Places = TwoPlaces;
+    type FaceListeners = ();
 }
 
 /// A session of the engine over the callbacks `Abi`, opened to `router` by its config's rows.
@@ -6523,6 +6523,7 @@ impl wz_session_core::callbacks::AbiCallbacks for OrderedCallbacks {
 #[cfg(feature = "connectivity")]
 impl wz_capi_port::EngineCallbacks for OrderedCallbacks {
     type Places = OrderedPlaces;
+    type FaceListeners = ();
 }
 
 /// The ABI's places go after every watcher of the session's faces, each copy of its sink let go

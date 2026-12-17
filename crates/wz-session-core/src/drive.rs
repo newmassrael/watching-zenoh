@@ -3544,13 +3544,14 @@ pub fn new_session_engine<R: SessionRuntime, T: TimeSource>(
 
 /// [`new_session_engine`] built inside `slot`: the same engine, written where it will live, so a
 /// caller that keeps it in a cell of a table never holds all of it (1 KB and more on the fixed
-/// client) on its own stack. The slot may be uninitialised; whatever it held is not dropped.
-pub fn new_session_engine_in<'s, R: SessionRuntime, T: TimeSource>(
-    slot: &'s mut core::mem::MaybeUninit<SessionEngine<R, T>>,
-    actions: &R::ActionsHandle<T>,
+/// client) on its own stack. The slot may be uninitialised; whatever it held is not dropped. The
+/// machine keeps `actions`, its holder's one handle on them ([`SessionActionsBinding::actions_handle`]).
+pub fn new_session_engine_in<R: SessionRuntime, T: TimeSource>(
+    slot: &mut core::mem::MaybeUninit<SessionEngine<R, T>>,
+    actions: R::ActionsHandle<T>,
     entropy: R::EntropyDraw,
-) -> &'s mut SessionEngine<R, T> {
-    let binding = SessionActionsBinding::new(actions.clone(), entropy);
+) -> &mut SessionEngine<R, T> {
+    let binding = SessionActionsBinding::new(actions, entropy);
     SessionFsmUnicastMachine::new_in_place(
         slot,
         PolicyConstructor::<BINDING_PERFORMS>.build(binding),

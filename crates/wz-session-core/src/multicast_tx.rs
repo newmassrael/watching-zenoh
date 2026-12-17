@@ -2117,7 +2117,8 @@ mod lent_get_tallies {
             crate::declare_ext_qos::QOS_DECLARE,
         ];
         let tally_of = |parts: GetParts<'_>| {
-            let writer = crate::lent_request::RequestWriter::new(parts);
+            let writer =
+                crate::lent_request::RequestWriter::new(parts, crate::policy::QueryForm::DEFAULT);
             multicast_tx_request(&writer, parts.query.qos, |m| *m.count.class())
                 .expect("written from its parts")
         };
@@ -2139,7 +2140,11 @@ mod lent_get_tallies {
                         let owned = crate::owned_send::with_send(
                             &crate::owned_send::OwnedSend::reliable(
                                 crate::network_message::NetworkMessage::Request(
-                                    alloc::boxed::Box::new(parts.owned_request().expect("built")),
+                                    alloc::boxed::Box::new(
+                                        parts
+                                            .owned_request(crate::policy::QueryForm::DEFAULT)
+                                            .expect("built"),
+                                    ),
                                 ),
                             ),
                             crate::policy::DeclareQosExt::Stamped,

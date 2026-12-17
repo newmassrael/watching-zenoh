@@ -1530,16 +1530,13 @@ fn render(
 
 /// The Z bit of a network message's header: an extension chain follows.
 ///
-/// PINNED rather than masked away, because it is a real byte-level difference
-/// and hiding it would make this leg say more than it measured. zenoh-pico's
-/// Interests carry no extension. wz's WRITE-FILTER Interests carry none either
-/// (header `0x79`, byte for byte pico's), but its LIVELINESS-subscriber Interest
-/// stamps the QoS envelope (`0xd9`) as zenoh's session does. Both readings are
-/// asserted below, so either side changing reds this leg by name. It is the
-/// ENVELOPE's question — which bytes an implementation wraps a message in — and
-/// not this leg's, which is about WHICH keys go on the wire; a pico peer decodes
-/// wz's liveliness interests (`apfull_*_pico_interop`), so the difference is not
-/// an interop break.
+/// PINNED rather than masked away, because it would be a real byte-level
+/// difference and hiding it would make this leg say more than it measured.
+/// zenoh-pico's Interests carry no extension, and wz's pico preset none either:
+/// its liveliness subscriber's Interest carries the QoS extension only under
+/// `liveliness-interest-qos` = `carry`, zenoh's, which the preset leaves off.
+/// Both readings are asserted below, so either side changing reds this leg by
+/// name.
 const INTEREST_EXTENSION_BIT: u8 = 0x80;
 
 /// The `T` (TOKENS) kind bit of an Interest body header: the liveliness plane.
@@ -1646,11 +1643,11 @@ fn a_declaring_program_puts_the_same_declarations_on_the_wire_as_the_real_pico()
         "wz's arm carries no liveliness Interest, so the pin below is vacuous: {wz_interest_headers:02x?}"
     );
     assert!(
-        wz_interest_headers.iter().all(|(header, body)| {
-            (header & INTEREST_EXTENSION_BIT != 0) == (body & INTEREST_BODY_TOKENS != 0)
-        }),
-        "wz's Interests should carry the QoS envelope on the liveliness one and only \
-         there: {wz_interest_headers:02x?}"
+        wz_interest_headers
+            .iter()
+            .all(|(header, _)| header & INTEREST_EXTENSION_BIT == 0),
+        "wz's pico preset writes its Interests as pico's, the liveliness one among \
+         them, with no extension chain: {wz_interest_headers:02x?}"
     );
 
     // The write filter's two halves, in the REFERENCE arm, so equality below

@@ -656,31 +656,6 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         entry(hand, face);
     }
 
-    /// Let go of the queries of the face whose Finals its dispatch owes, the replies it staged sent
-    /// already, each Final whose query nothing else holds sent now (`QueryPlane::end_arrivals`),
-    /// left in their rows to be sent once the session's lock is let go of
-    /// (`QueryPlane::end_arrivals_unsent`), on a link and on a group alike: a send under that lock
-    /// may wait neither for a link's room nor for a group row's send place. Only a Request's
-    /// dispatch makes arrivals (`queries::Arriving`), so its end is the one place they end
-    /// (`DirectSink::request`).
-    #[cfg(feature = "queryable")]
-    pub(super) fn end_arrivals(&self) {
-        #[cfg(wz_owes_answers)]
-        if self.plane.end_arrivals_unsent(self.generation) {
-            self.left_unsent.set(true);
-        }
-        #[cfg(not(wz_owes_answers))]
-        self.plane.end_arrivals(self.generation, |rid, qos| {
-            self.refused
-                .set(Some(wz_session_core::query_plane::UnsentFinal::of(
-                    self.generation,
-                    rid,
-                    self.face.at(),
-                    qos,
-                )));
-        });
-    }
-
     /// Keep the key form of each query `event` carries by an id of the shared dictionary, so a
     /// reply on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
@@ -1361,7 +1336,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // the watchers of the faces the hand-out below tells.
         #[cfg(all(feature = "group", feature = "connectivity"))]
         if let Some(group) = &self.group {
-            group.notes.tell_member(&event, &held.0.watchers);
+            let at = self.records.face.at();
+            group.notes.tell_member(&event, &held.0.watchers, at);
         }
         self.engine
             .dispatch_records(&mut held, &self.records, event);
@@ -2030,9 +2006,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
             }
         }
-        // Whichever way the Request went, what its dispatch still owes ends with it, so no later
-        // record or event of the face looks for an arrival.
-        self.records.end_arrivals();
     }
 
     /// A Declare, under `held`: dispatched under the session's lock by the Declare's own entry,
@@ -2182,6 +2155,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.group.is_some() {
             self.take_again();
         }
+    }
+
+    /// A group's member table grows a row past the most it grew to: the plane's queue of the
+    /// changes held untold takes room for that row's two (`FacePlane::room_for`), of the heap as
+    /// the row is, so a change of the member is never refused a seat. Where the heap refuses it,
+    /// the JOIN is refused as the table's own row would be.
+    #[cfg(all(feature = "group", feature = "connectivity"))]
+    fn room_for_member(&self) -> bool {
+        self.engine.faces.room_for(1)
     }
 
     // The one record walk of every face hands each record here, a link's and a group's member's

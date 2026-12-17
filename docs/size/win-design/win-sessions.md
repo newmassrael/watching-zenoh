@@ -75,7 +75,7 @@ Estimates are bytes removed from the area, low to high.
 | PUT a put decided and written | `put_on_faces` 2,589, `decide_put` 1,797, `push_within` 1,576, `chain_from` 1,144, `publish_verdicts_at` 987, `send_as` 639, `put_on_links` 568, `send_by_passes` 563 (engine 7,496, core 6,193) | 15,276 | 593 | transport 3,723, driver 254 | 593 | perf-tx (`s3-6-put-lane.md`, L3-3), thr-cpu, RTC | S3-6 1b, 1c, 2, 2b; S3-5b | 3,500 to 6,000 | 5,500 (4.7) | 3,183 to 5,683 |
 | QUERY a get, its legs, a query, its replies | `get_on` 6,072, `retire_gets_by` 2,838, `registry::admit_to` (a reply's admission) 2,151, `hand_reply` 1,698, `pin_request` 1,401, `run_peer_queryable` 1,226, `Replying::stage` 1,012 (engine 20,075) | 27,162 | 13,467 | doors | 13,467 | sz-get (L3-5), edge-doors (GF-1 to GF-3) | L3-5: the get one row of L3; GF-1 to GF-3 | 5,000 to 8,000 | - | 5,695 to 8,695 |
 | OPEN the open and the close | `assemble` 2,902, `lend_session` 1,773, `Session::close` 1,757, `OpenEndpoints::write_into` 452, `place_session` 422 | 9,522 | 4,718 | driver | 4,718 | session-open (`open-close-one-body.md`), readturn S4 | OC1 to OC4; S4 | 3,000 to 5,100 | - | 0 to 1,804 |
-| CONN the watchers of the faces and the links | `tell_faces` 3,529, `Connectivity::declare` 914, `link_of_row` 537, `FaceTable` reads | 5,535 | 848 | transport 613 | 848 | ws-conn-1216 | **WS-1** (4.1) | 1,500 to 2,200 | - | 2,487 to 3,187 |
+| CONN the watchers of the faces and the links | `tell_faces` 3,529, `Connectivity::declare` 914, `link_of_row` 537, `FaceTable` reads | 5,535 | 848 | transport 613; doors `connectivity.c` 5,584 against wz's `connectivity.rs` 6,910 | 848 | ws-conn-1216 | **WS-1** (4.1) | 1,500 to 2,200 | - | 2,487 to 3,187 |
 | TEXT an endpoint's text read and written | `read_endpoint` 662, `read_socket_addr` 551, `EndpointView::link_config` 502, `EndpointText::write` 418, `dialled_text` 224 | 3,991 | 0 | driver 4,736 | 0 | ws-text-scout-1216 (beside open-links' accessor) | **WS-2** (4.2): the session's readers and copies | 800 to 1,400 | 2,591 to 3,191 | 0 |
 | REMOTE what a peer declares | `dispatch_declare_record` 2,212, `DirectSink::declare` 1,481, `resolve_rows` 501 | 5,264 | 1,650 | - | 1,650 | perf-rx (L3-4) | L3-4 one record hand | 1,500 to 2,500 | - | 1,114 to 2,114 |
 | DELIVER a received sample to the rows | `hand_lent_push_held` 2,243, `call_pinned` 1,491, `pin_walk` 1,230 | 7,232 | 3,696 | - | 3,696 | perf-rx (`rx-route-table-1215.md`, L3-4) | L3-4; the route table S1 to S2 | 1,000 to 2,500 | - | 1,036 to 2,536 |
@@ -101,47 +101,77 @@ estimate of their deletions in this area, not theirs.
 **Deletes.** The hub of `wz-capi-pico` (`connectivity.rs`): `Connectivity` with its `Table`,
 `ListenerRow`, `Standing`, `PlaneShares` / `HubShares`, `KeptListener`, `Call`, `LetGo`,
 `admit`, `next_listener`, `take`, `let_go`, `fan` and `on_face_row`, and the session's one
-watch that fed it (`session_ext.rs` `hub_watch`, `tell_hub`). The plane's list of sinks beside it
-(`face_plane::Watchers`, its `last` id walk and the copy of each sink taken out per row). The
-trait's history trio (`SessionApi::begin_face_history`, `announced_face_link_at`,
+watch that fed it (`session_ext.rs` `hub_watch`, `tell_hub`). The trait's history trio (`SessionApi::begin_face_history`, `announced_face_link_at`,
 `end_face_history`) and the record's history behind it on the engines that implement it.
 
-**Replaces with.** One table of watchers, the session's face plane (`face_plane::FacePlane`), whose
-row type is one type the engine's callbacks name (`EngineCallbacks::FaceWatcher`): a pico listener
-is written in its row where it stays, a Rust part's sink (the advanced subscriber's, the Rust
-session's snapshots) is the sink form of the same type. Each row carries its rank (the faces, the
-rows, the links), the number of the first change it is owed (`since`, read where the row is
-written) and the calls of its watcher under way, so an undeclare still waits for a call on another
-thread and a call of its own thread ends the watcher as it returns. The rank orders a change's
-calls: an arrival is told the faces' watchers first and the links' after, a departure the reverse,
-which is zenoh-pico's order of a transport and its links. The most watchers of each rank is the
-plane's own mechanism, its values the session's limits (`MAX_TRANSPORT_EVENTS_LISTENERS`,
-`MAX_LINK_EVENTS_LISTENERS`); a sink is bound by the plane's rows alone. A watcher declared with a
-history is written and walked by the engine (`Session::watch_faces_with`) in one span that holds
-the hand-out, so no change falls between the history and the watcher's first change.
+**Replaces with.** The session's face plane (`face_plane::FacePlane`) stays the one mechanism that
+takes each change out once and tells it; the sinks of the session's own parts stay its list. Beside
+them it holds one value of a type the engine's callbacks name (`EngineCallbacks::FaceListeners`,
+`()` for an ABI whose programs declare none): the listeners of the program, which it asks whether
+any listens, tells each change and closes (`face_plane::FaceListeners`). The pico ABI's are
+`connectivity::Listeners`, a row for each listener its limits admit, the transport listeners' rows
+before the link listeners'. An arrival is told along the rows and a departure back along them,
+which is zenoh-pico's order of a transport and its links. A row is the listener's gate and nothing
+beside it: its id (free, held by a listener, or retired), the thread calling it, and the closure
+behind its mutex with the number of the first change it is owed (`since`, read as its declare's
+history begins). An undeclare waits on the gate for a call on another thread, and a call of its own
+thread ends the listener as it returns. A session keeps no more than the plane and the hub took
+(`a_listening_plane_is_no_larger_than_the_plane_and_hub_it_replaces`).
+
+**Read first as one table of watchers, and folded.** The first form made the plane's rows hold
+sinks and listeners alike, with ranks, standings and a count of calls for each. It measured +4,175
+on the api image and +3,784 on the ship image with the hub gone: the plane repeated what each
+listener's own gate already says, and the copy-in and copy-out of a row was made once for each rank.
+A watcher's state is kept in one place, so the plane keeps none of a listener's.
 
 **What stays, read.** The history is read with no lock held, so each announced row is still copied
 out under the session's lock one at a time (`Session::announced_face_link_at`); moving the walk
-into the engine moves that round trip, it deletes nothing. The queue of untold changes (each
-place's `Untold`) stays too: a change made while a history is read must be held for after it
+into the engine moves that round trip, it deletes nothing. The changes untold held in their cells
+(each place's `Untold`, ordered by the plane's ring of seats) stay too: a change made while a history is read must be held for after it
 (the held test `a_history_is_one_state_whatever_changes_while_it_is_read`).
 
-**Not done: a ring of the changes in place of the places' columns.** Read against the code
-(the session's `Mutex` holds the places, so a take of the lock per change stays), an epoch ring
-read estimated at about 200 B either way: no structural win, so it is not a step.
+**Step 2 of 3 of the CONN replacement (WS-1s): a queue of seats in place of the stamps.** The
+earlier reading ("an epoch ring, about 200 B either way, no structural win") assumed the stamps and
+the walk that orders by them stay beside a ring. They do not: the plane keeps one ring of seats,
+a seat a change, each naming the cell (a face's place, a joined link's place, a member's row) whose
+change it is, and the hand-out pops the front seat and takes the first change of that cell. Deleted
+with it: `Order::next` and `Order::stamp`, the stamp in each `Untold` (`came: Option<u64>`,
+`went: Option<(u64, T)>` become `bool` and `Option<T>`), `Untold::first` and
+`MemberChanges::first`, and the walk of every place and member row that picked the lowest stamp
+(`Pick::offer`'s stamp arm). A cell holds its arrival and its departure at most, so two seats a
+cell (`SEATS_PER_CELL`) bound the ring and it has no full case: the seats are lent beside the
+plane (`SeatedPlace`, `told::FACE_SEATS` in the cooperative engine) and a member table that
+grows its rows past the build's asks the ring for two seats more as it grows each row
+(`EventSink::room_for_member`), so a push never allocates.
+
+Target: code at or under the stamps' (the ring's push and pop against the stamp, the lowest-stamp
+walk and the two `first`s); measured against the merge-base, the numbers in the register row.
+RAM per cell, 32-bit target (u64 aligned to 8): a face's or a joined link's `Untold<T>` loses 24
+less the alignment of `T` (16 to 20 B), a member's `Untold<()>` 32 to 2 B (30 B), and each
+cell gains two 4-byte seats (8 B): at least 8 B less a cell. Once a plane: `Order` loses its
+`u64` stamp and gains the ring's pointer and three 32-bit counts, its heap flag beside its other
+flags: 32 to 40 B (+8). So no build grows: one cell, the least a build holds, is 0 B, and each
+cell more is 8 B less or better. On a 64-bit host `Order` is 48 B (+16) and a face cell at least
+8 B less, so a host build of one face is +8 B and of two or more is no more. The ship image (an
+x64 host) reads that +8 B; the replacement ends at or under 0 there by either way: the host build
+holds two cells or more (its dial role's face and one taken beside it, or a joined link's), or the
+order's flags (`owed`, `telling`, `seats_of_heap`) fold into the top bits of the ring's 32-bit
+counts, which never reach them (`MOST_SEATS` is 2^31), and the ring's fields lie flat in the order:
+`Order` is then 40 B, its stamp's bytes and no more.
 
 **Why at most zenoh-pico's.** zenoh-pico's watchers are a list the transport calls at the change
-plus a door each to declare, undeclare and drop them. After WS-1 wz has one list too, the plane's,
-and the doors write into it; the hub that kept a second list and fanned each row out again is gone.
+plus a door each to declare, undeclare and drop them. After WS-1 a program's listeners are one list
+too, the rows the plane tells, and the doors write into it; the hub that watched the plane as one of
+its sinks, kept a second table and fanned each row out again is gone.
 
-**RAM.** A plane row holds the watcher in place: the plane's rows grow by the listener's bytes,
-the hub's array of kept listeners and its table go; the unit test `a_plane_row_against_the_hub`
-in `connectivity.rs` states both.
+**RAM.** The listeners lie in the plane's place in the session's region; the hub's array of kept
+listeners, its table and its watch go. The unit test above states both.
 
 **Held by.** `history_tests` of `wz-capi-pico` (six, and the two red-first guards: a change
 another thread makes while a history is read is told after it; a listener declared inside a call
-is told each face once), the plane's tests (rank order, the quota per rank, a row ended as its
-last call returns) and the coop engine's face tests.
+is told each face once), `listeners_tests` beside them (pico's order, each plane's share, a listener
+undeclared inside its own call ended as the call returns), the plane's tests and the coop engine's
+face tests.
 
 ### 4.2 WS-2: one locator reader, in the driver
 
@@ -294,7 +324,9 @@ twice, once in each layer: DECL (up to 1,908), CONN (up to 3,187), QUERY (up to 
   registered as a step not started, with no estimate until that reading.
 
 With WS-F at its high end and WS-R taking what is left of the per-kind code, the area reaches its
-bounds; the reading on L3-1's tip decides WS-R's estimate before its code.
+bounds; the reading on L3-1's tip decides WS-R's estimate before its code. The structure that takes
+WS-F and WS-R to their end, with the layers it deletes and its steps' estimates, is
+`sessions-one-layer.md`.
 
 ## 6. The client and the peer
 
@@ -344,7 +376,7 @@ and their steps are not in it. Each step's `cases` in the register names the cas
 
 | structure | per message | per call or event | syscalls | stack |
 |---|---|---|---|---|
-| WS-1 | none on put or receive | a face's change: each watcher called once from the plane, no second fan-out and no sink copy per row | none | none |
+| WS-1 | none on put or receive | a face's change: each listener called once from the plane, no second fan-out | none | none |
 | WS-2 | none | the open: one read of each endpoint, not three | none | no reader's view per reader |
 | WS-3 | none | a scout's datagram: one indirect call less | none | none |
 | WS-4 | an advanced subscriber's sample: no second walk | none | none | none |
