@@ -15,7 +15,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 488,822 B against zenoh-pico 300,900 B (1.62); at 1.0 wz is 300,900 B, 187,922 B less.
 
-Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 174,053 to 261,658 B.
+Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 173,203 to 260,858 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -97,7 +97,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 182,415 B against zenoh-pico 171,429 B (1.06); at 1.0 wz is 171,429 B, 10,986 B less.
 
-Over zenoh-pico in its losing cells: 63,432 B. The steps still to land that name this case estimate 76,470 to 117,964 B.
+Over zenoh-pico in its losing cells: 63,432 B. The steps still to land that name this case estimate 75,620 to 117,164 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -167,7 +167,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 189,178 B against zenoh-pico 171,429 B (1.10); at 1.0 wz is 171,429 B, 17,749 B less.
 
-Over zenoh-pico in its losing cells: 73,014 B. The steps still to land that name this case estimate 71,176 to 106,842 B.
+Over zenoh-pico in its losing cells: 73,014 B. The steps still to land that name this case estimate 70,326 to 106,042 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -237,7 +237,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 231,300 B against zenoh-pico 180,071 B (1.28); at 1.0 wz is 180,071 B, 51,229 B less.
 
-Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name this case estimate 88,876 to 141,242 B.
+Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name this case estimate 88,026 to 140,442 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -508,7 +508,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | OL-8h: ADV to its bound: the advanced publisher's stamp | not-started | advanced | pico-api-coop-nostd | 876 to 1,324 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | preset-api-b |
 | OL-8i: SCOUT to its bound: the scout's step | not-started | scouting | pico-api-coop-nostd | 77 to 675 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | preset-scout |
 | OL-8j: REST to its bound: the small bodies of no job | not-started | rest | pico-api-coop-nostd | 1,758 to 1,790 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | ws-conn-1216 |
-| PR-1: the faces one table walked by one loop: the room a count, a node's link found by the loop | not-started | peers | * | 1,000 to 1,300 | - | - | - | - | - | [steps/peers-one-row.md 6.1](steps/peers-one-row.md) | sz-get-1215 |
+| PR-1: one walk of the faces: each walk one step out of line, its filter inside it | not-started | peers | * | 150 to 500 | - | - | - | - | - | [steps/peers-one-row.md 6.1](steps/peers-one-row.md) | sz-get-1215 |
 | PR-2: a face ended by the one end of its row, the faces ended by one walk that tells, drains and ends | not-started | peers | * | 1,700 to 2,000 | - | - | - | - | - | [steps/peers-one-row.md 6.3](steps/peers-one-row.md) | sz-get-1215 |
 | S2-R1: the replay's declarations sent through the core's one send | not-started | interest-replay | * | 0 to 450 | - | - | - | - | - | [steps/s2-one-declaration-writer.md 8](steps/s2-one-declaration-writer.md) | size-request-sendchange-1215 |
 | S3-5b: a put's face sent by one body of the session core, and the bodies section 4 lists deleted | not-started `put-one-walk-1214` | publish-tx, transport, links | * | 1,236 to 1,688 | - | - | - | - | - | [steps/s3-5-one-walk-of-a-put.md 4](steps/s3-5-one-walk-of-a-put.md) | a731 |

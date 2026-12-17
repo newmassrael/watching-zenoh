@@ -7786,6 +7786,40 @@
       "carry_forward_bullets": [
         "LO-3, LO-4; tokio and router-core consumers in the lanes."
       ]
+    },
+    "Round 6191": {
+      "decision_summary": "Replacement WW-ROW, step R3a: a dialled link is written into its caller's place and held by the face through LinkSupervisor::hold_dialled, DTLS dial included.",
+      "changes_bullets": [
+        "R3a on main: DTLS dial makes the link at once and writes it into the caller's place (dial_dtls_in, DialBegun::Made); faces answer DialPending with no answer; put_begun kept.",
+        "Deleted old bodies: DtlsDial and DtlsLinksDial (with main), the Waking test stub."
+      ],
+      "verification_bullets": [
+        "runtime-coop link tests 383 passed incl. dtls_link; capi-coop sim, arena, link policies, redial, dtls 118 passed, 3 known main reds owned by items 2617 and 2667; session-mcu 8 passed; checks rc0 across nine crates; static gates rc0.",
+        "Kind: structural replacement WW-ROW, step R3a."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R3b (item 2662 note), WW-E1 after the LO rows; clippy past session-core after items 2616 and 2659."
+      ]
+    },
+    "Round 6192": {
+      "decision_summary": "Replacement peers-one-row, step PR-1: the face walks pass over a place with no face in one body.",
+      "changes_bullets": [
+        "one walk over places; the PR-1 row back to not-started and its pending record removed.",
+        "Deleted old bodies: face_table::Held::next, HeldMut::next, the per-caller FilterMap and Filter layers."
+      ],
+      "verification_bullets": [
+        "runtime-coop and capi-coop tests by name 1 and 1 passed; size_register_gate ok; static gates rc0.",
+        "Kind: structural replacement peers-one-row, step PR-1."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "PR-2, router-egress-one-form."
+      ]
     }
   },
   "inventory_entries": {
