@@ -3680,6 +3680,10 @@ type RowRead<L, C, Abi> = FaceRead<LinkRx<L, C, Abi>, RowRecords<L, C, Abi>>;
 /// What each step of a row's read hands its records out with, beside the row's receive: a link's,
 /// from its pump's placing to its drop, or, in a group's row, the group's current join's, from its
 /// seat (`group::GroupPump::seat`) to the group's leave.
+// Held in place in the row's read slot for the row's life and never moved by value, as the
+// `Option` it replaces was; a build with no group weighs the link's records against no data,
+// and boxing them would take the heap once per row, which a row's making never does.
+#[allow(clippy::large_enum_variant)]
 enum RowRecords<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     Empty,
     Link(LinkRecords<C, SinkOf<L>, Abi>),
