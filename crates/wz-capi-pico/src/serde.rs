@@ -71,10 +71,9 @@ use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 /// inline helpers write through the writer's door among them, and a plain writer under none. A
 /// build without `serialize-quota` keeps no quota: the state is the buffer alone, in its bytes.
 ///
-/// A [`ByteBuf`] rather than a bare `Vec<u8>` so the SEGMENT boundaries a
-/// `z_bytes_writer_append` leaves survive `z_bytes_writer_finish` into the
-/// payload — which is what upstream's own `z_bytes.c` then walks with
-/// `z_bytes_get_slice_iterator`.
+/// A [`ByteBuf`] rather than a bare `Vec<u8>` so the pieces a `z_bytes_writer_append`
+/// moves in survive `z_bytes_writer_finish` into the payload — which is what upstream's own
+/// `z_bytes.c` then walks with `z_bytes_get_slice_iterator`.
 pub(crate) type WriterState = Quota<ByteBuf>;
 
 /// The buffer as storage of the format's rules: a write the heap has no room for is refused
@@ -308,10 +307,10 @@ unsafe fn write_into(writer: *mut c_void, bytes: &[u8]) -> ZResult {
     }
 }
 
-/// Append a moved payload's bytes (pico `z_bytes_writer_append`), consuming it: its bytes are
-/// written after the writer's in one copy and its slices kept as slices of the writer
-/// (`ByteBuf::append_segments`), so three payloads appended are three slices a program walks
-/// with `z_bytes_get_slice_iterator`, as pico's list of slices is.
+/// Append a moved payload (pico `z_bytes_writer_append`), consuming it: its pieces are moved in
+/// after the writer's, each a share of its block, and no byte is copied (`ByteBuf::append`), so
+/// three payloads appended are three slices a program walks with `z_bytes_get_slice_iterator`,
+/// as pico's list of slices is.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_writer_append(
     writer: *mut z_loaned_bytes_writer_t,
@@ -321,7 +320,7 @@ pub unsafe extern "C" fn z_bytes_writer_append(
         // Consume the moved payload FIRST, so an invalid writer still frees it
         // (pico's move is unconditional once the call is made). A payload a delivered sample
         // lent is read where its marshal holds it, which this call outlives: its bytes are
-        // copied once, into the writer, and never into a clone first.
+        // copied once, into a piece of the writer's, and never into a clone first.
         let taken = crate::pubsub::read_moved_bytes(bytes);
         let buf = match writer_mut(writer as *mut c_void) {
             Some(b) => b,
@@ -333,9 +332,7 @@ pub unsafe extern "C" fn z_bytes_writer_append(
         // APPEND, not write: pico moves the source payload in as its
         // own slice(s), and `z_bytes.c` walks the result expecting to
         // see them back.
-        match buf.take_with(payload.as_slice().len(), |buf| {
-            buf.append_segments(&payload)
-        }) {
+        match buf.take_with(payload.len(), |buf| buf.append(&payload)) {
             Ok(()) => Z_OK,
             Err(refused) => refusal_code(refused),
         }
@@ -525,11 +522,14 @@ pub unsafe extern "C" fn ze_serializer_serialize_string(
 ///
 /// The fields are wz's own: C only ever takes this value's ADDRESS and hands it
 /// to an exported function, so nothing outside this crate reads them. Only the
-/// size is ABI, and it is pinned below.
+/// size is ABI, and it is pinned below. It borrows the payload itself, as
+/// zenoh-pico's borrows its `_z_bytes_t`, and reads across its pieces
+/// ([`ByteBuf::copy_to`]).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct z_bytes_reader_t {
-    pub(crate) data: *const u8,
+    /// The payload read, null for none.
+    pub(crate) bytes: *const ByteBuf,
     pub(crate) len: usize,
     pub(crate) pos: usize,
     pub(crate) _reserved: usize,
@@ -538,24 +538,27 @@ pub struct z_bytes_reader_t {
 impl z_bytes_reader_t {
     fn empty() -> Self {
         Self {
-            data: core::ptr::null(),
+            bytes: core::ptr::null(),
             len: 0,
             pos: 0,
             _reserved: 0,
         }
     }
 
-    /// The not-yet-consumed tail.
+    /// How many bytes are not yet consumed.
+    fn left(&self) -> usize {
+        self.len.saturating_sub(self.pos)
+    }
+
+    /// Copy what lies at the reader's position to `out`, at most `max` bytes, the reader not
+    /// moved, and answer how many.
     ///
     /// # Safety
-    /// `data` must be valid for `len` bytes.
-    unsafe fn remaining(&self) -> &[u8] {
-        match self.len.checked_sub(self.pos) {
-            // An empty tail is a slice of no bytes at the end, so it needs no branch of its own.
-            Some(left) if !self.data.is_null() => {
-                core::slice::from_raw_parts(self.data.add(self.pos), left)
-            }
-            _ => &[],
+    /// `bytes` is null or a live payload; `out` is valid for writes of `max` bytes.
+    unsafe fn peek(&self, out: *mut u8, max: usize) -> usize {
+        match self.bytes.as_ref() {
+            Some(buf) => buf.copy_to(self.pos, out, max),
+            None => 0,
         }
     }
 
@@ -570,7 +573,7 @@ impl z_bytes_reader_t {
 pub unsafe extern "C" fn z_bytes_get_reader(bytes: *const z_loaned_bytes_t) -> z_bytes_reader_t {
     guard_val(|| match bytes_ref(bytes) {
         Some(buf) => z_bytes_reader_t {
-            data: buf.as_ptr(),
+            bytes: buf,
             len: buf.len(),
             pos: 0,
             _reserved: 0,
@@ -591,12 +594,8 @@ pub unsafe extern "C" fn z_bytes_reader_read(
         if reader.is_null() || (len != 0 && dst.is_null()) {
             return 0;
         }
-        let available = (*reader).remaining();
-        let n = len.min(available.len());
-        if n != 0 {
-            core::ptr::copy_nonoverlapping(available.as_ptr(), dst, n);
-            (*reader).advance(n);
-        }
+        let n = (*reader).peek(dst, len);
+        (*reader).advance(n);
         n
     })
 }
@@ -608,7 +607,7 @@ pub unsafe extern "C" fn z_bytes_reader_remaining(reader: *const z_bytes_reader_
         if reader.is_null() {
             return 0;
         }
-        (*reader).remaining().len()
+        (*reader).left()
     })
 }
 
@@ -691,7 +690,7 @@ pub unsafe extern "C" fn ze_deserializer_is_done(deserializer: *const ze_deseria
         if deserializer.is_null() {
             return true;
         }
-        (*deserializer)._reader.remaining().is_empty()
+        (*deserializer)._reader.left() == 0
     })
 }
 
@@ -706,11 +705,12 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_sequence_length(
             return Z_ERR_NULL;
         }
         let reader = &mut (*deserializer)._reader;
-        let remaining = reader.remaining();
+        let mut head = [0u8; VLE_LEN];
+        let there = reader.peek(head.as_mut_ptr(), VLE_LEN);
         // pico reads the length a byte at a time, so a cut one leaves its reader at the end.
-        let Some((value, used)) = decode_zint(remaining) else {
-            let there = remaining.len();
-            reader.advance(there);
+        let Some((value, used)) = head.get(..there).and_then(decode_zint) else {
+            let left = reader.left();
+            reader.advance(left);
             return Z_ERR_MESSAGE_DESERIALIZATION_FAILED;
         };
         reader.advance(used);
@@ -776,15 +776,22 @@ unsafe fn deserialize_record(deserializer: *mut ze_deserializer_t, into: RecordI
             return rc;
         }
         let reader = &mut (*deserializer)._reader;
-        let remaining = reader.remaining();
-        let Some(body) = remaining.get(..len) else {
-            let there = remaining.len();
-            reader.advance(there);
-            return Z_ERR_DID_NOT_READ;
+        let left = reader.left();
+        let body = match reader.bytes.as_ref() {
+            Some(buf) if len <= left => buf.joined(reader.pos, len),
+            _ => {
+                reader.advance(left);
+                return Z_ERR_DID_NOT_READ;
+            }
         };
-        let rc = match into {
-            RecordInto::Slice(val) => store_owned_slice(val, ByteBuf::copy_of(body)),
-            RecordInto::String(val) => store_owned_string(val, body),
+        // A body across two pieces is joined into a block of its own, which a slice keeps.
+        let rc = match (into, body) {
+            (RecordInto::Slice(val), body) => {
+                store_owned_slice(val, body.and_then(crate::bytes::Joined::into_owned))
+            }
+            (RecordInto::String(val), Ok(body)) => store_owned_string(val, &body),
+            // A string's handle is laid out as a slice's, so the refusal is placed as one.
+            (RecordInto::String(val), Err(no_room)) => store_owned_slice(val.cast(), Err(no_room)),
         };
         if rc == Z_OK {
             reader.advance(len);
@@ -872,15 +879,13 @@ unsafe fn deserialize_fixed(bytes: *const z_loaned_bytes_t, out: *mut u8, width:
         let Some(buf) = bytes_ref(bytes) else {
             return Z_ERR_NULL;
         };
-        let read = buf.as_slice();
-        let Some(first) = read.get(..width) else {
+        if buf.len() < width {
             return Z_ERR_DID_NOT_READ;
-        };
-        let value = core::slice::from_raw_parts_mut(out, width);
-        value.copy_from_slice(first);
+        }
+        buf.copy_to(0, out, width);
         #[cfg(target_endian = "big")]
-        value.reverse();
-        if read.len() == width {
+        core::slice::from_raw_parts_mut(out, width).reverse();
+        if buf.len() == width {
             Z_OK
         } else {
             Z_EDESERIALIZE
@@ -1136,14 +1141,15 @@ pub unsafe extern "C" fn ze_deserialize_bool(
         let Some(buf) = crate::bytes::bytes_ref(bytes) else {
             return Z_ERR_NULL;
         };
-        let [octet, rest @ ..] = buf.as_slice() else {
+        let mut octet = 0u8;
+        if buf.copy_to(0, &mut octet, 1) == 0 {
             return Z_ERR_DID_NOT_READ;
-        };
-        if *octet > 1 {
+        }
+        if octet > 1 {
             return Z_EDESERIALIZE;
         }
-        *dst = *octet == 1;
-        if rest.is_empty() {
+        *dst = octet == 1;
+        if buf.len() == 1 {
             Z_OK
         } else {
             Z_EDESERIALIZE
@@ -1218,26 +1224,107 @@ mod tests {
     /// than it shows leaves it at the end.
     #[test]
     fn a_reader_moves_no_further_than_its_end() {
-        let held = *b"abc";
+        let held = ByteBuf::copy_of(b"abc").expect("room");
         let mut reader = z_bytes_reader_t {
-            data: held.as_ptr(),
+            bytes: &held,
             len: held.len(),
             pos: 1,
             _reserved: 0,
         };
-        // SAFETY: `data` is valid for `len` bytes while `held` lives.
-        assert_eq!(unsafe { reader.remaining() }, b"bc");
+        let mut out = [0u8; 4];
+        // SAFETY: `bytes` is a payload that outlives the reader; `out` holds four bytes.
+        let peek = |reader: &z_bytes_reader_t, out: &mut [u8; 4]| unsafe {
+            reader.peek(out.as_mut_ptr(), out.len())
+        };
+        assert_eq!((reader.left(), peek(&reader, &mut out)), (2, 2));
+        assert_eq!(&out[..2], b"bc");
         reader.advance(usize::MAX);
-        assert_eq!(reader.pos, 3);
-        // SAFETY: as above.
-        assert!(unsafe { reader.remaining() }.is_empty());
+        assert_eq!(
+            (reader.pos, reader.left(), peek(&reader, &mut out)),
+            (3, 0, 0)
+        );
         reader.pos = 5;
-        // SAFETY: a position past the end shows nothing and reads no byte.
-        assert!(unsafe { reader.remaining() }.is_empty());
+        assert_eq!(
+            (reader.left(), peek(&reader, &mut out)),
+            (0, 0),
+            "past the end, nothing"
+        );
+    }
+
+    /// A payload a writer's appends made of pieces is read across them: the reader reads and
+    /// seeks over all its bytes, a record whose length and body lie across two pieces is read
+    /// whole, and a number or a bool of a payload of two pieces is read from both. Turned red by a
+    /// reader that reads the first piece alone, or restarts a piece at its start.
+    #[test]
+    fn a_reader_and_the_deserializers_read_across_pieces() {
+        let chain = |parts: &[&[u8]]| {
+            let mut buf = ByteBuf::new();
+            for part in parts {
+                buf.append(&ByteBuf::copy_of(part).expect("room"))
+                    .expect("room");
+            }
+            assert_eq!(buf.pieces(), parts.len());
+            let mut owned = z_owned_bytes_t::null_value();
+            // SAFETY: a value this test owns, dropped by the caller.
+            assert_eq!(unsafe { store_owned_bytes(&mut owned, Ok(buf)) }, Z_OK);
+            owned
+        };
+        // SAFETY: each pointer handed over points at a live value of its type, which outlives the
+        // call, and each owned value is dropped once.
+        unsafe {
+            let mut whole = chain(&[b"ab", b"cde", b"f"]);
+            let mut reader = z_bytes_get_reader(crate::bytes::z_bytes_loan(&whole));
+            let mut out = [0u8; 8];
+            assert_eq!(z_bytes_reader_read(&mut reader, out.as_mut_ptr(), 4), 4);
+            assert_eq!(&out[..4], b"abcd");
+            assert_eq!(z_bytes_reader_remaining(&reader), 2);
+            assert_eq!(z_bytes_reader_seek(&mut reader, -3, 1), Z_OK);
+            assert_eq!(z_bytes_reader_read(&mut reader, out.as_mut_ptr(), 8), 5);
+            assert_eq!(&out[..5], b"bcdef");
+            crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut whole));
+
+            // A length of 3 and "xyz", cut after the length and inside the body.
+            let mut record = chain(&[&[3, b'x'], b"y", b"z"]);
+            let mut de = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&record));
+            let mut slice = z_owned_slice_t::null_value();
+            assert_eq!(ze_deserializer_deserialize_slice(&mut de, &mut slice), Z_OK);
+            let data = crate::bytes::z_slice_data(crate::bytes::z_slice_loan(&slice));
+            assert_eq!(core::slice::from_raw_parts(data, 3), b"xyz");
+            assert!(ze_deserializer_is_done(&de));
+            crate::bytes::z_slice_drop(crate::bytes::z_slice_move(&mut slice));
+            let mut de = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&record));
+            let mut text = z_owned_string_t::null_value();
+            assert_eq!(ze_deserializer_deserialize_string(&mut de, &mut text), Z_OK);
+            assert_eq!(
+                crate::bytes::z_string_len(crate::bytes::z_string_loan(&text)),
+                3
+            );
+            crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut text));
+            crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut record));
+
+            let mut number = chain(&[&[0x01, 0x02], &[0x03, 0x04]]);
+            let mut value = 0u32;
+            assert_eq!(
+                ze_deserialize_uint32(crate::bytes::z_bytes_loan(&number), &mut value),
+                Z_OK
+            );
+            assert_eq!(value, 0x0403_0201);
+            crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut number));
+
+            let mut flag = chain(&[&[1], &[0]]);
+            let mut read = false;
+            assert_eq!(
+                ze_deserialize_bool(crate::bytes::z_bytes_loan(&flag), &mut read),
+                Z_EDESERIALIZE,
+                "longer than one octet"
+            );
+            assert!(read, "read from its first octet");
+            crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut flag));
+        }
     }
 
     /// An appended payload a delivered sample lent is read where its marshal holds it: its bytes
-    /// land in the writer as a segment of their own and the moved slot is spent. A payload moved
+    /// land in the writer as a piece of their own, copied, and the moved slot is spent. A payload moved
     /// to a writer that is not there is spent all the same.
     #[test]
     fn an_appended_lent_payload_is_read_where_it_lies() {
@@ -1261,8 +1348,13 @@ mod tests {
             );
             let buf = bytes_ref(crate::bytes::z_bytes_loan(&bytes)).expect("payload");
             assert_eq!(buf.as_slice(), b"lent");
-            assert_eq!(buf.segment(0), Some(&b"lent"[..]));
-            assert_eq!(buf.segment(1), None);
+            assert_eq!(buf.piece(0), Some(&b"lent"[..]));
+            assert_eq!(buf.piece(1), None);
+            assert_ne!(
+                buf.piece(0).map(<[u8]>::as_ptr),
+                Some(lent_bytes.as_ptr()),
+                "copied"
+            );
             crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut bytes));
 
             let mut owned = z_owned_bytes_t::null_value();
@@ -1825,9 +1917,9 @@ mod tests {
     /// the reader where it was, or by another code for either refusal.
     #[test]
     fn a_seek_stops_where_picos_walk_stops() {
-        let held = *b"abcd";
+        let held = ByteBuf::copy_of(b"abcd").expect("room");
         let mut reader = z_bytes_reader_t {
-            data: held.as_ptr(),
+            bytes: &held,
             len: held.len(),
             pos: 0,
             _reserved: 0,

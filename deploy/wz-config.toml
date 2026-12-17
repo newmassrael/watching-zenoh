@@ -5808,6 +5808,34 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds the payloads a program holds, and zenoh-pico allocates each on the heap with no constant. Twenty blocks of the default's 4,112 bytes (PICO_FRAG_MAX_BYTES's 4,096 and the head) are about 80 KiB, which with the two smaller pools makes the 128 KiB the default held for its payloads before the pools of blocks, a whole message for each of HELD_SAMPLES's eighteen samples and two more."
 
 [[limit]]
+id = "PAYLOAD_CHAIN_PIECES"
+kconfig = "WZ_LIMIT_PAYLOAD_CHAIN_PIECES"
+kind = "parameter"
+range = [1, 4096]
+default = 16
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The pieces a payload of a program of the pico C ABI is made of at most, as
+zenoh-pico's payload is a vector of slices: a writer's append moves the pieces
+of the payload it is given in, and a write after an append opens a piece of its
+own. The table of a payload of more than one piece takes a block of the payload
+pools. An append or a write that would make one more is refused with
+_Z_ERR_SYSTEM_OUT_OF_MEMORY, the payload left as it was.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps a payload's slices in a vector on its heap, which grows with no constant."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the slices of a payload, and zenoh-pico grows its vector of them on the heap. Sixteen pieces hold the longest chain zenoh-pico's own tests of the writer build, ten payloads appended, with room to spare, and a table of sixteen takes one block of the middle pool."
+
+[[limit]]
 id = "HELD_ENCODINGS"
 kconfig = "WZ_LIMIT_HELD_ENCODINGS"
 kind = "bound"

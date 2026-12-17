@@ -1449,6 +1449,12 @@ impl WriteStatements {
         let attachment = unsafe { crate::pubsub::read_moved_bytes(members.attachment) };
         #[cfg(feature = "publication-options")]
         let statements = {
+            // The attachment is sent in one piece; no room for its join refuses the write.
+            let (attachment, joined) = match attachment.map(MovedBytes::joined_for_send).transpose()
+            {
+                Ok(attachment) => (attachment, Ok(())),
+                Err(no_room) => (None, Err(no_room.code())),
+            };
             let mut statements = Self {
                 attachment,
                 ..Self::none()
@@ -1459,7 +1465,9 @@ impl WriteStatements {
             let reports = unsafe { statements.take_reports(&members) };
             statements.stated = if whole {
                 // SAFETY: the caller's.
-                reports.and_then(|()| unsafe { Stated::of(&members) })
+                joined
+                    .and(reports)
+                    .and_then(|()| unsafe { Stated::of(&members) })
             } else {
                 Err(ZEXT_ERR_UNSUPPORTED)
             };
@@ -1602,7 +1610,7 @@ impl WriteStatements {
                 }
             }
             if let Some(attachment) = &self.attachment {
-                opts.set_attachment(attachment.as_slice());
+                opts.set_attachment(attachment.one_piece());
             }
             #[cfg(feature = "publication-fallback")]
             {

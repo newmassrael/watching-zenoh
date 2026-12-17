@@ -470,12 +470,13 @@ pub unsafe extern "C" fn zext_interface_time_base_now_ms64(
     guarded(|| crate::time_base::now_ms64_into(time_base, out))
 }
 
-/// Write where the bytes of `bytes` are into `*data` and `*len`, in place: the payload is one
-/// buffer in this library, so the view is the whole payload and nothing is copied, valid while
-/// the loan is. An empty payload is a length of 0.
+/// Write where the bytes of `bytes` are into `*data` and `*len`, in place, for a payload of one
+/// piece: the view is the whole payload and nothing is copied, valid while the loan is. An empty
+/// payload is a length of 0.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `data` or `len`, and for a null payload or the
-/// gravestone, with `*data` null and `*len` 0.
+/// gravestone, and `Z_EINVAL` for a payload of more than one piece (a writer's appends make
+/// one), as `z_bytes_get_contiguous_view` answers it, each with `*data` null and `*len` 0.
 ///
 /// # Safety
 /// `bytes` is null or a loaned payload of this library; `data` and `len` are null or writable.
@@ -494,7 +495,10 @@ pub unsafe extern "C" fn zext_interface_bytes_view(
         let Some(buf) = bytes_ref(bytes) else {
             return Z_ERR_NULL;
         };
-        let view = buf.as_slice();
+        // A chain lies in no one view, as the contiguous view refuses it.
+        let Some(view) = buf.flat() else {
+            return crate::result::Z_EINVAL;
+        };
         *data = view.as_ptr();
         *len = view.len();
         Z_OK

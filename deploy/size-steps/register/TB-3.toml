@@ -6,5 +6,5 @@ families = ["doors"]
 cases = ["*"]
 owner = "e2e-core-c-1215"
 estimate = [500, 1100]
-deletes = ["ByteBuf::reserve", "ByteBuf::put_after", "ByteBuf::append", "serde::placed_state", "serde::free_writer"]
-after = ["TB-2"]
+deletes = ["ByteBuf::reserve", "ByteBuf::put_after", "ByteBuf::write_all", "serde::placed_state", "serde::free_writer"]
+after = ["TB-2a"]

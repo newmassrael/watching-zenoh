@@ -6,5 +6,5 @@ families = ["publish-tx"]
 cases = ["*"]
 owner = "perf-tx"
 estimate = [0, 200]
-deletes = ["ByteBuf::joined_for_send"]
+deletes = ["MovedBytes::joined_for_send"]
 after = ["TB-3"]

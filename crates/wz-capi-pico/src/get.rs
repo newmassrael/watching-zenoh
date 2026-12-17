@@ -1153,7 +1153,7 @@ impl GetMoved {
         };
         let lent =
             |slot: &'a Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>| match slot {
-                Ok(Some(bytes)) => bytes.as_slice(),
+                Ok(Some(bytes)) => bytes.one_piece(),
                 _ => &[],
             };
         QueryAsk {
@@ -3592,13 +3592,13 @@ mod tests {
                     .as_ref()
                     .ok()
                     .and_then(Option::as_ref)
-                    .map(|b| b.to_vec()),
+                    .map(|b| b.as_slice().to_vec()),
                 moved
                     .attachment
                     .as_ref()
                     .ok()
                     .and_then(Option::as_ref)
-                    .map(|b| b.to_vec()),
+                    .map(|b| b.as_slice().to_vec()),
                 moved.encoding.is_some(),
             )
         };

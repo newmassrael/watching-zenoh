@@ -204,11 +204,11 @@ today.
 
 `piece(i)` and `pieces()` read all three forms; every reader reads through them:
 `z_bytes_slice_iterator_next` is `piece(i)`, `z_bytes_get_contiguous_view` refuses
-`pieces() > 1`, `z_bytes_len` is the total, `z_bytes_reader_t` becomes zenoh-pico's own shape
-`{bytes, piece, in_piece, pos}` (32 B, as today), and every copy out (`to_slice`,
-`to_string`, a lent payload's clone, a kept part) is one body, `copy_into(&mut [u8])`,
+`pieces() > 1`, `z_bytes_len` is the total, `z_bytes_reader_t` borrows the payload as
+zenoh-pico's does, `{bytes, len, pos}` (32 B, as today), and every copy out (`to_slice`,
+`to_string`, a lent payload's clone, a kept part) is one body, `copy_to`,
 over the pieces. `as_slice()` is answered only for one piece; each of its non-test callers is
-read in TB-2 and given the piece walk or the one-piece refusal its door states.
+read in TB-2a and given the piece walk or the one-piece refusal its door states.
 
 ### 3.3 One writer
 
@@ -228,7 +228,7 @@ writer's slot kind goes with it.
 K is a limit of the build (`PAYLOAD_CHAIN_PIECES`, in `deploy/Kconfig.limits` beside the
 payload block sizes). A write or an append that needs piece K+1 is refused with
 `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, zenoh-pico's code when its slice vector cannot grow, the
-payload as it was. Its default is set in TB-2 from the C tests' longest chain.
+payload as it was. Its default, 16, is set in TB-2a from the C tests' longest chain, ten.
 
 ### 3.5 RAM contract (nostd, no heap)
 
@@ -269,7 +269,7 @@ is no difference. Codes: `_Z_ERR_INVALID` = `Z_EINVAL` -75, `_Z_ERR_DID_NOT_READ
 
 **Named policy `held-payload-pieces`** (`deploy/Kconfig.policies`): a part the session lends
 from several chunks of its own store (the advanced subscriber's held samples, a reply its own
-cache answers) is `whole` (default, zenoh-pico's answer: one piece, laid by `copy_into` into a
+cache answers) is `whole` (default, zenoh-pico's answer: one piece, laid by `copy_to` into a
 block held for the call, so the contiguous view answers as zenoh-pico's, whose held sample keeps
 its one received slice) or `fragments` (the lent chain where it lies, no copy, the contiguous
 view refused for it). Every other difference above goes, zenoh-pico's answer taken.
@@ -286,16 +286,27 @@ zenoh-pico's. New result kinds for -76, -72 and -119 (`crates/wz-capi-pico/src/r
 `length_prefixed`'s all-or-nothing advance goes. Tests: each refused case of each row, its
 code and the reader's position after it.
 
-### 5.2 TB-2: the chain and its reader
+### 5.2 TB-2a: the owned chain and its readers
 
-The chain's three forms (3.1), `piece`/`pieces`/`copy_into` (3.2), `append` moving pieces,
-the table, K, the policy (section 4). **Deletes**: the SEGMENTED end table and its readers
-(`ByteBuf::segments`, `ByteBuf::segment`, `ByteBuf::append_segments`, the ends half of
-`ByteBuf::append`), `Block::kept_parts`, `get::lend_whole`, `get::lend_copied`,
-`get::whole_parts`. A chain handed to a put is sent by `copy_into` into one block for the
-send, in one body, `ByteBuf::joined_for_send` (the session's put takes one slice): an
-intermediate state, which step TB-PUT deletes (section 6). Tests: each door of section 4 over one piece, an owned chain and a lent chain;
-K+1 refused; both policy values.
+The one-piece and owned-chain forms (3.1), `piece`/`pieces`/`copy_to` (3.2), `append`
+moving pieces, the table and K. The table is a block the payload pools tag `TABLE`, whose last
+holder lets its pieces go. A write after an append opens a piece of its own, as zenoh-pico's
+writer opens a slice once an append dropped its cache (`OPEN` in the table's count word); a
+write on a payload of one piece still grows it, which TB-3 cuts as zenoh-pico does. The reader
+is `{bytes, len, pos}` and reads by `copy_to` from its position, which walks the at most K
+pieces: no piece cache, the walk being shorter than the code of one. **Deletes**: the SEGMENTED
+end table and its readers (`ByteBuf::segments`, `ByteBuf::segment`, `ByteBuf::append_segments`,
+`ByteBuf::end_table`, `ByteBuf::is_contiguous`, `Block::words`, `Block::top`, the ends half of
+`ByteBuf::append`). A chain handed to a send is joined into one block in one body,
+`MovedBytes::joined_for_send` (the session's put takes one slice): an intermediate state, which
+step TB-PUT deletes (section 6). Tests: each reader and the writer over one piece and a chain;
+K+1 refused, the writer as it was; a shared table left to its other holder.
+
+### 5.2b TB-2b: the lent chain and the policy
+
+The lent chain (3.1) and `held-payload-pieces` (section 4). **Deletes**: `Block::kept_parts`,
+`get::lend_whole`, `get::lend_copied`, `get::whole_parts`. Tests: each door of section 4 over a
+lent chain; both policy values.
 
 ### 5.3 TB-3: one writer
 
@@ -315,15 +326,15 @@ byte), and `HeldRun` goes: `HeldRun::joined`, `HeldRun::text`, `HeldRun::store_s
 ### 5.5 ADV-B, the consumer
 
 `hand_adv_sample` lends the walked sample's parts as lent chains (`whole`: laid by
-`copy_into`); `WalkedSample::flat`, `view_over`, `copy_whole` and `lend_area`'s advanced
-use go. After TB-2, the step whose chain it lends.
+`copy_to`); `WalkedSample::flat`, `view_over`, `copy_whole` and `lend_area`'s advanced
+use go. After TB-2b, the step whose lent chain it lends.
 
 ## 6. Not in this replacement
 
 - Step TB-PUT: the session's put taking a payload of several pieces, each written into the
   batch as zenoh-pico's `_z_bytes_encode` writes each slice (scatter), the ultimate form. It is
   the publish path's (`wz-session-core`, family `publish-tx`, owner `perf-tx`), after TB-3, and
-  deletes `ByteBuf::joined_for_send`; until it lands a chain is sent from one block.
+  deletes `MovedBytes::joined_for_send`; until it lands a chain is sent from one block.
 - `byte_run` (`wz_session_core::byte_run`, sessions area) stays the lender's run the lent chain
   reads.
 

@@ -3169,11 +3169,24 @@ impl core::ops::Deref for MovedBytes {
 }
 
 impl MovedBytes {
-    /// The payload as a holder that keeps it past the call holds it: the caller's, handed over
-    /// as it is; a borrow's, a copy, which can be refused for want of room.
+    /// The payload as a send reads it, in one piece, as the session's send takes one slice: itself
+    /// where it is one, else its pieces joined into a block of their own and the moved one let go
+    /// of. Refused for want of room for the join, the moved one let go of all the same.
+    #[inline(never)]
+    pub(crate) fn joined_for_send(self) -> Result<Self, NoRoom> {
+        if self.flat().is_some() {
+            return Ok(self);
+        }
+        self.copied()
+            .map(|joined| Self::Owned(core::mem::ManuallyDrop::new(joined)))
+    }
+
+    /// The payload as a holder that keeps it past the call to send it holds it, in one piece
+    /// ([`Self::joined_for_send`]): the caller's, handed over as it is; a borrow's, a copy, which
+    /// can be refused for want of room.
     #[cfg(any(feature = "query", feature = "queryable"))]
     pub(crate) fn kept(self) -> Result<ByteBuf, NoRoom> {
-        let moved = core::mem::ManuallyDrop::new(self);
+        let moved = core::mem::ManuallyDrop::new(self.joined_for_send()?);
         match &*moved {
             MovedBytes::Lent(buf) => buf.try_clone(),
             // SAFETY: `moved` is never dropped, so the caller's payload read out of it is let go
@@ -3382,13 +3395,22 @@ impl SendParts {
         parts
     }
 
+    /// The moved attachment in one piece, as a write sends it ([`MovedBytes::joined_for_send`]).
+    /// Refused for want of room for the join, the attachment let go of all the same.
+    fn join_attachment(&mut self) -> Result<(), NoRoom> {
+        if let Some(attachment) = self.attachment.take() {
+            *self.attachment = Some(attachment.joined_for_send()?);
+        }
+        Ok(())
+    }
+
     /// Lay what the options carried over `opts`, where it lies, and answer whether they carried
     /// anything beside their levels: the moved attachment and encoding, sent from where they lie
     /// for as long as these parts are, the stamps, and the levels where the row reads them. One
     /// body for the four write doors, out of line so that no door holds a copy of the setters.
     #[inline(never)]
     fn fold<'a>(&'a self, opts: &mut PublishOptions<'a>) -> bool {
-        let attachment = self.attachment.as_deref().map(ByteBuf::as_slice);
+        let attachment = self.attachment.as_deref().map(ByteBuf::one_piece);
         let encoding = self.encoding.as_ref().map(OwnedEncoding::view);
         let carried = attachment.is_some()
             || encoding.is_some()
@@ -5098,7 +5120,10 @@ pub(crate) unsafe fn write_family(
     stated: &WriteStatements,
 ) -> ZResult {
     guarded(|| {
-        let parts = SendParts::of(write.options, write.facts);
+        let mut parts = SendParts::of(write.options, write.facts);
+        if let Err(no_room) = parts.join_attachment() {
+            return no_room.code();
+        }
         let mut opts = put_options();
         opts.kind = write.kind;
         let carried = parts.fold(&mut opts);
@@ -5106,11 +5131,14 @@ pub(crate) unsafe fn write_family(
             let Some(buf) = read_moved_bytes(payload) else {
                 return Z_ERR_NULL;
             };
-            Some(buf)
+            match buf.joined_for_send() {
+                Ok(buf) => Some(buf),
+                Err(no_room) => return no_room.code(),
+            }
         } else {
             None
         };
-        let payload = buf.as_deref().map_or(&[][..], ByteBuf::as_slice);
+        let payload = buf.as_deref().map_or(&[][..], ByteBuf::one_piece);
         let links = match source {
             WriteSource::Session { links, .. } => links,
             WriteSource::Publisher(_) => DoorLinks::NONE,
@@ -5158,7 +5186,7 @@ pub(crate) unsafe fn write_family(
                 payload,
                 wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::lent(
                     parts.encoding.as_ref().map(OwnedEncoding::view),
-                    parts.attachment.as_deref().map(ByteBuf::as_slice),
+                    parts.attachment.as_deref().map(ByteBuf::one_piece),
                 ),
             ),
         }

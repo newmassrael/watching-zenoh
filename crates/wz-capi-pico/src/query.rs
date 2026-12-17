@@ -232,16 +232,20 @@ fn answer_of<'a>(
             Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
             None => (None, None),
         };
-        return ErrParts::new(id, schema, reply.payload.as_slice()).into();
+        return ErrParts::new(id, schema, reply.payload.one_piece()).into();
     }
     // One seam carries every metadata arm of a sample ([`ReplyMeta`]), a Put's and a Del's, read
     // in one place with the kind beside it. A Del's attachment is none: its door took and dropped
     // the caller's ([`send_reply`]).
-    let meta = reply
-        .meta
-        .view(reply.attachment.as_ref().map(|a| a.as_slice()), query_qos);
+    let meta = reply.meta.view(
+        reply
+            .attachment
+            .as_ref()
+            .map(crate::bytes::ByteBuf::one_piece),
+        query_qos,
+    );
     if reply.kind == ReplyKind::Put {
-        AnswerParts::keyed_meta(keyexpr, reply.payload.as_slice(), meta).into()
+        AnswerParts::keyed_meta(keyexpr, reply.payload.one_piece(), meta).into()
     } else {
         AnswerParts::keyed_del_meta(keyexpr, meta).into()
     }
@@ -536,8 +540,8 @@ impl QueryMarshal {
         let lent = [
             self.key_text().as_bytes(),
             self.parameter_bytes(),
-            self.payload.as_slice(),
-            self.attachment.as_slice(),
+            self.payload.one_piece(),
+            self.attachment.one_piece(),
             self.encoding
                 .as_ref()
                 .and_then(|encoding| encoding.view().schema)
@@ -586,12 +590,10 @@ impl QueryMarshal {
             unsafe { core::str::from_utf8_unchecked(at_block(key_at, key.len())) } as *const str;
         let parameters = at_block(parameters_at, self.parameter_bytes().len()) as *const [u8];
         // SAFETY (each): the bytes lie in the block the copy holds, unchanged until it is dropped.
-        let payload = unsafe {
-            crate::bytes::ByteBuf::lent(at_block(payload_at, self.payload.as_slice().len()))
-        };
-        let attachment = unsafe {
-            crate::bytes::ByteBuf::lent(at_block(attachment_at, self.attachment.as_slice().len()))
-        };
+        let payload =
+            unsafe { crate::bytes::ByteBuf::lent(at_block(payload_at, self.payload.len())) };
+        let attachment =
+            unsafe { crate::bytes::ByteBuf::lent(at_block(attachment_at, self.attachment.len())) };
         let encoding = self.encoding.as_ref().map(|encoding| {
             let view = encoding.view();
             let schema = view.schema.map(|schema| at_block(schema_at, schema.len()));

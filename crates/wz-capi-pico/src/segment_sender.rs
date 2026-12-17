@@ -518,7 +518,7 @@ pub unsafe extern "C" fn zext_segment_sender_split(
             // its own for the largest piece a caller's chunk could make.
             let piece =
                 ByteBuf::copy_of_parts(&[header, chunk]).map_err(|no_room| no_room.code())?;
-            let piece = piece.as_slice();
+            let piece = piece.one_piece();
             match emit(piece.as_ptr(), piece.len(), context) {
                 Z_OK => Ok(()),
                 code => Err(code),
