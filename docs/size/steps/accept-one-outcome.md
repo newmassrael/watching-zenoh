@@ -137,14 +137,15 @@ left queued to wake the port at every step. Deletes `TransportState::next_accept
 listeners, the secure channel's, QUIC's, the program's transport, serial, WebSocket, the socket
 stream's, the listeners beside each other, and the tests' own). Estimate 250 to 400 B.
 
-**AC-2, a port asked by one word.** The row keeps its ask, written by each writer of what it
-reads (`hold_ports`, the wait's gathering that sets `ready` and `on`, the open's answer that
-moves `UnderWay` to `Listening`, `port_refused`, the sleep of a port), and `accept_at` reads
-that one word before it asks. Written: the word is `Ask` (`Not`, `Open`, `Port`), set for every
-row by `Ports::settle`, the walk each change of the ports already ends with; an open under way
-stays looked at by the ask (`Open`), since a stack's answer to it moves on no wait the gathering
-could read. Deletes the per-step reads of `PortState`, `ready`, `on`, `asleep` and the hold in
-`accept_at`. Estimate 150 to 250 B.
+**AC-2, a port asked by one word.** `accept_at` decides whether to ask a port by one word,
+`Ask` (`Not`, `Open`, `Port`), read off the port's state and the hold (`Listening::ask_for`);
+an open under way stays looked at by the ask (`Open`), since a stack's answer to it moves on no
+wait the gathering could read. Written: the readiness a wait found is handed to the ask by the
+walk (`FoundPorts`), not kept in the row, so the word reads only the state, the hold and, in a
+build with a port that sleeps, the sleep; a copy of it kept in the row would take a word of a
+row with no padding left (eight bytes a port on a 64-bit target) and save no read. Deletes the
+per-step reads of `ready` and of the row's wait in `accept_at` but the one where a wait names
+the port. Estimate 150 to 250 B.
 
 **AC-3, the face taken in one body.** `take_face` and `take_link` become one body that takes the
 face's slot first (the lock order), then the session's hold once: the row made, the face pushed,

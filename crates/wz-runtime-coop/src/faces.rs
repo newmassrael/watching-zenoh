@@ -2815,16 +2815,13 @@ struct Listening<T> {
     /// The pace the port is listened on again at, from its first refusal after the session
     /// listened on it until it listens ([`LinkSupervisor::port_refused`]).
     pace: Option<RetryPace>,
-    /// What an ask of the port does at the next step, written with the ports' readings at the
-    /// end of every change of what it reads (`Ports::edit`), so an ask reads one word.
-    ask: Ask,
 }
 
-/// What an ask of a port does at the next step ([`Listening::ask`]).
+/// What an ask of a port does at the next step ([`Listening::ask_for`]).
 #[cfg(feature = "listen")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ask {
-    /// Nothing: no listener, the ports held, a wait not found it ready, asleep, or not listening.
+    /// Nothing: no listener, the ports held, asleep, or not listening.
     Not,
     /// Its open is under way: the listener is asked how the open went.
     Open,
@@ -2848,11 +2845,11 @@ impl<T> Listening<T> {
     }
 
     /// Whether the port, listening, is asked for a connection now, the ports held as `held`
-    /// says: not while they are held, one a wait names only once a wait found it ready (under a
-    /// stream of input a step would otherwise ask the stack for a connection that is not there),
-    /// and one asleep only once a wait gathered after its wake finds it awake.
+    /// says: not while they are held, and one asleep only once a wait gathered after its wake
+    /// finds it awake. One a wait names is asked where the read's wait found it ready
+    /// (`LinkSupervisor::accept_at`).
     fn asked_now(&self, held: bool) -> bool {
-        !held && self.listener.is_some() && (self.on.is_none() || self.ready) && !self.asleep()
+        !held && self.listener.is_some() && !self.asleep()
     }
 
     /// What an ask of the port does at the next step, the ports held as `held` says.
@@ -4026,7 +4023,6 @@ impl<
             asleep: false,
             state,
             pace,
-            ask: Ask::Not,
         });
         Ok(())
     }
@@ -4239,12 +4235,11 @@ impl<
         let PortRow::Held(listening) = &mut *slot else {
             return Some(Accepted::Idle);
         };
-        // The one word the last change of the ports wrote (`Listening::ask`); a refused port
-        // holds no listener, and is asked for nothing.
-        let (ask, Some(listener)) = (listening.ask, listening.listener.as_ref()) else {
+        // A refused port holds no listener, and is asked for nothing.
+        let Some(listener) = listening.listener.as_ref() else {
             return Some(Accepted::Idle);
         };
-        match ask {
+        match listening.ask_for(held) {
             Ask::Port => {}
             Ask::Not => return Some(Accepted::Idle),
             Ask::Open => match listener.opening() {

@@ -63,13 +63,13 @@ impl<T, S: Storage> Ports<T, S> {
         PortsEdit(self)
     }
 
-    /// Write both readings off the rows in one walk, and each port's ask (`Listening::ask`).
+    /// Write both readings off the rows in one walk.
     // Out of line: one walk for every change's end, each of which would repeat it inlined.
     #[inline(never)]
     fn settle(&mut self) {
         let mut again = (u64::MAX, 0);
         let mut asked = false;
-        for (row, port) in self.rows.iter_mut().enumerate() {
+        for (row, port) in self.rows.iter().enumerate() {
             let listening = match port {
                 PortRow::Free => continue,
                 PortRow::Held(listening) => listening,
@@ -81,7 +81,6 @@ impl<T, S: Storage> Ports<T, S> {
                     continue;
                 }
             };
-            listening.ask = listening.ask_for(self.held);
             asked |= match listening.state {
                 PortState::Listening => !self.held && listening.on.is_none() && !listening.asleep(),
                 PortState::UnderWay | PortState::Refused => true,
@@ -139,7 +138,6 @@ mod tests {
             asleep: false,
             state,
             pace: None,
-            ask: Ask::Not,
         })
     }
 
@@ -193,88 +191,43 @@ mod tests {
         assert_eq!(table.again(), (u64::MAX, 0));
     }
 
-    /// Each port's ask follows every change of what it reads as the change ends: a port that
-    /// names no wait is asked for a connection, one a wait names only once a wait found it ready,
-    /// none while the ports are held; one whose open is under way is asked how the open went,
+    /// A port's ask reads its state and the hold: one that listens is asked for a connection
+    /// unless the ports are held, one a wait names alike (`LinkSupervisor::accept_at` asks it where
+    /// the read's wait found it ready); one whose open is under way is asked how the open went,
     /// held or not; one refused or to be listened on again, and one with no listener, is asked
-    /// nothing. Turned red by an ask that `Ports::settle` leaves unwritten, or by a reading of the
-    /// wait, the readiness, the hold or the open left out of `Listening::ask`.
+    /// nothing. Turned red by a hold or an open left out of `Listening::ask_for`.
     #[test]
-    fn each_ports_ask_follows_every_change_of_what_it_reads() {
-        fn ask(table: &Ports<(), Static>) -> Ask {
-            match &table.rows()[0] {
-                PortRow::Held(listening) => listening.ask,
+    fn a_ports_ask_reads_its_state_and_the_hold() {
+        fn ask(row: PortRow<()>, held: bool) -> Ask {
+            match row {
+                PortRow::Held(listening) => listening.ask_for(held),
                 _ => panic!("a held port"),
             }
         }
-        fn listening<'a>(table: &'a mut PortsEdit<'_, (), Static>) -> &'a mut Listening<()> {
-            match &mut table.rows()[0] {
-                PortRow::Held(listening) => listening,
-                _ => panic!("a held port"),
-            }
+        assert_eq!(ask(port(PortState::Listening), false), Ask::Port);
+        assert_eq!(ask(port(PortState::Listening), true), Ask::Not, "held");
+        let mut named = port(PortState::Listening);
+        if let PortRow::Held(listening) = &mut named {
+            listening.on = Some(WaitOn::Socket(3));
         }
-        let mut table = ports([port(PortState::Listening)]);
-        assert_eq!(ask(&table), Ask::Port, "a port asked at every step");
-        listening(&mut table.edit()).on = Some(WaitOn::Socket(3));
+        assert_eq!(ask(named, false), Ask::Port, "a port a wait names");
+        assert_eq!(ask(port(PortState::UnderWay), false), Ask::Open);
         assert_eq!(
-            ask(&table),
+            ask(port(PortState::UnderWay), true),
+            Ask::Open,
+            "under way, held"
+        );
+        assert_eq!(ask(port(PortState::Refused), false), Ask::Not, "refused");
+        assert_eq!(
+            ask(port(PortState::Again(10)), false),
             Ask::Not,
-            "a port a wait names, not found ready"
+            "listened on again"
         );
-        listening(&mut table.edit()).ready = true;
-        assert_eq!(ask(&table), Ask::Port, "found ready");
-        table.edit().hold(true);
-        assert_eq!(ask(&table), Ask::Not, "held");
-        table.edit().hold(false);
-        assert_eq!(ask(&table), Ask::Port, "let go");
-        listening(&mut table.edit()).state = PortState::UnderWay;
-        assert_eq!(ask(&table), Ask::Open, "an open under way");
-        table.edit().hold(true);
-        assert_eq!(ask(&table), Ask::Open, "an open under way, held");
-        table.edit().hold(false);
-        listening(&mut table.edit()).state = PortState::Again(10);
-        assert_eq!(ask(&table), Ask::Not, "to be listened on again");
-        {
-            let mut edit = table.edit();
-            let port = listening(&mut edit);
-            port.state = PortState::Listening;
-            port.listener = None;
+        let mut bare = port(PortState::Listening);
+        if let PortRow::Held(listening) = &mut bare {
+            listening.listener = None;
         }
-        assert_eq!(ask(&table), Ask::Not, "no listener");
-    }
-
-    /// A port's ask lies in room its row held already: the row of a port is as large as one with
-    /// no ask, for a listener of no size and of a word's. Turned red by an `Ask` that grows the
-    /// row, which would grow the RAM every port of a session holds.
-    #[test]
-    fn a_ports_ask_takes_no_room_of_its_row() {
-        #[cfg(any(feature = "quic", feature = "serial"))]
-        type Without<T> = (
-            Option<T>,
-            Option<usize>,
-            Option<WaitOn>,
-            bool,
-            bool,
-            PortState,
-            Option<RetryPace>,
-        );
-        #[cfg(not(any(feature = "quic", feature = "serial")))]
-        type Without<T> = (
-            Option<T>,
-            Option<usize>,
-            Option<WaitOn>,
-            bool,
-            PortState,
-            Option<RetryPace>,
-        );
-        assert_eq!(
-            core::mem::size_of::<Listening<()>>(),
-            core::mem::size_of::<Without<()>>()
-        );
-        assert_eq!(
-            core::mem::size_of::<Listening<usize>>(),
-            core::mem::size_of::<Without<usize>>()
-        );
+        assert_eq!(ask(bare, false), Ask::Not, "no listener");
     }
 
     /// A port held while its open is under way, or refused and not judged yet, is asked all the

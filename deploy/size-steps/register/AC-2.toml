@@ -1,4 +1,4 @@
-title = "a port asked for a connection by one bit its writers keep"
+title = "a port asked for a connection by one word of its state and hold"
 design = "docs/size/steps/accept-one-outcome.md"
 section = "5"
 status = "not-started"
