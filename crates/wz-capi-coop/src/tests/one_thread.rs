@@ -327,9 +327,9 @@ mod listen {
     /// A read of a listener of one thread steps the face of a client that is up with no look at the
     /// face's life while the step tells the life nothing and its entry has not come, and looks at it
     /// once its entry is armed. The read's pass reads the clock once, with nothing of the life read.
-    /// CONTROL: a read that stepped the client's face with no look comes within a few reads of the
-    /// link coming up. Turned red by a turn that looks at every face it steps
-    /// (`Session::row_turn`'s `looks`), or that does not look at a face whose entry came.
+    /// A read that steps the face with no look comes within a few reads of the link coming up.
+    /// Turned red by a turn that looks at every face it steps (`Session::row_turn`'s `looks`),
+    /// or that does not look at a face whose entry came.
     #[test]
     fn a_read_of_one_thread_looks_at_a_face_only_where_its_life_is_due() {
         use std::sync::atomic::Ordering;
@@ -364,7 +364,7 @@ mod listen {
         });
         assert!(
             quiet,
-            "CONTROL: a read stepped the client's face with no look within {READS} reads"
+            "a read stepped the client's face with no look within {READS} reads"
         );
         assert_eq!(
             looked, 1,

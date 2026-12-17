@@ -16119,7 +16119,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have the life of each face a read turns past the dial role's looked at by the next read: its
     /// row's entry armed at once (`Self::arm_life`).
-    #[cfg(all(test, feature = "std", feature = "listen"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "push",
+        feature = "listen",
+        not(feature = "threads")
+    ))]
     pub(crate) fn arm_lives_past_the_dial_role(&self) {
         let dial = self.direct.dial();
         for face in self.turned() {
