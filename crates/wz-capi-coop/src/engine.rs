@@ -15026,8 +15026,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One frame from the config to the state: the links, the config and the entropy are each
     /// borrowed while the open decides, and a value borrowed once is copied when it is handed on by
     /// value. What the arena lent is written where the engine keeps it by the lend
-    /// (`lend_session`) and read there; what is made here is moved once, into its field at the
-    /// engine's place, where the state is written whole and the lock made beside it.
+    /// (`lend_session`, inlined here) and read there; what is made here is moved once, into its
+    /// field at the engine's place, where the state is written whole and the lock made beside it.
     ///
     /// The input is a value of no type of the ABI's ([`OpenInput`]): its config is moved into
     /// the session and its texts read and written into the rows the arena lends for them by one
