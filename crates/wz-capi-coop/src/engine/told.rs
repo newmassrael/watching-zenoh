@@ -5,12 +5,15 @@
 //! nothing allocated, and the faces as the changes told so far announced them.
 //!
 //! Each face's place holds its arrival and its departure untold (`Face::untold`, two changes at
-//! most), and each peer row of a group's face, one member each, its own (`group`): the hand-out
-//! takes them out in the order the face table made them (`Telling::take_face_change`). A taken face that goes keeps its place,
-//! departed, until its departure is told, and the place is not given up for a face that comes: the
-//! state the watchers are told is never lost, and a face refused for those places is counted apart
-//! (`Telling::full_for_untold`). A history of the faces reads them as the changes taken out announced
-//! them (`Telling::announced_face_link_at`), from those places and nothing kept beside them.
+//! most), and each row of a group's member table, one member each, its own (`group`): the plane
+//! queues the seat of each change as it is held ([`RowAt::seat`]), and the hand-out takes out the
+//! change of the seat at the queue's front, so in the order the face table made them
+//! (`AskedRow::Untold`). A taken face that
+//! goes keeps its place, departed, until its departure is told, and the place is not given up for a
+//! face that comes: the state the watchers are told is never lost, and a face that finds the table
+//! full of those places is refused. A history of the faces reads them as the
+//! changes taken out announced them (`AskedRow::Announced`), from those places and nothing kept
+//! beside them. Every one of these readers is the one walk of the rows (`Telling::read_row`).
 //!
 //! A session's unicast face holds one link, so a face's place holds one row, but in a build that
 //! joins a second link to a peer to the face it is up to (`wz_face_joins`): a face that holds
@@ -20,7 +23,7 @@ use super::*;
 #[cfg(feature = "link-facts")]
 use wz_runtime_coop::faces::LinkCounts;
 use wz_session_core::face::{EndNames, EndpointId, LinkTexts, NumberedRow, RowTexts, TextId};
-use wz_session_core::face_plane::{Announced, UntoldChange};
+use wz_session_core::face_plane::{Announced, Seat, UntoldChange, SEATS_PER_CELL};
 
 use core::ffi::c_void;
 use core::mem::ManuallyDrop;
@@ -57,19 +60,176 @@ impl RowTexts for FaceTexts<'_> {
     }
 }
 
-/// Whether a table of `held` places, `untold` of them held beside the dial role's for departures
-/// untold, that is full for `max_faces`, would have had room without those: what makes a refusal
-/// one of the departures untold rather than of the faces that stand. A table with room is full for
-/// nothing, so `untold`, a count of the faces, is asked of a full table alone: an accept below
-/// `max_faces` reads no face for it.
-#[cfg(feature = "listen")]
-fn full_for_untold(held: usize, untold: impl FnOnce() -> usize, max_faces: usize) -> bool {
-    held > max_faces && held.saturating_sub(untold()) <= max_faces
+/// The row a reader of the session's faces asks their walk for ([`Telling::read_row`]).
+#[derive(Clone, Copy)]
+pub(super) enum AskedRow {
+    /// The row at this cursor of those that stand, in the order [`Telling::standing_faces`] lists
+    /// them: a face that holds joined links counts a row for each.
+    Standing(usize),
+    /// The row at this cursor of the faces as the changes taken out announced them, asked while a
+    /// history holds the hand-out, so no change is taken out between two rows.
+    Announced(usize),
+    /// The first change held untold, which the cell of the seat at the front of the plane's queue
+    /// holds, taken out.
+    Untold,
 }
 
-/// A change of a face as its place told it, the row with the texts it names copied out, and what
-/// its link said beyond the row.
-type Untaken = (FaceEventKind, FaceLinkRow, LinkTexts, Said);
+/// The row the walk of the faces answered.
+pub(super) struct ReadRow {
+    /// Where the row lies, for what is read of its link beside it.
+    #[cfg(feature = "link-facts")]
+    at: RowAt,
+    /// The change the row tells of the face; an arrival for a row read as it stands.
+    pub(super) kind: FaceEventKind,
+    /// The row with the texts it names, numbered by none: the hand-out numbers a change it takes
+    /// out (`FacePlane::take_next`).
+    pub(super) told: NumberedRow,
+}
+
+/// The cells of the faces the session holds changes untold in, each [`SEATS_PER_CELL`] changes at
+/// most: each face's place, again for the changes of its own joined link where links join faces,
+/// and each row of a group's member table the build fixes. A table that grows its rows past them
+/// asks room for each as it grows it (`EventSink::room_for_member`).
+pub(super) const FACE_CELLS: usize = crate::arena::MAX_FACE_SETS * PLACE_CELLS + MEMBER_CELLS;
+
+/// The cells of a face's place: its face's, and its own joined link's where links join faces.
+const PLACE_CELLS: usize = if cfg!(wz_face_joins) { 2 } else { 1 };
+
+/// The cells of the rows of the members of the groups a session joins, as the build fixes them.
+#[cfg(feature = "group")]
+const MEMBER_CELLS: usize = crate::arena::GROUP_FACES * group::GROUP_MEMBERS;
+/// See the form of a build that joins groups.
+#[cfg(not(feature = "group"))]
+const MEMBER_CELLS: usize = 0;
+
+/// The seats of the plane's queue of the changes held untold, which the session lends it
+/// (`StatePlaces::faces`): two for each cell ([`SEATS_PER_CELL`]). A cell is given to no other
+/// face or member while its departure is untold and takes an arrival only while it holds nothing
+/// untold, so no cell holds more than its arrival and its departure, and the queue, which holds a
+/// seat for each change held, is never full: it has no case for a full one.
+pub(super) const FACE_SEATS: usize = SEATS_PER_CELL * FACE_CELLS;
+
+/// The bits a member's row takes of its seat, below the place of its group's face.
+const MEMBER_ROW_BITS: u32 = 20;
+/// The seat of a cell of a joined link, beside the place's number.
+#[cfg(wz_face_joins)]
+const LINK_SEAT: u32 = 1 << 30;
+/// The seat of a member's row, beside its group's place and its row.
+#[cfg(feature = "group")]
+const MEMBER_SEAT: u32 = 1 << 31;
+
+// Every cell is numbered apart: a place's number lies below the link's mark and below the bits a
+// member's seat keeps its group's place in, and the fixed rows of a member table below its bits.
+const _: () = assert!(crate::arena::MAX_FACE_SETS <= 1 << (31 - MEMBER_ROW_BITS));
+#[cfg(feature = "group")]
+const _: () = assert!(group::GROUP_MEMBERS <= 1 << MEMBER_ROW_BITS);
+// The seats lent are as many as the queue holds at most.
+const _: () = assert!(FACE_SEATS <= wz_session_core::face_plane::MOST_SEATS);
+
+/// Where a row of the session's faces lies.
+#[derive(Clone, Copy)]
+pub(super) enum RowAt {
+    /// A face's place.
+    Face(usize),
+    /// The same, for the change of one link of the face.
+    #[cfg(wz_face_joins)]
+    Link(usize),
+    /// A row of the member table of the group whose face is at the place.
+    #[cfg(feature = "group")]
+    Member(usize, usize),
+}
+
+impl RowAt {
+    /// The seat of the cell the row lies in, which the plane's queue names its changes by.
+    pub(super) fn seat(self) -> Seat {
+        // Each number fits its bits (the assertions beside the marks); a place is below the count
+        // of places, which fits a word.
+        let number = match self {
+            Self::Face(at) => at as u32,
+            #[cfg(wz_face_joins)]
+            Self::Link(at) => LINK_SEAT | at as u32,
+            #[cfg(feature = "group")]
+            Self::Member(at, row) => {
+                debug_assert!(row < 1 << MEMBER_ROW_BITS, "a member's row fits its seat");
+                MEMBER_SEAT | ((at as u32) << MEMBER_ROW_BITS) | row as u32
+            }
+        };
+        Seat::new(number)
+    }
+
+    /// The row whose cell `seat` is ([`Self::seat`]).
+    fn of_seat(seat: Seat) -> Self {
+        let number = seat.number();
+        #[cfg(feature = "group")]
+        if number & MEMBER_SEAT != 0 {
+            let place = (number & !MEMBER_SEAT) >> MEMBER_ROW_BITS;
+            let row = number & ((1 << MEMBER_ROW_BITS) - 1);
+            return Self::Member(place as usize, row as usize);
+        }
+        #[cfg(wz_face_joins)]
+        if number & LINK_SEAT != 0 {
+            return Self::Link((number & !LINK_SEAT) as usize);
+        }
+        Self::Face(number as usize)
+    }
+}
+
+/// The choice of the row asked for by its cursor among those a walk offers it.
+struct Pick {
+    /// What is asked for, its cursor counted down by each row passed.
+    asked: AskedRow,
+    /// The row chosen.
+    found: Option<RowAt>,
+}
+
+impl Pick {
+    /// Offer the row at `at`, which `stands` as the reader asks. Whether the walk ends on it. A
+    /// change untold is asked of the plane's queue, never of a walk, so none is chosen for it.
+    /// The rows are walked in more than one walk (the faces', then the groups' members), so a
+    /// pick that found its row ends every walk after it, which leaves the row chosen.
+    fn offer(&mut self, at: RowAt, stands: bool) -> bool {
+        if self.found.is_some() {
+            return true;
+        }
+        let (AskedRow::Standing(left) | AskedRow::Announced(left)) = &mut self.asked else {
+            return false;
+        };
+        if !stands {
+            return false;
+        }
+        match left.checked_sub(1) {
+            Some(rest) => {
+                *left = rest;
+                false
+            }
+            None => {
+                self.found = Some(at);
+                true
+            }
+        }
+    }
+}
+
+/// The row of the face `face`, at the place whose row is `row` and which holds `told` untold, as
+/// `asked` reads it: `None` for a face that does not stand so, and for one asked for its change,
+/// whose row the change names.
+fn face_row<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    face: &'a Face<C, L, Abi>,
+    row: &'a registry::RowHold,
+    told: &'a registry::Told,
+    asked: AskedRow,
+) -> Option<&'a FaceLinkRow> {
+    match asked {
+        AskedRow::Untold => return None,
+        AskedRow::Standing(_) => {}
+        AskedRow::Announced(_) => match told.untold.announced() {
+            Announced::Absent => return None,
+            Announced::As(row) => return Some(row),
+            Announced::AsItStands => {}
+        },
+    }
+    face.facts(row)?.standing_row()
+}
 
 /// What a link said beyond its row, where its place keeps it: none of a group's member and of a
 /// link that joined a face that stands.
@@ -90,9 +250,10 @@ fn said_at(told: &super::registry::Told) -> Said {
 #[cfg(not(feature = "told-link-facts"))]
 fn said_at(_told: &super::registry::Told) -> Said {}
 
-/// `row`, told as the change numbered `at`, with what its link said beyond it.
-fn numbered(at: u64, row: FaceLinkRow, texts: LinkTexts, said: Said) -> NumberedRow {
-    let told = NumberedRow::new(at, row, texts);
+/// `row`, with what its link said beyond it, numbered by none: the hand-out numbers a change it
+/// takes out (`FacePlane::take_next`).
+fn numbered(row: FaceLinkRow, texts: LinkTexts, said: Said) -> NumberedRow {
+    let told = NumberedRow::new(0, row, texts);
     #[cfg(feature = "told-link-facts")]
     if let Some(said) = said {
         return told.saying(said);
@@ -102,8 +263,6 @@ fn numbered(at: u64, row: FaceLinkRow, texts: LinkTexts, said: Said) -> Numbered
     told
 }
 
-/// What the program is told of the faces and their peers: each face's change in the order it came,
-/// and the facts of each link.
 /// What the session's side says of the sync of a face's link, for the peer's side to be read
 /// where the router holds the face: the face's place, its replay told, and the peer's hat. None
 /// for a member of a group, which the router does not hold.
@@ -114,40 +273,45 @@ pub(super) type SyncSide = Option<(usize, bool, Option<bool>)>;
 #[cfg(all(feature = "link-facts", not(feature = "router")))]
 pub(super) type SyncSide = ();
 
+/// What the program is told of the faces and their peers: each face's change in the order it came,
+/// and the facts of each link.
 pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    /// The first change of the session's faces their places hold untold, in the order the face
-    /// table made them: each face's place, then each peer row of a group's face, a member, the change
-    /// of the lowest stamp taken out of its place or its row. An arrival is told by the row the face came up with, read off
-    /// its facts, or off its departure when that is untold too; a departure by the row it went as.
-    /// The row is numbered by the change's stamp, which counts it among the changes taken, and
-    /// handed with the texts it names copied out of the session's ([`LinkTexts::copied`]), so its
-    /// watchers read it with the session's lock let go of. A departed face's place whose departure
-    /// is told is let go of once its texts are copied.
-    fn take_face_change(&mut self) -> Option<(FaceEventKind, NumberedRow)>;
-
-    /// The change of the lowest stamp the places hold untold, taken out, with its stamp: `None`
-    /// when none holds one, no row for a change told by none.
-    fn take_first_untold(&mut self) -> Option<(u64, Option<Untaken>)>;
-
-    /// The row at cursor `at` of the links of the faces that stand (`wz_capi_port::SessionApi::face_link_at`),
-    /// in the order [`Self::standing_faces`] lists them, with the texts it names copied out: each
-    /// face's from what its link said as it came up, then each group member's, a peer row of its
-    /// group's face, copied in place with nothing allocated.
-    fn face_link_at(
-        &self,
-        at: usize,
+    /// The one walk of the rows of the session's faces: each face's place in order, then each
+    /// member of a group, in the order of the rows of its group's member table. The row `asked`
+    /// asks for is picked on it, read where it lies, and read out with its ends' locators written
+    /// ([`LinkTexts::read`]), so its reader holds no lock of the session; `None` past the last.
+    ///
+    /// - A standing row is the face's from what its link said as it came up, or the member's off
+    ///   its row ([`AskedRow::Standing`]).
+    /// - An announced row is read from what its place holds untold ([`Untold::announced`]) and
+    ///   nothing kept beside it: a place whose arrival is untold is not read, one whose departure
+    ///   alone is untold is read as the row it went as, one that holds nothing untold as it stands
+    ///   ([`AskedRow::Announced`]).
+    /// - An untold change is taken out of the cell of the seat at the front of the plane's queue
+    ///   ([`FacePlane::next_seat`]), to be numbered by the hand-out, which counts it among the
+    ///   changes taken. An arrival is told by the row the face came up with, read off its facts,
+    ///   or off its departure when that is untold too; a departure by the row it went as. A
+    ///   departed face's place whose departure is told is let go of once its texts are copied
+    ///   ([`AskedRow::Untold`]).
+    ///
+    /// [`Untold::announced`]: wz_session_core::face_plane::Untold::announced
+    /// [`FacePlane::next_seat`]: wz_session_core::face_plane::FacePlane::next_seat
+    fn read_row(
+        &mut self,
+        asked: AskedRow,
         direct: &direct::DirectRows<L, C, Abi>,
-    ) -> Option<(FaceLinkRow, LinkTexts)>;
+    ) -> Option<ReadRow>;
 
-    /// [`Self::face_link_at`], with what the face keeps of its link beside the row
-    /// (`wz_capi_port::SessionApi::face_link_facts_at`): the end that opened it, as its establishment said,
-    /// whether the two ends told each other their declarations, read as it is asked, and the frames
-    /// and messages the link did not carry. A group's member is a member by its row, no exchange
-    /// of the group's marks its declarations synced, and the group's link counts no member's
-    /// frames: a member reports the messages its group's link lost in the join's life.
+    /// The standing row at cursor `at` ([`AskedRow::Standing`]), with what the face keeps of its link
+    /// beside the row (`wz_capi_port::SessionApi::face_link_facts_at`): the end that opened it, as its
+    /// establishment said, whether the two ends told each other their declarations, read as it is
+    /// asked, and the frames and messages the link did not carry. A group's member is a member by
+    /// its row, no exchange of the group's marks its declarations synced, and the group's link
+    /// counts no member's frames: a member reports the messages its group's link lost in the
+    /// join's life.
     #[cfg(feature = "link-facts")]
     fn face_link_facts_at(
-        &self,
+        &mut self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts, SyncSide)>;
@@ -171,27 +335,6 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         read: impl FnOnce(SaidLink<'_>) -> X,
     ) -> Option<X>;
 
-    /// The one walk of the rows that stand, for [`Self::face_link_at`] and what reads beside it:
-    /// the row at cursor `at` with its texts copied out, and what `face_says` reads of a face's
-    /// record, its row of the session's table and its facts, or `member_says` of a member's row
-    /// and the messages its group's link lost in the join's life, where the build counts them.
-    fn face_link_saying<T>(
-        &self,
-        at: usize,
-        direct: &direct::DirectRows<L, C, Abi>,
-        face_says: impl FnOnce(usize, &Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
-        member_says: impl FnOnce(&FaceLinkRow, Option<u64>) -> T,
-    ) -> Option<(FaceLinkRow, LinkTexts, T)>;
-
-    /// The row at cursor `at` of the faces as the changes taken out announced them
-    /// (`wz_capi_port::SessionApi::announced_face_link_at`), read from what each place holds untold
-    /// (`Untold::announced`) and nothing kept beside it, with the texts it names copied out: a place
-    /// whose arrival is untold is not read, one whose departure alone is untold is read as the row it
-    /// went as, and one that holds nothing untold as its face stands; each face's place in order,
-    /// then each group's members, the peer rows of its face, read the same way. Read while a history holds the hand-out, so no change is taken
-    /// out between two rows.
-    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)>;
-
     /// The faces that stand (`wz_capi_port::SessionApi::face_snapshots`): each face's as its link said it
     /// came up, then each member of a group the session joined, a transport of its own as both
     /// upstreams report it, read from its peer row of the group's face (`group`).
@@ -212,144 +355,209 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// so is a member of a group.
     #[cfg(feature = "admin-space")]
     fn admin_declarations(&self, own_zid_hex: &str) -> Vec<wz_admin::adminspace::AdminDeclaration>;
-
-    /// Whether the table is full for `max_faces` only by the places taken faces keep for their
-    /// departures untold: a face refused now is counted apart (`FacePlane::refused_for_untold`).
-    /// The dial role's place is its own and counts in neither.
-    #[cfg(feature = "listen")]
-    fn full_for_untold(&self) -> bool;
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Telling<L, C, Abi> for EngineState<L, C, Abi>
 {
-    fn take_face_change(&mut self) -> Option<(FaceEventKind, NumberedRow)> {
-        // A change told by no row (an arrival whose row went with its facts before it was told,
-        // a watch having come between) is told nothing: the next one is looked for.
-        loop {
-            if let (at, Some((kind, row, texts, said))) = self.take_first_untold()? {
-                return Some((kind, numbered(at, row, texts, said)));
-            }
-        }
-    }
-
-    fn take_first_untold(&mut self) -> Option<(u64, Option<Untaken>)> {
-        // Where the first change lies: a face's place, or the peer row of a member of a group.
-        enum First {
-            Face(usize),
-            // The change of one link of a face, held in the place of its own row.
-            #[cfg(wz_face_joins)]
-            Link(usize),
-            // A member's, in a row of the member table of the group whose face is at the place.
-            #[cfg(feature = "group")]
-            Member(usize, usize),
-        }
-        let mut first: Option<(u64, First)> = None;
-        for (at, place) in self.faces.placed() {
-            if let Some(stamp) = place.told.untold.first() {
-                if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
-                    first = Some((stamp, First::Face(at)));
-                }
-            }
-            #[cfg(wz_face_joins)]
-            if let Some(stamp) = place.told.links.first() {
-                if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
-                    first = Some((stamp, First::Link(at)));
-                }
-            }
-        }
-        #[cfg(feature = "group")]
-        for (at, group) in self.engine.groups.placed() {
-            if let Some((stamp, row)) = group.first_untold_member() {
-                if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
-                    first = Some((stamp, First::Member(at, row)));
-                }
-            }
-        }
-        let (stamp, first) = first?;
-        #[cfg(feature = "group")]
-        let groups: &dyn group::GroupEndpoints = &self.engine.groups;
-        match first {
-            First::Face(at) => {
-                let place = self.faces.place_mut(at)?;
-                let face = &*place.face;
-                let change = match place.told.untold.take_first()? {
-                    UntoldChange::Came(went) => went
-                        .or_else(|| face.up.facts.get()?.row)
-                        .map(|row| (FaceEventKind::Up, row)),
-                    UntoldChange::Went(row) => Some((FaceEventKind::Down, row)),
-                };
-                let texts = FaceTexts {
-                    names: Some(&place.up.names),
-                    #[cfg(feature = "group")]
-                    groups,
-                };
-                let told = &place.told;
-                let change = change.map(|(kind, row)| {
-                    let (row, texts) = LinkTexts::copied(&row, &texts);
-                    (kind, row, texts, said_at(told))
-                });
-                // A face taken besides the dial (`listen`) alone departs and keeps its place.
-                #[cfg(feature = "listen")]
-                self.let_go_if_spent(at);
-                Some((stamp, change))
-            }
-            // A link that joined is told by the row it joined as, or by the row it went as when
-            // its departure is untold too; the face's own link, lost while joined links carry
-            // the face, by the row the face came up with.
-            #[cfg(wz_face_joins)]
-            First::Link(at) => {
-                let place = self.faces.place_mut(at)?;
-                // Told by the texts copied as the link changed, not read again here.
-                let change = match place.told.links.take_first()? {
-                    UntoldChange::Came(went) => went
-                        .or_else(|| place.told.joined.clone())
-                        .map(|(row, texts)| (FaceEventKind::LinkUp, row, texts, Said::default())),
-                    UntoldChange::Went((row, texts)) => {
-                        Some((FaceEventKind::LinkDown, row, texts, Said::default()))
-                    }
-                };
-                self.let_go_if_spent(at);
-                Some((stamp, change))
-            }
-            #[cfg(feature = "group")]
-            First::Member(at, row) => {
-                let group = group_at(&self.faces, &self.engine.groups, at)?;
-                let (change, facts) = group.take_member_untold(row)?;
-                let kind = match change {
-                    UntoldChange::Came(_) => FaceEventKind::Up,
-                    UntoldChange::Went(()) => FaceEventKind::Down,
-                };
-                let texts = FaceTexts {
-                    names: None,
-                    #[cfg(feature = "group")]
-                    groups,
-                };
-                let (row, texts) = LinkTexts::copied(&self.member_row(group.row(), &facts), &texts);
-                Some((stamp, Some((kind, row, texts, Said::default()))))
-            }
-        }
-    }
-
-    fn face_link_at(
-        &self,
-        at: usize,
+    fn read_row(
+        &mut self,
+        asked: AskedRow,
         direct: &direct::DirectRows<L, C, Abi>,
-    ) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.face_link_saying(at, direct, |_, _, _, _| (), |_, _| ())
-            .map(|(row, texts, ())| (row, texts))
+    ) -> Option<ReadRow> {
+        #[cfg(not(wz_face_joins))]
+        let _ = direct;
+        // A change told by no row (an arrival whose row went with its facts before it was told, a
+        // watch having come between, or a cell that holds no change for its seat) is told nothing:
+        // the next one is looked for.
+        loop {
+            #[cfg(wz_face_joins)]
+            let mut joined: Option<FaceLinkRow> = None;
+            #[cfg(wz_face_joins)]
+            let mut joined_names = EndNames::default();
+            let at = if let AskedRow::Untold = asked {
+                RowAt::of_seat(self.watchers.next_seat()?)
+            } else {
+                let mut pick = Pick { asked, found: None };
+                for (at, place) in self.faces.placed() {
+                    let stands = face_row(place.face, place.row, place.told, asked).is_some();
+                    // A face that holds joined links stands by a row for each of them.
+                    #[cfg(wz_face_joins)]
+                    if let (true, AskedRow::Standing(left)) = (stands, &mut pick.asked) {
+                        match joined_row_at(direct, at, *left, &mut joined_names) {
+                            Some(Ok(row)) => {
+                                joined = Some(row);
+                                pick.found = Some(RowAt::Face(at));
+                                break;
+                            }
+                            Some(Err(links)) => {
+                                *left = left.saturating_sub(links);
+                                continue;
+                            }
+                            None => {}
+                        }
+                    }
+                    if pick.offer(RowAt::Face(at), stands) {
+                        break;
+                    }
+                }
+                #[cfg(feature = "group")]
+                'groups: for (at, group) in self.engine.groups.placed() {
+                    for row in 0..group.member_rows() {
+                        let stands = match asked {
+                            AskedRow::Standing(_) => group.member(row).is_some(),
+                            AskedRow::Announced(_) | AskedRow::Untold => group
+                                .changes(row)
+                                .is_some_and(|changes| changes.announced().is_some()),
+                        };
+                        if pick.offer(RowAt::Member(at, row), stands) {
+                            break 'groups;
+                        }
+                    }
+                }
+                pick.found?
+            };
+            let read = 'read: {
+                match at {
+                    RowAt::Face(at) => {
+                        let Some(place) = self.faces.place_mut(at) else {
+                            break 'read None;
+                        };
+                        let names = &place.up.names;
+                        if let AskedRow::Untold = asked {
+                            let (kind, row) = match place.told.untold.take_first() {
+                                Some(UntoldChange::Came(went)) => (
+                                    FaceEventKind::Up,
+                                    went.or_else(|| place.face.up.facts.get()?.row),
+                                ),
+                                Some(UntoldChange::Went(row)) => (FaceEventKind::Down, Some(row)),
+                                None => break 'read None,
+                            };
+                            Some((kind, row, Some(names), said_at(place.told)))
+                        } else {
+                            #[cfg(wz_face_joins)]
+                            let (row, names) = match joined {
+                                Some(row) => (row, &joined_names),
+                                None => match face_row(place.face, place.row, place.told, asked) {
+                                    Some(row) => (*row, names),
+                                    None => break 'read None,
+                                },
+                            };
+                            #[cfg(not(wz_face_joins))]
+                            let Some(&row) = face_row(place.face, place.row, place.told, asked) else {
+                                break 'read None;
+                            };
+                            Some((FaceEventKind::Up, Some(row), Some(names), Said::default()))
+                        }
+                    }
+                    // A link that joined is told by the row it joined as, or by the row it went as
+                    // when its departure is untold too; the face's own link, lost while joined
+                    // links carry the face, by the row the face came up with. Read through the
+                    // names kept as the link changed, not the place's, which may name another link
+                    // by now.
+                    #[cfg(wz_face_joins)]
+                    RowAt::Link(place_at) => {
+                        let Some(place) = self.faces.place_mut(place_at) else {
+                            break 'read None;
+                        };
+                        let (kind, told) = match place.told.links.take_first() {
+                            Some(UntoldChange::Came(went)) => (
+                                FaceEventKind::LinkUp,
+                                went.or_else(|| place.told.joined.clone()),
+                            ),
+                            Some(UntoldChange::Went(told)) => (FaceEventKind::LinkDown, Some(told)),
+                            None => break 'read None,
+                        };
+                        self.let_go_if_spent(place_at);
+                        let Some((row, names)) = told else {
+                            break 'read None;
+                        };
+                        let (row, texts) = LinkTexts::read(&row, &names);
+                        return Some(ReadRow {
+                            #[cfg(feature = "link-facts")]
+                            at,
+                            kind,
+                            told: NumberedRow::new(0, row, texts),
+                        });
+                    }
+                    #[cfg(feature = "group")]
+                    RowAt::Member(at, row) => {
+                        let Some(group) = group_at(&self.faces, &self.engine.groups, at) else {
+                            break 'read None;
+                        };
+                        let found = match asked {
+                            AskedRow::Standing(_) => {
+                                group.member(row).map(|facts| (FaceEventKind::Up, facts))
+                            }
+                            AskedRow::Announced(_) => group
+                                .changes(row)
+                                .and_then(|changes| changes.announced())
+                                .map(|facts| (FaceEventKind::Up, facts)),
+                            AskedRow::Untold => group
+                                .changes(row)
+                                .and_then(|changes| changes.take_first())
+                                .map(|(change, facts)| {
+                                    let kind = match change {
+                                        UntoldChange::Came(_) => FaceEventKind::Up,
+                                        UntoldChange::Went(()) => FaceEventKind::Down,
+                                    };
+                                    (kind, facts)
+                                }),
+                        };
+                        let Some((kind, facts)) = found else {
+                            break 'read None;
+                        };
+                        let row = self.member_row(group.row(), &facts);
+                        Some((kind, Some(row), None, Said::default()))
+                    }
+                }
+            };
+            // A change untold whose cell held none is passed for the next; a row asked for by its
+            // cursor that is not there is none.
+            let Some((kind, row, names, said)) = read else {
+                if let AskedRow::Untold = asked {
+                    continue;
+                }
+                return None;
+            };
+            #[cfg(feature = "group")]
+            let groups: &dyn group::GroupEndpoints = &self.engine.groups;
+            let told = row.map(|row| {
+                let texts = FaceTexts {
+                    names,
+                    #[cfg(feature = "group")]
+                    groups,
+                };
+                LinkTexts::read(&row, &texts)
+            });
+            // A face taken besides the dial (`listen`) alone departs and keeps its place.
+            #[cfg(feature = "listen")]
+            if let (RowAt::Face(at), AskedRow::Untold) = (at, asked) {
+                self.let_go_if_spent(at);
+            }
+            if let Some((row, texts)) = told {
+                return Some(ReadRow {
+                    #[cfg(feature = "link-facts")]
+                    at,
+                    kind,
+                    told: numbered(row, texts, said),
+                });
+            }
+        }
     }
 
     #[cfg(feature = "link-facts")]
     fn face_link_facts_at(
-        &self,
+        &mut self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts, SyncSide)> {
-        self.face_link_saying(
-            at,
-            direct,
-            |place, face, row, facts| {
+        let ReadRow { at, told, .. } = self.read_row(AskedRow::Standing(at), direct)?;
+        let (said, side) = match at {
+            RowAt::Face(at) => {
+                let place = self.faces.place(at)?;
+                let face = place.face;
+                let facts = face.facts(place.row)?;
                 // Read through what the face's record keeps of its link, with no lend of the
                 // place of its parts, which another thread may hold while it steps the link.
                 let loss = face.link.placed().and_then(LinkCounts::link_loss);
@@ -359,7 +567,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     declarations_synced: wz_capi_port::LinkFacts::synced(
                         ours,
                         facts.peer_hat,
-                        row.peer.remote_subscribers().initial_declarations_final(),
+                        place
+                            .row
+                            .peer
+                            .remote_subscribers()
+                            .initial_declarations_final(),
                     ),
                     lost_frames: loss.map(|loss| loss.frames),
                     messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
@@ -373,18 +585,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 #[cfg(feature = "router")]
                 {
-                    (said, Some((place, ours, facts.peer_hat)))
+                    (said, Some((at, ours, facts.peer_hat)))
                 }
                 #[cfg(not(feature = "router"))]
                 {
-                    let _ = place;
                     (said, ())
                 }
-            },
-            |row, group_lost| {
+            }
+            // A standing row is a face's or a member's: the change of one link of a face is untold.
+            #[cfg(wz_face_joins)]
+            RowAt::Link(_) => return None,
+            #[cfg(feature = "group")]
+            RowAt::Member(at, _) => {
                 let said = wz_capi_port::LinkFacts {
-                    messages_lost_this_life: group_lost,
-                    ..wz_capi_port::LinkFacts::unstated(row)
+                    messages_lost_this_life: Some(
+                        group_at(&self.faces, &self.engine.groups, at)?.messages_lost_this_life(),
+                    ),
+                    ..wz_capi_port::LinkFacts::unstated(&told.row)
                 };
                 #[cfg(feature = "router")]
                 {
@@ -394,9 +611,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 {
                     (said, ())
                 }
-            },
-        )
-        .map(|(row, texts, (said, side))| (row, texts, said, side))
+            }
+        };
+        Some((told.row, told.texts, said, side))
     }
 
     #[cfg(feature = "link-facts")]
@@ -406,7 +623,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .groups
             .placed()
-            .filter_map(|(_, group)| group.messages_lost_this_life())
+            .map(|(_, group)| group.messages_lost_this_life())
             .fold(0, u64::saturating_add);
         // A build that joins no group: no group's link lost anything.
         #[cfg(not(feature = "group"))]
@@ -453,145 +670,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 priorities: facts.priorities,
             })
         })
-    }
-
-    fn face_link_saying<T>(
-        &self,
-        at: usize,
-        direct: &direct::DirectRows<L, C, Abi>,
-        face_says: impl FnOnce(usize, &Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
-        member_says: impl FnOnce(&FaceLinkRow, Option<u64>) -> T,
-    ) -> Option<(FaceLinkRow, LinkTexts, T)> {
-        let mut at = at;
-        #[cfg(feature = "group")]
-        let groups: &dyn group::GroupEndpoints = &self.engine.groups;
-        for (index, place) in self.faces.placed() {
-            let face = place.face;
-            let Some(facts) = face.facts(place.row) else {
-                continue;
-            };
-            let Some(row) = facts.standing_row() else {
-                continue;
-            };
-            #[cfg(wz_face_joins)]
-            {
-                let mut names = EndNames::default();
-                match joined_row_at(direct, index, at, &mut names) {
-                    Some(Ok(joined)) => {
-                        let texts = FaceTexts {
-                            names: Some(&names),
-                            #[cfg(feature = "group")]
-                            groups,
-                        };
-                        let (row, texts) = LinkTexts::copied(&joined, &texts);
-                        let said = face_says(index, face, place.row, facts);
-                        return Some((row, texts, said));
-                    }
-                    Some(Err(links)) => {
-                        at = at.saturating_sub(links);
-                        continue;
-                    }
-                    None => {}
-                }
-            }
-            #[cfg(not(wz_face_joins))]
-            let _ = direct;
-            // A face of its own link alone, the row its facts keep: past it the cursor moves on by
-            // one.
-            match at.checked_sub(1) {
-                Some(rest) => at = rest,
-                None => {
-                    let texts = FaceTexts {
-                        names: Some(&place.up.names),
-                        #[cfg(feature = "group")]
-                        groups,
-                    };
-                    let (row, texts) = LinkTexts::copied(row, &texts);
-                    let said = face_says(index, face, place.row, facts);
-                    return Some((row, texts, said));
-                }
-            }
-        }
-        #[cfg(feature = "group")]
-        {
-            let member = self
-                .engine
-                .groups
-                .placed()
-                .flat_map(|(_, group)| {
-                    let lost = group.messages_lost_this_life();
-                    group
-                        .members()
-                        .map(move |(_, facts)| (self.member_row(group.row(), &facts), lost))
-                })
-                .nth(at);
-            if let Some((row, lost)) = member {
-                let texts = FaceTexts {
-                    names: None,
-                    #[cfg(feature = "group")]
-                    groups,
-                };
-                let (row, texts) = LinkTexts::copied(&row, &texts);
-                let said = member_says(&row, lost);
-                return Some((row, texts, said));
-            }
-        }
-        #[cfg(not(feature = "group"))]
-        let _ = member_says;
-        None
-    }
-
-    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        let mut at = at;
-        #[cfg(feature = "group")]
-        let groups: &dyn group::GroupEndpoints = &self.engine.groups;
-        for (_, place) in self.faces.placed() {
-            let face = place.face;
-            let row = match place.told.untold.announced() {
-                Announced::Absent => None,
-                Announced::As(row) => Some(row),
-                Announced::AsItStands => {
-                    face.facts(place.row).and_then(|facts| facts.standing_row())
-                }
-            };
-            let Some(row) = row else {
-                continue;
-            };
-            // A face holds one link, the row its place reads: past it the cursor moves on by one.
-            match at.checked_sub(1) {
-                Some(rest) => at = rest,
-                None => {
-                    let texts = FaceTexts {
-                        names: Some(&place.up.names),
-                        #[cfg(feature = "group")]
-                        groups,
-                    };
-                    return Some(LinkTexts::copied(row, &texts));
-                }
-            }
-        }
-        #[cfg(feature = "group")]
-        {
-            let member = self
-                .engine
-                .groups
-                .placed()
-                .flat_map(|(_, group)| {
-                    group
-                        .announced_members()
-                        .map(move |facts| self.member_row(group.row(), &facts))
-                })
-                .nth(at);
-            if let Some(row) = member {
-                let texts = FaceTexts {
-                    names: None,
-                    #[cfg(feature = "group")]
-                    groups,
-                };
-                return Some(LinkTexts::copied(&row, &texts));
-            }
-        }
-        None
     }
 
     fn standing_faces(&self, direct: &direct::DirectRows<L, C, Abi>) -> Vec<FaceSnapshot> {
@@ -725,18 +803,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
             .collect();
         sourced(self.engine.config.whatami, own_zid_hex, &own, &faces)
-    }
-
-    #[cfg(feature = "listen")]
-    fn full_for_untold(&self) -> bool {
-        let faces = &self.faces;
-        let untold = || {
-            faces
-                .placed()
-                .filter(|(at, place)| *at != 0 && place.told.owes_departure())
-                .count()
-        };
-        full_for_untold(faces.faces().count(), untold, self.engine.config.max_faces)
     }
 }
 
@@ -980,45 +1046,140 @@ mod snapshot_tests {
     }
 }
 
-#[cfg(all(test, feature = "listen"))]
-mod tests {
+#[cfg(test)]
+mod pick_tests {
     use super::*;
 
-    /// A full table is full for its departures untold exactly when, without the places they hold,
-    /// it had room. Turned red by a rule that counts every refusal of a table holding one, or
-    /// none of a table whose standing faces alone leave room.
-    #[test]
-    fn a_table_is_full_for_its_untold_departures_only_when_they_fill_it() {
-        assert!(
-            !full_for_untold(3, || 1, 3),
-            "a table with room refuses nothing"
-        );
-        assert!(
-            full_for_untold(4, || 1, 3),
-            "one untold departure takes the last place"
-        );
-        assert!(full_for_untold(4, || 4, 3), "every place held for one");
-        assert!(
-            !full_for_untold(5, || 1, 3),
-            "the faces that stand fill it without the departure"
-        );
-        assert!(!full_for_untold(4, || 0, 3), "no departure untold");
+    /// The place of the row `pick` chose.
+    fn found(pick: &Pick) -> Option<usize> {
+        match pick.found? {
+            RowAt::Face(at) => Some(at),
+            #[cfg(wz_face_joins)]
+            RowAt::Link(_) => None,
+            #[cfg(feature = "group")]
+            RowAt::Member(..) => None,
+        }
     }
 
-    /// A table with room counts no departure untold: the faces are walked for them only once the
-    /// table is full, so an accept below `max_faces` reads no face for it. CONTROL: a full table
-    /// counts them. Turned red by a rule that counts the departures before it reads whether the
-    /// table is full.
+    /// The row whose cell a seat is, as `RowAt::of_seat` reads it.
+    fn place_of(seat: Seat) -> (u8, usize, usize) {
+        match RowAt::of_seat(seat) {
+            RowAt::Face(at) => (0, at, 0),
+            #[cfg(wz_face_joins)]
+            RowAt::Link(at) => (1, at, 0),
+            #[cfg(feature = "group")]
+            RowAt::Member(at, row) => (2, at, row),
+        }
+    }
+
+    /// Each cell has a seat of its own, which names it back: a face's place, its joined link's
+    /// cell beside it, and each member's row of the group at a place, the last place and a row
+    /// past the build's among them. Turned red by a seat that two cells share (a change then taken
+    /// out of the other cell) or one that names another cell back.
     #[test]
-    fn a_table_with_room_counts_no_untold_departure() {
-        let counted = core::cell::Cell::new(0);
-        let untold = || {
-            counted.set(counted.get() + 1);
-            1
+    fn a_cells_seat_is_its_own_and_names_it_back() {
+        let last = crate::arena::MAX_FACE_SETS - 1;
+        #[cfg(wz_face_joins)]
+        let links = [RowAt::Link(0), RowAt::Link(last)];
+        #[cfg(not(wz_face_joins))]
+        let links: [RowAt; 0] = [];
+        #[cfg(feature = "group")]
+        let members = [
+            RowAt::Member(0, 0),
+            RowAt::Member(last, 0),
+            RowAt::Member(0, group::GROUP_MEMBERS + 7),
+        ];
+        #[cfg(not(feature = "group"))]
+        let members: [RowAt; 0] = [];
+        let cells: alloc::vec::Vec<RowAt> = [RowAt::Face(0), RowAt::Face(last)]
+            .into_iter()
+            .chain(links)
+            .chain(members)
+            .collect();
+        let seats: alloc::vec::Vec<Seat> = cells.iter().map(|cell| cell.seat()).collect();
+        for (at, seat) in seats.iter().enumerate() {
+            assert!(!seats[..at].contains(seat), "a seat of its own: {seat:?}");
+            let back = place_of(*seat);
+            let cell = match cells[at] {
+                RowAt::Face(at) => (0, at, 0),
+                #[cfg(wz_face_joins)]
+                RowAt::Link(at) => (1, at, 0),
+                #[cfg(feature = "group")]
+                RowAt::Member(at, row) => (2, at, row),
+            };
+            assert_eq!(back, cell, "{seat:?} names its cell back");
+        }
+    }
+
+    /// A row once chosen stays chosen: every row offered after it, in the faces' walk or the
+    /// members' walk that follows it, ends the walk and replaces nothing, whether the row was
+    /// chosen by its cursor or beside it (a face's joined link, chosen with the cursor left).
+    /// Turned red by an `offer` that counts on past a row found.
+    #[test]
+    fn a_row_found_ends_every_walk_after_it() {
+        #[cfg(feature = "group")]
+        let after = [RowAt::Face(2), RowAt::Member(0, 0), RowAt::Member(0, 1)];
+        #[cfg(not(feature = "group"))]
+        let after = [RowAt::Face(2), RowAt::Face(3)];
+        for asked in [AskedRow::Standing, AskedRow::Announced] {
+            let mut pick = Pick {
+                asked: asked(0),
+                found: None,
+            };
+            assert!(pick.offer(RowAt::Face(1), true), "the walk ends on its row");
+            for at in after {
+                assert!(pick.offer(at, true), "a walk after it ends at once");
+                assert_eq!(found(&pick), Some(1), "the row chosen stays");
+            }
+            let mut beside = Pick {
+                asked: asked(2),
+                found: Some(RowAt::Face(4)),
+            };
+            for at in after {
+                assert!(beside.offer(at, true), "a walk after it ends at once");
+                assert_eq!(
+                    found(&beside),
+                    Some(4),
+                    "the row chosen beside the cursor stays"
+                );
+            }
+        }
+    }
+
+    /// A change untold is asked of the plane's queue: a walk offered rows for one chooses none
+    /// and is never ended by one. Turned red by a walk that picks a change untold itself.
+    #[test]
+    fn a_walk_chooses_no_change_untold() {
+        let mut pick = Pick {
+            asked: AskedRow::Untold,
+            found: None,
         };
-        assert!(!full_for_untold(3, untold, 3), "a table with room");
-        assert_eq!(counted.get(), 0, "its departures were counted");
-        assert!(full_for_untold(4, untold, 3), "a full table");
-        assert_eq!(counted.get(), 1, "CONTROL: a full table counts them once");
+        for at in 0..3 {
+            assert!(!pick.offer(RowAt::Face(at), true), "the walk ended");
+        }
+        assert_eq!(found(&pick), None);
+    }
+
+    /// The row asked for by its cursor is the one that many rows that stand come before; the walk
+    /// ends on it, and a cursor past the last finds none. Turned red by a cursor that counts a row
+    /// that does not stand.
+    #[test]
+    fn a_cursor_counts_the_rows_that_stand_alone() {
+        for asked in [AskedRow::Standing, AskedRow::Announced] {
+            let rows = [(0, false), (1, true), (2, false), (3, true)];
+            let walk = |cursor| {
+                let mut pick = Pick {
+                    asked: asked(cursor),
+                    found: None,
+                };
+                let ended = rows
+                    .iter()
+                    .position(|&(at, stands)| pick.offer(RowAt::Face(at), stands));
+                (ended, found(&pick))
+            };
+            assert_eq!(walk(0), (Some(1), Some(1)), "the first that stands");
+            assert_eq!(walk(1), (Some(3), Some(3)), "the second");
+            assert_eq!(walk(2), (None, None), "past the last");
+        }
     }
 }

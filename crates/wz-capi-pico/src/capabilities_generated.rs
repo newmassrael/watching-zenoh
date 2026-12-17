@@ -157,6 +157,7 @@ capabilities! {
     152 "group-tx-coalesce"
     153 "commit-rows"
     154 "push-runs"
+    155 "window-joins"
     156 "reader-never-waits"
     157 "link-times"
     158 "publication-reached-targets"
@@ -179,11 +180,11 @@ capabilities! {
     175 "get-legs-by-face"
     176 "declaration-sync-lose-link"
     177 "keyexpr-declare-on-interest"
+    178 "keep-alive-after-send"
 }
 
 retired_capabilities! {
     15 "advanced-miss-self-retract"
     79 "tx-probe"
     83 "tx-stream-owed"
-    155 "window-joins"
 }

@@ -158,6 +158,9 @@ pub use wz_codecs::whatami::WhatAmI;
 // (`diag_error!`, `diag_warn!`, `diag_info!`, `diag_debug!`).
 pub mod diag;
 
+// The messages of a peer a session drops and goes on, and how often its log says so.
+pub mod dropped;
+
 // R221 — zenoh keyexpr structural canonicalization mirror.
 //
 // R311gb (Track 2 no-alloc gating) — un-gated from `alloc`: the
@@ -292,15 +295,6 @@ pub mod step_lend;
 // link stay in the image's `.bss` and the link holds a claim on them, so the link is a few words
 // and moving it moves no bytes. Unconditional, like [`bounded`]: it needs no feature.
 pub mod byte_cells;
-
-// The one table of fixed chunks a pool of fixed blocks lays over its memory: a process's pools, a
-// session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
-pub mod chunks;
-
-// A block reserved whole whose rows past a table's guaranteed count are committed as the table first
-// adds a slot there. Documented from inside.
-#[cfg(feature = "commit-rows")]
-pub mod late_commit;
 
 // `try_update` on portable-atomic's words, for the modules that take one where the core has none
 // (`counter` on a core without compare-and-swap); the 64-bit word of `atomic64` has its own.
@@ -1004,6 +998,13 @@ pub mod face;
 // engine names ([`plane_lock`]). Gated as [`face`] is.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 pub mod face_plane;
+
+// A program's listeners of the faces, each a row of the face plane ([`face_plane`]) holding its
+// closure behind the row's gate, under the platform's lock (`wz-platform`). Named by a C ABI with
+// listeners of transports and links, on a target that has the face plane; the feature brings
+// `alloc`, which the plane is gated by too.
+#[cfg(feature = "face-listener-rows")]
+pub mod face_listener_rows;
 
 // The lock a plane of the session keeps its state under, named by the engine. Unconditional: it
 // is a trait and needs no feature.

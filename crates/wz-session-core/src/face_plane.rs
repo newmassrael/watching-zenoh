@@ -2,40 +2,51 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The faces of the session, as the program's watchers of them are told: each face that comes up
-//! or goes is held untold in the place it holds ([`Untold`]), stamped with the session's order
-//! of its faces' changes ([`FacePlane::came`], [`FacePlane::went`]), and handed out where the
-//! session hands out its callbacks, with no lock held, so a watcher that reaches back into the
-//! session (one that lists the transports) finds it free.
+//! or goes is held untold in the place it holds ([`Untold`], [`FacePlane::came`],
+//! [`FacePlane::went`]), and handed out where the session hands out its callbacks, with no lock
+//! held, so a watcher that reaches back into the session (one that lists the transports) finds it
+//! free.
 //!
-//! A place holds at most its arrival and its departure untold. The owner of the places hands out
-//! the change of the lowest stamp first, so the watchers are told the changes in the order the
-//! face table made them. A place is not given to another face, nor dialled again, until its
-//! departure is told, so an arrival is held only in a place that holds nothing untold and a third
-//! change is never held: every change of every face is told, once and in order, and nothing is
-//! lost past a bound or reconciled after.
+//! A place holds at most its arrival and its departure untold. The plane keeps the order the
+//! changes were held in as a queue of the seats that hold them ([`Seat`]), one entry for each
+//! change, and the owner of the places takes out the change of the seat at its front
+//! ([`FacePlane::next_seat`]), so the watchers are told the changes in the order the owner made
+//! them, each numbered as it is taken out ([`FacePlane::take_next`]). A place is not given to
+//! another face, nor dialled again, until its departure is told, so an arrival is held only in a
+//! place that holds nothing untold and a third change is never held: every change of every face
+//! is told, once and in order, and nothing is lost past a bound or reconciled after.
 //!
 //! A change is held only while something watches: the face the open brought up is not announced
 //! to a watcher that came after it, which reads the faces that stand for its history, as
 //! zenoh-pico's listener does.
 //!
-//! The watchers lie in the plane, as many as the build holds ([`MAX_WATCHERS`]), so a plane
-//! placed where the session opened ([`FacePlane::place_in`]) is watched and told its faces with
-//! nothing allocated. A watch past the watchers' bound is refused.
+//! The watchers lie in the plane: the sinks of the session's own parts, as many as the build
+//! holds ([`MAX_WATCHERS`]), and beside them the listeners its program declares, which the ABI
+//! keeps in rows of a type of its own ([`FaceListeners`]). So a plane placed where the session
+//! opened ([`FacePlane::place_in`]) is watched and told its faces with nothing allocated. A watch
+//! past either's bound is refused.
 //!
 //! [`MAX_WATCHERS`]: crate::face_plane::MAX_WATCHERS
+//! [`FaceListeners`]: crate::face_plane::FaceListeners
 //! [`Untold`]: crate::face_plane::Untold
 //! [`FacePlane::came`]: crate::face_plane::FacePlane::came
 //! [`FacePlane::went`]: crate::face_plane::FacePlane::went
+//! [`FacePlane::take_next`]: crate::face_plane::FacePlane::take_next
+//! [`FacePlane::next_seat`]: crate::face_plane::FacePlane::next_seat
+//! [`Seat`]: crate::face_plane::Seat
 //! [`FacePlane::place_in`]: crate::face_plane::FacePlane::place_in
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::cell::Cell;
-use core::mem::ManuallyDrop;
+use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, CapacityFull, LendRefused};
 use crate::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use crate::face_table::PeerFacts;
+use crate::limits::SessionLimits;
 use crate::member_row::MemberTold;
 use crate::placed::Placed;
 use crate::plane_lock::{LockFamily, Pending, Queued};
@@ -56,7 +67,43 @@ const fn list_rows<T, const N: usize>(_: core::marker::PhantomData<heapless::Vec
     N
 }
 
-/// The watchers, each under the id that stops it, in the order of their ids.
+/// A program's listeners of the faces, kept in the session's plane where it was placed: the one
+/// type an engine's callbacks name, whose rows, their bounds and each listener's end are its own.
+/// The plane tells them each change its hand-out takes, asks whether any listens, and closes them
+/// with itself; a listener is written and stopped through the type ([`FacePlane::listeners`]).
+pub trait FaceListeners: Send + Sync + Sized + 'static {
+    /// Make the listeners in `at`, none listening, holding as many as `limits` admit.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped. The listeners are not moved from `at` until they are dropped there.
+    unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits);
+
+    /// Whether any listens.
+    fn listening(&self) -> bool;
+
+    /// Tell the listeners owed the change `row` is of that its face came or went, as `kind` says,
+    /// with no lock of the plane held. One hand-out tells at a time ([`FacePlane::hand_out`]).
+    fn tell(&self, kind: FaceEventKind, row: &NumberedRow);
+
+    /// Stop every listener and let go of what it calls, with no lock of the plane held.
+    fn close(&self);
+}
+
+/// The listeners of an engine whose program declares none: the plane holds its sinks alone.
+impl FaceListeners for () {
+    unsafe fn init_at(_: NonNull<Self>, _: &SessionLimits) {}
+
+    fn listening(&self) -> bool {
+        false
+    }
+
+    fn tell(&self, _: FaceEventKind, _: &NumberedRow) {}
+
+    fn close(&self) {}
+}
+
+/// The sinks, each under the id that stops it, in the order of their ids.
 struct Watchers {
     /// The id the last watcher was given, `0` before the first.
     last: u64,
@@ -66,14 +113,14 @@ struct Watchers {
 }
 
 /// What one place of the faces (a face's place in the face table, a member's row of a group)
-/// holds untold: at most its arrival and its departure, each stamped with the session's order of
-/// its faces' changes. The departure holds what the place's face went as (`T`), which the place
-/// no longer holds once another face takes it; an arrival is of the face the place holds, or, when
-/// its departure is untold too, of the face that departure is of.
+/// holds untold: at most its arrival and its departure, the arrival held first. The departure
+/// holds what the place's face went as (`T`), which the place no longer holds once another face
+/// takes it; an arrival is of the face the place holds, or, when its departure is untold too, of
+/// the face that departure is of.
 #[derive(Clone, Copy)]
 pub struct Untold<T> {
-    came: Option<u64>,
-    went: Option<(u64, T)>,
+    came: bool,
+    went: Option<T>,
 }
 
 /// What a place was last announced as to the watchers ([`Untold::announced`]): the state a
@@ -103,14 +150,14 @@ impl<T> Untold<T> {
     /// A place that holds nothing untold.
     pub const fn new() -> Self {
         Self {
-            came: None,
+            came: false,
             went: None,
         }
     }
 
     /// Whether the place holds nothing untold.
     pub fn is_empty(&self) -> bool {
-        self.came.is_none() && self.went.is_none()
+        !self.came && self.went.is_none()
     }
 
     /// Whether the place holds a departure untold, which its owner keeps the place for.
@@ -118,27 +165,22 @@ impl<T> Untold<T> {
         self.went.is_some()
     }
 
-    /// The stamp of the first change the place holds untold: its arrival, held only in an empty
-    /// place and so before the departure beside it, or its departure.
-    pub fn first(&self) -> Option<u64> {
-        self.came.or_else(|| self.went.as_ref().map(|(at, _)| *at))
-    }
-
-    /// Hold the arrival stamped `at`, in a place that holds nothing untold: the owner of the
-    /// places gives a place to no face, and dials no face again, while its departure is untold.
-    fn came(&mut self, at: u64) {
+    /// Hold the arrival, in a place that holds nothing untold: the owner of the places gives a
+    /// place to no face, and dials no face again, while its departure is untold. So an arrival held
+    /// is before the departure beside it.
+    fn came(&mut self) {
         debug_assert!(
             self.is_empty(),
             "an arrival is held only in a place that holds nothing untold, not beside its departure"
         );
-        self.came = Some(at);
+        self.came = true;
     }
 
-    /// Hold the departure stamped `at` of the face that went as `of`, in a place that holds no
-    /// departure untold: a face goes once before its place takes another.
-    fn went(&mut self, at: u64, of: T) {
+    /// Hold the departure of the face that went as `of`, in a place that holds no departure
+    /// untold: a face goes once before its place takes another.
+    fn went(&mut self, of: T) {
         debug_assert!(self.went.is_none(), "a place holds one departure untold");
-        self.went = Some((at, of));
+        self.went = Some(of);
     }
 
     /// What the place was last announced as, read from what it holds untold and nothing else: a
@@ -146,10 +188,10 @@ impl<T> Untold<T> {
     /// (its arrival was taken, or it would be untold too); one whose arrival is untold was not
     /// announced standing; one that holds nothing was announced as it stands.
     pub fn announced(&self) -> Announced<'_, T> {
-        match (&self.came, &self.went) {
-            (Some(_), _) => Announced::Absent,
-            (None, Some((_, of))) => Announced::As(of),
-            (None, None) => Announced::AsItStands,
+        match (self.came, &self.went) {
+            (true, _) => Announced::Absent,
+            (false, Some(of)) => Announced::As(of),
+            (false, None) => Announced::AsItStands,
         }
     }
 
@@ -158,12 +200,10 @@ impl<T> Untold<T> {
     where
         T: Clone,
     {
-        if self.came.take().is_some() {
-            return Some(UntoldChange::Came(
-                self.went.as_ref().map(|(_, of)| of.clone()),
-            ));
+        if core::mem::take(&mut self.came) {
+            return Some(UntoldChange::Came(self.went.clone()));
         }
-        self.went.take().map(|(_, of)| UntoldChange::Went(of))
+        self.went.take().map(UntoldChange::Went)
     }
 }
 
@@ -173,57 +213,315 @@ impl<T> Default for Untold<T> {
     }
 }
 
-/// The session's order of its faces' changes: the stamp the next change is given, and whether a
-/// change may be held untold since the owner of the places last found none.
-struct Order {
-    next: u64,
-    owed: bool,
-    /// Whether a hand-out tells the watchers now: the one authority that takes the changes out
-    /// ([`FacePlane::hand_out`]).
-    telling: bool,
-    /// How many faces that came were refused while the places that would have taken them held
-    /// departures untold ([`FacePlane::refused_for_untold`]).
-    refused_held: u64,
-    /// How many changes were taken out to be told: those stamped below it, a prefix of the
-    /// stamps, as the hand-out takes the lowest first.
-    taken: u64,
-    /// How many histories are being read ([`FacePlane::begin_history`]): while any is, nothing is
-    /// taken out.
-    histories: u32,
+/// How many changes of one cell of the faces (a face's place, a joined link's own place, a
+/// member's row of a group) are held untold at once at most: its arrival and its departure. A cell
+/// takes an arrival only while it holds nothing untold, and is given to no other face or member
+/// while its departure is untold ([`Untold`]), so a third change of one cell is never held, and a
+/// queue of this many seats for each cell its owner keeps is never full.
+pub const SEATS_PER_CELL: usize = 2;
+
+/// A cell of the faces, as its owner numbers it: what the plane's queue names a change held untold
+/// by, the owner taking the change out of the cell the seat names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seat(u32);
+
+impl Seat {
+    /// The cell the owner numbers `number`.
+    pub const fn new(number: u32) -> Self {
+        Self(number)
+    }
+
+    /// The number of the cell.
+    pub const fn number(self) -> u32 {
+        self.0
+    }
 }
 
+/// The cells a plane's queue of seats lies in, lent where the plane is made: [`SEATS_PER_CELL`]
+/// for each cell its owner keeps.
+pub struct SeatCells {
+    at: NonNull<MaybeUninit<Seat>>,
+    len: usize,
+}
+
+impl SeatCells {
+    /// No cell: the queue of a plane that holds no change until it is given room
+    /// ([`FacePlane::room_for`]).
+    pub const fn none() -> Self {
+        Self {
+            at: NonNull::dangling(),
+            len: 0,
+        }
+    }
+
+    /// The cells of `cells`.
+    ///
+    /// # Safety
+    /// `cells` is valid for reads and writes of its length, is reached by nothing but the plane it
+    /// is lent to, and is neither moved nor let go of until that plane is dropped.
+    pub unsafe fn lent(cells: NonNull<[MaybeUninit<Seat>]>) -> Self {
+        Self {
+            at: cells.cast(),
+            len: cells.len(),
+        }
+    }
+}
+
+/// The most seats a plane's queue holds: past it a growth is refused, so the ring's sums stay in a
+/// word.
+pub const MOST_SEATS: usize = 1 << 31;
+
+/// [`MOST_SEATS`] as the queue counts.
+const MOST_SEATS_HELD: u32 = 1 << 31;
+
+/// The order's flags and its count of the histories being read, in one word: the flags in its top
+/// bits, the count below them. Beside the ring's three counts it fills the word the pointer's
+/// alignment leaves, so the order is its counts and no padding.
+#[derive(Clone, Copy)]
+struct Marks(u32);
+
+impl Marks {
+    /// A change may be held untold since the owner of the places last found none.
+    const OWED: u32 = 1 << 31;
+    /// A hand-out tells the watchers now: the one authority that takes the changes out
+    /// ([`FacePlane::hand_out`]).
+    const TELLING: u32 = 1 << 30;
+    /// The ring's cells are the heap's, which the order lets go of; lent ones are the owner's.
+    const OF_HEAP: u32 = 1 << 29;
+    /// The bits of the count of the histories being read ([`FacePlane::begin_history`]); a count
+    /// at its most stays there, as the count of a word did at the word's.
+    const HISTORIES: u32 = Self::OF_HEAP - 1;
+
+    fn has(self, mark: u32) -> bool {
+        self.0 & mark != 0
+    }
+
+    fn set(&mut self, mark: u32, on: bool) {
+        if on {
+            self.0 |= mark;
+        } else {
+            self.0 &= !mark;
+        }
+    }
+
+    fn histories(self) -> u32 {
+        self.0 & Self::HISTORIES
+    }
+
+    fn begin_history(&mut self) {
+        if self.histories() < Self::HISTORIES {
+            // Below the count's most, so it stays in the count's bits.
+            self.0 = self.0.wrapping_add(1);
+        }
+    }
+
+    fn end_history(&mut self) {
+        if self.histories() > 0 {
+            // Above zero in the count's bits, so the marks above them are not touched.
+            self.0 = self.0.wrapping_sub(1);
+        }
+    }
+}
+
+/// The hand-out of the session's faces' changes: the seats of the changes held untold in the
+/// order they were held, the first at the front, round a ring of cells lent to the plane or, once
+/// the owner's cells grew past them, of the heap; whether a change is owed and whether one is being
+/// told; and how many were taken out.
+struct Order {
+    cells: NonNull<MaybeUninit<Seat>>,
+    len: u32,
+    front: u32,
+    held: u32,
+    marks: Marks,
+    /// How many changes were taken out to be told: the number the next one taken is told by.
+    taken: u64,
+}
+
+// SAFETY: the cells are the order's alone, lent to it or taken of the heap by it, and are reached
+// only through it, under the plane's lock.
+unsafe impl Send for Order {}
+
 impl Order {
-    /// The stamp of a change held now; a change is then owed to the watchers.
-    fn stamp(&mut self) -> u64 {
-        let at = self.next;
-        self.next = self.next.wrapping_add(1);
-        self.owed = true;
-        at
+    /// An order owing nothing, its ring in `cells`, of at most [`MOST_SEATS`] of them.
+    fn new(cells: SeatCells) -> Self {
+        Self {
+            cells: cells.at,
+            len: u32::try_from(cells.len).map_or(MOST_SEATS_HELD, |len| len.min(MOST_SEATS_HELD)),
+            front: 0,
+            held: 0,
+            marks: Marks(0),
+            taken: 0,
+        }
+    }
+
+    /// Hold a change of the cell `seat` names; the watchers are then owed it.
+    // Out of line: every arrival and departure of a face, a link or a member holds its change
+    // here, and the ring's push and the mark are one body for all of them rather than one in each.
+    #[inline(never)]
+    fn hold(&mut self, seat: Seat) {
+        self.push(seat);
+        self.marks.set(Marks::OWED, true);
+    }
+
+    /// Hold `seat` last. The ring holds a seat for each change of each cell, two at most a cell
+    /// ([`SEATS_PER_CELL`]), so it is never full: no change is refused or dropped here.
+    fn push(&mut self, seat: Seat) {
+        debug_assert!(
+            self.held < self.len,
+            "the queue is never full: two seats a cell bound the changes held"
+        );
+        let at = self.ahead(self.held);
+        // SAFETY: `at` is below the length of the cells, valid for writes of it.
+        unsafe {
+            self.cells
+                .as_ptr()
+                .add(at as usize)
+                .write(MaybeUninit::new(seat))
+        };
+        // Below the length before, so it does not wrap.
+        self.held = self.held.wrapping_add(1);
+    }
+
+    /// The cell `seats` past the front, round the ring: `seats` is at most the length.
+    fn ahead(&self, seats: u32) -> u32 {
+        // The front is below the length and `seats` at most it, and the length is at most
+        // `MOST_SEATS`, so the sum does not wrap, and is below twice the length.
+        let at = self.front.wrapping_add(seats);
+        if at >= self.len {
+            at.wrapping_sub(self.len)
+        } else {
+            at
+        }
+    }
+
+    /// The seat at the front, taken out.
+    fn pop(&mut self) -> Option<Seat> {
+        if self.held == 0 {
+            return None;
+        }
+        // SAFETY: the front cell holds the first seat held, which `push` wrote.
+        let seat = unsafe {
+            self.cells
+                .as_ptr()
+                .add(self.front as usize)
+                .read()
+                .assume_init()
+        };
+        self.front = self.ahead(1);
+        // Above zero, so it does not wrap.
+        self.held = self.held.wrapping_sub(1);
+        Some(seat)
+    }
+
+    /// Room for the changes of `cells` more cells of the owner's: cells of the heap as many as the
+    /// ring's and theirs, the seats held moved there in their order, and the cells it held let go
+    /// of where they are the heap's. `false`, the ring as it was, where the heap refuses them or
+    /// they would pass [`MOST_SEATS`].
+    fn room_for(&mut self, cells: usize) -> bool {
+        let Some(len) = cells
+            .checked_mul(SEATS_PER_CELL)
+            .and_then(|seats| seats.checked_add(self.len as usize))
+            .filter(|len| *len <= MOST_SEATS)
+            .and_then(|len| u32::try_from(len).ok())
+        else {
+            return false;
+        };
+        let mut moved: Vec<MaybeUninit<Seat>> = Vec::new();
+        if moved.try_reserve_exact(len as usize).is_err() {
+            return false;
+        }
+        for at in 0..self.held {
+            // SAFETY: each held seat lies in a cell `push` wrote, below the length.
+            moved.push(unsafe { self.cells.as_ptr().add(self.ahead(at) as usize).read() });
+        }
+        moved.resize(len as usize, MaybeUninit::uninit());
+        let moved = NonNull::from(Box::leak(moved.into_boxed_slice()));
+        self.let_go();
+        self.cells = moved.cast();
+        self.len = len;
+        self.front = 0;
+        self.marks.set(Marks::OF_HEAP, true);
+        true
+    }
+
+    /// Let go of the ring's cells where they are the heap's; lent ones are the owner's.
+    fn let_go(&mut self) {
+        if self.marks.has(Marks::OF_HEAP) {
+            self.marks.set(Marks::OF_HEAP, false);
+            let cells = core::ptr::slice_from_raw_parts_mut(self.cells.as_ptr(), self.len as usize);
+            // SAFETY: cells of the heap are the box `room_for` leaked, of this length, and the mark
+            // is taken off as they are let go of, so they are let go of once.
+            drop(unsafe { Box::from_raw(cells) });
+        }
+    }
+}
+
+// The cells of the heap go with the order, as its lock lets it go, so the plane's drop takes no
+// lock: one a fault left poisoned is let go of as any other.
+impl Drop for Order {
+    fn drop(&mut self) {
+        self.let_go();
     }
 }
 
 impl Pending for Order {
     fn is_pending(&self) -> bool {
-        self.owed
+        self.marks.has(Marks::OWED)
     }
 }
 
-/// The watchers of the session's faces and the order their changes are held untold in, each
+/// The watchers of the session's faces, the sinks of its own parts and the listeners `L` of its
+/// program, and the order the faces' changes are held untold in, the sinks and the order each
 /// under a lock of the engine's ([`LockFamily`]).
-pub struct FacePlane<K: LockFamily> {
+pub struct FacePlane<K: LockFamily, L: FaceListeners = ()> {
     watchers: K::Lock<Watchers>,
+    listeners: L,
     /// The order of the faces' changes, and whether one is owed, which every delivery reads with
     /// no lock taken: it looks for a change on each of its passes and almost never finds one.
     order: Queued<K, Order>,
 }
 
-impl<K: LockFamily> FacePlane<K> {
-    /// A plane made in `at` with its locks, watched by none and owing nothing.
+/// The place of a plane with the seats of its queue beside it, `SEATS` of them: the room an owner
+/// that fixes the cells of its faces reserves for its plane, made there as the plane is
+/// ([`Self::init_at`]). The seats are the plane's alone, lent to its queue.
+pub struct SeatedPlace<K: LockFamily, L: FaceListeners, const SEATS: usize> {
+    plane: MaybeUninit<FacePlane<K, L>>,
+    seats: [MaybeUninit<Seat>; SEATS],
+}
+
+impl<K: LockFamily, L: FaceListeners, const SEATS: usize> SeatedPlace<K, L, SEATS> {
+    /// The plane made in its place at `at` with its locks, watched by none and owing nothing, its
+    /// listeners bounded as `limits` say, its queue lent the seats beside it: where it lies.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped. The place is not moved, nor its seats reached but through the plane,
+    /// until the plane is dropped there.
+    pub unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits) -> NonNull<FacePlane<K, L>> {
+        let at = at.as_ptr();
+        // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract), so
+        // each field is too: the plane is written once in its own, and the seats, whole whatever
+        // their bytes, are lent to it alone for as long as it lives.
+        unsafe {
+            let seats = SeatCells::lent(NonNull::slice_from_raw_parts(
+                NonNull::new_unchecked(addr_of_mut!((*at).seats).cast::<MaybeUninit<Seat>>()),
+                SEATS,
+            ));
+            let plane = NonNull::new_unchecked(addr_of_mut!((*at).plane).cast::<FacePlane<K, L>>());
+            FacePlane::init_at(plane, limits, seats);
+            plane
+        }
+    }
+}
+
+impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
+    /// A plane made in `at` with its locks, watched by none and owing nothing, its listeners
+    /// bounded as `limits` say, the seats of the changes it holds kept in `seats`.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The plane is not moved from `at` until it is dropped there.
-    pub unsafe fn init_at(at: NonNull<Self>) {
+    pub unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits, seats: SeatCells) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
@@ -232,15 +530,12 @@ impl<K: LockFamily> FacePlane<K> {
                 NonNull::new_unchecked(addr_of_mut!((*at).watchers)),
                 |watchers| watchers.write(Self::no_watcher()),
             );
+            L::init_at(
+                NonNull::new_unchecked(addr_of_mut!((*at).listeners)),
+                limits,
+            );
             Queued::init_at(NonNull::new_unchecked(addr_of_mut!((*at).order)), |order| {
-                order.write(Order {
-                    next: 0,
-                    owed: false,
-                    telling: false,
-                    refused_held: 0,
-                    taken: 0,
-                    histories: 0,
-                })
+                order.write(Order::new(seats))
             });
         }
     }
@@ -248,10 +543,18 @@ impl<K: LockFamily> FacePlane<K> {
     /// A plane as [`Self::init_at`] makes it, built in the next span of `arena`, where it lies
     /// for as long as the owner handed back. Refused, as the arena refuses the span, past what is
     /// left.
-    pub fn place_in(arena: &mut Arena) -> Result<Placed<Self>, LendRefused> {
+    pub fn place_in(
+        arena: &mut Arena,
+        limits: &SessionLimits,
+        seats: SeatCells,
+    ) -> Result<Placed<Self>, LendRefused> {
         // SAFETY: `place_with` hands a place aligned for a plane and valid for writes of one,
         // where it stays, and `init_at` leaves a whole plane there.
-        unsafe { arena.place_with(|at: *mut Self| Self::init_at(NonNull::new_unchecked(at))) }
+        unsafe {
+            arena.place_with(|at: *mut Self| {
+                Self::init_at(NonNull::new_unchecked(at), limits, seats)
+            })
+        }
     }
 
     /// The watchers of a plane no one watches yet.
@@ -260,6 +563,11 @@ impl<K: LockFamily> FacePlane<K> {
             last: 0,
             sinks: ManuallyDrop::new(heapless::Vec::new()),
         }
+    }
+
+    /// The program's listeners, which a declare writes and an undeclare stops.
+    pub fn listeners(&self) -> &L {
+        &self.listeners
     }
 
     /// Tell `sink` each change of a face from now on, under the id that stops it: from 1, one
@@ -299,6 +607,7 @@ impl<K: LockFamily> FacePlane<K> {
     // Never inlined: the session's close and the plane's drop share the one body.
     #[inline(never)]
     pub fn close(&self) {
+        self.listeners.close();
         while let Some((_, sink)) = K::with(&self.watchers, |watchers| watchers.sinks.pop()) {
             drop(sink);
         }
@@ -306,20 +615,41 @@ impl<K: LockFamily> FacePlane<K> {
 
     /// Whether anything watches, which is whether a face's change is worth holding.
     pub fn watched(&self) -> bool {
-        K::with(&self.watchers, |watchers| !watchers.sinks.is_empty())
+        self.listeners.listening() || K::with(&self.watchers, |watchers| !watchers.sinks.is_empty())
     }
 
-    /// Hold untold in `place` that its face came, stamped next in the session's order. Called
-    /// under the lock the owner of the places changes them under, so the stamps are the order
-    /// the face table made the changes in.
-    pub fn came<T>(&self, place: &mut Untold<T>) {
-        self.order.with(|order| place.came(order.stamp()));
+    /// Hold untold in `place`, the cell `seat` names, that its face came, after every change held
+    /// before it. Called under the lock the owner of the places changes them under, which the
+    /// hand-out takes them out under, so the queue's order is the order the owner made them in.
+    pub fn came<T>(&self, place: &mut Untold<T>, seat: Seat) {
+        self.order.with(|order| {
+            place.came();
+            order.hold(seat);
+        });
     }
 
-    /// Hold untold in `place` that its face went, as `of`, stamped next in the session's order;
-    /// called as [`Self::came`] is.
-    pub fn went<T>(&self, place: &mut Untold<T>, of: T) {
-        self.order.with(|order| place.went(order.stamp(), of));
+    /// Hold untold in `place`, the cell `seat` names, that its face went, as `of`; called as
+    /// [`Self::came`] is.
+    pub fn went<T>(&self, place: &mut Untold<T>, of: T, seat: Seat) {
+        self.order.with(|order| {
+            place.went(of);
+            order.hold(seat);
+        });
+    }
+
+    /// The seat of the first change held untold, taken out of the queue: the owner takes the first
+    /// change of the cell it names, which is that change, as a cell's changes are held in its
+    /// order. Called under the owner's lock, by the `take` of [`Self::take_next`].
+    pub fn next_seat(&self) -> Option<Seat> {
+        self.order.with(|order| order.pop())
+    }
+
+    /// Room in the queue for the changes of `cells` more cells of the owner's, which grew past
+    /// the cells it was made for: [`SEATS_PER_CELL`] seats each, taken of the heap as the cells
+    /// grow, so a change held is never refused for room. `false`, nothing taken, where the heap
+    /// refuses them; the owner then makes none of those cells.
+    pub fn room_for(&self, cells: usize) -> bool {
+        self.order.with(|order| order.room_for(cells))
     }
 
     /// Whether a change may be held untold since the owner of the places last found none, read
@@ -328,24 +658,9 @@ impl<K: LockFamily> FacePlane<K> {
         self.order.is_pending()
     }
 
-    /// A face that came was refused for want of a place, and without the places held for
-    /// departures untold there was one: counted apart from a refusal of a table its standing
-    /// faces fill, so what a slow watcher costs reads here. A place whose departure is untold is
-    /// given to no face, and no place is kept in reserve for one beside the bound.
-    pub fn refused_for_untold(&self) {
-        self.order
-            .with(|order| order.refused_held = order.refused_held.saturating_add(1));
-    }
-
-    /// How many faces were refused for the places departures untold held
-    /// ([`Self::refused_for_untold`]).
-    pub fn refusals_held(&self) -> u64 {
-        self.order.with(|order| order.refused_held)
-    }
-
-    /// Take out, under the owner's lock, the next change the owner's `take` finds (the change of
-    /// the lowest stamp the places hold, its row numbered by its stamp and handed with the texts it
-    /// names), for the hand-out to tell after the lock.
+    /// Take out, under the owner's lock, the next change the owner's `take` finds (the first a
+    /// place holds, its row handed with its ends written), numbered here by the count of the changes
+    /// taken before it, for the hand-out to tell after the lock.
     /// While a history is read ([`Self::begin_history`]) nothing is taken and the plane stays
     /// owing, so the state a history reads is the one the changes taken so far announced; the
     /// history's end hands out what is owed. A change taken counts in what a history starts after
@@ -358,28 +673,31 @@ impl<K: LockFamily> FacePlane<K> {
         if self.paused() {
             return None;
         }
-        let change = take();
-        self.order.with(|order| match &change {
-            Some((_, told)) => order.taken = told.at.wrapping_add(1),
-            None => order.owed = false,
+        let mut change = take();
+        self.order.with(|order| match &mut change {
+            Some((_, told)) => {
+                told.at = order.taken;
+                order.taken = order.taken.wrapping_add(1);
+            }
+            None => order.marks.set(Marks::OWED, false),
         });
         change
     }
 
     /// Whether a history is being read, which the hand-out waits for.
     fn paused(&self) -> bool {
-        self.order.with(|order| order.histories > 0)
+        self.order.with(|order| order.marks.histories() > 0)
     }
 
     /// Begin a history of the faces, under the owner's lock, in the span that registers the
-    /// listener it is read for: the changes stamped below the answer were taken out, so the
+    /// listener it is read for: the changes numbered below the answer were taken out, so the
     /// history is the state they announced ([`Untold::announced`]), and the listener is to be told
-    /// each change stamped at or past it. Until [`Self::end_history`] the hand-out takes nothing, so
+    /// each change numbered at or past it. Until [`Self::end_history`] the hand-out takes nothing, so
     /// that state holds while the history is read with no lock held; the faces go on changing,
     /// and their changes are held in their places meanwhile.
     pub fn begin_history(&self) -> u64 {
         self.order.with(|order| {
-            order.histories = order.histories.saturating_add(1);
+            order.marks.begin_history();
             order.taken
         })
     }
@@ -387,14 +705,13 @@ impl<K: LockFamily> FacePlane<K> {
     /// End a history begun with [`Self::begin_history`]; the caller hands out what is owed after,
     /// as a step does.
     pub fn end_history(&self) {
-        self.order
-            .with(|order| order.histories = order.histories.saturating_sub(1));
+        self.order.with(|order| order.marks.end_history());
     }
 
     /// Hand out the changes the owner of the places takes out with `take` (through
     /// [`Self::take_next`], under the owner's lock), telling each to the watchers in the order
     /// taken: whether any was told. The plane's hand-out is one at a time, so the watchers hear
-    /// the changes in the order they were stamped whichever thread delivers: a call that finds a
+    /// the changes in the order they were taken whichever thread delivers: a call that finds a
     /// hand-out under way tells nothing and leaves what is owed to it, and the hand-out under way
     /// looks again once it lets go, so a change held while it told is not left owed with no
     /// hand-out to tell it. While a history is read it hands nothing out and leaves what is owed
@@ -417,7 +734,8 @@ impl<K: LockFamily> FacePlane<K> {
     /// the face of `row` came or went, as `kind` says, by the change's number. Each watcher is
     /// taken out of the lock alone and called with no lock held, so a sink that stops a watcher,
     /// its own or a later one, finds the plane free, and the watchers after it are still told; the
-    /// list is not copied for the change.
+    /// list is not copied for the change. The program's listeners are told after the sinks, in the
+    /// order of their own.
     pub fn tell(&self, kind: FaceEventKind, row: &NumberedRow) {
         let last = K::with(&self.watchers, |watchers| watchers.last);
         let mut after = 0;
@@ -425,6 +743,7 @@ impl<K: LockFamily> FacePlane<K> {
             sink.tell(kind, row);
             after = id;
         }
+        self.listeners.tell(kind, row);
     }
 
     /// The first watcher whose id is past `after` and not past `last`, with its id.
@@ -439,7 +758,7 @@ impl<K: LockFamily> FacePlane<K> {
     }
 }
 
-impl<K: LockFamily> Drop for FacePlane<K> {
+impl<K: LockFamily, L: FaceListeners> Drop for FacePlane<K, L> {
     fn drop(&mut self) {
         self.close();
     }
@@ -447,14 +766,16 @@ impl<K: LockFamily> Drop for FacePlane<K> {
 
 /// The hand-out of a plane's changes, claimed by one caller at a time and let go of as it drops,
 /// so a watcher that unwinds lets it go too.
-struct Telling<'a, K: LockFamily>(&'a FacePlane<K>);
+struct Telling<'a, K: LockFamily, L: FaceListeners>(&'a FacePlane<K, L>);
 
-impl<'a, K: LockFamily> Telling<'a, K> {
+impl<'a, K: LockFamily, L: FaceListeners> Telling<'a, K, L> {
     /// The hand-out of `plane`, `None` while another caller holds it.
-    fn claim(plane: &'a FacePlane<K>) -> Option<Self> {
-        let claimed = plane
-            .order
-            .with(|order| !core::mem::replace(&mut order.telling, true));
+    fn claim(plane: &'a FacePlane<K, L>) -> Option<Self> {
+        let claimed = plane.order.with(|order| {
+            let free = !order.marks.has(Marks::TELLING);
+            order.marks.set(Marks::TELLING, true);
+            free
+        });
         // Made only when claimed: a guard made and dropped for a refused claim would let go of the
         // hand-out its holder still tells under.
         if claimed {
@@ -465,9 +786,11 @@ impl<'a, K: LockFamily> Telling<'a, K> {
     }
 }
 
-impl<K: LockFamily> Drop for Telling<'_, K> {
+impl<K: LockFamily, L: FaceListeners> Drop for Telling<'_, K, L> {
     fn drop(&mut self) {
-        self.0.order.with(|order| order.telling = false);
+        self.0
+            .order
+            .with(|order| order.marks.set(Marks::TELLING, false));
     }
 }
 
@@ -481,15 +804,14 @@ pub trait FaceReports {
     /// Whether anything watches now.
     fn watched(&self) -> bool;
 
-    /// Hold untold in `place` that its face came.
-    fn came<T>(&self, place: &mut Untold<T>);
+    /// Hold untold in `place`, the cell `seat` names, that its face came.
+    fn came<T>(&self, place: &mut Untold<T>, seat: Seat);
 
-    /// Hold untold in `place` that its face went, as `of`.
-    fn went<T>(&self, place: &mut Untold<T>, of: T);
+    /// Hold untold in `place`, the cell `seat` names, that its face went, as `of`.
+    fn went<T>(&self, place: &mut Untold<T>, of: T, seat: Seat);
 
-    /// Count a face refused for the places departures untold held
-    /// ([`FacePlane::refused_for_untold`]).
-    fn refused_for_untold(&self);
+    /// Room for the changes of `cells` more cells ([`FacePlane::room_for`]).
+    fn room_for(&self, cells: usize) -> bool;
 }
 
 impl FaceReports for () {
@@ -501,32 +823,35 @@ impl FaceReports for () {
     }
 
     #[inline]
-    fn came<T>(&self, _place: &mut Untold<T>) {}
+    fn came<T>(&self, _place: &mut Untold<T>, _seat: Seat) {}
 
     #[inline]
-    fn went<T>(&self, _place: &mut Untold<T>, _of: T) {}
+    fn went<T>(&self, _place: &mut Untold<T>, _of: T, _seat: Seat) {}
 
+    /// Nothing is held, so nothing wants room.
     #[inline]
-    fn refused_for_untold(&self) {}
+    fn room_for(&self, _cells: usize) -> bool {
+        true
+    }
 }
 
-impl<K: LockFamily> FaceReports for FacePlane<K> {
+impl<K: LockFamily, L: FaceListeners> FaceReports for FacePlane<K, L> {
     const WATCHES: bool = true;
 
     fn watched(&self) -> bool {
         FacePlane::watched(self)
     }
 
-    fn came<T>(&self, place: &mut Untold<T>) {
-        FacePlane::came(self, place);
+    fn came<T>(&self, place: &mut Untold<T>, seat: Seat) {
+        FacePlane::came(self, place, seat);
     }
 
-    fn went<T>(&self, place: &mut Untold<T>, of: T) {
-        FacePlane::went(self, place, of);
+    fn went<T>(&self, place: &mut Untold<T>, of: T, seat: Seat) {
+        FacePlane::went(self, place, of, seat);
     }
 
-    fn refused_for_untold(&self) {
-        FacePlane::refused_for_untold(self);
+    fn room_for(&self, cells: usize) -> bool {
+        FacePlane::room_for(self, cells)
     }
 }
 
@@ -537,16 +862,16 @@ impl<T: FaceReports> FaceReports for Arc<T> {
         T::watched(self)
     }
 
-    fn came<U>(&self, place: &mut Untold<U>) {
-        T::came(self, place);
+    fn came<U>(&self, place: &mut Untold<U>, seat: Seat) {
+        T::came(self, place, seat);
     }
 
-    fn went<U>(&self, place: &mut Untold<U>, of: U) {
-        T::went(self, place, of);
+    fn went<U>(&self, place: &mut Untold<U>, of: U, seat: Seat) {
+        T::went(self, place, of, seat);
     }
 
-    fn refused_for_untold(&self) {
-        T::refused_for_untold(self);
+    fn room_for(&self, cells: usize) -> bool {
+        T::room_for(self, cells)
     }
 }
 
@@ -558,16 +883,16 @@ impl<T: FaceReports> FaceReports for crate::placed::Placed<T> {
         T::watched(self)
     }
 
-    fn came<U>(&self, place: &mut Untold<U>) {
-        T::came(self, place);
+    fn came<U>(&self, place: &mut Untold<U>, seat: Seat) {
+        T::came(self, place, seat);
     }
 
-    fn went<U>(&self, place: &mut Untold<U>, of: U) {
-        T::went(self, place, of);
+    fn went<U>(&self, place: &mut Untold<U>, of: U, seat: Seat) {
+        T::went(self, place, of, seat);
     }
 
-    fn refused_for_untold(&self) {
-        T::refused_for_untold(self);
+    fn room_for(&self, cells: usize) -> bool {
+        T::room_for(self, cells)
     }
 }
 
@@ -597,30 +922,31 @@ impl MemberTold for MemberChanges {
 }
 
 impl MemberChanges {
-    /// The member that came, `facts`, its arrival held untold, stamped by `reports`. The row
-    /// was given to it free: a row that keeps a member is given to none.
-    pub fn came(&self, facts: PeerFacts, reports: &impl FaceReports) {
+    /// The member that came, `facts`, its arrival held untold by `reports` as a change of the
+    /// cell `seat` names, the row's. The row was given to it free: a row that keeps a member is
+    /// given to none.
+    pub fn came(&self, facts: PeerFacts, reports: &impl FaceReports, seat: Seat) {
         self.facts.set(Some(facts));
         let mut untold = Untold::new();
-        reports.came(&mut untold);
+        reports.came(&mut untold, seat);
         self.untold.set(untold);
     }
 
-    /// The member the row keeps went, its departure held untold, stamped by `reports`; a row that
-    /// keeps none, or one whose departure is untold already, is left as it is, so a member goes
-    /// once.
-    pub fn went(&self, reports: &impl FaceReports) {
+    /// The member the row keeps went, its departure held untold by `reports` as a change of the
+    /// cell `seat` names; a row that keeps none, or one whose departure is untold already, is left
+    /// as it is, so a member goes once.
+    pub fn went(&self, reports: &impl FaceReports, seat: Seat) {
         let mut untold = self.untold.get();
         if self.facts.get().is_none() || untold.owes_departure() {
             return;
         }
-        reports.went(&mut untold, ());
+        reports.went(&mut untold, (), seat);
         self.untold.set(untold);
     }
 
-    /// The stamp of the first change the row holds untold.
-    pub fn first(&self) -> Option<u64> {
-        self.untold.get().first()
+    /// Whether the row holds a change untold.
+    pub fn holds_untold(&self) -> bool {
+        !self.untold.get().is_empty()
     }
 
     /// Take the first change the row holds untold, with the facts of its member: a member that
@@ -659,8 +985,91 @@ mod tests {
 
     /// A plane made in a box of its own.
     fn plane<K: LockFamily>() -> alloc::boxed::Box<FacePlane<K>> {
+        plane_of()
+    }
+
+    /// The cells a test's plane holds changes of at most.
+    const CELLS: usize = 4;
+
+    /// [`plane`], holding the listeners `L`, with room on the heap for [`CELLS`] cells.
+    fn plane_of<K: LockFamily, L: FaceListeners>() -> alloc::boxed::Box<FacePlane<K, L>> {
         // SAFETY: the box's place is valid for writes of the plane, which stays there.
-        crate::plane_lock::boxed_at(|at| unsafe { FacePlane::init_at(at) })
+        let plane = crate::plane_lock::boxed_at(|at| unsafe {
+            FacePlane::init_at(at, &SessionLimits::BUILD, SeatCells::none())
+        });
+        assert!(
+            plane.room_for(CELLS),
+            "the heap has room for a test's cells"
+        );
+        plane
+    }
+
+    /// A plane whose queue lies in `cells`, which outlive it.
+    fn plane_in(cells: &mut [MaybeUninit<Seat>]) -> alloc::boxed::Box<FacePlane<StdLocks>> {
+        // SAFETY: the box's place is valid for writes of the plane, which stays there; the cells
+        // are the caller's, reached through the plane alone, and outlive it.
+        crate::plane_lock::boxed_at(|at| unsafe {
+            FacePlane::init_at(
+                at,
+                &SessionLimits::BUILD,
+                SeatCells::lent(NonNull::from(cells)),
+            )
+        })
+    }
+
+    /// The cell of the place at `at` of a test's places.
+    fn seat(at: usize) -> Seat {
+        Seat::new(u32::try_from(at).unwrap())
+    }
+
+    /// A program's listeners that count what the plane asks of them.
+    #[derive(Default)]
+    struct CountedListeners {
+        listening: core::sync::atomic::AtomicBool,
+        told: Mutex<Vec<(FaceEventKind, u64)>>,
+        closes: AtomicUsize,
+    }
+
+    impl FaceListeners for CountedListeners {
+        unsafe fn init_at(at: NonNull<Self>, _: &SessionLimits) {
+            // SAFETY: `at` is valid for writes of the listeners (the caller's contract).
+            unsafe { at.as_ptr().write(Self::default()) };
+        }
+
+        fn listening(&self) -> bool {
+            self.listening.load(Ordering::Relaxed)
+        }
+
+        fn tell(&self, kind: FaceEventKind, row: &NumberedRow) {
+            self.told.lock().unwrap().push((kind, row.at));
+        }
+
+        fn close(&self) {
+            self.listening.store(false, Ordering::Relaxed);
+            self.closes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The plane watches while its program's listeners listen, tells them each change by its
+    /// number with no sink beside them, and closes them with itself. CONTROL: a plane whose
+    /// listeners listen to nothing is not watched. Turned red by a plane that reads its sinks alone
+    /// for whether it is watched, tells the sinks alone, or leaves the listeners at its close.
+    #[test]
+    fn a_programs_listeners_are_told_and_closed_with_the_plane() {
+        let plane = plane_of::<StdLocks, CountedListeners>();
+        assert!(!plane.watched(), "CONTROL: nothing listens");
+        plane.listeners().listening.store(true, Ordering::Relaxed);
+        assert!(plane.watched(), "a listener alone makes the plane watched");
+        let mut told = numbered(1);
+        told.at = 7;
+        plane.tell(FaceEventKind::Down, &told);
+        assert_eq!(
+            *plane.listeners().told.lock().unwrap(),
+            [(FaceEventKind::Down, 7)]
+        );
+        plane.close();
+        assert_eq!(plane.listeners().closes.load(Ordering::Relaxed), 1);
+        assert!(!plane.watched(), "the close stopped the listeners");
     }
 
     fn member(zid: u8) -> PeerFacts {
@@ -681,22 +1090,28 @@ mod tests {
     fn a_members_row_keeps_its_facts_until_its_departure_is_told() {
         let plane = plane::<StdLocks>();
         let row = MemberChanges::EMPTY;
-        row.went(&*plane);
+        row.went(&*plane, seat(0));
         assert!(
-            !row.holds() && row.first().is_none(),
+            !row.holds() && !row.holds_untold(),
             "no member, no departure"
         );
-        row.came(member(1), &*plane);
-        assert!(row.holds() && row.first().is_some());
+        assert_eq!(plane.next_seat(), None, "and no seat held for it");
+        row.came(member(1), &*plane, seat(0));
+        assert!(row.holds() && row.holds_untold());
         assert_eq!(row.announced(), None, "an arrival untold announces nothing");
         assert_eq!(
             row.take_first(),
             Some((UntoldChange::Came(None), member(1)))
         );
         assert_eq!(row.announced(), Some(member(1)));
-        row.went(&*plane);
-        row.went(&*plane);
+        row.went(&*plane, seat(0));
+        row.went(&*plane, seat(0));
         assert!(row.holds(), "a departure untold keeps the row");
+        let seats = core::iter::from_fn(|| plane.next_seat()).count();
+        assert_eq!(
+            seats, 2,
+            "a seat for the arrival and one for the one departure"
+        );
         assert_eq!(row.announced(), Some(member(1)));
         assert_eq!(row.take_first(), Some((UntoldChange::Went(()), member(1))));
         assert!(!row.holds() && row.take_first().is_none() && row.announced().is_none());
@@ -709,20 +1124,19 @@ mod tests {
     fn a_member_that_came_and_went_untold_is_told_both_in_order() {
         let plane = plane::<StdLocks>();
         let row = MemberChanges::EMPTY;
-        row.came(member(2), &*plane);
-        let came = row.first();
-        row.went(&*plane);
-        assert_eq!(row.first(), came, "the arrival is first");
+        row.came(member(2), &*plane, seat(0));
+        row.went(&*plane, seat(0));
         assert_eq!(
             row.take_first(),
-            Some((UntoldChange::Came(Some(())), member(2)))
+            Some((UntoldChange::Came(Some(())), member(2))),
+            "the arrival is first"
         );
-        assert!(row.holds());
-        assert!(row
-            .first()
-            .is_some_and(|went| came.is_some_and(|came| came < went)));
+        assert!(
+            row.holds() && row.holds_untold(),
+            "the departure is still untold"
+        );
         assert_eq!(row.take_first(), Some((UntoldChange::Went(()), member(2))));
-        assert!(!row.holds());
+        assert!(!row.holds() && !row.holds_untold());
     }
 
     fn row(zid: u8) -> FaceLinkRow {
@@ -768,22 +1182,18 @@ mod tests {
         })
     }
 
-    /// The places a test holds, each a face's of the zid it is named by: the owner's walk, which
-    /// takes out the change of the lowest stamp, as an engine's hand-out does.
-    fn take_next(places: &mut [(u8, Untold<u8>)]) -> Option<(FaceEventKind, u8)> {
-        take_stamped(places).map(|(_, kind, zid)| (kind, zid))
-    }
-
-    /// [`take_next`]'s change with its stamp, as an engine hands it to the plane.
-    fn take_stamped(places: &mut [(u8, Untold<u8>)]) -> Option<(u64, FaceEventKind, u8)> {
-        let (zid, place) = places
-            .iter_mut()
-            .filter(|(_, place)| place.first().is_some())
-            .min_by_key(|(_, place)| place.first())?;
-        let at = place.first()?;
+    /// The places a test holds, each a face's of the zid it is named by, each the cell of its
+    /// index: the owner's take, which takes the first change of the cell at the front of the
+    /// plane's queue, as an engine's hand-out does.
+    fn take_next<K: LockFamily>(
+        plane: &FacePlane<K>,
+        places: &mut [(u8, Untold<u8>)],
+    ) -> Option<(FaceEventKind, u8)> {
+        let at = usize::try_from(plane.next_seat()?.number()).ok()?;
+        let (zid, place) = places.get_mut(at)?;
         Some(match place.take_first()? {
-            UntoldChange::Came(of) => (at, FaceEventKind::Up, of.unwrap_or(*zid)),
-            UntoldChange::Went(of) => (at, FaceEventKind::Down, of),
+            UntoldChange::Came(of) => (FaceEventKind::Up, of.unwrap_or(*zid)),
+            UntoldChange::Went(of) => (FaceEventKind::Down, of),
         })
     }
 
@@ -795,16 +1205,16 @@ mod tests {
     fn a_place_tells_its_arrival_and_departure_in_order_and_of_the_face_they_were() {
         let plane = plane::<StdLocks>();
         let mut place = Untold::<u8>::new();
-        assert!(place.is_empty() && place.first().is_none());
-        plane.came(&mut place);
-        plane.went(&mut place, 1_u8);
+        assert!(place.is_empty());
+        plane.came(&mut place, seat(0));
+        plane.went(&mut place, 1_u8, seat(0));
         assert!(place.owes_departure());
         assert_eq!(place.take_first(), Some(UntoldChange::Came(Some(1))));
         assert_eq!(place.take_first(), Some(UntoldChange::Went(1)));
         assert!(place.take_first().is_none() && place.is_empty());
 
-        plane.came(&mut place);
-        assert_eq!(place.first(), Some(2), "stamped after the first face's two");
+        plane.came(&mut place, seat(0));
+        assert!(!place.is_empty(), "the next face's arrival is held");
         assert_eq!(
             place.take_first(),
             Some(UntoldChange::Came(None)),
@@ -822,9 +1232,9 @@ mod tests {
     fn an_arrival_beside_a_departure_untold_is_a_fault() {
         let plane = plane::<StdLocks>();
         let mut place = Untold::<u8>::new();
-        plane.came(&mut place);
-        plane.went(&mut place, 1_u8);
-        plane.came(&mut place);
+        plane.came(&mut place, seat(0));
+        plane.went(&mut place, 1_u8, seat(0));
+        plane.came(&mut place, seat(0));
     }
 
     /// A place holds one departure untold: a second is a fault of the owner of the places, as a
@@ -835,25 +1245,28 @@ mod tests {
     fn a_second_departure_untold_is_a_fault() {
         let plane = plane::<StdLocks>();
         let mut place = Untold::<u8>::new();
-        plane.went(&mut place, 1_u8);
-        plane.went(&mut place, 2_u8);
+        plane.went(&mut place, 1_u8, seat(0));
+        plane.went(&mut place, 2_u8, seat(0));
     }
 
-    /// Changes of several places are taken out in the order they were held, whichever place holds
-    /// them, so the watchers are told them in the order the face table made them. Turned red by a
-    /// plane that stamps each place apart (every place's first change `0`), which tells by place.
+    /// Every change several places hold is taken out once, in the order the places' changes were
+    /// held, whichever place holds each: a place's departure held after another place's change is
+    /// told after it. Turned red by a take that tells a place's changes together (its departure
+    /// passing a change of another place held before it), or by a change told twice or not at all.
     #[test]
-    fn the_changes_of_several_places_are_told_in_the_order_they_were_held() {
+    fn every_change_is_told_once_in_the_order_it_was_held() {
         let plane = plane::<StdLocks>();
-        let mut places = [(1_u8, Untold::new()), (2_u8, Untold::new())];
-        plane.came(&mut places[1].1);
-        plane.came(&mut places[0].1);
-        plane.went(&mut places[1].1, 2);
-        plane.went(&mut places[0].1, 1);
-        let mut told = Vec::new();
-        while let Some(change) = take_next(&mut places) {
-            told.push(change);
-        }
+        let mut places = [
+            (1_u8, Untold::new()),
+            (2_u8, Untold::new()),
+            (3_u8, Untold::new()),
+        ];
+        plane.came(&mut places[1].1, seat(1));
+        plane.came(&mut places[0].1, seat(0));
+        plane.went(&mut places[1].1, 2, seat(1));
+        plane.went(&mut places[0].1, 1, seat(0));
+        plane.went(&mut places[2].1, 3, seat(2));
+        let told: Vec<_> = core::iter::from_fn(|| take_next(&plane, &mut places)).collect();
         assert_eq!(
             told,
             [
@@ -861,8 +1274,146 @@ mod tests {
                 (FaceEventKind::Up, 1),
                 (FaceEventKind::Down, 2),
                 (FaceEventKind::Down, 1),
+                (FaceEventKind::Down, 3),
             ]
         );
+        assert!(places.iter().all(|(_, place)| place.is_empty()));
+    }
+
+    /// A queue of two seats a cell holds every change its cells can hold at once, filled to its
+    /// last seat, and tells them in the order held. CONTROL: the queue is lent no seat past two a
+    /// cell. Turned red by a queue that takes a seat of a cell for more than one of its changes
+    /// (the fill comes short) or that loses its order as its seats wrap.
+    #[test]
+    fn a_queue_of_two_seats_a_cell_holds_each_cells_arrival_and_departure() {
+        let mut cells = [MaybeUninit::<Seat>::uninit(); SEATS_PER_CELL * 3];
+        assert_eq!(cells.len(), 6, "CONTROL: two seats for each of three cells");
+        let plane = plane_in(&mut cells);
+        let mut places = [
+            (1_u8, Untold::new()),
+            (2_u8, Untold::new()),
+            (3_u8, Untold::new()),
+        ];
+        for at in [2, 0, 1] {
+            plane.came(&mut places[at].1, seat(at));
+        }
+        for at in [0, 2, 1] {
+            let zid = places[at].0;
+            plane.went(&mut places[at].1, zid, seat(at));
+        }
+        let told: Vec<_> = core::iter::from_fn(|| take_next(&plane, &mut places)).collect();
+        assert_eq!(
+            told,
+            [
+                (FaceEventKind::Up, 3),
+                (FaceEventKind::Up, 1),
+                (FaceEventKind::Up, 2),
+                (FaceEventKind::Down, 1),
+                (FaceEventKind::Down, 3),
+                (FaceEventKind::Down, 2),
+            ]
+        );
+        // The seats wrap: each cell's next face is held again in the seats just let go of.
+        plane.came(&mut places[1].1, seat(1));
+        plane.came(&mut places[0].1, seat(0));
+        assert_eq!(
+            core::iter::from_fn(|| take_next(&plane, &mut places)).collect::<Vec<_>>(),
+            [(FaceEventKind::Up, 2), (FaceEventKind::Up, 1)]
+        );
+        drop(plane);
+    }
+
+    /// A change past two seats a cell finds the queue full, which the bound makes a fault of the
+    /// owner of the places and not a case to answer: one cell lent two seats takes a change of a
+    /// second cell beside its own two. Turned red by a queue that takes a change past its seats.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "the queue is never full")]
+    fn a_change_past_two_seats_a_cell_is_a_fault() {
+        let mut cells = [MaybeUninit::<Seat>::uninit(); SEATS_PER_CELL];
+        // SAFETY: the cells outlive the queue, which alone reaches them. The queue is driven
+        // with no plane's lock held, so its fault unwinds through no lock.
+        let mut queue = Order::new(unsafe { SeatCells::lent(NonNull::from(&mut cells[..])) });
+        queue.push(seat(0));
+        queue.push(seat(0));
+        queue.push(seat(1));
+    }
+
+    /// The queue grows by two seats for each cell its owner adds, the seats it holds moved into
+    /// the cells of the heap in their order, though they wrapped in the lent ones; the heap's cells
+    /// go with the plane. Turned red by a growth that moves the seats from the front of the lent
+    /// cells rather than from the queue's front (the order comes back rotated), or that leaves the
+    /// queue as long as it was (the change after it is a fault).
+    #[test]
+    fn a_queue_grown_for_more_cells_keeps_its_order() {
+        let mut cells = [MaybeUninit::<Seat>::uninit(); SEATS_PER_CELL];
+        let plane = plane_in(&mut cells);
+        let mut places = [
+            (1_u8, Untold::new()),
+            (2_u8, Untold::new()),
+            (3_u8, Untold::new()),
+            (4_u8, Untold::new()),
+        ];
+        plane.came(&mut places[0].1, seat(0));
+        plane.came(&mut places[1].1, seat(1));
+        assert_eq!(take_next(&plane, &mut places), Some((FaceEventKind::Up, 1)));
+        plane.came(&mut places[2].1, seat(2));
+        assert!(plane.room_for(1), "the heap has room for one cell more");
+        plane.came(&mut places[3].1, seat(3));
+        let told: Vec<_> = core::iter::from_fn(|| take_next(&plane, &mut places)).collect();
+        assert_eq!(
+            told,
+            [
+                (FaceEventKind::Up, 2),
+                (FaceEventKind::Up, 3),
+                (FaceEventKind::Up, 4),
+            ]
+        );
+        drop(plane);
+    }
+
+    /// The order is its pointer, the ring's three counts, the word of its marks and its count of
+    /// the changes taken, and no word of padding: four words of 64 bits at most on a target of
+    /// either width, as the order of the stamps took. Turned red by a mark given a byte of its own
+    /// beside the counts, a ring kept in a type of its own (each pads to a word more), or a count
+    /// beside them that nothing reads.
+    #[test]
+    fn an_order_takes_its_counts_and_no_padding() {
+        assert!(
+            core::mem::size_of::<Order>() <= 4 * core::mem::size_of::<u64>(),
+            "the order is {} bytes",
+            core::mem::size_of::<Order>()
+        );
+    }
+
+    /// The marks and the count of histories share a word apart: a mark set or taken off leaves
+    /// the count, and a count at its most or at zero stays there and leaves the marks. Turned red
+    /// by a count that carries into a mark or borrows from one.
+    #[test]
+    fn the_marks_and_the_count_of_histories_keep_apart() {
+        let mut marks = Marks(0);
+        marks.set(Marks::OWED, true);
+        marks.set(Marks::OF_HEAP, true);
+        marks.end_history();
+        assert_eq!(marks.histories(), 0, "a count at zero stays there");
+        assert!(marks.has(Marks::OWED) && marks.has(Marks::OF_HEAP));
+        assert!(!marks.has(Marks::TELLING));
+        marks.begin_history();
+        marks.begin_history();
+        marks.set(Marks::TELLING, true);
+        marks.set(Marks::OWED, false);
+        assert_eq!(marks.histories(), 2, "the marks leave the count");
+        assert!(!marks.has(Marks::OWED) && marks.has(Marks::TELLING));
+        let mut most = Marks(Marks::HISTORIES | Marks::TELLING);
+        most.begin_history();
+        assert_eq!(
+            most.histories(),
+            Marks::HISTORIES,
+            "a count at its most stays there"
+        );
+        assert!(most.has(Marks::TELLING) && !most.has(Marks::OF_HEAP));
+        most.end_history();
+        assert_eq!(most.histories(), Marks::HISTORIES - 1);
     }
 
     /// The changes a test's places hold, taken out as an engine's hand-out takes them: the plane
@@ -875,9 +1426,8 @@ mod tests {
     ) -> impl FnMut() -> Option<(FaceEventKind, NumberedRow)> + 'a {
         move || {
             plane.take_next(|| {
-                take_stamped(&mut *places.lock().unwrap()).map(|(at, kind, zid)| {
-                    (kind, NumberedRow::new(at, row(zid), LinkTexts::none()))
-                })
+                take_next(plane, &mut *places.lock().unwrap())
+                    .map(|(kind, zid)| (kind, NumberedRow::new(0, row(zid), LinkTexts::none())))
             })
         }
     }
@@ -891,13 +1441,13 @@ mod tests {
         let plane = plane::<StdLocks>();
         let mut place = Untold::<u8>::new();
         assert_eq!(place.announced(), Announced::AsItStands);
-        plane.came(&mut place);
+        plane.came(&mut place, seat(0));
         assert_eq!(
             place.announced(),
             Announced::Absent,
             "an arrival untold was not announced"
         );
-        plane.went(&mut place, 1);
+        plane.went(&mut place, 1, seat(0));
         assert_eq!(
             place.announced(),
             Announced::Absent,
@@ -924,10 +1474,10 @@ mod tests {
         let places: HeldPlaces = Arc::new(Mutex::new([(1, Untold::new()), (2, Untold::new())]));
         let told = Arc::new(AtomicUsize::new(0));
         plane.watch(counting(&told)).unwrap();
-        plane.came(&mut places.lock().unwrap()[0].1);
+        plane.came(&mut places.lock().unwrap()[0].1, seat(0));
         assert!(plane.hand_out(take_from(&plane, &places)));
         assert_eq!(plane.begin_history(), 1, "after the one change taken");
-        plane.came(&mut places.lock().unwrap()[1].1);
+        plane.came(&mut places.lock().unwrap()[1].1, seat(1));
         assert!(
             !plane.hand_out(take_from(&plane, &places)),
             "nothing is handed out while a history is read"
@@ -947,7 +1497,7 @@ mod tests {
 
     /// A hand-out asked while one is under way (another thread's delivery, here a watcher's own
     /// call) tells nothing, and the one under way tells the change held meanwhile after the one it
-    /// was telling, so the watchers hear every change once, in the order stamped, each by its
+    /// was telling, so the watchers hear every change once, in the order taken, each by its
     /// number. Turned red by a hand-out that does not claim the plane (the inner call tells the
     /// second change inside the first's call), by one that lets go without looking again (the
     /// second change is left owed), or by a row told with another number than its change's.
@@ -967,12 +1517,12 @@ mod tests {
             .watch(shared_sink(move |kind, told| {
                 into.lock().unwrap().push((kind, told.row.zid[0], told.at));
                 if told.row.zid[0] == 1 {
-                    by.came(&mut at.lock().unwrap()[1].1);
+                    by.came(&mut at.lock().unwrap()[1].1, seat(1));
                     *inner.lock().unwrap() = Some(by.hand_out(take_from(&by, &at)));
                 }
             }))
             .unwrap();
-        plane.came(&mut places.lock().unwrap()[0].1);
+        plane.came(&mut places.lock().unwrap()[0].1, seat(0));
         assert!(plane.hand_out(take_from(&plane, &places)));
         assert_eq!(
             *beside.lock().unwrap(),
@@ -992,7 +1542,7 @@ mod tests {
     /// call beside it is refused too, and the holder tells the change held meanwhile after its
     /// own. The CONTROL is the first call beside it, refused as ever. Turned red by a refused claim
     /// that lets go of the holder's hand-out (the second call then tells inside the first's
-    /// change, out of the order stamped).
+    /// change, out of the order taken).
     #[test]
     fn a_refused_claim_leaves_the_hand_out_with_its_holder() {
         let plane = Arc::<FacePlane<StdLocks>>::from(plane::<StdLocks>());
@@ -1009,7 +1559,7 @@ mod tests {
             .watch(shared_sink(move |_, told| {
                 into.lock().unwrap().push(told.row.zid[0]);
                 if told.row.zid[0] == 1 {
-                    by.came(&mut at.lock().unwrap()[1].1);
+                    by.came(&mut at.lock().unwrap()[1].1, seat(1));
                     for _ in 0..2 {
                         let handed = by.hand_out(take_from(&by, &at));
                         inner.lock().unwrap().push(handed);
@@ -1017,7 +1567,7 @@ mod tests {
                 }
             }))
             .unwrap();
-        plane.came(&mut places.lock().unwrap()[0].1);
+        plane.came(&mut places.lock().unwrap()[0].1, seat(0));
         assert!(plane.hand_out(take_from(&plane, &places)));
         assert!(
             !beside.lock().unwrap()[0],
@@ -1033,18 +1583,6 @@ mod tests {
             [1, 2],
             "each change after the one before"
         );
-    }
-
-    /// A face refused for the places departures untold held is counted by the plane, from none.
-    /// Turned red by a plane that counts no such refusal, or one made with a count.
-    #[test]
-    fn a_face_refused_for_untold_departures_is_counted() {
-        let plane = plane::<StdLocks>();
-        assert_eq!(plane.refusals_held(), 0, "a plane is made with none");
-        plane.refused_for_untold();
-        plane.refused_for_untold();
-        assert_eq!(plane.refusals_held(), 2);
-        assert!(!plane.owed(), "a refusal is no change of a face");
     }
 
     /// Watchers are numbered from 1, each stopped by its own id once; the plane is watched while
@@ -1188,7 +1726,7 @@ mod tests {
             "no lock for no change"
         );
         let mut place = Untold::<u8>::new();
-        plane.came(&mut place);
+        plane.came(&mut place, seat(0));
         assert!(plane.owed(), "a change held is owed");
         assert!(place.take_first().is_some());
         assert!(plane.take_next(|| None).is_none());
@@ -1284,13 +1822,20 @@ mod tests {
                 bytes,
             )
         };
-        let plane = FacePlane::<StdLocks>::place_in(&mut arena).unwrap();
+        let plane =
+            FacePlane::<StdLocks>::place_in(&mut arena, &SessionLimits::BUILD, SeatCells::none())
+                .unwrap();
         assert!(!plane.watched() && !plane.owed());
         let told = Arc::default();
         plane.watch(counting(&told)).unwrap();
         plane.tell(FaceEventKind::Up, &numbered(1));
         assert_eq!(told.load(Ordering::Relaxed), 1);
-        assert!(FacePlane::<StdLocks>::place_in(&mut arena).is_err());
+        assert!(FacePlane::<StdLocks>::place_in(
+            &mut arena,
+            &SessionLimits::BUILD,
+            SeatCells::none()
+        )
+        .is_err());
         drop(plane);
         drop(memory);
     }
@@ -1306,13 +1851,13 @@ mod tests {
         assert_eq!(watches, [false, true]);
         assert!(!FaceReports::watched(&()));
         let mut place = Untold::<u8>::new();
-        FaceReports::came(&(), &mut place);
+        FaceReports::came(&(), &mut place, seat(0));
         assert!(place.is_empty(), "nothing is held for nobody");
         let plane = Arc::<FacePlane<StdLocks>>::from(plane::<StdLocks>());
         let told = Arc::new(AtomicUsize::new(0));
         plane.watch(counting(&told)).unwrap();
         assert!(FaceReports::watched(&plane));
-        FaceReports::went(&plane, &mut place, 3);
+        FaceReports::went(&plane, &mut place, 3, seat(0));
         assert!(plane.owed());
         assert_eq!(place.take_first(), Some(UntoldChange::Went(3)));
     }

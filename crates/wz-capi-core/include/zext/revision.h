@@ -23,8 +23,7 @@
 /* The retired capability ids, each with the revision that retired it:
  *   15  advanced-miss-self-retract, revision 52
  *   79  tx-probe, revision 18
- *   83  tx-stream-owed, revision 18
- *   155  window-joins, revision 114 */
+ *   83  tx-stream-owed, revision 18 */
 
 /* The id of each capability not retired, the one zext_capability_present
  * takes (zext/version.h). */
@@ -179,6 +178,7 @@
 #define ZEXT_CAP_GROUP_TX_COALESCE ((zext_capability_t)152)
 #define ZEXT_CAP_COMMIT_ROWS ((zext_capability_t)153)
 #define ZEXT_CAP_PUSH_RUNS ((zext_capability_t)154)
+#define ZEXT_CAP_WINDOW_JOINS ((zext_capability_t)155)
 #define ZEXT_CAP_READER_NEVER_WAITS ((zext_capability_t)156)
 #define ZEXT_CAP_LINK_TIMES ((zext_capability_t)157)
 #define ZEXT_CAP_PUBLICATION_REACHED_TARGETS ((zext_capability_t)158)
@@ -201,5 +201,6 @@
 #define ZEXT_CAP_GET_LEGS_BY_FACE ((zext_capability_t)175)
 #define ZEXT_CAP_DECLARATION_SYNC_LOSE_LINK ((zext_capability_t)176)
 #define ZEXT_CAP_KEYEXPR_DECLARE_ON_INTEREST ((zext_capability_t)177)
+#define ZEXT_CAP_KEEP_ALIVE_AFTER_SEND ((zext_capability_t)178)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */

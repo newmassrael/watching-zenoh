@@ -339,7 +339,6 @@ impl Pair {
             acceptor_link,
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
                 .expect("the heap has room"),
-            CoopTime::new(&runtime),
             config(SessionRole::Acceptor),
         )
         .expect("the heap has room");
@@ -361,7 +360,6 @@ impl Pair {
             initiator_link,
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
                 .expect("the heap has room"),
-            CoopTime::new(&runtime),
             config(SessionRole::Initiator),
         )
         .expect("the heap has room");

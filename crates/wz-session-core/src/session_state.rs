@@ -21,7 +21,7 @@ use core::cell::Cell;
 
 use crate::bounded::Storage;
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-use crate::face_plane::{FaceReports, Untold};
+use crate::face_plane::{FaceReports, Seat, Untold};
 use crate::replay_pacing::ReplayPacing;
 use crate::rising_count::RisingCount;
 use crate::session_tables::{KeyForm, KeyexprRef, Retraction, RowCallbacks, SessionTables};
@@ -175,23 +175,17 @@ where
         <P::Watchers as FaceReports>::WATCHES && self.watchers.watched()
     }
 
-    /// Hold untold in `place`, a place of the session's faces, that its face came, to be told to
-    /// the watchers of the faces with the session's other deliveries ([`Self::faces_watched`]
-    /// says whether there is anyone to tell).
-    pub fn note_came<T>(&self, place: &mut Untold<T>) {
-        self.watchers.came(place);
+    /// Hold untold in `place`, the place of the session's faces `seat` names, that its face came,
+    /// to be told to the watchers of the faces with the session's other deliveries
+    /// ([`Self::faces_watched`] says whether there is anyone to tell).
+    pub fn note_came<T>(&self, place: &mut Untold<T>, seat: Seat) {
+        self.watchers.came(place, seat);
     }
 
     /// Hold untold in `place` that its face went, as `of`, as [`Self::note_came`] holds an
     /// arrival.
-    pub fn note_went<T>(&self, place: &mut Untold<T>, of: T) {
-        self.watchers.went(place, of);
-    }
-
-    /// Count a face refused for want of a place that a departure untold held
-    /// ([`crate::face_plane::FacePlane::refused_for_untold`]).
-    pub fn note_refused_for_untold(&self) {
-        self.watchers.refused_for_untold();
+    pub fn note_went<T>(&self, place: &mut Untold<T>, of: T, seat: Seat) {
+        self.watchers.went(place, of, seat);
     }
 }
 
@@ -381,9 +375,16 @@ mod tests {
     impl Default for WatchedPlane {
         fn default() -> Self {
             // SAFETY: the box's place is valid for writes of the plane, which stays there.
-            Self(crate::plane_lock::boxed_at(|at| unsafe {
-                crate::face_plane::FacePlane::init_at(at)
-            }))
+            let plane = crate::plane_lock::boxed_at(|at| unsafe {
+                crate::face_plane::FacePlane::init_at(
+                    at,
+                    &crate::limits::SessionLimits::BUILD,
+                    crate::face_plane::SeatCells::none(),
+                )
+            });
+            // The one place a test of the state holds a change of.
+            assert!(plane.room_for(1), "the heap has room for a test's place");
+            Self(plane)
         }
     }
 
@@ -404,16 +405,16 @@ mod tests {
             self.0.watched()
         }
 
-        fn came<T>(&self, place: &mut crate::face_plane::Untold<T>) {
-            self.0.came(place);
+        fn came<T>(&self, place: &mut crate::face_plane::Untold<T>, seat: Seat) {
+            self.0.came(place, seat);
         }
 
-        fn went<T>(&self, place: &mut crate::face_plane::Untold<T>, of: T) {
-            self.0.went(place, of);
+        fn went<T>(&self, place: &mut crate::face_plane::Untold<T>, of: T, seat: Seat) {
+            self.0.went(place, of, seat);
         }
 
-        fn refused_for_untold(&self) {
-            self.0.refused_for_untold();
+        fn room_for(&self, cells: usize) -> bool {
+            self.0.room_for(cells)
         }
     }
 
@@ -710,7 +711,7 @@ mod tests {
         let state = new_state::<Unwatched>();
         assert!(!state.faces_watched(), "no row is read for nobody");
         let mut place = Untold::<u8>::new();
-        state.note_came(&mut place);
+        state.note_came(&mut place, Seat::new(0));
         assert!(place.is_empty());
     }
 
@@ -731,7 +732,7 @@ mod tests {
         assert!(watched.is_ok(), "a plane with room takes the watch");
         assert!(state.faces_watched());
         let mut place = Untold::<u8>::new();
-        state.note_went(&mut place, 7);
+        state.note_went(&mut place, 7, Seat::new(0));
         assert!(state.watchers.owed());
         assert_eq!(
             place.take_first(),

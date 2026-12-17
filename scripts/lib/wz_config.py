@@ -31,9 +31,9 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
     --emit rust-feature-bits      print crates/wz-session-core/src/feature_bits_generated.rs
     --emit rust-conformance-items print crates/wz-conformance-build/src/items_generated.rs, the
                                   questions a build script answers for its conformance digest
-    --emit statement-vectors      print crates/wz-conformance-build/statement_vectors.json, builds
-                                  and the statement digest of each, which the build script's test
-                                  must reproduce
+    --emit statement-vectors      print the builds and the statement digest of each, which the
+                                  build script's test runs this for and must reproduce; written
+                                  into no file (docs/design/generated-output-at-build.md)
     --emit defconfig:ORIGINAL     print configs/<ORIGINAL>_defconfig, an upstream original's own
                                   default build in wz's switches (zenoh, zenoh-c, zenoh-pico)
     --emit image-kconfig:IMAGE    print the axes of a declared image as Kconfig choices
@@ -372,9 +372,6 @@ RUST_FEATURE_BITS = ROOT / "crates" / "wz-session-core" / "src" / "feature_bits_
 # What a build script reads to state its build (decision C15): the questions of a conformance
 # statement and where each answer is found, for `wz-conformance-build`.
 RUST_CONFORMANCE_ITEMS = ROOT / "crates" / "wz-conformance-build" / "src" / "items_generated.rs"
-# Builds and their statement digests, which the build script's test must reproduce: the two
-# writers of the digest held to each other over the declaration's whole domain.
-STATEMENT_VECTORS = ROOT / "crates" / "wz-conformance-build" / "statement_vectors.json"
 CAPS_RS =ROOT / "crates" / "wz-session-core" / "src" / "caps.rs"
 # The configuration-aware derivation's own spelling of the vocabulary and of `[os] always`
 # (docs/target-build-contract.md T9), held to this declaration by `--check`.
@@ -3858,8 +3855,9 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
     the value its own build gives the policy, one of the policy's values; zenoh-pico's the
     `default`, which is the core's default (zenoh-pico's is stated in every policy,
-    `pico_statement_findings`), and zenoh's or zenoh-c's not the `default`; `on` of a carried
-    policy only for an original whose ABI the capability reaches (`cap_abis`, each capability's
+    `pico_statement_findings`), and zenoh's or zenoh-c's not the `default`; a value of a carried
+    policy other than its first, which a build without the capability runs (`built_default`),
+    only for an original whose ABI the capability reaches (`cap_abis`, each capability's
     `abis`)."""
     if ORIGINAL_DEFAULT_KEY not in pol:
         return []
@@ -3883,9 +3881,9 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
             out.append(f"{where}: zenoh-pico's value is {value!r} and its `default` "
                        f"{pol.get('default')!r}; the default is zenoh-pico's own value, and an "
                        "original that runs another states it here")
-        elif ("capability" in pol and value == "on"
+        elif ("capability" in pol and value != values[0]
               and BASE_ABI[original] not in cap_abis.get(pol["capability"], [])):
-            out.append(f"{where}: {original}'s value is on, and capability "
+            out.append(f"{where}: {original}'s value is {value}, and capability "
                        f"{pol['capability']!r} does not reach its ABI ({BASE_ABI[original]})")
     return out
 
@@ -7290,12 +7288,11 @@ def statement_vectors(decl: dict) -> list[dict]:
 
 
 def emit_statement_vectors(decl: dict) -> str:
-    """`statement_vectors` as the JSON file the build script's test reads: one vector a line, so
-    a change of the declaration reads as the lines it moves."""
+    """`statement_vectors` as the JSON the build script's test reads from `--emit`: one vector a
+    line, so a difference reads as the lines it moves."""
     head = {
-        "generated": "GENERATED from deploy/wz-config.toml by scripts/lib/wz_config.py --emit "
-                     "statement-vectors. Do not edit: `wz_config.py --check` fails when this file "
-                     "is stale.",
+        "generated": "Printed from deploy/wz-config.toml by scripts/lib/wz_config.py --emit "
+                     "statement-vectors, for the test that runs it; written into no file.",
         "about": "Builds of the C ABI crates and the conformance digest wz_config.py states for "
                  "each, from the configuration each was built with. wz-conformance-build's test "
                  "computes each from the same features and environment and must give the same.",
@@ -9129,7 +9126,14 @@ GENERATED = {
     "config-schema": (CONFIG_SCHEMA, emit_config_schema),
     "rust-feature-bits": (RUST_FEATURE_BITS, emit_rust_feature_bits),
     "rust-conformance-items": (RUST_CONFORMANCE_ITEMS, emit_rust_conformance_items),
-    "statement-vectors": (STATEMENT_VECTORS, emit_statement_vectors),
+}
+
+# What `--emit` prints and nothing writes: an output whose one reader makes it when it runs, so
+# that no tree holds a copy two branches could meet in (docs/design/generated-output-at-build.md).
+# The statement vectors are the test of wz-conformance-build's oracle, a function of the whole
+# declaration that every change of it moves on every line.
+EMITTED = {
+    "statement-vectors": emit_statement_vectors,
 }
 
 
@@ -13187,6 +13191,20 @@ Close early.
                        "eager-flush", {**off_eager, ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "off",
                                                                            "zenoh-c": "on"}},
                        {"a": ["core", "pico"]})))
+    # A choice's value past its first is run only by a build with the capability, as `on` is.
+    carried_choice = {"kind": "choice", "choices": ["every", "asked"], "default": "every",
+                      "capability": "a"}
+    expect("a carried choice's value past its first is an original's own only where its "
+           "capability reaches that original's ABI",
+           original_default_problems(
+               "demand", {**carried_choice, ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "every",
+                                                                   "zenoh": "asked"}},
+               {"a": ["core", "pico"]}) == []
+           and any("zenoh-c's value is asked, and capability 'a' does not reach its ABI (c)" in p
+                   for p in original_default_problems(
+                       "demand", {**carried_choice, ORIGINAL_DEFAULT_KEY: {"zenoh-pico": "every",
+                                                                           "zenoh-c": "asked"}},
+                       {"a": ["core", "pico"]})))
     orust = emit_rust_policies(odecl)
     brust = emit_rust_policies(bdecl)
     expect("the originals are one enum, and each policy's own value in an original's build is a row "
@@ -14214,8 +14232,10 @@ Close early.
     except ValueError as exc:
         core_word_refused = "neither `0` nor `1`" in str(exc)
     expect("a core's statement in no word of it is refused", core_word_refused)
-    expect("the declaration's zenoh preset opens upstream's own batch, read from its configuration",
-           zenoh_build_defaults(load_decl()["limits"]) == {"PICO_UNICAST_BATCH_BYTES": 65535})
+    expect("the declaration's zenoh preset opens upstream's own batch and waits upstream's own "
+           "interest timeout, each read from its configuration",
+           zenoh_build_defaults(load_decl()["limits"])
+           == {"DECLARATION_SYNC_FINAL_TIMEOUT_MS": 10000, "PICO_UNICAST_BATCH_BYTES": 65535})
     # A zenoh preset raises a bound upstream zenoh has none of, in a zenoh preset's build alone.
     raised = SAMPLE.replace(none_block, none_block + '\n[limit.zenoh_preset]\nvalue = 9\n'
                             'reason = "Nine hold what upstream holds."\n')
@@ -16315,6 +16335,11 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            [mode()[0], mode("--check", "--write")[0], mode("--engine", "coop")[0], mode("--check", "x")[0],
             mode("--emit", "no-such-file")[0], mode("--build-cargo-args")[0],
             mode("--resolve-build", "no-such-abi")[0]] == [2] * 7)
+    # Red if an output only printed is written into the tree again, or `--emit` no longer prints it.
+    expect("an output `--emit` prints for its reader is written by no `--write`, and is printed",
+           not set(EMITTED) & set(generated_files(decl))
+           and mode("--emit", "statement-vectors") == (0, emit_statement_vectors(decl))
+           and mode("--emit", "statement-vectors", "x")[0] == 2)
     # Red if the check does not see a package fixture that drifted from the declaration, or the
     # write does not make the corpus current.
     import tempfile
@@ -16375,8 +16400,13 @@ def main() -> int:
     elif args.write:
         return usage() if w else cmd_write()
     elif args.emit:
+        if len(w) != 1:
+            return usage()
+        if w[0] in EMITTED:
+            sys.stdout.write(EMITTED[w[0]](load_decl()))
+            return 0
         files = generated_files(load_decl())
-        if len(w) != 1 or w[0] not in files:
+        if w[0] not in files:
             return usage()
         sys.stdout.write(files[w[0]][1])
         return 0

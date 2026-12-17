@@ -1519,7 +1519,7 @@ mod tests {
                     }
                 }
             });
-            link.close_lingering();
+            link.close(wz_session_core::link::CloseWait::PeerEnd);
             let took = started.elapsed();
             assert_eq!(link.lost(), Some(LostCause::PeerClosed), "the peer ended");
             drop(link);

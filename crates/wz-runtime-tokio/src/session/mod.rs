@@ -1626,7 +1626,7 @@ where
             let due = holds
                 .lock()
                 .ok()
-                .and_then(|mut holds| holds.end_arrival(WIRE_QUERIES, rid));
+                .and_then(|mut holds| holds.release(WIRE_QUERIES, rid));
             if let Some(qos) = due {
                 send(rid, qos);
             }
@@ -6984,7 +6984,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                         wz_session_core::request_build::build_request_query(rid, key)
                     } else {
                         wz_session_core::request_build::build_request_query_with_meta(
-                            rid, key, &meta,
+                            rid,
+                            key,
+                            &meta,
+                            wz_session_core::policy::QueryForm::of(self.policy()),
                         )
                     }
                 })
@@ -10018,9 +10021,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 /*keyexpr_mapping_id=*/ 0,
                 Some(&keyexpr_string),
                 || {
-                    wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                    wz_session_core::interest_build::build_interest_asked(
                         interest_id,
-                        history,
+                        wz_session_core::session_actions::InterestAsk::tokens(history, true),
+                        self.actions().interest_form(),
                         /*keyexpr_mapping_id=*/ 0,
                         Some(&keyexpr_string),
                     )
@@ -10211,9 +10215,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 mapping_id,
                 inline_suffix,
                 || {
-                    wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                    wz_session_core::interest_build::build_interest_asked(
                         interest_id,
-                        history,
+                        wz_session_core::session_actions::InterestAsk::tokens(history, true),
+                        self.actions().interest_form(),
                         mapping_id,
                         inline_suffix,
                     )
@@ -10356,9 +10361,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     mapping_id,
                     suffix,
                     || {
-                        wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                        wz_session_core::interest_build::build_interest_asked(
                             interest_id,
-                            history,
+                            wz_session_core::session_actions::InterestAsk::tokens(history, true),
+                            self.actions().interest_form(),
                             mapping_id,
                             suffix,
                         )

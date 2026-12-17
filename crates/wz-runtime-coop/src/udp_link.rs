@@ -341,6 +341,24 @@ pub trait DatagramSocket: Sized {
         None
     }
 
+    /// How long, in milliseconds, until the socket is to be read whatever input comes: when a
+    /// layer of its own keeps a timer that no datagram wakes its owner for (a DTLS port's
+    /// handshakes under way, each sending its lost flight again once its timer falls due), `None`
+    /// for a socket with none. A read that follows runs what came due; the port over the socket
+    /// bounds its owner's wait by it (`LinkListener::step_due_ms`). The provided answer is none.
+    #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        None
+    }
+
+    /// The link over `peer` that this socket's port handed up is gone: a socket that keeps a
+    /// session of each peer (a DTLS port) tells the peer the session's end and frees its place,
+    /// so a peer whose link closed holds none. The provided answer keeps nothing to free.
+    #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
+    fn forget_peer(&self, peer: SocketAddr) {
+        let _ = peer;
+    }
+
     /// Whether a datagram for this socket's link was taken off the stack already, by another
     /// reader of a socket the link shares (a listener's, `PortPeer`), and waits to be read: the
     /// link's owner then steps it at once, where a wait on the stack would not end for it. The
@@ -1305,6 +1323,13 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
         self.socket.input_wait()
     }
 
+    /// When the socket's own layer is next to be read whatever input comes
+    /// ([`DatagramSocket::step_due_ms`]).
+    #[cfg(feature = "dtls")]
+    pub(crate) fn step_due_ms(&self) -> Option<u64> {
+        self.socket.step_due_ms()
+    }
+
     /// Whether a source whose `InitSyn` opened a link may wait for the listener to take it: told
     /// as a read sorts one, whichever read, and cleared by a take that finds none
     /// ([`Self::take_fresh`]).
@@ -1496,6 +1521,8 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// `peer`'s link is gone: what was taken for it goes, and its next `InitSyn` opens a link.
     fn forget(&self, peer: SocketAddr) {
         self.try_with_book(|book| book.rows.forget(self.id, peer));
+        #[cfg(feature = "dtls")]
+        self.socket.forget_peer(peer);
     }
 }
 

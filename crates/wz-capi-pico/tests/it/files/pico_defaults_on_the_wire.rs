@@ -290,8 +290,9 @@ unsafe extern "C" fn no_sample(
 /// tokens and the key expressions on its key in the sender's mapping (options K 0x01, T 0x08,
 /// R 0x10, M 0x40, and N 0x20 where the key has a rest:
 /// `commons/zenoh-protocol/src/network/interest.rs` @
-/// `const NAMED: InterestOptions = InterestOptions::options(1 << 5);`), in the future mode with
-/// its QoS (header 0xd9, as upstream's `ext_qos: interest::ext::QoSType::INTEREST,`). A key that
+/// `const NAMED: InterestOptions = InterestOptions::options(1 << 5);`), in the future mode (header
+/// 0x59), with the QoS extension only where the build's `liveliness-interest-qos` is `carry`
+/// (header 0xd9, as upstream's `ext_qos: interest::ext::QoSType::INTEREST,`). A key that
 /// opens wild has no prefix to declare and goes whole under both. A build whose
 /// `liveliness-interest-keyexprs` is `omit` leaves K out of the Interest and nothing else, the
 /// key named as the build's `entity-key-declaration` names it. Turned red by
@@ -474,7 +475,8 @@ fn entities_told(mut dialler: z_owned_config_t) -> Vec<String> {
 #[cfg(feature = "liveliness")]
 fn entities_want(keys: wz_session_core::policy::EntityKeyDeclaration) -> Vec<String> {
     use wz_session_core::policy::{
-        EntityKeyDeclaration, LivelinessInterestKeyexprs, Original, SessionPolicy,
+        EntityKeyDeclaration, LivelinessInterestKeyexprs, LivelinessInterestQos, Original,
+        SessionPolicy,
     };
 
     let asked = match SessionPolicy::of_original(Original::ZenohPico).liveliness_interest_keyexprs()
@@ -482,7 +484,12 @@ fn entities_want(keys: wz_session_core::policy::EntityKeyDeclaration) -> Vec<Str
         LivelinessInterestKeyexprs::Ask => 0x01,
         LivelinessInterestKeyexprs::Omit => 0x00,
     };
-    let interest = |options: u8, key: &str| format!("interest 0xd9 {:#04x} {key}", options | asked);
+    let header = match SessionPolicy::of_original(Original::ZenohPico).liveliness_interest_qos() {
+        LivelinessInterestQos::Omit => 0x59u8,
+        LivelinessInterestQos::Carry => 0xd9,
+    };
+    let interest =
+        |options: u8, key: &str| format!("interest {header:#04x} {:#04x} {key}", options | asked);
     match keys {
         EntityKeyDeclaration::ZenohPico => [
             "keyexpr demo/ek/sub",

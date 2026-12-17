@@ -157,13 +157,15 @@ macro_rules! view_chain_headers {
     };
 }
 
-/// Decodes `frame` with `$decode`, asserts every byte was consumed, and
-/// returns the value.
+/// Reads `frame` as `$view` reads it for an observer, which the decoder here is too,
+/// asserts every byte was consumed, and returns the value.
 macro_rules! read_whole {
-    ($decode:expr, $frame:expr) => {{
+    ($view:ident, $frame:expr) => {{
         let frame: &[u8] = $frame;
         let mut cursor = SceCursor::new(frame);
-        let value = $decode(&mut cursor).expect("the document reads the frame");
+        let value = cursor
+            .read_frame(|reader| $view::read_with(reader, &mut wz_codecs::Observer))
+            .expect("the document reads the frame");
         assert_eq!(cursor.remaining(), 0, "the document read the frame whole");
         value
     }};
@@ -195,7 +197,7 @@ fn assert_chain_read_alike<C: ChainHeaders + ?Sized>(mid: u8, chain: &C, view_he
 /// The decoder here and the view of `transport_init` read `wire` alike, and
 /// the view writes it back unchanged.
 fn assert_init_read_alike(wire: &[u8]) {
-    let view = read_whole!(TransportInitView::decode, wire);
+    let view = read_whole!(TransportInitView, wire);
     assert_eq!(view.encode_to_vec(), wire, "the view writes the frame back");
     match parse_inbound(wire) {
         Ok(InboundFrame::Init {
@@ -222,7 +224,7 @@ fn assert_init_read_alike(wire: &[u8]) {
 /// lease over in milliseconds, so the view's wire value is projected the same
 /// way before the two are compared.
 fn assert_open_read_alike(wire: &[u8]) {
-    let view = read_whole!(TransportOpenView::decode, wire);
+    let view = read_whole!(TransportOpenView, wire);
     assert_eq!(view.encode_to_vec(), wire, "the view writes the frame back");
     match parse_inbound(wire) {
         Ok(InboundFrame::Open {
@@ -263,7 +265,7 @@ fn assert_open_read_alike(wire: &[u8]) {
 
 /// [`assert_init_read_alike`] for `transport_close`.
 fn assert_close_read_alike(wire: &[u8]) {
-    let view = read_whole!(TransportCloseView::decode, wire);
+    let view = read_whole!(TransportCloseView, wire);
     assert_eq!(view.encode_to_vec(), wire, "the view writes the frame back");
     match parse_inbound(wire) {
         Ok(InboundFrame::Close {
@@ -288,7 +290,7 @@ fn assert_close_read_alike(wire: &[u8]) {
 
 /// [`assert_init_read_alike`] for `transport_keep_alive`.
 fn assert_keep_alive_read_alike(wire: &[u8]) {
-    let view = read_whole!(TransportKeepAliveView::decode, wire);
+    let view = read_whole!(TransportKeepAliveView, wire);
     assert_eq!(view.encode_to_vec(), wire, "the view writes the frame back");
     match parse_inbound(wire) {
         Ok(InboundFrame::KeepAlive {
@@ -311,7 +313,7 @@ fn assert_keep_alive_read_alike(wire: &[u8]) {
 /// projects onto upstream's 16 bits, the encoding, the body by that encoding,
 /// and the chain read between the id and the body.
 fn assert_oam_read_alike(wire: &[u8]) {
-    let view = read_whole!(TransportOamView::decode, wire);
+    let view = read_whole!(TransportOamView, wire);
     assert_eq!(view.encode_to_vec(), wire, "the view writes the frame back");
     let (view_value, view_body) = match &view.body {
         TransportOamViewVariant::CodecZenohExtUnit(_) => (0, Vec::new()),
@@ -355,7 +357,7 @@ fn every_upstream_oam_is_read_alike_here_and_by_the_document() {
 #[test]
 fn an_oam_of_the_reserved_encoding_is_refused_here_and_read_by_the_view() {
     let wire = [0x60, 0x01];
-    let view = read_whole!(TransportOamView::decode, &wire);
+    let view = read_whole!(TransportOamView, &wire);
     assert_eq!(view.enc(), 3);
     assert!(matches!(view.body, TransportOamViewVariant::Default { .. }));
     assert!(matches!(
@@ -550,7 +552,7 @@ fn a_chain_of_any_length_is_read_here_as_the_view_reads_it() {
     for entries in [1, 8, 9, 40] {
         let wire = keep_alive_with(entries, 0x0C);
         assert_keep_alive_read_alike(&wire);
-        let view = read_whole!(TransportKeepAliveView::decode, &wire);
+        let view = read_whole!(TransportKeepAliveView, &wire);
         assert_eq!(view_chain_headers!(view).len(), entries);
     }
 

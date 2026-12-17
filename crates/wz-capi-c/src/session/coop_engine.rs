@@ -964,7 +964,7 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
                 // A session that is gone answers nothing.
                 if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
                     let faces = engine.face_snapshots();
-                    let _ = engine.answer_query(row, query.keyexpr, &mut |out| {
+                    let _ = wz_capi_port::answer_query(&*engine, row, query.keyexpr, &mut |out| {
                         admin.answer(&faces, query.keyexpr, advertised, out);
                     });
                 }

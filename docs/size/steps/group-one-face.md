@@ -266,7 +266,7 @@ part estimated from the bodies it is folded into.
 | G0-e a group's join placed as a link's | `GroupPump::seat`, `GroupRow::place`, the `LendTx` call of `group_last`, the group arms of `Session::look` (`group_after`, `group_last`) | 2,561 / 1,526 / 3,217, and the arms inlined in the look | the join's send part placed by the look's one placing of a link (`owe_placing`, `begin_handshake`) | -1,500 to -2,500 |
 | G0-f a group's step the walk's | `Session::group_step` (`step_group`, `answer_owed` inlined), `GroupStep::stop`, `GroupPlace::stop`, `perform_link_duties`'s group copy | 4,806 / 4,626 / 6,375 (`ship`'s `GroupStep::read_one` apart, which stays) | the group's pump stepped by `Session::walk` as a face's receive (`face_read::walk::FaceRx` over `GroupStep`), its wait in the receive a face's wait; a `FaceRx`, not a `HandedRx`, as its read stops inside a datagram the socket keeps (`ReadOne::Kept`), which `take_held` states | -2,000 to -3,000 |
 | G0-g the member table as the face's peers (GKN-5 (a)) | `MulticastDispatcher`'s `find_by_src`, `depart`, `session_duties`, `peer_zid`, `PeerSlot::leave` as named bodies | 1,087 / 1,316 / 1,070 | one body of the member's peer row | -600 to -1,100 |
-| G0-o the group's open one body, read by line against zenoh-pico's `_z_listen_udp_multicast`, `_z_open_udp_multicast`, `_z_multicast_transport_create` and `_z_multicast_open_peer` (4,510 B with their small bodies, section 1.1) | the open's bodies of section 1.2 (`TransportState::open_group`, `Session::settle_groups`, `GroupFaces::join_group`, `parse_group_locator`, the socket's `drop_sent_by` and `leaving_by`, ...) | 12,582 in the cell | one open of the group's transport and socket, its endpoint read as a link's | -4,000 to -6,600 |
+| G0-o the group's open one body, read by line against zenoh-pico's `_z_listen_udp_multicast`, `_z_open_udp_multicast`, `_z_multicast_transport_create` and `_z_multicast_open_peer` (4,510 B with their small bodies, section 1.1; read by line in section 2.4) | the open's bodies of section 1.2 (`TransportState::open_group`, `Session::settle_groups`, `GroupFaces::join_group`, `parse_group_locator`, the socket's `drop_sent_by` and `leaving_by`, ...) | 12,582 in the cell | one open of the group's transport and socket, its endpoint read as a link's | -5,200 to -6,950 |
 
 Sum of the estimates of G0-d to G0-g: `api` -4,100 to -7,400; G0-L is estimated by its own
 design. Kept: `join_group` (the group's join, zenoh-pico's `_z_multicast_transport_create`), the
@@ -309,6 +309,69 @@ The MCU images build neither `wz-capi-coop` nor its engine: their group is
 `wz-session-core` the MCU images link (G0-f's `GroupStep`, G0-g's dispatcher) is read on them.
 `nostd` builds no group (236 B: `opened_group`, `is_group_endpoint`) and must read 0.
 
+### 2.4 G0-o, read by line against zenoh-pico's open
+
+Read from the size ledger's explanation of `pico-api-coop-nostd` of 2026-12-17 (zenoh-pico at
+`6a881c21dad1`): each zenoh-pico body as written, each wz body by the functions its DWARF frames
+say are inlined into it, the bytes those frames give each. The frames of a body also hold bytes the
+ledger files under another family, so a body's parts can sum above its row in section 1.2. Read
+again by the same frames when the step starts, since G0-e and G0-f move `settle_groups` and
+`join_group` first.
+
+zenoh-pico opens a group in four bodies and reads the endpoint's text with the locator parser
+every link uses (`_z_endpoint_from_string`, outside the cell):
+
+| zenoh-pico | B | what it does, by line |
+|---|---:|---|
+| `_z_listen_udp_multicast` | 1,454 | `__get_ip_from_iface` inlined (`getifaddrs`, the named interface's first address of the family); the receive socket: `SO_RCVTIMEO`, `SO_REUSEADDR`, `SO_REUSEPORT`, a bind on the family's wildcard at the group's port, `IP_ADD_MEMBERSHIP` or `IPV6_JOIN_GROUP` on that interface, then each group of `join` split on `\|`; the socket closed on any refusal |
+| `_z_open_udp_multicast` | 575 | the send socket: the interface's address again, `SO_RCVTIMEO`, a bind on that address at port 0, `getsockname`, `IP_MULTICAST_IF` or `IPV6_MULTICAST_IF`; the local endpoint kept, by which the read drops what this member sent |
+| `_z_multicast_transport_create` | 593 | the transport: its send function, the batch state, two mutexes, the write and read buffers of the batch size, the SN resolution and initial SNs, the empty peer list, the lease, the link |
+| `_z_multicast_open_peer` | 438 | the first JOIN: a random initial SN, the JOIN made and sent on the link |
+| `_z_new_link_udp_multicast` | 337 | the link's capabilities and MTU, the group's address read from the locator, its functions |
+| `_z_close_udp_multicast` | 288 | the membership dropped, both sockets closed |
+| `_z_f_link_listen_udp_multicast`, `_z_f_link_open_udp_multicast` | 257 | the keys `iface`, `join` and `tout` read from the endpoint's map |
+| `_z_endpoint_udp_multicast_valid` | 123 | the protocol `udp`, the address checked by the unicast check, `iface` present |
+| the rest | 445 | the session's info and zid reads (129 each), the clear, close and free wrappers |
+
+wz's open, the same way:
+
+| wz body | B | its parts, by the frames (B) | zenoh-pico's counterpart | target |
+|---|---:|---|---|---:|
+| `TransportState::open_group` | 5,055 | the plan of the link's keys (`LinkPlan::laid` 477, `Plan::resolve` 194, `LinkPlan::resolve` 117, `sender` 256, `first_interface_in` 189, `iface_selector` 38, `wildcard` and `peer` 106); the two sockets (`lay_link_told` 457, `joined_on` 376, `sent_from` 195, `join_groups` 72, `loop_back` 97, `set_multicast_interface` 124, `join_group` 120, `set_option` 86); the receive half (`HostGroupReceive::of` 325, `beside` 179, `halves` 170, the buffer `GroupRx` 111 and its closures 180, `zeroed_bytes` 51); the host's joiner (`HostGroups::join` 560: the port table, the loopback policy, the socket config) | `_z_listen_udp_multicast`, `_z_open_udp_multicast`, the buffers of `_z_multicast_transport_create`: about 2,250 | 2,600 |
+| `Session::settle_groups` | 2,746 | `listen_retrying` 312, `open_groups` 286, `first_group_steps` 208, the plan read twice (`plan_group` 158 and 132, `set_plan` 157), `group_judged` 112, `join_group_face` 108, the row's and face's places (`make_to` 81, `make_place` 79 and 74), the lock and the sleep of the retry | `_z_open`'s calls of the two bodies below, no body of its own | 900 |
+| `GroupFaces::join_group` | 1,632 | its own 806: the group's `MulticastParams` made from the profile and the endpoint's stated values at each join, the member cap judged, the row placed with its driver and its core; the errors' mapping 163 and 77 | `_z_multicast_transport_create` and `_z_multicast_open_peer`: 1,031 | 1,100 |
+| `parse_group_locator` | 1,359 | the keys' walk `read` 657 and its closure 235, its own 234, `filter` and `map` 229, `locator_grammar` 137, and 281 of `heapless` filed under `language` | `_z_endpoint_udp_multicast_valid` and the key reads: 380 | 450 |
+| `drop_sent_by` | 645 | the socket filter of the member's own datagrams (`OwnSourceFilter::of` 348 and its closures 231) | none: the read drops them by the local endpoint, as wz's receive does too | 0 in the zenoh-pico preset (section 5) |
+| `OpenHold::group_table` | 298 | `init_in` 196 | none: the peer list starts empty | 298, stays (GKN-5 (b) not built) |
+| `leaving_by` | 285 | `set_multicast_interface` 116, its own 96 | inside `_z_open_udp_multicast` | 0, folded into the socket open |
+| `keep_in` | 179 | the port a group of port 0 was given, kept for its joins again | none: zenoh-pico binds the locator's port | 0 in the zenoh-pico preset (section 5) |
+| `set_multicast_loopback` | 101 | the `multicast-loopback` policy | none: the system's default | 0 where the policy is the system's default (section 5) |
+| the close, the receive's drop, the carrier, `is_group_endpoint` | 282 | | `_z_close_udp_multicast` and its wrappers | 282, stays |
+
+The target of the open job is the sum of the last column, 5,630 B or less against zenoh-pico's
+4,510: the cell then reads 17,776 or less, section 1.3. The step is built in three walks, each a
+commit that lands as it is ready and whose image change goes on the register row:
+
+1. The endpoint read as a link's: the group's endpoint parsed by the one endpoint parse
+   (`wz_session_core::endpoint`), its keys `iface` and `join` read from it as zenoh-pico reads
+   them from the endpoint's map, its other keys under `multicast-locator-keys` as they are today.
+   Goes: `parse_group_locator`'s own key walk (`read`, `kept_metadata`).
+2. The two sockets as zenoh-pico's: one plan read once (the interface by name, the bind address
+   and the egress), the receive socket and the send socket made by one body each, the stated keys
+   (`bind`, `ttl`, `dscp`) and the policies (`multicast-loopback`,
+   `multicast-link-requires-iface`, the destinations of `group-destinations`) each read only in a
+   build whose switch carries it. Goes: `LinkPlan` (`laid`, `resolve`, `sender`),
+   `leaving_by`, and in the zenoh-pico preset the port table (`port_of`, `keep_in`) and the
+   socket filter.
+3. The transport made once: the group's `MulticastParams`, its stated values and its member cap
+   read at the open where its plan is (`plan_group`, read once, not again by `set_plan`), and
+   the join reduced to the row's placing G0-e made the link's and the first JOIN. Goes:
+   `settle_groups`'s second reading of the plan and `join_group`'s making of the parameters.
+
+The MCU images open their group in `wz-session-mcu` over their own stacks and parse its endpoint
+with `parse_group_locator`: walk 1 is read on them and must not grow them; walks 2 and 3 do not
+reach them.
+
 ## 3. The withdrawn steps, judged again under G0
 
 - GKN-4 (the group's transmit state a `TxRoute` over a `LinkBody`): its five reasons (the
@@ -335,3 +398,9 @@ The MCU images build neither `wz-capi-coop` nor its engine: their group is
 - Whether a link's record of its declarations for the replay (`declare_*_recorded`, the heap form)
   is a face fact a group states as "keeps none" or stays above the push in the link's hand: read at
   G0-L's design; it moves no byte of the `api` image, which keeps no record.
+- Whether three bodies of the group's open that zenoh-pico has no counterpart of are carried by
+  switches the zenoh-pico preset leaves off (section 2.4): the kernel's filter of the member's own
+  datagrams (`drop_sent_by`, a saving of the receive's work on Linux hosts, where the receive
+  drops them all the same), the table of ports a group of port 0 was given (`keep_in`), and the
+  setting of the `multicast-loopback` policy where it is the system's default. G0-o's target
+  counts all three at 0 in that preset; each is the coordinator's to rule before walk 2.

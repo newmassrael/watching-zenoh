@@ -12,6 +12,7 @@
 //! ([`FaceRx`]) is the face's: the walk names none of its types, so the hand is the only way the
 //! read reaches the session.
 
+#[cfg(feature = "session-unicast")]
 use crate::drive::LentDatagram;
 use crate::driver_loop::EventSink;
 
@@ -52,6 +53,14 @@ pub enum Walked {
 /// The receive of one face as its walk drives it: the face's link, its link session and the
 /// Router its fragments are staged in, each step handed the sink the walk reads into.
 pub trait FaceRx {
+    /// What the face sends of its own where its time came, before anything of its input is
+    /// taken and handed out (`ReadInput::Due`): a group's beacon and keep-alive, which leave
+    /// through a send path the walk's records may take in turn, so they are made and the path let
+    /// go of first. Nothing for a link, whose own sends are its bookkeeping's ([`Self::serve`]).
+    fn begin<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) {
+        let _ = (now_ms, sink);
+    }
+
     /// What the link holds walked at `now_ms`: a unit, and on a unit at a time for as long as the
     /// next lies whole in it and `sink` runs on to it ([`EventSink::runs_on`]), nothing read of
     /// the link's stack for those that follow. Whether one was taken.
@@ -88,6 +97,7 @@ pub trait FaceRx {
 /// where they are made, reads a face so. A receive whose read stops where its link has no room
 /// for what the session owes reads only what its link holds ([`FaceRx::take_held`]), which the
 /// link keeps where a read stopped.
+#[cfg(feature = "session-unicast")]
 pub trait HandedRx: FaceRx {
     /// `datagram`, a unit of the link's input its owner read, walked at `now_ms` to its end.
     fn walk_datagram<F: EventSink>(
@@ -191,6 +201,13 @@ impl<R: FaceRx, B> FaceRead<R, B> {
         }
     }
 
+    /// The face's own time served alone at `now_ms`, nothing of what the link holds taken: its
+    /// begin and its bookkeeping (`FaceRx::begin`, `FaceRx::serve`), as [`ThroughInput::Serve`]
+    /// serves them. A read that waits for its input before it reads serves the face's time so.
+    pub fn serve<H: EventSink>(&mut self, now_ms: u64, hand: &mut H) -> Walked {
+        serve_rx(&mut self.rx, now_ms, hand)
+    }
+
     /// `input` walked with the hand `hand` makes of what is owned beside the receive: an input
     /// of the face's as [`Self::walk`] walks it, or the face's own time served alone. `None`,
     /// with nothing walked, where it makes none.
@@ -228,6 +245,7 @@ impl<R: FaceRx, B> FaceRead<R, B> {
     }
 }
 
+#[cfg(feature = "session-unicast")]
 impl<R: HandedRx, B> FaceRead<R, B> {
     /// Walk `datagram`, which the face's owner read and hands the walk, at `now_ms`, each record
     /// handed to `hand` before the next is read, to the datagram's end: one unit taken, nothing
@@ -255,6 +273,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
 
     fn hold(&mut self) {
         self.0.hold();
+    }
+
+    fn room_for_member(&self) -> bool {
+        self.0.room_for_member()
     }
 
     #[cfg(feature = "alloc")]
@@ -340,6 +362,7 @@ fn through_rx<R: FaceRx, H: EventSink>(
 /// The serving walk of [`ThroughInput::Serve`]: `rx`'s bookkeeping at `now_ms`, each record it
 /// hands handed to `hand`, nothing of what the link holds taken.
 fn serve_rx<R: FaceRx, H: EventSink>(rx: &mut R, now_ms: u64, hand: &mut H) -> Walked {
+    rx.begin(now_ms, hand);
     if rx.serve(now_ms, hand) {
         Walked::Ended
     } else {
@@ -360,6 +383,9 @@ fn walk_rx<R: FaceRx, H: EventSink>(
     // life, before which nothing behind its handshake is read.
     let settled = rx.established();
     let due = matches!(input, ReadInput::Due);
+    if due {
+        rx.begin(now_ms, hand);
+    }
     // Where the face's time came, its bookkeeping is served after the first unit of what the
     // link holds and before the rest, as a turn of the transport serves it
     // (`UnicastTransport::begin_input`, `InputTurn::end`): the lease is judged after what the
@@ -404,6 +430,10 @@ fn walk_rx<R: FaceRx, H: EventSink>(
 /// A receive the read borrows is walked as the receive itself: a walk over a receive owned
 /// elsewhere.
 impl<R: FaceRx + ?Sized> FaceRx for &mut R {
+    fn begin<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) {
+        (**self).begin(now_ms, sink);
+    }
+
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
         (**self).take_held(now_ms, sink)
     }
@@ -430,6 +460,7 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
 }
 
 /// A receive the read borrows walks a datagram it is handed as the receive itself.
+#[cfg(feature = "session-unicast")]
 impl<R: HandedRx + ?Sized> HandedRx for &mut R {
     fn walk_datagram<F: EventSink>(
         &mut self,
@@ -441,7 +472,7 @@ impl<R: HandedRx + ?Sized> HandedRx for &mut R {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "session-unicast"))]
 mod tests {
     use super::*;
     use crate::driver_loop::{InPlaceRecord, IterationEvent};
