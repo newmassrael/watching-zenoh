@@ -138,17 +138,20 @@ fn kept_text<'a>(
     kept: &'a mut wz_session_core::locator_directory::LocatorText,
 ) -> Result<&'a str, crate::result::ZResult> {
     let view = read_endpoint(endpoint);
-    // A `tls/` link's config is its TLS material, read with the session's into the session's
-    // (`crate::tls_config`), so the engine is handed the locator alone, and with
-    // `link-settings` the two buffers of its socket the material's reading passed over.
+    // A `tls/` link's config is its TLS material, and a `dtls/` link's its pre-shared key, read
+    // with the session's into the session's (`crate::tls_config`), so the engine is handed the
+    // locator of the link alone: a `tls/` endpoint whose transport is `dtls` as the `dtls/`
+    // locator of its address (`LocatorTls::link_locator`). With `link-settings` a `tls/` link
+    // is handed the two buffers of its socket the material's reading passed over as well.
     #[cfg(feature = "link-tls")]
-    if view.scheme == Scheme::Tls {
+    if crate::tls_config::reads_tls_keys(view.scheme) {
         let read = crate::tls_config::LocatorTls::read(endpoint);
         if read.is_malformed() {
             return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
         }
+        let link = read.link_locator()?;
         #[cfg(feature = "link-settings")]
-        if read.buffers.iter().any(Option::is_some) {
+        if !read.is_dtls() && read.buffers.iter().any(Option::is_some) {
             use wz_session_core::endpoint::{AddressText, ConfigText, EndpointText};
             let text = EndpointText {
                 scheme: "",
@@ -160,30 +163,10 @@ fn kept_text<'a>(
                     values: &read.buffers,
                 },
             };
-            let mut sink = PieceSink::Kept {
-                kept: &mut *kept,
-                fits: true,
-            };
-            text.write(&mut sink);
-            return if matches!(sink, PieceSink::Kept { fits: true, .. }) {
-                Ok(kept.as_str())
-            } else {
-                Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-            };
+            return kept_written(&text, kept);
         }
-        return if read.locator.len() <= kept.capacity() {
-            Ok(read.locator)
-        } else {
-            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        };
-    }
-    // A `dtls/` link's config is its pre-shared key, read with the `tls/` links' material
-    // (`crate::tls_config`), so the engine is handed the locator alone.
-    #[cfg(feature = "link-dtls")]
-    if view.scheme == Scheme::Dtls {
-        let read = crate::tls_config::LocatorTls::read(endpoint);
-        if read.is_malformed() {
-            return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+        if !link.scheme.is_empty() {
+            return kept_written(&link, kept);
         }
         return if read.locator.len() <= kept.capacity() {
             Ok(read.locator)
@@ -212,6 +195,26 @@ fn kept_text<'a>(
         fits: true,
     };
     read.text("#").write(&mut sink);
+    if matches!(sink, PieceSink::Kept { fits: true, .. }) {
+        Ok(kept.as_str())
+    } else {
+        Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+    }
+}
+
+/// `text` written into `kept`, refused as one past `MAX_LOCATOR_LEN` when it does not fit. The
+/// `tls/` link's texts alone: the read of every other scheme writes its own in place, so a build
+/// without the link is the code it was.
+#[cfg(feature = "link-tls")]
+fn kept_written<'k>(
+    text: &wz_session_core::endpoint::EndpointText<'_>,
+    kept: &'k mut wz_session_core::locator_directory::LocatorText,
+) -> Result<&'k str, crate::result::ZResult> {
+    let mut sink = PieceSink::Kept {
+        kept: &mut *kept,
+        fits: true,
+    };
+    text.write(&mut sink);
     if matches!(sink, PieceSink::Kept { fits: true, .. }) {
         Ok(kept.as_str())
     } else {
@@ -424,6 +427,70 @@ mod tests {
         assert_eq!(
             dialled("dtls/127.0.0.1:9000#psk_identity=n;garbage"),
             Err(Z_ERR_CONFIG_INVALID_VALUE)
+        );
+    }
+
+    /// A `tls/` endpoint whose transport is `dtls` is handed to the engine as the `dtls/` locator
+    /// of its address, metadata and config left out as a `dtls/` one's are, and one whose
+    /// transport is `tls` as its own locator. Turned red by `LocatorTls::link_locator` handing
+    /// over the locator as written, which the engine dials as a stream.
+    #[cfg(feature = "link-dtls")]
+    #[test]
+    fn a_tls_endpoint_of_the_dtls_transport_is_handed_over_as_the_dtls_locator() {
+        for (written, expected) in [
+            (
+                "tls/127.0.0.1:9000#psk=000102030405060708090a0b0c0d0e0f;psk_identity=n;transport=dtls",
+                "dtls/127.0.0.1:9000",
+            ),
+            ("tls/[::1]:9000?rel=0#transport=dtls;psk_identity=n", "dtls/[::1]:9000"),
+            ("tls/127.0.0.1:9000#transport=tls;psk_identity=n", "tls/127.0.0.1:9000"),
+            ("dtls/127.0.0.1:9000#transport=dtls", "dtls/127.0.0.1:9000"),
+        ] {
+            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
+            assert_eq!(checked_endpoint(written), Ok(()), "{written}");
+        }
+        for refused in [
+            "tls/127.0.0.1:9000#transport=quic",
+            "tls/127.0.0.1:9000#transport=",
+            "dtls/127.0.0.1:9000#transport=tls",
+        ] {
+            assert_eq!(
+                checked_endpoint(refused),
+                Err(Z_ERR_CONFIG_INVALID_VALUE),
+                "{refused}"
+            );
+        }
+    }
+
+    /// Without the `dtls/` link a `tls/` endpoint whose transport is `dtls` names a link the
+    /// build has none of, as a `dtls/` endpoint does, while `tls` is the stream it has and any
+    /// other transport is refused. Turned red by a build that dials such an endpoint as a stream.
+    #[cfg(all(feature = "link-tls-psk", not(feature = "link-dtls")))]
+    #[test]
+    fn without_the_dtls_link_a_tls_endpoint_of_the_dtls_transport_is_no_link_of_the_build() {
+        assert_eq!(
+            checked_endpoint("tls/127.0.0.1:9000#transport=dtls"),
+            Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        );
+        assert_eq!(
+            dialled("tls/127.0.0.1:9000#transport=tls").as_deref(),
+            Ok("tls/127.0.0.1:9000")
+        );
+        assert_eq!(
+            checked_endpoint("tls/127.0.0.1:9000#transport=quic"),
+            Err(Z_ERR_CONFIG_INVALID_VALUE)
+        );
+    }
+
+    /// Without `link-tls-psk` the transport key is a key the `tls/` link does not know, which
+    /// ends the reading as pico's does: the endpoint is the stream of its locator. Turned red by
+    /// a build that reads the key with the feature off.
+    #[cfg(all(feature = "link-tls", not(feature = "link-tls-psk")))]
+    #[test]
+    fn without_keys_of_its_own_a_tls_endpoints_transport_ends_its_reading() {
+        assert_eq!(
+            dialled("tls/127.0.0.1:9000#transport=dtls").as_deref(),
+            Ok("tls/127.0.0.1:9000")
         );
     }
 

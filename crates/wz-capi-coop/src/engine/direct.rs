@@ -92,7 +92,7 @@ use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::pump_rows::PumpRows;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_runtime_coop::pump_rows::RowMarks;
-use wz_runtime_coop::session_drive::LinkReadiness;
+use wz_runtime_coop::session_drive::{InCell, LinkReadiness};
 use wz_runtime_coop::session_runtime::CoopActions;
 use wz_runtime_coop::session_runtime::RowCell;
 use wz_runtime_coop::stream_link::DialPeer;
@@ -5400,9 +5400,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let at = self.at();
         let transport = &mut core.engine.transport;
-        let read = transport
-            .links
-            .read_face(&mut core.faces, at, now_us, &transport.endpoints);
+        let read = transport.links.read_face(
+            &mut core.faces,
+            at,
+            now_us,
+            &transport.endpoints,
+            &mut InCell,
+        );
         if wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL && read.closed_by_peer {
             if let Some(place) = core.faces.get_mut(at) {
                 place.row.life.closed_by_peer();
@@ -5433,7 +5437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let at = self.at();
         let transport = &mut state.engine.transport;
         let peer = DialPeer::in_row(transport.endpoints.dial_text(row), row);
-        let begun = match transport.begin_dial(peer) {
+        let begun = match transport.begin_dial(peer, &mut InCell) {
             Ok(begun) => begun,
             Err(why) => {
                 keep_refusal(state, at, EndpointAt::Dial(row), why);
@@ -5449,9 +5453,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return LinkInput::DialRefused;
             }
         };
-        transport
-            .links
-            .ask_dial(&mut state.faces, at, begun, &transport.endpoints)
+        transport.links.ask_dial(
+            &mut state.faces,
+            at,
+            begun,
+            &transport.endpoints,
+            &mut InCell,
+        )
     }
 
     /// The lookup of the node of the dial role's walk, where the session looks it up
@@ -7776,12 +7784,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.keep_peer_interests();
             // When the program's declarations go on the wire, and whether they leave it before the
             // close, is the session's, stated before anything is declared.
-            tables_mut(&mut core.app).rule_keyexprs(
-                core.engine.policy.declared_key_announce(),
-                core.engine.policy.declared_key_retire(),
-                core.engine.policy.redeclared_key_announce(),
-            );
-            core.rule_declarations();
+            tables_mut(&mut core.app).rule(&core.engine.policy);
             core.open_ports()?;
             #[cfg(not(feature = "group"))]
             core.join_groups()?;
@@ -10372,7 +10375,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     const TELLS_WAITS: bool =
         <<L as SessionLinks<LinkCount>>::Dial as wz_runtime_coop::session_drive::PendingDial<
-            <L as SessionLinks<LinkCount>>::Pump,
+            <L as SessionLinks<LinkCount>>::Body,
             LinkCount,
         >>::NAMES_ANSWER
             || cfg!(feature = "scout-answer");
@@ -13989,6 +13992,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link's session is made under the session's lock, its pump in the row's receive
         // column, which the read that makes it holds.
         let (place, stage) = slot.rx_mut().placing(&state.engine.face_chains);
+        // The link's session is made in the session's namespace and keeps it for its life, as
+        // upstream's face takes it from its session's config at open.
+        #[cfg(feature = "routing-namespace")]
+        let made_in = wz_session_core::session_actions::MadeIn::new(
+            state
+                .engine
+                .config
+                .link_namespace(&state.engine.namespace)
+                .cloned(),
+        );
+        #[cfg(not(feature = "routing-namespace"))]
+        let made_in = wz_session_core::session_actions::MadeIn::default();
         let mut calls = LinkMaking::<Abi> {
             #[cfg(feature = "queryable")]
             plane: &state.plane,
@@ -14003,8 +14018,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             limits: resolve_limits(&state.engine.config),
             #[cfg(feature = "keyexpr-declare-on-interest")]
             key_interests: key_interests_kept(&state.engine.policy, &state.engine.config),
-            #[cfg(feature = "routing-namespace")]
-            namespace: state.engine.config.link_namespace(&state.engine.namespace),
             #[cfg(feature = "interceptors")]
             traffic_policy: state.engine.config.link_traffic_policy(),
             #[cfg(feature = "transport-stats")]
@@ -14029,6 +14042,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             WireMaking {
                 params,
+                made_in,
                 local: &state.engine.local,
                 entropy: &mut state.engine.entropy,
                 clock: &state.engine.session_time,

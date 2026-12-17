@@ -1077,8 +1077,9 @@ mod tests {
     }
 
     /// A declaration that answers a member's interest is written from its parts, and leaves the
-    /// socket as the datagram its owned `Declare` would. Turned red by a stage whose writer of a
-    /// declaration reply writes another message, or frames it otherwise, than its owned record.
+    /// socket as the datagram its owned `Declare`, read back from the one writer's bytes, would.
+    /// Turned red by a stage whose writer of a declaration reply writes another message, or frames
+    /// it otherwise, than its owned record.
     #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
     #[test]
     fn a_declaration_reply_leaves_as_its_owned_declare_would() {
@@ -1092,7 +1093,10 @@ mod tests {
         let lent_placed = joined(&lent_wire, &SessionLimits::defaults());
         let lent = &lent_placed.core;
         let form = lent.declare_form();
-        let owned = wz_session_core::declare_build::build_declare_final_reply(form, 3);
+        let owned = wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id: 3 }
+            .written_as(form)
+            .read_back()
+            .expect("a final reply is written");
         lent.enqueue_reply(MulticastReply::Declaration(reply, form));
         let owned_wire = wire(8);
         let by_owned_placed = joined(&owned_wire, &SessionLimits::defaults());

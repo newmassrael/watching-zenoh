@@ -1024,6 +1024,30 @@ fn holds<Rec>(place: &FacePlace<Rec>, id: FaceId) -> bool {
     !place.told.departed() && place.row.id == id
 }
 
+/// The held places of a face table whose face is not departed, each with its place: what every
+/// walk of the faces' rows reads ([`FaceSets`]).
+struct Standing<'a, Rec> {
+    held: wz_session_core::face_table::Held<'a, FacePlace<Rec>, FacePlaceStore<Rec>>,
+}
+
+impl<'a, Rec: 'a> Iterator for Standing<'a, Rec> {
+    type Item = (usize, &'a FacePlace<Rec>);
+
+    // Out of line: every walk of the rows steps through this one body, which passes over a place
+    // kept for its departed face, so no walk carries a filter of its own.
+    #[inline(never)]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.held.find(|(_, place)| !place.told.departed())
+    }
+}
+
+/// The faces' rows of `table` that stand, not departed ([`Standing`]).
+fn standing<Rec>(table: &FaceTable<Rec>) -> Standing<'_, Rec> {
+    Standing {
+        held: table.held_places(),
+    }
+}
+
 /// The face table as a dispatch reaches it ([`FaceSets`]): each face's row at its place, where the
 /// place holds that face and was not kept for its departure untold.
 impl<Rec: 'static> FaceSets for FaceTable<Rec> {
@@ -1062,9 +1086,8 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
     // Out of line: each reader of a face by its id inlined the walk of the held places.
     #[inline(never)]
     fn held(&self, id: FaceId) -> HeldFace {
-        let at = self
-            .held_places()
-            .find(|(_, place)| holds(place, id))
+        let at = standing(self)
+            .find(|(_, place)| place.row.id == id)
             .map(|(at, _)| at);
         HeldFace::new(at.unwrap_or(usize::MAX), id)
     }
@@ -1073,10 +1096,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
     #[inline(never)]
     #[cfg(wz_walks_face_sets)]
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
-        for (_, place) in self
-            .held_places()
-            .filter(|(_, place)| !place.told.departed())
-        {
+        for (_, place) in standing(self) {
             each(place.row.id, &place.row);
         }
     }
@@ -1084,9 +1104,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
     // Out of line, as `each` is: every reader of a verdict asks this one walk.
     #[inline(never)]
     fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
-        self.held_places()
-            .filter(|(_, place)| !place.told.departed())
-            .any(|(_, place)| face_declares(&place.row, plane, keyexpr, rule))
+        standing(self).any(|(_, place)| face_declares(&place.row, plane, keyexpr, rule))
     }
 
     // Out of line, as `each` is: a declaration of a history subscriber would inline the walk.
@@ -1094,10 +1112,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
     #[inline(never)]
     fn next_id(&self, above: Option<FaceId>) -> Option<FaceId> {
         let mut next: Option<FaceId> = None;
-        for (_, place) in self
-            .held_places()
-            .filter(|(_, place)| !place.told.departed())
-        {
+        for (_, place) in standing(self) {
             let id = place.row.id;
             if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
                 next = Some(id);
@@ -3916,16 +3931,10 @@ mod tests {
         sub: u64,
         key: &str,
     ) {
-        use wz_session_core::declare_build::build_declare_subscriber;
+        use wz_session_core_test_support as fx;
 
         let peer = &mut set.peer;
-        let declare = build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            sub,
-            0,
-            Some(key),
-        )
-        .expect("a declaration");
+        let declare = fx::stamped(fx::declare(fx::decl_subscriber(sub, 0, Some(key))));
         let views = peer.views_mut();
         app.remote_subscribers.dispatch_declare(
             views.remote.into_subscribers(),
@@ -4141,8 +4150,8 @@ mod tests {
         use std::sync::{Arc, Mutex};
         use wz_capi_port::{LivelinessSink, WireKey};
         use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
-        use wz_session_core::declare_build::build_declare_token;
         use wz_session_core::session_tables::KeyForm;
+        use wz_session_core_test_support as fx;
 
         let mut held = held(3);
         put_in(&mut held.state, 0, DIAL_FACE);
@@ -4176,13 +4185,7 @@ mod tests {
             let peer = &mut row_in(&mut held.state.faces, id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
-                let declare = build_declare_token(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    token,
-                    0,
-                    Some(&key),
-                )
-                .expect("a declaration");
+                let declare = fx::stamped(fx::declare(fx::decl_token(token, 0, Some(&key))));
                 let (_, mut subscribers) = held.state.app.tables.liveliness_mut();
                 let wz_session_core::peer_tables::PeerTablesMut {
                     subscribers: aliases,
@@ -4438,19 +4441,13 @@ mod tests {
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     #[test]
     fn a_lost_link_read_through_the_control_parts_owes_its_faces_tokens_alone() {
-        use wz_session_core::declare_build::build_declare_token;
+        use wz_session_core_test_support as fx;
 
         let mut held = held(2);
         put_in(&mut held.state, 0, DIAL_FACE);
         let delivery = &mut held.state.delivery;
         let peer = &mut row_in(&mut held.state.faces, DIAL_FACE).peer;
-        let declare = build_declare_token(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            4,
-            0,
-            Some("demo/a"),
-        )
-        .expect("a declaration");
+        let declare = fx::stamped(fx::declare(fx::decl_token(4, 0, Some("demo/a"))));
         let (_, mut subscribers) = held.state.app.tables.liveliness_mut();
         let wz_session_core::peer_tables::PeerTablesMut {
             subscribers: aliases,
@@ -4564,7 +4561,7 @@ mod tests {
     /// departure held there is the place's, read through the table, and a place marked departed
     /// holds no face any lookup or walk finds, while the place stays held. The CONTROL is the same
     /// place before anything is held untold in it. Turned red by an untold change kept anywhere
-    /// but the place's told column, or a departed place still found as its face.
+    /// but the place's told column, or a departed place still found as its face (`Standing::next`).
     #[cfg(all(feature = "connectivity", any(feature = "listen", feature = "group")))]
     #[test]
     fn a_departure_untold_is_held_in_the_places_told_column() {
@@ -4608,9 +4605,22 @@ mod tests {
             held.state.faces.set_mut(five).is_none(),
             "a departed place holds no face"
         );
-        let mut walked = 0;
-        held.state.faces.each(&mut |_, _| walked += 1);
-        assert_eq!(walked, 1, "the dial role's face alone");
+        // Every walk of the rows steps through the one standing walk, built in every form.
+        assert_eq!(
+            super::standing(&held.state.faces).count(),
+            1,
+            "the dial role's face alone"
+        );
+        assert_eq!(
+            held.state.faces.held(5).at(),
+            usize::MAX,
+            "a departed face is found by no id"
+        );
+        assert_eq!(
+            held.state.faces.held(DIAL_FACE).at(),
+            0,
+            "CONTROL: the dial role's is"
+        );
     }
 
     /// A session that dials nothing builds its dial role's face a set of no rows, which takes

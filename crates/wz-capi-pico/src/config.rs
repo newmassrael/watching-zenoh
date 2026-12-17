@@ -37,6 +37,15 @@ pub const Z_CONFIG_MODE_CLIENT: &str = "client";
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
 /// `#define Z_CONFIG_MODE_DEFAULT Z_CONFIG_MODE_CLIENT`).
 pub const Z_CONFIG_MODE_DEFAULT: &str = Z_CONFIG_MODE_CLIENT;
+/// pico `Z_CONFIG_MULTICAST_SCOUTING_KEY`: whether the open scouts for a peer
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MULTICAST_SCOUTING_KEY 0x45`).
+pub(crate) const MULTICAST_SCOUTING_KEY: u8 = 0x45;
+/// pico `Z_CONFIG_MULTICAST_LOCATOR_KEY`: the scouting group, a `udp/` locator
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MULTICAST_LOCATOR_KEY 0x46`).
+pub(crate) const MULTICAST_LOCATOR_KEY: u8 = 0x46;
+/// pico `Z_CONFIG_SCOUTING_TIMEOUT_KEY`: the scout's budget in milliseconds
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_SCOUTING_TIMEOUT_KEY 0x47`).
+pub(crate) const SCOUTING_TIMEOUT_KEY: u8 = 0x47;
 /// pico `Z_CONFIG_CONNECT_KEY` (config.h.in:95).
 pub const Z_CONFIG_CONNECT_KEY: u8 = 0x41;
 /// pico `Z_CONFIG_LISTEN_KEY` (config.h.in:103).
@@ -1128,7 +1137,8 @@ impl_value_ownership!(
     z_config_take_from_loaned
 );
 
-/// Initialise an empty default config (pico `z_config_default`).
+/// Initialise a default config (pico `z_config_default`): one that reads as zenoh-pico's, a
+/// client's that scouts with the defaults ([`default_value`]), and holds no key of its own.
 #[no_mangle]
 pub unsafe extern "C" fn z_config_default(config: *mut z_owned_config_t) -> ZResult {
     guarded(|| {
@@ -1203,8 +1213,29 @@ pub unsafe extern "C" fn zp_config_get(config: *const z_loaned_config_t, key: u8
             return core::ptr::null();
         }
         let state = &*(handle as *const ConfigState);
-        state.entries.c_str(key).unwrap_or(core::ptr::null())
+        state
+            .entries
+            .c_str(key)
+            .or_else(|| default_value(key).map(CStr::as_ptr))
+            .unwrap_or(core::ptr::null())
     })
+}
+
+/// What a config reads for `key` while it holds no value of it: the values zenoh-pico's default
+/// config is made with, the client's mode and its scouting (`vendor/zenoh-pico/src/net/config.c` @
+/// `z_result_t _z_config_client(_z_config_t *ps, const char *locator) {`), each as pico's header
+/// defines it (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_MULTICAST_LOCATOR_DEFAULT "udp/224.0.0.224:7446"`). Read and not held: a
+/// config of the few rows a small build gives it keeps them for the keys its program inserts, and
+/// the open and the scout read these same values where a key is absent.
+fn default_value(key: u8) -> Option<&'static CStr> {
+    match key {
+        Z_CONFIG_MODE_KEY => Some(c"client"),
+        MULTICAST_SCOUTING_KEY => Some(c"true"),
+        MULTICAST_LOCATOR_KEY => Some(c"udp/224.0.0.224:7446"),
+        SCOUTING_TIMEOUT_KEY => Some(c"1000"),
+        _ => None,
+    }
 }
 
 /// Deep-copy a config (pico `z_config_clone`).
@@ -1281,12 +1312,80 @@ mod tests {
         String::from_utf8(vec![byte; len]).expect("ASCII")
     }
 
+    /// zenoh-pico's default config, key by key (`vendor/zenoh-pico/src/net/config.c` @
+    /// `z_result_t _z_config_client(_z_config_t *ps, const char *locator) {`).
+    const PICO_DEFAULTS: [(u8, &str); 4] = [
+        (Z_CONFIG_MODE_KEY, "client"),
+        (MULTICAST_SCOUTING_KEY, "true"),
+        (MULTICAST_LOCATOR_KEY, "udp/224.0.0.224:7446"),
+        (SCOUTING_TIMEOUT_KEY, "1000"),
+    ];
+
+    /// A default config reads as zenoh-pico's through the door a program reads it by, a client's
+    /// that scouts the default group for the default budget, and holds no row for it; a value
+    /// inserted is read in its place, and a key pico's default states nothing of reads none.
+    /// Turned red by a default config that reads none of the four (`default_value`), or one that
+    /// takes a row for them.
+    #[test]
+    fn a_default_config_reads_as_picos() {
+        let mut config = Config::new();
+        for (key, value) in PICO_DEFAULTS {
+            assert_eq!(config.text(key).as_deref(), Some(value), "{key:#x}");
+        }
+        assert!(config.get(Z_CONFIG_CONNECT_KEY).is_null());
+        assert!(config.get(Z_CONFIG_LISTEN_KEY).is_null());
+        {
+            // SAFETY: the config is live and holds a `ConfigState`.
+            let state = unsafe { &*(config.0.handle as *const ConfigState) };
+            for (key, _) in PICO_DEFAULTS {
+                assert_eq!(state.get(key), None, "no row for {key:#x}");
+            }
+        }
+        assert_eq!(PICO_DEFAULTS[0].1, Z_CONFIG_MODE_DEFAULT);
+        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+        {
+            use wz_session_core::scouting_host::{
+                MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS,
+            };
+            assert_eq!(PICO_DEFAULTS[2].1, MULTICAST_LOCATOR_DEFAULT);
+            assert_eq!(
+                PICO_DEFAULTS[3].1.parse::<u64>(),
+                Ok(SCOUTING_TIMEOUT_DEFAULT_MS)
+            );
+        }
+        assert_eq!(config.insert(MULTICAST_SCOUTING_KEY, "false"), Z_OK);
+        assert_eq!(
+            config.text(MULTICAST_SCOUTING_KEY).as_deref(),
+            Some("false")
+        );
+    }
+
+    /// The open reads a default config as it reads one that states pico's defaults: a client's
+    /// that names no link, so it scouts for a node. Turned red by a default whose reading opens
+    /// another role or a link.
+    #[test]
+    fn the_open_reads_a_default_config_as_one_stating_picos_defaults() {
+        let default = Config::new();
+        let mut stated = Config::new();
+        for (key, value) in PICO_DEFAULTS {
+            assert_eq!(stated.insert(key, value), Z_OK);
+        }
+        for config in [&default, &stated] {
+            // SAFETY: the config is live and holds a `ConfigState`.
+            let state = unsafe { &*(config.0.handle as *const ConfigState) };
+            let open = crate::session::open_config(state).expect("a client's config");
+            assert!(open.dial_whatami == wz_session_core::WhatAmI::Client);
+            assert!(open.connect.is_empty() && open.listen.is_none());
+            assert!(crate::session::names_no_link(state, &open), "it scouts");
+        }
+    }
+
     /// An inserted value is read back, as the C string the config lends and through the reader of
     /// the Rust side; an unset key reads as none.
     #[test]
     fn an_inserted_value_is_read_back_and_an_unset_key_is_none() {
         let mut config = Config::new();
-        assert!(config.get(Z_CONFIG_MODE_KEY).is_null());
+        assert!(config.get(Z_CONFIG_CONNECT_KEY).is_null());
         assert_eq!(config.insert(Z_CONFIG_MODE_KEY, "client"), Z_OK);
         assert_eq!(config.text(Z_CONFIG_MODE_KEY).as_deref(), Some("client"));
         // SAFETY: the config is live and holds a `ConfigState`.
@@ -2009,7 +2108,7 @@ mod tests {
             state.insert_each([(Z_CONFIG_MODE_KEY, &peer), (LIMITS, &limits)].into_iter()),
             Z_ERR_CONFIG_INVALID_VALUE
         );
-        assert!(config.get(Z_CONFIG_MODE_KEY).is_null());
+        assert_eq!(config.text(Z_CONFIG_MODE_KEY).as_deref(), Some("client"));
         assert!(config.get(LIMITS).is_null());
     }
 }

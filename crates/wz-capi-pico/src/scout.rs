@@ -229,8 +229,7 @@ mod window {
 ///
 /// `locators_loan` is a PRE-BUILT loaned handle rather than something
 /// `zp_hello_locators` synthesises per call, because that function returns a
-/// POINTER and a stack temporary would dangle the moment it returned. This is
-/// the same cached-self-view shape `HeldRun` uses for `z_string_loan`.
+/// POINTER and a stack temporary would dangle the moment it returned.
 ///
 /// It owns nothing: its array is one another object keeps (the frame of a delivery, a kept hello's
 /// own text, or an [`OwnedHello`] that holds it first), so it is plain data with nothing to let go
@@ -493,13 +492,17 @@ pub unsafe extern "C" fn z_hello_locators(
 }
 
 /// The kept copy of the loaned hello at `src`, as [`crate::abi::element_copy_into`] reads a type's
-/// copy: `Z_EINVAL` for a loaned hello that names none, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when [`keep`]
-/// has no room for it.
+/// copy: the empty hello for an empty one, as zenoh-pico copies a hello of no locators to one
+/// (`vendor/zenoh-pico/src/protocol/core.c` @ `*dst = _z_hello_null();`, its vector copy answering
+/// `_Z_RES_OK` at a capacity of 0, `src/collections/vec.c` @ `if (src->_capacity == 0) {`), and
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when [`keep`] has no room for it.
 ///
 /// # Safety
 /// `src` is a loaned hello, not null.
 pub(crate) unsafe fn keep_hello(src: *const c_void) -> Result<*mut c_void, ZResult> {
-    let state = hello_state(src.cast()).ok_or(crate::result::Z_EINVAL)?;
+    let Some(state) = hello_state(src.cast()) else {
+        return Ok(core::ptr::null_mut());
+    };
     keep(state).ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
 }
 

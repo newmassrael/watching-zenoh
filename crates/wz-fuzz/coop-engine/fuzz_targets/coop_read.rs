@@ -37,7 +37,9 @@ use wz_fuzz_ingress_common::{
     advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Window, BATCH,
     GROWTH_LIMIT,
 };
-use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionDatagramLink, SessionLinks};
+use wz_runtime_coop::session_drive::{
+    BodyPlace, HeapBody, Locator, SessionDatagramLink, SessionLinks,
+};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::limits::SessionLimits;
@@ -98,14 +100,16 @@ type FedPump =
     wz_runtime_coop::ip_link::OwnedLink<dyn SessionDatagramLink, wz_capi_coop::LinkCount>;
 
 impl SessionLinks<wz_capi_coop::LinkCount> for Links {
+    type Body = HeapBody<wz_capi_coop::LinkCount>;
+
     type Pump = FedPump;
 
-    type Dial = wz_runtime_coop::session_drive::Dialled<Self::Pump, wz_capi_coop::LinkCount>;
+    type Dial = wz_runtime_coop::session_drive::Dialled<Self::Body, wz_capi_coop::LinkCount>;
 
     // The fed links join no group and listen on no port.
     type Group = wz_runtime_coop::group_transport::NoGroup;
 
-    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump, wz_capi_coop::LinkCount>;
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Body, wz_capi_coop::LinkCount>;
 
     // The fed link names no handle a thread outside it could wait on.
     type Waits = wz_runtime_coop::session_drive::NoWaits;
@@ -114,23 +118,20 @@ impl SessionLinks<wz_capi_coop::LinkCount> for Links {
         wz_runtime_coop::session_drive::NoWaits
     }
 
-    fn open_acceptor(
+    fn open_acceptor_in(
         &self,
         _port: u16,
-    ) -> Result<OpenedLink<FedPump, wz_capi_coop::LinkCount>, LinkOpenError> {
+        _: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 
-    fn open_initiator(
+    fn open_initiator_in(
         &self,
         _to: Locator,
-    ) -> Result<OpenedLink<FedPump, wz_capi_coop::LinkCount>, LinkOpenError> {
-        let whole = wz_runtime_coop::link_cells::CellRc::<_, wz_capi_coop::LinkCount>::try_on_heap(
-            Fed(self.0.clone()),
-        )
-        .ok_or(LinkOpenError::Exhausted)?;
-        // Made just now, the cell has the one handle: its owner is the session's sink.
-        wz_runtime_coop::ip_link::owned_behind_tables(whole).map_err(|_| LinkOpenError::Exhausted)
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        HeapBody::write(place, Fed(self.0.clone()))
     }
 }
 

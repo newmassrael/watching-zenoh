@@ -1,0 +1,10 @@
+title = "the keep-alive's word alone: the worker's state as values of the tick's start"
+design = "docs/size/steps/lease-two-tasks.md"
+section = "4.2"
+status = "not-started"
+families = ["lease"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "lease-one"
+estimate = [40, 120]
+deletes = ["LinkState::line_words", "StampWords::line"]
+after = ["LO-1"]

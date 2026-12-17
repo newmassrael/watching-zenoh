@@ -403,6 +403,10 @@ path = "docs/size/steps/keyexpr-one-pass.md"
 about = "Key expressions: the canonical form in one pass, the three relations over one programme"
 
 [[document]]
+path = "docs/size/steps/lease-two-tasks.md"
+about = "lease-one: the lease and the keep-alive as zenoh-pico's two tasks, one send and one word each"
+
+[[document]]
 path = "docs/size/steps/link-slots-area.md"
 about = "the link-set and link-slot area: its bodies against zenoh-pico's, none in a build without the policy"
 
@@ -445,6 +449,10 @@ about = "The peer step in proportion: what it adds over the client, by owner, an
 [[document]]
 path = "docs/size/steps/peer-rows.md"
 about = "Faces as rows of one transport: one body for every face, the state as data (peer-rows)"
+
+[[document]]
+path = "docs/size/steps/peers-one-row.md"
+about = "The peers cell read against zenoh-pico's add and end: a face one row, written once and ended once"
 
 [[document]]
 path = "docs/size/steps/row-latch.md"
@@ -493,6 +501,10 @@ about = "which size step is taken next: the rule, what the estimates came to, th
 [[document]]
 path = "docs/size/steps/stream-read.md"
 about = "the stream carriage's read, read by line, and its steps"
+
+[[document]]
+path = "docs/size/steps/t-bytes.md"
+about = "T-BYTES, TB-1 to TB-4: zenoh-pico's z_bytes job by job, one byte chain for the doors"
 
 [[document]]
 path = "docs/size/steps/ww-e-chart.md"

@@ -53,9 +53,8 @@ pub trait DeclareReplySink {
     /// terminator of ANY interest-response chain, and the session-local
     /// SUBSCRIBER chain
     /// (`send_declare_subscriber_reply`)
-    /// needs the identical byte. Its builder already lived in the ungated
-    /// `declare_build` module; only this seam's gate was narrower than the
-    /// message.
+    /// needs the identical byte. Its writer was already ungated; only this
+    /// seam's gate was narrower than the message.
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent;
 

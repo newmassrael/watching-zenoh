@@ -541,7 +541,7 @@ impl<
     /// builds neither the entry nor the look for one.
     #[inline(always)]
     pub fn dials_name_answers(&self) -> bool {
-        <L::Dial as PendingDial<L::Pump, N>>::NAMES_ANSWER
+        <L::Dial as PendingDial<L::Body, N>>::NAMES_ANSWER
     }
 
     /// The places of `faces` whose dial under way named an answer `wait` found ready

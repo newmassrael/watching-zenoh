@@ -189,22 +189,29 @@ mod group_endpoint_tests {
 }
 
 /// The endpoint of the group a session joins as its one transport, read once for every reader of an
-/// open's locators: the first locator pico's open opens a transport on, the listen locator when there
-/// is one and the connect locators otherwise (`vendor/zenoh-pico/src/net/session.c` @
-/// `// First, try to open the optional listen locator.`), when that locator names a group
-/// ([`is_listened_group`], [`is_group_endpoint`]). pico opens a multicast or raweth transport on
-/// it whichever role named it, a client's connect too (`vendor/zenoh-pico/src/transport/manager.c` @
-/// `case Z_LINK_CAP_TRANSPORT_RAWETH:`, in both its client and its peer open). A connect locator
-/// beside a listen locator is a peer pico adds to the transport the listen locator opened, never a
-/// group of its own. The open passes over a unicast locator pico's reading refuses ([`opens`]), so a
-/// group after one is the session's transport, as pico's walk goes on to it
-/// (`vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
+/// open's locators: the listen locator when it names a group ([`is_listened_group`]), as pico joins
+/// a group only where it listens: its listen opens a link of `_z_listen_link`, the one reading of a
+/// locator that has a multicast or raweth link (`vendor/zenoh-pico/src/link/link.c` @
+/// `z_result_t _z_listen_link(`), and its connect, a client's or a peer's, opens one of
+/// `_z_open_link`, which has neither (`vendor/zenoh-pico/src/link/link.c` @
+/// `z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {`),
+/// so a group's locator to connect to is dialled as a unicast UDP endpoint, which no member answers.
+///
+/// Under `policy`'s `connect-joins-group`, which only a build with the capability of that name
+/// allows, the connect locators are read past the listen locator, as pico's open reads them
+/// (`vendor/zenoh-pico/src/net/session.c` @ `// First, try to open the optional listen locator.`):
+/// the first that names a group ([`is_group_endpoint`]) is joined, whichever role connects to it.
+/// A connect locator beside a listen locator is a peer pico adds to the transport the listen
+/// locator opened, never a group of its own. The open passes over a unicast locator pico's reading
+/// refuses ([`opens`]), so a group after one is the session's transport, as pico's walk goes on to
+/// it (`vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
 // Out of line, as the questions it asks are: the open reads it at each step that tells a group from
 // the endpoints dialled, and each reading inlined carried the walk of its own.
 #[inline(never)]
 pub(crate) fn opened_group<'a>(
     listen: Option<&'a str>,
     connect: crate::config::KeyValues<'a>,
+    policy: &SessionPolicy,
 ) -> Option<&'a str> {
     if let Some(endpoint) = listen {
         if is_listened_group(endpoint) {
@@ -214,14 +221,20 @@ pub(crate) fn opened_group<'a>(
             return None;
         }
     }
-    for endpoint in connect.iter() {
-        if is_group_endpoint(endpoint) {
-            return Some(endpoint);
-        }
-        if opens(&endpoint) {
-            break;
+    // A build without the capability links no reading of a group off the connect locators.
+    #[cfg(feature = "connect-joins-group")]
+    if policy.connect_joins_group() {
+        for endpoint in connect.iter() {
+            if is_group_endpoint(endpoint) {
+                return Some(endpoint);
+            }
+            if opens(&endpoint) {
+                break;
+            }
         }
     }
+    #[cfg(not(feature = "connect-joins-group"))]
+    let _ = (connect, policy);
     None
 }
 
@@ -458,6 +471,17 @@ pub(crate) const STANDS_IN_FOR: Original = Original::ZenohPico;
 /// states no policy is of its region's shape.
 pub(crate) const fn opening_policy() -> SessionPolicy {
     SessionPolicy::of_original(STANDS_IN_FOR)
+}
+
+/// [`opening_policy`] with `connect-joins-group` on, which a build with the capability allows:
+/// the policy a test opens under where a group it connects to is joined.
+#[cfg(all(test, feature = "connect-joins-group"))]
+pub(crate) fn joining_policy() -> SessionPolicy {
+    let mut policy = opening_policy();
+    policy
+        .select_connect_joins_group(wz_session_core::policy::ConnectJoinsGroup::On)
+        .expect("a build with the capability allows the policy on");
+    policy
 }
 
 // A session that states nothing opens at zenoh-pico's own value of each policy zenoh-pico gives
@@ -1755,7 +1779,7 @@ pub(crate) fn read_open<'cfg>(
     // cooperative engine is handed is judged where the config holds it, the listener first, as
     // pico's link of the scheme reads it. What is dialled beside a group is no unicast endpoint:
     // the group is the session's one transport.
-    let group = opened_group(open.listen, open.connect);
+    let group = opened_group(open.listen, open.connect, &policy);
     #[cfg(not(feature = "multicast-transport"))]
     if group.is_some() {
         return Err(OpenRefused::Group);
@@ -2345,7 +2369,11 @@ mod open_persistence_tests {
     fn judged(entries: &[(u8, &str)], persistence: OpenPersistence) -> Result<(), ZResult> {
         let cfg = config(entries);
         let open = open_config(&cfg).expect("a mode pico takes");
-        judged_endpoints(&open, &persistence, opened_group(open.listen, open.connect))
+        judged_endpoints(
+            &open,
+            &persistence,
+            opened_group(open.listen, open.connect, &opening_policy()),
+        )
     }
 
     /// A timeout is a 32-bit integer, a sign before it or not, and at least `-1`; none stated is
@@ -2584,21 +2612,50 @@ mod open_persistence_tests {
         assert_eq!(judged(&dialling, PASSING), Ok(()));
     }
 
-    /// The group a session joins is read of the first locator pico opens a transport on: one past
-    /// a connect locator the reading refuses, or past a listen locator it refuses, and none beside
-    /// a unicast listener. Turned red by a group read of a refused locator's place.
+    /// A session joins no group it connects to unless its policy says so, as pico's connect opens
+    /// no multicast link: a group's locator to connect to is one more endpoint the open dials, and
+    /// the listen locator alone names a group. Turned red by a group read off the connect locators
+    /// under the policy off.
     #[test]
     #[cfg(feature = "link-tcp")]
+    fn a_group_to_connect_to_is_dialled_unless_the_policy_joins_it() {
+        let cfg = config(&[
+            (Z_CONFIG_CONNECT_KEY, GROUP),
+            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
+        ]);
+        let connect = cfg.values(Z_CONFIG_CONNECT_KEY);
+        let off = opening_policy();
+        assert_eq!(
+            opened_group(Some(GROUP), connect, &off),
+            Some(GROUP),
+            "CONTROL"
+        );
+        assert_eq!(opened_group(None, connect, &off), None);
+        assert_eq!(opened_group(Some(UNKNOWN), connect, &off), None);
+        assert_eq!(
+            dialled_endpoints(connect).any(|endpoint| endpoint == GROUP),
+            cfg!(feature = "link-udp"),
+            "the group's locator is dialled where the build has pico's unicast UDP link"
+        );
+    }
+
+    /// Under `connect-joins-group` on, the group a session joins is read of the first locator pico
+    /// opens a transport on: one past a connect locator the reading refuses, or past a listen
+    /// locator it refuses, and none beside a unicast listener. Turned red by a group read of a
+    /// refused locator's place.
+    #[test]
+    #[cfg(all(feature = "link-tcp", feature = "connect-joins-group"))]
     fn the_group_is_read_past_the_locators_the_reading_refuses() {
         let cfg = config(&[
             (Z_CONFIG_CONNECT_KEY, GROUP),
             (Z_CONFIG_CONNECT_KEY, UNKNOWN),
         ]);
         let connect = cfg.values(Z_CONFIG_CONNECT_KEY);
-        assert_eq!(opened_group(None, connect), Some(GROUP));
-        assert_eq!(opened_group(Some(UNKNOWN), connect), Some(GROUP));
-        assert_eq!(opened_group(Some(GOOD), connect), None);
-        assert_eq!(opened_group(Some(GROUP), connect), Some(GROUP));
+        let on = crate::session::joining_policy();
+        assert_eq!(opened_group(None, connect, &on), Some(GROUP));
+        assert_eq!(opened_group(Some(UNKNOWN), connect, &on), Some(GROUP));
+        assert_eq!(opened_group(Some(GOOD), connect, &on), None);
+        assert_eq!(opened_group(Some(GROUP), connect, &on), Some(GROUP));
     }
 
     /// What the device must give for the open to succeed follows the flags: a dial where nothing
@@ -2915,8 +2972,29 @@ mod read_open_tests {
         }
         #[cfg(not(feature = "multicast-transport"))]
         {
+            // A group to connect to is dialled as pico's unicast UDP endpoint, which a build
+            // without that link refuses as a scheme it has no link for; a group to listen on is the
+            // group the build has no transport for.
+            let dialled = read(&[(Z_CONFIG_CONNECT_KEY, "udp/224.0.0.224:7447#iface=lo")]);
+            if cfg!(feature = "link-udp") {
+                assert!(dialled.is_ok(), "{dialled:?}");
+            } else {
+                assert_eq!(
+                    dialled,
+                    Err(OpenRefused::Endpoint(
+                        crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+                    ))
+                );
+            }
+            #[cfg(feature = "peer")]
             assert_eq!(
-                read(&[(Z_CONFIG_CONNECT_KEY, "udp/224.0.0.224:7447#iface=lo")]),
+                read(&[
+                    (Z_CONFIG_MODE_KEY, "peer"),
+                    (
+                        crate::config::Z_CONFIG_LISTEN_KEY,
+                        "udp/224.0.0.224:7447#iface=lo"
+                    )
+                ]),
                 Err(OpenRefused::Group)
             );
             assert_eq!(
@@ -2995,7 +3073,7 @@ mod read_open_tests {
             let mut stated = Stated::OPENING;
             read_open(cfg, &mut stated).map(|reading| {
                 let open = reading.open;
-                opened_group(open.listen, open.connect) == Some(GROUP)
+                opened_group(open.listen, open.connect, &reading.policy) == Some(GROUP)
             })
         };
         assert_eq!(open(&cfg), Err(OpenRefused::UnpinnedGroup), "CONTROL");
@@ -5088,7 +5166,7 @@ unsafe fn place_session(
     // transport it is handed left unused; one whose links ride both opens over both, each link on
     // the one its endpoint states (`crate::link_settings::SessionStacks`).
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
-    let stacks = crate::link_settings::session_stacks(cfg, &open);
+    let stacks = crate::link_settings::session_stacks(cfg, &open, &policy);
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     let app_transport =
         app_transport.filter(|_| stacks != crate::link_settings::SessionStacks::System);
@@ -5126,14 +5204,18 @@ unsafe fn place_session(
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
     let dial_from = wz_capi_coop::DialFrom::Listed;
     let dial_whatami = open.dial_whatami;
+    // The policies and the limits the session runs under, read where the build or the reading holds
+    // them.
+    let snapshots = OpenSnapshots::resolved(policy, stated.limits);
+    let policy = snapshots.policy();
     // The endpoints as the reading read them, where the config holds them, which stands until
     // the engine has written their texts into its rows (`unicast_endpoints` below).
     let (connect, listen) = (open.connect, open.listen);
     // The locator pico opens its one transport on, when it names a group, is joined as that
-    // transport, and a connect locator beside a listened group opens nothing, as the tokio engine's
-    // open reads it (pico adds a peer to a unicast transport only). A build without the multicast
-    // transport was refused one by the open's reading (`read_open`).
-    let group = opened_group(listen, connect);
+    // transport, and a connect locator beside a listened group opens nothing (pico adds a peer to
+    // a unicast transport only). A build without the multicast transport was refused one by the
+    // open's reading (`read_open`).
+    let group = opened_group(listen, connect, &policy);
     #[cfg(feature = "entity-link-table")]
     let entity_sets = crate::link_table::EntitySets::of_config(
         cfg,
@@ -5149,9 +5231,6 @@ unsafe fn place_session(
         )?)),
         None => None,
     };
-    // The policies and the limits the session runs under, read where the build or the reading holds
-    // them.
-    let snapshots = OpenSnapshots::resolved(policy, stated.limits);
     // A unicast locator pico's reading refuses is passed over, as pico's open goes on past a
     // locator it cannot open; `read_open` refused the config where the open fails on it.
     let listen = listened_endpoint(listen);
@@ -5162,7 +5241,6 @@ unsafe fn place_session(
     let joins_a_group = group.is_some();
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
-    let policy = snapshots.policy();
     // The limits are read where the snapshots hold them, and copied once, into the engine's config.
     let limits = snapshots.limits();
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, limits);

@@ -20,6 +20,8 @@
 #include <mbedtls/pk.h>
 #include <mbedtls/platform.h>
 #if defined(WZ_TLS_RSA)
+#include <mbedtls/asn1.h>
+#include <mbedtls/pem.h>
 #include <mbedtls/platform_util.h>
 #endif
 #include <mbedtls/ssl.h>
@@ -46,13 +48,6 @@
 #include <mbedtls/memory_buffer_alloc.h>
 #endif
 
-/* The largest DER SubjectPublicKeyInfo of a key this channel takes: P-256 is 91 bytes, and with
- * RSA (a host's, `WZ_TLS_RSA`) a 2048-bit key is 294 and a 4096-bit one 550. */
-#if defined(WZ_TLS_RSA)
-#define SPKI_MAX 600
-#else
-#define SPKI_MAX 160
-#endif
 /* The largest certificate this file writes: a self-signed P-256 one is under 400 bytes. */
 #define CERT_MAX 1024
 
@@ -98,6 +93,29 @@ int mbedtls_platform_get_entropy(psa_driver_get_entropy_flags_t flags, size_t *e
 	}
 	*estimate_bits = 8 * output_size;
 	return 0;
+}
+#endif
+
+#if defined(MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG) && \
+	(defined(MBEDTLS_PSA_BUILTIN_GET_ENTROPY) || defined(MBEDTLS_PSA_DRIVER_GET_ENTROPY))
+/* PSA Crypto's random bytes, read for each request from the operating system's generator through
+ * the platform's entropy source (`wz_tls_crypto_config.h`), which states each byte a full byte of
+ * entropy or fails: a source that reports less has not filled the buffer, and the request fails
+ * rather than hand back bytes it did not write. */
+psa_status_t mbedtls_psa_external_get_random(mbedtls_psa_external_random_context_t *context,
+					     uint8_t *output, size_t output_size,
+					     size_t *output_length)
+{
+	size_t bits = 0;
+
+	(void)context;
+	if (mbedtls_platform_get_entropy(PSA_DRIVER_GET_ENTROPY_FLAGS_NONE, &bits, output,
+					 output_size) != 0 ||
+	    bits / 8 != output_size) {
+		return PSA_ERROR_INSUFFICIENT_ENTROPY;
+	}
+	*output_length = output_size;
+	return PSA_SUCCESS;
 }
 #endif
 
@@ -154,21 +172,22 @@ void wz_tls_key_store(size_t *slots, size_t *keys)
 }
 
 #if defined(WZ_TLS_CERTIFICATES)
-/* ── The zid of a key: the first 16 bytes of SHA-256 over its DER SubjectPublicKeyInfo (D1). ── */
+/* ── The zid of a key: the first 16 bytes of SHA-256 over its DER SubjectPublicKeyInfo (D1). ──
+ *
+ * Read from the certificate that carries the key, as the certificate holds it: the bytes a rustls
+ * end hashes (`wz-tls-rustls`, `trust::zid_of`), and no key is written to name it, so an image
+ * that makes no identity links no key writer. */
 
-static int zid_of(const mbedtls_pk_context *pk, uint8_t zid[WZ_TLS_ZID_BYTES])
+static int zid_of(const mbedtls_x509_crt *crt, uint8_t zid[WZ_TLS_ZID_BYTES])
 {
-	unsigned char der[SPKI_MAX];
 	uint8_t digest[PSA_HASH_LENGTH(PSA_ALG_SHA_256)];
 	size_t digest_len = 0;
-	/* Mbed TLS writes DER backwards, from the end of the buffer. */
-	int n = mbedtls_pk_write_pubkey_der(pk, der, sizeof(der));
 
-	if (n <= 0) {
-		return n == 0 ? PSA_ERROR_INVALID_ARGUMENT : n;
+	if (crt->pk_raw.len == 0) {
+		return PSA_ERROR_INVALID_ARGUMENT;
 	}
-	psa_status_t st = psa_hash_compute(PSA_ALG_SHA_256, der + sizeof(der) - n, (size_t)n,
-					   digest, sizeof(digest), &digest_len);
+	psa_status_t st = psa_hash_compute(PSA_ALG_SHA_256, crt->pk_raw.p, crt->pk_raw.len, digest,
+					   sizeof(digest), &digest_len);
 	if (st != PSA_SUCCESS) {
 		return (int)st;
 	}
@@ -185,14 +204,48 @@ struct wz_tls_identity {
 	uint8_t zid[WZ_TLS_ZID_BYTES];
 };
 
-static int write_self_signed(struct wz_tls_identity *id, const char *subject)
+/* What an identity holds released, the identity itself left to its owner. */
+static void identity_clear(struct wz_tls_identity *id)
+{
+	mbedtls_x509_crt_free(&id->crt);
+	/* A generated key is wrapped around a PSA key this identity owns; a parsed one owns its
+	 * own, which `mbedtls_pk_free` destroys. */
+	mbedtls_pk_free(&id->pk);
+	if (!mbedtls_svc_key_id_is_null(id->key)) {
+		psa_destroy_key(id->key);
+	}
+}
+
+/* Make into `id` a P-256 key in the key store, with the usage `also` beside signing, and a
+ * certificate self-signed over it: the one making of an identity, whether it is kept in the store
+ * (`wz_tls_identity_generate`) or written out for its owner's file
+ * (`wz_tls_identity_make_der`). What it made is released by `identity_clear` on any result. */
+static int make_self_signed(struct wz_tls_identity *id, const char *subject,
+			    psa_key_usage_t also)
 {
 	/* Serial 1: a certificate is only the container of the key (D9), and one key has one. */
 	static const unsigned char serial[] = { 1 };
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	mbedtls_x509write_cert w;
-	unsigned char *der = mbedtls_calloc(1, CERT_MAX);
+	unsigned char *der;
 	int rc;
 
+	mbedtls_pk_init(&id->pk);
+	mbedtls_x509_crt_init(&id->crt);
+	id->key = MBEDTLS_SVC_KEY_ID_INIT;
+	psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+	psa_set_key_bits(&attr, 256);
+	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_SIGN_MESSAGE | also);
+	psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH));
+	psa_status_t st = psa_generate_key(&attr, &id->key);
+	if (st != PSA_SUCCESS) {
+		return (int)st;
+	}
+	rc = mbedtls_pk_wrap_psa(&id->pk, id->key);
+	if (rc != 0) {
+		return rc;
+	}
+	der = mbedtls_calloc(1, CERT_MAX);
 	if (der == NULL) {
 		return MBEDTLS_ERR_X509_ALLOC_FAILED;
 	}
@@ -225,7 +278,6 @@ static int write_self_signed(struct wz_tls_identity *id, const char *subject)
 
 int wz_tls_identity_generate(struct wz_tls_identity **out, const char *subject)
 {
-	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	struct wz_tls_identity *id;
 	int rc;
 
@@ -236,25 +288,9 @@ int wz_tls_identity_generate(struct wz_tls_identity **out, const char *subject)
 	if (id == NULL) {
 		return MBEDTLS_ERR_SSL_ALLOC_FAILED;
 	}
-	mbedtls_pk_init(&id->pk);
-	mbedtls_x509_crt_init(&id->crt);
-	id->key = MBEDTLS_SVC_KEY_ID_INIT;
-
-	psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
-	psa_set_key_bits(&attr, 256);
-	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_SIGN_MESSAGE);
-	psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH));
-	psa_status_t st = psa_generate_key(&attr, &id->key);
-	if (st != PSA_SUCCESS) {
-		mbedtls_free(id);
-		return (int)st;
-	}
-	rc = mbedtls_pk_wrap_psa(&id->pk, id->key);
+	rc = make_self_signed(id, subject, 0);
 	if (rc == 0) {
-		rc = write_self_signed(id, subject);
-	}
-	if (rc == 0) {
-		rc = zid_of(&id->pk, id->zid);
+		rc = zid_of(&id->crt, id->zid);
 	}
 	if (rc != 0) {
 		wz_tls_identity_free(id);
@@ -267,34 +303,15 @@ int wz_tls_identity_generate(struct wz_tls_identity **out, const char *subject)
 int wz_tls_identity_make_der(const char *subject, unsigned char *cert, size_t cert_cap,
 			     size_t *cert_len, unsigned char *key, size_t key_cap, size_t *key_len)
 {
-	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	struct wz_tls_identity id;
 	int rc;
 
 	if (!started) {
 		return WZ_TLS_E_STATE;
 	}
-	memset(&id, 0, sizeof(id));
-	mbedtls_pk_init(&id.pk);
-	mbedtls_x509_crt_init(&id.crt);
-	id.key = MBEDTLS_SVC_KEY_ID_INIT;
-
-	/* The key a generated identity has, and exportable once: it is written to the device's own
-	 * file here and the store's copy is destroyed below, so it is in the key store only for the
-	 * length of this call. */
-	psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
-	psa_set_key_bits(&attr, 256);
-	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_SIGN_MESSAGE |
-					       PSA_KEY_USAGE_EXPORT);
-	psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH));
-	psa_status_t st = psa_generate_key(&attr, &id.key);
-	if (st != PSA_SUCCESS) {
-		return (int)st;
-	}
-	rc = mbedtls_pk_wrap_psa(&id.pk, id.key);
-	if (rc == 0) {
-		rc = write_self_signed(&id, subject);
-	}
+	/* The key exportable once: it is written to the device's own file here and the store's copy
+	 * is destroyed below, so it is in the key store only for the length of this call. */
+	rc = make_self_signed(&id, subject, PSA_KEY_USAGE_EXPORT);
 	if (rc == 0) {
 		if (id.crt.raw.len > cert_cap) {
 			rc = MBEDTLS_ERR_X509_BUFFER_TOO_SMALL;
@@ -316,9 +333,7 @@ int wz_tls_identity_make_der(const char *subject, unsigned char *cert, size_t ce
 			mbedtls_platform_zeroize(key, key_cap);
 		}
 	}
-	mbedtls_x509_crt_free(&id.crt);
-	mbedtls_pk_free(&id.pk);
-	psa_destroy_key(id.key);
+	identity_clear(&id);
 	return rc;
 }
 
@@ -334,41 +349,58 @@ void wz_tls_identity_cert(const struct wz_tls_identity *id, const uint8_t **der,
 }
 
 #if defined(WZ_TLS_RSA)
-/* The largest RSA-4096 private key in PKCS#1 DER is about 2350 bytes. */
-#define RSA_PRIV_DER_MAX 2560
-
 /* A PKCS#8 `BEGIN PRIVATE KEY` RSA key (what OpenSSL 3 writes by default) comes out of
  * `mbedtls_pk_parse_key` without its public half: the library's PKCS#8 branch for RSA never
- * calls `mbedtls_pk_set_pubkey_from_prv`, which its PKCS#1 branches do, so nothing can write the
- * key's SubjectPublicKeyInfo and the zid cannot be derived (`mbedtls_pk_check_pair` refuses it
- * with PSA's invalid-argument code). Writing the key out as PKCS#1 DER and reading that back takes
- * the branch that sets it. Whether the half is set cannot be asked through the public API, and
- * `mbedtls_pk_write_pubkey_der` answers with an empty key's wrapper, so every RSA key goes round
- * once, at load. */
-static int pk_complete_public(mbedtls_pk_context *pk)
+ * calls `mbedtls_pk_set_pubkey_from_prv`, which its PKCS#1 branches do, so
+ * `mbedtls_pk_check_pair` refuses the pair with PSA's invalid-argument code. A PKCS#8 key holds
+ * the PKCS#1 RSAPrivateKey whole, as its privateKey OCTET STRING (RFC 5208, section 5), so that
+ * inner key is read again, which takes the branch that sets the half, and nothing is written. A
+ * key under another PEM label (PKCS#1's own) has the half already. */
+static int pk_complete_public(mbedtls_pk_context *pk, const unsigned char *key)
 {
-	unsigned char *der;
-	int n;
+	mbedtls_pem_context pem;
+	unsigned char *p;
+	const unsigned char *end;
+	size_t used = 0;
+	size_t len = 0;
+	int version = 0;
 	int rc;
 
 	if (mbedtls_pk_get_key_type(pk) != PSA_KEY_TYPE_RSA_KEY_PAIR) {
 		return 0;
 	}
-	der = mbedtls_calloc(1, RSA_PRIV_DER_MAX);
-	if (der == NULL) {
-		return MBEDTLS_ERR_PK_ALLOC_FAILED;
+	mbedtls_pem_init(&pem);
+	rc = mbedtls_pem_read_buffer(&pem, "-----BEGIN PRIVATE KEY-----",
+				     "-----END PRIVATE KEY-----", key, NULL, 0, &used);
+	if (rc == MBEDTLS_ERR_PEM_NO_HEADER_FOOTER_PRESENT) {
+		mbedtls_pem_free(&pem);
+		return 0;
 	}
-	n = mbedtls_pk_write_key_der(pk, der, RSA_PRIV_DER_MAX);
-	if (n > 0) {
-		/* DER is written backwards, from the end of the buffer. */
+	if (rc == 0) {
+		/* The decoded key is this context's own buffer, read in place. */
+		p = (unsigned char *)mbedtls_pem_get_buffer(&pem, &len);
+		end = p + len;
+		/* PrivateKeyInfo ::= SEQUENCE { version, privateKeyAlgorithm, privateKey, ... } */
+		rc = mbedtls_asn1_get_tag(&p, end, &len,
+					  MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+	}
+	if (rc == 0) {
+		rc = mbedtls_asn1_get_int(&p, end, &version);
+	}
+	if (rc == 0) {
+		rc = mbedtls_asn1_get_tag(&p, end, &len,
+					  MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+	}
+	if (rc == 0) {
+		p += len;
+		rc = mbedtls_asn1_get_tag(&p, end, &len, MBEDTLS_ASN1_OCTET_STRING);
+	}
+	if (rc == 0) {
 		mbedtls_pk_free(pk);
 		mbedtls_pk_init(pk);
-		rc = mbedtls_pk_parse_key(pk, der + RSA_PRIV_DER_MAX - n, (size_t)n, NULL, 0);
-	} else {
-		rc = n == 0 ? MBEDTLS_ERR_PK_BAD_INPUT_DATA : n;
+		rc = mbedtls_pk_parse_key(pk, p, len, NULL, 0);
 	}
-	mbedtls_platform_zeroize(der, RSA_PRIV_DER_MAX);
-	mbedtls_free(der);
+	mbedtls_pem_free(&pem);
 	return rc;
 }
 #endif
@@ -404,7 +436,7 @@ int wz_tls_identity_from_pem(struct wz_tls_identity **out, const unsigned char *
 	}
 #if defined(WZ_TLS_RSA)
 	if (rc == 0) {
-		rc = pk_complete_public(&id->pk);
+		rc = pk_complete_public(&id->pk, key);
 	}
 #endif
 	if (rc == 0) {
@@ -413,7 +445,7 @@ int wz_tls_identity_from_pem(struct wz_tls_identity **out, const unsigned char *
 		rc = mbedtls_pk_check_pair(&id->crt.pk, &id->pk);
 	}
 	if (rc == 0) {
-		rc = zid_of(&id->pk, id->zid);
+		rc = zid_of(&id->crt, id->zid);
 	}
 	if (rc != 0) {
 		wz_tls_identity_free(id);
@@ -428,13 +460,7 @@ void wz_tls_identity_free(struct wz_tls_identity *id)
 	if (id == NULL) {
 		return;
 	}
-	mbedtls_x509_crt_free(&id->crt);
-	/* A generated key is wrapped around a PSA key this identity owns; a parsed one owns its
-	 * own, which `mbedtls_pk_free` destroys. */
-	mbedtls_pk_free(&id->pk);
-	if (!mbedtls_svc_key_id_is_null(id->key)) {
-		psa_destroy_key(id->key);
-	}
+	identity_clear(id);
 	mbedtls_free(id);
 }
 
@@ -663,187 +689,20 @@ static int result(struct wz_tls_session *s, int rc)
 	}
 }
 
-#if defined(WZ_TLS_CERTIFICATES)
-/* How a session decides who its peer is. */
-enum answer {
-	/* The zid of the peer's key, which the caller reads after the handshake (decision D1). */
-	ANSWER_PINNED,
-	/* A certificate chain that verifies against the trust's roots. */
-	ANSWER_CHAIN,
-};
-
-static int session_open(struct wz_tls_session **out, int role, enum answer answer,
-			const struct wz_tls_identity *own, const struct wz_tls_trust *trust,
-			const struct wz_tls_server_name *name, const struct wz_tls_io *io)
-{
-	int endpoint = role == WZ_TLS_SERVER ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
-	struct wz_tls_session *s;
-	int rc;
-
-	if (!started) {
-		return WZ_TLS_E_STATE;
-	}
-	if (answer == ANSWER_CHAIN && (endpoint == MBEDTLS_SSL_IS_CLIENT && trust == NULL)) {
-		return WZ_TLS_E_NO_TRUST;
-	}
-	if (own == NULL && (answer == ANSWER_PINNED || endpoint == MBEDTLS_SSL_IS_SERVER)) {
-		return WZ_TLS_E_NO_TRUST;
-	}
-	if (name != NULL && name->host == NULL && name->address_len != 4 &&
-	    name->address_len != 16) {
-		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
-	}
-	s = mbedtls_calloc(1, sizeof(*s));
-	if (s == NULL) {
-		return MBEDTLS_ERR_SSL_ALLOC_FAILED;
-	}
-	mbedtls_ssl_config_init(&s->conf);
-	mbedtls_ssl_init(&s->ssl);
-	s->io = *io;
-	s->peer_cert_required = answer == ANSWER_PINNED;
-	s->trust = trust;
-	if (name != NULL) {
-		s->check_name = name->check != 0;
-		if (name->host == NULL) {
-			memcpy(s->address, name->address, name->address_len);
-			s->address_len = name->address_len;
-		}
-	}
-
-	rc = mbedtls_ssl_config_defaults(&s->conf, endpoint, MBEDTLS_SSL_TRANSPORT_STREAM,
-					 MBEDTLS_SSL_PRESET_DEFAULT);
-	if (rc == 0) {
-		mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
-		mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
-		if (answer == ANSWER_PINNED) {
-			/* The peer must present a certificate and prove its key in CertificateVerify,
-			 * which Mbed TLS checks in every mode; OPTIONAL keeps an untrusted chain from
-			 * ending the handshake, because no chain is the verdict here: the zid of the
-			 * key is, and the caller reads it before any data (`wz_tls_session_peer_zid`).
-			 */
-			mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
-		} else if (trust != NULL) {
-			/* The chain is the verdict: a client always asks it of the server, a server
-			 * only under mutual TLS, when it was given roots to verify the client by. */
-			mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
-			mbedtls_ssl_conf_ca_chain(&s->conf, (mbedtls_x509_crt *)&trust->roots, NULL);
-			mbedtls_ssl_conf_verify(&s->conf, verify_peer, s);
-		} else {
-			mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
-		}
-		if (own != NULL) {
-			rc = mbedtls_ssl_conf_own_cert(&s->conf, (mbedtls_x509_crt *)&own->crt,
-						       (mbedtls_pk_context *)&own->pk);
-		}
-	}
-	if (rc == 0) {
-		rc = mbedtls_ssl_setup(&s->ssl, &s->conf);
-	}
-	if (rc == 0 && endpoint == MBEDTLS_SSL_IS_CLIENT) {
-		/* Pinned: the identity is the zid, never a name, so none is sent or checked. Chain: a
-		 * host name is sent whether or not it is checked, as zenoh-pico sends it
-		 * (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
-		 * `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`), and whether
-		 * the certificate must cover it is `verify_peer`'s; an address is no server name
-		 * (RFC 6066 section 3), so none is sent for it. Stating no name is a choice Mbed TLS
-		 * is told, not a name forgotten. */
-		const char *host = answer == ANSWER_CHAIN && name != NULL ? name->host : NULL;
-
-		rc = mbedtls_ssl_set_hostname(&s->ssl, host);
-	}
-	if (rc != 0) {
-		wz_tls_session_free(s);
-		return rc;
-	}
-	mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
-	*out = s;
-	return 0;
-}
-
-int wz_tls_session_open(struct wz_tls_session **out, int role, const struct wz_tls_identity *own,
-			const struct wz_tls_io *io)
-{
-	return session_open(out, role, ANSWER_PINNED, own, NULL, NULL, io);
-}
-
-int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
-			      const struct wz_tls_identity *own, const struct wz_tls_trust *trust,
-			      const struct wz_tls_server_name *name, const struct wz_tls_io *io)
-{
-	return session_open(out, role, ANSWER_CHAIN, own, trust, name, io);
-}
-#endif
-
-#if defined(WZ_TLS_PSK)
-/* The one suite a session of a pre-shared key offers and takes. */
+#if defined(WZ_TLS_TLS12_PSK)
+/* The one suite a session of a pre-shared key on TLS 1.2 offers and takes. */
 static const int psk_suites[] = { MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256, 0 };
 
-/* A session of a pre-shared key over `transport` (MBEDTLS_SSL_TRANSPORT_STREAM or _DATAGRAM),
- * configured and set up; `ready`, when not NULL, states what the transport needs before the
- * context is set up and before the session is handed out. */
-static int psk_open(struct wz_tls_session **out, int role, int transport,
-		    const struct wz_tls_psk *psk, const struct wz_tls_io *io,
-		    int (*ready)(struct wz_tls_session *s, int endpoint, const void *arg),
-		    const void *arg)
+/* A session of a pre-shared key on TLS 1.2 alone, RFC 4279's exchange of the key and its one
+ * suite (`config/wz_tls_mbedtls_config.h`): a datagram session's, and a stream session's of the
+ * legacy suite. A server that has the key configured requires the identity a client names to be
+ * its own (`vendor/mbedtls/library/ssl_tls12_server.c` @
+ * `static int ssl_parse_client_psk_identity(`). */
+static void conf_tls12_psk(struct wz_tls_session *s)
 {
-	int endpoint = role == WZ_TLS_SERVER ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
-	struct wz_tls_session *s;
-	int rc;
-
-	if (!started) {
-		return WZ_TLS_E_STATE;
-	}
-	if (psk == NULL || psk->key == NULL || psk->key_len == 0 || psk->identity == NULL ||
-	    psk->identity_len == 0) {
-		return WZ_TLS_E_NO_TRUST;
-	}
-	s = mbedtls_calloc(1, sizeof(*s));
-	if (s == NULL) {
-		return MBEDTLS_ERR_SSL_ALLOC_FAILED;
-	}
-	mbedtls_ssl_config_init(&s->conf);
-	mbedtls_ssl_init(&s->ssl);
-	s->io = *io;
-
-	rc = mbedtls_ssl_config_defaults(&s->conf, endpoint, transport,
-					 MBEDTLS_SSL_PRESET_DEFAULT);
-	if (rc == 0) {
-		/* The key is the proof: no certificate is asked for or read. A server that has the
-		 * key configured requires the identity a client names to be its own
-		 * (`vendor/mbedtls/library/ssl_tls12_server.c` @
-		 * `static int ssl_parse_client_psk_identity(`). */
-		mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
-		mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
-		mbedtls_ssl_conf_ciphersuites(&s->conf, psk_suites);
-		mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
-		rc = mbedtls_ssl_conf_psk(&s->conf, psk->key, psk->key_len, psk->identity,
-					  psk->identity_len);
-	}
-	if (rc == 0 && ready != NULL) {
-		rc = ready(s, endpoint, arg);
-	}
-	if (rc == 0) {
-		rc = mbedtls_ssl_setup(&s->ssl, &s->conf);
-	}
-#if defined(WZ_TLS_CERTIFICATES)
-	if (rc == 0 && endpoint == MBEDTLS_SSL_IS_CLIENT) {
-		/* No certificate is read, so no name is checked or sent. */
-		rc = mbedtls_ssl_set_hostname(&s->ssl, NULL);
-	}
-#endif
-	if (rc != 0) {
-		wz_tls_session_free(s);
-		return rc;
-	}
-	mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
-	*out = s;
-	return 0;
-}
-
-int wz_tls_session_open_psk(struct wz_tls_session **out, int role, const struct wz_tls_psk *psk,
-			    const struct wz_tls_io *io)
-{
-	return psk_open(out, role, MBEDTLS_SSL_TRANSPORT_STREAM, psk, io, NULL, NULL);
+	mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+	mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+	mbedtls_ssl_conf_ciphersuites(&s->conf, psk_suites);
 }
 #endif
 
@@ -1011,54 +870,6 @@ static int cookie_check(void *ctx, const unsigned char *cookie, size_t clen,
 	return 0;
 }
 
-/* A server's sessions make and check their cookies with the key of the listener `arg` names (a
- * `wz_tls_dtls_server`), stamped with the session's clock. */
-static int dtls_ready(struct wz_tls_session *s, int endpoint, const void *arg)
-{
-	const struct wz_tls_dtls_server *server = arg;
-
-	if (endpoint == MBEDTLS_SSL_IS_SERVER) {
-		s->cookie_key = server->cookies->key;
-		mbedtls_ssl_conf_dtls_cookies(&s->conf, cookie_write, cookie_check, s);
-	}
-	return 0;
-}
-
-int wz_tls_dtls_open_psk(struct wz_tls_session **out, int role, const struct wz_tls_psk *psk,
-			 const struct wz_tls_dtls_server *server, const struct wz_tls_io *io,
-			 wz_tls_now_ms now_ms)
-{
-	struct wz_tls_session *s;
-	int rc;
-
-	if (now_ms == NULL) {
-		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
-	}
-	if (role == WZ_TLS_SERVER &&
-	    (server == NULL || server->cookies == NULL || server->peer == NULL ||
-	     server->peer_len == 0 || server->peer_len > WZ_TLS_DTLS_PEER_MAX)) {
-		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
-	}
-	rc = psk_open(&s, role, MBEDTLS_SSL_TRANSPORT_DATAGRAM, psk, io, dtls_ready, server);
-	if (rc != 0) {
-		return rc;
-	}
-	s->now_ms = now_ms;
-	mbedtls_ssl_set_timer_cb(&s->ssl, s, timer_set, timer_get);
-	mbedtls_ssl_set_mtu(&s->ssl, WZ_TLS_DTLS_DATAGRAM_MAX);
-	if (role == WZ_TLS_SERVER) {
-		memcpy(s->peer, server->peer, server->peer_len);
-		s->peer_len = server->peer_len;
-		rc = mbedtls_ssl_set_client_transport_id(&s->ssl, s->peer, s->peer_len);
-		if (rc != 0) {
-			wz_tls_session_free(s);
-			return rc;
-		}
-	}
-	*out = s;
-	return 0;
-}
-
 /* A server's HelloVerifyRequest is sent: the hello it answered is forgotten with the session's
  * state (RFC 6347 section 4.2.1 keeps the server stateless until a cookie returns), the client's
  * address bound again, and the handshake waits for the hello that carries the cookie. */
@@ -1099,6 +910,264 @@ int wz_tls_dtls_payload_max(const struct wz_tls_session *s)
 	return mbedtls_ssl_get_max_out_record_payload(&s->ssl);
 }
 #endif
+
+/* Whether `how` asks for a session this build makes and names what its answer needs: 0, or the
+ * error the open returns. */
+static int opening_refused(const struct wz_tls_opening *how, int endpoint)
+{
+	if (how->transport != WZ_TLS_STREAM) {
+#if defined(WZ_TLS_DTLS)
+		const struct wz_tls_dtls_server *server = how->server;
+
+		if (how->transport != WZ_TLS_DATAGRAMS || how->answer != WZ_TLS_BY_PSK ||
+		    how->now_ms == NULL) {
+			return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+		}
+		if (endpoint == MBEDTLS_SSL_IS_SERVER &&
+		    (server == NULL || server->cookies == NULL || server->peer == NULL ||
+		     server->peer_len == 0 || server->peer_len > WZ_TLS_DTLS_PEER_MAX)) {
+			return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+		}
+#else
+		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+#endif
+	}
+	switch (how->answer) {
+#if defined(WZ_TLS_CERTIFICATES)
+	case WZ_TLS_BY_ZID:
+		return how->own == NULL ? WZ_TLS_E_NO_TRUST : 0;
+	case WZ_TLS_BY_CHAIN:
+		if ((endpoint == MBEDTLS_SSL_IS_CLIENT && how->trust == NULL) ||
+		    (endpoint == MBEDTLS_SSL_IS_SERVER && how->own == NULL)) {
+			return WZ_TLS_E_NO_TRUST;
+		}
+		if (how->name != NULL && how->name->host == NULL && how->name->address_len != 4 &&
+		    how->name->address_len != 16) {
+			return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+		}
+		return 0;
+#endif
+#if defined(WZ_TLS_PSK)
+	case WZ_TLS_BY_PSK:
+		if (how->psk == NULL || how->psk->key == NULL || how->psk->key_len == 0 ||
+		    how->psk->identity == NULL || how->psk->identity_len == 0) {
+			return WZ_TLS_E_NO_TRUST;
+		}
+		return 0;
+#endif
+	default:
+		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+	}
+}
+
+#if defined(WZ_TLS_CERTIFICATES)
+/* What a session that proves a certificate's key keeps to judge its peer by: whether the peer
+ * must present a certificate, and the trust, the name and the address a chain is verified
+ * against (`verify_peer`). */
+static void certificate_answer(struct wz_tls_session *s, const struct wz_tls_opening *how)
+{
+	const struct wz_tls_server_name *name = how->name;
+
+	s->peer_cert_required = how->answer == WZ_TLS_BY_ZID;
+	if (how->answer != WZ_TLS_BY_CHAIN) {
+		return;
+	}
+	s->trust = how->trust;
+	if (name != NULL) {
+		s->check_name = name->check != 0;
+		if (name->host == NULL) {
+			memcpy(s->address, name->address, name->address_len);
+			s->address_len = name->address_len;
+		}
+	}
+}
+
+/* The configuration of a session that proves a certificate's key, TLS 1.3 alone. */
+static int conf_certificate(struct wz_tls_session *s, const struct wz_tls_opening *how)
+{
+	mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
+	mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
+	if (how->answer == WZ_TLS_BY_ZID) {
+		/* The peer must present a certificate and prove its key in CertificateVerify, which
+		 * Mbed TLS checks in every mode; OPTIONAL keeps an untrusted chain from ending the
+		 * handshake, because no chain is the verdict here: the zid of the key is, and the
+		 * caller reads it before any data (`wz_tls_session_peer_zid`). */
+		mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
+	} else if (how->trust != NULL) {
+		/* The chain is the verdict: a client always asks it of the server, a server only
+		 * under mutual TLS, when it was given roots to verify the client by. */
+		mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+		mbedtls_ssl_conf_ca_chain(&s->conf, (mbedtls_x509_crt *)&how->trust->roots, NULL);
+		mbedtls_ssl_conf_verify(&s->conf, verify_peer, s);
+	} else {
+		mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
+	}
+	if (how->own == NULL) {
+		return 0;
+	}
+	return mbedtls_ssl_conf_own_cert(&s->conf, (mbedtls_x509_crt *)&how->own->crt,
+					 (mbedtls_pk_context *)&how->own->pk);
+}
+#endif
+
+#if defined(WZ_TLS_DTLS)
+/* A datagram session of a pre-shared key: DTLS 1.2 and its one suite, as the library carries no
+ * DTLS 1.3 (`config/wz_tls_mbedtls_config.h`), a server holding every client hello to its
+ * cookie, made and checked with its listener's key (`cookie_write`, `cookie_check`). */
+static void conf_datagram_psk(struct wz_tls_session *s, const struct wz_tls_opening *how,
+			      int endpoint)
+{
+	conf_tls12_psk(s);
+	if (endpoint == MBEDTLS_SSL_IS_SERVER) {
+		s->cookie_key = how->server->cookies->key;
+		mbedtls_ssl_conf_dtls_cookies(&s->conf, cookie_write, cookie_check, s);
+	}
+}
+#endif
+
+#if defined(WZ_TLS_PSK)
+/* A stream session of a pre-shared key. By default TLS 1.3 with the ephemeral exchange beside the
+ * key (`psk_dhe_ke`) as its one mode, so a client offers no other and a server takes no other: a
+ * hello of the key alone finds no mode and is refused before its binder is read, and no session
+ * of a key falls back to a certificate's. A server that has the key configured requires the
+ * identity a client names to be its own (`vendor/mbedtls/library/ssl_tls13_server.c` @
+ * `static int ssl_tls13_offered_psks_check_identity_match(`). A build of the legacy suite
+ * (WZ_TLS_PSK_LEGACY) runs it on TLS 1.2 and that suite alone instead, so neither end of it meets
+ * an end of the default. */
+static void conf_stream_psk(struct wz_tls_session *s)
+{
+#if defined(WZ_TLS_PSK_LEGACY)
+	conf_tls12_psk(s);
+#else
+	mbedtls_ssl_conf_min_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
+	mbedtls_ssl_conf_max_tls_version(&s->conf, MBEDTLS_SSL_VERSION_TLS1_3);
+	mbedtls_ssl_conf_tls13_key_exchange_modes(&s->conf,
+						  MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL);
+#endif
+}
+
+/* The configuration of a session that proves a pre-shared key: the key is the proof, so no
+ * certificate is asked for or read. */
+static int conf_psk(struct wz_tls_session *s, const struct wz_tls_opening *how, int endpoint)
+{
+	mbedtls_ssl_conf_authmode(&s->conf, MBEDTLS_SSL_VERIFY_NONE);
+#if defined(WZ_TLS_DTLS)
+	if (how->transport == WZ_TLS_DATAGRAMS) {
+		conf_datagram_psk(s, how, endpoint);
+	} else {
+		conf_stream_psk(s);
+	}
+#else
+	(void)endpoint;
+	conf_stream_psk(s);
+#endif
+	return mbedtls_ssl_conf_psk(&s->conf, how->psk->key, how->psk->key_len,
+				    how->psk->identity, how->psk->identity_len);
+}
+#endif
+
+/* The configuration of the answer `how` names, one `opening_refused` has let through. */
+static int conf_answer(struct wz_tls_session *s, const struct wz_tls_opening *how, int endpoint)
+{
+	switch (how->answer) {
+#if defined(WZ_TLS_CERTIFICATES)
+	case WZ_TLS_BY_ZID:
+	case WZ_TLS_BY_CHAIN:
+		return conf_certificate(s, how);
+#endif
+#if defined(WZ_TLS_PSK)
+	case WZ_TLS_BY_PSK:
+		return conf_psk(s, how, endpoint);
+#endif
+	default:
+		(void)s;
+		(void)endpoint;
+		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+	}
+}
+
+#if defined(WZ_TLS_DTLS)
+/* What a datagram session needs once its context is set up: the caller's clock for the
+ * retransmission timer, the size of a datagram, and a server's client transport address, which
+ * its cookies are bound to. */
+static int datagrams_ready(struct wz_tls_session *s, const struct wz_tls_opening *how,
+			   int endpoint)
+{
+	s->now_ms = how->now_ms;
+	mbedtls_ssl_set_timer_cb(&s->ssl, s, timer_set, timer_get);
+	mbedtls_ssl_set_mtu(&s->ssl, WZ_TLS_DTLS_DATAGRAM_MAX);
+	if (endpoint != MBEDTLS_SSL_IS_SERVER) {
+		return 0;
+	}
+	memcpy(s->peer, how->server->peer, how->server->peer_len);
+	s->peer_len = how->server->peer_len;
+	return mbedtls_ssl_set_client_transport_id(&s->ssl, s->peer, s->peer_len);
+}
+#endif
+
+int wz_tls_session_open(struct wz_tls_session **out, const struct wz_tls_opening *how,
+			const struct wz_tls_io *io)
+{
+	int endpoint = how->role == WZ_TLS_SERVER ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
+	int transport = how->transport == WZ_TLS_STREAM ? MBEDTLS_SSL_TRANSPORT_STREAM
+							 : MBEDTLS_SSL_TRANSPORT_DATAGRAM;
+	struct wz_tls_session *s;
+	int rc;
+
+	if (!started) {
+		return WZ_TLS_E_STATE;
+	}
+	rc = opening_refused(how, endpoint);
+	if (rc != 0) {
+		return rc;
+	}
+	s = mbedtls_calloc(1, sizeof(*s));
+	if (s == NULL) {
+		return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+	}
+	mbedtls_ssl_config_init(&s->conf);
+	mbedtls_ssl_init(&s->ssl);
+	s->io = *io;
+#if defined(WZ_TLS_CERTIFICATES)
+	certificate_answer(s, how);
+#endif
+
+	rc = mbedtls_ssl_config_defaults(&s->conf, endpoint, transport, MBEDTLS_SSL_PRESET_DEFAULT);
+	if (rc == 0) {
+		rc = conf_answer(s, how, endpoint);
+	}
+	if (rc == 0) {
+		rc = mbedtls_ssl_setup(&s->ssl, &s->conf);
+	}
+#if defined(WZ_TLS_CERTIFICATES)
+	/* A library without X.509 reads no certificate and has no name to send or check. */
+	if (rc == 0 && endpoint == MBEDTLS_SSL_IS_CLIENT) {
+		const struct wz_tls_server_name *name =
+			how->answer == WZ_TLS_BY_CHAIN ? how->name : NULL;
+
+		/* By the zid or a key: the identity is never a name, so none is sent or checked. By a
+		 * chain: a host name is sent whether or not it is checked, as zenoh-pico sends it
+		 * (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+		 * `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`), and whether
+		 * the certificate must cover it is `verify_peer`'s; an address is no server name
+		 * (RFC 6066 section 3), so none is sent for it. Stating no name is a choice Mbed TLS
+		 * is told, not a name forgotten. */
+		rc = mbedtls_ssl_set_hostname(&s->ssl, name != NULL ? name->host : NULL);
+	}
+#endif
+#if defined(WZ_TLS_DTLS)
+	if (rc == 0 && how->transport == WZ_TLS_DATAGRAMS) {
+		rc = datagrams_ready(s, how, endpoint);
+	}
+#endif
+	if (rc != 0) {
+		wz_tls_session_free(s);
+		return rc;
+	}
+	mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
+	*out = s;
+	return 0;
+}
 
 void wz_tls_session_set_io_ctx(struct wz_tls_session *s, void *ctx)
 {
@@ -1151,7 +1220,7 @@ int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_Z
 	if (peer == NULL) {
 		return WZ_TLS_E_NO_PEER_CERT;
 	}
-	return zid_of(&peer->pk, zid);
+	return zid_of(peer, zid);
 }
 
 int wz_tls_session_peer_end(const struct wz_tls_session *s, const unsigned char **der, size_t *len)
@@ -1281,10 +1350,9 @@ static int es256_key(const struct wz_tls_identity *id)
 int wz_tls_identity_es256_point(const struct wz_tls_identity *id, uint8_t point[65])
 {
 	/* A P-256 SubjectPublicKeyInfo is 91 bytes and ends in the uncompressed point (RFC 5480,
-	 * section 2.2): the same DER the zid is the hash of. */
-	unsigned char der[SPKI_MAX];
+	 * section 2.2): the same DER the zid is the hash of, as the identity's certificate holds it. */
+	const mbedtls_x509_buf *spki = &id->crt.pk_raw;
 	int rc;
-	int n;
 
 	if (!started) {
 		return WZ_TLS_E_STATE;
@@ -1293,15 +1361,10 @@ int wz_tls_identity_es256_point(const struct wz_tls_identity *id, uint8_t point[
 	if (rc != 0) {
 		return rc;
 	}
-	/* Mbed TLS writes DER backwards, from the end of the buffer. */
-	n = mbedtls_pk_write_pubkey_der(&id->pk, der, sizeof(der));
-	if (n < 0) {
-		return n;
-	}
-	if (n != 91 || der[sizeof(der) - 65] != 0x04) {
+	if (spki->len != 91 || spki->p[spki->len - 65] != 0x04) {
 		return MBEDTLS_ERR_PK_TYPE_MISMATCH;
 	}
-	memcpy(point, der + sizeof(der) - 65, 65);
+	memcpy(point, spki->p + spki->len - 65, 65);
 	return 0;
 }
 

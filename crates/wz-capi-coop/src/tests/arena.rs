@@ -2906,12 +2906,29 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     );
     let of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
     assert_eq!(of_peer.len(), client.rows().count());
+    // A table's record is the span ahead of its entries, a link for each of them
+    // (`ArenaRow::record`): sized by the peer's own count of entries, not item for item.
+    let records: Vec<_> = peer.rows().filter_map(|row| row.record()).collect();
     for (theirs, ours) in of_peer.into_iter().zip(client.rows()) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
             "the same rows in the same order"
         );
+        if let Some(record) = records.iter().find(|record| record.part() == theirs.part()) {
+            assert_eq!(
+                (theirs.count, theirs.entry_bytes),
+                (record.count, record.entry_bytes),
+                "{}: the record of the peer's own table",
+                theirs.part()
+            );
+            assert!(
+                theirs.entry_bytes >= ours.entry_bytes,
+                "{}: a record of more entries is no smaller",
+                theirs.part()
+            );
+            continue;
+        }
         if POOL_PARTS.contains(&theirs.part()) {
             assert!(
                 theirs.entry_bytes >= ours.entry_bytes,
@@ -2932,8 +2949,10 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             continue;
         }
         assert_eq!(
-            theirs.entry_bytes, ours.entry_bytes,
-            "a face's and a link's items are the same size on either"
+            theirs.entry_bytes,
+            ours.entry_bytes,
+            "{}: a face's and a link's items are the same size on either",
+            theirs.part()
         );
         // The peer listens and dials nothing: no link and no face of the dial role's. Its links
         // share the preset's pool of receive buffers, of which the client's one link takes one.
@@ -3467,7 +3486,7 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
     use crate::engine::heap_refused;
     use crate::{LinkCount, OpenKeyIds};
     use wz_runtime_coop::link_cells::CountKind;
-    use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionLinks};
+    use wz_runtime_coop::session_drive::{BodyPlace, Locator, SessionLinks};
     use wz_session_core::transport_refusal::LinkOpenError;
 
     /// The bytes the heap refuses the ports' book.
@@ -3477,6 +3496,8 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
     struct BookRefused(SimLinks);
 
     impl SessionLinks<LinkCount> for BookRefused {
+        type Body = <SimLinks as SessionLinks<LinkCount>>::Body;
+
         type Pump = <SimLinks as SessionLinks<LinkCount>>::Pump;
 
         type Dial = <SimLinks as SessionLinks<LinkCount>>::Dial;
@@ -3493,18 +3514,20 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
             }
         }
 
-        fn open_acceptor(
+        fn open_acceptor_in(
             &self,
             port: u16,
-        ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
-            self.0.open_acceptor(port)
+            place: &mut dyn BodyPlace<Self::Body>,
+        ) -> Result<(), LinkOpenError> {
+            self.0.open_acceptor_in(port, place)
         }
 
-        fn open_initiator(
+        fn open_initiator_in(
             &self,
             to: Locator,
-        ) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
-            self.0.open_initiator(to)
+            place: &mut dyn BodyPlace<Self::Body>,
+        ) -> Result<(), LinkOpenError> {
+            self.0.open_initiator_in(to, place)
         }
 
         // The plan lays the links' cells out by the world's links, as an open over them does.

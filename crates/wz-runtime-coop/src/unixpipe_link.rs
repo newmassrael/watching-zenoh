@@ -37,8 +37,8 @@ use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{PlacesStream, WrappedShape};
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
-    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, UnixpipeLocator,
-    WaitOn,
+    BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, PendingDial, SessionLinks,
+    UnixpipeLocator, WaitOn,
 };
 use crate::stream_link::{StreamEnds, StreamFlow, StreamSocket};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -344,8 +344,12 @@ where
     }
 
     /// One step of the handshake: the link once both confirmed, a refusal once a FIFO failed or
-    /// the listener confirmed another pair, `None` while it waits for the peer or for room.
-    fn step_once(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+    /// the listener confirmed another pair, `None` while it waits for the peer or for room. The
+    /// link is written in `place`.
+    fn step_once(
+        &mut self,
+        place: &mut dyn BodyPlace<T::Body>,
+    ) -> Option<Result<(), LinkOpenError>> {
         loop {
             let (next, advanced) = match self.step.take()? {
                 DialStep::Inviting => match send_invitation(self.request.as_ref()?, self.suffix) {
@@ -377,7 +381,7 @@ where
                             read_node: downlink_path(base, self.suffix),
                             write_node: uplink_path(base, self.suffix),
                         };
-                        return Some(self.shape.link::<_, T>(pipe));
+                        return Some(self.shape.link::<_, T>(pipe, place));
                     }
                     Ok(false) => (DialStep::Answering(uplink), false),
                     Err(refused) => return Some(Err(refused)),
@@ -392,11 +396,11 @@ where
 
     /// The dial, waited out: asked again each time the downlink has something to read, until the
     /// listener confirms or [`OPEN_WAIT_US`] has passed on the opener's clock, which refuses it as
-    /// an open worth trying later.
-    fn wait(mut self) -> Result<OpenedLink<T::Pump, N>, LinkOpenError> {
+    /// an open worth trying later. The link is written in `place`.
+    fn wait(mut self, place: &mut dyn BodyPlace<T::Body>) -> Result<(), LinkOpenError> {
         let deadline = self.opener.now_us().saturating_add(OPEN_WAIT_US);
         loop {
-            if let Some(made) = self.step_once() {
+            if let Some(made) = self.step_once(place) {
                 return made;
             }
             let now = self.opener.now_us();
@@ -412,14 +416,18 @@ where
     }
 }
 
-impl<O: FifoOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Pump, N>
+impl<O: FifoOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Body, N>
     for UnixpipeDial<O, T, N>
 where
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
-        self.step_once()
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
+        self.step_once(place)
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 }
 
@@ -501,11 +509,12 @@ where
     /// One step of the invitation being answered: the link once the dialer confirmed it, `None`
     /// while it has not; one it confirmed with another suffix, or did not confirm in time, or
     /// whose FIFO failed, is dropped, its FIFOs with it. A link the session's tables have no
-    /// buffers or cell left for is [`LinkOpenError::Exhausted`], and its FIFOs are let go.
-    fn step_answer(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
+    /// buffers or place left for is refused as they are, and its FIFOs are let go. The link is
+    /// written in `place`.
+    fn step_answer(&self, place: &mut dyn BodyPlace<T::Body>) -> Result<bool, LinkOpenError> {
         let mut slot = self.answering.borrow_mut();
         let Some(answering) = slot.as_mut() else {
-            return Ok(None);
+            return Ok(false);
         };
         match answering.reading.read(&answering.uplink) {
             Ok(Read::Suffix(suffix)) if suffix == answering.suffix => {
@@ -516,7 +525,7 @@ where
                     ..
                 }) = slot.take()
                 else {
-                    return Ok(None);
+                    return Ok(false);
                 };
                 let base = self.at.path.as_str();
                 let pipe = PipeStream {
@@ -525,23 +534,23 @@ where
                     read_node: uplink_path(base, suffix),
                     write_node: downlink_path(base, suffix),
                 };
-                self.shape.link::<_, T>(pipe).map(Some)
+                self.shape.link::<_, T>(pipe, place).map(|()| true)
             }
             Ok(Read::Partial)
                 if self.opener.now_us().saturating_sub(answering.since_us)
                     < HANDSHAKE_TIMEOUT_US =>
             {
-                Ok(None)
+                Ok(false)
             }
             _ => {
                 slot.take();
-                Ok(None)
+                Ok(false)
             }
         }
     }
 }
 
-impl<O: FifoOpen, T: PlacesStream<N>, N: CountKind> LinkListener<T::Pump, N>
+impl<O: FifoOpen, T: PlacesStream<N>, N: CountKind> LinkListener<T::Body, N>
     for UnixpipeListener<O, T, N>
 where
     O::Fifo: 'static,
@@ -551,10 +560,10 @@ where
         Locator::Unixpipe(self.at)
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Result<bool, LinkOpenError> {
         loop {
             if self.answering.borrow().is_some() {
-                return self.step_answer();
+                return self.step_answer(place);
             }
             // Eight bytes that are no invitation were one writer's alone, so the next eight are a
             // new question; a request FIFO that fails answers the same way every time, and ends the
@@ -565,7 +574,7 @@ where
                 .read(&self.request)
                 .map_err(|_| LinkOpenError::Unsupported)?;
             match read {
-                Read::Partial => return Ok(None),
+                Read::Partial => return Ok(false),
                 Read::NotAnInvitation => continue,
                 Read::Suffix(suffix) => *self.answering.borrow_mut() = self.answer(suffix),
             }
@@ -592,6 +601,10 @@ where
     fn accept_may_start_work(&self) -> bool {
         true
     }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
+    }
 }
 
 /// A dial of [`UnixpipeLinks`]: the stack's, or a unixpipe one.
@@ -604,19 +617,26 @@ pub enum UnixpipeLinksDial<D, O: FifoOpen, T, N: CountKind = OneTask> {
     Unixpipe(UnixpipeDial<O, T, N>),
 }
 
-impl<D, O, T, N> PendingDial<T::Pump, N> for UnixpipeLinksDial<D, O, T, N>
+impl<D, O, T, N> PendingDial<T::Body, N> for UnixpipeLinksDial<D, O, T, N>
 where
-    D: PendingDial<T::Pump, N>,
+    D: PendingDial<T::Body, N>,
     O: FifoOpen,
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
     T: PlacesStream<N>,
     N: CountKind,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
         match self {
-            Self::Links(dial) => dial.poll(),
-            Self::Unixpipe(dial) => dial.poll(),
+            Self::Links(dial) => dial.poll_in(place),
+            Self::Unixpipe(dial) => dial.poll_in(place),
+        }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        match self {
+            Self::Links(dial) => dial.link_cells(),
+            Self::Unixpipe(dial) => dial.link_cells(),
         }
     }
 
@@ -635,20 +655,7 @@ where
     }
 
     // The stack's own dials name none.
-    const NAMES_ANSWER: bool = <D as PendingDial<T::Pump, N>>::NAMES_ANSWER;
-}
-
-/// A link made at once is the stack's: a unixpipe link is made by its handshake.
-impl<D, O, T, N> From<OpenedLink<T::Pump, N>> for UnixpipeLinksDial<D, O, T, N>
-where
-    D: From<OpenedLink<T::Pump, N>>,
-    O: FifoOpen,
-    T: SessionLinks<N>,
-    N: CountKind,
-{
-    fn from(opened: OpenedLink<T::Pump, N>) -> Self {
-        Self::Links(D::from(opened))
-    }
+    const NAMES_ANSWER: bool = <D as PendingDial<T::Body, N>>::NAMES_ANSWER;
 }
 
 /// The links of the stack `S` and unixpipe links beside them, over the FIFOs `O` opens: a
@@ -729,6 +736,8 @@ where
 {
     // A unixpipe link is one of the wrapped stack's own stream links, placed by it: its set closed
     // reads it with no table, an open one behind the link's tables.
+    type Body = S::Body;
+
     type Pump = S::Pump;
 
     type Dial = UnixpipeLinksDial<S::Dial, O, S, N>;
@@ -761,19 +770,27 @@ where
         self.links.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
-        self.links.open_acceptor(port)
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.open_acceptor_in(port, place)
     }
 
     // A unixpipe link is made by its handshake, which waits for the listener: a caller that opens
     // and does not ask again is held until the listener confirms, as a waiting open is.
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
         match to.as_unixpipe() {
             Some(at) => {
                 UnixpipeDial::<O, S, N>::begin(self.opener.clone(), self.shape, at, self.file_mask)?
-                    .wait()
+                    .wait(place)
             }
-            None => self.links.open_initiator(to),
+            None => self.links.open_initiator_in(to, place),
         }
     }
 
@@ -793,6 +810,10 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.cells = cells;
         self.links.lend_cells(cells);
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 
     // A `unixpipe/` dial is the stack's own; the IP links it wraps are told.
@@ -844,8 +865,12 @@ where
         self.links.wake_on_progress(waker);
     }
 
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, place)
     }
 
     // The wrapped stack's dial is handed the endpoint it reaches, as a secure channel there checks
@@ -854,16 +879,17 @@ where
         &self,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         match to.as_unixpipe() {
             Some(at) => {
                 UnixpipeDial::<O, S, N>::begin(self.opener.clone(), self.shape, at, self.file_mask)
-                    .map(UnixpipeLinksDial::Unixpipe)
+                    .map(|dial| DialBegun::Pending(UnixpipeLinksDial::Unixpipe(dial)))
             }
             None => self
                 .links
-                .begin_initiator_for(to, peer)
-                .map(UnixpipeLinksDial::Links),
+                .begin_initiator_for(to, peer, place)
+                .map(|begun| begun.map(UnixpipeLinksDial::Links)),
         }
     }
 
@@ -925,20 +951,16 @@ where
     N: CountKind,
 {
     type Place = S::Place;
-    type Placed = S::Placed;
 
     fn place(
+        place: &mut dyn BodyPlace<S::Body>,
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(
             &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
         ) -> &mut StreamFlow<S::Place, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        S::place(cells, fits, make)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        S::opened(placed)
+    ) -> Result<(), LinkOpenError> {
+        S::place(place, cells, fits, make)
     }
 }
 
@@ -957,7 +979,7 @@ mod tests {
     use wz_session_core::reliability::Reliability;
 
     use crate::ip_stack::OwnedHeapLink;
-    use crate::session_drive::{Dialled, NoWaits, SessionDatagramLink, UnixpipePath};
+    use crate::session_drive::{Dialled, NoWaits, OpenedLink, SessionDatagramLink, UnixpipePath};
 
     /// The bytes written into a FIFO and not read yet.
     type Queue = Rc<RefCell<VecDeque<u8>>>;
@@ -1121,21 +1143,30 @@ mod tests {
     }
 
     impl SessionLinks for NoLinks {
+        type Body = crate::session_drive::HeapBody;
         type Pump = OwnedHeapLink;
-        type Dial = Dialled<OwnedHeapLink>;
+        type Dial = Dialled<crate::session_drive::HeapBody>;
         type Group = crate::group_transport::NoGroup;
-        type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
+        type Listener = crate::session_drive::NoListener<crate::session_drive::HeapBody>;
         type Waits = NoWaits;
 
         fn waits(&self) -> NoWaits {
             NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn crate::session_drive::BodyPlace<crate::session_drive::HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn crate::session_drive::BodyPlace<crate::session_drive::HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             self.dials.set(self.dials.get() + 1);
             Err(LinkOpenError::Unsupported)
         }

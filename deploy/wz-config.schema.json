@@ -969,6 +969,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
+            "connect-joins-group": {
+              "description": "Whether a connect locator that names a group is joined.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "govern-multicast": {
               "description": "Whether the session's traffic policy holds its multicast groups too.",
               "enum": [

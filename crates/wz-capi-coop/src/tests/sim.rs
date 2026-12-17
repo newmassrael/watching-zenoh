@@ -101,8 +101,8 @@ use wz_runtime_coop::session_drive::LinkListener;
 ))]
 use wz_runtime_coop::session_drive::ReadySet;
 use wz_runtime_coop::session_drive::{
-    Dialled, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial, SessionDatagramLink,
-    SessionLinks, SessionRole, StackWake, WaitOn,
+    BodyPlace, DialBegun, Dialled, HeapBody, HeldDial, LinkProto, LinkWait, LinkWaits, Locator,
+    OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
 };
 use wz_runtime_coop::stream_link::{NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
@@ -1454,13 +1454,15 @@ pub(super) struct SimLinks {
 }
 
 impl SessionLinks<crate::LinkCount> for SimLinks {
+    type Body = SimBody;
+
     type Pump = SimPump;
 
-    type Dial = Dialled<Self::Pump, crate::LinkCount>;
+    type Dial = Dialled<Self::Body, crate::LinkCount>;
 
     type Group = wz_runtime_coop::group_transport::NoGroup;
 
-    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump, crate::LinkCount>;
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Body, crate::LinkCount>;
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
@@ -1472,18 +1474,22 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
         }
     }
 
-    fn open_acceptor(
+    fn open_acceptor_in(
         &self,
         port: u16,
-    ) -> Result<OpenedLink<Self::Pump, crate::LinkCount>, LinkOpenError> {
-        self.net
-            .bind_open(Claim::At(SocketAddr::new(self.host, port)), None, true)
+        place: &mut dyn BodyPlace<SimBody>,
+    ) -> Result<(), LinkOpenError> {
+        let opened = self
+            .net
+            .bind_open(Claim::At(SocketAddr::new(self.host, port)), None, true)?;
+        HeapBody::write_opened(place, opened)
     }
 
-    fn open_initiator(
+    fn open_initiator_in(
         &self,
         to: Locator,
-    ) -> Result<OpenedLink<Self::Pump, crate::LinkCount>, LinkOpenError> {
+        place: &mut dyn BodyPlace<SimBody>,
+    ) -> Result<(), LinkOpenError> {
         // The network carries datagrams, as the UDP link it stands in for does.
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
@@ -1491,8 +1497,10 @@ impl SessionLinks<crate::LinkCount> for SimLinks {
         if ip.proto != LinkProto::Udp {
             return Err(LinkOpenError::Unsupported);
         }
-        self.net
-            .bind_open(Claim::Ephemeral(self.host), Some(ip.at), true)
+        let opened = self
+            .net
+            .bind_open(Claim::Ephemeral(self.host), Some(ip.at), true)?;
+        HeapBody::write_opened(place, opened)
     }
 }
 
@@ -2070,6 +2078,10 @@ impl Dials {
     }
 }
 
+/// What a link of the simulated network is, as its holder keeps it: the owner of the cell the
+/// network made it in.
+type SimBody = HeapBody<crate::LinkCount>;
+
 /// What the links of the simulated network pump.
 type SimPump = wz_runtime_coop::ip_link::OwnedLink<
     dyn wz_runtime_coop::session_drive::SessionDatagramLink,
@@ -2084,14 +2096,11 @@ pub(super) struct DialLinks {
     dials: Dials,
 }
 
-/// A dial of [`DialLinks`]: one the plain network made as it began, one answered at the first ask
-/// once the session's clock reaches a reading, or one that answers nothing (never answered, or
-/// answered already).
-// A later dial holds its locator in place, as the engine's own steps do (MAX_LOCATOR_LEN).
-#[allow(clippy::large_enum_variant)]
+/// A dial of [`DialLinks`] left under way: one answered at the first ask once the session's
+/// clock reaches a reading, or one that answers nothing (never answered, or answered already).
+/// One the plain network made as it began is written where it began
+/// (`SessionLinks::begin_initiator_in`).
 pub(super) enum PlannedDial {
-    /// Made as it began.
-    Now(Dialled<SimPump, crate::LinkCount>),
     /// Answered at the first ask once the session's clock reads `at_us`: made to `to` over
     /// `links`, or refused.
     Later {
@@ -2111,10 +2120,9 @@ pub(super) enum PlannedDial {
     Silent,
 }
 
-impl PendingDial<SimPump, crate::LinkCount> for PlannedDial {
-    fn poll(&mut self) -> Option<Result<OpenedLink<SimPump, crate::LinkCount>, LinkOpenError>> {
+impl PendingDial<SimBody, crate::LinkCount> for PlannedDial {
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<SimBody>) -> Option<Result<(), LinkOpenError>> {
         let answer = match self {
-            Self::Now(dial) => return dial.poll(),
             Self::Silent => return None,
             Self::Later {
                 at_us,
@@ -2127,7 +2135,7 @@ impl PendingDial<SimPump, crate::LinkCount> for PlannedDial {
                     return None;
                 }
                 if *made {
-                    links.open_initiator(*to)
+                    links.open_initiator_in(*to, place)
                 } else {
                     Err(LinkOpenError::Refused)
                 }
@@ -2140,7 +2148,7 @@ impl PendingDial<SimPump, crate::LinkCount> for PlannedDial {
                 }
                 state.told.remove(id);
                 drop(state);
-                links.open_initiator(*to)
+                links.open_initiator_in(*to, place)
             }
         };
         *self = Self::Silent;
@@ -2150,17 +2158,11 @@ impl PendingDial<SimPump, crate::LinkCount> for PlannedDial {
     fn answer_wait(&self) -> Option<WaitOn> {
         match self {
             Self::Told { id, .. } => u64::try_from(*id).ok().map(WaitOn::AppLink),
-            Self::Now(_) | Self::Later { .. } | Self::Silent => None,
+            Self::Later { .. } | Self::Silent => None,
         }
     }
 
     const NAMES_ANSWER: bool = true;
-}
-
-impl From<OpenedLink<SimPump, crate::LinkCount>> for PlannedDial {
-    fn from(opened: OpenedLink<SimPump, crate::LinkCount>) -> Self {
-        Self::Now(Dialled::new(opened))
-    }
 }
 
 impl DialLinks {
@@ -2199,13 +2201,15 @@ pub(super) fn answer_told_dials() {
 }
 
 impl SessionLinks<crate::LinkCount> for DialLinks {
+    type Body = SimBody;
+
     type Pump = SimPump;
 
     type Dial = PlannedDial;
 
     type Group = wz_runtime_coop::group_transport::NoGroup;
 
-    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Pump, crate::LinkCount>;
+    type Listener = wz_runtime_coop::session_drive::NoListener<Self::Body, crate::LinkCount>;
 
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
@@ -2215,27 +2219,29 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
         }
     }
 
-    fn open_acceptor(
+    fn open_acceptor_in(
         &self,
         port: u16,
-    ) -> Result<OpenedLink<Self::Pump, crate::LinkCount>, LinkOpenError> {
-        self.links.open_acceptor(port)
+        place: &mut dyn BodyPlace<SimBody>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.open_acceptor_in(port, place)
     }
 
     // The waiting way: the call returns with the answer, the clock moved by the while it waited.
-    fn open_initiator(
+    fn open_initiator_in(
         &self,
         to: Locator,
-    ) -> Result<OpenedLink<Self::Pump, crate::LinkCount>, LinkOpenError> {
+        place: &mut dyn BodyPlace<SimBody>,
+    ) -> Result<(), LinkOpenError> {
         match self.dials.met() {
-            DialPlan::Made | DialPlan::MadeWhenTold => self.links.open_initiator(to),
+            DialPlan::Made | DialPlan::MadeWhenTold => self.links.open_initiator_in(to, place),
             DialPlan::HeldThenRefused(ms) | DialPlan::RefusedAfter(ms) => {
                 self.clock.advance_ms(ms);
                 Err(LinkOpenError::Refused)
             }
             DialPlan::MadeAfter(ms) => {
                 self.clock.advance_ms(ms);
-                self.links.open_initiator(to)
+                self.links.open_initiator_in(to, place)
             }
             DialPlan::Unanswered => {
                 panic!("a dial made the waiting way to a peer that never answers holds its caller for good")
@@ -2243,18 +2249,28 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
         }
     }
 
-    fn begin_initiator(&self, to: Locator) -> Result<PlannedDial, LinkOpenError> {
-        match self.dials.met() {
-            DialPlan::Made => self.links.open_initiator(to).map(Into::into),
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<SimBody>,
+    ) -> Result<DialBegun<PlannedDial>, LinkOpenError> {
+        let under_way = match self.dials.met() {
+            DialPlan::Made => {
+                return self
+                    .links
+                    .open_initiator_in(to, place)
+                    .map(|()| DialBegun::Made)
+            }
             DialPlan::HeldThenRefused(ms) => {
                 self.clock.advance_ms(ms);
-                Err(LinkOpenError::Refused)
+                return Err(LinkOpenError::Refused);
             }
-            DialPlan::RefusedAfter(ms) => Ok(self.later(to, ms, false)),
-            DialPlan::MadeAfter(ms) => Ok(self.later(to, ms, true)),
-            DialPlan::Unanswered => Ok(PlannedDial::Silent),
-            DialPlan::MadeWhenTold => Ok(self.told(to)),
-        }
+            DialPlan::RefusedAfter(ms) => self.later(to, ms, false),
+            DialPlan::MadeAfter(ms) => self.later(to, ms, true),
+            DialPlan::Unanswered => PlannedDial::Silent,
+            DialPlan::MadeWhenTold => self.told(to),
+        };
+        Ok(DialBegun::Pending(under_way))
     }
 }
 
@@ -5386,7 +5402,10 @@ fn a_told_dial_answers_once_told_and_names_its_answer_to_a_wait() {
     let mut dial = links
         .begin_initiator(Locator::udp(STAND_IN_AT))
         .expect("the dial begins");
-    let answer = LinkWait::room(dial.answer_wait().expect("a told dial names its answer"));
+    let names = |dial: &HeldDial<PlannedDial, SimBody, crate::LinkCount>| {
+        dial.pending().and_then(PendingDial::answer_wait)
+    };
+    let answer = LinkWait::room(names(&dial).expect("a told dial names its answer"));
     sim.advance_ms(3_600_000);
     assert!(dial.poll().is_none(), "not answered before it is told");
     assert!(
@@ -5400,10 +5419,7 @@ fn a_told_dial_answers_once_told_and_names_its_answer_to_a_wait() {
     );
     assert!(matches!(dial.poll(), Some(Ok(_))), "made once told");
     assert!(dial.poll().is_none(), "a dial answers once");
-    assert!(
-        dial.answer_wait().is_none(),
-        "an answered dial names nothing"
-    );
+    assert!(names(&dial).is_none(), "an answered dial names nothing");
     assert!(
         sim.net.state().finds_ready(&answer),
         "a handle no dial holds any more is ready at once"

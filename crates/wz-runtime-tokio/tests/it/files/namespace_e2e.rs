@@ -40,7 +40,8 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::{PublishOptions, TokioSession};
 use wz_runtime_tokio::session_glue::drive_session_until_terminal;
 use wz_runtime_tokio::session_open::{
-    accept_and_open_session, connect_and_open_session, DialConfig, DialedLink, DEFAULT_OPEN_TICK_MS,
+    accept_and_open_session, accept_and_open_session_with_namespace, connect_and_open_session,
+    connect_and_open_session_with_namespace, DialConfig, DialedLink, DEFAULT_OPEN_TICK_MS,
 };
 use wz_runtime_tokio_test_support::fixture_params_with_zid;
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
@@ -61,7 +62,7 @@ fn ns(s: &str) -> Namespace {
     )
 }
 
-/// Open a real loopback-TCP wz<->wz pair, install the optional namespaces, then
+/// Open a real loopback-TCP wz<->wz pair, each session made in its optional namespace, then
 /// register a subscriber on `sub_ke` (the acceptor) and publish a Put on `pub_ke`
 /// (the initiator). Returns the number of subscriber deliveries observed.
 ///
@@ -86,40 +87,65 @@ async fn run_pubsub(
 
     let acc_open = async {
         let (stream, _peer) = listener.accept().await.expect("accept tcp peer");
-        accept_and_open_session(
-            DialedLink::Tcp(stream),
-            fixture_params_with_zid(0x02),
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
+        let link = DialedLink::Tcp(stream);
+        let params = fixture_params_with_zid(0x02);
+        match acc_ns {
+            Some(n) => {
+                accept_and_open_session_with_namespace(
+                    link,
+                    params,
+                    ns(n),
+                    TokioTime::new(),
+                    Some(ITER_CAP),
+                    DEFAULT_OPEN_TICK_MS,
+                )
+                .await
+            }
+            None => {
+                accept_and_open_session(
+                    link,
+                    params,
+                    TokioTime::new(),
+                    Some(ITER_CAP),
+                    DEFAULT_OPEN_TICK_MS,
+                )
+                .await
+            }
+        }
         .expect("acceptor reaches Established")
     };
     let init_open = async {
         let locator = parse_any_locator(&format!("tcp/{addr}")).expect("parse loopback locator");
         let cfg = DialConfig::default();
-        connect_and_open_session(
-            locator,
-            fixture_params_with_zid(0x01),
-            &cfg,
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
+        let params = fixture_params_with_zid(0x01);
+        match init_ns {
+            Some(n) => {
+                connect_and_open_session_with_namespace(
+                    locator,
+                    params,
+                    ns(n),
+                    &cfg,
+                    TokioTime::new(),
+                    Some(ITER_CAP),
+                    DEFAULT_OPEN_TICK_MS,
+                )
+                .await
+            }
+            None => {
+                connect_and_open_session(
+                    locator,
+                    params,
+                    &cfg,
+                    TokioTime::new(),
+                    Some(ITER_CAP),
+                    DEFAULT_OPEN_TICK_MS,
+                )
+                .await
+            }
+        }
         .expect("initiator reaches Established")
     };
     let (mut opened_acc, mut opened_init) = tokio::join!(acc_open, init_open);
-
-    // R311y106 active-flip seam — install the per-participant namespace on each
-    // bundle BEFORE the drive loop spins (the `set_lowlatency_offer` discipline).
-    if let Some(n) = acc_ns {
-        opened_acc.actions.set_namespace(ns(n));
-    }
-    if let Some(n) = init_ns {
-        opened_init.actions.set_namespace(ns(n));
-    }
 
     let fired = Arc::new(AtomicUsize::new(0));
     let mut observer = ApplicationLayerObserver::new();

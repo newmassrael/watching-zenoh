@@ -268,87 +268,87 @@ pub const PEER_CONNECTION_TABLES: ::sce_rust_runtime::DocumentTables<'static> = 
     };
     DocumentTables {
         states: &[
-            // 0: Idle
+            // Idle
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Passive
+            // Passive
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: PassiveUp
+            // PassiveUp
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Resolving
+            // Resolving
             StateRow::new(None, StateKind::Atomic, StateId(3), None),
-            // 4: Connecting
+            // Connecting
             StateRow::new(None, StateKind::Atomic, StateId(4), None),
-            // 5: Established
+            // Established
             StateRow::new(None, StateKind::Atomic, StateId(5), None),
-            // 6: Backoff
+            // Backoff
             StateRow::new(None, StateKind::Atomic, StateId(6), None),
-            // 7: Refused
+            // Refused
             StateRow::new(None, StateKind::Compound, StateId(11), Some(TransitionId(25))),
-            // 8: NoLocator
+            // NoLocator
             StateRow::new(Some(StateId(7)), StateKind::Atomic, StateId(8), None),
-            // 9: NoSlot
+            // NoSlot
             StateRow::new(Some(StateId(7)), StateKind::Atomic, StateId(9), None),
-            // 10: IdentityMismatch
+            // IdentityMismatch
             StateRow::new(Some(StateId(7)), StateKind::Atomic, StateId(10), None),
-            // 11: AuthorityRefused
+            // AuthorityRefused
             StateRow::new(Some(StateId(7)), StateKind::Atomic, StateId(11), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Idle, transition 0
+            // Idle, transition at 98:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(3)), false, false),
-            // 1: Idle, transition 1
+            // Idle, transition at 99:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 2: Idle, transition 2
+            // Idle, transition at 100:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(11)), false, false),
-            // 3: Passive, transition 0
+            // Passive, transition at 108:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 4: Passive, transition 1
+            // Passive, transition at 109:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, false),
-            // 5: Passive, transition 2
+            // Passive, transition at 110:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, false),
-            // 6: PassiveUp, transition 0
+            // PassiveUp, transition at 116:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(1)), false, false),
-            // 7: PassiveUp, transition 1
+            // PassiveUp, transition at 117:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(5)), false, false),
-            // 8: PassiveUp, transition 2
+            // PassiveUp, transition at 118:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, true),
-            // 9: Resolving, transition 0
+            // Resolving, transition at 127:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
-            // 10: Resolving, transition 1
+            // Resolving, transition at 128:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(8)), false, false),
-            // 11: Resolving, transition 2
+            // Resolving, transition at 129:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(0)), false, true),
-            // 12: Connecting, transition 0
+            // Connecting, transition at 138:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(5)), false, false),
-            // 13: Connecting, transition 1
+            // Connecting, transition at 139:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(6)), false, false),
-            // 14: Connecting, transition 2
+            // Connecting, transition at 140:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(9)), false, false),
-            // 15: Connecting, transition 3
+            // Connecting, transition at 141:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(10)), false, false),
-            // 16: Connecting, transition 4
+            // Connecting, transition at 142:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(0)), false, true),
-            // 17: Established, transition 0
+            // Established, transition at 151:5
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
-            // 18: Established, transition 1
+            // Established, transition at 152:5
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(0)), false, true),
-            // 19: Backoff, transition 0
+            // Backoff, transition at 161:5
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(3)), false, false),
-            // 20: Backoff, transition 1
+            // Backoff, transition at 162:5
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(0)), false, true),
-            // 21: Refused, transition 0
+            // Refused, transition at 174:5
             TransitionRow::new(Some(StateId(7)), Target::state(StateId(3)), false, false),
-            // 22: Refused, transition 1
+            // Refused, transition at 175:5
             TransitionRow::new(Some(StateId(7)), Target::state(StateId(1)), false, false),
-            // 23: Refused, transition 2
+            // Refused, transition at 176:5
             TransitionRow::new(Some(StateId(7)), Target::state(StateId(11)), false, false),
-            // 24: Refused, transition 3
+            // Refused, transition at 177:5
             TransitionRow::new(Some(StateId(7)), Target::state(StateId(0)), false, false),
-            // 25: Refused, initial
+            // Refused, initial
             TransitionRow::new(Some(StateId(7)), Target::state(StateId(8)), false, false),
-            // 26: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -357,15 +357,15 @@ pub const PEER_CONNECTION_TABLES: ::sce_rust_runtime::DocumentTables<'static> = 
         null_event: ::sce_rust_runtime::EventId(13),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(7), EntryRow::at(0), EntryRow::at(9), EntryRow::at(2), EntryRow::at(11), EntryRow::at(9), EntryRow::at(13), EntryRow::at(15), EntryRow::at(9), EntryRow::at(11), EntryRow::at(18), EntryRow::at(20), EntryRow::at(23), EntryRow::at(9), EntryRow::at(18), EntryRow::at(9), EntryRow::at(0), EntryRow::at(9), EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(9), EntryRow::NONE, EntryRow::at(9)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(2), EntryStep::new(StateId(7), false), EntryStep::new(StateId(11), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(0), false), EntryStep::count(1), EntryStep::new(StateId(5), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(2), EntryStep::new(StateId(7), false), EntryStep::new(StateId(8), false), EntryStep::count(1), EntryStep::new(StateId(6), false), EntryStep::count(2), EntryStep::new(StateId(7), false), EntryStep::new(StateId(9), false), EntryStep::count(2), EntryStep::new(StateId(7), false), EntryStep::new(StateId(10), false)],
+        entry_rows: &[/* Idle, transition at 98:5 */ EntryRow::at(0), /* Idle, transition at 99:5 */ EntryRow::at(2), /* Idle, transition at 100:5 */ EntryRow::at(4), /* Passive, transition at 108:5 */ EntryRow::at(7), /* Passive, transition at 109:5 */ EntryRow::at(0), /* Passive, transition at 110:5 */ EntryRow::at(9), /* PassiveUp, transition at 116:5 */ EntryRow::at(2), /* PassiveUp, transition at 117:5 */ EntryRow::at(11), /* PassiveUp, transition at 118:5 */ EntryRow::at(9), /* Resolving, transition at 127:5 */ EntryRow::at(13), /* Resolving, transition at 128:5 */ EntryRow::at(15), /* Resolving, transition at 129:5 */ EntryRow::at(9), /* Connecting, transition at 138:5 */ EntryRow::at(11), /* Connecting, transition at 139:5 */ EntryRow::at(18), /* Connecting, transition at 140:5 */ EntryRow::at(20), /* Connecting, transition at 141:5 */ EntryRow::at(23), /* Connecting, transition at 142:5 */ EntryRow::at(9), /* Established, transition at 151:5 */ EntryRow::at(18), /* Established, transition at 152:5 */ EntryRow::at(9), /* Backoff, transition at 161:5 */ EntryRow::at(0), /* Backoff, transition at 162:5 */ EntryRow::at(9), /* Refused, transition at 174:5 */ EntryRow::at(0), /* Refused, transition at 175:5 */ EntryRow::at(2), /* Refused, transition at 176:5 */ EntryRow::at(4), /* Refused, transition at 177:5 */ EntryRow::at(9), /* Refused, initial */ EntryRow::NONE, /* the document's initial transition */ EntryRow::at(9)],
+        entry_paths: &[/* entering Resolving */ EntryStep::count(1), /* Resolving */ EntryStep::new(StateId(3), false), /* entering Passive */ EntryStep::count(1), /* Passive */ EntryStep::new(StateId(1), false), /* entering Refused, AuthorityRefused */ EntryStep::count(2), /* Refused */ EntryStep::new(StateId(7), false), /* AuthorityRefused */ EntryStep::new(StateId(11), false), /* entering PassiveUp */ EntryStep::count(1), /* PassiveUp */ EntryStep::new(StateId(2), false), /* entering Idle */ EntryStep::count(1), /* Idle */ EntryStep::new(StateId(0), false), /* entering Established */ EntryStep::count(1), /* Established */ EntryStep::new(StateId(5), false), /* entering Connecting */ EntryStep::count(1), /* Connecting */ EntryStep::new(StateId(4), false), /* entering Refused, NoLocator */ EntryStep::count(2), /* Refused */ EntryStep::new(StateId(7), false), /* NoLocator */ EntryStep::new(StateId(8), false), /* entering Backoff */ EntryStep::count(1), /* Backoff */ EntryStep::new(StateId(6), false), /* entering Refused, NoSlot */ EntryStep::count(2), /* Refused */ EntryStep::new(StateId(7), false), /* NoSlot */ EntryStep::new(StateId(9), false), /* entering Refused, IdentityMismatch */ EntryStep::count(2), /* Refused */ EntryStep::new(StateId(7), false), /* IdentityMismatch */ EntryStep::new(StateId(10), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 3, 6, 9, 12, 17, 19, 21, 21, 25, 29, 33, 37],
-            cells: &[CandidateCell::new(EventId(5), 0), CandidateCell::new(EventId(6), 2), CandidateCell::new(EventId(7), 4), CandidateCell::new(EventId(4), 6), CandidateCell::new(EventId(6), 8), CandidateCell::new(EventId(8), 10), CandidateCell::new(EventId(6), 12), CandidateCell::new(EventId(8), 14), CandidateCell::new(EventId(12), 16), CandidateCell::new(EventId(8), 18), CandidateCell::new(EventId(9), 20), CandidateCell::new(EventId(10), 22), CandidateCell::new(EventId(0), 24), CandidateCell::new(EventId(1), 26), CandidateCell::new(EventId(2), 28), CandidateCell::new(EventId(3), 30), CandidateCell::new(EventId(8), 32), CandidateCell::new(EventId(8), 34), CandidateCell::new(EventId(12), 36), CandidateCell::new(EventId(8), 38), CandidateCell::new(EventId(11), 40), CandidateCell::new(EventId(5), 42), CandidateCell::new(EventId(6), 44), CandidateCell::new(EventId(7), 46), CandidateCell::new(EventId(8), 48), CandidateCell::new(EventId(5), 42), CandidateCell::new(EventId(6), 44), CandidateCell::new(EventId(7), 46), CandidateCell::new(EventId(8), 48), CandidateCell::new(EventId(5), 42), CandidateCell::new(EventId(6), 44), CandidateCell::new(EventId(7), 46), CandidateCell::new(EventId(8), 48), CandidateCell::new(EventId(5), 42), CandidateCell::new(EventId(6), 44), CandidateCell::new(EventId(7), 46), CandidateCell::new(EventId(8), 48)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(1), Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(23)), Candidate::count(1), Candidate::new(TransitionId(21)), Candidate::count(1), Candidate::new(TransitionId(22)), Candidate::count(1), Candidate::new(TransitionId(24))],
+            first_cell: &[/* Idle */ 0, /* Passive */ 3, /* PassiveUp */ 6, /* Resolving */ 9, /* Connecting */ 12, /* Established */ 17, /* Backoff */ 19, /* Refused */ 21, /* NoLocator */ 21, /* NoSlot */ 25, /* IdentityMismatch */ 29, /* AuthorityRefused */ 33, /* end */ 37],
+            cells: &[/* Idle on manual.refused */ CandidateCell::new(EventId(5), 0), /* Idle on manual.start */ CandidateCell::new(EventId(6), 2), /* Idle on manual.start_passive */ CandidateCell::new(EventId(7), 4), /* Passive on inbound.established */ CandidateCell::new(EventId(4), 6), /* Passive on manual.start */ CandidateCell::new(EventId(6), 8), /* Passive on manual.stop */ CandidateCell::new(EventId(8), 10), /* PassiveUp on manual.start */ CandidateCell::new(EventId(6), 12), /* PassiveUp on manual.stop */ CandidateCell::new(EventId(8), 14), /* PassiveUp on session.lost */ CandidateCell::new(EventId(12), 16), /* Resolving on manual.stop */ CandidateCell::new(EventId(8), 18), /* Resolving on resolve.empty */ CandidateCell::new(EventId(9), 20), /* Resolving on resolve.found */ CandidateCell::new(EventId(10), 22), /* Connecting on dial.established */ CandidateCell::new(EventId(0), 24), /* Connecting on dial.failed */ CandidateCell::new(EventId(1), 26), /* Connecting on dial.mismatch */ CandidateCell::new(EventId(2), 28), /* Connecting on dial.no_slot */ CandidateCell::new(EventId(3), 30), /* Connecting on manual.stop */ CandidateCell::new(EventId(8), 32), /* Established on manual.stop */ CandidateCell::new(EventId(8), 34), /* Established on session.lost */ CandidateCell::new(EventId(12), 36), /* Backoff on manual.stop */ CandidateCell::new(EventId(8), 38), /* Backoff on retry.due */ CandidateCell::new(EventId(11), 40), /* NoLocator on manual.refused */ CandidateCell::new(EventId(5), 42), /* NoLocator on manual.start */ CandidateCell::new(EventId(6), 44), /* NoLocator on manual.start_passive */ CandidateCell::new(EventId(7), 46), /* NoLocator on manual.stop */ CandidateCell::new(EventId(8), 48), /* NoSlot on manual.refused */ CandidateCell::new(EventId(5), 42), /* NoSlot on manual.start */ CandidateCell::new(EventId(6), 44), /* NoSlot on manual.start_passive */ CandidateCell::new(EventId(7), 46), /* NoSlot on manual.stop */ CandidateCell::new(EventId(8), 48), /* IdentityMismatch on manual.refused */ CandidateCell::new(EventId(5), 42), /* IdentityMismatch on manual.start */ CandidateCell::new(EventId(6), 44), /* IdentityMismatch on manual.start_passive */ CandidateCell::new(EventId(7), 46), /* IdentityMismatch on manual.stop */ CandidateCell::new(EventId(8), 48), /* AuthorityRefused on manual.refused */ CandidateCell::new(EventId(5), 42), /* AuthorityRefused on manual.start */ CandidateCell::new(EventId(6), 44), /* AuthorityRefused on manual.start_passive */ CandidateCell::new(EventId(7), 46), /* AuthorityRefused on manual.stop */ CandidateCell::new(EventId(8), 48)],
+            candidates: &[/* Idle, transition at 100:5 */ Candidate::count(1), /* Idle, transition at 100:5 */ Candidate::new(TransitionId(2)), /* Idle, transition at 98:5 */ Candidate::count(1), /* Idle, transition at 98:5 */ Candidate::new(TransitionId(0)), /* Idle, transition at 99:5 */ Candidate::count(1), /* Idle, transition at 99:5 */ Candidate::new(TransitionId(1)), /* Passive, transition at 108:5 */ Candidate::count(1), /* Passive, transition at 108:5 */ Candidate::new(TransitionId(3)), /* Passive, transition at 109:5 */ Candidate::count(1), /* Passive, transition at 109:5 */ Candidate::new(TransitionId(4)), /* Passive, transition at 110:5 */ Candidate::count(1), /* Passive, transition at 110:5 */ Candidate::new(TransitionId(5)), /* PassiveUp, transition at 117:5 */ Candidate::count(1), /* PassiveUp, transition at 117:5 */ Candidate::new(TransitionId(7)), /* PassiveUp, transition at 118:5 */ Candidate::count(1), /* PassiveUp, transition at 118:5 */ Candidate::new(TransitionId(8)), /* PassiveUp, transition at 116:5 */ Candidate::count(1), /* PassiveUp, transition at 116:5 */ Candidate::new(TransitionId(6)), /* Resolving, transition at 129:5 */ Candidate::count(1), /* Resolving, transition at 129:5 */ Candidate::new(TransitionId(11)), /* Resolving, transition at 128:5 */ Candidate::count(1), /* Resolving, transition at 128:5 */ Candidate::new(TransitionId(10)), /* Resolving, transition at 127:5 */ Candidate::count(1), /* Resolving, transition at 127:5 */ Candidate::new(TransitionId(9)), /* Connecting, transition at 138:5 */ Candidate::count(1), /* Connecting, transition at 138:5 */ Candidate::new(TransitionId(12)), /* Connecting, transition at 139:5 */ Candidate::count(1), /* Connecting, transition at 139:5 */ Candidate::new(TransitionId(13)), /* Connecting, transition at 141:5 */ Candidate::count(1), /* Connecting, transition at 141:5 */ Candidate::new(TransitionId(15)), /* Connecting, transition at 140:5 */ Candidate::count(1), /* Connecting, transition at 140:5 */ Candidate::new(TransitionId(14)), /* Connecting, transition at 142:5 */ Candidate::count(1), /* Connecting, transition at 142:5 */ Candidate::new(TransitionId(16)), /* Established, transition at 152:5 */ Candidate::count(1), /* Established, transition at 152:5 */ Candidate::new(TransitionId(18)), /* Established, transition at 151:5 */ Candidate::count(1), /* Established, transition at 151:5 */ Candidate::new(TransitionId(17)), /* Backoff, transition at 162:5 */ Candidate::count(1), /* Backoff, transition at 162:5 */ Candidate::new(TransitionId(20)), /* Backoff, transition at 161:5 */ Candidate::count(1), /* Backoff, transition at 161:5 */ Candidate::new(TransitionId(19)), /* Refused, transition at 176:5 */ Candidate::count(1), /* Refused, transition at 176:5 */ Candidate::new(TransitionId(23)), /* Refused, transition at 174:5 */ Candidate::count(1), /* Refused, transition at 174:5 */ Candidate::new(TransitionId(21)), /* Refused, transition at 175:5 */ Candidate::count(1), /* Refused, transition at 175:5 */ Candidate::new(TransitionId(22)), /* Refused, transition at 177:5 */ Candidate::count(1), /* Refused, transition at 177:5 */ Candidate::new(TransitionId(24))],
         }),
     }
 };
@@ -754,21 +754,23 @@ impl<A: PeerConnectionActions + 'static> StatePolicy for PeerConnectionPolicy<A>
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => PeerConnectionState::Idle,
-            1 => PeerConnectionState::Passive,
-            2 => PeerConnectionState::PassiveUp,
-            3 => PeerConnectionState::Resolving,
-            4 => PeerConnectionState::Connecting,
-            5 => PeerConnectionState::Established,
-            6 => PeerConnectionState::Backoff,
-            7 => PeerConnectionState::Refused,
-            8 => PeerConnectionState::NoLocator,
-            9 => PeerConnectionState::NoSlot,
-            10 => PeerConnectionState::IdentityMismatch,
-            11 => PeerConnectionState::AuthorityRefused,
+        match id {
+            PeerConnectionState::ID_Idle => PeerConnectionState::Idle,
+            PeerConnectionState::ID_Passive => PeerConnectionState::Passive,
+            PeerConnectionState::ID_PassiveUp => PeerConnectionState::PassiveUp,
+            PeerConnectionState::ID_Resolving => PeerConnectionState::Resolving,
+            PeerConnectionState::ID_Connecting => PeerConnectionState::Connecting,
+            PeerConnectionState::ID_Established => PeerConnectionState::Established,
+            PeerConnectionState::ID_Backoff => PeerConnectionState::Backoff,
+            PeerConnectionState::ID_Refused => PeerConnectionState::Refused,
+            PeerConnectionState::ID_NoLocator => PeerConnectionState::NoLocator,
+            PeerConnectionState::ID_NoSlot => PeerConnectionState::NoSlot,
+            PeerConnectionState::ID_IdentityMismatch => PeerConnectionState::IdentityMismatch,
+            PeerConnectionState::ID_AuthorityRefused => PeerConnectionState::AuthorityRefused,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -780,21 +782,21 @@ impl<A: PeerConnectionActions + 'static> StatePolicy for PeerConnectionPolicy<A>
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => PeerConnectionEvent::DialEstablished,
-            1 => PeerConnectionEvent::DialFailed,
-            2 => PeerConnectionEvent::DialMismatch,
-            3 => PeerConnectionEvent::DialNoSlot,
-            4 => PeerConnectionEvent::InboundEstablished,
-            5 => PeerConnectionEvent::ManualRefused,
-            6 => PeerConnectionEvent::ManualStart,
-            7 => PeerConnectionEvent::ManualStartPassive,
-            8 => PeerConnectionEvent::ManualStop,
-            9 => PeerConnectionEvent::ResolveEmpty,
-            10 => PeerConnectionEvent::ResolveFound,
-            11 => PeerConnectionEvent::RetryDue,
-            12 => PeerConnectionEvent::SessionLost,
-            13 => PeerConnectionEvent::Null,
+        match id {
+            PeerConnectionEvent::ID_DialEstablished => PeerConnectionEvent::DialEstablished,
+            PeerConnectionEvent::ID_DialFailed => PeerConnectionEvent::DialFailed,
+            PeerConnectionEvent::ID_DialMismatch => PeerConnectionEvent::DialMismatch,
+            PeerConnectionEvent::ID_DialNoSlot => PeerConnectionEvent::DialNoSlot,
+            PeerConnectionEvent::ID_InboundEstablished => PeerConnectionEvent::InboundEstablished,
+            PeerConnectionEvent::ID_ManualRefused => PeerConnectionEvent::ManualRefused,
+            PeerConnectionEvent::ID_ManualStart => PeerConnectionEvent::ManualStart,
+            PeerConnectionEvent::ID_ManualStartPassive => PeerConnectionEvent::ManualStartPassive,
+            PeerConnectionEvent::ID_ManualStop => PeerConnectionEvent::ManualStop,
+            PeerConnectionEvent::ID_ResolveEmpty => PeerConnectionEvent::ResolveEmpty,
+            PeerConnectionEvent::ID_ResolveFound => PeerConnectionEvent::ResolveFound,
+            PeerConnectionEvent::ID_RetryDue => PeerConnectionEvent::RetryDue,
+            PeerConnectionEvent::ID_SessionLost => PeerConnectionEvent::SessionLost,
+            PeerConnectionEvent::ID_Null => PeerConnectionEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -1324,7 +1326,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_4();
+        self.sce_effect_8559222810956a7c();
         Ok(())
     }
 
@@ -1382,17 +1384,17 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::Idle => match event {
                 PeerConnectionEvent::ManualRefused => {
                     self.run.observe(PeerConnectionState::Idle, 2);
-                    self.sce_effect_0();
+                    self.sce_effect_31e82b5dc0914e24();
                     return;
                 }
                 PeerConnectionEvent::ManualStart => {
                     self.run.observe(PeerConnectionState::Idle, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_c929a93fccaa36da();
                     return;
                 }
                 PeerConnectionEvent::ManualStartPassive => {
                     self.run.observe(PeerConnectionState::Idle, 1);
-                    self.sce_effect_2();
+                    self.sce_effect_ea7e4c3cbd0f2ab9();
                     return;
                 }
                 _ => {}
@@ -1400,17 +1402,17 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::Passive => match event {
                 PeerConnectionEvent::InboundEstablished => {
                     self.run.observe(PeerConnectionState::Passive, 0);
-                    self.sce_effect_3();
+                    self.sce_effect_d291cd3ff261a69d();
                     return;
                 }
                 PeerConnectionEvent::ManualStart => {
                     self.run.observe(PeerConnectionState::Passive, 1);
-                    self.sce_effect_1();
+                    self.sce_effect_c929a93fccaa36da();
                     return;
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Passive, 2);
-                    self.sce_effect_4();
+                    self.sce_effect_8559222810956a7c();
                     return;
                 }
                 _ => {}
@@ -1418,17 +1420,17 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::PassiveUp => match event {
                 PeerConnectionEvent::ManualStart => {
                     self.run.observe(PeerConnectionState::PassiveUp, 1);
-                    self.sce_effect_5();
+                    self.sce_effect_d2bae0f6d128aeb5();
                     return;
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::PassiveUp, 2);
-                    self.sce_effect_6();
+                    self.sce_effect_13b2c2f2755025d4();
                     return;
                 }
                 PeerConnectionEvent::SessionLost => {
                     self.run.observe(PeerConnectionState::PassiveUp, 0);
-                    self.sce_effect_2();
+                    self.sce_effect_ea7e4c3cbd0f2ab9();
                     return;
                 }
                 _ => {}
@@ -1436,17 +1438,17 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::Resolving => match event {
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Resolving, 2);
-                    self.sce_effect_7();
+                    self.sce_effect_a95d64e2290dc0cc();
                     return;
                 }
                 PeerConnectionEvent::ResolveEmpty => {
                     self.run.observe(PeerConnectionState::Resolving, 1);
-                    self.sce_effect_8();
+                    self.sce_effect_16def105f3544323();
                     return;
                 }
                 PeerConnectionEvent::ResolveFound => {
                     self.run.observe(PeerConnectionState::Resolving, 0);
-                    self.sce_effect_9();
+                    self.sce_effect_e1f6b461280c2fdc();
                     return;
                 }
                 _ => {}
@@ -1454,27 +1456,27 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::Connecting => match event {
                 PeerConnectionEvent::DialEstablished => {
                     self.run.observe(PeerConnectionState::Connecting, 0);
-                    self.sce_effect_5();
+                    self.sce_effect_d2bae0f6d128aeb5();
                     return;
                 }
                 PeerConnectionEvent::DialFailed => {
                     self.run.observe(PeerConnectionState::Connecting, 1);
-                    self.sce_effect_10();
+                    self.sce_effect_dec019100a6b6d1a();
                     return;
                 }
                 PeerConnectionEvent::DialMismatch => {
                     self.run.observe(PeerConnectionState::Connecting, 3);
-                    self.sce_effect_11();
+                    self.sce_effect_f591364c50feffde();
                     return;
                 }
                 PeerConnectionEvent::DialNoSlot => {
                     self.run.observe(PeerConnectionState::Connecting, 2);
-                    self.sce_effect_12();
+                    self.sce_effect_6f20febf427542c7();
                     return;
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Connecting, 4);
-                    self.sce_effect_13();
+                    self.sce_effect_55a2c2bb23537415();
                     return;
                 }
                 _ => {}
@@ -1482,12 +1484,12 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::Established => match event {
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Established, 1);
-                    self.sce_effect_14();
+                    self.sce_effect_a29d931c12ce61ca();
                     return;
                 }
                 PeerConnectionEvent::SessionLost => {
                     self.run.observe(PeerConnectionState::Established, 0);
-                    self.sce_effect_10();
+                    self.sce_effect_dec019100a6b6d1a();
                     return;
                 }
                 _ => {}
@@ -1495,12 +1497,12 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::Backoff => match event {
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Backoff, 1);
-                    self.sce_effect_15();
+                    self.sce_effect_fb1595c0e012c2e7();
                     return;
                 }
                 PeerConnectionEvent::RetryDue => {
                     self.run.observe(PeerConnectionState::Backoff, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_c929a93fccaa36da();
                     return;
                 }
                 _ => {}
@@ -1508,22 +1510,22 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::NoLocator => match event {
                 PeerConnectionEvent::ManualRefused => {
                     self.run.observe(PeerConnectionState::Refused, 2);
-                    self.sce_effect_0();
+                    self.sce_effect_31e82b5dc0914e24();
                     return;
                 }
                 PeerConnectionEvent::ManualStart => {
                     self.run.observe(PeerConnectionState::Refused, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_c929a93fccaa36da();
                     return;
                 }
                 PeerConnectionEvent::ManualStartPassive => {
                     self.run.observe(PeerConnectionState::Refused, 1);
-                    self.sce_effect_2();
+                    self.sce_effect_ea7e4c3cbd0f2ab9();
                     return;
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Refused, 3);
-                    self.sce_effect_4();
+                    self.sce_effect_8559222810956a7c();
                     return;
                 }
                 _ => {}
@@ -1531,22 +1533,22 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::NoSlot => match event {
                 PeerConnectionEvent::ManualRefused => {
                     self.run.observe(PeerConnectionState::Refused, 2);
-                    self.sce_effect_0();
+                    self.sce_effect_31e82b5dc0914e24();
                     return;
                 }
                 PeerConnectionEvent::ManualStart => {
                     self.run.observe(PeerConnectionState::Refused, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_c929a93fccaa36da();
                     return;
                 }
                 PeerConnectionEvent::ManualStartPassive => {
                     self.run.observe(PeerConnectionState::Refused, 1);
-                    self.sce_effect_2();
+                    self.sce_effect_ea7e4c3cbd0f2ab9();
                     return;
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Refused, 3);
-                    self.sce_effect_4();
+                    self.sce_effect_8559222810956a7c();
                     return;
                 }
                 _ => {}
@@ -1554,22 +1556,22 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::IdentityMismatch => match event {
                 PeerConnectionEvent::ManualRefused => {
                     self.run.observe(PeerConnectionState::Refused, 2);
-                    self.sce_effect_0();
+                    self.sce_effect_31e82b5dc0914e24();
                     return;
                 }
                 PeerConnectionEvent::ManualStart => {
                     self.run.observe(PeerConnectionState::Refused, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_c929a93fccaa36da();
                     return;
                 }
                 PeerConnectionEvent::ManualStartPassive => {
                     self.run.observe(PeerConnectionState::Refused, 1);
-                    self.sce_effect_2();
+                    self.sce_effect_ea7e4c3cbd0f2ab9();
                     return;
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Refused, 3);
-                    self.sce_effect_4();
+                    self.sce_effect_8559222810956a7c();
                     return;
                 }
                 _ => {}
@@ -1577,22 +1579,22 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::AuthorityRefused => match event {
                 PeerConnectionEvent::ManualRefused => {
                     self.run.observe(PeerConnectionState::Refused, 2);
-                    self.sce_effect_0();
+                    self.sce_effect_31e82b5dc0914e24();
                     return;
                 }
                 PeerConnectionEvent::ManualStart => {
                     self.run.observe(PeerConnectionState::Refused, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_c929a93fccaa36da();
                     return;
                 }
                 PeerConnectionEvent::ManualStartPassive => {
                     self.run.observe(PeerConnectionState::Refused, 1);
-                    self.sce_effect_2();
+                    self.sce_effect_ea7e4c3cbd0f2ab9();
                     return;
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Refused, 3);
-                    self.sce_effect_4();
+                    self.sce_effect_8559222810956a7c();
                     return;
                 }
                 _ => {}
@@ -1614,93 +1616,109 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.run.enter(PeerConnectionState::AuthorityRefused);
-    }
-
-    fn sce_effect_1(&mut self) {
-        self.sce_entries_0();
-        self.run.enter(PeerConnectionState::Resolving);
-    }
-
-    fn sce_effect_2(&mut self) {
-        self.run.enter(PeerConnectionState::Passive);
-    }
-
-    fn sce_effect_3(&mut self) {
-        self.run.enter(PeerConnectionState::PassiveUp);
-    }
-
-    fn sce_effect_4(&mut self) {
-        self.run.enter(PeerConnectionState::Idle);
-    }
-
-    fn sce_effect_5(&mut self) {
-        self.sce_entries_1();
-        self.run.enter(PeerConnectionState::Established);
-    }
-
-    fn sce_effect_6(&mut self) {
+    // exits [], runs [PassiveUp, transition at 118:5], enters [], is in Idle
+    fn sce_effect_13b2c2f2755025d4(&mut self) {
         self.policy.sce_content_8();
         self.run.enter(PeerConnectionState::Idle);
     }
 
-    fn sce_effect_7(&mut self) {
-        self.policy.sce_content_11();
-        self.run.enter(PeerConnectionState::Idle);
-    }
-
-    fn sce_effect_8(&mut self) {
+    // exits [], runs [], enters [], is in NoLocator
+    fn sce_effect_16def105f3544323(&mut self) {
         self.run.enter(PeerConnectionState::NoLocator);
     }
 
-    fn sce_effect_9(&mut self) {
-        self.sce_entries_2();
-        self.run.enter(PeerConnectionState::Connecting);
+    // exits [], runs [], enters [], is in AuthorityRefused
+    fn sce_effect_31e82b5dc0914e24(&mut self) {
+        self.run.enter(PeerConnectionState::AuthorityRefused);
     }
 
-    fn sce_effect_10(&mut self) {
-        self.sce_entries_3();
-        self.run.enter(PeerConnectionState::Backoff);
-    }
-
-    fn sce_effect_11(&mut self) {
-        self.run.enter(PeerConnectionState::IdentityMismatch);
-    }
-
-    fn sce_effect_12(&mut self) {
-        self.run.enter(PeerConnectionState::NoSlot);
-    }
-
-    fn sce_effect_13(&mut self) {
+    // exits [], runs [Connecting, transition at 142:5], enters [], is in Idle
+    fn sce_effect_55a2c2bb23537415(&mut self) {
         self.policy.sce_content_16();
         self.run.enter(PeerConnectionState::Idle);
     }
 
-    fn sce_effect_14(&mut self) {
+    // exits [], runs [], enters [], is in NoSlot
+    fn sce_effect_6f20febf427542c7(&mut self) {
+        self.run.enter(PeerConnectionState::NoSlot);
+    }
+
+    // exits [], runs [], enters [], is in Idle
+    fn sce_effect_8559222810956a7c(&mut self) {
+        self.run.enter(PeerConnectionState::Idle);
+    }
+
+    // exits [], runs [Established, transition at 152:5], enters [], is in Idle
+    fn sce_effect_a29d931c12ce61ca(&mut self) {
         self.policy.sce_content_18();
         self.run.enter(PeerConnectionState::Idle);
     }
 
-    fn sce_effect_15(&mut self) {
+    // exits [], runs [Resolving, transition at 129:5], enters [], is in Idle
+    fn sce_effect_a95d64e2290dc0cc(&mut self) {
+        self.policy.sce_content_11();
+        self.run.enter(PeerConnectionState::Idle);
+    }
+
+    // exits [], runs [], enters [Resolving (enter true, initial false, invokes false)], is in Resolving
+    fn sce_effect_c929a93fccaa36da(&mut self) {
+        self.sce_entries_edc4480678d7a8d4();
+        self.run.enter(PeerConnectionState::Resolving);
+    }
+
+    // exits [], runs [], enters [], is in PassiveUp
+    fn sce_effect_d291cd3ff261a69d(&mut self) {
+        self.run.enter(PeerConnectionState::PassiveUp);
+    }
+
+    // exits [], runs [], enters [Established (enter true, initial false, invokes false)], is in Established
+    fn sce_effect_d2bae0f6d128aeb5(&mut self) {
+        self.sce_entries_e5e91221c264dab8();
+        self.run.enter(PeerConnectionState::Established);
+    }
+
+    // exits [], runs [], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
+    fn sce_effect_dec019100a6b6d1a(&mut self) {
+        self.sce_entries_b7d80009673a903f();
+        self.run.enter(PeerConnectionState::Backoff);
+    }
+
+    // exits [], runs [], enters [Connecting (enter true, initial false, invokes false)], is in Connecting
+    fn sce_effect_e1f6b461280c2fdc(&mut self) {
+        self.sce_entries_1aae54c318473967();
+        self.run.enter(PeerConnectionState::Connecting);
+    }
+
+    // exits [], runs [], enters [], is in Passive
+    fn sce_effect_ea7e4c3cbd0f2ab9(&mut self) {
+        self.run.enter(PeerConnectionState::Passive);
+    }
+
+    // exits [], runs [], enters [], is in IdentityMismatch
+    fn sce_effect_f591364c50feffde(&mut self) {
+        self.run.enter(PeerConnectionState::IdentityMismatch);
+    }
+
+    // exits [], runs [Backoff, transition at 162:5], enters [], is in Idle
+    fn sce_effect_fb1595c0e012c2e7(&mut self) {
         self.policy.sce_content_20();
         self.run.enter(PeerConnectionState::Idle);
     }
 
-    fn sce_entries_0(&mut self) {
-        self.policy.sce_enter_3();
-    }
-
-    fn sce_entries_1(&mut self) {
-        self.policy.sce_enter_5();
-    }
-
-    fn sce_entries_2(&mut self) {
+    fn sce_entries_1aae54c318473967(&mut self) {
         self.policy.sce_enter_4();
     }
 
-    fn sce_entries_3(&mut self) {
+    fn sce_entries_b7d80009673a903f(&mut self) {
         self.policy.sce_enter_6();
+    }
+
+    fn sce_entries_e5e91221c264dab8(&mut self) {
+        self.policy.sce_enter_5();
+    }
+
+    fn sce_entries_edc4480678d7a8d4(&mut self) {
+        self.policy.sce_enter_3();
     }
 }
 
