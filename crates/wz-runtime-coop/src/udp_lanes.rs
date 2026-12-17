@@ -102,6 +102,13 @@ impl<S: DatagramSocket + 'static, const N: usize> SharedPort<S, [PortLane; N]> {
     /// no socket yet. A peer that holds a lane already is given a second: whether it should is the
     /// listener's to ask first ([`Self::holds`]).
     pub fn reserve(&'static self, peer: SocketAddr) -> Option<(LaneHold<S>, LaneSocket<S>)> {
+        self.reserve_lane(peer)
+            .map(|(hold, socket)| (hold, socket.beside()))
+    }
+
+    /// A lane held for `peer`, as [`Self::reserve`] holds one, and the lane alone: the socket of
+    /// its link once the link's stack names the sockets of its own ([`LaneSocket::beside`]).
+    pub fn reserve_lane(&'static self, peer: SocketAddr) -> Option<(LaneHold<S>, LaneOf<S>)> {
         let socket = self.socket.get()?;
         let port: &'static SharedPort<S> = self;
         let index = port.lanes.iter().position(|lane| lane.0.get().is_none())?;
@@ -177,34 +184,43 @@ impl<S> SharedPort<S> {
 /// A peer's claim on a lane of a [`SharedPort`]: while it is held the peer's datagrams are its
 /// link's, and dropping it frees the lane, whose peer's datagrams are then no link's. A session's
 /// pump holds it, so the lane is free again when the session's task ends, whoever keeps the
-/// session's slot.
-pub struct LaneHold<S: 'static> {
+/// session's slot. Its drop tells the port's socket that the peer's link is gone
+/// ([`DatagramSocket::forget_peer`]): a socket that keeps a place for each peer (a `dtls/`
+/// port's session of it) frees it then.
+pub struct LaneHold<S: DatagramSocket + 'static> {
     port: &'static SharedPort<S>,
     lane: u16,
 }
 
-impl<S: 'static> LaneHold<S> {
+impl<S: DatagramSocket + 'static> LaneHold<S> {
     /// The peer this lane is held for.
     pub fn peer(&self) -> Option<SocketAddr> {
         self.port.peer(self.lane)
     }
 }
 
-impl<S: 'static> Drop for LaneHold<S> {
+impl<S: DatagramSocket + 'static> Drop for LaneHold<S> {
     fn drop(&mut self) {
-        if let Some(lane) = self.port.lanes.get(usize::from(self.lane)) {
-            lane.0.set(None);
+        let Some(lane) = self.port.lanes.get(usize::from(self.lane)) else {
+            return;
+        };
+        #[cfg(feature = "dtls")]
+        if let (Some(socket), Some(peer)) = (self.port.socket.get(), lane.0.get()) {
+            socket.forget_peer(peer);
         }
+        lane.0.set(None);
     }
 }
 
-/// The socket of a datagram link of a stack whose node listens on `udp/` on the slot profile: a
-/// socket of the link's own (a dial's) or its peer's lane of a port ([`SharedPort`]). Every
-/// datagram link of such a stack holds one, so the session slot holds one type of socket either
-/// way; each call is a match on the two, and the constants are the platform socket's.
-pub enum LaneSocket<S: 'static> {
+/// The socket of a datagram link of a stack whose node listens on the slot profile: a socket of
+/// the link's own (a dial's), `D`, or its peer's lane of a port over the socket `S`
+/// ([`SharedPort`]). Every datagram link of such a stack holds one, so the session slot holds one
+/// type of socket either way; each call is a match on the two. `D` is the port's socket type
+/// where a dial binds a socket of that type (`udp/`); a `dtls/` dial's sealed socket is another
+/// type than the port it listens on, over the same socket below.
+pub enum LaneSocket<S: 'static, D = S> {
     /// A socket of the link's own.
-    Own(S),
+    Own(D),
     /// The port's socket, read through the lane of the link's peer.
     Lane {
         /// The port's socket.
@@ -216,16 +232,41 @@ pub enum LaneSocket<S: 'static> {
     },
 }
 
-impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
+/// A lane of a port and nothing else: no socket of its own can be one
+/// ([`SharedPort::reserve_lane`]), so it is the socket of a link of any stack the port serves.
+pub type LaneOf<S> = LaneSocket<S, core::convert::Infallible>;
+
+impl<S: 'static> LaneOf<S> {
+    /// The lane, as the socket of a link of a stack whose links of their own hold a `D`.
+    pub fn beside<D>(self) -> LaneSocket<S, D> {
+        match self {
+            LaneSocket::Own(never) => match never {},
+            LaneSocket::Lane { socket, port, lane } => LaneSocket::Lane { socket, port, lane },
+        }
+    }
+}
+
+/// What a socket of the link's own reads and binds is its own; what a lane sends and is named by
+/// is the port's socket's, whose failures are told as a socket of its own tells its.
+impl<S, D> DatagramSocket for LaneSocket<S, D>
+where
+    S: DatagramSocket + 'static,
+    D: DatagramSocket<Error = S::Error, Net = S::Net>,
+{
     type Error = S::Error;
 
     type Net = S::Net;
 
-    const CAN_SET_RECEIVE_TIMEOUT: bool = S::CAN_SET_RECEIVE_TIMEOUT;
+    // A lane's receive timeout and posted read are none of its own (`Self::set_receive_timeout`,
+    // `Self::posted_read`), so these are the link's own socket's.
+    const CAN_SET_RECEIVE_TIMEOUT: bool = D::CAN_SET_RECEIVE_TIMEOUT;
 
-    const COMPLETES_INTO_BUFFER: bool = S::COMPLETES_INTO_BUFFER;
+    const COMPLETES_INTO_BUFFER: bool = D::COMPLETES_INTO_BUFFER;
 
-    const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
+    // A port's socket lends always (`SharedPort::listen`), so a lane lends or copies what is lent
+    // as its link asks: the link holds a receive buffer of its own exactly when the link's own
+    // socket asks for one.
+    const LENT_CAPACITY: Option<usize> = D::LENT_CAPACITY;
 
     #[cfg(feature = "dtls")]
     const LINK: crate::udp_link::DatagramLink = S::LINK;
@@ -234,11 +275,11 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
 
     const IPV6: bool = S::IPV6;
 
-    const RESOLVES: bool = S::RESOLVES;
+    const RESOLVES: bool = D::RESOLVES;
 
     /// A socket of its own: a lane is made by its port's listener and never bound.
     fn bind(net: &S::Net, at: SocketAddr) -> Result<Self, S::Error> {
-        S::bind(net, at).map(Self::Own)
+        D::bind(net, at).map(Self::Own)
     }
 
     // A lane's end is the address the node answers its peer from, on the port's port.
@@ -291,7 +332,7 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
 
     // A hold takes nothing off the port's socket, so a lane holds as that socket does.
     #[cfg(feature = "fragment-pacing")]
-    const HOLDS: bool = S::HOLDS;
+    const HOLDS: bool = S::HOLDS && D::HOLDS;
 
     #[cfg(feature = "fragment-pacing")]
     fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
@@ -420,7 +461,34 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
     }
 
     fn resolve(name: &crate::locator_text::NamedHost<'_>, found: &mut [SocketAddr]) -> usize {
-        S::resolve(name, found)
+        D::resolve(name, found)
+    }
+
+    // A dial's sealed socket says when its handshake is done. A port lends a lane only what its
+    // peer's session opened once it was sealed, so a lane is sealed from the start.
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, S::Error> {
+        match self {
+            Self::Own(socket) => socket.sealed(),
+            Self::Lane { .. } => Ok(true),
+        }
+    }
+
+    // The timers of the port's handshakes are the listener's, read off the port's socket.
+    #[cfg(feature = "dtls")]
+    fn step_due_ms(&self) -> Option<u64> {
+        match self {
+            Self::Own(socket) => socket.step_due_ms(),
+            Self::Lane { .. } => None,
+        }
+    }
+
+    // A lane's peer is forgotten by its hold's drop (`LaneHold`), which the session's pump keeps.
+    #[cfg(feature = "dtls")]
+    fn forget_peer(&self, peer: SocketAddr) {
+        if let Self::Own(socket) = self {
+            socket.forget_peer(peer);
+        }
     }
 }
 

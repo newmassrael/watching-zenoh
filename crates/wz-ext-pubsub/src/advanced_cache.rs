@@ -165,8 +165,11 @@ mod memory;
 
 use chunks::{CacheTable, ChunkQueue, Reserved};
 pub use memory::{lent_span_bytes, CacheIn, CacheMemory, CacheMemoryAt, Overflow};
-use wz_session_core::byte_run::RunRef;
 use wz_session_core::reply_stage::ReplyEncoding;
+#[cfg(any(test, feature = "cache-heap"))]
+use wz_session_core::sink::SampleRef;
+
+use crate::walked::WalkedSample;
 
 /// A sample as a put hands it to its cache, borrowed where the put holds it: a cache in chunks
 /// copies it into the chain it was admitted to ([`CacheIn`]), a cache on the heap into a record
@@ -220,16 +223,12 @@ impl CacheRoom {
     }
 }
 
-/// One retained sample as an answer reads it, wherever its cache keeps it: each of its byte
-/// strings in one slice, or walked across the chunks it lies in.
-struct Held<'a> {
+/// One retained sample as an answer reads it, wherever its cache keeps it: its key, the sample
+/// over its parts ([`WalkedSample`], the one form a kept record is laid as), and the payload's
+/// buffer of shared memory when it is one.
+struct Answered<'a> {
     keyexpr: &'a str,
-    payload: RunRef<'a>,
-    source_info: Option<&'a SourceInfo>,
-    timestamp: Option<&'a TimestampHint>,
-    kind: SampleKind,
-    encoding: Option<ReplyEncoding<'a>>,
-    attachment: Option<RunRef<'a>>,
+    sample: WalkedSample<'a>,
     #[cfg(feature = "transport-shm")]
     shared: Option<&'a wz_session_core::extshm::ShmSendHandle>,
 }
@@ -237,7 +236,7 @@ struct Held<'a> {
 /// The samples a cache holds, oldest first, as an answer walks them.
 trait HeldSamples {
     /// Call `each` with every sample held, oldest first.
-    fn for_each_held(&self, each: &mut dyn FnMut(Held<'_>));
+    fn for_each_held(&self, each: &mut dyn FnMut(&Answered<'_>));
 }
 
 /// One cache's samples in its table, as an answer walks them under the table's lock, every one
@@ -251,25 +250,16 @@ struct QueuedSamples<'t> {
 impl HeldSamples for QueuedSamples<'_> {
     // Out of line: an answer's count and its replies walk the queue through this one body.
     #[inline(never)]
-    fn for_each_held(&self, each: &mut dyn FnMut(Held<'_>)) {
+    fn for_each_held(&self, each: &mut dyn FnMut(&Answered<'_>)) {
         self.queue.each(self.table, &mut |kept| {
             let Some(record) = kept.record() else {
                 return;
             };
-            let head = &record.head;
-            each(Held {
+            each(&Answered {
                 keyexpr: self.keyexpr,
-                payload: record.payload.run(),
+                sample: record.sample(),
                 #[cfg(feature = "transport-shm")]
-                shared: kept.shared(head),
-                source_info: head.source_info.as_ref(),
-                timestamp: head.timestamp.as_ref(),
-                kind: head.kind,
-                encoding: head.encoding.map(|packed_id| ReplyEncoding {
-                    packed_id,
-                    schema: head.schema.map(|_| record.schema.run()),
-                }),
-                attachment: head.attachment.map(|_| record.attachment.run()),
+                shared: kept.shared(&record.head),
             });
         });
     }
@@ -319,7 +309,7 @@ impl HeapRecord {
     }
 
     /// Call `each` with the sample, read where it lies, as a record in chunks is read.
-    fn held(&self, each: &mut dyn FnMut(Held<'_>)) {
+    fn held(&self, each: &mut dyn FnMut(&Answered<'_>)) {
         let Some((head, mut stream)) = self
             .bytes
             .split_first_chunk::<{ crate::sample_head::HEAD_BYTES }>()
@@ -343,26 +333,31 @@ impl HeapRecord {
             .shared
             .as_ref()
             .map_or(payload, wz_session_core::extshm::ShmSendHandle::bytes);
-        each(Held {
+        let view = SampleRef {
+            encoding: head
+                .encoding
+                .map(|packed_id| (packed_id, head.schema.map(|_| schema))),
+            attachment: head.attachment.map(|_| attachment),
+            source_info: head.source_info.as_ref(),
+            timestamp: head
+                .timestamp
+                .as_ref()
+                .map(|stamp| (stamp.time, stamp.zid_prefix())),
+            qos: head.qos,
+            ..SampleRef::new(keyexpr, payload, head.kind, head.reliability)
+        };
+        each(&Answered {
             keyexpr,
-            payload: RunRef::of(payload),
+            sample: WalkedSample::of(&view),
             #[cfg(feature = "transport-shm")]
             shared: self.shared.as_ref(),
-            source_info: head.source_info.as_ref(),
-            timestamp: head.timestamp.as_ref(),
-            kind: head.kind,
-            encoding: head.encoding.map(|packed_id| ReplyEncoding {
-                packed_id,
-                schema: head.schema.map(|_| RunRef::of(schema)),
-            }),
-            attachment: head.attachment.map(|_| RunRef::of(attachment)),
         });
     }
 }
 
 #[cfg(any(test, feature = "cache-heap"))]
 impl HeldSamples for VecDeque<HeapRecord> {
-    fn for_each_held(&self, each: &mut dyn FnMut(Held<'_>)) {
+    fn for_each_held(&self, each: &mut dyn FnMut(&Answered<'_>)) {
         self.iter().for_each(|record| record.held(each));
     }
 }
@@ -760,20 +755,20 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     // rejects, leaves this `None` = unfiltered, which is what upstream does with
     // a range it cannot read.
     let time_range = params.time.and_then(|value| filter.read(value, now_ntp64));
-    let matches = |s: &Held<'_>| held_matches::<F>(s, sn_range, time_range.as_ref());
+    let matches = |s: &Answered<'_>| held_matches::<F>(&s.sample, sn_range, time_range.as_ref());
 
     // `_max`: keep the newest `m` (the ring tail), still replied oldest-first. The ring is walked
     // twice, counting and then replying, so an answer keeps no list of its own.
     let mut matched = 0usize;
     ring.for_each_held(&mut |s| {
-        if matches(&s) {
+        if matches(s) {
             matched += 1;
         }
     });
     let mut skip = max.map_or(0, |m| matched.saturating_sub(m));
 
     ring.for_each_held(&mut |s| {
-        if !matches(&s) {
+        if !matches(s) {
             return;
         }
         if skip > 0 {
@@ -805,9 +800,11 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         // both arms, which is what upstream's `SampleBuilder` chain and pico's
         // `z_query_reply_options_t` each do. Set on the shared `meta` so the
         // Put and Del arms cannot drift.
+        let sample = &s.sample;
+        let timestamp = sample.timestamp_hint();
         let meta = ReplyMeta::new()
-            .with_timestamp(s.timestamp)
-            .with_source_info(s.source_info)
+            .with_timestamp(timestamp.as_ref())
+            .with_source_info(sample.source_info)
             .with_qos(Some(replies_config.qos()));
         // R3063 -- a sample cached as a buffer of shared memory is replied AS the buffer, so a
         // recovering subscriber that can map the segment is sent the descriptor again, as
@@ -815,12 +812,16 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         // either way, for a sink that cannot stage one.
         #[cfg(feature = "transport-shm")]
         let meta = meta.with_shared(s.shared);
-        let staged = match s.kind {
+        let staged = match sample.kind {
             SampleKind::Put => out.send(AnswerParts::keyed_meta_run(
                 s.keyexpr,
-                s.payload,
-                meta.with_encoding_run(s.encoding)
-                    .with_attachment_run(s.attachment),
+                sample.payload,
+                meta.with_encoding_run(
+                    sample
+                        .encoding
+                        .map(|(packed_id, schema)| ReplyEncoding { packed_id, schema }),
+                )
+                .with_attachment_run(sample.attachment),
             )),
             SampleKind::Del => out.send(AnswerParts::keyed_del_meta(s.keyexpr, meta)),
         };
@@ -838,13 +839,13 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
 // each closure that calls it is reached through a vtable whose shim would lay the test again.
 #[inline(never)]
 fn held_matches<F: TimeFilter>(
-    held: &Held<'_>,
+    held: &WalkedSample<'_>,
     sn_range: Option<(Option<u32>, Option<u32>)>,
     time_range: Option<&F::Range>,
 ) -> bool {
     sample_matches_sn(held.source_info.map(|si| si.sn), sn_range)
-        && held.timestamp.map_or(time_range.is_none(), |ts| {
-            time_range.is_none_or(|range| F::contains(range, ts.time))
+        && held.timestamp.map_or(time_range.is_none(), |(time, _)| {
+            time_range.is_none_or(|range| F::contains(range, time))
         })
 }
 

@@ -157,8 +157,9 @@ What is per target is only the library build: the host builds the pinned Mbed TL
   the host configuration defines) and
   `CONFIG_MBEDTLS_CIPHERSUITE_TLS_PSK_WITH_AES_128_GCM_SHA256` (`Kconfig.ciphersuites:138`).
   An image switch (`CONFIG_WZ_DTLS`, beside `CONFIG_WZ_TLS`) selects them, and
-  `wz_secure_channel` compiles `wz_tls.c` with `WZ_TLS_PSK` and `WZ_TLS_DTLS` and names the
-  DTLS entry points among the symbols the Rust side resolves at the image link.
+  `wz_datagram_channel` (`deploy/zephyr-admin-node/CMakeLists.txt`, the channel library
+  `wz_secure_channel` shares) compiles `wz_tls.c` with `WZ_TLS_PSK` and `WZ_TLS_DTLS` and names
+  the DTLS entry points among the symbols the Rust side resolves at the image link.
 - The refusal at `crates/wz-tls-mbedtls/src/lib.rs:45-52` goes. What it guarded is stated by
   the build that has the library instead: with `vendored`, the host configuration defines DTLS
   whenever `dtls` is on; without it, `wz_tls.c` refuses to compile a `WZ_TLS_DTLS` build

@@ -2004,6 +2004,58 @@ fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
     assert!(!not_delivered.wanted_here);
 }
 
+/// Each row's read is handed the verdict its word was last written with, every bit as written,
+/// and nothing for a row written for the first time, so a session that keeps a row's verdict as it
+/// stood writes it back unchanged. Turned red by a read handed nothing where a word stands
+/// (`FilterVerdicts::publish` not reading the row's word before it writes), or a word read back
+/// with a bit lost (`verdict_of`).
+#[test]
+fn a_rows_read_is_handed_the_verdict_it_was_last_written_with() {
+    use crate::filter_verdicts::{FilterVerdicts, RowVerdict};
+    let mut tables = of_build::<Calls>();
+    let verdicts = FilterVerdicts::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "kept", false)
+        .unwrap()
+        .handle;
+    let every = RowVerdict {
+        holds_back: true,
+        wanted_here: true,
+        shut_own: true,
+        shut_peers: true,
+    };
+    let mut handed = Some(Some(RowVerdict::default()));
+    verdicts.publish(tables.kept_write_filter_rows(), |_, before| {
+        handed = Some(before);
+        every
+    });
+    assert_eq!(
+        handed,
+        Some(None),
+        "a row written for the first time stood at nothing"
+    );
+    verdicts.publish(tables.kept_write_filter_rows(), |_, before| {
+        handed = Some(before);
+        before.unwrap_or_default()
+    });
+    assert_eq!(handed, Some(Some(every)));
+    assert_eq!(
+        verdicts.holds_back(filter),
+        Some(true),
+        "the verdict written back stands"
+    );
+    let one = RowVerdict {
+        shut_peers: true,
+        ..RowVerdict::default()
+    };
+    verdicts.publish(tables.kept_write_filter_rows(), |_, _| one);
+    verdicts.publish(tables.kept_write_filter_rows(), |_, before| {
+        handed = Some(before);
+        RowVerdict::default()
+    });
+    assert_eq!(handed, Some(Some(one)), "each bit is read back as written");
+}
+
 /// The verdict each write filter's row was published with is read back through its handle, and
 /// through no other: a row let go of answers nothing once the walk that follows is published, and a
 /// handle of a row whose slot was taken again answers nothing either, though a verdict stands at
@@ -2023,14 +2075,16 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
     let held = declare(&mut tables, "held");
     let open = declare(&mut tables, "open");
     assert_eq!(verdicts.holds_back(held), None, "nothing published yet");
-    verdicts.publish(tables.kept_write_filter_rows(), |row| RowVerdict {
+    verdicts.publish(tables.kept_write_filter_rows(), |row, _| RowVerdict {
         holds_back: row.key() == "held",
         ..RowVerdict::default()
     });
     assert_eq!(verdicts.holds_back(held), Some(true));
     assert_eq!(verdicts.holds_back(open), Some(false));
     assert!(tables.undeclare_filter_alone(held).is_some());
-    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
+        RowVerdict::default()
+    });
     assert_eq!(
         verdicts.holds_back(held),
         None,
@@ -2042,7 +2096,9 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
         "CONTROL: the other row stands"
     );
     let again = declare(&mut tables, "again");
-    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
+        RowVerdict::default()
+    });
     assert_eq!(
         tables.write_filters().iter().count(),
         2,
@@ -2073,7 +2129,7 @@ fn a_walk_clears_every_place_no_row_stands_at() {
             .handle
     };
     let held = |verdicts: &FilterVerdicts, tables: &Tables| {
-        verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+        verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
             holds_back: true,
             ..RowVerdict::default()
         });
@@ -2109,7 +2165,9 @@ fn a_walk_clears_every_place_no_row_stands_at() {
         "the row that stands keeps its own word"
     );
     assert!(tables.undeclare_filter_alone(middle).is_some());
-    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
+        RowVerdict::default()
+    });
     assert_eq!(verdicts.holds_back(middle), None, "no row is left");
 }
 
@@ -2133,7 +2191,7 @@ fn a_walk_clears_the_places_it_wrote_across_the_words_of_its_set() {
         })
         .collect();
     let held = |verdicts: &FilterVerdicts, tables: &Tables| {
-        verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+        verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
             holds_back: true,
             ..RowVerdict::default()
         });
@@ -2178,7 +2236,9 @@ fn a_walk_clears_the_places_it_wrote_across_the_words_of_its_set() {
     for filter in &kept {
         assert!(tables.undeclare_filter_alone(*filter).is_some());
     }
-    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
+        RowVerdict::default()
+    });
     assert!(
         filters
             .iter()
@@ -2260,7 +2320,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
             .declare_write_filter(Plane::Subscribers, "held", false)
             .unwrap()
             .handle;
-        verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+        verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
             holds_back: true,
             ..RowVerdict::default()
         });
@@ -2297,7 +2357,9 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
                 .unwrap()
                 .handle;
             turns.store(turn, Ordering::Relaxed);
-            verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+            verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
+                RowVerdict::default()
+            });
         }
         reader.join();
         assert_eq!(verdicts.holds_back(first), None);
@@ -2348,7 +2410,7 @@ fn a_puts_way_is_read_off_its_filters_word() {
     );
     tables.keep_write_filter_plain(to_all, Some((way(Locality::Any), KeyexprRef::by_id(0))));
     let publish = |tables: &Tables, holds_back: bool, wanted_here: bool| {
-        verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+        verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
             holds_back,
             wanted_here,
             shut_own: holds_back,
@@ -2430,7 +2492,9 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
         .declare_write_filter(Plane::Subscribers, "demo/one", false)
         .unwrap()
         .handle;
-    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
+        RowVerdict::default()
+    });
     assert_eq!(
         verdicts.way(filter, PutBrings::Facts(Locality::Remote)),
         Some(PutWay::Goes),
@@ -2438,7 +2502,9 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
     );
     let node = SessionZid::new(&[0xc7]).expect("a zid");
     assert!(tables.address_write_filter(filter, node));
-    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    verdicts.publish(tables.kept_write_filter_rows(), |_, _| {
+        RowVerdict::default()
+    });
     assert_eq!(
         verdicts.way(filter, PutBrings::Facts(Locality::Remote)),
         Some(PutWay::NotPlain)
@@ -2925,7 +2991,7 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
         "not delivered here"
     );
     let verdicts = FilterVerdicts::new();
-    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+    verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
         holds_back: true,
         shut_own: false,
         shut_peers: true,
@@ -2950,7 +3016,7 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
         Some(PutWay::HeldBack),
         "a bare put is judged by the row's reach"
     );
-    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+    verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
         shut_own: true,
         shut_peers: false,
         ..RowVerdict::default()
@@ -4596,14 +4662,14 @@ fn an_answer_is_awaited_from_the_faces_that_owe_a_standing_query_its_final() {
     let query = begun(GetKind::Query);
     #[cfg(feature = "liveliness-get")]
     let snapshot = begun(GetKind::Snapshot);
-    assert!(tables.awaits_answer(query.request, ASKED_AT), "CONTROL");
-    assert!(!tables.awaits_answer(query.request, ASKED_AT + 1));
+    assert!(tables.awaits_answer(query.request(), ASKED_AT), "CONTROL");
+    assert!(!tables.awaits_answer(query.request(), ASKED_AT + 1));
     #[cfg(feature = "liveliness-get")]
-    assert!(!tables.awaits_answer(snapshot.request, ASKED_AT));
-    assert!(!tables.awaits_answer(query.request ^ (1 << 16), ASKED_AT));
+    assert!(!tables.awaits_answer(snapshot.request(), ASKED_AT));
+    assert!(!tables.awaits_answer(query.request() ^ (1 << 16), ASKED_AT));
     assert!(!tables.awaits_answer(0, ASKED_AT));
     assert!(tables.answer_leg(query.handle, ASKED_AT).is_some());
-    assert!(!tables.awaits_answer(query.request, ASKED_AT));
+    assert!(!tables.awaits_answer(query.request(), ASKED_AT));
 }
 
 /// The one admission takes a reply only from a face that still owes the get its Final: a reply

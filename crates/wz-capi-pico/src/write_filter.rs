@@ -250,6 +250,7 @@ pub(crate) unsafe fn door_entity<'a>(
             zs,
             keyexpr,
             crate::session::OnClosed::Declare,
+            crate::session::Told::Filter,
             #[cfg(feature = "entity-link-table")]
             (Some(kind), &mut set),
         )

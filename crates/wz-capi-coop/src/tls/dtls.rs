@@ -92,28 +92,26 @@ pub struct HostDtls<U: DatagramSocket, C> {
     net: U::Net,
     local: IpAddr,
     clock: C,
-    handshake_ms: u64,
     dials: Vec<DialKey>,
     listens: Vec<(SocketAddr, TlsPsk)>,
 }
 
 impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
     /// The sessions of the `dtls/` endpoints of `tls` that state a key: a dial bound at `local`
-    /// (of the peer's family, `wz_runtime_coop::udp_link::dial_bind`) in `net`, and a handshake
-    /// given up once `handshake_ms` passed on `clock`. The library is started for the first key; a
-    /// key it refuses refuses the value, as a `tls/` link's material does.
+    /// (of the peer's family, `wz_runtime_coop::udp_link::dial_bind`) in `net`, its handshake's
+    /// flights timed on `clock` and bounded by the session that opens over its link. The library
+    /// is started for the first key; a key it refuses refuses the value, as a `tls/` link's
+    /// material does.
     pub fn from_session(
         net: U::Net,
         local: IpAddr,
         tls: &SessionTls,
-        handshake_ms: u64,
         clock: C,
     ) -> Result<Self, HostTlsError<TlsError>> {
         let mut made = Self {
             net,
             local,
             clock,
-            handshake_ms,
             dials: Vec::new(),
             listens: Vec::new(),
         };
@@ -182,11 +180,7 @@ where
     fn dial(&self, at: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Session, LinkOpenError> {
         let psk = channel_key(self.dial_key(peer).ok_or(LinkOpenError::Unsupported)?)?;
         let socket = U::bind(&self.net, dial_bind(self.local, at)).map_err(bind_refused::<U>)?;
-        DtlsSocket::begin_dial(socket, at, &psk, self.clock.clone(), self.handshake_ms)
-    }
-
-    fn connected(session: &Self::Session) -> Result<bool, LinkOpenError> {
-        session.connected()
+        DtlsSocket::begin_dial(socket, at, &psk, self.clock.clone())
     }
 
     fn listen(&self, at: SocketAddr) -> Result<Self::Port, LinkOpenError> {

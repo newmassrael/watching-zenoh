@@ -2964,7 +2964,11 @@ mod tests {
             let lent = z_queryable_keyexpr(z_queryable_loan(&queryable));
             assert_ne!((*lent)._start, key.as_ptr(), "not the caller's");
             assert_eq!(keyexpr_str(lent), Some(key));
-            assert_eq!((*lent)._handle, 0, "slot 2 holds no mark of a view's");
+            assert_eq!(
+                (*lent)._handle,
+                own.row_address(),
+                "slot 2 names the declaration's count, with no mark of a view's"
+            );
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_eq!(
                 wire.mapping_id, own.mapping,

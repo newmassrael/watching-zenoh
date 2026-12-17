@@ -1,0 +1,10 @@
+title = "the Query's chain states its admission, its view keeps its entries"
+design = "docs/size/steps/codec-parity.md"
+section = "11.6"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "tls-ext-1215"
+estimate = [400, 900]
+deletes = ["ChainAdmission::show_query", "query_refuses", "RequestExts::keep_query_entry", "QueryExtEntryView::keep_in", "walk_chain<QueryExtensionsWalk>"]
+after = ["codec-C9"]

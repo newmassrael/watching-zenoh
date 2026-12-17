@@ -2126,7 +2126,7 @@ impl<
             parts.query.qos.priority(),
         );
         match with_send(&send, push.declare_form(), |message| push.push(&message)) {
-            Some(PushOutcome::Pushed) => {
+            Some(PushOutcome::Pushed | PushOutcome::Lost) => {
                 reservation.commit();
                 true
             }
@@ -2782,7 +2782,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         match with_send(&send, self.stage().declare_form(), |message| {
             self.push(&message)
         }) {
-            Some(PushOutcome::Pushed) => {
+            Some(PushOutcome::Pushed | PushOutcome::Lost) => {
                 reservation.commit();
                 Ok(0)
             }
