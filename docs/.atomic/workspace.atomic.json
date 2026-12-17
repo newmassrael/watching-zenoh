@@ -6398,6 +6398,41 @@
       "carry_forward_bullets": [
         "Q5b: the stage byte becomes the keep count and Owed moves to Marks, deleting Kept, KeptRow and the put_row/take_row pair."
       ]
+    },
+    "Round 6109": {
+      "decision_summary": "Repay a main red: a publisher dropped after its session closed returns, because a write filter row the close leaves behind is let go without a wait.",
+      "changes_bullets": [
+        "wz-capi-coop Session::undeclare_row_as waits on the closed session only for rows whose table the close walks (row.table.listener() is some); a write filter row answers Retraction::Closed at once.",
+        "New simulated-world test asserts the drop returns within 10 s."
+      ],
+      "verification_bullets": [
+        "New test and a_write_through_a_publisher_let_go_of_is_refused_as_closed ran 2 green; coop an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed ran 1 green; clippy wz-capi-coop rc0; deterministic_test_layer and static gates rc0.",
+        "Kind: defect fix (regression from 5119a481d2)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6110": {
+      "decision_summary": "Close WW-H at step 4 with its measured reason, and design the heap cell's next replacement WW-P: one give-back body for lent objects, one Shared end, two slot types.",
+      "changes_bullets": [
+        "one-store-of-chunks.md section 9: chunks body table, ~300 B removable by a merge, its RAM cost; steps 5 and 6 withdrawn; WW-H row withdrawn.",
+        "New one-give-of-objects.md: pico heap bodies 1,521 B line by line; wz object_slot, kept and process_pool per case; targets api <= 2,150, client and peer <= 1,250; the gap left stated.",
+        "Register rows WW-P and WW-P1 to WW-P3, not-started."
+      ],
+      "verification_bullets": [
+        "Static gates, size_register --check and merge_keeps_parents rc0; documents only.",
+        "Kind: structural replacement WW-P, design note; WW-H closed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-P1 to WW-P3."
+      ]
     }
   },
   "inventory_entries": {
