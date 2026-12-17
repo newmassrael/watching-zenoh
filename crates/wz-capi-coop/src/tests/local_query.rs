@@ -1131,92 +1131,6 @@ fn keeping(
     kept
 }
 
-/// A reply's call runs on one thread while another ends its get at its deadline: the end hands the
-/// get its timeout through a call of its own beside the running one, and the get's row, retired,
-/// is let go of by the call that ends last, the reply's. Each call is made by the one hand-out of
-/// the session's rows. The CONTROL is the reply, handed and its call still running when the
-/// deadline passes. Turned red by a row let go of while a call of it runs, a timeout lost, or a
-/// get's call made by a body of its own (the one hand-out's count short of the two calls).
-#[cfg(feature = "threads")]
-#[test]
-fn a_gets_end_beside_its_running_reply_lets_the_row_go_with_the_last_call() {
-    use std::sync::mpsc::channel;
-
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_delivering();
-        settle(&sim, &router, &engine, Command::Silence);
-        let kept = keeping(&engine, "demo/lq/**", None);
-        // The reply's call tells the test it runs, then waits to be let go on.
-        let (running, runs) = channel::<()>();
-        let (go, goes) = channel::<()>();
-        let (running, goes) = (Mutex::new(running), Mutex::new(goes));
-        let mut opts = get_for(Locality::SessionLocal);
-        opts.timeout_ms = 300;
-        let (issued, seen) = ask_seen(&engine, "demo/lq/a", &opts, move |reply| {
-            if reply.kind == ReplyKind::Put {
-                running.lock().unwrap().send(()).expect("the test waits");
-                goes.lock()
-                    .unwrap()
-                    .recv()
-                    .expect("the test lets the call go on");
-            }
-        });
-        assert_eq!(issued, Ok(1));
-        let held = kept
-            .lock()
-            .unwrap()
-            .take()
-            .expect("the queryable kept the query");
-        let walks = engine.takes.hand_outs.load(Ordering::SeqCst);
-        let session: &IpEngine = &engine;
-        std::thread::scope(|scope| {
-            let replier = scope.spawn(move || {
-                session.reply_query(
-                    held,
-                    "demo/lq/a",
-                    &AnswerParts::keyed("demo/lq/a", b"racing").into(),
-                    wz_session_core::query_sink::ReplyFrom::default(),
-                )
-            });
-            runs.recv().expect("CONTROL: the reply's call runs");
-            sim.steps_with_time(&engine, 10, "the deadline", || seen.replies().len() >= 2);
-            assert_eq!(
-                seen.replies(),
-                [
-                    (ReplyKind::Put, b"racing".to_vec()),
-                    (ReplyKind::Err, b"Timeout".to_vec())
-                ],
-                "the reply, then the timeout beside it"
-            );
-            assert_eq!(
-                seen.dropped(),
-                0,
-                "the retired row stands while the reply's call runs"
-            );
-            go.send(()).expect("the reply's call waits");
-            replier
-                .join()
-                .expect("the replier returns")
-                .expect("the reply is taken");
-        });
-        assert_eq!(
-            seen.dropped(),
-            1,
-            "let go of as the reply's call ended, once"
-        );
-        assert_eq!(
-            engine.takes.hand_outs.load(Ordering::SeqCst) - walks,
-            2,
-            "the reply's call and the end's, each by the one hand-out"
-        );
-        engine.release_query(held);
-        sim.rest(&engine);
-        assert_eq!(seen.replies().len(), 2, "nothing after the end");
-    });
-}
-
 /// A get its deadline ends while a subscriber and a queryable stand on its key is handed what it
 /// held, then its timeout, by one walk of the one hand-out from its row taken out of the tables,
 /// and no other row is read: no subscriber's or queryable's call is made by its end. What it held
@@ -1612,5 +1526,82 @@ mod searches {
             issued_in.load(Ordering::SeqCst) > 0 && refused_in.load(Ordering::SeqCst) > 0,
             "CONTROL: the get came first in some schedules and the cancel in others"
         );
+    }
+    /// A reply's call runs on one thread while another ends its get at its deadline, every
+    /// schedule of the two: the end hands the get its timeout through a call of its own beside the
+    /// running one, and the get's row, retired, is let go of by the call that ends last, the
+    /// reply's. Each call is made by the one hand-out of the session's rows. The CONTROL is the
+    /// reply, handed and its call still running when the deadline passes. Turned red by a row let
+    /// go of while a call of it runs, a timeout lost, or a get's call made by a body of its own
+    /// (the one hand-out's count short of the two calls).
+    #[test]
+    fn a_gets_end_beside_its_running_reply_lets_the_row_go_with_the_last_call() {
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering();
+            settle(sim, &router, &engine, Command::Silence);
+            let kept = keeping(&engine, "demo/lq/**", None);
+            // The reply's call tells the test it runs, then waits to be let go on.
+            let (running, go) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let mut opts = get_for(Locality::SessionLocal);
+            opts.timeout_ms = 300;
+            let (issued, seen) = {
+                let (running, go) = (running.clone(), go.clone());
+                ask_seen(&engine, "demo/lq/a", &opts, move |reply| {
+                    if reply.kind == ReplyKind::Put {
+                        running.unpark();
+                        go.park();
+                    }
+                })
+            };
+            assert_eq!(issued, Ok(1));
+            let held = kept
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the queryable kept the query");
+            let walks = engine.takes.hand_outs.load(Ordering::SeqCst);
+            let session: &IpEngine = &engine;
+            scope(|threads| {
+                let replier = threads.spawn(move || {
+                    session.reply_query(
+                        held,
+                        "demo/lq/a",
+                        &AnswerParts::keyed("demo/lq/a", b"racing").into(),
+                        wz_session_core::query_sink::ReplyFrom::default(),
+                    )
+                });
+                running.park();
+                sim.steps_with_time(&engine, 10, "the deadline", || seen.replies().len() >= 2);
+                assert_eq!(
+                    seen.replies(),
+                    [
+                        (ReplyKind::Put, b"racing".to_vec()),
+                        (ReplyKind::Err, b"Timeout".to_vec())
+                    ],
+                    "the reply, then the timeout beside it"
+                );
+                assert_eq!(
+                    seen.dropped(),
+                    0,
+                    "the retired row stands while the reply's call runs"
+                );
+                go.unpark();
+                replier.join().expect("the reply is taken");
+            });
+            assert_eq!(
+                seen.dropped(),
+                1,
+                "let go of as the reply's call ended, once"
+            );
+            assert_eq!(
+                engine.takes.hand_outs.load(Ordering::SeqCst) - walks,
+                2,
+                "the reply's call and the end's, each by the one hand-out"
+            );
+            engine.release_query(held);
+            sim.rest(&engine);
+            assert_eq!(seen.replies().len(), 2, "nothing after the end");
+        });
     }
 }
