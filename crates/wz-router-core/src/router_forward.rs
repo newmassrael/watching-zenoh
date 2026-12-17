@@ -2511,6 +2511,24 @@ type AliasOf<'a, F, L> = (&'a AliasRoutes<F, L>, u64);
 /// named one of the face's with no suffix ([`RoutedKey`]).
 type InboundKey<'k, F, L> = (Cow<'k, str>, Option<AliasOf<'k, F, L>>);
 
+/// The canon form of `text`, the key a Push was received under, and the Push re-keyed to it as a
+/// literal, every other byte as it came; `None` when the key has no canon form, or for received
+/// bytes that do not hold the Push their view was read with.
+#[cold]
+#[inline(never)]
+fn push_in_canon_form(push: RoutedPush<'_, '_>, text: &str) -> Option<(String, PushOwned)> {
+    let form = into_canon_form(text.into())?;
+    let rekeyed = Rewrite {
+        keeps_literal: false,
+        source: None,
+        hop: None,
+    };
+    let held = RelayPush::of(push, &form, None, rekeyed)
+        .and_then(|relay| relay.to_push())
+        .ok()?;
+    Some((form, held))
+}
+
 /// The key a Put is routed by: its text, and, for a Put that named one of the aliases of the face
 /// it came from with no suffix, the legs that face keeps for the alias, by which the client legs of
 /// the Put's route are found without its text being looked up ([`AliasRoutes`]).
@@ -10409,6 +10427,20 @@ impl<
         else {
             return;
         };
+        // A key not in canon form is routed, and passed on, as its form, and one with none is
+        // routed nowhere: the Push is re-keyed to the form once here, so every leg below relays
+        // the one key it is routed by. The face's alias names the text as declared, so its legs
+        // are not the form's.
+        let canonized;
+        let (push, keyexpr, alias) = if is_canon(&keyexpr, KeyexprDialect::Pico) {
+            (push, keyexpr, alias)
+        } else {
+            let Some((form, held)) = push_in_canon_form(push, &keyexpr) else {
+                return;
+            };
+            canonized = held;
+            (RoutedPush::Held(&canonized), Cow::Owned(form), None)
+        };
         // The §5.18 forward-path stamp, taken ONCE, by the first block below whose
         // route has a destination. zenoh treats the timestamp at a single point,
         // inside `if !route.is_empty()`
@@ -10868,12 +10900,6 @@ impl<
         match classify_inbound(faces, inbound) {
             InboundFace::Held(s) => {
                 let text = lent_keyexpr(key, s.key_spaces(), composed)?;
-                // A key not in canon form is routed, and passed on, as its form, and one with
-                // none is routed nowhere; the face's alias names the text as declared, so its
-                // legs are not the form's.
-                if !is_canon(&text, KeyexprDialect::Pico) {
-                    return into_canon_form(text.into_owned()).map(|form| (Cow::Owned(form), None));
-                }
                 // A key that resolved from an id with no suffix is the face's alias for that id,
                 // whose legs the face keeps.
                 let alias = (key.id != 0 && key.suffix.is_none())
@@ -10885,13 +10911,7 @@ impl<
             // None and is dropped. wz resolves a group peer's aliases UPSTREAM of
             // here, per peer by source address, as the group's walk lends each record.
             InboundFace::SourceOnly => match key.id {
-                0 => key.suffix.and_then(|text| {
-                    if is_canon(text, KeyexprDialect::Pico) {
-                        Some((Cow::Borrowed(text), None))
-                    } else {
-                        into_canon_form(text.into()).map(|form| (Cow::Owned(form), None))
-                    }
-                }),
+                0 => key.suffix.map(|text| (Cow::Borrowed(text), None)),
                 _ => None,
             },
             InboundFace::Gone => None,
