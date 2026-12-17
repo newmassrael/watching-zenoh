@@ -186,6 +186,9 @@ BOUND_ARM = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*@")
 BOUND_FIELD = re.compile(r"^\s*(?:ref\s+mut|ref|mut)\s+[A-Za-z_][A-Za-z0-9_]*\s*,?\s*$")
 # A gated lifetime parameter of a generic list, `'c,` or `'a: 'b,`: no item starts with a lifetime.
 LIFETIME_PARAM = re.compile(r"^\s*'[A-Za-z_][A-Za-z0-9_]*\s*(?::[^,>]*)?[,>]?\s*$")
+# A gated loop with a label, `'rows: for row in rows {`: a statement, which a label names for a
+# `break` or `continue` of a loop inside it; no item starts with a lifetime.
+LABELED_LOOP = re.compile(r"^\s*'[A-Za-z_][A-Za-z0-9_]*\s*:\s*(?:for|while|loop)\b")
 # A foreign block that declares nothing: an item with no visibility whose only effect is the
 # `#[link]` attributes in front of it, naming a library for the linker. A foreign block that
 # declares functions makes each public or not by its own visibility, which the attribute in front
@@ -1074,6 +1077,8 @@ def classify(following: str, in_list: bool = False) -> str:
     if GUARDED_ARM.match(following):
         return "not-an-item"
     if BOUND_ARM.match(following) or LIFETIME_PARAM.match(following):
+        return "not-an-item"
+    if LABELED_LOOP.match(following):
         return "not-an-item"
     if BOUND_FIELD.match(following):
         return "not-an-item"
@@ -3790,6 +3795,8 @@ def attribute_selftest() -> int:
          "not-an-item"),
         ("a gated lifetime parameter", "'c,", "not-an-item"),
         ("a gated bounded lifetime parameter", "'a: 'b,", "not-an-item"),
+        ("a gated labeled loop", "'groups: for (at, group) in groups.placed() {", "not-an-item"),
+        ("a gated labeled while", "'wait: while let Some(x) = next() {", "not-an-item"),
         ("an item whose generics hold a lifetime", "pub fn f<'a>(x: &'a u8) {}", "public-item"),
         ("a field a destructuring binds mutably", "mut awaited_us,", "not-an-item"),
         ("a field a destructuring binds by mutable reference", "ref mut held,", "not-an-item"),

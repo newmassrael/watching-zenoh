@@ -1,8 +1,9 @@
 title = "one relation of the session's rows, the kind a column of static facts"
 design = "docs/size/win-design/win-sessions.md"
 section = "5"
-status = "not-started"
+status = "folded"
+into = ["OL-2a", "OL-2b", "OL-2c", "OL-2d"]
 families = ["declare", "query", "matching", "publish-tx"]
 cases = ["*"]
-owner = "unowned"
+owner = "ws-conn-1216"
 after = ["WS-F"]
