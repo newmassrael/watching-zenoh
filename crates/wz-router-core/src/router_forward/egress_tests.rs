@@ -188,7 +188,24 @@ pub(super) fn established_face(
     driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
     peer: Zid,
 ) -> Arc<SessionLinkActions> {
-    let actions = super::test_session::established_actions(driver, fixture_session_init_params());
+    client_named(
+        super::test_session::established_actions(driver, fixture_session_init_params()),
+        peer,
+    )
+}
+
+/// [`client_over`] of a session that negotiated QoS where `qos` says so, settled before the
+/// session is established, as its handshake settles it.
+#[cfg(feature = "transport-qos")]
+fn negotiated_client_over(link: &Arc<RoomLink>, peer: Zid, qos: bool) -> Arc<SessionLinkActions> {
+    client_named(
+        super::test_session::negotiated_actions(link.clone(), fixture_session_init_params(), qos),
+        peer,
+    )
+}
+
+/// `actions` as the session of a client whose remote peer is `peer`.
+fn client_named(actions: Arc<SessionLinkActions>, peer: Zid) -> Arc<SessionLinkActions> {
     actions.fact_remote_peer_zid(|s| {
         *s = Some(
             wz_session_core::session_zid::SessionZid::new(peer.as_slice())
@@ -269,11 +286,27 @@ impl Rig {
     }
 
     fn with_budget(full: bool, budget: EgressBudget) -> Self {
+        Self::with_destination(full, budget, |link| client_over(link, zid(0xCC)))
+    }
+
+    /// A rig whose destination negotiated QoS where `qos` says so, as its handshake settled it.
+    #[cfg(feature = "transport-qos")]
+    fn negotiated(full: bool, qos: bool) -> Self {
+        Self::with_destination(full, EgressBudget::default(), |link| {
+            negotiated_client_over(link, zid(0xCC), qos)
+        })
+    }
+
+    fn with_destination(
+        full: bool,
+        budget: EgressBudget,
+        destination: impl FnOnce(&Arc<RoomLink>) -> Arc<SessionLinkActions>,
+    ) -> Self {
         let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&now)))
             .with_egress_budget(budget);
         let link = RoomLink::new(false);
-        let dest = client_over(&link, zid(0xCC));
+        let dest = destination(&link);
         let quiet = RoomLink::new(false);
         fwd.register(SOURCE, &client_over(&quiet, zid(0xAA)));
         fwd.register(OTHER_SOURCE, &client_over(&quiet, zid(0xAB)));
@@ -839,16 +872,18 @@ fn a_link_state_message_does_not_wait_for_a_lane_a_blocking_put_waits_in(
     qos: bool,
     auto_batching: bool,
 ) {
-    let rig = Rig::new(true);
-    // The negotiated-QoS flag exists only in a build with `transport-qos`; without it a session
-    // has the one lane, which is the `false` case below.
+    // QoS is negotiated only in a build with `transport-qos`; without it a session has the one
+    // lane, which is the `false` case below.
     #[cfg(feature = "transport-qos")]
-    rig.dest.fact_is_qos(|negotiated| *negotiated = qos);
+    let rig = Rig::negotiated(true, qos);
     #[cfg(not(feature = "transport-qos"))]
-    assert!(
-        !qos,
-        "a session of a build without transport-qos cannot negotiate it"
-    );
+    let rig = {
+        assert!(
+            !qos,
+            "a session of a build without transport-qos cannot negotiate it"
+        );
+        Rig::new(true)
+    };
     rig.dest.set_auto_batching(auto_batching);
     rig.link.stall_waits();
     let fwd = &rig.fwd;
@@ -994,10 +1029,9 @@ fn a_link_state_message_keeps_its_place_behind_the_one_held_before_it() {
 #[cfg(feature = "transport-qos")]
 #[test]
 fn a_link_state_message_is_not_held_behind_a_put_the_data_lane_has_no_room_for() {
-    let rig = Rig::new(true);
     // Only a session that negotiated QoS routes a message on the lane of its priority; without
     // it every message goes on the one lane, which is the data lane.
-    rig.dest.fact_is_qos(|qos| *qos = true);
+    let rig = Rig::negotiated(true, true);
     forward_frame(&rig.fwd, SOURCE, vec![blocking_put(b"data")]);
     assert_eq!(
         rig.fwd.egress_held(),

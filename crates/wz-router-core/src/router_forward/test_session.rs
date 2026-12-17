@@ -409,6 +409,22 @@ pub(crate) fn established_actions(
     actions
 }
 
+/// [`established_actions`] of a session that negotiated QoS where `qos` says so: the offer is
+/// made before the session is established, as a handshake settles it, so a session that
+/// negotiated QoS has a conduit for each priority.
+#[cfg(feature = "transport-qos")]
+pub(crate) fn negotiated_actions(
+    driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
+    params: SessionInitParams,
+    qos: bool,
+) -> Arc<SessionLinkActions> {
+    let actions = SessionLinkActions::new_generic(driver, params, TestClock::new())
+        .expect("the heap has room");
+    assert!(actions.set_qos_offer(qos), "the QoS offer applies");
+    actions.enter_established();
+    actions
+}
+
 /// A session over a fresh [`RecordingLinkDriver`], past its handshake, and the recorder.
 pub(crate) fn recording_actions() -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
     let driver = Arc::new(RecordingLinkDriver::default());
