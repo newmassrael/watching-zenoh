@@ -12,7 +12,7 @@
 //! Only what an output needs, read as strictly as the output's text depends on it: a value that
 //! would make no Rust, or two capabilities on one bit, is refused with the capability's id, and the
 //! build fails on it. Whether the declaration holds to the rest of its rules is
-//! `wz_config.py --check`'s, as it was when the output was committed.
+//! `wz_config.py --check`'s, which every lane runs on the declaration.
 //!
 //! # The features word
 //!
@@ -436,30 +436,24 @@ macro_rules! built_feature_bits {
         assert!(matches!(absent, Err(Refused::Io { .. })), "{absent:?}");
     }
 
-    /// The Python emitter's file is this crate's text after its own preamble, byte for byte, read
-    /// from the tree's declaration: the proof the emitter is held to before it is removed.
+    /// The tree's declaration makes the four instruments' bits, each where the snapshot's readers
+    /// read it: a bit is assigned once and never moved, so a changed one is a changed promise.
     #[test]
-    fn feature_bits_of_the_tree_are_the_committed_file_after_its_preamble() {
-        const PREAMBLE: &str = concat!(
-            "// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR ",
-            "LicenseRef-watching-zenoh-Commercial\n",
-            "// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael\n",
-            "//\n",
-            "// GENERATED from deploy/wz-config.toml by scripts/lib/wz_config.py --emit rust-feature-bits.\n",
-            "// Do not edit: `wz_config.py --check` fails when this file is stale.\n",
-            "\n",
-            "//! The bit each capability has in the `features` word of a resource snapshot, as the\n",
-            "//! declaration assigns it (`observation_bit`). A bit is assigned once and never moved or reused.\n",
-            "\n",
-        );
-        let committed = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../wz-session-core/src/feature_bits_generated.rs"),
-        )
-        .expect("the committed file");
+    fn feature_bits_of_the_tree_are_the_four_instruments_on_their_bits() {
         let made = Declaration::read(&tree_declaration())
             .and_then(|d| d.feature_bits())
             .expect("the tree's declaration makes the features word");
-        assert_eq!(committed, format!("{PREAMBLE}{made}"));
+        // Red if a bit of the declaration moved, or an instrument lost or gained one.
+        assert!(
+            made.starts_with(concat!(
+                "pub(super) const CLOCK_SOURCE: u64 = 1 << 0;\n",
+                "pub(super) const EVENT_RING: u64 = 1 << 1;\n",
+                "pub(super) const SUPERVISION: u64 = 1 << 2;\n",
+                "pub(super) const RESOURCE_SNAPSHOT: u64 = 1 << 3;\n",
+                "\n",
+                "pub(super) const NAMES: [(u64, &str); 4] = [\n",
+            )),
+            "{made}"
+        );
     }
 }
