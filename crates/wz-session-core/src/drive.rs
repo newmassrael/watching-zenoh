@@ -3329,10 +3329,13 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     #[cfg(not(feature = "carries-keep-alive-after-send"))]
     let after_send = false;
     let interval = actions.keepalive_interval_ms();
-    // The first tick ends at the establishment, as zenoh-pico's keep-alive task first turns as the
-    // transport starts (`vendor/zenoh-pico/src/net/session.c` @
+    // Under `tick` the first tick ends at the establishment, as zenoh-pico's keep-alive task first
+    // turns as the transport starts (`vendor/zenoh-pico/src/net/session.c` @
     // `tasks[_Z_TRANSPORT_TASK_KEEP_ALIVE] = _zp_unicast_keep_alive_task_fn;`), and then after
-    // each interval: its ticks end at 0, i, 2i.
+    // each interval: its ticks end at 0, i, 2i. Under `after-last-send` the first due is an
+    // interval after the establishment, as zenoh's tracker first sleeps a whole one
+    // (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    // `tokio::time::sleep_until((latest_reset + timeout).into()).await;`).
     let first = if word_stamp(tick).is_none() && !after_send {
         0
     } else {
