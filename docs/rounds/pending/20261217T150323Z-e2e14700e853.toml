@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement T-BYTES, step TB-1 (promise layer): the bytes reader answers each refusal with the code pico answers and leaves the reader where pico leaves it.
+'''
+changes = '''
+- seek, sequence_length, slice/string and number/bool deserialize answer -76, -72 or -119 as pico does; the length_prefixed body is deleted.
+- wz-capi-port gains three result kinds; zext/errors.h gains two codes; a pending ABI meaning record files the change.
+'''
+verification = '''
+- capi-pico serde 17, result 5, port result_kind 1 passed; clippy port rc0; static gates rc0.
+- Kind: structural replacement T-BYTES, step TB-1.
+'''
+carry = '''
+- TB-2 chain and piece reads.
+'''
