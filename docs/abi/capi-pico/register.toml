@@ -1898,6 +1898,54 @@ number as before. A build without the capability refuses `name` and `groups` as 
 does not have.
 '''
 
+[[revision]]
+revision = 110
+major = 1
+records = ["link-dtls", "link-tls-psk"]
+summary = '''
+A capability a build may carry: link-dtls, a dtls/ endpoint to dial and listen on, the session's
+batches as the datagrams of a DTLS 1.2 session over UDP sealed with the pre-shared key its locator
+states as psk and psk_identity. Off, as in every preset, a dtls/ endpoint is a scheme the build has
+no link for.
+
+A capability a build may carry: link-tls-psk, a tls/ endpoint whose link is made of a pre-shared
+key (RFC 4279) its locator states as psk and psk_identity, in place of certificates. Off, as in
+every preset, the two keys are keys the link does not know.
+'''
+
+[[revision]]
+revision = 111
+major = 1
+records = ["congestion-control-check"]
+summary = '''
+A capability of the pico ABI, off in its default build and in every preset:
+`congestion-control-check`, under which a session whose policy of the same name is on refuses a put,
+a delete, a get and the declaration of a publisher, a querier or an advanced publisher whose options
+state a congestion control zenoh-pico's enum does not name. It turns on the session policy of its
+name, whose zenoh-pico, zenoh and zenoh-c originals take the value. Nothing a program built against
+the revision before calls changes.
+'''
+
+[[revision]]
+revision = 112
+major = 1
+records = ["get-finals-counted", "get-legs-by-face"]
+summary = '''
+A get of the default build counts the Finals it is owed, as zenoh-pico's pending query counts
+them: a Final of any face takes one, and a get whose face is lost before its Final stands until
+its timeout. The end of a get with its face's link is the capability `get-legs-by-face`. No
+signature, type or layout changes.
+A change of meaning, approved by the owner's delegate, 2026-12-17: zenoh-pico's pending query counts its Finals and the loss of its peer ends none of its gets, while
+the pico ABI's default build ended a get with the link of its face at the revision before, which
+a program written against zenoh-pico never meets. The default build's behaviour is zenoh-pico's
+again, and the end of a get with its face's link is a capability a build turns on.
+
+A capability of the pico ABI, off in its default build and in every preset: `get-legs-by-face`,
+under which a get keeps the faces that owe it a Final, so the loss of a face's link ends what the
+get was owed on that face, the last of them ending the get, and a reply or a Final is taken only
+of a face that owes one. A program reads which of the two a build holds by its capability macro.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3491,3 +3539,23 @@ since = 107
 id = 171
 name = "named-link-sets"
 since = 109
+
+[[capability]]
+id = 172
+name = "link-dtls"
+since = 110
+
+[[capability]]
+id = 173
+name = "link-tls-psk"
+since = 110
+
+[[capability]]
+id = 174
+name = "congestion-control-check"
+since = 111
+
+[[capability]]
+id = 175
+name = "get-legs-by-face"
+since = 112

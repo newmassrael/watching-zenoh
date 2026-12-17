@@ -1198,6 +1198,9 @@ pub enum Locator {
     /// A QUIC connection: `quic/` to an address and a port, with the streams it offers.
     #[cfg(feature = "quic")]
     Quic(QuicLocator),
+    /// A DTLS session over UDP: `dtls/` to an address and a port.
+    #[cfg(feature = "dtls")]
+    Dtls(DtlsLocator),
 }
 
 /// The kind of link a [`Locator`] names, with none of the end it reaches: what a reader that answers
@@ -1219,6 +1222,8 @@ pub enum LocatorKind {
     Vsock,
     /// A QUIC connection over UDP.
     Quic,
+    /// A DTLS session over UDP.
+    Dtls,
 }
 
 /// The locator of a link over IP: a protocol and the end it reaches, an IPv4 or an IPv6 address
@@ -1268,6 +1273,29 @@ impl WsLocator {
     fn write<W: TextOut>(&self, out: &mut W) {
         wz_session_core::link::LinkEnds::ip(wz_session_core::link::LinkKind::Ws, self.at, self.at)
             .write_src(out);
+    }
+}
+
+/// The locator of a DTLS link: `dtls/<address>:<port>`, the socket address its datagrams are sent
+/// to, under its own scheme. The keys a session of it proves are its endpoint's, no part of the
+/// locator, so a locator holds the end alone.
+#[cfg(feature = "dtls")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtlsLocator {
+    /// The end the link reaches.
+    pub at: SocketAddr,
+}
+
+#[cfg(feature = "dtls")]
+impl DtlsLocator {
+    /// Write the text of the locator into `out`: the IP form under the `dtls` scheme.
+    fn write<W: TextOut>(&self, out: &mut W) {
+        wz_session_core::link::LinkEnds::ip(
+            wz_session_core::link::LinkKind::Dtls,
+            self.at,
+            self.at,
+        )
+        .write_src(out);
     }
 }
 
@@ -1670,6 +1698,12 @@ impl Locator {
         Self::Quic(QuicLocator { at, carriage })
     }
 
+    /// A DTLS locator.
+    #[cfg(feature = "dtls")]
+    pub const fn dtls(at: SocketAddr) -> Self {
+        Self::Dtls(DtlsLocator { at })
+    }
+
     /// The kind of link this locator names, with none of the end it reaches.
     pub const fn kind(self) -> LocatorKind {
         match self {
@@ -1686,6 +1720,8 @@ impl Locator {
             Self::Vsock(_) => LocatorKind::Vsock,
             #[cfg(feature = "quic")]
             Self::Quic(_) => LocatorKind::Quic,
+            #[cfg(feature = "dtls")]
+            Self::Dtls(_) => LocatorKind::Dtls,
         }
     }
 
@@ -1706,6 +1742,8 @@ impl Locator {
             Self::Vsock(_) => None,
             #[cfg(feature = "quic")]
             Self::Quic(_) => None,
+            #[cfg(feature = "dtls")]
+            Self::Dtls(_) => None,
         }
     }
 
@@ -1763,6 +1801,15 @@ impl Locator {
         }
     }
 
+    /// The locator of a DTLS link, or `None` for a link of another kind.
+    #[cfg(feature = "dtls")]
+    pub const fn as_dtls(self) -> Option<DtlsLocator> {
+        match self {
+            Self::Dtls(dtls) => Some(dtls),
+            _ => None,
+        }
+    }
+
     /// zenoh's text of the locator, the [`Display`](core::fmt::Display) text, written without
     /// `core::fmt` into text that holds the longest locator of every kind the build carries.
     pub fn text(&self) -> FixedText<LONGEST_LOCATOR_LEN> {
@@ -1781,6 +1828,8 @@ impl Locator {
             Self::Vsock(vsock) => vsock.write(&mut text),
             #[cfg(feature = "quic")]
             Self::Quic(quic) => quic.write(&mut text),
+            #[cfg(feature = "dtls")]
+            Self::Dtls(dtls) => dtls.write(&mut text),
         }
         text
     }
@@ -1853,7 +1902,14 @@ pub const LONGEST_LOCATOR_LEN: usize = longest(&[
     LONGEST_VSOCK_LOCATOR_LEN,
     #[cfg(feature = "quic")]
     LONGEST_QUIC_LOCATOR_LEN,
+    #[cfg(feature = "dtls")]
+    LONGEST_DTLS_LOCATOR_LEN,
 ]);
+
+/// The longest DTLS locator text: the longest IP end under a scheme one letter longer than the
+/// three of [`LONGEST_IP_LOCATOR_LEN`].
+#[cfg(feature = "dtls")]
+pub const LONGEST_DTLS_LOCATOR_LEN: usize = LONGEST_IP_LOCATOR_LEN + 1;
 
 /// The largest of `lens`, for the constants above.
 const fn longest(lens: &[usize]) -> usize {
@@ -6765,6 +6821,33 @@ mod locator_kind_tests {
         assert_eq!(Locator::udp(at).kind(), LocatorKind::Ip(LinkProto::Udp));
         assert_eq!(Locator::tcp(at).kind(), LocatorKind::Ip(LinkProto::Tcp));
         assert_eq!(Locator::tls(at).kind(), LocatorKind::Ip(LinkProto::Tls));
+    }
+
+    /// A DTLS locator is its own kind and no IP locator, written under its own scheme, and its
+    /// widest text, the widest IPv6 end, is the bound it is written in, whole. Turned red by a
+    /// bound one letter short (`LONGEST_DTLS_LOCATOR_LEN`) or by the locator read as `udp/`.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn a_dtls_locator_is_its_own_kind_and_its_widest_text_is_written_whole() {
+        use super::LONGEST_DTLS_LOCATOR_LEN;
+        use core::net::{Ipv6Addr, SocketAddrV6};
+        let at = SocketAddr::from(([192, 0, 2, 1], 7447));
+        let dtls = Locator::dtls(at);
+        assert_eq!(dtls.kind(), LocatorKind::Dtls);
+        assert_eq!(dtls.as_ip(), None);
+        assert_eq!(dtls.as_dtls().map(|d| d.at), Some(at));
+        assert_eq!(dtls.text().finish(), Ok("dtls/192.0.2.1:7447"));
+        let widest = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(
+                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+            ),
+            65535,
+            0,
+            u32::MAX,
+        ));
+        let text = Locator::dtls(widest).text();
+        assert_eq!(text.demanded(), LONGEST_DTLS_LOCATOR_LEN);
+        assert!(text.finish().is_ok());
     }
 
     #[cfg(feature = "ws")]

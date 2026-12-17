@@ -305,10 +305,13 @@ fn reencoded_by_pico(wire: &[u8]) -> Reencoded {
         !extensions.is_empty(),
         "Z says whether a chain follows"
     );
-    let s = body
-        .s
-        .expect("the session's Init states its resolutions and batch");
-    let flags = FLAG_T_INIT_S | if is_ack { FLAG_T_INIT_A } else { 0 };
+    // S is re-encoded as the session wrote it, set only for sizes past the defaults; with S clear
+    // zenoh-pico's encoder writes no size, so the sizes it is handed are not read.
+    let (seq_num_res, req_id_res, batch_size) = body.s.map_or((0, 0, 0), |s| {
+        (s.sn_res & 0x03, (s.sn_res >> 2) & 0x03, s.batch_size)
+    });
+    let flags =
+        if body.s.is_some() { FLAG_T_INIT_S } else { 0 } | if is_ack { FLAG_T_INIT_A } else { 0 };
     let cookie = body
         .cookie
         .as_option()
@@ -317,9 +320,9 @@ fn reencoded_by_pico(wire: &[u8]) -> Reencoded {
     let fields = InitFields {
         whatami_api: 1 << (body.cbyte & 0x03),
         zid: body.zid.as_slice(),
-        seq_num_res: s.sn_res & 0x03,
-        req_id_res: (s.sn_res >> 2) & 0x03,
-        batch_size: s.batch_size,
+        seq_num_res,
+        req_id_res,
+        batch_size,
         cookie,
     };
     let chain: Vec<PicoExt<'_>> = extensions
@@ -386,6 +389,13 @@ fn encode_init_with_ext_chain_byte_equiv_to_pico() {
 fn encode_init_with_explicit_empty_chain_omits_z_flag_and_trailing_bytes() {
     // An InitSyn that offers no patch leaves the patch at zenoh-pico's `_Z_NO_PATCH`
     // (`if (iam._patch > tmsg._patch) iam._patch = tmsg._patch`), which no extension announces.
+    // The InitAck this session writes then clears Z, as zenoh's codec does
+    // (`commons/zenoh-codec/src/transport/init.rs` @ `if n_exts != 0 {`). zenoh-pico's own
+    // acceptor does not: it sets Z when it makes the InitAck
+    // (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @ `_Z_SET_FLAG(msg._header, _Z_FLAG_T_Z);`)
+    // and lowers the patch after, so its header keeps Z with no extension behind it. What is
+    // compared here is the bytes zenoh-pico's ENCODER writes for this InitAck's own header and
+    // body, not the bytes its acceptor would have sent.
     let ack = init_ack_to(&pico_init_syn(&[]));
     let again = reencoded_by_pico(&ack);
     assert!(again.is_ack, "the answer is an InitAck");
@@ -397,7 +407,7 @@ fn encode_init_with_explicit_empty_chain_omits_z_flag_and_trailing_bytes() {
     assert_eq!(ack[0] & FLAG_T_Z, 0, "Z flag must be clear");
     assert_eq!(
         ack, again.pico,
-        "a chainless InitAck must omit Z and every trailing byte, as zenoh-pico's does"
+        "a chainless InitAck must omit Z and every trailing byte, as zenoh-pico's encoder does"
     );
 }
 

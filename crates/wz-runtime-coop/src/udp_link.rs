@@ -318,6 +318,12 @@ pub trait DatagramSocket: Sized {
     /// lend compiles none of the lending.
     const LENT_CAPACITY: Option<usize> = None;
 
+    /// What a link over a socket of this type is ([`DatagramLink`]): a `udp/` link, the provided
+    /// answer, or one whose datagrams cross a layer of the socket's own (a `dtls/` link's
+    /// records), which names its kind and the longest frame one of its datagrams carries.
+    #[cfg(feature = "dtls")]
+    const LINK: DatagramLink = DatagramLink::UDP;
+
     /// Lend the oldest datagram queued to `f` where the socket holds it (a stack's own buffer,
     /// a frame the network interface wrote), with its source: `f` answers whether its reader is
     /// done with it, which takes it off the queue, or not, which leaves it at the head for the
@@ -623,6 +629,11 @@ fn ends_fit_within(
 /// without IPv6 ([`DatagramSocket::IPV6`]) has IPv4 ends alone, which every bound a build admits
 /// holds, so its answer writes no end to measure it.
 pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>) -> bool {
+    // A kind of a longer scheme than `udp` writes longer ends than every bound above admits.
+    #[cfg(feature = "dtls")]
+    if S::LINK.kind != wz_session_core::link::LinkKind::Udp {
+        return peer.is_none_or(|peer| kind_ends_fit(S::LINK.kind, socket.local(), peer));
+    }
     match peer {
         Some(peer) if !S::IPV6 => {
             socket.local().is_ipv4()
@@ -633,6 +644,45 @@ pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>
         Some(peer) => ends_fit(LinkProto::Udp, socket.local(), peer),
         None => true,
     }
+}
+
+/// What a link over a datagram socket is ([`DatagramSocket::LINK`]): the kind it reports, which
+/// names its locators' scheme, and the longest frame one of its datagrams carries.
+#[cfg(feature = "dtls")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DatagramLink {
+    /// The kind of link.
+    pub kind: wz_session_core::link::LinkKind,
+    /// The longest frame one datagram carries.
+    pub mtu: usize,
+}
+
+#[cfg(feature = "dtls")]
+impl DatagramLink {
+    /// A `udp/` link: a frame is one datagram of UDP's link MTU.
+    pub const UDP: Self = Self {
+        kind: wz_session_core::link::LinkKind::Udp,
+        mtu: UDP_LINK_MTU,
+    };
+}
+
+/// Whether a link of `kind` from `local` to `peer` names both its ends in the pair of locators a
+/// reader of the build keeps them in, each end written under the kind's scheme and measured.
+#[cfg(feature = "dtls")]
+fn kind_ends_fit(
+    kind: wz_session_core::link::LinkKind,
+    local: SocketAddr,
+    peer: SocketAddr,
+) -> bool {
+    wz_session_core::link::LinkEndpoints::BOUND.is_none_or(|bound| {
+        [local, peer].into_iter().all(|at| {
+            let mut text = wz_session_core::text_out::FixedText::<
+                { crate::session_drive::LONGEST_LOCATOR_LEN },
+            >::new();
+            LinkEnds::ip(kind, at, at).write_src(&mut text);
+            text.demanded() <= bound
+        })
+    })
 }
 
 /// A link's receive: hands each datagram it reads to the closure, and answers whether it read one.
@@ -702,6 +752,9 @@ pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {
     /// yet.
     #[cfg(feature = "link-interfaces")]
     subject: wz_session_core::link::LinkSubject,
+    /// What a link over the socket's type is, read where it was made ([`DatagramSocket::LINK`]).
+    #[cfg(feature = "dtls")]
+    link: DatagramLink,
     /// The frames the link keeps for the pacing of its fragments (`fragment-pacing`).
     #[cfg(feature = "fragment-pacing")]
     paced: Paced,
@@ -951,12 +1004,20 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
                 owner_waits: _,
                 #[cfg(feature = "link-interfaces")]
                     subject: _,
+                #[cfg(feature = "dtls")]
+                    link: _,
                 #[cfg(feature = "fragment-pacing")]
                     paced: _,
             } = driver;
         };
         #[cfg(feature = "link-interfaces")]
         let subject = {
+            // The socket's type names its kind where a build has more than `udp/`
+            // ([`DatagramSocket::LINK`]); a build without `dtls` has `udp/` alone.
+            #[cfg(feature = "dtls")]
+            let kind = S::LINK.kind;
+            #[cfg(not(feature = "dtls"))]
+            let kind = LinkProto::Udp.kind();
             let local = match peer {
                 Some(peer) => socket.local_toward(peer),
                 None => socket.local(),
@@ -964,7 +1025,7 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
             // Held to the build's bounds, which a stack lowers to the runtime's
             // (`DatagramFlow::hold_interfaces_to`).
             wz_session_core::link::LinkSubject::ip(
-                LinkProto::Udp.kind(),
+                kind,
                 wz_session_core::link::InterfaceNames::collect(
                     wz_session_core::link::InterfaceBounds::BUILD,
                     |each| socket.interfaces_of(local.ip(), each),
@@ -1009,6 +1070,8 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
             core::ptr::addr_of_mut!((*at).owner_waits).write(false);
             #[cfg(feature = "link-interfaces")]
             core::ptr::addr_of_mut!((*at).subject).write(subject);
+            #[cfg(feature = "dtls")]
+            core::ptr::addr_of_mut!((*at).link).write(S::LINK);
             #[cfg(feature = "fragment-pacing")]
             core::ptr::addr_of_mut!((*at).paced).write(Paced::new());
         }
@@ -1579,11 +1642,28 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn link_ends(&self) -> Option<LinkEnds<'_>> {
         let peer = self.binding.peer()?;
-        Some(LinkEnds::ip(LinkProto::Udp.kind(), self.local(), peer))
+        Some(LinkEnds::ip(self.kind(), self.local(), peer))
+    }
+
+    /// The kind of link this is: `udp/`, or the kind of the layer its socket's datagrams cross.
+    fn kind(&self) -> wz_session_core::link::LinkKind {
+        #[cfg(feature = "dtls")]
+        let kind = self.link.kind;
+        #[cfg(not(feature = "dtls"))]
+        let kind = LinkProto::Udp.kind();
+        kind
     }
 
     #[cfg(all(feature = "alloc", not(feature = "link-interfaces")))]
     pub(crate) fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
+        #[cfg(feature = "dtls")]
+        if self.link.kind == wz_session_core::link::LinkKind::Dtls {
+            static DTLS: wz_session_core::link::LinkSubject = wz_session_core::link::LinkSubject {
+                kind: Some(wz_session_core::link::LinkKind::Dtls),
+                ..wz_session_core::link::LinkSubject::UNKNOWN
+            };
+            return Some(&DTLS);
+        }
         Some(LinkProto::Udp.subject())
     }
 
@@ -1594,7 +1674,7 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
 
     #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     pub(crate) fn link_kind(&self) -> Option<wz_session_core::link::LinkKind> {
-        Some(LinkProto::Udp.kind())
+        Some(self.kind())
     }
 
     /// Holds what the link tells of the interfaces it sits on to `bounds`, the runtime's, which
@@ -1625,7 +1705,13 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
         } else {
             DEFAULT_LINK_MTU
         };
-        storage.min(UDP_LINK_MTU)
+        // A layer over the datagrams takes its own part of each (a `dtls/` record's header and
+        // tag), which the socket's type states.
+        #[cfg(feature = "dtls")]
+        let mtu = self.link.mtu;
+        #[cfg(not(feature = "dtls"))]
+        let mtu = UDP_LINK_MTU;
+        storage.min(mtu)
     }
 
     // The batch it advertises is bounded by its receive buffer whether or not it lends frame
@@ -2657,6 +2743,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
     // for it (`Self::lend_recv`), so a link over the share holds no receive buffer either.
     const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
 
+    // A share's link is the port's socket's kind of link.
+    #[cfg(feature = "dtls")]
+    const LINK: DatagramLink = S::LINK;
+
     // A failure of the port's socket is the port's: read as that socket reads it.
     fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
         match error {
@@ -2810,6 +2900,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
     // Both kinds lend over a socket that lends: the own socket its queue, a share what its port
     // sorted (`PortPeer`).
     const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
+
+    // Either kind is a link of its socket's kind.
+    #[cfg(feature = "dtls")]
+    const LINK: DatagramLink = S::LINK;
 
     type Net = S::Net;
 
@@ -5453,6 +5547,96 @@ mod tests {
             32,
             "CONTROL: a shorter slot stays the bound"
         );
+    }
+
+    /// The test's socket, whose datagrams a layer of its own seals: a `dtls/` link's records of
+    /// at most [`SEALED_MTU`] bytes of frame each.
+    #[cfg(feature = "dtls")]
+    #[derive(Default)]
+    struct Sealing(Loop);
+
+    /// The longest frame one of the sealing socket's datagrams carries.
+    #[cfg(feature = "dtls")]
+    const SEALED_MTU: usize = 987;
+
+    #[cfg(feature = "dtls")]
+    impl DatagramSocket for Sealing {
+        type Error = Refused;
+
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Waits = crate::session_drive::NoWaits;
+
+        type Net = ();
+
+        const LINK: super::DatagramLink = super::DatagramLink {
+            kind: wz_session_core::link::LinkKind::Dtls,
+            mtu: SEALED_MTU,
+        };
+
+        fn bind(net: &(), at: SocketAddr) -> Result<Self, Refused> {
+            Loop::bind(net, at).map(Sealing)
+        }
+
+        fn local(&self) -> SocketAddr {
+            self.0.local()
+        }
+
+        fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Refused> {
+            self.0.send_to(to, bytes)
+        }
+
+        fn lost_datagram(error: &Refused) -> Option<DatagramLoss> {
+            Loop::lost_datagram(error)
+        }
+
+        fn wait_readable(&self, timeout_ms: c_int) {
+            self.0.wait_readable(timeout_ms);
+        }
+
+        fn times_out(&self) -> bool {
+            self.0.times_out()
+        }
+
+        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            self.0.recv_waiting(buf)
+        }
+
+        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            self.0.try_recv(buf)
+        }
+    }
+
+    /// A link over a socket whose datagrams a layer seals is the kind that socket names, to its
+    /// kind, its ends and what it reports, and sends frames of what one sealed datagram carries
+    /// at most, a shorter slot staying the bound; a `udp/` link beside it stays `udp/` (the
+    /// control). Turned red by `DatagramFlow::kind` or `link_subject` reading `LinkProto::Udp`
+    /// whatever the socket, or by `link_mtu` held to `UDP_LINK_MTU` alone.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn a_link_over_a_sealing_socket_is_its_kind_and_sends_what_a_record_carries() {
+        use wz_session_core::link::LinkKind;
+        let sealed = DatagramFlow::initiator(Sealing::default(), PEER);
+        assert_eq!(sealed.link_kind(), Some(LinkKind::Dtls));
+        assert_eq!(
+            sealed.link_ends().map(|ends| ends.kind),
+            Some(LinkKind::Dtls)
+        );
+        assert_eq!(
+            sealed.link_subject().and_then(|subject| subject.kind),
+            Some(LinkKind::Dtls)
+        );
+        assert_eq!(sealed.link_mtu(), SEALED_MTU);
+        let short = DatagramFlow::initiator_with_buffers(
+            Sealing::default(),
+            PEER,
+            64,
+            TxRegion::heap(2, 32),
+        );
+        assert_eq!(short.link_mtu(), 32, "a shorter slot stays the bound");
+        let plain = DatagramFlow::initiator(Loop::default(), PEER);
+        assert_eq!(plain.link_kind(), Some(LinkKind::Udp), "CONTROL");
+        assert_eq!(plain.link_ends().map(|ends| ends.kind), Some(LinkKind::Udp));
+        assert_eq!(plain.link_mtu(), UDP_LINK_MTU);
     }
 
     #[test]

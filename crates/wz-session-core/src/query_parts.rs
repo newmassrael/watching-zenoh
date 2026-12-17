@@ -390,7 +390,7 @@ pub struct GetParts<'a> {
     pub query: QueryParts<'a>,
 }
 
-#[cfg(all(feature = "alloc", feature = "codec-request"))]
+#[cfg(all(feature = "alloc", feature = "request-query"))]
 impl GetParts<'_> {
     /// The owned `Request` of this description: what a session sends where it does not write the
     /// query from its parts (a key it rewrites, a timestamp stack). Refused as the owned builder

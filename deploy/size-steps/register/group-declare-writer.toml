@@ -1,0 +1,9 @@
+title = "one out-of-line writer of every declaration a group is told"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "withdrawn"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "a388"
+measured = ["pico-api-coop-nostd=+128"]
+reason = "each declaration's encoder was already written once where it is told: one writer over all of them added its dispatch and took nothing out, and the size judge's pdef image, no case of the ledger, grew by 48 B as well"

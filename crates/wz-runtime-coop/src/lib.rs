@@ -221,6 +221,16 @@ pub mod vsock_link;
 #[cfg(all(feature = "quic", not(feature = "session-slot")))]
 pub mod quic_link;
 
+// The session's link over a DTLS session: the sessions a host makes (`dtls_link::DtlsOpen`) under
+// the datagram link, one record a datagram, and the stack that opens it beside another's
+// (`dtls_link::DtlsLinks`).
+#[cfg(all(
+    feature = "dtls",
+    feature = "udp-listen",
+    not(feature = "session-slot")
+))]
+pub mod dtls_link;
+
 // The multicast groups over raw Ethernet on this engine: the device a platform opens on an
 // interface ([`raweth_group::RawEthOpen`], [`raweth_group::RawEthDevice`]) under the session
 // core's raweth link, and the joiner that opens it beside another's
@@ -307,8 +317,8 @@ pub mod link_cells;
 pub mod stream_link;
 
 // A secure channel as a stream over that link's stream, whatever library seals its records: the
-// library supplies one session and its ciphertext (`tls_stream::SealedChannel`), and the dial,
-// the listener and the moves between the session and the stream below are here.
+// library supplies one session that moves its records through the stream below
+// (`tls_stream::SealedChannel`), and the stream, the dial and the listener are here.
 #[cfg(feature = "session-unicast")]
 pub mod tls_stream;
 

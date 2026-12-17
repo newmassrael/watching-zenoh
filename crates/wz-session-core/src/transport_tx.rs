@@ -2547,11 +2547,10 @@ impl Outbound {
         }
     }
 
-    /// Whether the message may be dropped when its conduit's link has no room within its wait:
-    /// zenoh's `is_droppable`, a best-effort message or one whose congestion control drops
-    /// (`commons/zenoh-protocol/src/network/mod.rs` @ `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
-    pub fn droppable(&self) -> bool {
-        !self.conduit.reliable || self.qos.congestion() == crate::qos::CongestionControl::Drop
+    /// Whether the message may be dropped when its conduit's link has no room within its wait, by
+    /// the `droppable` policy of the queue it is sent through (`TxQueueConf::drops`).
+    pub fn droppable(&self, queue: &crate::session_init_params::TxQueueConf) -> bool {
+        queue.drops(self.conduit.reliable, self.qos.congestion())
     }
 
     /// Whether the message leaves at once, with what its conduit and the more urgent ones hold.
@@ -2955,7 +2954,10 @@ impl<R: SessionRuntime> GroupTx<R> {
         message: Outbound,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
-        self.send_within(message, body, &self.tx_queue, message.droppable(), false)
+        // A message that may be dropped tries the conduit's lock, as zenoh-pico's dropping send
+        // tries the transmit lock.
+        let try_lock = message.droppable(&self.tx_queue);
+        self.send_within(message, body, &self.tx_queue, try_lock, false)
     }
 
     /// [`Self::send`] of a message that may not wait, whatever its congestion control: its room is
@@ -3079,9 +3081,9 @@ impl<R: SessionRuntime> GroupTx<R> {
             }
         }
         let deadline = if reserved {
-            PushDeadline::covered(message.droppable(), conf)
+            PushDeadline::covered(message.droppable(conf), conf)
         } else {
-            PushDeadline::new(message.droppable(), conf)
+            PushDeadline::new(message.droppable(conf), conf)
         };
         let route = self.route();
         let take = if try_lock {

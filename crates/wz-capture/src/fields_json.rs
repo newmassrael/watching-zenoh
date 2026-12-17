@@ -986,9 +986,12 @@ fn document_since_judged<W: DocOut>(
     // made here once for the probe and the document alike.
     let judged: Option<crate::e2e_plane::E2eTable> = match (judged, map) {
         (Some(judged), _) => Some(judged.clone()),
-        (None, Some(m)) if m.judges_samples() => {
-            Some(crate::e2e_plane::judge_capture(d, &grouping, m))
-        }
+        (None, Some(m)) if m.judges_samples() => Some(crate::e2e_plane::judge_capture(
+            d,
+            &grouping,
+            m,
+            Some(coordinates),
+        )),
         (None, _) => None,
     };
 
@@ -2275,7 +2278,7 @@ fn document_selected<W: DocOut>(
     // capture order over the whole capture: handed in by a caller that keeps
     // the judge, or made here for this document.
     if let Some(declarations) = declarations {
-        declarations.judge_capture(d, grouping);
+        declarations.judge_capture(d, grouping, coordinates);
     }
     // R2458 (open-debt item 703) — which lists this document renders, DERIVED.
     // See `RenderedLists`.
@@ -3095,7 +3098,6 @@ fn push_stream_flow<W: DocOut>(
         if !tags.keep_going() {
             break;
         }
-        tags.at_row(declarations, first_produced + position as u64);
         let row = position
             .checked_sub(start)
             .and_then(|at| handed.get_mut(at))
@@ -3112,6 +3114,13 @@ fn push_stream_flow<W: DocOut>(
             seq,
         } = &folded[position - start];
         let seq = *seq;
+        tags.at_row(
+            declarations,
+            first_produced + position as u64,
+            *packet,
+            frame,
+            seq,
+        );
         spaces.at_packet(*packet);
         let e2e = E2eSource::of(frame.direction);
         // A row the cursor passes is skipped, unless its text has moved since the
@@ -3126,20 +3135,22 @@ fn push_stream_flow<W: DocOut>(
             // A piece's verdict is a fact about the pieces before it, so a row
             // the cursor passes over still joins the pieces it carries. Its
             // frames need nothing: the payload plane judged them already.
-            let joins = declarations.is_some_and(|d| d.has_segment_rules());
-            if let Some(bytes) = joins.then(|| flow.message_bytes(&row).ok()).flatten() {
-                judge_unwritten_row(RowWalk {
-                    bytes: &bytes,
-                    space: MidSpace::of_frame(frame),
-                    direction: frame.direction,
-                    framed: &message_name(frame),
-                    spaces,
-                    declarations,
-                    carried: Some(&frame.carried),
-                    e2e,
-                    closes: None,
-                    trees: tags.trees,
-                });
+            if declarations.is_some_and(|d| d.has_segment_rules()) {
+                match flow.message_bytes(&row) {
+                    Ok(bytes) => judge_unwritten_row(RowWalk {
+                        bytes: &bytes,
+                        space: MidSpace::of_frame(frame),
+                        direction: frame.direction,
+                        framed: &message_name(frame),
+                        spaces,
+                        declarations,
+                        carried: Some(&frame.carried),
+                        e2e,
+                        closes: None,
+                        trees: tags.trees,
+                    }),
+                    Err(_) => pieces_unread(declarations),
+                }
             }
             continue;
         }
@@ -3198,6 +3209,7 @@ fn push_stream_flow<W: DocOut>(
         match flow.message_bytes(&row) {
             Err(why) => {
                 declined = true;
+                pieces_unread(declarations);
                 push_declined(&why, w)
             }
             Ok(bytes) => push_walk(
@@ -3393,7 +3405,6 @@ fn push_datagram_flow<W: DocOut>(
             }
             break;
         }
-        tags.at_row(declarations, first_produced + position as u64);
         // As in the stream half: a stopped walk writes no more rows.
         if !tags.keep_going() {
             break;
@@ -3416,6 +3427,7 @@ fn push_datagram_flow<W: DocOut>(
         // from the container, which is most of what a datagram row costs.
         let seq = tags.frame_seq(produced);
         unnumbered |= seq.is_none();
+        tags.at_row(declarations, produced, index, frame, seq);
         let e2e = E2eSource::of(frame.direction);
         // See the stream producer: a passed row is skipped unless its text has
         // moved, and then it is written again into `revised`.
@@ -3430,39 +3442,41 @@ fn push_datagram_flow<W: DocOut>(
             // one, the row stays as cheap as it was: its frames were judged by
             // the payload plane already.
             if declarations.is_some_and(|d| d.has_segment_rules()) {
-                if let Some(file) = reread {
-                    if let Ok(datagram) = reread_datagram(file, flow, frame.direction, index) {
-                        if let Some(message) = datagram_message(frame, &datagram) {
-                            judge_unwritten_row(RowWalk {
-                                bytes: message,
-                                space: MidSpace::of_frame(frame),
-                                direction: frame.direction,
-                                framed: &message_name(frame),
-                                spaces,
-                                declarations,
-                                carried: Some(&frame.carried),
-                                e2e,
-                                closes: None,
-                                trees: tags.trees,
-                            });
-                        }
-                    }
+                let datagram = reread
+                    .and_then(|file| reread_datagram(file, flow, frame.direction, index).ok());
+                match datagram.as_ref().and_then(|d| datagram_message(frame, d)) {
+                    Some(message) => judge_unwritten_row(RowWalk {
+                        bytes: message,
+                        space: MidSpace::of_frame(frame),
+                        direction: frame.direction,
+                        framed: &message_name(frame),
+                        spaces,
+                        declarations,
+                        carried: Some(&frame.carried),
+                        e2e,
+                        closes: None,
+                        trees: tags.trees,
+                    }),
+                    None => pieces_unread(declarations),
                 }
             }
             continue;
         }
         let Some(file) = reread else {
+            pieces_unread(declarations);
             continue;
         };
         let datagram = match reread_datagram(file, flow, frame.direction, index) {
             Ok(datagram) => datagram,
             Err(why) => {
+                pieces_unread(declarations);
                 note(&mut named, &mut disagreed, cap, index, why);
                 continue;
             }
         };
         let message = datagram_message(frame, &datagram);
         let Some(message) = message else {
+            pieces_unread(declarations);
             note(&mut named, &mut disagreed, cap, index, "short_payload");
             continue;
         };
@@ -4149,7 +4163,9 @@ fn judge_record<'d>(
             // A reference that resolved is read as itself, above.
             (None, Ok(_)) => return none,
         };
-        if let Some(segment) = declarations.judge_segment(key, carrier, payload, source.from_low) {
+        if let Some(segment) =
+            declarations.judge_segment(key, carrier, payload, source.from_low, place)
+        {
             // The message the piece completed is the frame, and the payload
             // plane judged it at this piece's record.
             let joined_e2e = match (&segment.verdict.joined, read_as) {
@@ -4288,6 +4304,14 @@ fn judge_unwritten_row(row: RowWalk<'_>) {
 /// under writes it.
 fn record_place(place: usize) -> u32 {
     u32::try_from(place).unwrap_or(u32::MAX)
+}
+
+/// The bytes of the row being walked were not to be had, so a transfer of
+/// pieces may have begun in it.
+fn pieces_unread(declarations: Option<&Declarations<'_>>) {
+    if let Some(d) = declarations.filter(|d| d.has_segment_rules()) {
+        d.pieces_unread();
+    }
 }
 
 fn push_declined<W: DocOut>(why: &str, out: &mut W) {
@@ -4642,7 +4666,7 @@ fn push_carried<W: DocOut>(
 ///            "chunk_bytes":N,
 ///            "crc_stated":N,"crc_computed":N,"crc_error":false,
 ///            "stream":[{"name":"origin","value":N}],
-///            "transfer":N,"whole_bytes":N,"chunk_offset":N,
+///            "transfer":N,"begun":{"at":AT},"whole_bytes":N,"chunk_offset":N,
 ///            "unjoined":null,"place":"continuing",
 ///            "missing_ranges":[[from,to], ...],
 ///            "out_of_order":false,"overlap":false,
@@ -4662,6 +4686,10 @@ fn push_carried<W: DocOut>(
 ///   `total_disagrees`), and `null` when it joined one; `place` is then `null`
 ///   and is otherwise `first`, `continuing`, `closing`, `whole` or
 ///   `after_closing` ([`crate::segment_chain::Place`]).
+/// * `begun` is where the transfer it joined began, the first piece of it seen,
+///   in the shape a row of the transfers document has ([`push_begun`]): the
+///   value that tells two transfers of one number apart. `null` on a piece that
+///   joined none.
 /// * `missing_ranges` is the bytes of the whole still missing below the
 ///   furthest byte its transfer has received, after this piece; empty when the
 ///   piece joined nothing.
@@ -4742,6 +4770,7 @@ fn push_segment<W: DocOut>(
     out.close_array();
     out.key("transfer");
     integer(value_of(profile.transfer()), out);
+    push_begun(entry.judged.begun.as_ref(), out);
     out.key("whole_bytes");
     integer(value_of(profile.total()), out);
     out.key("chunk_offset");
@@ -4801,6 +4830,7 @@ fn push_segment<W: DocOut>(
 ///                     "channel":"pieces","class":"piece",
 ///                     "id_count":N,"id_sender":N,
 ///                     "roles":[{"role":"id","value":N,"called":null}, ...],
+///                     "begun":{"at":AT},"transfer_row":N,
 ///                     "answered_as":null,"offer_seen":true,
 ///                     "target_keyexpr":"demo/pose","target_cause":null,
 ///                     "fault":null,"place":"continuing",
@@ -4816,6 +4846,10 @@ fn push_segment<W: DocOut>(
 /// * `id_count` and `id_sender` are the two halves of its `id`: what its
 ///   counting bits hold, and what the others do, which are the sender's own
 ///   (`null` where the protocol leaves the sender none).
+/// * `begun` is where its transfer began, the `begun` of that transfer's row in
+///   the transfers document ([`crate::transfers_json`]), and `transfer_row` the
+///   member of that name there, `null` once the table let the row go. Both are
+///   `null` on a message that is of no transfer.
 /// * `answered_as` is what a message that answers an offer or an end comes to
 ///   ([`crate::transfer_protocol::Answered`]), whatever the protocol calls its
 ///   result.
@@ -4869,6 +4903,12 @@ fn push_transfer<W: DocOut>(
         None => out.null(),
     }
     push_roles(binding, &message.roles, out);
+    push_begun(entry.judged.begun.as_ref(), out);
+    out.key("transfer_row");
+    match entry.judged.transfer_row {
+        Some(row) => out.uint(row),
+        None => out.null(),
+    }
     out.key("answered_as");
     out.opt_text(message.answered(protocol).map(|answered| answered.word()));
     out.key("offer_seen");
@@ -4943,6 +4983,57 @@ pub(crate) fn push_roles<W: DocOut>(
         out.close_map();
     }
     out.close_array();
+}
+
+/// Where a message stands; `seq` is its row's number, and `None` from a
+/// document that numbers no row.
+pub(crate) fn push_at<W: DocOut>(
+    at: &crate::transfer_ledger::At,
+    seq: Option<Option<u64>>,
+    out: &mut W,
+) {
+    out.key("at");
+    out.open_map();
+    out.key("packet");
+    match at.packet {
+        Some(packet) => out.uint(packet as u64),
+        None => out.null(),
+    }
+    out.key("record");
+    out.uint(u64::from(at.record));
+    out.key("time_ns");
+    match at.observed_at_ns {
+        Some(ns) => out.uint_exact(ns),
+        None => out.null(),
+    }
+    if let Some(seq) = seq {
+        out.key("seq");
+        match seq {
+            Some(seq) => out.uint(seq),
+            None => out.null(),
+        }
+    }
+    out.close_map();
+}
+
+/// The `begun` of a transfer, on its row of the transfers document and on every
+/// row of the field document that is of it: `null` on a row of none, and an `at` of `null`
+/// where the first message came before what was read.
+pub(crate) fn push_begun<W: DocOut>(begun: Option<&crate::transfer_ledger::Begun>, out: &mut W) {
+    out.key("begun");
+    let Some(begun) = begun else {
+        out.null();
+        return;
+    };
+    out.open_map();
+    match &begun.at {
+        Some(at) => push_at(at, begun.seq, out),
+        None => {
+            out.key("at");
+            out.null();
+        }
+    }
+    out.close_map();
 }
 
 /// Every integer of a `segment` block, through the shared integer door: the
@@ -8699,10 +8790,23 @@ impl<D> RowTags<'_, D> {
     }
 
     /// The row the declarations read the frames' judgements of and join the
-    /// pieces of from now on, by its produced-index (D9).
-    fn at_row(&self, declarations: Option<&Declarations<'_>>, produced: u64) {
+    /// pieces of from now on (D9): `frame`, at `produced` of this list, numbered
+    /// `seq`, in the packet the payload plane places it at.
+    fn at_row(
+        &self,
+        declarations: Option<&Declarations<'_>>,
+        produced: u64,
+        packet: usize,
+        frame: &PassiveFrame,
+        seq: Option<u64>,
+    ) {
         if let Some(d) = declarations.filter(|d| d.has_stateful_rules()) {
-            d.at_row(produced);
+            d.at_row(crate::payload_decode::RowAt {
+                produced,
+                packet: Some(packet),
+                observed_at_ns: frame.observed_at_ns,
+                seq: self.numbering.map(|_| seq),
+            });
         }
     }
 
@@ -8722,13 +8826,15 @@ impl<D> RowTags<'_, D> {
     }
 
     /// Let the declarations forget what they joined of this list's rows older
-    /// than `first_held` (D9).
+    /// than `first_held` (D9), and know that rows of it went by unread when no
+    /// walk had joined them.
     fn forget_judged_before(&self, declarations: Option<&Declarations<'_>>, first_held: u64) {
-        if let (Some(d), Some(list)) = (
-            declarations.filter(|d| d.has_segment_rules()),
-            self.numbering.and_then(|n| n.list),
-        ) {
-            d.pieces_forget_before(list, first_held);
+        let Some(d) = declarations.filter(|d| d.has_segment_rules()) else {
+            return;
+        };
+        match self.numbering.and_then(|n| n.list) {
+            Some(list) => d.pieces_forget_before(list, first_held),
+            None => d.pieces_begin_at(first_held),
         }
     }
 

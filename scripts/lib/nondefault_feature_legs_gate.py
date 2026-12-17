@@ -103,6 +103,12 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "name, which only the zenoh preset turns on beside `admin-space`; wz-admin's leg with it "
         "runs the compressed leg's tests",
     ),
+    ("wz-capi-coop", "zenoh-session-rules"): Exemption(
+        "forward",
+        "the rules of zenoh's session, the session core's `carries-zenoh-session-rules`, which "
+        "only the crate of a preset that follows them turns on; the engine's tests carry it as a "
+        "dev-dependency, and the session core's leg with it runs the policy's tests",
+    ),
     ("wz-runtime-coop", "interest-answer"): Exemption(
         "forward",
         "the answering end of a peer's Interest, the session core's feature of the same name, which "
@@ -174,18 +180,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
     # The session's transport state, which the cooperative engine holds in this runtime
     # (`transport::TransportState`), has no test of its own: each feature below is the engine's
     # feature of the same name, forwarded here, and the engine's legs run the tests that read it.
-    ("wz-runtime-coop", "group"): Exemption(
-        "lane",
-        "the groups a session's transport state holds, which the cooperative engine "
-        "forwards its `group` to; the engine's legs with it run the group tests",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/group"'),
-            (
-                "scripts/lib/nondefault_test_legs.toml",
-                '"wz-capi-coop:tests::group:::65bc6508 group" = ""',
-            ),
-        ),
-    ),
     ("wz-runtime-coop", "queryable"): Exemption(
         "lane",
         "where an answer to a query goes, read off a session's transport state, which "

@@ -1,0 +1,9 @@
+title = "a scout a group row's read, with no port of its own"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["scouting", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [800, 1500]
+deletes = ["scout_port::open", "scout_port::drain", "ScoutMembers::open_asker"]

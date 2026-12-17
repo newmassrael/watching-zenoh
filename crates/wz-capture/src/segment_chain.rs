@@ -21,9 +21,17 @@
 pub use wz_app_frame::segment_chain::*;
 
 #[cfg(feature = "dissect")]
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "dissect")]
 use alloc::vec::Vec;
+
+#[cfg(feature = "dissect")]
+use crate::transfer_ledger::Begun;
+
+/// What is kept of one piece: the ledger's verdict, and where the transfer it
+/// joined began (`None` for a piece that joined none).
+#[cfg(feature = "dissect")]
+pub(crate) type PieceJudged = (Verdict, Option<Begun>);
 
 /// The joining state of the field walker: a [`SegmentLedger`], and the verdicts
 /// kept by row. It reads as the ledger it holds (`Deref`), so a walker joins a
@@ -32,9 +40,13 @@ use alloc::vec::Vec;
 #[derive(Debug, Clone, Default)]
 pub struct JudgedSegments {
     ledger: SegmentLedger,
-    /// The verdict of each piece joined, by its list, its row's produced-index
-    /// and its place among the pieces of that row.
-    judged: BTreeMap<(usize, u64, u32), Verdict>,
+    /// What was made of each piece joined, by its list, its row's
+    /// produced-index and its place among the pieces of that row.
+    judged: BTreeMap<(usize, u64, u32), PieceJudged>,
+    /// Where each transfer the ledger keeps began, by the part that began it
+    /// ([`Taken::begun`]). Kept beside the ledger, which says which part it was
+    /// and knows nothing of rows; one it no longer keeps leaves in time.
+    begun: BTreeMap<u64, Begun>,
     /// What each `ResponseFinal` closed, kept by the same key as a piece's
     /// verdict: a final read again behind the frontier is answered from here
     /// and ends nothing a second time.
@@ -66,15 +78,40 @@ impl JudgedSegments {
 
     /// What was kept for the piece at `ordinal` of the row `produced` of
     /// `list`.
-    pub(crate) fn recall(&self, list: usize, produced: u64, ordinal: u32) -> Option<Verdict> {
+    pub(crate) fn recall(&self, list: usize, produced: u64, ordinal: u32) -> Option<PieceJudged> {
         self.judged.get(&(list, produced, ordinal)).cloned()
     }
 
-    /// Keep `verdict` for the piece at `ordinal` of the row `produced` of
+    /// Keep `judged` for the piece at `ordinal` of the row `produced` of
     /// `list`.
-    pub(crate) fn remember(&mut self, list: usize, produced: u64, ordinal: u32, verdict: &Verdict) {
+    pub(crate) fn remember(
+        &mut self,
+        list: usize,
+        produced: u64,
+        ordinal: u32,
+        judged: &PieceJudged,
+    ) {
         self.judged
-            .insert((list, produced, ordinal), verdict.clone());
+            .insert((list, produced, ordinal), judged.clone());
+    }
+
+    /// Where the transfer the piece just joined is of began: `here` when that
+    /// piece began it, and what was kept when an earlier one did. `None` for a
+    /// piece that joined no transfer.
+    pub(crate) fn began(&mut self, taken: &Taken, here: impl FnOnce() -> Begun) -> Option<Begun> {
+        let part = taken.begun?;
+        if let Some(begun) = self.begun.get(&part) {
+            return Some(*begun);
+        }
+        // A stream keeps one transfer, so what is kept past a multiple of the
+        // streams is of transfers no piece can join any more.
+        if self.begun.len() > 2 * self.ledger.streams() + 64 {
+            let kept: BTreeSet<u64> = self.ledger.begun().collect();
+            self.begun.retain(|part, _| kept.contains(part));
+        }
+        let begun = here();
+        self.begun.insert(part, begun);
+        Some(begun)
     }
 
     /// Let go of what was kept for the rows of `list` older than `first_held`,
@@ -148,6 +185,10 @@ pub struct Frontier {
 pub struct PieceLedger {
     segments: JudgedSegments,
     frontiers: BTreeMap<usize, Frontier>,
+    /// The lists that had a row whose pieces no walk read: one a ceiling took
+    /// before a walk came to it, or one whose bytes were not to be had. A
+    /// transfer met first by a later piece of it may have begun there.
+    unread: BTreeSet<usize>,
 }
 
 #[cfg(feature = "dissect")]
@@ -172,9 +213,26 @@ impl PieceLedger {
     }
 
     /// Let go of what was kept of the rows of `list` older than `first_held`,
-    /// the produced-index of the oldest row it holds.
+    /// the produced-index of the oldest row it holds. Rows it let go of that
+    /// were not walked are rows nobody read.
     pub(crate) fn forget_before(&mut self, list: usize, first_held: u64) {
+        if first_held > self.frontier(list).produced {
+            self.unread.insert(list);
+        }
         self.segments.forget_before(list, first_held);
+    }
+
+    /// The pieces of the row `produced` of `list` could not be read. A row
+    /// behind the frontier was read when it was walked.
+    pub(crate) fn row_unread(&mut self, list: usize, produced: u64) {
+        if produced >= self.frontier(list).produced {
+            self.unread.insert(list);
+        }
+    }
+
+    /// Whether every row `list` ever held was read.
+    pub(crate) fn read_whole(&self, list: usize) -> bool {
+        !self.unread.contains(&list)
     }
 
     /// The joining state.

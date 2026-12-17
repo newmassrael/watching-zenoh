@@ -1,0 +1,9 @@
+title = "the issue's column written by the one settle: no body of its own a change of a leg"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get-1215"
+estimate = [400, 550]
+after = ["F5-2"]

@@ -8,16 +8,16 @@
 //! the key and is for the path), and it is their place in the map's id space, so
 //! the list keeps it. Every field of every decoded payload asks, and a message
 //! database declares tens of thousands of names over hundreds of keys, of which
-//! one key's are wanted: so beside the list there is an index, from a pattern that
-//! is a key to the names declared under it. Only a pattern that holds a wildcard
-//! can cover a key it is not equal to, and only those are tried one by one.
+//! one key's are wanted: so beside the list the patterns names are declared under
+//! stand in a [`RuleList`], each with its names by path. A key reaches only the
+//! patterns its own chunks can meet, wild or not, and of each only the name for
+//! the path is looked up.
 
 use alloc::borrow::ToOwned;
-use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wz_session_core::keyexpr_match::{is_wild, keyexpr_matches};
+use crate::rule_list::RuleList;
 
 /// One declared name.
 pub(crate) struct FieldName {
@@ -38,10 +38,9 @@ struct ByPath(Vec<usize>);
 #[derive(Default)]
 pub(crate) struct FieldNames {
     declared: Vec<FieldName>,
-    /// The patterns that are keys.
-    keys: BTreeMap<String, ByPath>,
-    /// The patterns that hold a wildcard, in the order first declared.
-    wild: Vec<(String, ByPath)>,
+    /// Each pattern a name was declared under, once, in the order first
+    /// declared.
+    patterns: RuleList<ByPath>,
 }
 
 impl FieldNames {
@@ -64,19 +63,14 @@ impl FieldNames {
 
     /// Declare a name after every other. `pattern` is a key expression.
     pub(crate) fn push(&mut self, pattern: &str, path: &str, name: &str) {
-        let under = if is_wild(pattern) {
-            // From the end: the names of one pattern are declared together.
-            let at = match self.wild.iter().rposition(|(p, _)| p == pattern) {
-                Some(at) => at,
-                None => {
-                    self.wild.push((pattern.to_owned(), ByPath::default()));
-                    self.wild.len() - 1
-                }
-            };
-            &mut self.wild[at].1
-        } else {
-            self.keys.entry(pattern.to_owned()).or_default()
+        let at = match self.patterns.first_spelled(pattern) {
+            Some(at) => at,
+            None => {
+                self.patterns.push(pattern.to_owned(), ByPath::default());
+                self.patterns.len() - 1
+            }
         };
+        let under = self.patterns.value_mut(at);
         // A path already declared under the pattern keeps its first name: the
         // later one can never be the first that covers a key.
         if let Err(place) = under
@@ -92,31 +86,17 @@ impl FieldNames {
         });
     }
 
-    /// The patterns that may cover `keyexpr`, with their names: the one equal to
-    /// it and every one that holds a wildcard. Whether one does is the matcher's
-    /// to say.
-    fn candidates<'s>(&'s self, keyexpr: &str) -> impl Iterator<Item = (&'s str, &'s ByPath)> {
-        self.keys
-            .get_key_value(keyexpr)
-            .into_iter()
-            .map(|(pattern, names)| (pattern.as_str(), names))
-            .chain(
-                self.wild
-                    .iter()
-                    .map(|(pattern, names)| (pattern.as_str(), names)),
-            )
-    }
-
     /// The position of the first name declared for `path` under a pattern that
     /// covers `keyexpr`.
     pub(crate) fn first(&self, keyexpr: &str, path: &str) -> Option<usize> {
-        self.candidates(keyexpr)
-            .filter_map(|(pattern, names)| {
+        self.patterns
+            .covering(keyexpr)
+            .filter_map(|(_, names)| {
                 let found = names
                     .0
                     .binary_search_by(|&at| self.declared[at].path.as_str().cmp(path))
                     .ok()?;
-                keyexpr_matches(pattern, keyexpr).then(|| names.0[found])
+                Some(names.0[found])
             })
             .min()
     }
@@ -124,7 +104,7 @@ impl FieldNames {
     /// Whether a pattern that covers `keyexpr` has a name for a path UNDER
     /// `path`: `path`, a dot, and more.
     pub(crate) fn any_under(&self, keyexpr: &str, path: &str) -> bool {
-        self.candidates(keyexpr).any(|(pattern, names)| {
+        self.patterns.covering(keyexpr).any(|(_, names)| {
             // The paths under `path` stand together, from the first that is not
             // before `path` and a dot.
             let start = names.0.partition_point(|&at| {
@@ -136,7 +116,7 @@ impl FieldNames {
                     .path
                     .strip_prefix(path)
                     .is_some_and(|rest| rest.starts_with('.'))
-            }) && keyexpr_matches(pattern, keyexpr)
+            })
         })
     }
 }
@@ -144,7 +124,11 @@ impl FieldNames {
 #[cfg(test)]
 mod tests {
     use super::FieldNames;
+    use crate::rule_list::work;
+    use crate::rule_list_tests::{Draw, KEY_CHUNKS, PATTERN_CHUNKS};
     use alloc::format;
+    use alloc::string::String;
+    use alloc::vec::Vec;
     use wz_session_core::keyexpr_match::keyexpr_matches;
 
     /// Names under keys and wildcards, in an order that puts each kind before and
@@ -207,22 +191,80 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_key_is_asked_of_its_own_names_and_not_of_every_other_keys() {
+    /// `keys` keys with two names each and `wild` wildcard patterns with one,
+    /// none of which covers `db/key7`, beside `db/**`.
+    fn many(keys: usize, wild: usize) -> FieldNames {
         let mut names = FieldNames::default();
         names.push("db/**", "1", "any");
-        for i in 0..1000 {
+        for i in 0..keys {
             names.push(&format!("db/key{i}"), "1", "one");
             names.push(&format!("db/key{i}"), "2", "two");
         }
-        // Its own pattern and the one wildcard, of 1001.
-        assert_eq!(names.candidates("db/key7").count(), 2);
-        assert_eq!(names.candidates("db/none").count(), 1);
+        for i in 0..wild {
+            names.push(&format!("db/*/w{i}"), "1", "wild");
+        }
+        names
+    }
+
+    #[test]
+    fn a_key_is_asked_of_its_own_names_and_not_of_every_other_keys() {
+        let names = many(1000, 1000);
         assert_eq!(names.first("db/key7", "2"), Some(1 + 2 * 7 + 1));
         assert_eq!(
             names.first("db/key7", "1"),
             Some(0),
             "the wildcard is first"
         );
+        // The steps a key's name takes are the same beside ten keys and ten
+        // wildcards as beside a thousand of each.
+        let steps = |names: &FieldNames| {
+            work::during(|| {
+                assert!(names.first("db/key7", "2").is_some());
+                assert!(!names.any_under("db/key7", "2"));
+            })
+        };
+        let few = steps(&many(10, 10));
+        assert!(few > 0);
+        assert_eq!(steps(&names), few);
+    }
+
+    /// Random names under random patterns, most of them wild, asked for random
+    /// keys and paths: the answers are the walk of the list's.
+    #[test]
+    fn random_names_are_answered_as_a_walk_of_the_list_answers_them() {
+        const PATHS: [&str; 6] = ["1", "2", "1.2", "1.3", "2.1.4", "10"];
+        for seed in 1..=30u64 {
+            let mut draw = Draw(seed.wrapping_mul(0x2545_f491_4f6c_dd1d));
+            let count = 1 + draw.below(80);
+            let declared: Vec<(String, &str, String)> = (0..count)
+                .map(|at| {
+                    let pattern = draw.key(&PATTERN_CHUNKS, 3);
+                    (pattern, PATHS[draw.below(PATHS.len())], format!("n{at}"))
+                })
+                .collect();
+            let mut names = FieldNames::default();
+            for (pattern, path, name) in &declared {
+                names.push(pattern, path, name);
+            }
+            for _ in 0..200 {
+                let key = draw.key(&KEY_CHUNKS, 4);
+                for path in PATHS.iter().copied().chain(["", "3"]) {
+                    let want = declared
+                        .iter()
+                        .position(|(p, at, _)| *at == path && keyexpr_matches(p, &key));
+                    assert_eq!(names.first(&key, path), want, "seed {seed}: {key} {path}");
+                    let want = declared.iter().any(|(p, at, _)| {
+                        at.strip_prefix(path)
+                            .is_some_and(|rest| rest.starts_with('.'))
+                            && keyexpr_matches(p, &key)
+                    });
+                    assert_eq!(
+                        names.any_under(&key, path),
+                        want,
+                        "seed {seed}: {key} under {path}"
+                    );
+                }
+            }
+        }
     }
 }

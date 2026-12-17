@@ -43,13 +43,15 @@
 //!   the staged bytes rather than waiting for a continuation that will
 //!   never come (zenoh's TX pipeline mints exactly this on an ephemeral
 //!   batch when it cannot obtain a batch mid-fragmentation,
-//!   `io/zenoh-transport/src/common/pipeline.rs:400-404`).
+//!   `io/zenoh-transport/src/common/pipeline.rs` @
+//!   `fragment.ext_drop = Some(fragment::ext::Drop::new());`).
 //!
 //! Both rules are gated on the negotiated protocol PATCH level being
 //! `>= 1` ([`crate::extpatch`]) — zenoh's
 //! `PatchType::has_fragmentation_markers`
-//! (`commons/zenoh-protocol/src/transport/mod.rs:333`) guards exactly the
-//! block that applies them (`unicast/universal/rx.rs:155-170`). A patch-0
+//! (`commons/zenoh-protocol/src/transport/mod.rs` @ `pub fn has_fragmentation_markers(`)
+//! guards exactly the block that applies them (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+//! `if self.config.patch.has_fragmentation_markers() {`). A patch-0
 //! peer emits no markers, so enforcing them against one would refuse every
 //! chain it sends; the gate is what keeps the rules from becoming an
 //! interop regression.

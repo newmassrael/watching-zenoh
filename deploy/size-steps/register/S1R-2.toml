@@ -1,0 +1,9 @@
+title = "one reader and one dialler of a face's link, the supervisor's"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.4"
+branch = "s1life-1212"
+families = ["peers", "read-turn"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [100, 300]
+deletes = ["DirectFace::take_dial_answer", "DirectFace::dial_answered", "DirectFace::departure_of", "DirectFace::read_node", "LinkSupervisor::read_dial_node", "LinkSupervisor::answer_face_dial", "FaceDialAnswer", "TransportState::face_step", "transport::FaceStep", "TransportState::dial_row", "TransportState::dialled", "TransportState::dial_settled"]

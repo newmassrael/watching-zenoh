@@ -52,7 +52,7 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 [package.metadata.wz-docs]
 refused = ["pinning-lock"]
 feature-sets = [
-    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls"] },
+    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls", "link-tls-psk", "link-dtls"] },
     { name = "host-single-thread", except = ["os-zephyr", "multi-thread", "transport-link-tls"] },
     { name = "zephyr", except = [
         "os-host",
@@ -70,6 +70,7 @@ feature-sets = [
         "event-ring",
         "instance-key",
         "link-tls",
+        "link-dtls",
         "tls-material-at-link",
         "tls-empty-roots-refused",
         "message-catalog",
@@ -1016,8 +1017,8 @@ accept-pending-close = [
     "wz-session-core/carries-accept-pending-close",
 ]
 # `link-takeover`: a link taken off a port from a node the session holds an established link from,
-# taken off a port too, takes that link's place once its handshake is done, for a session whose
-# policy of the same name is `retire-held`. Off, or with the policy `keep-held`, the held link
+# takes that link's place once its handshake is done where the package's crate answers so, for a
+# session whose policy of the same name is `package`. Off, or with the policy `keep-held`, the held link
 # stands until its lease ends it, as zenoh-pico's peer keeps each link.
 link-takeover = [
     "peer",
@@ -1067,6 +1068,10 @@ close-tells-peers = [
 # the session's value (`src/session.rs`, `initial_final`); a build without `peer` has no peer
 # link to tell.
 initial-final-every-peer-link = ["wz-session-core/carries-initial-final-every-peer-link"]
+# `congestion-control-check`: a session whose policy of the same name is on refuses a write, a get
+# and a declaration whose options state a congestion control zenoh-pico's enum does not name. Off,
+# or with the policy off, such a value is taken and sent as DROP, as zenoh-pico sends it.
+congestion-control-check = ["wz-session-core/carries-congestion-control-check"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
 # held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
@@ -1364,6 +1369,12 @@ peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
 ]
+# `get-legs-by-face`: a get's row names the faces that owe it a Final, so a face's loss ends its
+# own legs, the last ending the get, and a reply or a Final is taken only of a face that owes one
+# (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing, as zenoh-pico's
+# pending query counts the Finals it is owed (`_remaining_finals`) and nothing of a lost peer
+# reaches it: a get whose peer went before its Final ends at its deadline.
+get-legs-by-face = ["query", "wz-capi-coop?/get-legs-by-face"]
 # `interface-list-no-heap`: on Linux the host's interface list read from the kernel's routing socket
 # into a buffer of the walk's own (`wz-runtime-posix`'s feature of the same name), so a link made
 # after a session opens takes nothing from any heap. Off, as zenoh-pico's link, the walk reads
@@ -1776,6 +1787,7 @@ transport-link-unixpipe = ["wz-capi-coop?/unixpipe-host"]
 # no link for.
 transport-link-quic = [
     "dep:wz-tls-pem",
+    "wz-tls-pem/base64",
     "wz-capi-coop?/quic",
     "tls-material-at-link",
     "tls-empty-roots-refused",
@@ -1797,7 +1809,7 @@ host-std = ["os-host", "wz-cdylib-runtime/host-std"]
 # links no `std`. It reads the
 # host's wall clock for the certificates' dates, so a Zephyr image is refused it by name
 # (`src/lib.rs`), and beside `tls-mbedtls` it is refused: a library has one `tls/` link.
-transport-link-tls = ["dep:wz-tls-pem", "wz-capi-coop?/tls-rustls", "link-tls"]
+transport-link-tls = ["dep:wz-tls-pem", "wz-tls-pem/base64", "wz-capi-coop?/tls-rustls", "link-tls"]
 # The `tls/` link, dial and accept, as zenoh-pico's `Z_FEATURE_LINK_TLS` names it: the capability that
 # switch maps to (`deploy/wz-config.toml`). It carries no code: a secure channel provides the link
 # and turns it on, `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls),
@@ -1815,10 +1827,33 @@ tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # so a default build takes it with `--features tls-mbedtls`; beside `transport-link-tls` (rustls)
 # it is refused: a library has one `tls/` link.
 # The PEM files the keys name are read by the host layer (`src/os`, as zenoh-pico's Mbed TLS reads
-# them) and resolved by `wz-tls-pem` without `std`, so the library links none. It is a capability
+# them) and resolved by `wz-tls-pem` without `std`, so the library links none; a base64 value is
+# decoded by Mbed TLS's own decoder, as zenoh-pico's link decodes it, and `wz-tls-pem`'s `base64`
+# stays off, so the library links that one decoder. It is a capability
 # (`deploy/wz-config.toml`), which also declares the TLS memory doors in `zext.h`; the weak forward
 # is the one every capability carries and turns nothing on.
 tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tls"]
+# A `tls/` endpoint whose link is made of a pre-shared key (RFC 4279) in place of certificates: the
+# endpoint's `psk` (hex) and `psk_identity` keys, read from its locator alone and never from the
+# session's config, run over Mbed TLS's session of such a key (TLS 1.2, the one suite
+# TLS_PSK_WITH_AES_128_GCM_SHA256, no certificate read). A locator that states one of the two
+# without the other, a key that is not hex of 16 to 32 bytes, an identity of no bytes or past 128,
+# or either beside mutual TLS or a certificate or key of its own, is refused at `z_open` with
+# `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`): without
+# it the two keys are keys the link does not know, which end its reading as pico's does.
+link-tls-psk = ["tls-mbedtls", "wz-capi-coop/link-tls-psk", "wz-platform/tls-psk"]
+# The `dtls/` link, dial and listen: a session's batches as datagrams of a DTLS 1.2 session
+# (RFC 6347) over the host's UDP sockets, one record each, under the endpoint's pre-shared key
+# (`psk` and `psk_identity`, read as a `tls/` endpoint's are, with `link-tls-psk`). The link is
+# unreliable, its datagrams at most 1024 bytes, and a listener answers a peer's first hello with a
+# cookie it must return (HelloVerifyRequest), and holds its peers' sessions on one socket, told apart
+# by the address each datagram came from as a `udp/` listener's peers are (`udp-listen`, which it
+# turns on). A `dtls/` endpoint that states no key, half of one,
+# or one beside mutual TLS or a certificate or key is refused at `z_open` with
+# `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`), built
+# on Linux and QNX alone (`wz-tls-mbedtls` refuses any other target by name): without it a
+# `dtls/` endpoint is a scheme the build has no link for.
+link-dtls = ["link-tls-psk", "udp-listen", "wz-capi-coop/link-dtls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
 # `Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY` dials or binds: WebSocket links over the host's TCP
@@ -1926,6 +1961,7 @@ pinning-lock = [
     "lease-expiry-close",
     "close-tells-peers",
     "initial-final-every-peer-link",
+    "congestion-control-check",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
@@ -1974,6 +2010,7 @@ pinning-lock = [
     "config-drive",
     "redeclare",
     "get-to-peer",
+    "get-legs-by-face",
     "callbacks-refused",
     "get-options",
     "link-report",
@@ -2018,6 +2055,8 @@ pinning-lock = [
     "tls-material-at-link",
     "tls-empty-roots-refused",
     "tls-mbedtls",
+    "link-tls-psk",
+    "link-dtls",
     "transport-link-ws",
     "transport-link-serial",
 ]
@@ -2284,6 +2323,12 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).
 wz-codecs = { path = "../wz-codecs", default-features = false }
+# The record the generated table of pico's links returns (`src/link_properties.rs`,
+# `sources/algorithms/pico_link_properties.scxml`) implements `::sce_forge_runtime::portable::MapKey`, so
+# a record of it could key a map (SCE ADR 0108), and names the crate by its path, so it is declared
+# direct. Already in every build's graph through the session core, which depends on it
+# unconditionally; no feature named, as the core names the ones it needs.
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
 # The advanced plane's rules (the `@adv` grammar, the cache, the publisher's composite, the
 # subscriber's machine and its host over the port) and the node's time its publisher stamps from,
 # which no engine owns: named where they live, so the plane runs over the engine port

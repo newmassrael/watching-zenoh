@@ -47,6 +47,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   bash scripts/regen-codegen.sh, which runs the xtask's `regen`
       the generated Rust, whole: every file under the directory the xtask writes under (its
       `OUT`).
+  python3 -I scripts/lib/wz_config.py --write
+      every file the declaration generates and every package fixture, each whole, one path each:
+      what derived_merge.generated_paths reads off the generators of the tree.
 
 --check reads `[land] derive` and each action it names and holds the action's `outputs` EQUAL, as
 a set of patterns, to what its code writes. A written path no pattern names is a finding (bx
@@ -87,13 +90,14 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import abi_register  # noqa: E402
 import atomic_ledger  # noqa: E402
 import capi_abi_baseline_gate  # noqa: E402
 import crossimpl_links  # noqa: E402
+import derived_merge  # noqa: E402
 import gate_provenance_lint  # noqa: E402
 import opcount_lowered  # noqa: E402
 import size_register_gate  # noqa: E402
@@ -115,8 +119,11 @@ SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 CROSSIMPL_RUN = crossimpl_links.FILE_RUN
 OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
+GENERATE_RUN = derived_merge.GENERATE_RUN
 
 Read = Callable[[Path], str]
+#: The files the generators of a tree write, from its root (derived_merge.generated_paths).
+Generated = Callable[[], Iterable[str]]
 
 #: How an action writes a path its code names. WHOLE: the file is the action's product, a
 #: function of the tree, which no item edits. CONSUMED: a pending input an item writes and the
@@ -268,8 +275,9 @@ def regen_writes(script: str, xtask: str) -> Writes:
     return writes([(f"{m.group(1)}/**", WHOLE)])
 
 
-def writes_of(run: str, read: Read) -> Writes:
-    """What the action whose command is 'run' writes, and how, its scripts read with 'read'."""
+def writes_of(run: str, read: Read, generated: Generated | None = None) -> Writes:
+    """What the action whose command is 'run' writes, and how, its scripts read with 'read' and the
+    generated files given by 'generated'."""
     if run.strip() == FILE_ROUND_RUN:
         return file_round_writes(read(Path("scripts/file-round.sh")))
     if run.strip() == ABI_FILE_RUN:
@@ -287,12 +295,17 @@ def writes_of(run: str, read: Read) -> Writes:
         return writes([(opcount_lowered.LOWERED, WHOLE), (f"{opcount_lowered.PENDING}/*.json", CONSUMED)])
     if run.strip() == REGEN_RUN:
         return regen_writes(read(Path("scripts/regen-codegen.sh")), read(Path("xtask/src/main.rs")))
+    if run.strip() == GENERATE_RUN:
+        if generated is None:
+            raise Unreadable("the generated files of the tree were not read, so what the generator writes cannot be")
+        return writes([(path, WHOLE) for path in generated()])
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
 
 
-def check(bx_text: str, read: Read, segments: list[str]) -> list[str]:
+def check(bx_text: str, read: Read, segments: list[str], generated: Generated | None = None) -> list[str]:
     """The findings of a bx.toml text, the scripts and registers read with 'read'; 'segments' are
-    the ledger segments the store lists, from the repository's root."""
+    the ledger segments the store lists, from the repository's root, and 'generated' gives the files
+    the tree's generators write."""
     try:
         decl = read_decl_toml(bx_text)
     except ValueError as err:
@@ -312,7 +325,7 @@ def check(bx_text: str, read: Read, segments: list[str]) -> list[str]:
             continue
         declared = action.get("outputs") or []
         try:
-            want = writes_of(str(action.get("run") or ""), read)
+            want = writes_of(str(action.get("run") or ""), read, generated)
         except Unreadable as err:
             findings.append(f"[actions.{name}]: {err}")
             continue
@@ -383,7 +396,7 @@ def run_check(root: Path) -> int:
     except (OSError, ValueError, atomic_ledger.LedgerRefused) as err:
         print(f"derive-outputs: FAIL its input cannot be read: {err}", file=sys.stderr)
         return 1
-    findings = check(bx_text, tree_read(root), segments)
+    findings = check(bx_text, tree_read(root), segments, lambda: derived_merge.generated_paths(root))
     if findings:
         print("derive-outputs: FAIL", file=sys.stderr)
         for f in findings:
@@ -582,6 +595,21 @@ def selftest() -> int:
            sorted(abi) == sorted(["docs/abi/pending/*.toml", "docs/abi/capi-c/register.toml",
                           "docs/abi/capi-pico/register.toml", "docs/abi/capi-pico/*--*.json", *generated]),
            abi)
+    made = writes_of(GENERATE_RUN, read, lambda: ["deploy/Kconfig", "crates/x/src/a_generated.rs"])
+    # Red if a generated file is read as one an item edits the rest of, or a pattern stands for the
+    # paths: each is written whole by the generator, one path each.
+    expect("the generator's derive writes each generated file whole, by its path",
+           made == {"deploy/Kconfig": WHOLE, "crates/x/src/a_generated.rs": WHOLE}, made)
+    try:
+        writes_of(GENERATE_RUN, read)
+        expect("the generator's derive with no generated files read is refused", False)
+    except Unreadable:
+        expect("the generator's derive with no generated files read is refused", True)
+    gen_bx = ('[actions.gen]\nrun = "' + GENERATE_RUN + '"\noutputs = ["deploy/Kconfig"]\ncache = true\n\n'
+              '[land]\nderive = ["gen"]\n')
+    found = check(gen_bx, read, [], lambda: ["deploy/Kconfig", "deploy/Kconfig.limits"])
+    expect("a generated file the generator's derive does not name is a finding",
+           found == ["[actions.gen] outputs: its code writes 'deploy/Kconfig.limits' and no output names it"], found)
 
     print(f"derive-outputs selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0

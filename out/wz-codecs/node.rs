@@ -335,38 +335,38 @@ unsafe impl ::sce_forge_runtime::table::StatesList<super::push::PushExtensionsFi
 
 
 // `query`
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::query::QueryParametersField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<256, ::sce_forge_runtime::portable::Inline>;
 }
 
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 impl ::sce_forge_runtime::codec::HoldsList<super::query::QueryExtensionsField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 8, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
 // SAFETY: every list of the field is the container `HoldsList` names above, one
 // type constructor over its entries, held as the list of `()` is.
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 unsafe impl ::sce_forge_runtime::table::StatesList<super::query::QueryExtensionsField> for Node {
     const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::query::QueryExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
 
 
 // `query_value`
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 impl ::sce_forge_runtime::codec::HoldsBytes<super::query_value::QueryValuePayloadField> for Node {
     type Bytes = ::sce_forge_runtime::codec::SceBytes<32, ::sce_forge_runtime::portable::Inline>;
 }
 
 
 // `query_value_zbuf`
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 impl ::sce_forge_runtime::codec::HoldsList<super::query_value_zbuf::QueryValueZbufSlicesField> for Node {
     type List<T> = ::sce_forge_runtime::codec::BoundedList<T, 4, ::sce_forge_runtime::portable::Inline> where T: Default + ::core::fmt::Debug + Clone + PartialEq;
 }
 // SAFETY: every list of the field is the container `HoldsList` names above, one
 // type constructor over its entries, held as the list of `()` is.
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 unsafe impl ::sce_forge_runtime::table::StatesList<super::query_value_zbuf::QueryValueZbufSlicesField> for Node {
     const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::query_value_zbuf::QueryValueZbufSlicesField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
 }
@@ -395,6 +395,11 @@ impl ::sce_forge_runtime::codec::HoldsList<super::request::RequestExtensionsFiel
 #[cfg(feature = "codec-request")]
 unsafe impl ::sce_forge_runtime::table::StatesList<super::request::RequestExtensionsField> for Node {
     const LIST: ::sce_forge_runtime::table::Held = <<Node as ::sce_forge_runtime::codec::HoldsList<super::request::RequestExtensionsField>>::List<()> as ::sce_forge_runtime::table::StatedContainer>::HELD;
+}
+
+#[cfg(feature = "codec-request")]
+impl ::sce_forge_runtime::codec::HoldsBytes<super::request::RequestCrossedArmField> for Node {
+    type Bytes = ::sce_forge_runtime::codec::SceBytes<11787, ::sce_forge_runtime::portable::Inline>;
 }
 
 

@@ -204,6 +204,13 @@ config WZ_CAP_SCOUT_WILDCARD_ASK
 	  A scouting window of a host that lists no multicast interface asks on one socket bound to the family wildcard, its egress left to the kernel, as zenoh's scout does. Off, as zenoh-pico's scout, such a window has no socket to ask on and finds nobody unless it reads the scouting group's own socket.
 	  Exported by: c.
 
+config WZ_CAP_ZENOH_SESSION_RULES
+	bool "zenoh-session-rules"
+	default n
+	help
+	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos and initial-push-remote. Off, each of those policies holds zenoh-pico's value alone.
+	  Exported by: c.
+
 config WZ_CAP_CLOCK_SOURCE
 	bool "clock-source"
 	default n
@@ -651,6 +658,23 @@ config WZ_CAP_TLS_MBEDTLS
 	select WZ_CAP_LINK_TLS
 	help
 	  The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_LINK_TLS_PSK
+	bool "link-tls-psk"
+	default n
+	select WZ_CAP_TLS_MBEDTLS
+	help
+	  A tls/ endpoint whose two ends prove one pre-shared key (RFC 4279) in place of certificates: the endpoint's psk (hex, 16 to 32 bytes) and psk_identity keys, TLS 1.2 and the one suite TLS_PSK_WITH_AES_128_GCM_SHA256, over Mbed TLS. Either key stated without the other, or beside mutual TLS or a certificate or key, refuses the open.
+	  Exported by: pico.
+
+config WZ_CAP_LINK_DTLS
+	bool "link-dtls"
+	default n
+	select WZ_CAP_LINK_TLS_PSK
+	select WZ_CAP_UDP_LISTEN
+	help
+	  A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open. Linux and QNX only.
 	  Exported by: pico.
 
 config WZ_CAP_TRANSPORT_TLS
@@ -1244,7 +1268,7 @@ config WZ_CAP_LINK_TAKEOVER
 	default n
 	select WZ_CAP_PEER
 	help
-	  The link-takeover policy's retire-held: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds.
+	  The act of the link-takeover policy's package: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done where the package's crate answers so, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds.
 	  Exported by: pico, c.
 
 config WZ_CAP_CONFIG_LIMITS
@@ -1383,7 +1407,7 @@ config WZ_CAP_ACCEPT_COOKIE
 	default n
 	select WZ_CAP_PEER
 	help
-	  The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed whatever that policy states, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked.
+	  The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed or unchecked, a policy stating stateless being held as fixed, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked.
 	  Exported by: pico.
 
 config WZ_CAP_HANDSHAKE_SIEVE
@@ -1488,6 +1512,13 @@ config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
 	  A peer session whose policy of the same name is on tells every link it meets a peer on, its first transport too, the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, that policy is off alone: the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it.
 	  Exported by: pico.
 
+config WZ_CAP_CONGESTION_CONTROL_CHECK
+	bool "congestion-control-check"
+	default n
+	help
+	  A session whose policy of the same name is on refuses a put, a delete, a get and the declaration of a publisher, a querier or an advanced publisher whose options state a congestion control zenoh-pico's enum does not name (Z_EINVAL, wz-own in the pico preset). Off, that policy is off alone: such a value is taken and sent as DROP, as zenoh-pico sends it.
+	  Exported by: pico.
+
 config WZ_CAP_LEASE_EXPIRY_CLOSE
 	bool "lease-expiry-close"
 	default y
@@ -1522,6 +1553,14 @@ config WZ_CAP_DECLARATION_REFUSAL_EXCLUDES
 	help
 	  A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it.
 	  Exported by: pico.
+
+config WZ_CAP_GET_LEGS_BY_FACE
+	bool "get-legs-by-face"
+	default n
+	select WZ_CAP_QUERY
+	help
+	  A pending get that names the faces owing it a Final (wz-own): a face's loss ends its own legs, the last ending the get, a group's members are counted by the group's face, and a reply or a Final is taken only of a face that owes one. Off, the get counts the Finals it is owed, as zenoh-pico's pending query does: any face's Final takes one, and a get whose face went before its Final ends at its deadline.
+	  Exported by: pico, c.
 
 config WZ_CAP_UNHELD_TOKEN_RETRACTION
 	bool "unheld-token-retraction"

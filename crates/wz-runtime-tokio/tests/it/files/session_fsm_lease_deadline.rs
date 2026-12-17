@@ -33,7 +33,9 @@ use wz_runtime_tokio::session_glue::{
     check_lease_deadline, new_session_actions, new_session_engine, BoxedLinkDriver, CloseReason,
     LeaseCheckOutcome, SessionActionsBinding, SessionLinkActions,
 };
-use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
+use wz_runtime_tokio_test_support::{
+    drive_to_established, fixture_session_init_params, NoopOutboundDriver,
+};
 use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
 
 fn fresh_setup() -> (
@@ -59,14 +61,6 @@ fn assert_ended_by_the_lease(
     } else {
         assert!(engine.is_in_final_state());
     }
-}
-
-fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
-    engine.process_event(E::OutboundStart);
-    engine.process_event(E::LinkOpened);
-    engine.process_event(E::InitAckReceived);
-    engine.process_event(E::OpenAckReceived);
-    assert_eq!(engine.get_current_state(), S::Established);
 }
 
 // ── Scenario 1: pre-Established → NotMonitored, state unchanged. The
@@ -419,27 +413,50 @@ fn r311kv_shorter_peer_lease_governs_deadline() {
     assert_ended_by_the_lease(&actions, &engine);
 }
 
-// ── R311kv: a peer advertising LONGER than the local window cannot
-//    extend the hold past the local cap (min(), the deadline-model
-//    twin of the R311ks multicast sweep cap).
+// A peer advertising a LONGER lease than the local window governs the hold under `link-lease` =
+// `peers`, as zenoh holds a link for its peer's lease, and the local window bounds it under
+// `dialler-adopts`, as zenoh-pico adopts the smaller. Turned red by a deadline that reads one rule
+// under both values.
 #[test]
-fn r311kv_local_cap_bounds_longer_peer_lease() {
-    let (actions, mut engine) = fresh_setup();
-    drive_to_established(&mut engine);
-    let stamp = actions.clock.now_monotonic_ms();
-    actions
-        .link
-        .fact_last_inbound_at(|slot| *slot = Some(stamp));
-    actions.fact_peer_open_lease_ms(|slot| *slot = Some(60_000));
+fn a_longer_peer_lease_governs_as_the_link_lease_says() {
+    use wz_runtime_tokio::policy::LinkLease;
+    let mut read = 0;
+    for (value, governing) in [
+        (LinkLease::Peers, 60_000),
+        (LinkLease::DiallerAdopts, 10_000),
+    ] {
+        let mut params = fixture_session_init_params();
+        if params.policy.select_link_lease(value).is_err() {
+            continue;
+        }
+        read += 1;
+        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+            Arc::new(NoopOutboundDriver::default());
+        let actions =
+            new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        let mut engine = new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        drive_to_established(&mut engine);
+        let stamp = actions.clock.now_monotonic_ms();
+        actions
+            .link
+            .fact_last_inbound_at(|slot| *slot = Some(stamp));
+        actions.fact_peer_open_lease_ms(|slot| *slot = Some(60_000));
 
-    let lost = lost_at(&actions, stamp, 10_000);
-    let outcome = check_lease_deadline(&actions, &mut engine, lost);
-    assert_eq!(
-        outcome,
-        LeaseCheckOutcome::Expired,
-        "local 10s cap bounds the peer's 60s advertisement"
-    );
-    assert_ended_by_the_lease(&actions, &engine);
+        let lost = lost_at(&actions, stamp, governing);
+        assert_eq!(
+            check_lease_deadline(&actions, &mut engine, lost - 1),
+            LeaseCheckOutcome::WithinLease,
+            "{value:?}: inside the {governing} ms window"
+        );
+        assert_eq!(
+            check_lease_deadline(&actions, &mut engine, lost),
+            LeaseCheckOutcome::Expired,
+            "{value:?}: the {governing} ms window governs the peer's 60 s advertisement"
+        );
+        assert_ended_by_the_lease(&actions, &engine);
+    }
+    assert!(read > 0, "the build's domain holds a value of link-lease");
 }
 
 // ── R311la: any-RX lease baseline (zenoh-pico `_received` parity,

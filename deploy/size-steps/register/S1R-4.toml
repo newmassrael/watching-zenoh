@@ -1,0 +1,11 @@
+title = "one look at a face's life, its place reached once after it"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.9"
+branch = "s1turn-1212"
+families = ["read-turn", "peers"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [300, 800]
+measured = ["pico-client-coop-nostd=-48", "pico-api-coop-nostd=-235"]
+after = ["S1R-3"]
+deletes = ["LinkSupervisor::dial_answered_between_steps", "Session::face_pass", "FacePass"]

@@ -616,6 +616,19 @@ pub(crate) unsafe fn declare_advanced_publisher(
         } else {
             &(*options).publisher_options
         });
+        // The publisher's own and, where it keeps one, its cache's.
+        #[cfg(feature = "congestion-control-check")]
+        if !options.is_null() {
+            let cache = &(*options).cache;
+            for stated in [
+                Some((*options).publisher_options.congestion_control),
+                cache.is_enabled.then_some(cache.congestion_control),
+            ] {
+                if let Err(code) = crate::qos::congestion_admitted(stated, &handle.ext.policy) {
+                    return code;
+                }
+            }
+        }
         // The publisher lies in a place of its session's, taken before anything is declared, so a
         // session with every place held refuses it and declares nothing, as pico answers a
         // publisher its heap cannot hold.

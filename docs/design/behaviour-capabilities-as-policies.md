@@ -151,6 +151,8 @@ since = 2
 ```
 
 The policy has the capability's id where the two are one switch, so a deployer meets one word.
+Choices whose other values are one original's rules share a capability (`zenoh-session-rules`):
+the two originals that follow one of those rules follow every one, so a build takes them together.
 `capability` extends the existing rules, as a limit's `read_by` does:
 
 1. **Default.** `default` is upstream's behaviour, as for every policy (a bool is `off`,
@@ -299,3 +301,19 @@ these capabilities, so its scout holds each off.
 - **Q3.** advanced-miss-self-retract differs from zenoh-pico only where zenoh-pico's undeclare
   inside a miss callback waits on a lock it holds. Recommended: a policy like the others (off
   keeps zenoh-pico's lock discipline), since the owner's rule names no exception.
+
+## 7. Differences left as they are
+
+Each was built on a lane of the pico preset and folded: its code grew an image, and what it changed
+is a peer's malformed input or an order no receiver reads.
+
+- A batch of no bytes during a handshake: both originals fail the open on it, wz passes it over. The
+  judgement needs the session's state in each stream reader or in the datagram's dispatch.
+- The order of an Interest's answer: zenoh-pico sends every subscriber, then every queryable, then
+  every token, and wz the one table of its entities as declared. The answer is the same set before
+  the same `DeclareFinal`; a kind at a time walks that table three times.
+- A peer's write filter on a group a router stands on: zenoh-pico's peer adds the keyexprs and the
+  declarations to come to the Interest it asks (`vendor/zenoh-pico/src/net/filtering.c` @
+  `flags |= _Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_FUTURE;`), and wz asks for the current
+  entities alone. zenoh's router answers a group's member nothing, so no original reads the two
+  flags; the ask needs the members' roles told to the group's sender after every step.

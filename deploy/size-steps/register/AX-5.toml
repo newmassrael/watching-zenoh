@@ -1,0 +1,9 @@
+title = "the writer reads the session's record: no parts tree"
+design = "docs/size/steps/codec-one-form.md"
+section = "2"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [2000, 4000]
+after = ["AX-2b"]
