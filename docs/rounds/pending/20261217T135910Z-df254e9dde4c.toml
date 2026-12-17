@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement WW-ROW step R3 design: a link is written in the place its holder gives, and the stack's cell path leaves.
+'''
+changes = '''
+- docs/size/steps/ww-u-row.md 6.1: open and accept take a place for the link body and return an uncounted pump; OpenedLink's sink, heap_link, placed_behind_tables, the cells of PlacesStream::place, lend_cells and LINK_CELL_BYTES leave; R3b rows hold the body, a dial takes its row's place at start, a listener with no row accepts into a frame place and closes as pico does.
+- WW-ROW register estimate [1750, 2600].
+'''
+verification = '''
+- Documentation and register only; size_register_gate --check ok.
+- Kind: structural replacement WW-ROW, step R3 design.
+'''
+carry = '''
+- R3a code, then R3b.
+'''
