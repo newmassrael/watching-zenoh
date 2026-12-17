@@ -165,6 +165,14 @@ asks and whether it asks only while some peer is a router (`routed`, read under 
 `FilterAsk` goes; the declaration answers the tables' `Made` beside the entity, so `RowMade`
 goes.
 
+(b3) hands the tables' own order: each door makes the `DeclareOrder` (`Session::order_of`) and the
+tables' `RowAsk`, an entity's ask in the door's place, which the door lets go of past the lock,
+or a write filter's (`filter_row`), whose order carries beside the row its router rule and how
+the caller's key names it for the groups. `RowOrder` and its readers go. Left of (b):
+`declare_row` as the engine's one door, whose take still reads the router's hosting, the
+liveliness subscriber's history, the aggregates and the matching listeners off the order; the
+next step answers those from the tables' `Made` and leaves the door the lock and the sends.
+
 The boundary with the declarations' telling (decl-sync, 2026-12-17): the tables' side of rows,
 keys, admission and retraction is this lane's; telling a made row to the links (`replay`,
 `at_once`, `told`, `owed`, `write_retraction`) is decl-sync's, and the seam is one call

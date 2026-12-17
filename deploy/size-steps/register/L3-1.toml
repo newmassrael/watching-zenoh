@@ -11,4 +11,5 @@ estimate = [10000, 12749]
 deletes = ["Session::declare_row", "RowOrder", "FilterAsk", "RowMade", "StatedNaming", "Declarations::remove_row"]
 # (b1) b3dc494687: StatedNaming, KeyNaming, OwnKey, refused_at and RowOrder::retraction deleted;
 # (b2): FilterAsk and RowMade deleted.
+# (b3): RowOrder deleted; each door hands DeclareOrder and RowAsk.
 # Its deltas are recorded here once measured.
