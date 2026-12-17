@@ -83,7 +83,7 @@ pub(crate) fn takeover_package() -> Option<Option<wz_session_core::link_admissio
     TAKEOVER_PACKAGE.with(core::cell::Cell::get)
 }
 
-/// What `open` returns, each session it opens on this thread under the package `P` as though its
+/// What `opening` returns, each session it opens on this thread under the package `P` as though its
 /// `link-takeover` were `package`: a test's package stands where the build's slot states no
 /// answer, and so where the build's domain cannot hold `package`. The sessions opened after it are
 /// the build's own again.
@@ -94,12 +94,12 @@ pub(crate) fn takeover_package() -> Option<Option<wz_session_core::link_admissio
     feature = "threads"
 ))]
 pub(crate) fn under_takeover_package<P: wz_session_core::package_face::Package, R>(
-    open: impl FnOnce() -> R,
+    opening: impl FnOnce() -> R,
 ) -> R {
     use wz_session_core::link_admission::takeover_by;
     use wz_session_core::policy::LinkTakeover;
     TAKEOVER_PACKAGE.with(|answer| answer.set(Some(takeover_by::<P>(LinkTakeover::Package))));
-    let opened = open();
+    let opened = opening();
     TAKEOVER_PACKAGE.with(|answer| answer.set(None));
     opened
 }

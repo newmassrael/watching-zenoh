@@ -607,16 +607,16 @@ impl wz_session_core::package_face::Package for RetiresHeld {
     const TAKES_OVER: Option<TakesOver> = Some(retire_held);
 }
 
-/// `open` under [`RetiresHeld`] where the build carries link-takeover, as though the session's
+/// `opening` under [`RetiresHeld`] where the build carries link-takeover, as though the session's
 /// `link-takeover` were `package`: a build without the capability asks no package.
-fn under_package<R>(open: impl FnOnce() -> R) -> R {
+fn under_package<R>(opening: impl FnOnce() -> R) -> R {
     #[cfg(feature = "link-takeover")]
     {
-        super::under_takeover_package::<RetiresHeld, _>(open)
+        super::under_takeover_package::<RetiresHeld, _>(opening)
     }
     #[cfg(not(feature = "link-takeover"))]
     {
-        open()
+        opening()
     }
 }
 
@@ -700,7 +700,7 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
     each_seed(|seed| {
         for ((package, admits), whatami) in runs.clone() {
             let sim = Sim::new(seed);
-            let open = || {
+            let opening = || {
                 world_listener_under(
                     &sim,
                     SESSION_HOST,
@@ -714,7 +714,11 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
                     },
                 )
             };
-            let (listener, endpoint) = if package { under_package(open) } else { open() };
+            let (listener, endpoint) = if package {
+                under_package(opening)
+            } else {
+                opening()
+            };
             let listener = sim.hand(listener);
             let tokens = tokens_heard(&listener, "demo/takeover/**");
             let node = || CoopConfig {
@@ -878,10 +882,14 @@ fn a_listener_carries_both_ways_again_after_each_fault_on_its_diallers_stream() 
                     let run =
                         format!("seed {seed:#x}, {fault:?}, a {whatami:?}, package {package}");
                     let sim = Sim::new(seed);
-                    let open = || {
+                    let opening = || {
                         world_listener_on(&sim, SESSION_HOST, |config| config.lease_ms = LEASE_MS)
                     };
-                    let (listener, endpoint) = if package { under_package(open) } else { open() };
+                    let (listener, endpoint) = if package {
+                        under_package(opening)
+                    } else {
+                        opening()
+                    };
                     let listener = sim.hand(listener);
                     let to: SocketAddr = endpoint
                         .trim_start_matches("tcp/")
