@@ -933,12 +933,10 @@ mod psk {
     /// TLS 1.2's handshake, and defines TLS 1.3's (CONTROL: the index is read). Turned red by a
     /// configuration that builds TLS 1.2 for the stream's keys (`MBEDTLS_SSL_PROTO_TLS1_2` under
     /// `WZ_TLS_PSK` alone, `config/wz_tls_mbedtls_config.h`).
-    #[cfg(not(feature = "dtls"))]
+    #[cfg(all(feature = "vendored", not(feature = "dtls")))]
     #[test]
     fn a_build_of_keys_without_datagrams_carries_no_tls12() {
-        let dir = std::path::Path::new(
-            option_env!("WZ_TLS_LIBRARY_DIR").expect("build.rs names where the library is"),
-        );
+        let dir = std::path::Path::new(env!("WZ_TLS_LIBRARY_DIR"));
         let library = ["libmbedtls.a", "mbedtls.lib"]
             .iter()
             .map(|file| dir.join(file))

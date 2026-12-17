@@ -223,13 +223,12 @@ fn main() {
         println!("cargo:rustc-link-lib=static={library}");
     }
     // Where the TLS library was installed, for the tests that read what it defines.
-    if let Some(dir) = ["lib", "lib64"]
+    let installed = ["lib", "lib64"]
         .iter()
         .map(|dir| dst.join(dir))
         .find(|dir| dir.join("libmbedtls.a").is_file() || dir.join("mbedtls.lib").is_file())
-    {
-        println!("cargo:rustc-env=WZ_TLS_LIBRARY_DIR={}", dir.display());
-    }
+        .unwrap_or_else(|| panic!("no TLS library installed in {}", dst.display()));
+    println!("cargo:rustc-env=WZ_TLS_LIBRARY_DIR={}", installed.display());
     // The headers and configuration an image compiling against this build would need.
     println!("cargo:include={}", include.display());
     println!("cargo:config={}", config.display());
