@@ -45,6 +45,7 @@ use crate::abi::{
 use crate::bytes::{BytesState, Payload};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
+use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::{sample_kind_of, SampleMarshal};
 use crate::session::session_handle;
@@ -255,46 +256,31 @@ pub unsafe extern "C" fn z_query_target_default() -> c_int {
 /// `this_` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_get_options_default(this_: *mut z_get_options_t) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_get_options_t {
-            target: Z_QUERY_TARGET_BEST_MATCHING,
-            consolidation: z_query_consolidation_t {
-                mode: Z_CONSOLIDATION_MODE_AUTO,
-            },
-            payload: std::ptr::null_mut(),
-            encoding: std::ptr::null_mut(),
-            // R311y545 — BLOCK, and it is 0 in zenoh-c (the enum is
-            // INVERTED against zenoh-pico's). This literal was 1, which
-            // spells DROP here; upstream's request-side default is
-            // `CongestionControl::DEFAULT_REQUEST` = Block, which the zenoh
-            // preset states and the request default getter reads.
-            congestion_control: crate::publisher::z_internal_congestion_control_default_request(),
-            is_express: false,
-            allowed_destination: 0,
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            // R311y545 — MATCHING_QUERY (1), MEASURED against the real
-            // libzenohc on the unstable oracle; upstream's default is
-            // `ReplyKeyExpr::default()`, not ANY. This was 0, and Layer
-            // C1cc cannot see it: the field exists only under
-            // Z_FEATURE_UNSTABLE_API, which the installed header lacks.
-            accept_replies: ZC_REPLY_KEYEXPR_MATCHING_QUERY,
-            priority: 5,
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            source_info: std::ptr::null_mut(),
-            attachment: std::ptr::null_mut(),
-            // 0 means "use the default", not "never expire" — the runtime
-            // resolves it, exactly as upstream does.
-            timeout_ms: 0,
-            // Null, which is what upstream's own default writes: no token.
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            cancellation_token: std::ptr::null_mut(),
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &GET_DEFAULTS) };
 }
+
+/// The defaults [`z_get_options_default`] writes, over null pointers, no express and no
+/// cancellation token, which is what upstream's own default writes. Congestion is BLOCK, which is
+/// 0 in zenoh-c (the enum is inverted against zenoh-pico's): upstream's request-side default
+/// (`CongestionControl::DEFAULT_REQUEST`), which the zenoh preset states. The reply keys are
+/// MATCHING_QUERY (1), measured against the real libzenohc on the unstable oracle. A timeout of 0
+/// means the session's, not never: the runtime resolves it, as upstream does.
+static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(image!(&[
+    preset!(z_get_options_t, target: c_int = Z_QUERY_TARGET_BEST_MATCHING),
+    preset!(z_get_options_t, consolidation.mode: c_int = Z_CONSOLIDATION_MODE_AUTO),
+    preset!(
+        z_get_options_t,
+        congestion_control: c_int = crate::publisher::REQUEST_CONGESTION
+    ),
+    preset!(
+        z_get_options_t,
+        allowed_destination: c_int = crate::publisher::ZC_LOCALITY_ANY
+    ),
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    preset!(z_get_options_t, accept_replies: c_int = ZC_REPLY_KEYEXPR_MATCHING_QUERY),
+    preset!(z_get_options_t, priority: c_int = crate::publisher::Z_PRIORITY_DATA),
+]));
 
 /// The owned marshal behind a borrowed `z_loaned_reply_t`.
 ///

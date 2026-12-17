@@ -548,10 +548,12 @@ static int stand_in_front(void) { return 0; }
 
 #if Z_FEATURE_MULTI_THREAD == 0
 /* One turn of the program's own loop over its session: read what arrived (callbacks run here),
- * keep the lease, and run what is due. A closed session is the loop's end. */
+ * keep the lease, and run what is due. The read's and the KeepAlive's codes tell a transport with
+ * no peer and a read that found nothing, as zenoh-pico's do, and end no loop; a closed session is
+ * the loop's end, which the spin answers. */
 static int step(const z_owned_session_t *s) {
-    if (zp_read(z_session_loan(s), NULL) < 0) return 0;
-    if (zp_send_keep_alive(z_session_loan(s), NULL) < 0) return 0;
+    (void)zp_read(z_session_loan(s), NULL);
+    (void)zp_send_keep_alive(z_session_loan(s), NULL);
     return zp_spin_once(z_session_loan(s)) ? 1 : 0;
 }
 #endif

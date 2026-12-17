@@ -69,12 +69,14 @@ pub(crate) struct PicoSessionExt {
     pub(crate) admin_space: crate::admin_space::AdminSpaceSlot,
     /// The policies the session runs under, as its open resolved them: what a door that takes a
     /// statement a policy governs admits it by (a get's destination, a write's or a publisher's
-    /// stated destination, a set of links, a retry), and what the door that reports the session's
-    /// facts states of them. Kept in the builds whose doors read it, and no other.
+    /// stated destination, a set of links, a retry, a congestion control), and what the door that
+    /// reports the session's facts states of them. Kept in the builds whose doors read it, and no
+    /// other.
     #[cfg(any(
         feature = "get-to-peer",
         feature = "publish-retry",
         feature = "publication-options",
+        feature = "congestion-control-check",
         all(
             feature = "query",
             any(
@@ -280,6 +282,7 @@ impl PicoSessionExt {
                     feature = "get-to-peer",
                     feature = "publish-retry",
                     feature = "publication-options",
+                    feature = "congestion-control-check",
                     all(
                         feature = "query",
                         any(
@@ -338,6 +341,7 @@ impl PicoSessionExt {
                 feature = "get-to-peer",
                 feature = "publish-retry",
                 feature = "publication-options",
+                feature = "congestion-control-check",
                 all(
                     feature = "query",
                     any(

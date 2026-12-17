@@ -136,6 +136,40 @@ impl SampleCallback for PicoSample {
             Self::Column(_) => {}
         }
     }
+
+    // A C closure's stretch is marshalled once and its thread marked once (`marshal_samples`).
+    #[inline]
+    fn hand_each<'s>(
+        &self,
+        sample: &mut SampleRef<'s>,
+        shows_timestamp: bool,
+        mut next: impl FnMut(&mut SampleRef<'s>) -> bool,
+    ) {
+        match self {
+            Self::C(closure) => match closure.call {
+                // SAFETY: `Self::c`'s contract, as in `Self::hand`.
+                Some(call) => unsafe {
+                    crate::pubsub::marshal_samples(
+                        call,
+                        closure.context,
+                        sample,
+                        shows_timestamp,
+                        next,
+                    )
+                },
+                None => while next(sample) {},
+            },
+            #[cfg(feature = "advanced")]
+            Self::Raw(raw) => loop {
+                raw.hand(sample, shows_timestamp);
+                if !next(sample) {
+                    break;
+                }
+            },
+            #[cfg(feature = "advanced")]
+            Self::Column(_) => while next(sample) {},
+        }
+    }
 }
 
 // The port's `column_route` answers none for a set with no column form; `advanced` turns the

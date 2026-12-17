@@ -512,6 +512,10 @@ multicast-send-hold = []
 # capability's name.
 close-tells-peers = []
 initial-final-every-peer-link = []
+# The congestion control a door's options state judged by the session
+# (`wz-capi-pico/congestion-control-check`): a check of the pico ABI's own doors, so the feature
+# only carries the capability's name.
+congestion-control-check = []
 # A group's messages that leave their frame open for the messages after them
 # (`wz-capi-pico/group-tx-coalesce`): this engine's group writes from a task of its own whatever
 # is named, as zenoh's transmit task does, so the feature carries the capability's name and the
