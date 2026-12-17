@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Required feature, dropped-message log: each dropped message's line is written through one cold body, with the hexadecimal writer instead of the integer LowerHex formatters.
+'''
+changes = '''
+- coop tell's five diag_error_or_warn sites call one cold, out-of-line say(error, what came, Dropped, number).
+- The zid and the Dropped kind are written with text_out::hexadecimal; Reply and RepliesEnd share one write; the log text is byte-for-byte the same.
+- Restacked by cherry-pick onto origin/main (nine commits, same Change-Ids).
+'''
+verification = '''
+- session-core log dropped and diag 35, coop dropped and warnings 14 passed; clippy session-core and coop forms rc0; static gates and deterministic rc0.
+- Kind: required feature; images with it off were 0 at wdl4, ship measured once bx products read again.
+'''
+carry = '''
+- The ship number for this step once measurement works.
+'''
