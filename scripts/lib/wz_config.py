@@ -9808,10 +9808,11 @@ def session_profiles_env(value: str) -> list[str]:
         named, found = value, pathlib.Path(value)
     else:
         relative = pathlib.PurePosixPath(value)
-        if ".." in relative.parts:
+        found = ROOT / relative
+        # Where the path lands, not how it is spelled: a step up that comes back stays inside.
+        if not found.resolve().is_relative_to(ROOT.resolve()):
             raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which leaves the repository")
         named = str(pathlib.PurePosixPath(*[".."] * len(SESSION_PROFILES_CRATE.parts), relative))
-        found = ROOT / relative
     if found.is_dir():
         if not any(entry.is_file() and entry.name.endswith(".toml") for entry in found.iterdir()):
             raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, a directory that holds no "
@@ -15520,6 +15521,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    "refused by name",
                    profiles_refused("configs/session-profiles/no-such.toml")
                    and profiles_refused("../session-profiles.toml"))
+            expect("a file of session profiles named by a step up that comes back is taken",
+                   not profiles_refused(f"configs/../{profiles_rel}"))
             profiles_dir = str(pathlib.PurePosixPath(profiles_rel).parent)
             expect("a directory of files of session profiles is handed to the build as a file is, and "
                    "one that holds no such file is refused by name",
