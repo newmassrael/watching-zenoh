@@ -585,6 +585,16 @@ struct Lane {
     reliable: bool,
 }
 
+/// A frame a push opens, claimed and not yet written: its number, taken once it is written, and
+/// the deadline the message's chain goes on within where it does not fit the frame.
+#[cfg(wz_data_send)]
+#[derive(Clone, Copy)]
+struct Opening {
+    sn: Sn,
+    deadline: PushDeadline,
+    may_wait: bool,
+}
+
 /// The lane of a frame or fragment the batch holds, and its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FrameHead {
@@ -1836,10 +1846,41 @@ impl PlaceState {
         if let Some(answer) = self.resume_chain(io, sns, lane, (ask, ride.reserved), body) {
             return answer;
         }
-        if self.joins(lane, ride.in_window) && self.claim_holds(io) {
-            let at = self.len;
-            match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
-                Ok(((), written)) => {
+        // The message joins the frame open for its lane or opens one, and either way is written by
+        // the one write below, a frame opened writing its header in the same write. Its deadline is
+        // made in one place, where a frame opens or a joined frame leaves.
+        let mut joins = self.joins(lane, ride.in_window) && self.claim_holds(io);
+        let mut joined = false;
+        let mut opening: Option<Opening> = None;
+        loop {
+            if joined || (!joins && opening.is_none()) {
+                let deadline = ask.made();
+                // An express message leaves with the frame it joined, within the wait its sender
+                // asked for.
+                if joined {
+                    self.send_batch(io, deadline.left_us() > 0);
+                    return Ok(PushOutcome::Pushed);
+                }
+                match self.open_frame(io, sns, lane, body, ride, deadline) {
+                    core::ops::ControlFlow::Break(answer) => return answer,
+                    core::ops::ControlFlow::Continue(opened) => opening = Some(opened),
+                }
+            }
+            let at = if opening.is_some() { 0 } else { self.len };
+            let head = opening.as_ref().map(|opened| opened.sn);
+            let written = self.write_at(io, at, |mut buf| {
+                if let Some(sn) = head {
+                    begin_frame(
+                        handle_of(&mut buf),
+                        crate::sn::to_wire(sn),
+                        frame_flags(lane.reliable),
+                        ext_qos(lane.priority),
+                    )?;
+                }
+                body.write_body(&mut TxSink::new(buf))
+            });
+            match (written, opening) {
+                (Ok(((), written)), None) => {
                     self.len = at.saturating_add(written);
                     #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
                     {
@@ -1847,22 +1888,68 @@ impl PlaceState {
                     }
                     #[cfg(feature = "link-loss-detail")]
                     self.loss.joined();
-                    // In its window the joined frame stays open but for an express message, whose
-                    // batch leaves within the wait its sender asked for.
+                    // In its window the joined frame stays open but for an express message.
+                    if !self.leaves(io, message.express, ride.in_window) {
+                        return Ok(PushOutcome::Pushed);
+                    }
+                    joined = true;
+                }
+                (Ok(((), written)), Some(opened)) => {
+                    let _ = sns.mint(lane.priority, lane.reliable);
+                    self.len = written;
+                    self.head = Some(FrameHead {
+                        lane,
+                        sn: opened.sn,
+                    });
+                    self.open = true;
+                    self.opened();
+                    io.began();
                     if self.leaves(io, message.express, ride.in_window) {
-                        self.send_batch(io, ask.made().left_us() > 0);
+                        self.send_batch(io, opened.may_wait);
                     }
                     return Ok(PushOutcome::Pushed);
                 }
                 // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
-                Err(CodecError::BufferOverflow) => {}
-                Err(error) => return Ok(PushOutcome::Refused(error)),
+                (Err(CodecError::BufferOverflow), None) => joins = false,
+                // The chain's first fragment is written in the bytes the frame was claimed, where
+                // they hold a whole batch, so it asks its link for none of its own. Bytes that end
+                // before the batch does say nothing of whether the message fits one, so it is not
+                // cut there.
+                (Err(CodecError::BufferOverflow), Some(opened)) => {
+                    if !self.spans_batch(io) {
+                        self.release(io);
+                        return io.fell_short();
+                    }
+                    return self.chain(io, sns, lane, opened.deadline, body);
+                }
+                (Err(error), opening) => {
+                    if opening.is_some() {
+                        self.release(io);
+                    }
+                    return Ok(PushOutcome::Refused(error));
+                }
             }
         }
-        let mut deadline = ask.made();
+    }
+
+    /// The frame a message that joins none opens on `lane`, within `deadline`: the link asked
+    /// for its room, the batch in front of it sent, and the place's bytes claimed for it; or the
+    /// push's answer where it ends here, with no room or with the frame sent whole in one call of
+    /// the lender.
+    #[inline(always)]
+    fn open_frame<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+        &mut self,
+        io: &mut I,
+        sns: &mut S,
+        lane: Lane,
+        body: &dyn WireWrite,
+        ride: PlaceRide,
+        mut deadline: PushDeadline,
+    ) -> core::ops::ControlFlow<Result<PushOutcome, SendWireError>, Opening> {
+        use core::ops::ControlFlow::{Break, Continue};
         if !self.room(io, &mut deadline) {
-            return Ok(PushOutcome::Congested);
+            return Break(Ok(PushOutcome::Congested));
         }
         let may_wait = deadline.ask().wait_us() > 0;
         // Nothing is open in front of most messages, so the batch is asked for before the call. A
@@ -1877,7 +1964,7 @@ impl PlaceState {
             #[cfg(not(any(wz_link_parks, test)))]
             self.send_batch(io, may_wait);
             if !self.room(io, &mut deadline) {
-                return Ok(PushOutcome::Congested);
+                return Break(Ok(PushOutcome::Congested));
             }
         }
         // A frame sent whole, outside a window and with no room its sender holds, leaves in this
@@ -1887,12 +1974,15 @@ impl PlaceState {
             false
         } else {
             match self.push_whole(io, sns, lane, body, &mut deadline) {
-                core::ops::ControlFlow::Break(answer) => return answer,
-                core::ops::ControlFlow::Continue(room_asked) => room_asked,
+                Break(answer) => return Break(answer),
+                Continue(room_asked) => room_asked,
             }
         };
         #[cfg(not(wz_whole_frames))]
-        let room_asked = false;
+        let room_asked = {
+            let _ = body;
+            false
+        };
         // The frame's link is asked for its room with the bytes, before the frame is numbered,
         // unless the sender holds it or it was asked already; a link whose writer went takes
         // nothing more.
@@ -1901,49 +1991,19 @@ impl PlaceState {
         } else {
             BatchKind::Frame
         };
-        let ask = if ride.reserved || room_asked {
+        let room = if ride.reserved || room_asked {
             RoomAsk::not_with_bytes(ride.reserved)
         } else {
             RoomAsk::Within(&mut deadline)
         };
-        if let Err(answer) = claim_answer(self.claim(io, lane, kind, ask), io) {
-            return answer;
+        if let Err(answer) = claim_answer(self.claim(io, lane, kind, room), io) {
+            return Break(answer);
         }
-        let sn = sns.next(lane.priority, lane.reliable);
-        let flags = frame_flags(lane.reliable);
-        let ext_qos = ext_qos(lane.priority);
-        let framed = self.write_at(io, 0, |mut buf| {
-            begin_frame(handle_of(&mut buf), crate::sn::to_wire(sn), flags, ext_qos)?;
-            body.write_body(&mut TxSink::new(buf))
-        });
-        match framed {
-            Ok(((), written)) => {
-                let _ = sns.mint(lane.priority, lane.reliable);
-                self.len = written;
-                self.head = Some(FrameHead { lane, sn });
-                self.open = true;
-                self.opened();
-                io.began();
-                if self.leaves(io, message.express, ride.in_window) {
-                    self.send_batch(io, may_wait);
-                }
-                Ok(PushOutcome::Pushed)
-            }
-            // The chain's first fragment is written in the bytes the frame was claimed, where they
-            // hold a whole batch, so it asks its link for none of its own. Bytes that end before
-            // the batch does say nothing of whether the message fits one, so it is not cut there.
-            Err(CodecError::BufferOverflow) => {
-                if !self.spans_batch(io) {
-                    self.release(io);
-                    return io.fell_short();
-                }
-                self.chain(io, sns, lane, deadline, body)
-            }
-            Err(error) => {
-                self.release(io);
-                Ok(PushOutcome::Refused(error))
-            }
-        }
+        Continue(Opening {
+            sn: sns.next(lane.priority, lane.reliable),
+            deadline,
+            may_wait,
+        })
     }
 
     /// A frame sent whole of `body` on `lane`, written and handed over in one call of the lender
