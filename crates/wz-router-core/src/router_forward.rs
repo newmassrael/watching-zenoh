@@ -377,6 +377,8 @@ use wz_session_core::driver_loop::{EventSink, InPlaceRecord};
 use wz_session_core::extbound::multicast_region_and_bound_of;
 use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+#[cfg(test)]
+use wz_session_core::keyexpr_canon::{into_canon_form, is_canon, KeyexprDialect};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::linkstate_oam::{
     build_linkstate_oam_owned, try_parse_linkstate_oam, LinkstateOam,
@@ -386,7 +388,6 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::owned_send::OwnedSend;
 use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
-#[cfg(test)]
 use wz_session_core::push_routing_context::read_push_source;
 use wz_session_core::qos::Priority;
 use wz_session_core::query::QueryResponder;
@@ -8689,7 +8690,9 @@ impl<
                     InboundFace::Held(s) => s,
                     InboundFace::SourceOnly | InboundFace::Gone => return None,
                 };
-                keyexpr_of(s.key_spaces()).map(Declared::Face)
+                keyexpr_of(s.key_spaces())
+                    .and_then(into_canon_form)
+                    .map(Declared::Face)
             }
         }
     }
@@ -8807,7 +8810,7 @@ impl<
                 InboundFace::Held(s) => s,
                 InboundFace::SourceOnly | InboundFace::Gone => return None,
             };
-            let keyexpr = keyexpr_of(s.key_spaces())?;
+            let keyexpr = into_canon_form(keyexpr_of(s.key_spaces())?)?;
             (s.peer_zid, s.link, keyexpr)
         };
         // R2893 — the source is resolved without the graph, and the relay psid
@@ -9598,6 +9601,7 @@ impl<
                     .keyexpr
                     .as_option()
                     .and_then(|w| resolve_wireexpr_in(&w.body, s.key_spaces()))
+                    .and_then(into_canon_form)
                 {
                     Some(ke) => Some(ke),
                     // An alias the face never declared names no key, and the interest is
@@ -10864,6 +10868,12 @@ impl<
         match classify_inbound(faces, inbound) {
             InboundFace::Held(s) => {
                 let text = lent_keyexpr(key, s.key_spaces(), composed)?;
+                // A key not in canon form is routed, and passed on, as its form, and one with
+                // none is routed nowhere; the face's alias names the text as declared, so its
+                // legs are not the form's.
+                if !is_canon(&text, KeyexprDialect::Pico) {
+                    return into_canon_form(text.into_owned()).map(|form| (Cow::Owned(form), None));
+                }
                 // A key that resolved from an id with no suffix is the face's alias for that id,
                 // whose legs the face keeps.
                 let alias = (key.id != 0 && key.suffix.is_none())
@@ -10875,7 +10885,13 @@ impl<
             // None and is dropped. wz resolves a group peer's aliases UPSTREAM of
             // here, per peer by source address, as the group's walk lends each record.
             InboundFace::SourceOnly => match key.id {
-                0 => key.suffix.map(|text| (Cow::Borrowed(text), None)),
+                0 => key.suffix.and_then(|text| {
+                    if is_canon(text, KeyexprDialect::Pico) {
+                        Some((Cow::Borrowed(text), None))
+                    } else {
+                        into_canon_form(text.into()).map(|form| (Cow::Owned(form), None))
+                    }
+                }),
                 _ => None,
             },
             InboundFace::Gone => None,
@@ -14629,11 +14645,13 @@ impl<
             // as it does on a zenoh router.
             match classify_inbound(faces, inbound) {
                 InboundFace::Held(s) => resolve_wireexpr_in(&request.keyexpr.body, s.key_spaces())
+                    .and_then(into_canon_form)
                     .map(|keyexpr| (s.peer_zid, s.link, keyexpr)),
                 // No routing identity and no alias table: literal-only, exactly as
                 // `resolve_inbound_keyexpr` treats the same face for a Push.
                 InboundFace::SourceOnly => {
                     resolve_wireexpr(&request.keyexpr.body, &hashbrown::HashMap::new())
+                        .and_then(into_canon_form)
                         .map(|keyexpr| (None, None, keyexpr))
                 }
                 InboundFace::Gone => return,
@@ -18822,6 +18840,77 @@ mod tests {
             0,
             "CONTROL: a face handed no declaration is not"
         );
+    }
+
+    /// A Push on a key not in canon form is routed as its canon form and passed on in it, where a
+    /// zenoh router drops it as an invalid key; one with no canon form (an empty chunk) is routed
+    /// nowhere, as a zenoh router routes it. Turned red by `resolve_inbound_keyexpr` passing the
+    /// text on as it came.
+    #[test]
+    fn a_push_on_a_key_not_in_canon_form_is_routed_as_its_form() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (publisher, _sp) = face(zid(0xAA), WIRE_CLIENT);
+        let (subscriber, sink) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &publisher);
+        fwd.register(FaceId(1), &subscriber);
+        forward_one(&fwd, FaceId(1), declare_sub("demo/**"));
+        for (given, form) in [
+            ("demo/x", Some("demo/x")),
+            ("demo/**/**/b", Some("demo/**/b")),
+            ("demo/$*", Some("demo/*")),
+            ("demo//b", None),
+            ("demo/b/", None),
+        ] {
+            sink.reset();
+            let push = wz_session_core::push_build::build_push_literal(given, b"payload")
+                .expect("build push");
+            forward_one(&fwd, FaceId(0), NetworkMessage::Push(Box::new(push)));
+            match form {
+                Some(form) => {
+                    assert_eq!(sink.frame_count(), 1, "{given}");
+                    let pushed = forwarded_push(&sink.frame_bytes(0));
+                    assert_eq!(
+                        resolve_wireexpr(&pushed.keyexpr.body, &hashbrown::HashMap::new())
+                            .as_deref(),
+                        Some(form),
+                        "{given}"
+                    );
+                }
+                None => assert_eq!(sink.frame_count(), 0, "{given}: routed nowhere"),
+            }
+        }
+    }
+
+    /// A subscriber declared on a key not in canon form is held as its canon form, and a face
+    /// that asked is told that form; one with no canon form is held nowhere and told to nobody.
+    /// Turned red by `resolve_declared` holding the text as it came.
+    #[test]
+    fn a_subscriber_declared_on_a_key_not_in_canon_form_is_held_as_its_form() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        let (peer, sink_p) = face(zid(0xCC), WIRE_PEER);
+        fwd.register(FaceId(0), &client);
+        fwd.register(FaceId(2), &peer);
+        forward_one(
+            &fwd,
+            FaceId(2),
+            interest_with_mode(5, "demo/**", false, true, true, false, false),
+        );
+        sink_p.reset();
+        forward_one(&fwd, FaceId(0), declare_sub("demo/$*/**/**"));
+        assert_eq!(declare_frame_count(&sink_p), 1, "the asker is told");
+        let DeclareOwnedVariant::CodecZenohDeclSubscriber(sub) =
+            forwarded_declare(&sink_p.frame_bytes(0)).body
+        else {
+            panic!("a subscriber is told");
+        };
+        assert_eq!(
+            resolve_wireexpr(&sub.keyexpr.body, &hashbrown::HashMap::new()).as_deref(),
+            Some("demo/*/**")
+        );
+        sink_p.reset();
+        forward_one(&fwd, FaceId(0), declare_sub("demo//x"));
+        assert_eq!(declare_frame_count(&sink_p), 0, "no form, told to nobody");
     }
 
     /// R2388 (open-debt item 671) — a face that comes up LATE is told what this
