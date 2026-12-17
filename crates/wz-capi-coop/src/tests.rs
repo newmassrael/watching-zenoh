@@ -633,6 +633,9 @@ struct Seen {
     /// in the order they arrived.
     #[cfg(feature = "query")]
     request_wire: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// As `undeclared_pushes`, of the queries.
+    #[cfg(feature = "query")]
+    undeclared_requests: Vec<wz_session_core::wire_id::ExprId>,
     interests: usize,
     /// The id of each Interest the router was sent, in the order they arrived.
     interest_ids: Vec<u64>,
@@ -1519,6 +1522,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
                                 &request.keyexpr.body,
                             );
+                        if id != 0 && !seen.keyexprs.contains(&u64::from(id)) {
+                            seen.undeclared_requests.push(id);
+                        }
                         seen.request_wire.push((id, rest.map(str::to_owned)));
                         seen.request_qos.push(
                             wz_session_core::sample::extract_qos_in(
@@ -4744,8 +4750,10 @@ fn a_droppable_publish_behind_a_read_step_waits_without_spinning_and_is_sent() {
 /// its wait tries the session again, spinning, rather than blocking on its lock, and is sent once
 /// the read lets go: the read holds no send and lets go within its take. The CONTROL is the read
 /// step's hold above, which the same publish waits for blocked, with no spin.
-// Two threads on one session at once, which a build of one thread does not have.
-#[cfg(all(feature = "push", feature = "threads"))]
+// Two threads on one session at once, which a build of one thread does not have. A publish under
+// the session's send lock tries that lock alone, which no read holds, and takes the session as any
+// send does.
+#[cfg(all(feature = "push", feature = "threads", not(wz_send_lock)))]
 #[test]
 fn a_droppable_publish_behind_a_read_working_out_its_wait_spins_and_is_sent() {
     use wz_session_core::qos::CongestionControl;
@@ -8209,6 +8217,8 @@ mod region;
 #[cfg(all(wz_rows_late, feature = "memory-rows", unix))]
 mod late_rows;
 mod replay;
+#[cfg(all(feature = "push", feature = "std"))]
+mod replay_names;
 // What a new link's peer reads of the session's declarations, for each value of the pace.
 mod declaration_pace;
 #[cfg(all(

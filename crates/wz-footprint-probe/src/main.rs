@@ -103,8 +103,9 @@ async fn run(endpoint: &str) -> Result<(), String> {
     let policy = SessionPolicy::defaults();
     #[cfg(all(wz_feature = "scouting-active", wz_feature = "transport-link-udp"))]
     scout(zid, &policy).await?;
+    let dial = DialConfig::default().with_tcp_keepalive(policy.tcp_keepalive());
     let params = client_params(zid, policy)?;
-    let link = dial_endpoint(endpoint, &DialConfig::default())
+    let link = dial_endpoint(endpoint, &dial)
         .await
         .map_err(|e| e.to_string())?;
     let mut opened =

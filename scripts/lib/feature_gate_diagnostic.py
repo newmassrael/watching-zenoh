@@ -433,6 +433,13 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `all(codec-close, ..)` (`drive.rs`); the public `note_closed_whole` and
             # `closed_whole` exist in every build and answer `false` without it.
             "transport-closed-whole",
+            # The carriers of the pace of a lost link's dials and of a peer's Close taken as final
+            # gate more than the generated domain's `cfg!`: fields of `link_life::Reconnect` (its
+            # first wait and its growth, and whether a peer's Close ends the dials), their
+            # initialisers and the private code of a link's life that reads them, never an item
+            # with a path of its own.
+            "carries-reconnect-pace",
+            "carries-peer-close-final",
         )
     } | {
         # `link-quic-datagram` (6cf6fa88d2, which added the feature and no row here) gates the
@@ -550,8 +557,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-reassembly-router",
             "carries-access-acl-multicast",
             "carries-group-tx-coalesce",
-            "carries-reconnect-pace",
-            "carries-peer-close-final",
             "carries-close-tells-peers",
             "carries-initial-final-every-peer-link",
         )

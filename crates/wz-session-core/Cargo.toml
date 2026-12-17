@@ -604,7 +604,9 @@ rx-key-plans = []
 
 # `test-doors` opens doors that only tests go through, for the tests of the crates over this one:
 # `SessionTables::plan_moves_at`, which sets the count of moves the delivery plans are read under,
-# so a test reaches its last value without that many moves. No build that ships names it.
+# so a test reaches its last value without that many moves; and `TxRegion::park`, which leaves a
+# frame in a link's ring for a later write where the build's rings hold one batch. No build that
+# ships names it.
 test-doors = []
 
 # `key-wire-forms` compiles in how each link names its keys (`shared_key_ids`): the values of the
