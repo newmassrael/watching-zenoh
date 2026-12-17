@@ -935,6 +935,7 @@ mod world_tests {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            messages_lost_every_life: None,
             dispatch_lost: None,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
@@ -1060,6 +1061,7 @@ mod world_tests {
             declarations_synced: false,
             lost_frames: None,
             messages_lost_this_life: None,
+            messages_lost_every_life: None,
             dispatch_lost: None,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
