@@ -5,6 +5,6 @@ status = "not-started"
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "session-open-s1c-1216"
-# The api case's estimate; the client's and the peer's are section 6's.
-estimate = [350, 500]
-deletes = ["wire_zid", "credential_identity::lowercase_hex"]
+# Section 6.4 reads why session_zid, lowercase_hex and zid_from_wire stay.
+estimate = [50, 150]
+deletes = ["wire_form", "wire_zid", "the pico door's own trim of its zid"]

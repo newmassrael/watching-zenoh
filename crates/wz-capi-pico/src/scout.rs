@@ -71,7 +71,7 @@ use wz_session_core::scouting_host::{
 };
 
 use wz_session_core::policy::SessionPolicy;
-use wz_session_core::session_zid::SessionZid;
+use wz_session_core::session_zid::{SessionZid, WireZid};
 
 use crate::abi::{z_loaned_string_t, z_view_string_t};
 #[cfg(test)]
@@ -693,7 +693,8 @@ impl<'a> ScoutConfig<'a> {
                 .and_then(read_u32)
                 .map_or(SCOUTING_TIMEOUT_DEFAULT_MS, u64::from),
             locator: get(Z_CONFIG_MULTICAST_LOCATOR_KEY).unwrap_or(MULTICAST_LOCATOR_DEFAULT),
-            zid: crate::session::stated_zid(cfg.and_then(|c| c.get(Z_CONFIG_SESSION_ZID_KEY)))?,
+            zid: crate::session::stated_zid(cfg.and_then(|c| c.get(Z_CONFIG_SESSION_ZID_KEY)))?
+                .map(WireZid::zid),
         })
     }
 }

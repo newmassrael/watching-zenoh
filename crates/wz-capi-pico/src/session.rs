@@ -45,7 +45,7 @@
 
 use core::ffi::c_void;
 
-use wz_session_core::session_zid::SessionZid;
+use wz_session_core::session_zid::WireZid;
 
 use crate::abi::{z_moved_config_t, z_owned_config_t};
 use crate::config::{
@@ -1417,7 +1417,7 @@ pub(crate) struct OpenReading<'cfg> {
     /// How the open goes on past an endpoint it could not open ([`open_persistence`]).
     pub(crate) persistence: OpenPersistence,
     /// The id the session opens on ([`session_zid`]).
-    zid: Option<SessionZid>,
+    zid: Option<WireZid>,
     /// Whether the config names no link for the session to open ([`names_no_link`]), read once
     /// for every step of the open that asks it: the open scouts for a node, which a build without
     /// scouting refused.
@@ -1986,7 +1986,7 @@ pub(crate) struct OpenConfig<'cfg> {
 /// pico reads whatever its fixed indexes land on, so what it opens as is not an id the caller
 /// named, and a caller that stated an id and silently got another is worse off than one whose
 /// open failed, as with the TLS keys.
-pub(crate) fn session_zid(open: &OpenConfig<'_>) -> Result<Option<SessionZid>, ZResult> {
+pub(crate) fn session_zid(open: &OpenConfig<'_>) -> Result<Option<WireZid>, ZResult> {
     stated_zid(open.zid)
 }
 
@@ -1998,7 +1998,7 @@ pub(crate) fn session_zid(open: &OpenConfig<'_>) -> Result<Option<SessionZid>, Z
 /// Out of line: the open and the scout each read the key, and the reader inlined into each was a
 /// copy of it.
 #[inline(never)]
-pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResult> {
+pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<WireZid>, ZResult> {
     text.map(|text| pico_uuid_wire(text).ok_or(crate::result::Z_EINVAL))
         .transpose()
 }
@@ -2015,7 +2015,7 @@ pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResu
 /// refuses.
 // Out of line: the open and the scout each inlined the walk of the digits.
 #[inline(never)]
-fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
+fn pico_uuid_wire(text: &str) -> Option<WireZid> {
     let digits = text.as_bytes();
     if digits.len() != 36 {
         return None;
@@ -2039,11 +2039,9 @@ fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
             Some(hi) => *out.next()? = ((hi << 4) | nibble) as u8,
         }
     }
-    // Written up to the last non-zero byte, as zenoh writes an id; the id of zero bytes, none
-    // long, is refused by `SessionZid::new`.
-    bytes
-        .get(..crate::zid::id_len(bytes))
-        .and_then(|wire| SessionZid::new(wire).ok())
+    // Written up to the last non-zero byte, as zenoh writes an id; the id of zero bytes is
+    // refused.
+    WireZid::trimmed(&bytes).ok()
 }
 
 /// [`declaration_prologue`] of a door that declares no entity a row of the closed key set names a
@@ -3299,7 +3297,7 @@ pub(crate) struct OpenRequest {
     dial_whatami: WhatAmI,
     /// The id the config names for the session, as an INIT carries it, `None` for one the
     /// engine mints.
-    zid: Option<SessionZid>,
+    zid: Option<WireZid>,
     /// The node's own address the config states (`zext/owned-address`), which heads a zid the
     /// engine derives under `zid-derivation = address-ports`; `None` for a config that states
     /// none.
