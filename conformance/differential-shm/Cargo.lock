@@ -3907,7 +3907,6 @@ dependencies = [
  "foldhash 0.1.5",
  "hashbrown 0.15.5",
  "heapless",
- "hmac",
  "keccak",
  "log",
  "lz4_flex 0.11.6",

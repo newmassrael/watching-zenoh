@@ -2217,13 +2217,12 @@ log = { version = "0.4", optional = true }
 # ES256 is a port each profile fills with the signature code it links, so no signature library
 # comes with it.
 wz-command-seal = { path = "../wz-command-seal", default-features = false, optional = true }
-# R311ei — HMAC-SHA256 anti-amplification cookie primitive (the
-# signing_key module). default-features = false keeps the RustCrypto
-# stack no_std so the Accepting-side cookie path cross-compiles to the
-# Layer G MCU targets (the OS-entropy constructor stays AP-only as a
-# free fn in wz-runtime-tokio; getrandom is NOT pulled here). zeroize's
-# `alloc` feature supplies the `Zeroizing<Vec<u8>>` key wrapper.
-hmac = { version = "0.12", default-features = false }
+# R311ei — the SHA-256 the anti-amplification cookie's HMAC (the signing_key
+# module, which spells RFC 2104 itself) is built on where the image's secure
+# channel brings none of its own (`signing_key::Sha256Two`).
+# default-features = false keeps it no_std so the Accepting-side cookie path
+# cross-compiles to the Layer G MCU targets (the OS-entropy constructor stays
+# AP-only as a free fn in wz-runtime-tokio; getrandom is NOT pulled here).
 sha2 = { version = "0.10", default-features = false }
 # `sha3` is not a runtime dependency of this crate: its one consumer, the usrpwd method's
 # HMAC-SHA3-256, is the `wz-auth` crate's. R2776 moved the SHAKE128 of an Open body's

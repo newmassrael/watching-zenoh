@@ -14449,8 +14449,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // of its own, moved again into the parameters once the key is there. A build whose
         // session machine has no accepting role, or whose acceptor mints no cookie (no
         // `accept-cookie`), holds no key, and its draw takes nothing.
-        let cookie_signing_key =
-            CookieKey::draw(&mut self.entropy).map_err(|_| TransportRefusal::EntropyUnavailable)?;
+        // A build whose channel is Mbed TLS builds the key's MACs on that library's SHA-256, so it
+        // links one compression.
+        #[cfg(feature = "tls-mbedtls")]
+        let drawn = CookieKey::draw_hashed_by(&mut self.entropy, crate::tls::sha256_two);
+        #[cfg(not(feature = "tls-mbedtls"))]
+        let drawn = CookieKey::draw(&mut self.entropy);
+        let cookie_signing_key = drawn.map_err(|_| TransportRefusal::EntropyUnavailable)?;
         // The parameters the tokio engine gives a session (`wz-capi-core`'s `init_params`), with a
         // cookie key of its own per attempt.
         let params = SessionInitParams {
