@@ -1809,3 +1809,50 @@ fn the_face_being_routed_is_the_threads_own_for_this_credit_stage_and_is_put_bac
     drop(outer);
     assert_eq!(credit.source(), None);
 }
+
+/// An egress QoS rule that makes a Put express makes it leave its destination's open window at
+/// once, and the same rule that leaves it not express keeps it in the window: the overwrite hands
+/// the send the rewritten message and its band, and the send reads express off that message's own
+/// QoS. Turned red by an overwrite that does not write the express bit into the message it sends,
+/// or by a send that drains on anything but the message.
+#[cfg(all(
+    feature = "access-qos-overwrite",
+    feature = "transport-qos",
+    feature = "transport-batching"
+))]
+#[test]
+fn an_egress_rule_that_makes_a_put_express_drains_the_window_from_the_message() {
+    use crate::interceptor::qos_overwrite::{
+        QosFilter, QosOverwriteMessage, QosOverwriteRule, QosOverwrites,
+    };
+    use crate::interceptor::{InterceptorConfig, InterceptorFlow};
+
+    for express in [false, true] {
+        let rig = Rig::negotiated(false, true);
+        rig.fwd
+            .set_interceptors(InterceptorConfig::default().with_qos_overwrite(vec![
+                QosOverwriteRule {
+                    zids: Vec::new(),
+                    interfaces: Vec::new(),
+                    link_protocols: Vec::new(),
+                    messages: vec![QosOverwriteMessage::Put],
+                    key_exprs: vec!["demo/**".to_owned()],
+                    overwrite: QosOverwrites {
+                        priority: None,
+                        congestion_control: None,
+                        express: Some(express),
+                    },
+                    flows: vec![InterceptorFlow::Egress],
+                    filter: QosFilter::default(),
+                    payload_size: None,
+                },
+            ]));
+        rig.dest.batch_start().expect("a window opens");
+        forward_frame(&rig.fwd, SOURCE, vec![droppable_put(b"data")]);
+        assert_eq!(
+            rig.link.sent(),
+            rig.baseline + usize::from(express),
+            "a put the egress rule made express leaves at once, one it did not waits: {express}"
+        );
+    }
+}
