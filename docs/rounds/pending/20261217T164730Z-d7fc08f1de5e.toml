@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement T-BYTES, step 2a: what a send or a query reads is one piece by its type (Flat), so a chain cannot reach a reader that assumes one piece.
+'''
+changes = '''
+- bytes::Flat (repr(transparent) ByteBuf) made only by lent, of (joins a chain), copy_of, copy_of_parts; query marshal, pending reply, get value and attachment, publication attachment and segment sender hold Flat; MovedBytes generalized to Moved<B>.
+- Deleted old bodies: ByteBuf::one_piece (its debug assert and empty fallback), every one_piece call.
+'''
+verification = '''
+- kept_query_tests 4/4 by name in the form that builds them, query 21, block 29, serde 18, put options 23, get 11; a moved chain test and a join test, each red on a chain; the one failure is the key-slot assertion fixed by item 2655; checks and static gates rc0.
+- Kind: structural replacement T-BYTES, step 2a.
+'''
+carry = '''
+- queryable-free form check; size after bx 626.
+'''
