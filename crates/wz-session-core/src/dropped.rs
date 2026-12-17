@@ -4,9 +4,10 @@
 //! The messages of a peer a session drops and goes on, and how often its log says so.
 //!
 //! Two kinds of message are dropped with the link kept and every other message delivered: one of
-//! a kind the build reads nothing of, whose end is unknown, so what follows it in its frame goes
-//! with it; and a reply, or the end of the replies, to a request no query of the session waits
-//! for. Nothing else tells a program of either, so the library's log says each
+//! a kind the build reads nothing of, or whose id names no kind at all, whose end is unknown, so
+//! what follows it in its frame goes with it; and a reply, or the end of the replies, to a request
+//! no query of the session waits for. Nothing else tells a program of either, so the library's log
+//! says each, an id that names no kind as an error and the rest as warnings
 //! ([`crate::diag`]), and a peer that repeats itself does not fill it: [`DroppedLog`], kept with
 //! the face the messages came by, says the first message of each kind of drop and each doubling
 //! of their count, and the first message of each kind the build does not read. In a build without
@@ -24,6 +25,14 @@ pub struct Undecoded {
     pub bytes: usize,
 }
 
+impl Undecoded {
+    /// Whether the message's id names a kind of network message at all: the seven kinds have the
+    /// ids 0x19 (Interest) to 0x1F (OAM), whatever of them the build reads.
+    pub const fn names_a_kind(&self) -> bool {
+        matches!(self.kind & 0x1F, 0x19..=0x1F)
+    }
+}
+
 /// What a session dropped of what a peer sent it, as its log says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dropped {
@@ -35,9 +44,24 @@ pub enum Dropped {
     RepliesEnd(RequestId),
 }
 
+impl Dropped {
+    /// Whether the log is told of it as an error rather than a warning: a message whose id names
+    /// no kind, which no peer that keeps the protocol sends. A kind this build does not read, and
+    /// an answer nobody waits for, are a peer's right and a warning.
+    pub const fn is_error(&self) -> bool {
+        matches!(self, Self::Undecoded(undecoded) if !undecoded.names_a_kind())
+    }
+}
+
 impl core::fmt::Display for Dropped {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::Undecoded(undecoded) if !undecoded.names_a_kind() => write!(
+                f,
+                "dropped a network message of id {:#04x}, which names no kind, and what followed \
+                 it in its frame, {} bytes in all",
+                undecoded.kind, undecoded.bytes
+            ),
             Self::Undecoded(Undecoded { kind, bytes }) => write!(
                 f,
                 "dropped a network message of kind {kind:#04x}, which this build does not read, \
@@ -140,12 +164,34 @@ mod tests {
         assert_eq!(core::mem::size_of::<DroppedLog>(), 0);
     }
 
-    /// Each drop names what was dropped: the kind and the bytes that went with it, or the request.
+    /// A message whose id names no kind is an error, and nothing else is: a kind the build does
+    /// not read, of each of the seven ids, and an answer nobody waits for are warnings. Turned red
+    /// by a level that reads the kind the wrong way round, or a range of kinds that leaves one out.
+    #[test]
+    fn only_an_id_that_names_no_kind_is_an_error() {
+        for id in 0..0x20u8 {
+            assert_eq!(
+                kind(id).is_error(),
+                !(0x19..=0x1F).contains(&id),
+                "id {id:#04x}"
+            );
+        }
+        assert!(!Dropped::Reply(999).is_error());
+        assert!(!Dropped::RepliesEnd(999).is_error());
+    }
+
+    /// Each drop names what was dropped: the id or the kind and the bytes that went with it, or the
+    /// request.
     #[test]
     fn each_drop_names_what_was_dropped() {
         assert_eq!(
             alloc::format!("{}", kind(0x17)),
-            "dropped a network message of kind 0x17, which this build does not read, and what \
+            "dropped a network message of id 0x17, which names no kind, and what followed it in \
+             its frame, 2 bytes in all"
+        );
+        assert_eq!(
+            alloc::format!("{}", kind(0x1F)),
+            "dropped a network message of kind 0x1f, which this build does not read, and what \
              followed it in its frame, 2 bytes in all"
         );
         assert_eq!(
