@@ -2695,11 +2695,14 @@ pub trait LinkListener<
     }
 
     /// How long, in milliseconds, until the listener is to be asked for a connection whatever
-    /// input comes: when its stack's own next timer falls due (a QUIC endpoint's timers of the
-    /// handshakes under way on its port), `None` for a listener with none. The node bounds its
+    /// input comes: when its stack's own next timer falls due (a QUIC endpoint's or a DTLS port's
+    /// timers of the handshakes under way on its port), `None` for a listener with none. The node bounds its
     /// wait on the port ([`Self::input_wait`]) by it, and the ask that follows runs what came
     /// due.
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(all(
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
     fn step_due_ms(&self) -> Option<u64> {
         None
     }
@@ -2816,7 +2819,10 @@ where
         }
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(all(
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
     fn step_due_ms(&self) -> Option<u64> {
         match self {
             Self::Stack(port) => port.step_due_ms(),
@@ -2868,7 +2874,10 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
         (**self).wake_on_progress(waker);
     }
 
-    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    #[cfg(all(
+        any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
+        not(feature = "session-slot")
+    ))]
     fn step_due_ms(&self) -> Option<u64> {
         (**self).step_due_ms()
     }

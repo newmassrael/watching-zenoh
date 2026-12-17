@@ -1578,9 +1578,22 @@ where
     // asked for at every step until a take finds none. An accept that took a source is followed
     // by another while the wait's find stands, so a source past it is taken as well, and no
     // accept of a udp port leaves work of its own under way
-    // (`LinkListener::accept_may_start_work`).
+    // (`LinkListener::accept_may_start_work`). A socket whose own timer is due now is asked at
+    // the next step as well: no input on the socket wakes its owner for that work, which the
+    // accept's read of the socket runs.
     fn asked_when_ready(&self) -> bool {
+        #[cfg(feature = "dtls")]
+        if self.port.step_due_ms() == Some(0) {
+            return false;
+        }
         !self.port.holds_fresh()
+    }
+
+    // The timer of the socket's own layer (a DTLS port's handshakes under way) bounds the owner's
+    // wait on the port.
+    #[cfg(feature = "dtls")]
+    fn step_due_ms(&self) -> Option<u64> {
+        self.port.step_due_ms()
     }
 }
 
