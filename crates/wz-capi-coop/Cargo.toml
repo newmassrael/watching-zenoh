@@ -209,7 +209,6 @@ default = [
     "thread-names",
     "multicast-beside-unicast",
     "push",
-    "zenoh-session-rules",
 ]
 std = [
     "wz-capi-port/std",
@@ -461,7 +460,8 @@ queryable = [
 local-subscriber = ["wz-session-core/carries-local-subscriber"]
 # The rules of a session that zenoh's follows and zenoh-pico's does not (deploy/wz-config.toml,
 # `zenoh-session-rules`): the engine runs each under its policy. Without the feature each policy is
-# zenoh-pico's rule, a constant of the build.
+# zenoh-pico's rule, a constant of the build. Off by default, as every engine crate's: the crate
+# of a preset that follows them turns it on (`wz-capi-c`, `zenoh`).
 zenoh-session-rules = ["wz-session-core/carries-zenoh-session-rules"]
 # A matching listener declared on a key rather than on an entity's write filter
 # (`wz_capi_port::SessionApi::declare_matching_listener`): it judges through a write filter of its own, so
@@ -1887,8 +1887,11 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-m
 # of moves the delivery plans are read under (`test-doors`), to reach its turn without that many
 # moves. They read the warnings the engine writes (`log`) through the one sink the test binary
 # installs. The stand-in reads each Final the engine writes (`codec-response-final`), so a test of
-# a build that answers no query reads that none came.
+# a build that answers no query reads that none came. The rules of zenoh's session are carried
+# (`carries-zenoh-session-rules`) so that a test selects their every value too, as a library over
+# this engine does only where its preset turns them on.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "carries-zenoh-session-rules",
     "limit-selection",
     "link-end-names",
     "test-doors",

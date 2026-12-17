@@ -162,7 +162,6 @@ default = [
     "local-queryable",
     "interest-future",
     "interest-answer",
-    "zenoh-session-rules",
 ]
 # `local-subscriber`, `local-queryable`, `interest-future`, `interest-answer`
 # (deploy/wz-config.toml): a session of this runtime has the code of each in every build and runs
@@ -175,7 +174,8 @@ local-queryable = ["wz-session-core/carries-local-queryable"]
 interest-future = ["wz-session-core/carries-interest-future"]
 interest-answer = ["wz-session-core/carries-interest-answer"]
 # The rules of a session that zenoh's follows and zenoh-pico's does not (deploy/wz-config.toml):
-# carried as the four above are, each turned on by a policy of its own.
+# carried as the four above are, each turned on by a policy of its own. Off by default, as every
+# shared engine crate's: a preset's own crate turns it on (the facade's `runtime-tokio`).
 zenoh-session-rules = ["wz-session-core/carries-zenoh-session-rules"]
 # R311dz — liveliness-* / declare-{subscriber,queryable} additionally
 # forward to the wz-session-core same-named gate-only feature so the
@@ -2501,6 +2501,9 @@ socket2 = "0.6"
 # cannot recover from. wz-session-core carries this dev-dep for the same reason
 # (its `dissect-serde` round-trip). Inert in the production artifact.
 serde_json = "1"
+# The tests open sessions at zenoh's own values (`fixture_policy`), so the rules of zenoh's session
+# are carried for them, which a build of this crate carries only where its preset turns them on.
+wz-session-core = { path = "../wz-session-core", features = ["carries-zenoh-session-rules"] }
 # R311oa — generate a self-signed cert + key pair for the TLS loopback e2e
 # (tests/tls_e2e.rs): the acceptor's rustls ServerConfig needs a cert chain +
 # private key, and the dialer's ClientConfig must trust that cert (added to a
