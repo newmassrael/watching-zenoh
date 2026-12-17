@@ -72,9 +72,10 @@ lane sockets) answers the head of its queue and takes it off at the let-go, whic
 trait's five implementors as well. Deleted: `OnUnit`, `SessionDatagramLink::lend` and
 `recv_with`, `Asked::ReadOn` and `read_on`, `EventSink::takes_units`.
 
-**The question this reading raises.** The borrow the pulled receive hands back passes the layers
-WW-ROW deletes (the link's cell and its handle, the pump in the read column): built first, it is
-written through them and written again when they go. Folding WW-U into WW-ROW writes it once.
+**Folded into WW-ROW.** The borrow the pulled receive hands back passes the layers WW-ROW deletes
+(the link's cell and its handle, the pump in the read column): built first, it would be written
+through them and written again when they go. WW-U is carried by WW-ROW, whose take of the row's
+record is the pulled receive, and its target is added to WW-ROW's.
 
 ## 5. WW-ROW: the link's row
 
@@ -89,7 +90,7 @@ zenoh-pico places a peer in `_z_new_peer` (566 / 311 / 311), `_z_unicast_transpo
 (616 / 469 / 469) and `_z_transport_peer_unicast_add` (992 / 326 / 326): 2,174 / 1,106 / 1,106 B,
 one record written once. The four rows above are 4,197 / 2,994 / 3,442 B. WW-ROW writes the link's
 record once and deletes the pump's handles, the cell and `FaceSite`'s lend; the session's actions
-(`place_actions`) stay. Target: api -2,000 to -2,700 B, client -1,000 to -1,500 B, peer -1,400 to
--2,000 B, over the peers, read-turn and links families; the register's estimate (-2,500 to
--4,500 B api) is replaced by it. Its steps are written once WW-U's question is answered, on WW-L's
-image.
+(`place_actions`) stay. Target of the row alone: api -2,000 to -2,700 B, client -1,000 to
+-1,500 B, peer -1,400 to -2,000 B, over the peers, read-turn and links families; with WW-U's pulled
+receive folded in, api -2,150 to -2,950 B. The register's first estimate (-2,500 to -4,500 B api)
+is replaced by it. Its steps are written on main's image after WW-L.
