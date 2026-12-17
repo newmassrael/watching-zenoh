@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement l3-K1 step 1 of 2: a face's wait names its own row, and the kept set reads faces and rows from the waits found, holding no list of its own.
+'''
+changes = '''
+- LinkWait.face (of_face, face_row) in the padding the port uses, 24 B unchanged; idle_wait records IdleWait::Input.steady when every face gave an input wait with its row and none waits on room.
+- Deleted old bodies: Owns (QUIET_RUN pairs, RAM leaves with it), KeptWaits own/owns/owns_turned/wrote_owns, OnKept::owns, names, owned_alone, Mark and its writes, serve's owns search.
+- A face row of 255 or more carries no tag and takes the whole pass.
+'''
+verification = '''
+- rc wait 69 passed; capi T quiet 10 and listen 43 passed (three failures are on main without this change); NT-L listen 8; new tests 5 passed; clippy rc two forms, capi five forms rc0; check posix rc0; static, deterministic and size_register rc0.
+- Kind: structural replacement l3-K1, step 1.
+'''
+carry = '''
+- K2: ReadyRun and contains read the found wait's row.
+'''
