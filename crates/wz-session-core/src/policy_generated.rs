@@ -3342,6 +3342,20 @@ impl SessionPolicy {
             Self::select_multicast_link_requires_iface,
             MulticastLinkRequiresIface::STATED,
         )?;
+        pick.select(
+            self,
+            Self::select_join_sn_resolution,
+            JoinSnResolution::STATED,
+        )?;
+        pick.select(self, Self::select_open_initial_sn, OpenInitialSn::STATED)?;
+        pick.select(self, Self::select_link_lease, LinkLease::STATED)?;
+        pick.select(self, Self::select_droppable, Droppable::STATED)?;
+        pick.select(
+            self,
+            Self::select_fragment_first_after_gap,
+            FragmentFirstAfterGap::STATED,
+        )?;
+        pick.select(self, Self::select_stale_sn_chain, StaleSnChain::STATED)?;
         pick.select(self, Self::select_crossing_links, CrossingLinks::STATED)?;
         pick.select(self, Self::select_handshake_cookie, HandshakeCookie::STATED)?;
         pick.select(
@@ -3393,6 +3407,7 @@ impl SessionPolicy {
             GroupTxCoalesce::STATED,
         )?;
         pick.select(self, Self::select_link_admission, LinkAdmission::STATED)?;
+        pick.select(self, Self::select_reply_ext_chain, ReplyExtChain::STATED)?;
         pick.select(
             self,
             Self::select_tls_material_at_link,
@@ -3415,6 +3430,7 @@ impl SessionPolicy {
             RedeclaredKeyAnnounce::STATED,
         )?;
         pick.select(self, Self::select_reply_err_key, ReplyErrKey::STATED)?;
+        pick.select(self, Self::select_reply_err_qos, ReplyErrQos::STATED)?;
         pick.select(
             self,
             Self::select_retraction_naming,
@@ -3429,6 +3445,11 @@ impl SessionPolicy {
             self,
             Self::select_initial_push_interest_id,
             InitialPushInterestId::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_initial_push_remote,
+            InitialPushRemote::STATED,
         )?;
         pick.select(self, Self::select_link_refusal, LinkRefusal::STATED)?;
         pick.select(

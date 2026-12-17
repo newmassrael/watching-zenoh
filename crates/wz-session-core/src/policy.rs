@@ -1257,154 +1257,7 @@ mod tests {
             };
             let mut build = SessionPolicy::defaults();
             build
-                .select_handshake_cookie(value)
-                .expect("inside the domain");
-            build
-                .select_tx_expiry_keeps_session(keeps)
-                .expect("inside the domain");
-            build
-                .select_local_subscriber(own_or_build(original, LocalSubscriber::STATED))
-                .expect("inside the domain");
-            build
-                .select_local_queryable(own_or_build(original, LocalQueryable::STATED))
-                .expect("inside the domain");
-            build
-                .select_scout_wildcard_ask(own_or_build(original, ScoutWildcardAsk::STATED))
-                .expect("inside the domain");
-            build
-                .select_interest_future(own_or_build(original, InterestFuture::STATED))
-                .expect("inside the domain");
-            build
-                .select_interest_answer(own_or_build(original, InterestAnswer::STATED))
-                .expect("inside the domain");
-            build
-                .select_lookup_after_loss(own_or_build(original, LookupAfterLoss::STATED))
-                .expect("inside the domain");
-            build
-                .select_listen_in_background(own_or_build(original, ListenInBackground::STATED))
-                .expect("inside the domain");
-            build
-                .select_accept_pending_close(own_or_build(original, AcceptPendingClose::STATED))
-                .expect("inside the domain");
-            build
-                .select_tls_material_at_link(own_or_build(original, TlsMaterialAtLink::STATED))
-                .expect("inside the domain");
-            build
-                .select_tls_empty_roots_refused(own_or_build(
-                    original,
-                    TlsEmptyRootsRefused::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_link_admission(own_or_build(original, LinkAdmission::STATED))
-                .expect("inside the domain");
-            build
-                .select_concurrent_reads(own_or_build(original, ConcurrentReads::STATED))
-                .expect("inside the domain");
-            build
-                .select_querier_matching_includes(own_or_build(
-                    original,
-                    QuerierMatchingIncludes::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_declare_qos_ext(own_or_build(original, DeclareQosExt::STATED))
-                .expect("inside the domain");
-            build
-                .select_aggregate_filter_match(own_or_build(original, AggregateFilterMatch::STATED))
-                .expect("inside the domain");
-            build
-                .select_held_replies_at_deadline(own_or_build(
-                    original,
-                    HeldRepliesAtDeadline::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_redeclared_key_announce(own_or_build(
-                    original,
-                    RedeclaredKeyAnnounce::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_initial_push_interest_id(own_or_build(
-                    original,
-                    InitialPushInterestId::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_reply_err_key(own_or_build(original, ReplyErrKey::STATED))
-                .expect("inside the domain");
-            build
-                .select_reply_err_qos(own_or_build(original, ReplyErrQos::STATED))
-                .expect("inside the domain");
-            build
-                .select_retraction_naming(own_or_build(original, RetractionNaming::STATED))
-                .expect("inside the domain");
-            build
-                .select_entity_key_declaration(own_or_build(original, EntityKeyDeclaration::STATED))
-                .expect("inside the domain");
-            build
-                .select_link_refusal(own_or_build(original, LinkRefusal::STATED))
-                .expect("inside the domain");
-            build
-                .select_establishment_failure(own_or_build(original, EstablishmentFailure::STATED))
-                .expect("inside the domain");
-            build
-                .select_multicast_link_requires_iface(own_or_build(
-                    original,
-                    MulticastLinkRequiresIface::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_handshake_sieve(own_or_build(original, HandshakeSieve::STATED))
-                .expect("inside the domain");
-            build
-                .select_crossing_links(own_or_build(original, CrossingLinks::STATED))
-                .expect("inside the domain");
-            build
-                .select_group_tx_coalesce(own_or_build(original, GroupTxCoalesce::STATED))
-                .expect("inside the domain");
-            build
-                .select_held_publish_drop(own_or_build(original, HeldPublishDrop::STATED))
-                .expect("inside the domain");
-            build
-                .select_lease_expiry(own_or_build(original, LeaseExpiry::STATED))
-                .expect("inside the domain");
-            build
-                .select_join_sn_resolution(own_or_build(original, JoinSnResolution::STATED))
-                .expect("inside the domain");
-            build
-                .select_open_initial_sn(own_or_build(original, OpenInitialSn::STATED))
-                .expect("inside the domain");
-            build
-                .select_link_lease(own_or_build(original, LinkLease::STATED))
-                .expect("inside the domain");
-            build
-                .select_droppable(own_or_build(original, Droppable::STATED))
-                .expect("inside the domain");
-            build
-                .select_initial_push_remote(own_or_build(original, InitialPushRemote::STATED))
-                .expect("inside the domain");
-            build
-                .select_fragment_first_after_gap(own_or_build(
-                    original,
-                    FragmentFirstAfterGap::STATED,
-                ))
-                .expect("inside the domain");
-            build
-                .select_stale_sn_chain(own_or_build(original, StaleSnChain::STATED))
-                .expect("inside the domain");
-            build
-                .select_reply_ext_chain(own_or_build(original, ReplyExtChain::STATED))
-                .expect("inside the domain");
-            build
-                .select_tcp_keepalive(own_or_build(original, TcpKeepalive::STATED))
-                .expect("inside the domain");
-            build
-                .select_loss_close(own_or_build(original, LossClose::STATED))
-                .expect("inside the domain");
-            build
-                .select_reconnect(own_or_build(original, Reconnect::STATED))
+                .select_original_values(&mut pick)
                 .expect("inside the domain");
             assert_eq!(
                 opened,
@@ -1422,61 +1275,19 @@ mod tests {
                 );
             }
         }
-        // A policy the table gives an original's own value that the snapshot above does not
-        // select would read as `of_original` dropping it.
-        for (policy, original, _) in ORIGINAL_DEFAULTS {
-            assert!(
-                [
-                    "handshake-cookie",
-                    "tx-expiry-keeps-session",
-                    "local-subscriber",
-                    "local-queryable",
-                    "scout-wildcard-ask",
-                    "interest-future",
-                    "interest-answer",
-                    "lookup-after-loss",
-                    "listen-in-background",
-                    "accept-pending-close",
-                    "tls-material-at-link",
-                    "tls-empty-roots-refused",
-                    "link-admission",
-                    "concurrent-reads",
-                    "querier-matching-includes",
-                    "declare-qos-ext",
-                    "aggregate-filter-match",
-                    "held-replies-at-deadline",
-                    "redeclared-key-announce",
-                    "initial-push-interest-id",
-                    "reply-err-key",
-                    "reply-err-qos",
-                    "retraction-naming",
-                    "entity-key-declaration",
-                    "close-tells-peers",
-                    "initial-final-every-peer-link",
-                    "link-refusal",
-                    "establishment-failure",
-                    "multicast-link-requires-iface",
-                    "handshake-sieve",
-                    "crossing-links",
-                    "group-tx-coalesce",
-                    "held-publish-drop",
-                    "lease-expiry",
-                    "join-sn-resolution",
-                    "open-initial-sn",
-                    "link-lease",
-                    "droppable",
-                    "initial-push-remote",
-                    "fragment-first-after-gap",
-                    "stale-sn-chain",
-                    "reply-ext-chain",
-                    "tcp-keepalive",
-                    "loss-close",
-                    "reconnect",
-                ]
-                .contains(policy),
-                "{policy} of {}: an original's value this test does not expect",
-                original.id()
-            );
+    }
+
+    /// The pick of `a_session_of_an_original_opens_at_that_originals_own_values`: each policy at
+    /// [`own_or_build`]'s value, and each one walked named.
+    struct OwnOrBuild {
+        original: Original,
+        walked: std::vec::Vec<&'static str>,
+    }
+
+    impl OriginalPick for OwnOrBuild {
+        fn pick<P: PolicyValue>(&mut self, stated: bool) -> P {
+            self.walked.push(P::POLICY);
+            own_or_build(self.original, stated)
         }
     }
 
