@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Name the three session-core features gate 1k found undecided, own the scout answer's bound address as a stack fact, and land the WebSocket connect step.
+'''
+changes = '''
+- NO_PUBLIC_PATH: carries-connect-holds-endpoint joins the peer-close-final group; carries-tls-psk-at-link and stream-socket-buffers share a row (read by cfg! in private tables only).
+- deploy/fact_owners.json: the stack fact names the field ScoutAnswer.own (the survey socket's bound address, a copy the answering thread reads).
+'''
+verification = '''
+- JSON and gate tables parse; the gates run in the preflight.
+- Kind: defect fix.
+'''
+carry = '''
+- none
+'''
