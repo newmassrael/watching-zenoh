@@ -521,6 +521,15 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
     }
 }
 
+/// A dial's link closed: its session's end is told to the peer (close_notify), which reads it as
+/// its peer closing. A dial whose handshake never finished has none to send.
+impl<S: DatagramSocket, C: ClockSource> Drop for DtlsSocket<S, C> {
+    fn drop(&mut self) {
+        let _turn = self.below.turns.take();
+        self.session.get_mut().close_notify(&self.below);
+    }
+}
+
 // SAFETY: every reach of the session's cells and of the datagram the socket holds is made on a
 // turn, which one thread holds at a time with `host-lock` (`Turns`); the socket below and the clock
 // are reached from any thread as `S` and `C` are, each `Sync`, a socket's failure crosses as its
@@ -886,6 +895,24 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
             .min()
     }
 
+    // The link over `peer` closed: its session's end is told to the peer (close_notify, which a
+    // session whose handshake is under way has none to send) and its place is freed for another.
+    fn forget_peer(&self, peer: SocketAddr) {
+        let _turn = self.below.turns.take();
+        let mut peers = self.peers.borrow_mut();
+        let Some(place) = peers
+            .iter_mut()
+            .find(|place| place.as_ref().is_some_and(|held| held.at == peer))
+        else {
+            return;
+        };
+        if let Some(held) = place.as_mut() {
+            self.below.peer.set(peer);
+            held.session.close_notify(&self.below);
+        }
+        *place = None;
+    }
+
     fn holds_datagram(&self) -> bool {
         let held = {
             let _turn = self.below.turns.take();
@@ -1048,6 +1075,90 @@ mod tests {
         let dial =
             DtlsSocket::begin_dial(client, SERVER, &psk, wall, 60_000).expect("the dial begins");
         (stepped(&port, dial), port, to_client, to_server)
+    }
+
+    /// A dial whose link closes tells the port (close_notify), which reads it as its peer closing
+    /// and frees the peer's place; a dial whose handshake never finished sends nothing as it goes.
+    /// The CONTROL is the session the port holds before. Turned red by a dial that goes without a
+    /// word (`Drop for DtlsSocket`), or a port that keeps a peer that closed (`DtlsPort::take`).
+    #[test]
+    fn a_dial_whose_link_closes_frees_its_place_at_the_port() {
+        let _library = library();
+        let (sealed, port, _to_client, to_server) = meet();
+        assert_eq!(port.sessions(), 1, "CONTROL: the dial's session");
+        let sent = || to_server.datagrams.lock().unwrap().len();
+        let before = sent();
+        drop(sealed);
+        assert_eq!(sent(), before + 1, "the close_notify");
+        let mut buf = [0u8; 2048];
+        assert_eq!(
+            port.try_recv(&mut buf),
+            Ok(None),
+            "no datagram for the reader"
+        );
+        assert_eq!(port.sessions(), 0, "the closed peer's place freed");
+
+        let (client, _server, _to_client, to_server) = pair();
+        let time = client.time.clone();
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time, 3_000).unwrap();
+        assert_eq!(to_server.datagrams.lock().unwrap().len(), 1, "the hello");
+        drop(dial);
+        assert_eq!(
+            to_server.datagrams.lock().unwrap().len(),
+            1,
+            "a handshake under way has no session to end"
+        );
+    }
+
+    /// A port told that the link over a peer closed tells the peer (close_notify), which its dial
+    /// reads as the peer closing, and frees the peer's place; told again, it holds nothing to
+    /// free. The CONTROL is the session the port holds before. Turned red by a port that keeps
+    /// the place, or frees it without a word (`DtlsPort::forget_peer`).
+    #[test]
+    fn a_port_told_a_peers_link_closed_tells_the_peer_and_frees_its_place() {
+        let _library = library();
+        let (sealed, port, to_client, _to_server) = meet();
+        assert_eq!(port.sessions(), 1, "CONTROL: the dial's session");
+        to_client.datagrams.lock().unwrap().clear();
+        port.forget_peer(CLIENT);
+        assert_eq!(port.sessions(), 0, "the peer's place freed");
+        assert_eq!(
+            to_client.datagrams.lock().unwrap().len(),
+            1,
+            "the close_notify"
+        );
+        let mut buf = [0u8; 2048];
+        assert_eq!(sealed.try_recv(&mut buf), Err(DtlsError::Closed));
+        port.forget_peer(CLIENT);
+        assert_eq!(to_client.datagrams.lock().unwrap().len(), 0, "nothing more");
+    }
+
+    /// A hello that carries a cookie the port made longer ago than a cookie lives, on the port's
+    /// clock, begins no session: the port asks for a cookie again. One within that time begins
+    /// the session (the CONTROL). Turned red by cookies whose life is counted in cookies made
+    /// rather than time, or never ends (`cookie_check` in `csrc/wz_tls.c`).
+    #[test]
+    fn a_cookie_older_than_its_life_on_the_ports_clock_begins_no_session() {
+        let _library = library();
+        // The life is the library's default, 60 s (`COOKIE_LIFE_S`).
+        for (waited_s, held) in [(59u64, 1), (61, 0)] {
+            let (client, server, _to_client, _to_server) = pair();
+            let wall = client.time.clone();
+            let port = port(server, wall.clone());
+            let psk = Psk::new(&KEY, b"wz-node").unwrap();
+            let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall.clone(), 600_000).unwrap();
+            let mut buf = [0u8; 2048];
+            assert_eq!(port.try_recv(&mut buf), Ok(None), "the cookie request");
+            wall.0.fetch_add(waited_s * 1_000_000, Ordering::Relaxed);
+            assert_eq!(
+                dial.connected(),
+                Ok(false),
+                "the hello again, with its cookie"
+            );
+            assert_eq!(port.try_recv(&mut buf), Ok(None));
+            assert_eq!(port.sessions(), held, "a cookie {waited_s} s old");
+        }
     }
 
     /// A dial and a port over two datagram sockets finish their handshake, and each datagram one
