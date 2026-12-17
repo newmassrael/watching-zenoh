@@ -406,6 +406,8 @@ pub struct SocketOps {
     #[cfg(feature = "posted-reads")]
     read_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
+    #[cfg(feature = "dtls")]
+    sealed: unsafe fn(&SocketPlace) -> Result<bool, SocketFault>,
     shutdown: unsafe fn(&SocketPlace),
     delivered: unsafe fn(&SocketPlace) -> bool,
     ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
@@ -587,6 +589,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(feature = "posted-reads")]
             read_posted: stream_read_posted::<S>,
             connected: stream_connected::<S>,
+            #[cfg(feature = "dtls")]
+            sealed: no_seal,
             shutdown: stream_shutdown::<S>,
             delivered: stream_delivered::<S>,
             ends: stream_ends::<S>,
@@ -695,6 +699,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(feature = "posted-reads")]
             read_posted: no_read,
             connected: no_connection,
+            #[cfg(feature = "dtls")]
+            sealed: datagram_sealed::<S>,
             shutdown: no_shutdown,
             delivered: no_delivery,
             ends: no_ends,
@@ -805,6 +811,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(feature = "posted-reads")]
         read_posted: line_try_read::<S>,
         connected: no_connection,
+        #[cfg(feature = "dtls")]
+        sealed: no_seal,
         shutdown: no_shutdown,
         delivered: no_delivery,
         ends: no_ends,
@@ -1277,6 +1285,15 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         let connected = self.table().connected;
         // SAFETY: as in `Self::wait_readable`.
         unsafe { connected(self.place_mut()) }
+    }
+
+    /// Whether the socket carries the session's datagrams yet, its own layer's making stepped
+    /// without waiting (`DatagramSocket::sealed`). A stream is made once it is connected, which
+    /// its dial asks (`Self::connected`), so it answers made.
+    #[cfg(feature = "dtls")]
+    pub fn sealed(&self) -> Result<bool, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.table().sealed)(self.place()) }
     }
 
     /// End the stream's sending direction (`StreamSocket::shutdown`).
@@ -1960,6 +1977,14 @@ unsafe fn datagram_recv_posted<S: DatagramSocket>(
     unsafe { socket::<S>(place).recv_posted(buf) }.map_err(datagram_fault::<S>)
 }
 
+#[cfg(feature = "dtls")]
+unsafe fn datagram_sealed<S: DatagramSocket>(place: &SocketPlace) -> Result<bool, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .sealed()
+        .map_err(datagram_fault::<S>)
+}
+
 unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.holds_datagram()
@@ -2047,6 +2072,12 @@ unsafe fn no_posted_read(_: &SocketPlace) -> PostedRead {
 }
 
 unsafe fn no_connection(_: &mut SocketPlace) -> Result<bool, SocketFault> {
+    Ok(true)
+}
+
+// A stream or a line is made by its connection, which carries the link from then on.
+#[cfg(feature = "dtls")]
+unsafe fn no_seal(_: &SocketPlace) -> Result<bool, SocketFault> {
     Ok(true)
 }
 

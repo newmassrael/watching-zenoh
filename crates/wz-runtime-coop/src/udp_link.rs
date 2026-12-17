@@ -346,15 +346,25 @@ pub trait DatagramSocket: Sized {
     /// handshakes under way, each sending its lost flight again once its timer falls due), `None`
     /// for a socket with none. A read that follows runs what came due; the port over the socket
     /// bounds its owner's wait by it (`LinkListener::step_due_ms`). The provided answer is none.
-    #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
+    #[cfg(feature = "dtls")]
     fn step_due_ms(&self) -> Option<u64> {
         None
+    }
+
+    /// Whether the socket carries the session's datagrams yet: a socket whose own layer makes the
+    /// link first (a DTLS dial, whose handshake comes before the session's first message) steps
+    /// that making here without waiting, `Ok(false)` while it is under way and the failure once
+    /// it failed, so its session opens once it answers `Ok(true)`. A socket bound already is
+    /// made from the start, the provided answer.
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, Self::Error> {
+        Ok(true)
     }
 
     /// The link over `peer` that this socket's port handed up is gone: a socket that keeps a
     /// session of each peer (a DTLS port) tells the peer the session's end and frees its place,
     /// so a peer whose link closed holds none. The provided answer keeps nothing to free.
-    #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
+    #[cfg(feature = "dtls")]
     fn forget_peer(&self, peer: SocketAddr) {
         let _ = peer;
     }

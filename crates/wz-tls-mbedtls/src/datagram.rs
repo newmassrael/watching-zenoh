@@ -292,7 +292,7 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
             deadline_ms,
             wait_ms: Cell::new(SERVICE_WAIT_MS),
         };
-        dial.turn()?;
+        dial.turn().map_err(TlsError::link_open)?;
         Ok(dial)
     }
 
@@ -301,7 +301,7 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
     /// the time a dial begun by [`Self::begin_dial`] was given passed. A flight the peer did not
     /// answer is sent again once the session's timer runs out.
     pub fn connected(&self) -> Result<bool, LinkOpenError> {
-        if self.turn()? {
+        if self.turn().map_err(TlsError::link_open)? {
             return Ok(true);
         }
         if self.below.now_ms() >= self.deadline_ms {
@@ -315,7 +315,7 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
     /// step that sent its flight again on its timer reads nothing, so the turn steps again until
     /// the session found the socket holding nothing: a datagram that came meanwhile is read in
     /// this turn, not left for a wait that may not wake for it.
-    fn turn(&self) -> Result<bool, LinkOpenError> {
+    fn turn(&self) -> Result<bool, TlsError> {
         let _turn = self.below.turns.take();
         loop {
             self.below.drained.set(false);
@@ -324,8 +324,20 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
                 Ok(Step::Done(())) => return Ok(true),
                 Ok(Step::Wait(_)) if self.below.drained.get() => return Ok(false),
                 Ok(Step::Wait(_)) => {}
-                Err(error) => return Err(error.link_open()),
+                Err(error) => return Err(error),
             }
+        }
+    }
+
+    /// The failure of a call into the session: the socket's, when the session's transport failed.
+    fn failure(&self, error: TlsError) -> DtlsError<S::Error> {
+        match error {
+            TlsError::Transport => self
+                .below
+                .failed
+                .take()
+                .map_or(DtlsError::Channel(TlsError::Transport), DtlsError::Socket),
+            error => DtlsError::Channel(error),
         }
     }
 
@@ -362,12 +374,7 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
                 Ok(Some(Received::whole(n, self.below.peer.get())))
             }
             Ok(Step::Wait(_)) => Ok(None),
-            Err(TlsError::Transport) => Err(self
-                .below
-                .failed
-                .take()
-                .map_or(DtlsError::Channel(TlsError::Transport), DtlsError::Socket)),
-            Err(error) => Err(DtlsError::Channel(error)),
+            Err(error) => Err(self.failure(error)),
         }
     }
 }
@@ -429,13 +436,23 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
             Ok(Step::Done(_)) => Ok(()),
             // The socket below never answers that it cannot take a datagram now.
             Ok(Step::Wait(_)) => Err(DtlsError::Channel(TlsError::State)),
-            Err(TlsError::Transport) => Err(self
-                .below
-                .failed
-                .take()
-                .map_or(DtlsError::Channel(TlsError::Transport), DtlsError::Socket)),
-            Err(error) => Err(DtlsError::Channel(error)),
+            Err(error) => Err(self.failure(error)),
         }
+    }
+
+    // A handshake stepped as `Self::connected` steps it, but given up only by the session's own
+    // bound on its link's opening, which the link's owner keeps.
+    fn sealed(&self) -> Result<bool, Self::Error> {
+        self.turn().map_err(|error| self.failure(error))
+    }
+
+    // A handshake under way sends its lost flight again once its timer falls due, and a dial's is
+    // given up at the time it was given, neither of which a datagram wakes the owner for. The
+    // library cancels its timer once the handshake is done, and the socket names none after.
+    fn step_due_ms(&self) -> Option<u64> {
+        let _turn = self.below.turns.take();
+        let timer = self.session.borrow_mut().timer_ms(&self.below)?;
+        Some(timer.min(self.deadline_ms.saturating_sub(self.below.now_ms())))
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -526,23 +543,13 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         S::resolve(name, found)
     }
 
-    // The engine's seams of a stack that keeps timers of its own are the heap profile's, as the
-    // link this socket is under is.
+    // What another thread waits on is the heap profile's alone, as the link this socket is
+    // under is.
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = S::Waits;
 
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             self.below.socket.input_wait()
-        }
-
-        // A handshake under way sends its lost flight again once its timer falls due, and a
-        // dial's is given up at the time it was given, neither of which a datagram wakes the
-        // owner for. The library cancels its timer once the handshake is done, and the socket
-        // names none after.
-        fn step_due_ms(&self) -> Option<u64> {
-            let _turn = self.below.turns.take();
-            let timer = self.session.borrow_mut().timer_ms(&self.below)?;
-            Some(timer.min(self.deadline_ms.saturating_sub(self.below.now_ms())))
         }
     }
 }
@@ -981,39 +988,40 @@ where
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             self.memory.below.socket.input_wait()
         }
+    }
 
-        // A handshake under way sends its lost flight again once its timer falls due, which no
-        // datagram on the socket wakes the owner for: the earliest of those timers, which the read
-        // that follows runs (`Self::step_due`).
-        fn step_due_ms(&self) -> Option<u64> {
-            let _turn = self.memory.below.turns.take();
-            self.memory.peers
-                .borrow_mut()
-                .iter_mut()
-                .flatten()
-                .filter(|peer| !peer.open)
-                .filter_map(|peer| peer.session.timer_ms(&self.memory.below))
-                .min()
-        }
+    // A handshake under way sends its lost flight again once its timer falls due, which no
+    // datagram on the socket wakes the owner for: the earliest of those timers, which the read
+    // that follows runs (`Self::step_due`).
+    fn step_due_ms(&self) -> Option<u64> {
+        let _turn = self.memory.below.turns.take();
+        self.memory
+            .peers
+            .borrow_mut()
+            .iter_mut()
+            .flatten()
+            .filter(|peer| !peer.open)
+            .filter_map(|peer| peer.session.timer_ms(&self.memory.below))
+            .min()
+    }
 
-        // The link over `peer` closed: its session's end is told to the peer (close_notify, which
-        // a session whose handshake is under way has none to send) and its place is freed for
-        // another.
-        fn forget_peer(&self, peer: SocketAddr) {
-            let _turn = self.memory.below.turns.take();
-            let mut peers = self.memory.peers.borrow_mut();
-            let Some(place) = peers
-                .iter_mut()
-                .find(|place| place.as_ref().is_some_and(|held| held.at == peer))
-            else {
-                return;
-            };
-            if let Some(held) = place.as_mut() {
-                self.memory.below.peer.set(peer);
-                held.session.close_notify(&self.memory.below);
-            }
-            *place = None;
+    // The link over `peer` closed: its session's end is told to the peer (close_notify, which
+    // a session whose handshake is under way has none to send) and its place is freed for
+    // another.
+    fn forget_peer(&self, peer: SocketAddr) {
+        let _turn = self.memory.below.turns.take();
+        let mut peers = self.memory.peers.borrow_mut();
+        let Some(place) = peers
+            .iter_mut()
+            .find(|place| place.as_ref().is_some_and(|held| held.at == peer))
+        else {
+            return;
+        };
+        if let Some(held) = place.as_mut() {
+            self.memory.below.peer.set(peer);
+            held.session.close_notify(&self.memory.below);
         }
+        *place = None;
     }
 }
 
@@ -1381,6 +1389,32 @@ mod tests {
         assert_eq!(hellos(), 2, "the hello again once the timer fell due");
         time.0.fetch_add(2_000_000, Ordering::Relaxed);
         assert_eq!(dial.connected(), Err(LinkOpenError::Refused));
+    }
+
+    /// A dial says it carries the session's datagrams once its handshake is done and not before,
+    /// and past the time it was given it is still under way: the session's bound on its link's
+    /// opening gives it up, not the socket. Turned red by `sealed` left as provided, sealed from
+    /// the start, or by one that refuses at the dial's own time (`DatagramSocket::sealed`).
+    #[test]
+    fn a_dial_is_sealed_once_its_handshake_is_done() {
+        let _library = library();
+        let (client, server, _to_client, _to_server) = pair();
+        let time = client.time.clone();
+        let port = port(server, time.clone());
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time.clone(), 300).unwrap();
+        assert_eq!(dial.sealed(), Ok(false), "the hello sent, nothing answered");
+        time.0.fetch_add(1_000_000, Ordering::Relaxed);
+        assert_eq!(dial.sealed(), Ok(false), "past the dial's own time");
+        let mut buf = [0u8; 2048];
+        let mut turns = 0;
+        while dial.sealed() != Ok(true) {
+            assert_eq!(port.try_recv(&mut buf), Ok(None), "a handshake's records");
+            turns += 1;
+            assert!(turns < 64, "the handshake is done within a few turns");
+        }
+        assert_eq!(dial.sealed(), Ok(true), "and stays so");
+        assert_eq!(dial.step_due_ms(), None, "with no timer of its own");
     }
 
     type Port = DtlsPort<Mem, Ticks, 2, Box<PortMemory<Mem, Ticks, 2>>>;

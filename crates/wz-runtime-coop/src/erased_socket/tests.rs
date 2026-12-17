@@ -171,6 +171,16 @@ impl DatagramSocket for Port {
             None => Err(Broken),
         }
     }
+
+    // Under way while its mark is even, made while it is odd, and failed at 0.
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, Broken> {
+        self.journal.borrow_mut().push((self.name, "sealed"));
+        match self.mark {
+            0 => Err(Broken),
+            mark => Ok(mark % 2 == 1),
+        }
+    }
 }
 
 fn port(name: &'static str, mark: u8, journal: &Journal, drops: &Rc<Cell<u32>>) -> Port {
@@ -261,6 +271,29 @@ fn each_call_reaches_the_socket_it_was_made_for() {
             ("p", "try_recv"),
             ("p", "wait_readable"),
         ]
+    );
+}
+
+/// A datagram socket is asked whether it carries the session's datagrams yet, its answer and its
+/// failure handed on as its own, and a stream answers made without a call of its socket. Turned
+/// red by a table that answers for the datagram socket without asking it (`no_seal` in
+/// `DatagramTable::OPS`), or that asks a stream's socket.
+#[cfg(feature = "dtls")]
+#[test]
+fn a_datagram_socket_says_whether_it_is_sealed_and_a_stream_is_made() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let under_way = ErasedSocket::<Place>::datagram(port("u", 2, &journal, &drops));
+    let made = ErasedSocket::<Place>::datagram(port("m", 3, &journal, &drops));
+    let failed = ErasedSocket::<Place>::datagram(port("f", 0, &journal, &drops));
+    let stream = ErasedSocket::<Place>::stream(Probe::new("s", 4, &journal, &drops));
+    assert_eq!(under_way.sealed(), Ok(false));
+    assert_eq!(made.sealed(), Ok(true));
+    assert!(failed.sealed().is_err());
+    assert_eq!(stream.sealed(), Ok(true));
+    assert_eq!(
+        *journal.borrow(),
+        [("u", "sealed"), ("m", "sealed"), ("f", "sealed")]
     );
 }
 
