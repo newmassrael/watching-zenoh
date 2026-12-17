@@ -1078,7 +1078,7 @@
               "x-zext-wire": "visible"
             },
             "congestion-control-check": {
-              "description": "What a door does with a congestion control its options state that zenoh-pico's enum does not name.",
+              "description": "What a function does with a congestion control its options state that zenoh-pico's enum does not name.",
               "enum": [
                 "off",
                 "on"
