@@ -294,7 +294,10 @@ always = ["threads", "entropy"]
 #
 # A key a row leaves out is NOT ASSESSED, never guessed: `os_provides` (what the operating system
 # gives, from the facility vocabulary of `wz_config.py`) and `system_assumed` (the libraries the
-# row assumes a device has, which a measured build of the platform gives). The entry of the
+# row assumes a device has, which a measured build of the platform gives). `loader`, stated with
+# `system_assumed`, is the dynamic loader by the path an executable built for the platform names as its
+# interpreter (PT_INTERP), read from a build of one: `--verify` holds a package's executables to it, and
+# the entry's selftest holds it to the committed record of a real build. The entry of the
 # contract refuses a platform it has no such statement for, and `--check` lists them. `lane` is the
 # strongest lane that is green for the platform, `none` until a lane exists and has passed; it is
 # changed in the commit that lands the lane. `support` says in words why a lane is `none`:
@@ -329,6 +332,7 @@ libc_floor = "2.35"
 # Read from the standard C library's interface, NOT run on a board.
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-aarch64.so.1"]
+loader = "/lib/ld-linux-aarch64.so.1"
 # The C++ runtime is in a Yocto image only when one of its packages needs it, so it is bundled from
 # the SDK's sysroot, never assumed. `--sdk-bundle-check` read it from the glibc 2.35 SDK: it needs
 # libm.so.6, libc.so.6 and libgcc_s.so.1, all assumed.
@@ -351,6 +355,7 @@ sdk_kind = "android-ndk"
 # lock, which no wz build takes.
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libdl.so", "libm.so", "libc.so"]
+loader = "/system/bin/linker64"
 # The NDK's C++ runtime: an app that links it carries the file (the NDK's own rule), so it is
 # bundled and never assumed. `--sdk-bundle-check` read it from NDK 30: SONAME libc++_shared.so,
 # needing libc.so, libm.so and libdl.so.
@@ -376,6 +381,7 @@ sdk_kind = "qnx-sdp"
 # Unsupported (see the help).
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libsocket.so.4", "libgcc_s.so.1", "libc.so.5", "libm.so.3"]
+loader = "/usr/lib/ldqnx-64.so.2"
 # The SDP's C++ runtime and the message catalog it needs: a board of this stack was measured without
 # each, so they are bundled, never assumed. `--sdk-bundle-check` read them from the QNX 7.1 SDP:
 # libc++.so.1 (aarch64le/usr/lib) needs libcatalog.so.1, libc.so.5, libm.so.3 and libgcc_s.so.1.
@@ -397,6 +403,7 @@ sdk_kind = "qnx-sdp"
 # the same set as the io-sock row (IP_ADD_MEMBERSHIP and getifaddrs are declared in usr/include).
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libsocket.so.3", "libgcc_s.so.1", "libc.so.5", "libm.so.3"]
+loader = "/usr/lib/ldqnx-64.so.2"
 # The SDP's C++ runtime and the message catalog it needs, as for the io-sock row: an image carries
 # them only when its integrator chose to. Read from the same SDP by `--sdk-bundle-check`.
 bundle_from_sdk = ["libc++.so.1", "libcatalog.so.1"]
@@ -416,13 +423,15 @@ lane = "none"
 support = "built"
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"]
+loader = "/lib64/ld-linux-x86-64.so.2"
 help = "The x86_64 Linux host the workspace is built and tested on; the one platform the entry has run on."
 
 # The 32-bit width of the same Linux: the pico C library and the crates it links are built and
 # tested for this triple on the 64-bit host, which runs it natively (Layer C1p32). The kernel and
 # the C library are the host row's, so it provides what that row does; `system_assumed` is the
-# host row's set with the i386 dynamic loader in place of the x86_64 one, which only an executable
-# names (its PT_INTERP), so a package of libraries alone leaves it not measured. The SDK is the
+# host row's set with the i386 dynamic loader in place of the x86_64 one. Its `loader` is the path the
+# host's GCC links an executable of that width to start by (`gcc -dumpspecs`): only an executable names
+# one, so a package of libraries alone leaves it not measured. The SDK is the
 # host's own GCC at that width (`CC_i686_unknown_linux_gnu="cc -m32"`, the multilib packages).
 [[platform]]
 id = "linux-x86-glibc"
@@ -435,6 +444,7 @@ support = "built"
 sdk_kind = "gcc-multilib"
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux.so.2"]
+loader = "/lib/ld-linux.so.2"
 help = "Linux on 32-bit x86 with glibc. Layer C1p32 builds the pico C library and the crates it links for it and runs their tests on the x86_64 host; the entry has not packaged for it."
 
 # The platform the pico C library ships on as a DLL (scripts/lib/pico_windows_package.py builds and

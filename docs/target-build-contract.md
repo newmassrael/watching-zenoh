@@ -105,7 +105,8 @@ system, libc and triple within it): `id`, `triple`, `os`, `libc` (`glibc`, `bion
 `nto`), `network_stack` (QNX only), `std` (`prebuilt`, or `build-std` for a tier-3
 triple), the SDK variables beyond those the triple gives (`toolchain_env_extra`), the
 facilities the operating system provides (`os_provides`, T9), the system libraries the
-row ASSUMES a device has (`system_assumed`, see T5), the oldest C library a device runs
+row ASSUMES a device has (`system_assumed`, see T5), the dynamic loader stated with them
+(`loader`: the path an executable of the platform names as its interpreter), the oldest C library a device runs
 (`libc_floor`: a glibc release, or bionic's API level; left out where it is not known) and the
 lane that grades it. The floor decides what needs a newer loader: a C library packs its
 relative relocations (DT_RELR) only where the floor's loader reads them (glibc 2.36) and a probe
@@ -148,7 +149,10 @@ one statement checked against itself.
 Every NEEDED is either `system` (named in the platform row's `system_assumed`) or
 `bundled` (a file in the output directory, listed with its own measurements, and the
 NEEDED entry names that artifact). An artifact that needs anything else makes the
-entry fail naming the library. A `system` entry carries its full SONAME, never a
+entry fail naming the library. An executable's interpreter (PT_INTERP) must be the row's
+`loader`, path and all: each system names its loader in its own way (`linker64` on Android,
+`ldqnx-64.so.2` on QNX), so the row states it and no name is guessed from; a package with
+no executable leaves it not measured, which `--verify` says. A `system` entry carries its full SONAME, never a
 family name. The row's list is an assumption about a kind of device, not a fact
 about a device: the same io-sock stack has been measured with and without
 `libc++.so.1` and `libcatalog.so.1` on two boards. The manifest therefore states the
@@ -623,8 +627,9 @@ header again, requires `zenoh-pico.h`, `config.h` and `zext.h` of a pico library
 and renders the config.h again from the manifest (the library's `features`, the profile's
 `limits` or those of its ABI's original configuration): a config.h that is not its build's
 is a finding even where its entry was measured again. A manifest written before `headers`
-lacks the key and keeps its shape; a pico library in it is a finding of `--verify`. Nothing
-here was run on a device.
+lacks the key and keeps its shape, and is valid where it holds no pico library; a pico
+library in it is a finding of `--verify`, and of `--check-fixtures` in a measured record.
+Nothing here was run on a device.
 
 ## 5. Steps
 
@@ -768,8 +773,9 @@ the owner approves each use; steps 5 and 6 begin there.
    selftest on every push, remakes the synthetic corpus byte for byte and judges every case
    as indexed, so a schema change, or a change of the declaration a manifest reads, is a
    visible diff (`--write-fixtures` writes it again; `--record-measured DIR` records a
-   verified package). A measured manifest is read for its shape and values only: its
-   artifacts are megabytes and change with every commit.
+   verified package). A measured manifest is read for what it shows alone (its shape, its
+   values, the headers its artifacts need and the loader its executables name, by the
+   functions `--verify` asks): its artifacts are megabytes and change with every commit.
 
 ## 5a. What a consumer's placing path supports, and what wz owes (owner's directive)
 

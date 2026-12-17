@@ -245,7 +245,13 @@ One name for every file is not possible: the compiler's source map knows a file 
 to, and with one name a crate's modules were read as one file (typenum failed to compile, 108
 errors, on the first pinned run). The toolchain's own library sources stay named under `_rustc`
 (`library/core/src/...`, the toolchain's public names), since the pinned toolchain has no
-`rust-src` to list them file by file; the check of 3.4 reads them as public.
+`rust-src` to list them file by file; the check of 3.4 reads them as public. A platform with no
+prebuilt standard library compiles it from `rust-src` in the sysroot of the toolchain its caller
+puts first (`wz_package.py` `builds_std`, the QNX rows). In that build the directory
+`<sysroot>/lib/rustlib/src/rust`, the tree the toolchain's own build names `/rustc/<commit>`, is what
+`_rustc` stands for, so the sources keep the same public names; the virtual root, which no file of
+such a build is under, takes `_rustc2`. No other build's list names the directory, so its list, and
+the flag named by the list's digest, are what they were.
 
 The list is a few thousand flags (734 source files in the wz crates of the graph, 126 generated,
 the SCE runtime and the registry packages), past what one environment variable carries on Linux
@@ -311,6 +317,12 @@ UTF-16LE and refuses:
   spellings (`cargo metadata`), except the library's own name, plus the names of a file the caller
   passes (a product lists its own);
 - in an ELF, a `.symtab` section or a debug section;
+- in an ELF, a strong symbol it leaves undefined that no library it needs defines: a program that
+  links the library would have to. The file says which library's version of a symbol it binds, except
+  on a platform whose C library gives its symbols no versions (QNX's, `wz_package.py`
+  `UNVERSIONED_LIBC`); there the symbol is looked for among what each library the file needs exports,
+  read from the SDK's own files. Where one of those cannot be read, a symbol none of the others exports
+  is printed as `NOT MEASURED`, not passed;
 - the compiler's message for a value of a type that has none (`attempted to instantiate
   uninhabited type`), which an unoptimised build keeps where its code declares such a value made,
   naming the type by its crate's path: no type that has no value (a placeholder for a datagram
