@@ -1124,7 +1124,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "link-takeover",
         "WZ_POLICY_LINK_TAKEOVER",
-        &["keep-held", "retire-held"],
+        &["keep-held", "package"],
         "keep-held",
     ),
     (

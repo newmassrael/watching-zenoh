@@ -34,6 +34,9 @@
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+/// What a session hands its package and takes back when a link taken off a port may take the
+/// place of one held to its node.
+pub use wz_package_face::{HeldLink, TakesOver};
 use wz_package_face::{Package, Zid};
 #[cfg(feature = "alloc")]
 use wz_runtime_core::Runtime;
@@ -45,7 +48,7 @@ use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
 use crate::limit_binding::Quota;
 #[cfg(feature = "alloc")]
 use crate::limits::SessionLimits;
-use crate::policy::LinkTieOrder;
+use crate::policy::{LinkTakeover, LinkTieOrder};
 
 mod generated {
     // Emitted by the xtask (`regen_statecharts_and_pools`) into one directory, so each unit names
@@ -89,6 +92,30 @@ pub use generated::second_link::SecondLink;
 /// spell no zid.
 fn zid_bytes(zid: &[u8]) -> [u8; CREDENTIAL_ZID_BYTES] {
     zid_from_wire(zid).unwrap_or([0; CREDENTIAL_ZID_BYTES])
+}
+
+/// The held link to the node `zid`, read in the sixteen-byte form every spelling of it shares,
+/// which the session `dialled` or took off a port, its handshake done where `established`: what a
+/// session hands its package's [`TakesOver`].
+pub fn held_link(zid: &[u8], dialled: bool, established: bool) -> HeldLink {
+    HeldLink::new(Zid::new(zid_bytes(zid)), dialled, established)
+}
+
+/// What answers, under `takeover`, whether a link taken off a port takes the place of a link held
+/// to its node in this build, whose package is the slot's ([`takeover_by`]).
+pub fn takeover(takeover: LinkTakeover) -> Option<TakesOver> {
+    takeover_by::<wz_package_slot::Selected>(takeover)
+}
+
+/// What answers, under `takeover`, whether a link taken off a port takes the place of a link held
+/// to its node in a build that links the package `P`: `P` under `package`, and nothing under
+/// `keep-held`, which takes no held link's place. A build whose domain holds `package` links a
+/// package that answers.
+pub fn takeover_by<P: Package>(takeover: LinkTakeover) -> Option<TakesOver> {
+    match takeover {
+        LinkTakeover::KeepHeld => None,
+        LinkTakeover::Package => P::TAKES_OVER,
+    }
 }
 
 /// The ranks of a node's own zid and of a remote's, each in the two halves the SCE documents
@@ -542,8 +569,8 @@ fn rival_says(
 /// established from then on. The initiator's reservation (at the InitAck) is a claim that the
 /// rival acceptor of the same node respects, and it is established at [`LinkBook::confirm`].
 ///
-/// A node whose `link-takeover` is `retire-held` admits a link taken off a port over the
-/// established links taken off a port from its node, and supersedes them
+/// A node whose `link-takeover` is `package` admits a link taken off a port over the links it
+/// holds to its node that its package answers it takes the place of, and supersedes them
 /// (`LinkBook::take_over_links`, in a build that carries the capability): the node opened a new
 /// session, its end of the held one gone with no word that reached this one.
 ///
@@ -582,10 +609,11 @@ pub struct LinkBook {
     /// off, only the dial role's link is asked about, and refused by an established link to its
     /// node alone ([`Self::judge_links`]).
     judges: bool,
-    /// Whether a link taken off a port takes the place of the established ones taken from the
-    /// same node, the node's `link-takeover` policy `retire-held` ([`Self::take_over_links`]).
+    /// Whether a link taken off a port takes the place of each link held to the same node: the
+    /// answer of the node's package where its `link-takeover` is `package`, else none
+    /// ([`Self::take_over_links`]).
     #[cfg(feature = "carries-link-takeover")]
-    takes_over: bool,
+    takes_over: Option<TakesOver>,
 }
 
 #[cfg(feature = "alloc")]
@@ -619,7 +647,7 @@ impl LinkBook {
             links: Vec::new(),
             judges: true,
             #[cfg(feature = "carries-link-takeover")]
-            takes_over: false,
+            takes_over: None,
         }
     }
 
@@ -631,13 +659,14 @@ impl LinkBook {
         self.judges = judges;
     }
 
-    /// Have a link taken off a port take the place of the established links taken off a port from
-    /// the same node where `takes_over`, the node's `link-takeover` `retire-held`: where the
-    /// table judges every link, those are no rivals of it, and are superseded once it is admitted
-    /// ([`Self::reserve`]), their faces ended by the engine as the new link comes up. A table
-    /// takes nothing over until told.
+    /// Have a link taken off a port take the place of each link held to the same node that
+    /// `takes_over` answers it does, the node's `link-takeover` ([`takeover`]): where the table
+    /// judges every link, those are no rivals of it, and are superseded once it is admitted
+    /// ([`Self::reserve`]), their faces ended by the engine as the new link comes up. A link the
+    /// multilink extension joins to the new one is not asked of. A table takes nothing over until
+    /// told.
     #[cfg(feature = "carries-link-takeover")]
-    pub fn take_over_links(&mut self, takes_over: bool) {
+    pub fn take_over_links(&mut self, takes_over: Option<TakesOver>) {
         self.takes_over = takes_over;
     }
 
@@ -720,18 +749,23 @@ impl LinkBook {
             let ranks = Ranks::of(self.order, &self.local_zid, remote_zid);
             let says = |rival: &LinkRow| rival_says(ranks, rival, token, way, &key);
             // A link taken off a port, where the node takes over, is no rival's to refuse of the
-            // established links taken off a port from its node: it takes their place.
+            // links to its node the package answers it takes the place of.
             #[cfg(feature = "carries-link-takeover")]
-            let takes_over = self.takes_over && !dialled;
+            let takes_over = self.takes_over.filter(|_| !dialled);
             #[cfg(not(feature = "carries-link-takeover"))]
-            let takes_over = false;
+            let takes_over: Option<TakesOver> = None;
             let taken_over = |rival: &LinkRow| {
-                takes_over
-                    && rival.token != token
-                    && !rival.dialled
+                rival.token != token
                     && rival.zid.as_ref() == Some(&key)
-                    && rival.state == LinkState::Established
+                    && rival.state != LinkState::Superseded
                     && !(way.1 && joins(rival))
+                    && takes_over.is_some_and(|takes_over| {
+                        takes_over(held_link(
+                            remote_zid,
+                            rival.dialled,
+                            rival.state == LinkState::Established,
+                        ))
+                    })
             };
             // Every rival is read before any is superseded: a link that is refused changes
             // nothing.
@@ -863,11 +897,11 @@ impl<R: Runtime> LinkRegistry<R> {
         self
     }
 
-    /// The admission with a link taken off a port taking the place of the established links taken
-    /// off a port from the same node where `takes_over`, the node's `link-takeover`
-    /// `retire-held` ([`LinkBook::take_over_links`]).
+    /// The admission with a link taken off a port taking the place of each link held to the same
+    /// node that `takes_over` answers it does, the node's `link-takeover`
+    /// ([`LinkBook::take_over_links`]).
     #[cfg(feature = "carries-link-takeover")]
-    pub fn taking_over(self, takes_over: bool) -> Self {
+    pub fn taking_over(self, takes_over: Option<TakesOver>) -> Self {
         R::with_mutex_mut(&self.book, |book| book.take_over_links(takes_over));
         self
     }
@@ -1171,12 +1205,31 @@ mod book_tests {
         }
     }
 
-    /// Where the table takes over, a link taken off a port is admitted over the established one
-    /// taken off a port from its node, which is superseded. Refused as before, superseding
-    /// nothing: a new link this node dialled; a new link taken off a port where the node holds an
-    /// established link it dialled beside the one taken; and, the CONTROL, every new link of a
-    /// table that takes nothing over. Turned red by a reserve that reads no takeover, or that
-    /// supersedes a link before another refuses the new one.
+    /// What retire-held was: the held link taken off a port and established is taken over.
+    fn retire_held(held: HeldLink) -> bool {
+        !held.dialled() && held.established()
+    }
+
+    /// Takes the place of every link held to the node.
+    #[cfg(feature = "carries-link-takeover")]
+    fn every_held(_: HeldLink) -> bool {
+        true
+    }
+
+    /// Takes the place of a link to any node but `HIGH`.
+    #[cfg(feature = "carries-link-takeover")]
+    fn not_high(held: HeldLink) -> bool {
+        *held.zid() != Zid::new(zid_bytes(&HIGH))
+    }
+
+    /// Where the table takes over, a link taken off a port is admitted over each link held to its
+    /// node that the package answers it takes the place of, which is superseded, the package handed
+    /// the held link as it is. Refused as before, superseding nothing: a new link this node dialled,
+    /// whatever the package answers; a new link taken off a port where the node holds an
+    /// established link it dialled that the package leaves; and, the CONTROLs, every new link of a
+    /// table that takes nothing over, or whose package answers no link to the node. Turned red by a
+    /// reserve that reads no takeover, one that hands the package another node's zid or another
+    /// link's way, or one that supersedes a link before another refuses the new one.
     #[cfg(feature = "carries-link-takeover")]
     #[test]
     fn taking_over_a_link_taken_off_a_port_supersedes_the_one_its_node_held() {
@@ -1186,7 +1239,13 @@ mod book_tests {
                 .find(|link| link.token == token)
                 .map(|link| link.state)
         };
-        for takes_over in [true, false] {
+        let retire: TakesOver = retire_held;
+        let none_here: TakesOver = not_high;
+        for (takes_over, retires) in [
+            (Some(retire), true),
+            (None, false),
+            (Some(none_here), false),
+        ] {
             let mut node = book(&LOW);
             node.take_over_links(takes_over);
             let held = node.open(false);
@@ -1194,10 +1253,11 @@ mod book_tests {
             let dialled = node.open(true);
             assert!(
                 !node.reserve(dialled, &HIGH),
-                "taking over {takes_over}: a link this node dialled takes nothing over"
+                "taking over {}: a link this node dialled takes nothing over",
+                takes_over.is_some()
             );
             let new = node.open(false);
-            let want = if takes_over {
+            let want = if retires {
                 (
                     true,
                     Some(LinkState::Superseded),
@@ -1217,26 +1277,81 @@ mod book_tests {
                     state(&node, new)
                 ),
                 want,
-                "taking over {takes_over}: a link taken off a port after the held one"
+                "taking over {}: a link taken off a port after the held one",
+                takes_over.is_some()
             );
         }
         // A node that holds an established link it dialled beside the one it took, as one whose
-        // admission judged neither: the dialled one refuses the new link, which supersedes nothing.
-        let mut node = book(&LOW);
-        node.take_over_links(true);
-        let held = node.open(false);
-        assert!(node.reserve(held, &HIGH));
-        node.judge_links(false);
-        let mine = node.open(true);
-        assert!(node.reserve(mine, &HIGH));
-        assert!(node.confirm(mine));
-        node.judge_links(true);
-        let new = node.open(false);
+        // admission judged neither: where the package leaves the dialled one, it refuses the new
+        // link, which supersedes nothing; where the package takes every link's place, both go.
+        let all: TakesOver = every_held;
+        for (takes_over, want) in [
+            (
+                retire,
+                (
+                    false,
+                    Some(LinkState::Established),
+                    Some(LinkState::Established),
+                ),
+            ),
+            (
+                all,
+                (
+                    true,
+                    Some(LinkState::Superseded),
+                    Some(LinkState::Superseded),
+                ),
+            ),
+        ] {
+            let mut node = book(&LOW);
+            node.take_over_links(Some(takes_over));
+            let held = node.open(false);
+            assert!(node.reserve(held, &HIGH));
+            node.judge_links(false);
+            let mine = node.open(true);
+            assert!(node.reserve(mine, &HIGH));
+            assert!(node.confirm(mine));
+            node.judge_links(true);
+            let new = node.open(false);
+            assert_eq!(
+                (
+                    node.reserve(new, &HIGH),
+                    state(&node, held),
+                    state(&node, mine)
+                ),
+                want,
+                "an established link this node dialled stands as the package answers"
+            );
+        }
+    }
+
+    /// The package answers under `package` alone, and a package that states no answer takes no
+    /// link's place. Turned red by `takeover_by` that reads the package under `keep-held`.
+    #[test]
+    fn a_link_takes_a_held_ones_place_only_as_the_package_answers() {
+        struct Retires;
+        impl Package for Retires {
+            const FACE_MAJOR: u16 = wz_package_face::MAJOR;
+            const FACE_REVISION: u32 = wz_package_face::REVISION;
+            const TAKES_OVER: Option<TakesOver> = Some(retire_held);
+        }
+        struct Stamp;
+        impl Package for Stamp {
+            const FACE_MAJOR: u16 = wz_package_face::MAJOR;
+            const FACE_REVISION: u32 = wz_package_face::REVISION;
+        }
+        let held = held_link(&[0x02], false, true);
         assert_eq!(
-            (node.reserve(new, &HIGH), state(&node, held)),
-            (false, Some(LinkState::Established)),
-            "an established link this node dialled refuses the new one first"
+            *held.zid(),
+            Zid::new(zid_bytes(&HIGH)),
+            "every spelling alike"
         );
+        let mine = held_link(&HIGH, true, true);
+        let answers = takeover_by::<Retires>(LinkTakeover::Package);
+        assert!(answers.is_some_and(|takes_over| takes_over(held) && !takes_over(mine)));
+        assert!(takeover_by::<Retires>(LinkTakeover::KeepHeld).is_none());
+        assert!(takeover_by::<Stamp>(LinkTakeover::Package).is_none());
+        assert!(takeover_by::<Stamp>(LinkTakeover::KeepHeld).is_none());
     }
 
     #[test]

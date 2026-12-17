@@ -1414,18 +1414,20 @@ impl Default for LossClose {
 /// `keep-held`, as zenoh-pico, zenoh-c and zenoh, leaves the held link standing until its
 /// lease ends it: the new link is a face of its own beside it, as zenoh-pico's peer keeps
 /// each link, or is refused as link-admission says, as zenoh refuses an inbound link past
-/// its one with MAX_LINKS. `retire-held` has the new link take the node's place once its
-/// handshake is done: each held link goes, its face and what it declared with it, and the
-/// new link is kept, before the held link's lease could end it. Nothing more is written on
-/// the held link, so no Close of it reaches whatever answers at the held link's address
-/// now. Under link-admission on, the admission supersedes the held links in place of
-/// refusing the new one. A link this session dialled to the node is no link to take over:
-/// two that went opposite ways are judged by link-admission and crossing-links as before. A
-/// node that dials one listener over two endpoints with no admission of its own would have
-/// each link take the other's place; a wz node's dial role yields to a link that holds its
-/// node. A behaviour of the cooperative engine, which the pico ABI runs on: the tokio
-/// engine keeps the held link whatever is named. A build without the link-takeover
-/// capability has only keep-held.
+/// its one with MAX_LINKS. `package` asks the package's crate the build links whether the
+/// new link takes the node's place (CONFIG_WZ_PACKAGE_SLOT, the item TAKES_OVER); where it
+/// answers so, once the new link's handshake is done each held link goes, its face and what
+/// it declared with it, and the new link is kept, before the held link's lease could end
+/// it. The act is wz's and the decision the package's. Nothing more is written on the held
+/// link, so no Close of it reaches whatever answers at the held link's address now. Under
+/// link-admission on, the admission supersedes the held links in place of refusing the new
+/// one. A link this session dialled to the node is no link to take over: two that went
+/// opposite ways are judged by link-admission and crossing-links as before. A node that
+/// dials one listener over two endpoints with no admission of its own would have each link
+/// take the other's place; a wz node's dial role yields to a link that holds its node. A
+/// behaviour of the cooperative engine, which the pico ABI runs on: the tokio engine keeps
+/// the held link whatever is named. A build without the link-takeover capability has only
+/// keep-held.
 /// Upstream: A link taken off a port from a node held already keeps the held one standing
 /// until its lease ends it: zenoh hands it to the transport it holds to the node
 /// (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`),
@@ -1438,8 +1440,8 @@ impl Default for LossClose {
 pub enum LinkTakeover {
     /// `keep-held`.
     KeepHeld,
-    /// `retire-held`.
-    RetireHeld,
+    /// `package`.
+    Package,
 }
 
 impl LinkTakeover {
@@ -1447,12 +1449,12 @@ impl LinkTakeover {
     pub const fn id(self) -> &'static str {
         match self {
             Self::KeepHeld => "keep-held",
-            Self::RetireHeld => "retire-held",
+            Self::Package => "package",
         }
     }
 
-    const CHOICES: [&str; 2] = ["keep-held", "retire-held"];
-    const ALL: [Self; 2] = [Self::KeepHeld, Self::RetireHeld];
+    const CHOICES: [&str; 2] = ["keep-held", "package"];
+    const ALL: [Self; 2] = [Self::KeepHeld, Self::Package];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LINK_TAKEOVER");
@@ -11865,17 +11867,22 @@ type LinkTakeoverBound = Bound<LinkTakeover, { LinkTakeover::HELD }>;
 
 impl PolicyValue for LinkTakeover {
     const POLICY: &'static str = "link-takeover";
-    const ALL: &'static [Self] = &[Self::KeepHeld, Self::RetireHeld];
-    const IDS: &'static [&'static str] = &["keep-held", "retire-held"];
-    const NAMES: &'static str = "link-takeover\0keep-held\0retire-held";
+    const ALL: &'static [Self] = &[Self::KeepHeld, Self::Package];
+    const IDS: &'static [&'static str] = &["keep-held", "package"];
+    const NAMES: &'static str = "link-takeover\0keep-held\0package";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_KEEP_HELD"),
-            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_RETIRE_HELD"),
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_PACKAGE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-link-takeover"),
+    )
+    .only_if_asked(
+        option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_PACKAGE"),
+        Self::Package as usize,
+        Self::DEFAULT as usize,
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -11899,10 +11906,15 @@ impl LinkTakeover {
     pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_KEEP_HELD"),
-            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_RETIRE_HELD"),
+            option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_PACKAGE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .only_if_asked(
+        option_env!("WZ_POLICY_LINK_TAKEOVER_ALLOWS_PACKAGE"),
+        Self::Package as usize,
+        Self::DEFAULT as usize,
     );
 }
 
@@ -11914,6 +11926,14 @@ const _: () = assert!(
 const _: () = assert!(
     default_is_allowed::<LinkTakeover>(LinkTakeover::DEFAULT as usize),
     "the default of link-takeover is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    crate::policy_binding::package_answers::<LinkTakeover>(
+        LinkTakeover::Package as usize,
+        <wz_package_slot::Selected as wz_package_face::Package>::TAKES_OVER.is_some(),
+    ),
+    "link-takeover allows `package`, and the package crate of this build states no TAKES_OVER"
 );
 
 #[cfg(feature = "carries-link-takeover")]

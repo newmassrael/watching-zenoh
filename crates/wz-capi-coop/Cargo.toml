@@ -828,10 +828,10 @@ listen-in-background = [
 # policy's domain.
 accept-pending-close = ["listen", "wz-session-core/carries-accept-pending-close"]
 # `link-takeover`: a link taken off a port from a node the session holds an established link from,
-# taken off a port too, takes that link's place once its handshake is done, for a session whose
-# policy of the same name is `retire-held`; the held link's session ends with nothing more written
-# on it. Without it, or with the policy `keep-held`, the held link stands until its lease ends it,
-# as zenoh-pico's peer keeps each link. The feature puts `retire-held` in the policy's domain.
+# takes that link's place once its handshake is done where the package's crate answers so, for a
+# session whose policy of the same name is `package`; the held link's session ends with nothing
+# more written on it. Without it, or with the policy `keep-held`, the held link stands until its
+# lease ends it, as zenoh-pico's peer keeps each link. The feature lets the build ask for `package`.
 link-takeover = [
     "listen",
     "wz-runtime-coop/link-takeover",
