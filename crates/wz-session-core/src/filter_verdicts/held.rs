@@ -226,7 +226,6 @@ mod tests {
             destination: Locality::Remote,
             qos,
             reliable: true,
-            express: false,
             priority: Priority::Data,
         }
     }

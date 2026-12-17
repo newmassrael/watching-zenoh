@@ -1657,11 +1657,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     // answer follows a put within the time the put takes to return.
                     #[cfg(all(feature = "threads", feature = "push"))]
                     if let (Some(id), true) = (echoed.get(), record.push().is_some()) {
-                        let _ = echo_sink.send_network_message(
-                            push_on_receivers_id(id, b"pong"),
-                            true,
-                            false,
-                        );
+                        let _ =
+                            echo_sink.send_network_message(push_on_receivers_id(id, b"pong"), true);
                     }
                     #[cfg(feature = "query")]
                     if silenced.get() && record.request().is_some() {
@@ -1906,9 +1903,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(feature = "push")]
             Command::PushReceiverAlias(id, value) => {
-                let _ =
-                    self.actions
-                        .send_network_message(push_on_receivers_id(id, value), true, false);
+                let _ = self
+                    .actions
+                    .send_network_message(push_on_receivers_id(id, value), true);
             }
             #[cfg(all(feature = "threads", feature = "push"))]
             Command::AnswerPushes(id) => self.echo.set(Some(id)),
@@ -1926,11 +1923,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 subscriber.header |= wz_session_core::wire_const::FLAG_N_DECLARE_I;
                 subscriber.interest_id = Some(interest).into();
                 let _ = self.actions.batch_start();
-                let _ = self.actions.send_network_message(
-                    NetworkMessage::Declare(Box::new(subscriber)),
-                    true,
-                    false,
-                );
+                let _ = self
+                    .actions
+                    .send_network_message(NetworkMessage::Declare(Box::new(subscriber)), true);
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(
                         wz_session_core::declare_build::build_declare_final_reply(
@@ -1939,7 +1934,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         ),
                     )),
                     true,
-                    false,
                 );
                 let _ = self.actions.batch_stop();
             }
@@ -1954,11 +1948,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     key,
                 )
                 .expect("a declaration");
-                let _ = self.actions.send_network_message(
-                    NetworkMessage::Declare(Box::new(declare)),
-                    true,
-                    false,
-                );
+                let _ = self
+                    .actions
+                    .send_network_message(NetworkMessage::Declare(Box::new(declare)), true);
             }
             #[cfg(feature = "push")]
             Command::PushThenUndeclareSubscriber(id, key, value) => {
@@ -1982,29 +1974,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 )
                 .expect("a declaration");
                 let _ = self.actions.batch_start();
-                let _ = self.actions.send_network_message(
-                    NetworkMessage::Declare(Box::new(declare)),
-                    true,
-                    false,
-                );
                 let _ = self
                     .actions
-                    .send_network_message(aliased(first), true, false);
+                    .send_network_message(NetworkMessage::Declare(Box::new(declare)), true);
+                let _ = self.actions.send_network_message(aliased(first), true);
                 let _ = self.actions.send_keep_alive();
-                let _ = self
-                    .actions
-                    .send_network_message(aliased(second), true, false);
+                let _ = self.actions.send_network_message(aliased(second), true);
                 let _ = self.actions.batch_stop();
             }
             #[cfg(all(feature = "push", feature = "rx-key-plans"))]
             Command::PushAlias(id, value) => {
                 let push = wz_session_core::push_build::build_push_aliased(id, None, value)
                     .expect("a Push naming an id");
-                let _ = self.actions.send_network_message(
-                    NetworkMessage::Push(Box::new(push)),
-                    true,
-                    false,
-                );
+                let _ = self
+                    .actions
+                    .send_network_message(NetworkMessage::Push(Box::new(push)), true);
             }
             #[cfg(feature = "push")]
             Command::PushAliasThenUndeclare(id, value) => {
@@ -2019,13 +2003,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     id,
                 );
                 let _ = self.actions.batch_start();
-                let _ = self.actions.send_network_message(aliased(), true, false);
-                let _ = self.actions.send_network_message(
-                    NetworkMessage::Declare(Box::new(undeclare)),
-                    true,
-                    false,
-                );
-                let _ = self.actions.send_network_message(aliased(), true, false);
+                let _ = self.actions.send_network_message(aliased(), true);
+                let _ = self
+                    .actions
+                    .send_network_message(NetworkMessage::Declare(Box::new(undeclare)), true);
+                let _ = self.actions.send_network_message(aliased(), true);
                 let _ = self.actions.batch_stop();
             }
             #[cfg(all(feature = "push", feature = "listen"))]
@@ -2047,7 +2029,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     NetworkMessage::Push(Box::new(push)),
                     NetworkMessage::Declare(Box::new(undeclare)),
                 ] {
-                    let _ = self.actions.send_network_message(message, true, false);
+                    let _ = self.actions.send_network_message(message, true);
                 }
                 self.actions.send_close_with_reason(CloseReason::Generic);
                 self.local.run_until_idle();
@@ -2085,11 +2067,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(feature = "push", feature = "request-put-del"))]
             Command::RequestPublication(rid, key, value) => {
-                let _ = self.actions.send_network_message(
-                    request_publication(rid, key, value),
-                    true,
-                    false,
-                );
+                let _ = self
+                    .actions
+                    .send_network_message(request_publication(rid, key, value), true);
             }
             #[cfg(feature = "queryable")]
             Command::QueryOf(rid, key, qos) => {
@@ -2243,11 +2223,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let err =
                     wz_session_core::response_build::build_response_timeout_err(rid, &[self.zid])
                         .expect("a timeout naming its responder");
-                let _ = self.actions.send_network_message(
-                    NetworkMessage::Response(Box::new(err)),
-                    true,
-                    false,
-                );
+                let _ = self
+                    .actions
+                    .send_network_message(NetworkMessage::Response(Box::new(err)), true);
             }
             #[cfg(all(
                 feature = "advanced",
@@ -2425,7 +2403,6 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
         destination: Locality::Remote,
         qos: None,
         reliable: true,
-        express: false,
         priority: wz_session_core::qos::Priority::DEFAULT,
     };
     assert_eq!(

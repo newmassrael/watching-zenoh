@@ -388,7 +388,6 @@ mod ways {
     const QOS: u32 = 0x3F;
     const QOS_SET: u32 = 1 << 6;
     const RELIABLE: u32 = 1 << 7;
-    const EXPRESS: u32 = 1 << 8;
     const PRIORITY_AT: u32 = 9;
     const DESTINATION_AT: u32 = 12;
 
@@ -407,7 +406,6 @@ mod ways {
         Some(
             KEPT | qos
                 | if params.reliable { RELIABLE } else { 0 }
-                | if params.express { EXPRESS } else { 0 }
                 | u32::from(params.priority.wire_byte()).wrapping_shl(PRIORITY_AT)
                 | destination.wrapping_shl(DESTINATION_AT),
         )
@@ -425,7 +423,6 @@ mod ways {
             destination,
             qos: (word & QOS_SET != 0).then(|| QosLevel::from_raw((word & QOS) as u8)),
             reliable: word & RELIABLE != 0,
-            express: word & EXPRESS != 0,
             priority: Priority::from_wire((word.wrapping_shr(PRIORITY_AT) & 0b111) as u8),
         })
     }
@@ -488,13 +485,12 @@ mod ways {
                     Some(QosLevel::from_raw(0x3D)),
                     Some(QosLevel::DEFAULT),
                 ] {
-                    for (reliable, express) in [(true, false), (false, true)] {
+                    for reliable in [true, false] {
                         for priority in [Priority::Control, Priority::Data, Priority::Background] {
                             let params = PlainPutParams {
                                 destination,
                                 qos,
                                 reliable,
-                                express,
                                 priority,
                             };
                             let word = way_word(&params).expect("a way the word holds");
@@ -507,7 +503,6 @@ mod ways {
                 destination: Locality::Any,
                 qos: Some(QosLevel::from_raw(0x45)),
                 reliable: true,
-                express: false,
                 priority: Priority::Data,
             };
             assert_eq!(way_word(&reserved), None);
@@ -974,7 +969,6 @@ mod prepared {
                 destination: Locality::Remote,
                 qos,
                 reliable: true,
-                express: false,
                 priority: Priority::Data,
             }
         }

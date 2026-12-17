@@ -2805,15 +2805,13 @@ enum Dispatched {
 }
 
 /// How a publication is sent ([`SessionLinkActions::send_plain_put_qos`] and its twins): on
-/// the reliable or the best-effort channel of `priority`'s conduit, and flushed at once when
-/// `express`, past the batching window.
+/// the reliable or the best-effort channel of `priority`'s conduit. Whether it leaves at once,
+/// past the batching window, is the express flag of its own QoS (`TxRoute::send`).
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendAs {
     /// The reliable channel, or the best-effort one.
     pub reliable: bool,
-    /// Sent at once, past the batching window.
-    pub express: bool,
     /// The conduit's priority.
     pub priority: Priority,
 }
@@ -3023,7 +3021,7 @@ pub struct FramesRoom {
 #[derive(Debug)]
 #[must_use = "the room is given back as it drops: send the Push under it"]
 pub struct PushRoom {
-    /// The band and the express flag the gate left the Push, and its channel.
+    /// The band the gate left the Push, and its channel.
     send: SendAs,
     /// The QoS the gate left the Push.
     #[cfg(wz_egress_qos)]
@@ -9443,7 +9441,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         mut msg: crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         holds: &dyn crate::extshm::ShmRelayHolds,
     ) -> Result<bool, SendWireError> {
@@ -9485,7 +9482,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return Ok(false);
         }
         // A send that fails drops `reservations` with the `?`, which gives every reference back.
-        self.send_network_message_qos(msg, reliable, express, priority)?;
+        self.send_network_message_qos(msg, reliable, priority)?;
         for reservation in reservations {
             reservation.commit();
         }
@@ -12311,7 +12308,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
     ) -> Result<(), SendWireError> {
         // R311y220 — the DEFAULT-priority entry point: delegate to the
         // priority-carrying twin with `Priority::DEFAULT`, so every non-prioritized
@@ -12319,7 +12315,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // byte-identical to the prior hard-coded `dispatch_push(Priority::DEFAULT, ..)`.
         // Only `publish_qos` -> `fan_out_qos` routes an application-chosen priority
         // into the twin (the demo `--express-high`/`--low` reachability path).
-        self.send_network_message_qos(msg, reliable, express, Priority::DEFAULT)
+        self.send_network_message_qos(msg, reliable, Priority::DEFAULT)
     }
 
     /// The one seam every network message leaves a session through.
@@ -12330,10 +12326,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// taken is kept until the peer acknowledges it when the message left and given back when it
     /// did not. A message with no such slice, which is nearly every message, opens nothing.
     ///
-    /// `priority` and `express` are what they are for the dispatch arms behind it: the Push arm
-    /// reads `priority`, a Request and a Response read the priority off their own QoS extension,
-    /// and every message is drained by the express flag of its own QoS (`TxRoute::send`), which
-    /// `express` is not read for.
+    /// `priority` is what it is for the dispatch arms behind it: the Push arm reads it, a Request
+    /// and a Response read the priority off their own QoS extension, and every message is drained
+    /// by the express flag of its own QoS (`TxRoute::send`).
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",
@@ -12348,10 +12343,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), SendWireError> {
-        self.send_network_message_asked(msg, reliable, express, priority, EgressAsk::Admission)
+        self.send_network_message_asked(msg, reliable, priority, EgressAsk::Admission)
     }
 
     /// [`Self::send_network_message_qos`] of a message the link's egress gate is asked of as
@@ -12371,21 +12365,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         ask: EgressAsk,
     ) -> Result<(), SendWireError> {
         // A message the link's egress gate refuses is consumed, as one the link sent; one it
         // gives a QoS of its own leaves with it.
         #[cfg(wz_egress_gate)]
-        let Some((msg, _, priority)) =
-            self.egress_judged_message(msg, reliable, express, priority, ask)?
+        let Some((msg, priority)) = self.egress_judged_message(msg, reliable, priority, ask)?
         else {
             return Ok(());
         };
-        // The transport reads the express flag off the message's own QoS (`TxRoute::send`).
         #[cfg(not(wz_egress_gate))]
-        let _ = (ask, express);
+        let _ = ask;
         self.send_judged_message(msg, reliable, priority)
     }
 
@@ -12475,10 +12466,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: &crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), Unsent> {
-        self.try_send_network_message_asked(msg, reliable, express, priority, EgressAsk::Admission)
+        self.try_send_network_message_asked(msg, reliable, priority, EgressAsk::Admission)
     }
 
     /// [`Self::try_send_network_message_qos`] of a message the link's egress gate is asked of as
@@ -12498,7 +12488,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: &crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         ask: EgressAsk,
     ) -> Result<(), Unsent> {
@@ -12506,8 +12495,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // gives a QoS of its own leaves as a copy with it.
         #[cfg(not(wz_egress_gate))]
         let _ = ask;
-        // The transport reads the express flag off the message's own QoS (`TxRoute::send`).
-        let _ = express;
         #[cfg(wz_egress_qos)]
         let rewritten;
         #[cfg(wz_egress_qos)]
@@ -12681,11 +12668,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         push: crate::encoded_push::SplicedPush<'_>,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), UnsentShared> {
-        // The transport reads the express flag off the Push's own QoS (`TxRoute::send`).
-        let _ = express;
         let encoded = push.encoded();
         #[cfg(feature = "session-extshm")]
         if encoded.carries_shared_memory() {
@@ -12799,18 +12783,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         room: crate::link::RoomPermit,
     ) -> Result<(), SendWireError> {
-        self.send_reserved_at(
-            DispatchStage::Reserved,
-            msg,
-            reliable,
-            express,
-            priority,
-            room,
-        )
+        self.send_reserved_at(DispatchStage::Reserved, msg, reliable, priority, room)
     }
 
     /// The one body of the two reserved sends, at `stage`: [`DispatchStage::Reserved`] for room
@@ -12823,13 +12799,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         msg: crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         room: crate::link::RoomPermit,
     ) -> Result<(), SendWireError> {
         if !matches!(msg, crate::network_message::NetworkMessage::Push(_)) {
             drop(room);
-            return self.send_network_message_qos(msg, reliable, express, priority);
+            return self.send_network_message_qos(msg, reliable, priority);
         }
         let push = match msg {
             crate::network_message::NetworkMessage::Push(push) => push,
@@ -12837,7 +12812,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // the general way.
             other => {
                 drop(room);
-                return self.send_network_message_qos(other, reliable, express, priority);
+                return self.send_network_message_qos(other, reliable, priority);
             }
         };
         let sent = self.send_push_owned_at(stage, &push, reliable, priority);
@@ -13109,12 +13084,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: &crate::wire::PushOwned,
         reliable: bool,
-        express: bool,
         priority: Priority,
         room: &mut FramesRoom,
     ) -> Result<Probed, SendWireError> {
-        // The transport reads the express flag off the Push's own QoS (`TxRoute::send`).
-        let _ = express;
         let stage = self.promised_stage(room);
         let sent = self.send_push_owned_at(stage, msg, reliable, priority);
         drop(room.permit.take());
@@ -13145,8 +13117,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }))
     }
 
-    /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the express flag and
-    /// the band it then leaves with, for a sender that asks the link for room before it sends
+    /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the band it then
+    /// leaves with, for a sender that asks the link for room before it sends
     /// (`Self::try_reserve_wire_frames`): the send under that room asks the gate nothing
     /// ([`Self::send_network_message_reserved_chain`]), so the room is asked for the message as
     /// the gate leaves it and on the band the gate names. `None` where the gate refuses it, or the
@@ -13158,19 +13130,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         ask: EgressAsk,
-    ) -> Result<Option<(crate::network_message::NetworkMessage, bool, Priority)>, SendWireError>
-    {
+    ) -> Result<Option<(crate::network_message::NetworkMessage, Priority)>, SendWireError> {
         #[cfg(wz_egress_gate)]
         {
-            self.egress_judged_message(msg, reliable, express, priority, ask)
+            self.egress_judged_message(msg, reliable, priority, ask)
         }
         #[cfg(not(wz_egress_gate))]
         {
             let _ = (reliable, ask);
-            Ok(Some((msg, express, priority)))
+            Ok(Some((msg, priority)))
         }
     }
 
@@ -13185,18 +13155,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         room: crate::link::RoomPermit,
     ) -> Result<(), SendWireError> {
-        self.send_reserved_at(
-            DispatchStage::ReservedChain,
-            msg,
-            reliable,
-            express,
-            priority,
-            room,
-        )
+        self.send_reserved_at(DispatchStage::ReservedChain, msg, reliable, priority, room)
     }
 
     /// R3110 -- the sender's handoff transaction for `msg`, with every shared-memory slice of it
@@ -14096,7 +14058,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `parts` and `send` as the link's egress gate leaves the publication they hold on `key`,
     /// asked as `ask` says: as they came where it admits it; with the QoS it gives in place of
     /// the publisher's, the metadata that carries it written into `overwritten`, and that QoS's
-    /// express flag and band; none where it refuses it.
+    /// band; none where it refuses it.
     #[cfg(all(wz_egress_gate, feature = "codec-push", feature = "alloc"))]
     fn egress_judged_push<'p>(
         &self,
@@ -14120,7 +14082,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Some((
                     PushParts { meta, ..parts },
                     SendAs {
-                        express: qos.is_express(),
                         priority: qos.priority(),
                         ..send
                     },
@@ -14233,11 +14194,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return None;
         }
         // The transport reads the express flag off the Put's own QoS (`TxRoute::send`).
-        let SendAs {
-            reliable,
-            express: _,
-            priority,
-        } = send;
+        let SendAs { reliable, priority } = send;
         let value = parts.value;
         let qos = push_qos(parts.meta.qos);
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
@@ -17800,34 +17757,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
-    /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the express flag and the band
-    /// it then leaves with: as it came where the gate admits it, with the QoS the gate gives it in
-    /// place of its own and that QoS's flag and band, and none where the gate refuses it, or the
-    /// refusal its sender is told ([`refused`]).
+    /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the band it then leaves
+    /// with: as it came where the gate admits it, with the QoS the gate gives it in place of its
+    /// own and that QoS's band, and none where the gate refuses it, or the refusal its sender is
+    /// told ([`refused`]).
     #[cfg(wz_egress_gate)]
     #[cfg(feature = "alloc")]
     fn egress_judged_message(
         &self,
         msg: crate::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         ask: EgressAsk,
-    ) -> Result<Option<(crate::network_message::NetworkMessage, bool, Priority)>, SendWireError>
-    {
+    ) -> Result<Option<(crate::network_message::NetworkMessage, Priority)>, SendWireError> {
         if !self.judges_egress() {
-            return Ok(Some((msg, express, priority)));
+            return Ok(Some((msg, priority)));
         }
         let facts = crate::judged::JudgedFacts::of_message(&msg, reliable);
         match self.egress_verdict(&facts, ask) {
             EgressVerdict::Refuse => refused(&msg).map(|()| None),
-            EgressVerdict::Admit => Ok(Some((msg, express, priority))),
+            EgressVerdict::Admit => Ok(Some((msg, priority))),
             #[cfg(wz_egress_qos)]
-            EgressVerdict::AdmitWith(qos) => Ok(Some((
-                with_qos(msg, qos)?,
-                qos.is_express(),
-                qos.priority(),
-            ))),
+            EgressVerdict::AdmitWith(qos) => Ok(Some((with_qos(msg, qos)?, qos.priority()))),
         }
     }
 

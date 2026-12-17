@@ -373,7 +373,6 @@ fn a_single_frame_its_encoder_refuses_is_refused_and_spends_no_sn() {
         None,
         wz_session_core::session_actions::SendAs {
             reliable: true,
-            express: false,
             priority: Priority::DEFAULT,
         },
     );
@@ -1087,7 +1086,6 @@ fn a_message_its_encoder_refuses_mid_window_is_refused_and_spends_no_sn() {
         None,
         wz_session_core::session_actions::SendAs {
             reliable: true,
-            express: false,
             priority: Priority::DEFAULT,
         },
     );

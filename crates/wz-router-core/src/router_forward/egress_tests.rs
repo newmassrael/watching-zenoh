@@ -821,7 +821,7 @@ fn egress_to_dest(rig: &Rig, msg: NetworkMessage, priority: Priority) -> bool {
 fn egress_on(fwd: &RouterForwarder, msg: NetworkMessage, priority: Priority) -> bool {
     let on = fwd.on_tables();
     let state = on.tables.faces.get(&DEST).expect("the destination face");
-    on.egress_to_face(DEST, state, msg, true, false, priority, None)
+    on.egress_to_face(DEST, state, msg, true, priority, None)
 }
 
 /// A send that may not wait does not wait for a lane either. A blocking send holds its lane's lock
@@ -856,12 +856,7 @@ fn a_link_state_message_does_not_wait_for_a_lane_a_blocking_put_waits_in(
     let dest = &rig.dest;
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            let _ = dest.send_network_message_qos(
-                blocking_put(b"waits"),
-                true,
-                false,
-                Priority::DEFAULT,
-            );
+            let _ = dest.send_network_message_qos(blocking_put(b"waits"), true, Priority::DEFAULT);
         });
         let began = Instant::now();
         while !link.is_waiting() {
@@ -1241,7 +1236,7 @@ fn a_declaration_is_held_behind_the_data_its_destination_holds_and_leaves_after_
             .faces
             .get(&DEST)
             .expect("the destination is a face");
-        on.egress_to_face(DEST, state, declare, true, false, Priority::Control, None)
+        on.egress_to_face(DEST, state, declare, true, Priority::Control, None)
     };
     assert!(sent, "a held declaration is on its way, not refused");
     assert_eq!(
@@ -1374,8 +1369,7 @@ fn a_request_and_a_response_are_probed_and_come_back_whole_when_there_is_no_room
         let kind = format!("{message:?}").chars().take(16).collect::<String>();
         let full = RoomLink::new(true);
         let actions = client_over(&full, zid(0xCC));
-        let outcome =
-            actions.try_send_network_message_qos(&message, true, false, Priority::DEFAULT);
+        let outcome = actions.try_send_network_message_qos(&message, true, Priority::DEFAULT);
         assert!(
             matches!(&outcome, Err(Unsent::NoRoom)),
             "{kind}: a message that finds no room is the caller's again, got {outcome:?}"
@@ -1385,8 +1379,7 @@ fn a_request_and_a_response_are_probed_and_come_back_whole_when_there_is_no_room
     for message in messages() {
         let open = RoomLink::new(false);
         let actions = client_over(&open, zid(0xCD));
-        let outcome =
-            actions.try_send_network_message_qos(&message, true, false, Priority::DEFAULT);
+        let outcome = actions.try_send_network_message_qos(&message, true, Priority::DEFAULT);
         assert!(outcome.is_ok(), "a link with room is given the message");
         assert!(open.sent() > 0, "and it was written");
     }
@@ -1642,12 +1635,8 @@ fn a_link_state_message_is_probed_and_comes_back_whole_when_there_is_no_room() {
     let full = RoomLink::new(true);
     let actions = client_over(&full, zid(0xCC));
     full.stall_waits();
-    let outcome = actions.try_send_network_message_qos(
-        &NetworkMessage::Oam(oam()),
-        true,
-        false,
-        Priority::DEFAULT,
-    );
+    let outcome =
+        actions.try_send_network_message_qos(&NetworkMessage::Oam(oam()), true, Priority::DEFAULT);
     assert!(
         matches!(&outcome, Err(Unsent::NoRoom)),
         "a link-state message that finds no room is the caller's again"
@@ -1660,12 +1649,8 @@ fn a_link_state_message_is_probed_and_comes_back_whole_when_there_is_no_room() {
 
     let open = RoomLink::new(false);
     let actions = client_over(&open, zid(0xCD));
-    let outcome = actions.try_send_network_message_qos(
-        &NetworkMessage::Oam(oam()),
-        true,
-        false,
-        Priority::DEFAULT,
-    );
+    let outcome =
+        actions.try_send_network_message_qos(&NetworkMessage::Oam(oam()), true, Priority::DEFAULT);
     assert!(outcome.is_ok(), "a link with room is given the message");
     assert!(open.sent() > 0, "and it was written");
 }
@@ -1710,8 +1695,7 @@ fn a_declaration_an_interest_and_a_final_are_probed_and_come_back_whole_when_the
         let kind = format!("{message:?}").chars().take(16).collect::<String>();
         let full = RoomLink::new(true);
         let actions = client_over(&full, zid(0xCC));
-        let outcome =
-            actions.try_send_network_message_qos(&message, true, false, Priority::Control);
+        let outcome = actions.try_send_network_message_qos(&message, true, Priority::Control);
         assert!(
             matches!(&outcome, Err(Unsent::NoRoom)),
             "{kind}: a message that finds no room is the caller's again, got {outcome:?}"
@@ -1721,8 +1705,7 @@ fn a_declaration_an_interest_and_a_final_are_probed_and_come_back_whole_when_the
     for message in messages() {
         let open = RoomLink::new(false);
         let actions = client_over(&open, zid(0xCD));
-        let outcome =
-            actions.try_send_network_message_qos(&message, true, false, Priority::Control);
+        let outcome = actions.try_send_network_message_qos(&message, true, Priority::Control);
         assert!(outcome.is_ok(), "a link with room is given the message");
         assert!(open.sent() > 0, "and it was written");
     }

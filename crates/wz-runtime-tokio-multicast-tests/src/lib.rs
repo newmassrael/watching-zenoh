@@ -245,7 +245,7 @@ mod tests {
 
         let push = build_push_literal("demo/mc", b"via-seam").expect("push fixture");
         session
-            .send_network_message(NetworkMessage::Push(Box::new(push)), true, false)
+            .send_network_message(NetworkMessage::Push(Box::new(push)), true)
             .expect("the seam routes a Push to the multicast group");
 
         let messages = next_pushed(&mut tap).expect("the seam pushed the Push");

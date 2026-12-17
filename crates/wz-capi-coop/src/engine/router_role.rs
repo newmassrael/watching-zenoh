@@ -542,10 +542,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         &self,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), SendWireError> {
-        self.read(|actions| actions.send_network_message_qos(msg, reliable, express, priority))
+        self.read(|actions| actions.send_network_message_qos(msg, reliable, priority))
             .unwrap_or(Err(SendWireError::TransportUnavailable))
     }
 
@@ -553,10 +552,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         &self,
         msg: &NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), Unsent> {
-        self.read(|actions| actions.try_send_network_message_qos(msg, reliable, express, priority))
+        self.read(|actions| actions.try_send_network_message_qos(msg, reliable, priority))
             .unwrap_or(Err(Unsent::Failed(SendWireError::TransportUnavailable)))
     }
 
@@ -564,10 +562,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         &self,
         push: SplicedPush<'_>,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), UnsentShared> {
-        self.read(|actions| actions.try_send_encoded_push_qos(push, reliable, express, priority))
+        self.read(|actions| actions.try_send_encoded_push_qos(push, reliable, priority))
             .unwrap_or(Err(UnsentShared::Failed(
                 SendWireError::TransportUnavailable,
             )))
@@ -656,14 +653,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         &self,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         holds: &dyn wz_session_core::extshm::ShmRelayHolds,
     ) -> Result<bool, SendWireError> {
-        self.read(|actions| {
-            actions.send_network_message_relayed(msg, reliable, express, priority, holds)
-        })
-        .unwrap_or(Err(SendWireError::TransportUnavailable))
+        self.read(|actions| actions.send_network_message_relayed(msg, reliable, priority, holds))
+            .unwrap_or(Err(SendWireError::TransportUnavailable))
     }
 
     #[cfg(wz_router_session_extshm)]
@@ -2168,11 +2162,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let encoded = wz_session_core::encoded_push::RelayPush::leaf(&push, keyexpr)
                 .expect("a literal key")
                 .encode();
-            face.try_send_encoded_push_qos(encoded.spliced(), true, false, Priority::Data)
+            face.try_send_encoded_push_qos(encoded.spliced(), true, Priority::Data)
                 .is_ok()
         } else {
             let msg = NetworkMessage::Push(Box::new(push));
-            face.try_send_network_message_qos(&msg, true, false, Priority::Data)
+            face.try_send_network_message_qos(&msg, true, Priority::Data)
                 .is_ok()
         })
     }

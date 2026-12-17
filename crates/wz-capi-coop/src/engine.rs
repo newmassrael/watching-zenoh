@@ -10392,7 +10392,7 @@ impl GetSend<'_> {
                 let ShmMessage { msg, reservation } = message;
                 let qos = parts.query.qos;
                 // Reliable, as every query is (`SessionLinkActions::send_get_parts`).
-                actions.send_network_message_qos(msg, true, qos.is_express(), qos.priority())?;
+                actions.send_network_message_qos(msg, true, qos.priority())?;
                 reservation.commit();
                 Ok(())
             }),

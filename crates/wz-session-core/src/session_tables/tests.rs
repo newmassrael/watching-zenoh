@@ -2401,7 +2401,6 @@ fn a_puts_way_is_read_off_its_filters_word() {
         destination,
         qos: None,
         reliable: true,
-        express: false,
         priority: crate::qos::Priority::DEFAULT,
     };
     tables.keep_write_filter_plain(
@@ -2917,7 +2916,6 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
             destination: Locality::Remote,
             qos: None,
             reliable: true,
-            express: false,
             priority: crate::qos::Priority::DEFAULT,
         };
         tables.keep_write_filter_plain(filter, Some((way, KeyexprRef::by_id(0))));
@@ -9592,7 +9590,6 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
             destination: Locality::Any,
             qos,
             reliable: true,
-            express: false,
             priority: crate::qos::Priority::DEFAULT,
         };
         tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(declared.id))));
@@ -9633,7 +9630,6 @@ fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
         destination: Locality::Any,
         qos: None,
         reliable: true,
-        express: false,
         priority: crate::qos::Priority::DEFAULT,
     };
     for filter in [listed, other] {
@@ -9682,7 +9678,6 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
         destination: Locality::Any,
         qos: None,
         reliable: true,
-        express: false,
         priority: crate::qos::Priority::DEFAULT,
     };
     let at = KeyexprRef::by_id(declared.id);
@@ -9759,7 +9754,6 @@ fn a_key_is_named_at_its_declarations_row() {
         destination: Locality::Any,
         qos: None,
         reliable: true,
-        express: false,
         priority: crate::qos::Priority::DEFAULT,
     };
     let way = |tables: &Tables| {
@@ -12905,7 +12899,6 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
         destination: Locality::Any,
         qos: None,
         reliable: true,
-        express: false,
         priority: crate::qos::Priority::DEFAULT,
     };
     let at = KeyexprRef::by_id(declared.id);

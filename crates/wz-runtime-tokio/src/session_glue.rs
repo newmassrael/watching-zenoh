@@ -6413,7 +6413,6 @@ mod batch_tx_tests {
                 Some(wz_session_core::sample::QosLevel::DEFAULT.with_express(true)),
                 wz_session_core::session_actions::SendAs {
                     reliable: true,
-                    express: true,
                     priority: Priority::Data,
                 },
             )

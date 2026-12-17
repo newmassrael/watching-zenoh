@@ -1158,7 +1158,6 @@ fn an_express_put_answers_the_loss_of_the_frame_its_drain_sends() {
             Some(crate::sample::QosLevel::DEFAULT.with_express(express)),
             super::SendAs {
                 reliable: true,
-                express,
                 priority: Priority::DEFAULT,
             },
         );
@@ -2680,7 +2679,6 @@ mod egress_gate {
 
     const SEND: SendAs = SendAs {
         reliable: true,
-        express: false,
         priority: Priority::DEFAULT,
     };
 
@@ -2699,7 +2697,6 @@ mod egress_gate {
         assert_eq!(
             actions.send_network_message_qos(
                 NetworkMessage::Push(Box::new(push)),
-                true,
                 true,
                 Priority::DEFAULT
             ),
@@ -3045,7 +3042,6 @@ mod egress_gate {
             actions.send_network_message_qos(
                 NetworkMessage::Request(Box::new(request)),
                 true,
-                false,
                 Priority::DEFAULT,
             )
         };
@@ -3148,7 +3144,6 @@ mod egress_gate {
                     .try_send_network_message_asked(
                         &owned(),
                         true,
-                        false,
                         Priority::DEFAULT,
                         EgressAsk::Qos
                     )
@@ -3159,7 +3154,6 @@ mod egress_gate {
                     actions.send_network_message_asked(
                         owned(),
                         true,
-                        false,
                         Priority::DEFAULT,
                         EgressAsk::Qos
                     ),
@@ -3298,10 +3292,10 @@ mod egress_gate {
         };
         let judged = |ask: EgressAsk| {
             actions
-                .egress_judged_for_room(owned(), true, true, Priority::DEFAULT, ask)
-                .map(|kept| kept.map(|(_, express, priority)| (express, priority)))
+                .egress_judged_for_room(owned(), true, Priority::DEFAULT, ask)
+                .map(|kept| kept.map(|(_, priority)| priority))
         };
-        let kept = Ok(Some((true, Priority::DEFAULT)));
+        let kept = Ok(Some(Priority::DEFAULT));
         assert_eq!(judged(EgressAsk::Admission), kept, "CONTROL: no gate");
 
         let asked_whole = Arc::new(AtomicUsize::new(0));
@@ -3327,10 +3321,9 @@ mod egress_gate {
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
         let push = crate::push_build::build_push_literal("lab/open/a", b"value").expect("a push");
-        let (msg, express, priority) = actions
+        let (msg, priority) = actions
             .egress_judged_for_room(
                 NetworkMessage::Push(Box::new(push)),
-                true,
                 true,
                 Priority::DEFAULT,
                 EgressAsk::Admission,
@@ -3350,7 +3343,6 @@ mod egress_gate {
             actions.send_network_message_reserved_chain(
                 msg,
                 true,
-                express,
                 priority,
                 crate::link::RoomPermit::trivial()
             ),
@@ -3422,7 +3414,6 @@ mod egress_gate {
                 owned.send_network_message_reserved_chain(
                     NetworkMessage::Push(Box::new(push)),
                     SEND.reliable,
-                    SEND.express,
                     SEND.priority,
                     crate::link::RoomPermit::trivial()
                 ),
@@ -3477,7 +3468,6 @@ mod egress_gate {
             unbroken.send_network_message_reserved_chain(
                 NetworkMessage::Push(Box::new(push.clone())),
                 SEND.reliable,
-                SEND.express,
                 SEND.priority,
                 crate::link::RoomPermit::trivial()
             ),
@@ -3510,7 +3500,6 @@ mod egress_gate {
                     Some(actions.send_promised_message(
                         &push,
                         SEND.reliable,
-                        SEND.express,
                         SEND.priority,
                         &mut frames_room,
                     ))
@@ -3570,7 +3559,6 @@ mod egress_gate {
 
         fn sent_as(qos: Option<QosLevel>) -> SendAs {
             qos.map_or(SEND, |qos| SendAs {
-                express: qos.is_express(),
                 priority: qos.priority(),
                 ..SEND
             })
@@ -3596,7 +3584,7 @@ mod egress_gate {
         fn owned_put(actions: &Actions, qos: Option<QosLevel>) {
             let send = sent_as(qos);
             assert_eq!(
-                actions.send_network_message_qos(owned(qos), true, send.express, send.priority),
+                actions.send_network_message_qos(owned(qos), true, send.priority),
                 Ok(())
             );
         }
@@ -3604,7 +3592,7 @@ mod egress_gate {
         fn offered_put(actions: &Actions, qos: Option<QosLevel>) {
             let send = sent_as(qos);
             assert!(actions
-                .try_send_network_message_qos(&owned(qos), true, send.express, send.priority)
+                .try_send_network_message_qos(&owned(qos), true, send.priority)
                 .is_ok());
         }
 
@@ -3720,21 +3708,14 @@ mod egress_gate {
         /// what the judgement handed back.
         fn judged_put(actions: &Actions, qos: Option<QosLevel>) {
             let send = sent_as(qos);
-            let (msg, express, priority) = actions
-                .egress_judged_for_room(
-                    owned(qos),
-                    true,
-                    send.express,
-                    send.priority,
-                    EgressAsk::Admission,
-                )
+            let (msg, priority) = actions
+                .egress_judged_for_room(owned(qos), true, send.priority, EgressAsk::Admission)
                 .expect("a publication's judgement tells its sender nothing")
                 .expect("the gate admits it");
             assert_eq!(
                 actions.send_network_message_reserved_chain(
                     msg,
                     true,
-                    express,
                     priority,
                     crate::link::RoomPermit::trivial()
                 ),
@@ -3742,31 +3723,28 @@ mod egress_gate {
             );
         }
 
-        /// A message judged for its room under a gate that gives it `GIVEN` is handed back with
-        /// that QoS's flag and band, and the send under its room writes the frames the same send
+        /// A message judged for its room under a gate that gives it `GIVEN` is handed back carrying
+        /// that QoS, with its band, and the send under its room writes the frames the same send
         /// of a message carrying `GIVEN` writes under no gate. The CONTROL is the judgement of a
         /// gate that admits it as it is, written otherwise. Turned red by a judgement that hands
-        /// the message back with the QoS, the flag or the band it came with.
+        /// the message back with the QoS or the band it came with.
         #[test]
         fn a_message_judged_for_its_room_carries_the_qos_the_gate_gives() {
             let (actions, _link) = established_bundle();
             actions.set_egress_gate(Some(Box::new(
                 |_: &JudgedFacts<'_>, _: &Actions, _: EgressAsk| EgressVerdict::AdmitWith(GIVEN),
             )));
-            let (_, express, priority) = actions
-                .egress_judged_for_room(
-                    owned(None),
-                    true,
-                    false,
-                    Priority::DEFAULT,
-                    EgressAsk::Admission,
-                )
+            let (msg, priority) = actions
+                .egress_judged_for_room(owned(None), true, Priority::DEFAULT, EgressAsk::Admission)
                 .expect("a publication's judgement tells its sender nothing")
                 .expect("the gate admits it");
+            let NetworkMessage::Push(push) = &msg else {
+                panic!("the Push it was handed");
+            };
             assert_eq!(
-                (express, priority),
-                (GIVEN.is_express(), GIVEN.priority()),
-                "the flag and the band of the QoS the gate gives"
+                (crate::declare_ext_qos::read_push_qos(push), priority),
+                (GIVEN, GIVEN.priority()),
+                "the QoS the gate gives, which carries its express flag, and its band"
             );
 
             let given = frames(Some(EgressVerdict::AdmitWith(GIVEN)), judged_put, None);
@@ -4571,7 +4549,6 @@ mod lent_frame_refusal {
             None,
             super::super::SendAs {
                 reliable: true,
-                express: false,
                 priority: Priority::DEFAULT,
             },
         )
@@ -4677,7 +4654,6 @@ mod lent_frame_refusal {
     fn a_put_written_from_its_head_is_the_frame_its_parts_make() {
         let send = super::super::SendAs {
             reliable: true,
-            express: false,
             priority: Priority::DEFAULT,
         };
         let id = crate::wire_key::MappedId::new(7).expect("not zero");
@@ -4770,7 +4746,6 @@ mod lent_frame_refusal {
         ];
         let send = |reliable| super::super::SendAs {
             reliable,
-            express: false,
             priority: Priority::DEFAULT,
         };
         // The frames the puts leave, each sent as `put` sends it, in a window where `windowed`.
@@ -4837,7 +4812,6 @@ mod lent_frame_refusal {
     fn a_head_of_another_qos_is_not_written() {
         let send = super::super::SendAs {
             reliable: true,
-            express: false,
             priority: Priority::DEFAULT,
         };
         let id = crate::wire_key::MappedId::new(7).expect("not zero");
@@ -4880,7 +4854,6 @@ mod lent_frame_refusal {
     fn a_del_is_not_written_from_a_puts_head() {
         let send = super::super::SendAs {
             reliable: true,
-            express: false,
             priority: Priority::DEFAULT,
         };
         let id = crate::wire_key::MappedId::new(7).expect("not zero");
@@ -5002,7 +4975,6 @@ mod lent_frame_refusal {
                 None,
                 super::super::SendAs {
                     reliable: true,
-                    express: false,
                     priority: Priority::DEFAULT,
                 },
             ),
@@ -5100,7 +5072,6 @@ mod heap_past_the_budget {
         let key = crate::named_key::NamedKey::literal("home/past").expect("a key");
         let send = super::super::SendAs {
             reliable: true,
-            express: false,
             priority: Priority::DEFAULT,
         };
         let past = alloc::vec![0x5a; budget + 1];
@@ -5277,7 +5248,6 @@ mod chain_cut_without_a_stop_fragment {
             None,
             super::super::SendAs {
                 reliable: true,
-                express: false,
                 priority: Priority::DEFAULT,
             },
         )
@@ -5799,7 +5769,6 @@ mod lent_control_order {
             None,
             super::super::SendAs {
                 reliable: true,
-                express: false,
                 priority: Priority::DEFAULT,
             },
         );
@@ -5857,7 +5826,6 @@ mod lent_control_order {
             None,
             super::super::SendAs {
                 reliable: true,
-                express: false,
                 priority: Priority::DEFAULT,
             },
         );
@@ -6022,7 +5990,6 @@ mod kept_at_close {
             None,
             super::super::SendAs {
                 reliable: true,
-                express: false,
                 priority: Priority::DEFAULT,
             },
         );
@@ -6178,7 +6145,6 @@ mod lent_window {
             None,
             super::super::SendAs {
                 reliable,
-                express: false,
                 priority: Priority::DEFAULT,
             },
         )
@@ -6301,7 +6267,6 @@ mod lent_window {
             None,
             super::super::SendAs {
                 reliable: true,
-                express: false,
                 priority: Priority::DEFAULT,
             },
         );
@@ -6415,7 +6380,6 @@ mod heap_window {
             None,
             super::super::SendAs {
                 reliable,
-                express: false,
                 priority: Priority::DEFAULT,
             },
         )
@@ -6514,7 +6478,6 @@ fn a_plain_put_past_its_key_bound_is_refused_and_not_sent() {
         None,
         super::SendAs {
             reliable: true,
-            express: false,
             priority: crate::qos::Priority::DEFAULT,
         },
     );
@@ -9405,7 +9368,6 @@ mod link_stamps {
             None,
             super::super::SendAs {
                 reliable: true,
-                express: false,
                 priority: crate::qos::Priority::DEFAULT,
             },
         );
@@ -12352,7 +12314,6 @@ mod offered_push {
             },
             SendAs {
                 reliable: false,
-                express: false,
                 priority: Priority::DEFAULT,
             },
             crate::session_actions::EgressAsk::Admission,
@@ -12529,7 +12490,6 @@ mod room_ask {
 
     const SEND: super::super::SendAs = super::super::SendAs {
         reliable: true,
-        express: false,
         priority: Priority::DEFAULT,
     };
 
@@ -15543,7 +15503,7 @@ mod linkstate_list_send {
         let list = LinkstateListOwned::decode(&mut SceCursor::new(&LIST)).expect("a list");
         let oam = build_linkstate_oam_owned(&list).expect("the carrier builds");
         assert_eq!(
-            by_message.send_network_message(NetworkMessage::Oam(oam), true, false),
+            by_message.send_network_message(NetworkMessage::Oam(oam), true),
             Ok(())
         );
         // A batching link holds a message that is not express until its window is flushed.

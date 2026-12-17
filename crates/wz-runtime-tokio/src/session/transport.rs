@@ -114,13 +114,11 @@ pub trait TransportState<R: SessionRuntime, T: TimeSource>: sealed::Sealed {
         payload: &Self::Payload,
         msg: wz_session_core::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
     ) -> Result<(), SendWireError> {
         Self::send_network_message_qos(
             payload,
             msg,
             reliable,
-            express,
             wz_session_core::qos::Priority::DEFAULT,
         )
     }
@@ -140,7 +138,6 @@ pub trait TransportState<R: SessionRuntime, T: TimeSource>: sealed::Sealed {
         payload: &Self::Payload,
         msg: wz_session_core::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: wz_session_core::qos::Priority,
     ) -> Result<(), SendWireError>;
 
@@ -174,10 +171,9 @@ pub trait TransportState<R: SessionRuntime, T: TimeSource>: sealed::Sealed {
         value: &[u8],
         qos: Option<wz_session_core::sample::QosLevel>,
         reliable: bool,
-        express: bool,
         priority: wz_session_core::qos::Priority,
     ) -> Option<Result<(), SendWireError>> {
-        let _ = (payload, key, value, qos, reliable, express, priority);
+        let _ = (payload, key, value, qos, reliable, priority);
         None
     }
 
@@ -456,7 +452,6 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Unicast {
         payload: &Self::Payload,
         msg: wz_session_core::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: wz_session_core::qos::Priority,
     ) -> Result<(), SendWireError> {
         // The unicast send capability (`SessionLinkActions::send_network_message_qos`)
@@ -483,7 +478,7 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Unicast {
             // R311y232 — forward the app band to the SessionLinkActions `_qos`
             // twin; its Push arm selects the per-priority conduit (`dispatch_push`),
             // clamping to DEFAULT on a non-QoS session (`is_qos()` gate).
-            payload.send_network_message_qos(msg, reliable, express, priority)
+            payload.send_network_message_qos(msg, reliable, priority)
         }
         // No wire codec: the transport IS unicast and matches — the cause is
         // the build-time codec elision, so this is `FeatureDisabled`, NOT
@@ -497,7 +492,7 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Unicast {
             feature = "declare-interest"
         )))]
         {
-            let _ = (payload, msg, reliable, express, priority);
+            let _ = (payload, msg, reliable, priority);
             Err(SendWireError::FeatureDisabled)
         }
     }
@@ -515,18 +510,13 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Unicast {
         value: &[u8],
         qos: Option<wz_session_core::sample::QosLevel>,
         reliable: bool,
-        express: bool,
         priority: wz_session_core::qos::Priority,
     ) -> Option<Result<(), SendWireError>> {
         payload.send_plain_put_qos(
             key,
             value,
             qos,
-            wz_session_core::session_actions::SendAs {
-                reliable,
-                express,
-                priority,
-            },
+            wz_session_core::session_actions::SendAs { reliable, priority },
         )
     }
 
@@ -705,7 +695,6 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Multicast {
         payload: &Self::Payload,
         msg: wz_session_core::network_message::NetworkMessage,
         reliable: bool,
-        _express: bool,
         priority: wz_session_core::qos::Priority,
     ) -> Result<(), SendWireError> {
         // UDP multicast is best-effort with no per-session batch window, so

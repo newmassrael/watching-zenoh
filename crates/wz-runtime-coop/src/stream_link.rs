@@ -10341,7 +10341,6 @@ mod tests {
                     actions.send_network_message_reserved_chain(
                         NetworkMessage::Push(std::boxed::Box::new(push)),
                         true,
-                        false,
                         Priority::DEFAULT,
                         room,
                     ),
@@ -10396,7 +10395,6 @@ mod tests {
                         push,
                     )),
                     true,
-                    false,
                     Priority::DEFAULT,
                 )
                 .expect("the message is handed over");
@@ -10707,7 +10705,6 @@ mod tests {
                         push,
                     )),
                     true,
-                    false,
                     Priority::DataHigh,
                 )
                 .expect("the message is handed over");
@@ -11491,7 +11488,6 @@ mod tests {
                         push,
                     )),
                     true,
-                    false,
                     Priority::Data,
                 )
                 .expect("the message is handed over");
@@ -11564,7 +11560,6 @@ mod tests {
                             alloc::boxed::Box::new(push),
                         ),
                         true,
-                        express,
                         priority,
                     )
                     .expect("the message is handed over");
@@ -11695,7 +11690,6 @@ mod tests {
                         push,
                     )),
                     true,
-                    false,
                     Priority::DataHigh,
                 )
                 .expect("the message is handed over");

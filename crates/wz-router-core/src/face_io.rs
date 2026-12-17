@@ -72,7 +72,6 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         &self,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), SendWireError>;
 
@@ -81,7 +80,6 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         &self,
         msg: &NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), Unsent>;
 
@@ -90,7 +88,6 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         &self,
         push: SplicedPush<'_>,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), UnsentShared>;
 
@@ -160,7 +157,6 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         &self,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         holds: &dyn wz_session_core::extshm::ShmRelayHolds,
     ) -> Result<bool, SendWireError>;

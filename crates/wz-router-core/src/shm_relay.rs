@@ -318,14 +318,13 @@ impl<L: RouterLocks> ShmRelay<L> {
         actions: &F,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> RelaySend
     where
         L: RouterEngine,
     {
         let holds = L::relay_holds(self);
-        match actions.send_network_message_relayed(msg, reliable, express, priority, holds) {
+        match actions.send_network_message_relayed(msg, reliable, priority, holds) {
             Ok(true) => RelaySend::Sent,
             Ok(false) => RelaySend::Dropped,
             Err(_) => RelaySend::Failed,

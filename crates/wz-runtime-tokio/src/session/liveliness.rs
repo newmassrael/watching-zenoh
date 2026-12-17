@@ -541,7 +541,6 @@ fn send_token_retraction<R: SessionRuntime, T: TimeSource>(
             session.send_network_message(
                 wz_session_core::network_message::NetworkMessage::Declare(Box::new(declare)),
                 /*reliable=*/ true,
-                /*express=*/ false,
             )
         })
         .unwrap_or(Ok(()))
@@ -1341,7 +1340,6 @@ impl<R: SessionRuntime, T: TimeSource> LivelinessSubscriber<R, T> {
                     self.session.send_network_message(
                         wz_session_core::network_message::NetworkMessage::Interest(interest),
                         /*reliable=*/ true,
-                        /*express=*/ false,
                     )
                 });
         }
@@ -1483,7 +1481,6 @@ impl<R: SessionRuntime, T: TimeSource> Drop for LivelinessSubscriberAnnouncement
                     session.send_network_message(
                         wz_session_core::network_message::NetworkMessage::Interest(interest),
                         /*reliable=*/ true,
-                        /*express=*/ false,
                     )
                 });
         }

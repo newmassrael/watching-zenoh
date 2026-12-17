@@ -4013,7 +4013,7 @@ impl SharedSession {
             // Best-effort per face, as every replay in `face_up`: a face that is ending drops
             // it, and the next list it would have carried supersedes it.
             if let Some(actions) = actions {
-                let _ = actions.send_network_message(out.into_message(), true, false);
+                let _ = actions.send_network_message(out.into_message(), true);
             }
         }
     }
@@ -16312,12 +16312,8 @@ mod face_match_tests {
                         ),
                     ];
                     for declare in pushed {
-                        peer.send_network_message(
-                            NetworkMessage::Declare(Box::new(declare)),
-                            true,
-                            false,
-                        )
-                        .expect("the peer pushes its declaration");
+                        peer.send_network_message(NetworkMessage::Declare(Box::new(declare)), true)
+                            .expect("the peer pushes its declaration");
                     }
                 },
                 &mut |event| shared.dispatch(face, event),
@@ -17130,7 +17126,6 @@ mod face_reception_tests {
         pair.init_actions.send_network_message(
             wz_session_core::network_message::NetworkMessage::Push(Box::new(push)),
             true,
-            false,
         )
     }
 

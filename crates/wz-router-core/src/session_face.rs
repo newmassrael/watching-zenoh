@@ -102,33 +102,27 @@ where
         &self,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), SendWireError> {
-        self.0
-            .send_network_message_qos(msg, reliable, express, priority)
+        self.0.send_network_message_qos(msg, reliable, priority)
     }
 
     fn try_send_network_message_qos(
         &self,
         msg: &NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), Unsent> {
-        self.0
-            .try_send_network_message_qos(msg, reliable, express, priority)
+        self.0.try_send_network_message_qos(msg, reliable, priority)
     }
 
     fn try_send_encoded_push_qos(
         &self,
         push: SplicedPush<'_>,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Result<(), UnsentShared> {
-        self.0
-            .try_send_encoded_push_qos(push, reliable, express, priority)
+        self.0.try_send_encoded_push_qos(push, reliable, priority)
     }
 
     fn watch_link_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
@@ -200,12 +194,11 @@ where
         &self,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         holds: &dyn wz_session_core::extshm::ShmRelayHolds,
     ) -> Result<bool, SendWireError> {
         self.0
-            .send_network_message_relayed(msg, reliable, express, priority, holds)
+            .send_network_message_relayed(msg, reliable, priority, holds)
     }
 
     #[cfg(feature = "session-extshm")]

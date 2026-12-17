@@ -267,7 +267,6 @@ impl<'a> PutOn<'a> {
                 },
                 wz_session_core::session_actions::SendAs {
                     reliable: params.reliable,
-                    express: params.express,
                     priority: params.priority,
                 },
             ),
@@ -275,7 +274,6 @@ impl<'a> PutOn<'a> {
                 let meta = opts.push_metadata();
                 let send = wz_session_core::session_actions::SendAs {
                     reliable: opts.reliable_bool(),
-                    express: meta.is_express(),
                     priority: opts.priority_band(),
                 };
                 (opts.kind, meta, send)
@@ -638,12 +636,8 @@ impl LinkLeg<'_> {
             Ok(msg) => msg,
             Err(refused) => return (Err(refused), None),
         };
-        let wz_session_core::session_actions::SendAs {
-            reliable,
-            express,
-            priority,
-        } = self.put.send;
-        match actions.try_send_network_message_asked(&msg, reliable, express, priority, ask) {
+        let wz_session_core::session_actions::SendAs { reliable, priority } = self.put.send;
+        match actions.try_send_network_message_asked(&msg, reliable, priority, ask) {
             Ok(()) => (Ok(0), Some(Offered::Took)),
             Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
             Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
@@ -784,13 +778,9 @@ impl LinkLeg<'_> {
         verdicts: &mut atomic::Verdicts,
         promises: &mut atomic::Promises,
     ) -> Result<LegRoom, FanoutError> {
-        let wz_session_core::session_actions::SendAs {
-            reliable,
-            express,
-            priority,
-        } = self.put.send;
-        let judged = actions.egress_judged_for_room(msg, reliable, express, priority, ask);
-        let (msg, express, priority) = match judged {
+        let wz_session_core::session_actions::SendAs { reliable, priority } = self.put.send;
+        let judged = actions.egress_judged_for_room(msg, reliable, priority, ask);
+        let (msg, priority) = match judged {
             Ok(Some(judged)) => {
                 verdicts.note(at, true);
                 judged
@@ -811,7 +801,6 @@ impl LinkLeg<'_> {
         Ok(match promised {
             Ok(Some(room)) => atomic::Promised::owned(atomic::OwnedPush {
                 msg,
-                express,
                 priority,
                 room,
                 shm,
@@ -850,7 +839,6 @@ impl LinkLeg<'_> {
                         let sent = actions.send_promised_message(
                             push,
                             self.put.send.reliable,
-                            owned.express,
                             owned.priority,
                             &mut owned.room,
                         );
@@ -979,29 +967,21 @@ impl LinkLeg<'_> {
             Ok(message) => message,
             Err(refused) => return Some(LegSent::of(Err(refused), LegFate::TookNothing)),
         };
-        let wz_session_core::session_actions::SendAs {
-            reliable,
-            express,
-            priority,
-        } = self.put.send;
+        let wz_session_core::session_actions::SendAs { reliable, priority } = self.put.send;
         // A send that may not wait passes a link with no room by, as the bytes' probe does, and
         // sends a chain of fragments as the caller's own send. The link's egress gate is asked
         // whether the put leaves once: by the probe, or by the send of a put no probe offered.
         let sent = if how == FaceSend::Probe {
-            match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+            match actions.try_send_network_message_qos(&msg, reliable, priority) {
                 Ok(()) => Ok(()),
                 Err(Unsent::NoRoom) => return Some(LegSent::of(Ok(0), LegFate::NoRoom)),
-                Err(Unsent::Chain) => actions.send_network_message_asked(
-                    msg,
-                    reliable,
-                    express,
-                    priority,
-                    EgressAsk::Qos,
-                ),
+                Err(Unsent::Chain) => {
+                    actions.send_network_message_asked(msg, reliable, priority, EgressAsk::Qos)
+                }
                 Err(Unsent::Failed(error)) => Err(error),
             }
         } else {
-            actions.send_network_message_asked(msg, reliable, express, priority, asked_by(how))
+            actions.send_network_message_asked(msg, reliable, priority, asked_by(how))
         };
         if sent.is_ok() {
             reservation.commit();
@@ -1030,13 +1010,9 @@ impl LinkLeg<'_> {
             Ok(message) => message,
             Err(refused) => return Some((Err(refused), None)),
         };
-        let wz_session_core::session_actions::SendAs {
-            reliable,
-            express,
-            priority,
-        } = self.put.send;
+        let wz_session_core::session_actions::SendAs { reliable, priority } = self.put.send;
         Some(
-            match actions.try_send_network_message_asked(&msg, reliable, express, priority, ask) {
+            match actions.try_send_network_message_asked(&msg, reliable, priority, ask) {
                 Ok(()) => {
                     reservation.commit();
                     (Ok(0), Some(Offered::Took))
@@ -1109,17 +1085,12 @@ impl LinkLeg<'_> {
             Some(Ok(Probed::NoRoom)) => (Ok(0), LegFate::NoRoom),
             Some(sent) => leg_sent(actions, sent.map(|_| ())),
             None => {
-                let wz_session_core::session_actions::SendAs {
-                    reliable,
-                    express,
-                    priority,
-                } = send;
+                let wz_session_core::session_actions::SendAs { reliable, priority } = send;
                 match self.owned_push(actions, key) {
                     Ok(push) => {
                         let sent = actions.send_network_message_asked(
                             push,
                             reliable,
-                            express,
                             priority,
                             asked_by(how),
                         );
@@ -2210,7 +2181,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             send: wz_session_core::session_actions::SendAs {
                 reliable: params.reliable,
-                express: params.express,
                 priority: params.priority,
             },
             head: Some(prepared.head()),
@@ -2390,7 +2360,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 destination: Locality::Remote,
                 qos: record.body.meta.qos,
                 reliable: record.body.send.reliable,
-                express: record.body.send.express,
                 priority: record.body.send.priority,
             };
             #[cfg(wz_face_places)]
@@ -4979,7 +4948,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let meta = opts.push_metadata();
                 let send = wz_session_core::session_actions::SendAs {
                     reliable: opts.reliable_bool(),
-                    express: meta.is_express(),
                     priority: opts.priority_band(),
                 };
                 let reach = named.reach_of(
@@ -5550,7 +5518,6 @@ mod put_record_tests {
             body.send,
             wz_session_core::session_actions::SendAs {
                 reliable: opts.reliable_bool(),
-                express: meta.is_express(),
                 priority: opts.priority_band(),
             }
         );
@@ -5568,7 +5535,6 @@ mod put_record_tests {
             destination: Locality::Any,
             qos: Some(QosLevel::from_raw(0x02)),
             reliable: false,
-            express: true,
             priority: wz_session_core::qos::Priority::DataLow,
         };
         let wire = WireKey::literal();
@@ -5589,7 +5555,6 @@ mod put_record_tests {
             body.send,
             wz_session_core::session_actions::SendAs {
                 reliable: false,
-                express: true,
                 priority: wz_session_core::qos::Priority::DataLow,
             }
         );

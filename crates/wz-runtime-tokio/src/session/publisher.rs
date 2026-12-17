@@ -408,7 +408,6 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
                                     interest,
                                 ),
                                 /*reliable=*/ true,
-                                /*express=*/ false,
                             )
                         })
                     },

@@ -867,7 +867,6 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
                                     interest,
                                 ),
                                 /*reliable=*/ true,
-                                /*express=*/ false,
                             )
                         })
                     },

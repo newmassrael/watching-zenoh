@@ -56,7 +56,6 @@ pub(super) struct Owed<F: FaceIo> {
     actions: F,
     msg: NetworkMessage,
     reliable: bool,
-    express: bool,
     priority: Priority,
 }
 
@@ -65,12 +64,9 @@ impl<F: FaceIo> Owed<F> {
     /// long it waited is read on `clock`, the router's.
     pub(super) fn send(self, clock: &(dyn Fn() -> u64 + Send + Sync)) {
         let began = clock();
-        let sent = self.actions.send_network_message_qos(
-            self.msg,
-            self.reliable,
-            self.express,
-            self.priority,
-        );
+        let sent = self
+            .actions
+            .send_network_message_qos(self.msg, self.reliable, self.priority);
         // What it answers is not reported to the publisher: a put does not report a destination
         // that closed. The wait is what backpressure on a publisher costs it, which is worth a
         // line when it was long, and a refusal is worth one at any length.
@@ -304,11 +300,10 @@ pub(super) fn send_or_owe<F: FaceIo>(
     actions: &F,
     msg: NetworkMessage,
     reliable: bool,
-    express: bool,
     priority: Priority,
     clock: &(dyn Fn() -> u64 + Send + Sync),
 ) -> bool {
-    match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+    match actions.try_send_network_message_qos(&msg, reliable, priority) {
         Ok(()) => true,
         // No room now, or a chain of fragments, which cannot be sent without waiting between
         // them: both are sent by the publisher once the tables are free.
@@ -317,7 +312,6 @@ pub(super) fn send_or_owe<F: FaceIo>(
                 actions: actions.clone(),
                 msg,
                 reliable,
-                express,
                 priority,
             };
             let unowed = OWED.with(|slot| {

@@ -60,11 +60,10 @@ impl Promised {
 /// The promise of a face whose Push is an owned message: the descriptor of a buffer of shared
 /// memory, or the Push of a link that does not take the put from its parts
 /// (`lent_push::LENT_PUBLICATION_MAY_DECLINE`). The Push as the link's egress gate left it, the
-/// express flag and the band it leaves with, the room its link promised for it and the reference of
+/// band it leaves with, the room its link promised for it and the reference of
 /// shared memory it names.
 pub(in crate::engine) struct OwnedPush {
     pub(in crate::engine) msg: NetworkMessage,
-    pub(in crate::engine) express: bool,
     pub(in crate::engine) priority: Priority,
     pub(in crate::engine) room: FramesRoom,
     pub(in crate::engine) shm: HeldShm,

@@ -825,7 +825,6 @@ pub enum WireProbe {
 struct StagedPush {
     msg: wz_session_core::network_message::NetworkMessage,
     reliable: bool,
-    express: bool,
     priority: wz_session_core::qos::Priority,
 }
 
@@ -2321,12 +2320,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         if opts.allowed_destination.allows_remote() {
             let reliable = opts.reliable_bool();
             let meta = opts.push_metadata();
-            // R311mv (session review) — `express` is the SSOT projection on
-            // `PushMetadata` (`meta.is_express()`); the seam gates its *effect*
-            // on `transport-batching` (the unicast arm drains the open batch
-            // window after an express send; the multicast arm ignores it — UDP
-            // multicast has no batch window).
-            let express = meta.is_express();
             // A plain Put (nothing but, at most, the QoS byte) is sent from the borrowed
             // text and bytes: the owned message below is a copy of each, a chain and a
             // `Box`, built to be encoded once and dropped. A transport with no such path, or a
@@ -2345,7 +2338,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                         payload,
                         meta.qos,
                         reliable,
-                        express,
                         priority,
                     )
                 }) {
@@ -2369,7 +2361,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 self.send_network_message_qos(
                     wz_session_core::network_message::NetworkMessage::Push(Box::new(push)),
                     reliable,
-                    express,
                     priority,
                 )?;
             }
@@ -2493,7 +2484,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         &self,
         msg: wz_session_core::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
         // The §5.16 egress verdict, here as well as in `send_network_message_qos`: a query, a
         // declaration and a liveliness message leave through this seam and not through that one,
@@ -2511,16 +2501,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         // this one with the default band.
         #[cfg(all(feature = "access-acl", feature = "access-qos-overwrite"))]
         {
-            let (msg, express, priority) = self.overwritten_egress(
-                msg,
-                reliable,
-                express,
-                wz_session_core::qos::Priority::DEFAULT,
-            )?;
-            Tp::send_network_message_qos(&self.transport, msg, reliable, express, priority)
+            let (msg, priority) =
+                self.overwritten_egress(msg, reliable, wz_session_core::qos::Priority::DEFAULT)?;
+            Tp::send_network_message_qos(&self.transport, msg, reliable, priority)
         }
         #[cfg(not(all(feature = "access-acl", feature = "access-qos-overwrite")))]
-        Tp::send_network_message(&self.transport, msg, reliable, express)
+        Tp::send_network_message(&self.transport, msg, reliable)
     }
 
     /// A query or a liveliness query that this session's egress chain refuses is ended for whoever
@@ -2586,18 +2572,16 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         &self,
         msg: wz_session_core::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: wz_session_core::qos::Priority,
     ) -> Result<(), wz_session_core::send_wire_error::SendWireError> {
-        let Some((msg, express, priority)) = self.egress_stage(msg, reliable, express, priority)?
-        else {
+        let Some((msg, priority)) = self.egress_stage(msg, reliable, priority)? else {
             return Ok(());
         };
-        Tp::send_network_message_qos(&self.transport, msg, reliable, express, priority)
+        Tp::send_network_message_qos(&self.transport, msg, reliable, priority)
     }
 
-    /// The egress chain's part of a send that originates `msg` here: the message, the express
-    /// flag and the band it goes with, or `None` for a message the chain consumed. The waiting
+    /// The egress chain's part of a send that originates `msg` here: the message and the band it
+    /// goes with, or `None` for a message the chain consumed. The waiting
     /// send ([`Self::send_network_message_qos`]) and the one that does not wait
     /// (`Session::publish_probe`) both go through it, so a policy judges a message the same
     /// whichever of them sends it.
@@ -2617,12 +2601,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         &self,
         msg: wz_session_core::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: wz_session_core::qos::Priority,
     ) -> Result<
         Option<(
             wz_session_core::network_message::NetworkMessage,
-            bool,
             wz_session_core::qos::Priority,
         )>,
         wz_session_core::send_wire_error::SendWireError,
@@ -2641,12 +2623,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             return Ok(None);
         }
         // The QoS overwrite of the egress chain: the message is sent with the QoS the rules give
-        // it, at the band and express flag that QoS names.
+        // it, at the band that QoS names.
         #[cfg(all(feature = "access-acl", feature = "access-qos-overwrite"))]
-        let (msg, express, priority) = self.overwritten_egress(msg, reliable, express, priority)?;
+        let (msg, priority) = self.overwritten_egress(msg, reliable, priority)?;
         #[cfg(not(all(feature = "access-acl", feature = "access-qos-overwrite")))]
         let _ = reliable;
-        Ok(Some((msg, express, priority)))
+        Ok(Some((msg, priority)))
     }
 
     /// Whether this session holds an egress policy, so a Put it sends must be judged on the
@@ -2701,7 +2683,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         self.send_network_message_qos(
             wz_session_core::network_message::NetworkMessage::Push(Box::new(push)),
             opts.reliable_bool(),
-            meta.is_express(),
             opts.priority_band(),
         )?;
         wire.commit();
@@ -2873,19 +2854,17 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     }
 
     /// `msg` as this session sends it: the message with the QoS its egress chain gives it, and the
-    /// band and express flag that QoS names. A message no rule changes is returned as it came. A
+    /// band that QoS names. A message no rule changes is returned as it came. A
     /// chain with no room for the QoS is the error of the send, which does not go on.
     #[cfg(all(feature = "access-acl", feature = "access-qos-overwrite"))]
     fn overwritten_egress(
         &self,
         mut msg: wz_session_core::network_message::NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: wz_session_core::qos::Priority,
     ) -> Result<
         (
             wz_session_core::network_message::NetworkMessage,
-            bool,
             wz_session_core::qos::Priority,
         ),
         wz_session_core::send_wire_error::SendWireError,
@@ -2899,9 +2878,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             Some(qos) => {
                 crate::interceptor::qos_overwrite::apply_qos(&mut msg, qos)
                     .map_err(wz_session_core::send_wire_error::SendWireError::Codec)?;
-                Ok((msg, qos.is_express(), qos.priority()))
+                Ok((msg, qos.priority()))
             }
-            None => Ok((msg, express, priority)),
+            None => Ok((msg, priority)),
         }
     }
 
@@ -4107,16 +4086,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         self.resolve_publish_timestamp(&mut opts);
         let reliable = opts.reliable_bool();
         let meta = opts.push_metadata();
-        let express = meta.is_express();
         let priority = opts.priority_band();
         let wire = key.unwrap_or(GroupKey::literal(keyexpr));
         let push = build_publish_push(opts.kind, keyexpr, wire, payload, &meta)?;
-        let Some((msg, _, priority)) = self.egress_stage(
-            NetworkMessage::Push(Box::new(push)),
-            reliable,
-            express,
-            priority,
-        )?
+        let Some((msg, priority)) =
+            self.egress_stage(NetworkMessage::Push(Box::new(push)), reliable, priority)?
         else {
             return Ok(GroupRoom::Granted(GroupReservation { held: None }));
         };
@@ -4270,7 +4244,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         self.send_network_message(
             wz_session_core::network_message::NetworkMessage::Interest(interest),
             true,
-            false,
         )
     }
 
@@ -4288,7 +4261,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 wz_session_core::interest_build::build_interest_final(interest_id),
             ),
             true,
-            false,
         )
     }
 
@@ -4301,7 +4273,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         self.send_network_message(
             wz_session_core::network_message::NetworkMessage::Declare(Box::new(declare)),
             true,
-            false,
         )
     }
 
@@ -5785,21 +5756,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         if opts.allowed_destination.allows_remote() {
             let reliable = opts.reliable_bool();
             let meta = opts.push_metadata();
-            // R311mt (B5b-2b-1) — express batch-flush hint for the send
-            // seam's unicast arm: the `flush_batch_if_express(meta)` parity
-            // the prior `send_push_*_with_meta_aliased` carried inline now
-            // rides the seam's `express` arm (drains the open batch window
-            // after an express-flagged send). Moot without
-            // `transport-batching`. Derivation byte-identical to the literal
-            // `publish` (R311ms).
-            // R311mv (session review) — `express` is the SSOT projection on
-            // `PushMetadata` (`meta.is_express()`); the seam gates its *effect*
-            // on `transport-batching`, so this site no longer forks on the
-            // feature (the flag is always computable, only its batch-flush
-            // effect is batching-gated). The prior inline derivation was
-            // duplicated across `publish` (R311ms) and `publish_aliased`
-            // (R311mt).
-            let express = meta.is_express();
             // R311mt (B5b-2b-1) — build the aliased Put / Del as a
             // `NetworkMessage::Push` and route it through the
             // [`Self::send_network_message`] send seam instead of
@@ -5807,8 +5763,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // data-plane op lifted off the unicast action bundle and onto the
             // seam (after the literal `publish`, R311ms), a further step
             // toward the B5b-2b `actions()` dismantling. Behaviour-preserving:
-            // the seam's unicast arm runs the same `dispatch_push` + express
-            // flush the `send_push_*_with_meta_aliased` pair did, and the
+            // the seam's unicast arm runs the same `dispatch_push` the
+            // `send_push_*_with_meta_aliased` pair did (an express Put drains its
+            // batch from its own QoS), and the
             // builder's `CodecError` maps to `SendWireError::Codec` exactly as
             // before (`From<SendWireError> for PublishError`). The
             // `resolve_outbound_mapping` lookup in `publish_aliased_auto`
@@ -5837,7 +5794,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                             meta.qos,
                             wz_session_core::session_actions::SendAs {
                                 reliable,
-                                express,
                                 priority: opts.priority_band(),
                             },
                         )
@@ -5871,7 +5827,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 self.send_network_message_qos(
                     wz_session_core::network_message::NetworkMessage::Push(Box::new(push)),
                     reliable,
-                    express,
                     opts.priority_band(),
                 )?;
             }
@@ -6059,7 +6014,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         let Some(StagedPush {
             msg,
             reliable,
-            express,
             priority,
         }) = self.stage_wire_push(keyexpr, wire, payload, opts)?
         else {
@@ -6067,7 +6021,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         };
         match self
             .actions()
-            .try_send_network_message_qos(&msg, reliable, express, priority)
+            .try_send_network_message_qos(&msg, reliable, priority)
         {
             Ok(()) => Ok(WireProbe::Queued),
             Err(Unsent::NoRoom) => Ok(WireProbe::NoRoom),
@@ -6075,7 +6029,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // it goes to the floor of the send, which waits, and not through the stages again.
             Err(Unsent::Chain) => Ok(self
                 .actions()
-                .send_network_message_qos(msg, reliable, express, priority)
+                .send_network_message_qos(msg, reliable, priority)
                 .map(|()| WireProbe::Queued)?),
             Err(Unsent::Failed(e)) => Err(e.into()),
         }
@@ -6119,16 +6073,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         self.resolve_publish_timestamp(&mut opts);
         let reliable = opts.reliable_bool();
         let meta = opts.push_metadata();
-        let express = meta.is_express();
         let priority = opts.priority_band();
         let wire = self.named_on_link(keyexpr, wire);
         let push = build_publish_push(opts.kind, keyexpr, wire, payload, &meta)?;
-        let Some((msg, express, priority)) = self.egress_stage(
-            NetworkMessage::Push(Box::new(push)),
-            reliable,
-            express,
-            priority,
-        )?
+        let Some((msg, priority)) =
+            self.egress_stage(NetworkMessage::Push(Box::new(push)), reliable, priority)?
         else {
             return Ok(None);
         };
@@ -6136,7 +6085,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         Ok(Some(StagedPush {
             msg,
             reliable,
-            express,
             priority,
         }))
     }
@@ -6400,18 +6348,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         if let Some(StagedPush {
             msg,
             reliable,
-            express,
             priority,
         }) = staged
         {
             return Ok(self
                 .actions()
-                .send_network_message_reserved_chain(msg, reliable, express, priority, permit)?);
+                .send_network_message_reserved_chain(msg, reliable, priority, permit)?);
         }
         let Some(StagedPush {
             msg,
             reliable,
-            express,
             priority,
         }) = self.stage_wire_push(keyexpr, wire, payload, opts)?
         else {
@@ -6419,7 +6365,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         };
         Ok(self
             .actions()
-            .send_network_message_reserved(msg, reliable, express, priority, permit)?)
+            .send_network_message_reserved(msg, reliable, priority, permit)?)
     }
 
     /// Send a plain Put on a key this session declared, to the peer, and nothing else: the
@@ -6464,7 +6410,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     params.qos,
                     wz_session_core::session_actions::SendAs {
                         reliable: params.reliable,
-                        express: params.express,
                         priority: params.priority,
                     },
                 )
@@ -7195,7 +7140,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         self.send_network_message(
             wz_session_core::network_message::NetworkMessage::Request(Box::new(request)),
             /*reliable=*/ true,
-            /*express=*/ false,
         )?;
         #[cfg(feature = "transport-shm")]
         if let Some(reference) = reference {
@@ -8838,7 +8782,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                                 declare,
                             )),
                             /*reliable=*/ true,
-                            /*express=*/ false,
                         )
                     },
                 )
@@ -9424,7 +9367,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                             declare,
                         )),
                         /*reliable=*/ true,
-                        /*express=*/ false,
                     )
                 })
                 .map_err(|e| map_subscribe_err(SendDeclareError::from(e)))?;
@@ -9596,7 +9538,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                                 declare,
                             )),
                             /*reliable=*/ true,
-                            /*express=*/ false,
                         )
                     },
                 )
@@ -9694,7 +9635,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                             declare,
                         )),
                         /*reliable=*/ true,
-                        /*express=*/ false,
                     )
                 })
                 .map_err(|e| liveliness::token_declare_error(SendDeclareError::from(e)))?;
@@ -9791,7 +9731,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                             declare,
                         )),
                         /*reliable=*/ true,
-                        /*express=*/ false,
                     )
                 })
                 .map_err(|e| liveliness::token_declare_error(SendDeclareError::from(e)))?;
@@ -10033,7 +9972,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                         self.send_network_message(
                             wz_session_core::network_message::NetworkMessage::Interest(interest),
                             /*reliable=*/ true,
-                            /*express=*/ false,
                         )
                     })
                 },
@@ -10227,7 +10165,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                         self.send_network_message(
                             wz_session_core::network_message::NetworkMessage::Interest(interest),
                             /*reliable=*/ true,
-                            /*express=*/ false,
                         )
                     })
                 },
@@ -10375,7 +10312,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                                     interest,
                                 ),
                                 /*reliable=*/ true,
-                                /*express=*/ false,
                             )
                         })
                     },
@@ -10808,7 +10744,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                         self.send_network_message(
                             wz_session_core::network_message::NetworkMessage::Interest(interest),
                             /*reliable=*/ true,
-                            /*express=*/ false,
                         )
                     })
                 },

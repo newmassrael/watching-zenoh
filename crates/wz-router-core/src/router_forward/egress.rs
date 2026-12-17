@@ -232,7 +232,6 @@ pub(super) enum GateOn {
 pub(super) struct Held {
     body: HeldBody,
     reliable: bool,
-    express: bool,
     priority: Priority,
     /// When it was held, a reading of the router's clock: a destination is closed when its oldest
     /// message has waited its `wait_before_close`.
@@ -869,42 +868,27 @@ impl<
         face: SendFace<'_, F, L>,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Credited {
         if behind_held(face, Lane::of(&msg)) && !self.offered_room(dest, face, Lane::of(&msg)) {
-            self.hold_and_recheck(
-                dest,
-                face,
-                HeldBody::Message(msg),
-                reliable,
-                express,
-                priority,
-            );
+            self.hold_and_recheck(dest, face, HeldBody::Message(msg), reliable, priority);
             return Credited::Held;
         }
         match face
             .runtime
             .actions
-            .try_send_network_message_qos(&msg, reliable, express, priority)
+            .try_send_network_message_qos(&msg, reliable, priority)
         {
             Ok(()) => Credited::Sent,
             Err(Unsent::NoRoom) => {
-                self.hold_and_recheck(
-                    dest,
-                    face,
-                    HeldBody::Message(msg),
-                    reliable,
-                    express,
-                    priority,
-                );
+                self.hold_and_recheck(dest, face, HeldBody::Message(msg), reliable, priority);
                 Credited::Held
             }
             // A chain of fragments cannot be sent without waiting for room between its
             // fragments: it is sent off the router's threads, and what follows it to this
             // destination in its lane is held behind it until it has gone.
             Err(Unsent::Chain) => {
-                self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
+                self.send_chain_off_thread(face.runtime, msg, reliable, priority);
                 Credited::Sent
             }
             Err(Unsent::Failed(_)) => Credited::Refused,
@@ -925,7 +909,6 @@ impl<
         carrier: &SharedCarrier<'_>,
         encoded: &EncodedPush,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Credited {
         // A message of the face's own is named as the face is sent keys, as the shared bytes are.
@@ -951,19 +934,19 @@ impl<
                     HeldBody::Message(msg)
                 }
             };
-            self.hold_and_recheck(dest, face, body, reliable, express, priority);
+            self.hold_and_recheck(dest, face, body, reliable, priority);
             return Credited::Held;
         }
         let Some(spliced) = spliced else {
             let Some(msg) = message() else {
                 return Credited::Refused;
             };
-            return self.credited_send(dest, face, msg, reliable, express, priority);
+            return self.credited_send(dest, face, msg, reliable, priority);
         };
         let unsent = match face
             .runtime
             .actions
-            .try_send_encoded_push_qos(spliced, reliable, express, priority)
+            .try_send_encoded_push_qos(spliced, reliable, priority)
         {
             Ok(()) => return Credited::Sent,
             Err(unsent) => unsent,
@@ -972,28 +955,21 @@ impl<
             // Held as the bytes every face of the fan-out shares, not as a message of its own.
             UnsentShared::NoRoom => {
                 let share = HeldShare::of(self.held_share(carrier, encoded), spliced);
-                self.hold_and_recheck(
-                    dest,
-                    face,
-                    HeldBody::Shared(share),
-                    reliable,
-                    express,
-                    priority,
-                );
+                self.hold_and_recheck(dest, face, HeldBody::Shared(share), reliable, priority);
                 Credited::Held
             }
             UnsentShared::Chain => {
                 let Some(msg) = message() else {
                     return Credited::Refused;
                 };
-                self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
+                self.send_chain_off_thread(face.runtime, msg, reliable, priority);
                 Credited::Sent
             }
             UnsentShared::Unshareable => {
                 let Some(msg) = message() else {
                     return Credited::Refused;
                 };
-                self.credited_send(dest, face, msg, reliable, express, priority)
+                self.credited_send(dest, face, msg, reliable, priority)
             }
             UnsentShared::Failed(_) => Credited::Refused,
         }
@@ -1010,7 +986,6 @@ impl<
         face: SendFace<'_, F, L>,
         carrier: &SharedCarrier<'_>,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Option<bool> {
         let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
@@ -1018,7 +993,7 @@ impl<
         match face
             .runtime
             .actions
-            .try_send_encoded_push_qos(spliced, reliable, express, priority)
+            .try_send_encoded_push_qos(spliced, reliable, priority)
         {
             Ok(()) => Some(true),
             Err(UnsentShared::Failed(_)) => Some(false),
@@ -1046,10 +1021,9 @@ impl<
         face: SendFace<'_, F, L>,
         body: HeldBody,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) {
-        if self.hold(dest, face, body, reliable, express, priority) {
+        if self.hold(dest, face, body, reliable, priority) {
             self.release_gates();
         }
     }
@@ -1075,7 +1049,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         runtime: &FaceRuntime<F, L>,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) {
         /// Takes the mark away and wakes the loop however the send ends, including a send that
@@ -1106,7 +1079,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             let _gone = gone;
             let began = clock();
             let sent = actions
-                .send_network_message_qos(msg, reliable, express, priority)
+                .send_network_message_qos(msg, reliable, priority)
                 .is_ok();
             let took = super::between(began, clock());
             if took >= super::SLOW_TABLES_WAIT || !sent {
@@ -1134,7 +1107,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         face: SendFace<'_, F, L>,
         body: HeldBody,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> bool {
         let cost = body.cost();
@@ -1150,7 +1122,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             queue.push_back(Held {
                 body,
                 reliable,
-                express,
                 priority,
                 since: (self.clock)(),
                 cost,
@@ -1332,13 +1303,12 @@ impl<
             let Held {
                 body,
                 reliable,
-                express,
                 priority,
                 since,
                 cost,
             } = held;
             let was_push = body.is_push();
-            match self.offer(face, body, reliable, express, priority) {
+            match self.offer(face, body, reliable, priority) {
                 Offered::Sent => {
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
@@ -1350,7 +1320,6 @@ impl<
                     queue.push_front(Held {
                         body,
                         reliable,
-                        express,
                         priority,
                         since,
                         cost,
@@ -1363,7 +1332,7 @@ impl<
                 Offered::Chain(msg) => {
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
-                    self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
+                    self.send_chain_off_thread(face.runtime, msg, reliable, priority);
                     self.credit.released.bump();
                     self.note_sent(was_push);
                     lessened = true;
@@ -1395,7 +1364,6 @@ impl<
         face: SendFace<'_, F, L>,
         body: HeldBody,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> Offered {
         let msg = match body {
@@ -1403,7 +1371,6 @@ impl<
             HeldBody::Shared(share) => match face.runtime.actions.try_send_encoded_push_qos(
                 share.spliced(),
                 reliable,
-                express,
                 priority,
             ) {
                 Ok(()) => return Offered::Sent,
@@ -1420,7 +1387,7 @@ impl<
         match face
             .runtime
             .actions
-            .try_send_network_message_qos(&msg, reliable, express, priority)
+            .try_send_network_message_qos(&msg, reliable, priority)
         {
             Ok(()) => Offered::Sent,
             Err(Unsent::NoRoom) => Offered::NoRoom(HeldBody::Message(msg)),
@@ -1699,7 +1666,6 @@ mod lane_queue_tests {
                     .expect("build push"),
             ))),
             reliable: true,
-            express: false,
             priority: Priority::DEFAULT,
             since: 0,
             cost,

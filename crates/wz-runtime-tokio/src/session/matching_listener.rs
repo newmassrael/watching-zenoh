@@ -557,7 +557,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                                         interest,
                                     ),
                                     /*reliable=*/ true,
-                                    /*express=*/ false,
                                 )
                             })
                     },

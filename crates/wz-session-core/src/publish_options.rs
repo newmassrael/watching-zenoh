@@ -888,7 +888,7 @@ impl<'a> PublishOptions<'a> {
     /// attachment, a retry for a link with no room, a reservation on every link, a limit to some
     /// links), which then take
     /// the general publish. The answer holds the same facts the general publish derives from the options
-    /// (`reliable_bool`, the express flag, `priority_band`), by the same code.
+    /// (`reliable_bool`, `priority_band`), by the same code.
     ///
     /// Also `None` in a build with no Push codec, which sends no Put at all ([`SENDS_PLAIN_PUTS`]).
     /// Nothing else about the build decides it: what can stop a plain Put is a fact about the
@@ -918,7 +918,6 @@ impl<'a> PublishOptions<'a> {
                 destination: self.allowed_destination,
                 qos: meta.qos,
                 reliable: self.reliable_bool(),
-                express: meta.is_express(),
                 priority: self.priority_band(),
             })
         }
@@ -997,8 +996,6 @@ pub struct PlainPutParams {
     pub qos: Option<QosLevel>,
     /// The frame's reliability flag.
     pub reliable: bool,
-    /// Whether it drains the open batch after it is sent.
-    pub express: bool,
     /// The priority conduit it rides.
     pub priority: Priority,
 }

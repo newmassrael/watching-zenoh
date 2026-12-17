@@ -455,7 +455,6 @@ async fn a_long_kilobyte_stream_is_never_stalled_by_the_writers_flush() {
                         Some(block),
                         wz_session_core::session_actions::SendAs {
                             reliable: true,
-                            express: false,
                             priority: Priority::Data,
                         },
                     )

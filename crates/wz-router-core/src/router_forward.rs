@@ -581,14 +581,13 @@ const PEERS_REGION: Region = Region::default_south(WhatAmI::Peer);
 const LOCAL_FACE: FaceId = ReservedFace::Local.id();
 
 /// How a data message leaves this node: the reliability of the frame that carries
-/// it, the band that frame is sent in, and whether it is sent express. The three
-/// travel together through every data egress, so they are one value and not three
-/// arguments (item 751, step 6, which added the third).
+/// it and the band that frame is sent in. The two travel together through every
+/// data egress, so they are one value and not two arguments. Whether the message
+/// leaves at once is the express flag of its own QoS, which the transport reads.
 #[derive(Clone, Copy)]
 struct Egress {
     reliable: bool,
     priority: Priority,
-    express: bool,
 }
 
 /// A declaration that names no key (the close of an interest's answer, a retraction by id), as
@@ -6827,7 +6826,6 @@ impl<
         actions: &F,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> bool {
         // The one place every send of the router that may wait goes through, so the one place
@@ -6835,7 +6833,7 @@ impl<
         // served no face meanwhile (measured at 5 s).
         let kind = kind_label(&msg);
         let began = self.now_us();
-        let sent = self.send_to_face_unmeasured(actions, msg, reliable, express, priority);
+        let sent = self.send_to_face_unmeasured(actions, msg, reliable, priority);
         let took = self.took_since(began);
         if took >= SLOW_TABLES_WAIT {
             wz_session_core::diag_warn!(
@@ -6853,16 +6851,12 @@ impl<
         actions: &F,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> bool {
         #[cfg(feature = "transport-shm")]
         {
             use crate::shm_relay::RelaySend;
-            match self
-                .shm_relay
-                .send(actions, msg, reliable, express, priority)
-            {
+            match self.shm_relay.send(actions, msg, reliable, priority) {
                 RelaySend::Sent => true,
                 RelaySend::Dropped => {
                     self.shm_relay_dropped.bump();
@@ -6874,7 +6868,7 @@ impl<
         #[cfg(not(feature = "transport-shm"))]
         {
             actions
-                .send_network_message_qos(msg, reliable, express, priority)
+                .send_network_message_qos(msg, reliable, priority)
                 .is_ok()
         }
     }
@@ -7584,7 +7578,7 @@ impl<
 
     /// The QoS overwrite of the EGRESS chain, applied to a message about to leave toward the
     /// face `ctx` describes. The message is the caller's own, so it is rewritten
-    /// in place; the band and the express flag it is sent with follow the QoS it now carries.
+    /// in place; the band it is sent in follows the QoS it now carries.
     /// `None` drops the message for the face `id`: its chain has no room for the QoS, and a
     /// Request's branch held for the face is let go ([`Self::let_go_unsent_branch`]).
     #[cfg(feature = "access-qos-overwrite")]
@@ -7594,16 +7588,15 @@ impl<
         ctx: &dyn InterceptorContext,
         mut msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
-    ) -> Option<(NetworkMessage, bool, Priority)> {
+    ) -> Option<(NetworkMessage, Priority)> {
         let chain = L::read_guard(&self.egress_interceptors);
         if !chain.overwrites_qos() {
-            return Some((msg, express, priority));
+            return Some((msg, priority));
         }
         let overwritten = chain.overwritten_qos(ctx, &JudgedFacts::of_message(&msg, reliable));
         let Some(qos) = overwritten else {
-            return Some((msg, express, priority));
+            return Some((msg, priority));
         };
         // The pending table is not taken with the chain held.
         drop(chain);
@@ -7615,7 +7608,7 @@ impl<
             self.let_go_unsent_branch(id, &msg);
             return None;
         }
-        Some((msg, qos.is_express(), qos.priority()))
+        Some((msg, qos.priority()))
     }
 
     /// A Request that does not leave toward face `id`, refused by the egress chain or with no room
@@ -7942,24 +7935,24 @@ impl<
         reliable: bool,
         build: impl FnMut(FaceId, Option<Zid>) -> Result<Option<NetworkMessage>, CodecError>,
     ) -> Result<usize, CodecError> {
-        // R311y224 — the DEFAULT-priority, non-express tier fan-out: every
+        // R311y224 — the DEFAULT-priority tier fan-out: every
         // control-plane caller (flood_*_tier / declare re-floods / the client-egress
         // `deliver_to_client_subscribers`) routes through here byte-identically to the
-        // prior hard-coded `send_network_message(msg, reliable, false)`. The
+        // prior hard-coded `send_network_message(msg, reliable)`. The
         // band-carrying transit callers go to `fan_out_tier_qos` directly:
         // `forward_push_tier` (a within-tier re-forward) and `self_publish_into_tier`
         // (the cross-mesh bridge + client->mesh re-inject), both preserving the
         // received `FramePayload.priority` — the router twin of the peer plane's
         // `fan_out` / `fan_out_qos` split (R311y220/y221).
-        self.fan_out_tier_qos(tier, reliable, Priority::DEFAULT, false, build)
+        self.fan_out_tier_qos(tier, reliable, Priority::DEFAULT, build)
     }
 
     /// R311y224 — the priority-carrying tier fan-out: identical to
-    /// [`Self::fan_out_tier`] except each admitted per-face send routes `priority` +
-    /// `express` through [`send_network_message_qos`](wz_session_core::session_actions)
+    /// [`Self::fan_out_tier`] except each admitted per-face send routes `priority`
+    /// through [`send_network_message_qos`](wz_session_core::session_actions)
     /// so an aggregated QoS multilink mesh peer pins the fan-out onto the
     /// priority-band link (`select_link`) and re-encodes ext_qos = the band.
-    /// [`Self::fan_out_tier`] is the `(Priority::DEFAULT, express = false)`
+    /// [`Self::fan_out_tier`] is the `Priority::DEFAULT`
     /// specialization every control-plane caller takes. TRANSIT PRESERVATION
     /// (R311y224): the router-tier re-forwards route through here on the received
     /// band — [`forward_push_tier`](Self::forward_push_tier) (within-tier) plus
@@ -7983,7 +7976,6 @@ impl<
         tier: Region,
         reliable: bool,
         priority: Priority,
-        express: bool,
         mut build: impl FnMut(FaceId, Option<Zid>) -> Result<Option<NetworkMessage>, CodecError>,
     ) -> Result<usize, CodecError> {
         let mut sent = 0;
@@ -7992,7 +7984,7 @@ impl<
         for (id, state) in self.tables.faces.of_tier(tier) {
             self.fan_out_face_visits.bump();
             if let Some(msg) = build(id, state.peer_zid)? {
-                if self.egress_to_face(id, state, msg, reliable, express, priority, None) {
+                if self.egress_to_face(id, state, msg, reliable, priority, None) {
                     sent += 1;
                 }
             }
@@ -8009,7 +8001,6 @@ impl<
         tier: Region,
         reliable: bool,
         priority: Priority,
-        express: bool,
         carrier: &SharedCarrier<'_>,
         mut admits: impl FnMut(FaceId, Option<Zid>) -> bool,
     ) -> usize {
@@ -8017,7 +8008,7 @@ impl<
         for (id, state) in self.tables.faces.of_tier(tier) {
             self.fan_out_face_visits.bump();
             if admits(id, state.peer_zid)
-                && self.egress_shared(id, state, carrier, reliable, express, priority)
+                && self.egress_shared(id, state, carrier, reliable, priority)
             {
                 sent += 1;
             }
@@ -8042,7 +8033,6 @@ impl<
         targets: &[HeldFace<F, L>],
         reliable: bool,
         priority: Priority,
-        express: bool,
         mut build: impl FnMut(FaceId) -> Option<&'c SharedCarrier<'c>>,
     ) -> usize {
         let mut sent = 0;
@@ -8052,7 +8042,7 @@ impl<
                 continue;
             }
             if let Some(carrier) = build(face.id) {
-                if self.egress_held_shared(face, carrier, reliable, express, priority) {
+                if self.egress_held_shared(face, carrier, reliable, priority) {
                     sent += 1;
                 }
             }
@@ -8102,7 +8092,6 @@ impl<
         state: &RouterFaceState<F, L>,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
         known: Option<&str>,
     ) -> bool {
@@ -8114,15 +8103,7 @@ impl<
             known,
             clock: &*self.clock,
         };
-        self.egress_through(
-            id,
-            state.send_face(),
-            &context,
-            msg,
-            reliable,
-            express,
-            priority,
-        )
+        self.egress_through(id, state.send_face(), &context, msg, reliable, priority)
     }
 
     /// Send a literal Put to a face a route holds, through the same egress as
@@ -8136,7 +8117,6 @@ impl<
         face: &HeldFace<F, L>,
         carrier: LiteralPush<'_>,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> bool {
         if face.is_closed() {
@@ -8151,7 +8131,6 @@ impl<
             &context,
             carrier.into_message(),
             reliable,
-            express,
             priority,
         )
     }
@@ -8168,7 +8147,6 @@ impl<
         face: &HeldFace<F, L>,
         carrier: &SharedCarrier<'_>,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> bool {
         if !carrier.sends_shared_on(reliable, || self.sends_shared(carrier.relay(), reliable)) {
@@ -8185,9 +8163,7 @@ impl<
                     send.peer_zid,
                     Crossing::Push(carrier)
                 );
-                if let Some(sent) =
-                    self.unheld_send_shared(send, carrier, reliable, express, priority)
-                {
+                if let Some(sent) = self.unheld_send_shared(send, carrier, reliable, priority) {
                     if sent {
                         self.note_sent(true);
                     }
@@ -8197,7 +8173,7 @@ impl<
             let Some(message) = carrier.message(|| self.client_carrier_copies.bump()) else {
                 return false;
             };
-            return self.egress_held(face, message, reliable, express, priority);
+            return self.egress_held(face, message, reliable, priority);
         }
         if face.is_closed() {
             self.held_route_closed_skips.bump();
@@ -8212,9 +8188,7 @@ impl<
             Crossing::Push(carrier)
         );
         let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
-        match self
-            .credited_send_shared(face.id, send, carrier, encoded, reliable, express, priority)
-        {
+        match self.credited_send_shared(face.id, send, carrier, encoded, reliable, priority) {
             egress::Credited::Sent => {
                 self.note_sent(true);
                 true
@@ -8232,7 +8206,6 @@ impl<
         state: &RouterFaceState<F, L>,
         carrier: &SharedCarrier<'_>,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> bool {
         if !carrier.sends_shared_on(reliable, || self.sends_shared(carrier.relay(), reliable)) {
@@ -8245,9 +8218,7 @@ impl<
                     send.peer_zid,
                     Crossing::Push(carrier)
                 );
-                if let Some(sent) =
-                    self.unheld_send_shared(send, carrier, reliable, express, priority)
-                {
+                if let Some(sent) = self.unheld_send_shared(send, carrier, reliable, priority) {
                     if sent {
                         self.note_sent(true);
                     }
@@ -8262,7 +8233,6 @@ impl<
                 state,
                 message.into_message(),
                 reliable,
-                express,
                 priority,
                 None,
             );
@@ -8276,7 +8246,7 @@ impl<
             Crossing::Push(carrier)
         );
         let encoded = carrier.encoded(|| {});
-        match self.credited_send_shared(id, send, carrier, encoded, reliable, express, priority) {
+        match self.credited_send_shared(id, send, carrier, encoded, reliable, priority) {
             egress::Credited::Sent => {
                 self.note_sent(true);
                 true
@@ -8333,7 +8303,6 @@ impl<
         context: &dyn InterceptorContext,
         msg: NetworkMessage,
         reliable: bool,
-        express: bool,
         priority: Priority,
     ) -> bool {
         // §5.16 EGRESS access control (y113): gate the built message by the
@@ -8374,11 +8343,9 @@ impl<
             return false;
         }
         // The QoS overwrite of the egress chain: the message leaves with the QoS the rules give it
-        // for THIS destination, and is sent at the band and the express flag that QoS names.
+        // for THIS destination, and is sent at the band that QoS names.
         #[cfg(feature = "access-qos-overwrite")]
-        let Some((msg, express, priority)) =
-            self.overwritten_egress(id, context, msg, reliable, express, priority)
-        else {
+        let Some((msg, priority)) = self.overwritten_egress(id, context, msg, reliable, priority) else {
             return false;
         };
         // `pubsub-ts-stack` -- this router is a node the message passes on its way: it records
@@ -8399,7 +8366,7 @@ impl<
         // every other face: it leaves now, or it is held for this destination and the face that
         // fed it, when it has one, is not read until the destination has room (see [`egress`]).
         if self.held_lane(&msg, reliable).is_some() {
-            return match self.credited_send(id, face, msg, reliable, express, priority) {
+            return match self.credited_send(id, face, msg, reliable, priority) {
                 egress::Credited::Sent => {
                     self.note_sent(was_push);
                     true
@@ -8412,16 +8379,9 @@ impl<
         // tables held: it is owed to the publisher, who sends it once they are released
         // ([`local_publish`]). Anything else is sent as it always was.
         let sent = if local_publish::defers(&msg) {
-            local_publish::send_or_owe(
-                &face.runtime.actions,
-                msg,
-                reliable,
-                express,
-                priority,
-                &*self.clock,
-            )
+            local_publish::send_or_owe(&face.runtime.actions, msg, reliable, priority, &*self.clock)
         } else {
-            self.send_to_face_actions(&face.runtime.actions, msg, reliable, express, priority)
+            self.send_to_face_actions(&face.runtime.actions, msg, reliable, priority)
         };
         if sent {
             self.note_sent(was_push);
@@ -10670,11 +10630,7 @@ impl<
         self.deliver_to_client_subscribers(
             inbound,
             tier,
-            Egress {
-                reliable,
-                priority,
-                express: false,
-            },
+            Egress { reliable, priority },
             &stamp,
             RoutedKey {
                 text: &keyexpr,
@@ -10702,11 +10658,7 @@ impl<
         if is_leaf(tier, self.tables.node_mode) {
             self.publish_client_push_into_meshes(
                 tier,
-                Egress {
-                    reliable,
-                    priority,
-                    express: false,
-                },
+                Egress { reliable, priority },
                 &stamp,
                 &keyexpr,
             );
@@ -11184,11 +11136,7 @@ impl<
             };
             self.self_publish_into_tier(
                 target_tier,
-                Egress {
-                    reliable,
-                    priority,
-                    express: false,
-                },
+                Egress { reliable, priority },
                 stamp,
                 keyexpr,
                 &gateways,
@@ -11277,11 +11225,11 @@ impl<
         };
         // R311y224 — preserve the received band on the within-tier transit
         // re-forward: route through `fan_out_tier_qos` on the frame's `priority`
-        // (express stays false — a FramePayload carries no express bit), so an
+        // (the Push keeps the express bit it arrived with, which the transport reads), so an
         // aggregated QoS multilink mesh peer pins the relay onto the band link. The
         // router twin of the peer plane's `forward_push` (R311y221). DEFAULT under a
         // non-QoS session (the `dispatch_push` clamp).
-        self.fan_out_tier_shared(tier, reliable, priority, false, &carrier, |id, zid| {
+        self.fan_out_tier_shared(tier, reliable, priority, &carrier, |id, zid| {
             is_tree_forward_target(id, zid, inbound, inbound_zid, &children)
         });
     }
@@ -11308,7 +11256,7 @@ impl<
     /// interceptor / egress-ACL gate once that plane lands on the seam (the y113
     /// obligation) rather than being a separate retrofit site.
     // R311y225 added the band (client-egress band preservation); step 6 of item 751
-    // folded reliability, band and express into one [`Egress`].
+    // folded reliability and band into one [`Egress`].
     fn deliver_to_client_subscribers(
         &self,
         inbound: FaceId,
@@ -11318,11 +11266,7 @@ impl<
         key: RoutedKey<'_, F, L>,
         defer: bool,
     ) {
-        let Egress {
-            reliable,
-            priority,
-            express,
-        } = egress;
+        let Egress { reliable, priority } = egress;
         let keyexpr = key.text;
         // Deliver to each Client-tier face subscribing a keyexpr that INTERSECTS
         // the published K, excluding the inbound face (never echo a client's own
@@ -11408,10 +11352,9 @@ impl<
             };
             // The route IS the target list: only those faces are asked, so the
             // cost follows the subscribers and not the faces the router holds.
-            let _ =
-                self.fan_out_to_held_faces(region, &clients, reliable, priority, express, |id| {
-                    (id != inbound).then_some(carrier)
-                });
+            let _ = self.fan_out_to_held_faces(region, &clients, reliable, priority, |id| {
+                (id != inbound).then_some(carrier)
+            });
         }
     }
 
@@ -11495,11 +11438,7 @@ impl<
         gateways: &[FaceId],
         admits: impl Fn(&Zid) -> bool,
     ) {
-        let Egress {
-            reliable,
-            priority,
-            express,
-        } = egress;
+        let Egress { reliable, priority } = egress;
         let Some(hat) = self.mesh_hat(tier) else {
             return;
         };
@@ -11537,7 +11476,7 @@ impl<
         //
         // One send per FACE: a gateway that also declared a matching subscriber is a child too,
         // and is reached once.
-        self.fan_out_tier_shared(tier, reliable, priority, express, &carrier, |id, zid| {
+        self.fan_out_tier_shared(tier, reliable, priority, &carrier, |id, zid| {
             gateways.contains(&id) || zid.is_some_and(|z| children.contains(&z) && admits(&z))
         });
     }
@@ -14000,7 +13939,6 @@ impl<
         let egress = Egress {
             reliable: options.reliable_bool(),
             priority: options.priority_band(),
-            express: options.qos.is_some_and(|qos| qos.is_express()),
         };
         if let Some(node) = to {
             if options.allowed_destination.allows_remote() {
@@ -14073,7 +14011,6 @@ impl<
         let egress = Egress {
             reliable: options.reliable_bool(),
             priority: options.priority_band(),
-            express: options.qos.is_some_and(|qos| qos.is_express()),
         };
         if let Some(node) = to {
             if options.allowed_destination.allows_remote() {
@@ -14211,12 +14148,8 @@ impl<
         let Some(carrier) = settled.for_relay(keyexpr, rewrite).map(SharedCarrier::new) else {
             return;
         };
-        let Egress {
-            reliable,
-            priority,
-            express,
-        } = egress;
-        self.egress_shared(face, state, &carrier, reliable, express, priority);
+        let Egress { reliable, priority } = egress;
+        self.egress_shared(face, state, &carrier, reliable, priority);
     }
 
     /// The face whose peer is the node `node` names, compared as
@@ -16046,15 +15979,7 @@ impl<
         // Response / ResponseFinal / prompt final) by the destination's subject —
         // a denied reply is dropped and witnessed, not returned — in the same
         // egress SSOT the fan-outs use.
-        self.egress_to_face(
-            target,
-            state,
-            build(),
-            reliable,
-            false,
-            Priority::DEFAULT,
-            known,
-        )
+        self.egress_to_face(target, state, build(), reliable, Priority::DEFAULT, known)
     }
 
     /// [`send_to_face`](Self::send_to_face) for an already-BUILT owned message —
@@ -23495,7 +23420,6 @@ mod tests {
             &targets,
             true,
             Priority::DEFAULT,
-            false,
             |id| {
                 asked.borrow_mut().push(id);
                 Some(&carrier)
@@ -23559,7 +23483,6 @@ mod tests {
                 &route,
                 true,
                 Priority::DEFAULT,
-                false,
                 |_| Some(&carrier),
             );
             assert_eq!(sent, 0, "{}", sharing.id());
@@ -23945,7 +23868,6 @@ mod tests {
             .try_send_network_message_qos(
                 &NetworkMessage::Push(Box::new(push.clone())),
                 true,
-                false,
                 Priority::DEFAULT,
             )
             .expect("the message is sent");
@@ -23953,7 +23875,7 @@ mod tests {
             .expect("a literal key")
             .encode();
         as_bytes
-            .try_send_encoded_push_qos(encoded.spliced(), true, false, Priority::DEFAULT)
+            .try_send_encoded_push_qos(encoded.spliced(), true, Priority::DEFAULT)
             .expect("the bytes are sent");
         assert_eq!(message_sink.frame_count(), 1);
         assert_eq!(bytes_sink.frame_count(), 1);
