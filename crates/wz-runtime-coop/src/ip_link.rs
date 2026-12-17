@@ -531,6 +531,17 @@ impl<E: ?Sized + 'static, N: CountKind> OwnedLink<E, N> {
     pub unsafe fn reference(&self) -> CellRef<E, N> {
         self.0
     }
+
+    /// The pump of the link at `at`, which its holder keeps in a place of its own rather than in
+    /// a cell (a face's row).
+    ///
+    /// # Safety
+    /// `at` is a whole link, and the pump and every copy of it are read only while the link lies
+    /// there (`CellRef::over_place`'s contract).
+    pub(crate) unsafe fn over_place(at: NonNull<E>) -> Self {
+        // SAFETY: the caller's contract.
+        Self(unsafe { CellRef::over_place(at) })
+    }
 }
 
 /// The link, borrowed through the pump: read for no longer than the pump is held, which the
@@ -552,6 +563,10 @@ impl<E: SessionDatagramLink + BoxedLinkDriver + 'static, N: CountKind> SharedPum
     fn share(self) -> CellRef<E, N> {
         self.0
     }
+
+    unsafe fn again(&self) -> Self {
+        Self(self.0)
+    }
 }
 
 /// A link of an open set whose links are owned: read behind the table of [`SessionDatagramLink`]
@@ -562,6 +577,10 @@ impl<N: CountKind> SharedPump<N> for OwnedLink<dyn SessionDatagramLink, N> {
 
     fn share(self) -> CellRef<dyn SessionDatagramLink, N> {
         self.0
+    }
+
+    unsafe fn again(&self) -> Self {
+        Self(self.0)
     }
 }
 

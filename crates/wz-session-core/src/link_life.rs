@@ -1394,6 +1394,15 @@ impl UnicastLink {
         }
     }
 
+    /// The endpoint row of the dial the link asked for and its owner has not answered yet: one the
+    /// owner left unbegun, told nothing of it, to begin at a later look. `None` where no dial is
+    /// owed an answer.
+    pub fn owed_dial(&self) -> Option<usize> {
+        (matches!(self.engine.get_current_state(), UnicastLinkState::Dialing)
+            && self.data.stage == DialStage::Owed)
+            .then_some(self.data.row)
+    }
+
     /// When the owner is next to look at the link though it brings no input, `now_us` being
     /// the time now: at once while a dial or a handshake it asked for is owed a report, at the
     /// next look of a dial under way or its deadline when that is sooner, at a handshake's
