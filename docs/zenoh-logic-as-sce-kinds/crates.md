@@ -82,6 +82,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-node-time` | S7, S9 | |
 | `wz-oa-tc6` | S9 | |
 | `wz-open-plan` | S4, S5, S7, S10 | |
+| `wz-own` | S9 | |
 | `wz-package-face` | S10 | |
 | `wz-package-slot` | S10 | |
 | `wz-packet-fixtures` | excluded: test | Checksum arithmetic for hand-laid test packets. |

@@ -196,7 +196,8 @@ modules, each the owner of one contract:
 
 | module | owns | public face |
 |---|---|---|
-| `sync` | the atomics, the one place they are named | crate-private: `core`'s, the polyfill's, or loom's under `cfg(loom)` |
+| `sync` | the atomics and fences, the one place they are named | crate-private: `core`'s, the polyfill's, or loom's under `cfg(loom)`; from OK-8 also the word and the fence pair of a place lock's hand-off |
+| `place` | `PlaceLock<K, T>` and the hand-off word beside it (OK-8, once the read-life lane's L5 lands): a try lock whose taker, finding it held, leaves bits of what it would have done to the holder, which carries them out as it lets go and looks at the word again after | public; the only definition, as `Under`'s |
 | `count` | a count of holders: its word, retain, retain while live, release, the last run | `DynCount` (the word and its `last` function, for holders that keep only the count's place: `Kept` today, from OK-1), `MOST_HOLDERS`; `Count<W>` (W the word's width, `usize` or `u32`, so no count grows) when OK-3 ports the first protocol whose last is static |
 | `owed` | the evidence that one count was taken and is owed back | `Owed<L>`, `unsafe trait CountLayout` |
 | `claim` | a place one holder has at a time | `ClaimCell<T>`, `Claim<'a, T>` |
@@ -373,6 +374,7 @@ bound as its own policy, so the policy is written once and named, not repeated.
 | I9 | a `ZeroEmpty` type's zero bytes are a valid empty value | `zero_empty!` (field by field, compile time); the inventory gate refuses a hand-written impl |
 | I10 | a lent place is lent to one borrower at a time, by its generation | `Lent<'a, T>` (OK-4a); Kani; Miri |
 | I12 | before the engine's value is dropped, its last holder's run retires its children through a shared reference to it: the objects of the session's arena places (an advanced publisher, an advanced subscriber, the keys and answers their caches keep, and the like) are retired while the engine stands whole, and at that point the count is 0, so no door can take a hold of it; a child reads its parent through `wz_own::Under` and does not count it, so no count cycle keeps the engine, no `Under` outlives its parent, and a block outside holds the engine weakly, only to tell whether it is gone. The walk runs in the last holder's run (`kept::Shared::placed_retiring_first`, `SharedClaim::in_place_retiring_first`, the parent's `wz_own::RetiresFirst`), not in the engine's own drop: a child's read through its `Under` inside a drop that holds `&mut self` reads past a unique reference the drop holds, undefined under Stacked and Tree Borrows alike | structure: the retiring walk is the one body a close runs to let a listener go, so the last holder's run and a close retire the same children in the same order; `Under::of` is `unsafe` with this row as its contract, and the inventory gate counts its calls; `kept::tests::a_placed_parent_retires_its_child_at_no_holder_before_it_is_dropped` and `kept::tests::a_parent_claimed_in_a_field_retires_its_child_before_it_is_dropped` (the child first, a reach refused while it retires), run under Miri with Stacked and with Tree Borrows (Vmiri's `kept` unit), with the engine's own tests (a last holder's run with every kind of child placed); loom's `interleavings::a_reach_racing_a_parent_that_retires_its_child_never_reads_a_retired_child` (a reach that holds reads before the walk, none is taken once it began). Not Kani: the walk runs over the engine's whole state, past any bound a harness holds; the kernel's part of it, a reach refused once the last count is given back, is I5 |
+| I13 | a change left to a held place is never left with neither to make it: the taker that finds the place held writes its bits to the word and tries again after a `SeqCst` fence, and the holder lets go, fences and looks at the word, so one of the two sees the other and carries the bits out; in particular a holder of an empty place (`Placed::Gone(Some(reader))`, held for an instant by a send) that lets go wakes the placing's reader the tell bit names, so a placing that found the place held is never left asleep (the read-life note, 4.1) | the runtime's own search (`faces::tests::searches`, every schedule of two threads, the placing's try against the send's let go); loom from OK-8: `interleavings::a_bit_left_to_a_held_place_is_made_by_its_holder_or_its_taker`, once for each bit of the word (close, let go, tell), and `interleavings::a_holder_of_an_empty_place_wakes_the_placing_as_it_lets_go`. The pattern is a store buffering pair ordered by two `SeqCst` fences; loom's model of `SeqCst` is to be read before the scenario is trusted (a model weaker than C11's `SeqCst` fences reports the schedule in which neither sees the other, a false red; one stronger hides a missing fence, a false green), and the mutation of either fence to `AcqRel` must turn the scenario red, which is its own check |
 | I11 | every test of the kernel reads the invariant, not only the result | cargo-mutants scope `own-kernel` with a row of `missed = 0`: a mutant of `Count`, `Owed` or `Claim` that no test kills fails the lane (`mutation_ratchet_gate` refuses a row's `missed` that grows, so a row of 0 holds 0) |
 
 The model-based test (I1, I5, I7) is deterministic and needs no new dependency: every sequence of
@@ -423,7 +425,7 @@ OK-6 moves it once its parts are measured under the bound.
 
 The kernel's unsafe code lies in `crates/wz-own/src/{count,owed,claim,lent,zero,raw,fatal}.rs`. Its
 tests are named by module, so a lane, Vmiri or a filter names them by prefix: `count::`, `owed::`,
-`claim::`, `under::`, `lent::`, `zero::`, `raw::` (unit), `sequences::` (the enumeration), `interleavings::` (loom's
+`claim::`, `under::`, `place::`, `lent::`, `zero::`, `raw::` (unit), `sequences::` (the enumeration), `interleavings::` (loom's
 scenarios, `cfg(loom)`), `proofs::` (the Kani harnesses, `cfg(kani)`, run by
 `cargo kani` alone).
 
@@ -524,11 +526,12 @@ judged. Targets for the finished replacement [estimate]:
 | OK-6 | lane `Kown` (tests, loom, Miri SB/TB, mutants), the verification nightly as a bx tool, the `own-kernel` mutation scope at `missed = 0`; `wz-host-sync` and `wz-heap` under the kernel's lints | 4, 5, 6 | none | no image |
 | OK-7a | Kani supplied: the fleet declaration through `bx-provision` (a `[platform.linux.tools.kani]` entry and its version file, an install script in the shape of `scripts/install-cargo-mutants.sh`); the coordinator asks bx-00 for the install | 6 | none | no image |
 | OK-7b | the `proofs::` harnesses of I1, I3, I5, I6, I7, I10 and the contracts of every `unsafe fn` of the kernel; the `kani` leg of `Kown` | 4 | none | no image |
+| OK-8 | after L5 lands: `PlaceLock<K, T>` and `FaceSite`'s hand-off word (its `leave`, `after_let_go` and the `SeqCst` fence pair) move into the kernel's `place` module over its `sync`, so loom reaches them; `wz-runtime-coop` keeps the face's bits and what each makes; the loom scenarios of I13 | 3.1, 4 | the copy in `wz-runtime-coop`'s `sync.rs` and `faces.rs` (moved, not duplicated) | 0 (a move) |
 
 OK-1 is built on the preset-wire fix once it lands: the fix and the step change the same lines, and
 the step makes the fixed form the only one that compiles. OK-3a..c and OK-4a are independent of
 each other after OK-1; OK-4b follows the `zero_empty!` branch's landing; OK-5 may land at any point
-and freezes the counts it finds; OK-6 follows OK-1; OK-7a may go at any point, OK-7b follows OK-6 and OK-7a. The steps with no image
+and freezes the counts it finds; OK-6 follows OK-1; OK-7a may go at any point, OK-7b follows OK-6 and OK-7a; OK-8 follows OK-1 and the read-life lane's L5. The steps with no image
 (OK-5..7b) have no register row: the register is the size work's, and they move no byte.
 
 Completion (the judgement of the finished replacement): no count protocol of 2.3 is written outside
