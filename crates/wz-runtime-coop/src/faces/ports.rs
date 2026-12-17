@@ -247,6 +247,40 @@ mod tests {
         assert_eq!(ask(&table), Ask::Not, "no listener");
     }
 
+    /// A port's ask lies in room its row held already: the row of a port is as large as one with
+    /// no ask, for a listener of no size and of a word's. Turned red by an `Ask` that grows the
+    /// row, which would grow the RAM every port of a session holds.
+    #[test]
+    fn a_ports_ask_takes_no_room_of_its_row() {
+        #[cfg(any(feature = "quic", feature = "serial"))]
+        type Without<T> = (
+            Option<T>,
+            Option<usize>,
+            Option<WaitOn>,
+            bool,
+            bool,
+            PortState,
+            Option<RetryPace>,
+        );
+        #[cfg(not(any(feature = "quic", feature = "serial")))]
+        type Without<T> = (
+            Option<T>,
+            Option<usize>,
+            Option<WaitOn>,
+            bool,
+            PortState,
+            Option<RetryPace>,
+        );
+        assert_eq!(
+            core::mem::size_of::<Listening<()>>(),
+            core::mem::size_of::<Without<()>>()
+        );
+        assert_eq!(
+            core::mem::size_of::<Listening<usize>>(),
+            core::mem::size_of::<Without<usize>>()
+        );
+    }
+
     /// A port held while its open is under way, or refused and not judged yet, is asked all the
     /// same, as `LinkSupervisor::accept_at` looks at its open held or not. Turned red by a
     /// reading that reads the hold for every state.
