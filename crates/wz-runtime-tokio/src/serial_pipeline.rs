@@ -1332,7 +1332,7 @@ impl BoxedLinkDriver for SerialWriteDriver {
         // The tty is already open + handshaked; open is a no-op on this shape.
     }
 
-    fn close_blocking(&self) {
+    fn close(&self, _: wz_session_core::link::CloseWait) {
         // The writer task exits when every sender clone drops (the owning
         // scope releases the Arc). Letting the receiver-drop signal terminate
         // the task is the textbook channel idiom (mirrors TcpWriteDriver).

@@ -62,7 +62,6 @@ use wz_session_core::multicast_tx::{
 };
 #[cfg(any(
     feature = "transport-shm",
-    feature = "access-acl-multicast",
     feature = "router",
     all(
         test,
@@ -2612,7 +2611,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Whether the session governs the group and some egress rule judges what it sends, so a
-    /// reply is held whole for the rules to read before it is written (`StageReplies`).
+    /// reply is judged by the rules before it is written (`StageReplies`).
     #[cfg(feature = "access-acl-multicast")]
     fn judges_egress(&self) -> bool {
         self.cells()
@@ -3029,21 +3028,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mem
     // the reply comes by.
     #[inline(never)]
     fn offer(&self, reply: MulticastReply<'_>) -> ReplyOffer {
-        // A governed group's egress rules read a reply held whole, as a link's gate of replies
-        // does (`SessionLinkActions::reply_egress_verdict`): one they refuse is written nowhere,
-        // and an offer of it again is refused the same.
+        // A governed group's egress rules judge a reply by the facts of the message it is sent
+        // as, read off its parts as a link's gate of replies reads them: one they refuse is
+        // written nowhere, and an offer of it again is refused the same.
         #[cfg(feature = "access-acl-multicast")]
         if self.0.judges_egress() {
-            let Some(send) = reply.owned() else {
-                return ReplyOffer::Unwritten;
-            };
-            if !self.0.admits_reply(&send) {
-                return ReplyOffer::Denied;
+            match reply.judged(|facts| self.0.egress(facts) != EgressVerdict::Refuse) {
+                None => return ReplyOffer::Unwritten,
+                Some(false) => return ReplyOffer::Denied,
+                Some(true) => {}
             }
-            return with_send(&send, self.0.declare_form(), |message| {
-                self.0.stage().offer_reply(&message)
-            })
-            .unwrap_or(ReplyOffer::Unwritten);
         }
         reply
             .encoded(|message| self.0.stage().offer_reply(message))

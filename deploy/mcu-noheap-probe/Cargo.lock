@@ -647,6 +647,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-heap"
+version = "0.1.0"
+dependencies = [
+ "wz-runtime-core",
+]
+
+[[package]]
 name = "wz-keyexpr-match"
 version = "0.1.0"
 dependencies = [
@@ -692,6 +699,7 @@ dependencies = [
  "sce-portable-bytes",
  "sha2",
  "wz-codecs",
+ "wz-heap",
  "wz-keyexpr-match",
  "wz-link-cause",
  "wz-package-face",

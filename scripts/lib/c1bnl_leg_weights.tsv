@@ -190,6 +190,7 @@ wz-capi-coop:tests::one_thread::listen:::74c98ed0 2  # wz-capi-coop --features <
 wz-capi-coop:tests::one_thread::listen:::e4671599 2  # wz-capi-coop --features <6> tests::one_thread::listen::
 wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde 0  # wz-capi-coop --features <8> tests::one_thread::shared_key_ids::
 wz-capi-coop:tests::redial_heap:::277e4e1f 0  # wz-capi-coop --features <1> tests::redial_heap::
+wz-capi-coop:tests::redial_heap:::53dc657c 0  # wz-capi-coop --features <1> tests::redial_heap::
 wz-capi-coop:tests::redial_heap:::5d9aa174 0  # wz-capi-coop --features <1> tests::redial_heap::
 wz-capi-coop:tests::router_links:::025a8c60 0  # wz-capi-coop --features <3> tests::router_links::
 wz-capi-coop:tests::router_role:::240be29a 7  # wz-capi-coop --features <11> tests::router_role::

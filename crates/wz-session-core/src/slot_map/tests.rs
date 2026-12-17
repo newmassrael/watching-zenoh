@@ -2774,8 +2774,8 @@ fn a_set_column_holds_its_span_not_a_pointer() {
 mod late {
     use super::*;
     use crate::bounded::{commit_laid_out, fold_laid_out, late_room, write_laid_out, LaidLine};
-    use crate::late_commit::recorded::{door, refuse_after, taken, Block};
-    use crate::late_commit::{LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
+    use wz_heap::late_commit::recorded::{door, refuse_after, taken, Block};
+    use wz_heap::late_commit::{LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
 
     /// A row of 1 KiB with its `Option`'s tag.
     type Row = [u8; 1023];
