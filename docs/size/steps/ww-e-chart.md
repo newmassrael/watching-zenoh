@@ -103,12 +103,18 @@ Per message: none on the data path. Per link event one dispatch instead of two m
 | platform | 3,910, 3,910 | 2,110, 2,110 |
 | sum of the four | -2,570 to -4,680 | -1,820 to -3,230 |
 
-After WW-E the transport family still loses to zenoh-pico's: its other bodies are the receive's
-(`SessionLinkActions::dispatch_network_message_in` 1,029 B, `drive::fragment_in_face` 631 B: WW-U) and
-the transmit's (`RingLend::lend` 445 B: the transmit lanes), and the handshake's own sends
-(`SessionActionsBinding`), which zenoh-pico writes inline in its two handshake bodies. The peers family
-is WW-R1's and the read-turn lane's (`Session::place_link_session` 1,652 B, `dial_besides` 907 B,
-`Session::walk` 756 B).
+After WW-E the transport family still loses to zenoh-pico's, and each of its other bodies has a step
+and an owner:
+
+| bodies | B api | step | owner |
+|---|---:|---|---|
+| the unit's receive: `SessionLinkActions::dispatch_network_message_in`, `drive::fragment_in_face` | 1,660 | WW-ROW (WW-U folded into it) | `link-slots` |
+| a transport message read by its view: the facts `dispatch_network_message_in` reads twice | in the row above | AX-8 | `ax-form-1216` |
+| the transmit's lend: `RingLend::lend`, `TransportTx::emit_on_link` | 590 | OL-6b | `perf-tx` |
+| the handshake's sends: `SessionActionsBinding` | 1,977 | E3 below | `link-slots` |
+
+The peers family is WW-R1's and the read-turn lane's (`Session::place_link_session` 1,652 B,
+`dial_besides` 907 B, `Session::walk` 756 B).
 
 ## 6. Steps
 
@@ -119,6 +125,11 @@ is WW-R1's and the read-turn lane's (`Session::place_link_session` 1,652 B, `dia
 2. **E2, at the SCE pin move that compiles it.** The chart moves up beside the four documents it
    replaces, and in that one commit the four documents, their generated forms, the bodies of section
    3 and the hand reading of the deadlines are deleted (6.10 item 5: no image carries both).
+
+3. **E3, after E2.** The handshake's sends written once for both sides, as the chart's transitions are:
+   zenoh-pico writes each message inline in its two handshake bodies (section 2), wz one action a
+   message a side (`send_init_syn`, `send_init_ack_with_cookie`, `send_open_syn`, `send_open_ack`).
+   Its bytes are read on E2's image; it is not in the estimate.
 
 E2 waits on SCE: ADR 0168 stage 2 is not accepted, and it must compile a delayed send whose delay is
 computed from host-written words, with the due seam of 6.8 question 3. An image of today links no
