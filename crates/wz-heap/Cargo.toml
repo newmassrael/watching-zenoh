@@ -5,7 +5,7 @@
 # session core's on-use tables, the cooperative runtime's own places and the engine's. It is the
 # first implementation of `wz_runtime_core::Allocator` (`GlobalHeap`), which keeps no
 # implementation of its own. A refusal of the heap is answered as a value, never the end of the
-# process. No `std`, no feature.
+# process. No `std`; one feature, `block-pool`, answers every block from a pool of fixed blocks.
 
 [package]
 name = "wz-heap"
@@ -22,6 +22,11 @@ publish = false
 [lib]
 name = "wz_heap"
 path = "src/lib.rs"
+
+[features]
+# Take every block of a pool of fixed blocks the program lays out (`wz_heap::pool::POOL`) and
+# none of a heap: a build that holds no heap, its blocks of the classes its plan states.
+block-pool = []
 
 [dependencies]
 wz-runtime-core = { path = "../wz-runtime-core", default-features = false }
