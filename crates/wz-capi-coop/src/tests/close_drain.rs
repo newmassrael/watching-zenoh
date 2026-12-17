@@ -223,7 +223,10 @@ fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
                 engine.owes_write(),
                 "CONTROL {dialect:?} as {whatami:?}: the stream owes the put"
             );
-            sim.advance_ms(lease_ms + 1);
+            // Past two leases, where the lease's end has come under either rule
+            // (`LeaseExpiry::lost_at`): a lease after the last receipt, or, judged once a lease, the
+            // judgment a lease after the one that kept the peer heard at the open.
+            sim.advance_ms(2 * lease_ms + 1);
             let from = sim.clock().now_us();
             for _ in 0..STEPS {
                 if engine.faces_up() == 0 {
