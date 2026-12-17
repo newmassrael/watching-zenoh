@@ -3717,8 +3717,9 @@ pub(crate) struct Takes {
     /// The reads that found the one link holding input it had already taken from its stack, and
     /// so worked out no wait (`direct`).
     pub(crate) held_input_reads: core::sync::atomic::AtomicUsize,
-    /// The turns of a face a read or the open made, each a look at the face's life where it is due
-    /// and a step of its pump (`direct`).
+    /// The turns of a face a read or the open made that looked at the face's life for its own sake
+    /// (`direct`): its entry came, its link's end is over or the open waits for it, where faces may
+    /// be many; every turn, made before the step, where the dial role's face is the only face.
     pub(crate) face_turns: core::sync::atomic::AtomicUsize,
     /// The turns of a group's row a read or the open made through the one turn of a row, each a
     /// look at the group and a step of its session where it runs (`direct`).
@@ -3956,7 +3957,7 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) served_at_us: core::sync::atomic::AtomicU64,
     /// The faces a read stepped with no look (`direct`, `Session::row_turn`).
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
     /// The passes of the read task the kept set served with no walk of the rows (`direct`,
     /// `Session::turn_rows`).
