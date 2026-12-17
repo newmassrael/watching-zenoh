@@ -4464,13 +4464,13 @@ mod put_options_tests {
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
         use crate::bytes::ByteBuf;
         let chain = || {
-            let mut chain = ByteBuf::copy_of(b"ab").expect("room");
+            let mut chain = crate::bytes::ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
             chain
                 .append(&ByteBuf::copy_of(b"cd").expect("room"))
                 .expect("room");
             let mut owned = z_owned_bytes_t::null_value();
             // SAFETY: a value the caller moves once.
-            let stored = unsafe { crate::bytes::store_owned_bytes(&mut owned, Ok(chain)) };
+            let stored = unsafe { crate::bytes::store_owned_bytes(&mut owned, Ok(chain.finish())) };
             assert_eq!(stored, crate::result::Z_OK);
             z_moved_bytes_t { _this: owned }
         };

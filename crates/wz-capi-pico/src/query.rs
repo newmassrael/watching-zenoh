@@ -2188,13 +2188,14 @@ mod tests {
     #[test]
     fn a_reply_moved_a_chain_keeps_it_joined() {
         let chain = || {
-            let mut chain = crate::bytes::ByteBuf::copy_of(b"ab").expect("room");
+            let mut chain =
+                crate::bytes::ChainWriter::of(crate::bytes::ByteBuf::copy_of(b"ab").expect("room"));
             chain
                 .append(&crate::bytes::ByteBuf::copy_of(b"cd").expect("room"))
                 .expect("room");
             let mut owned = crate::abi::z_owned_bytes_t::null_value();
             // SAFETY: `owned` is a live, writable struct.
-            let stored = unsafe { crate::bytes::store_owned_bytes(&mut owned, Ok(chain)) };
+            let stored = unsafe { crate::bytes::store_owned_bytes(&mut owned, Ok(chain.finish())) };
             assert_eq!(stored, Z_OK);
             owned
         };

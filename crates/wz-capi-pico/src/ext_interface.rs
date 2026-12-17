@@ -951,7 +951,8 @@ mod tests {
     /// refuses it, with an empty view. Turned red by a view of the first piece alone.
     #[test]
     fn a_payload_of_pieces_is_refused_a_view() {
-        let mut chain = crate::bytes::ByteBuf::copy_of(b"ab").expect("room");
+        let mut chain =
+            crate::bytes::ChainWriter::of(crate::bytes::ByteBuf::copy_of(b"ab").expect("room"));
         chain
             .append(&crate::bytes::ByteBuf::copy_of(b"cd").expect("room"))
             .expect("room");
@@ -962,7 +963,7 @@ mod tests {
         // SAFETY: locals the doors may write; the payload is dropped before it goes.
         unsafe {
             assert_eq!(
-                crate::bytes::store_owned_bytes(&mut payload, Ok(chain)),
+                crate::bytes::store_owned_bytes(&mut payload, Ok(chain.finish())),
                 Z_OK
             );
             let loaned = crate::bytes::z_bytes_loan(&payload);

@@ -212,23 +212,32 @@ read in TB-2a and given the piece walk or the one-piece refusal its door states.
 
 ### 3.3 One writer
 
-`ChainWriter` is the writer's and the serializer's state: the chain and the tail's room.
-`write_all` fills the tail piece while it is the writer's and has room, and otherwise opens a
-piece cut where zenoh-pico cuts (`_z_bytes_writer_ensure_cache`): the first write after an
-empty writer or an append is a piece of exactly its bytes, the next a piece of room twice the
-tail's length; the block under it may be larger, the cut is the promise
-(`z_bytes_get_contiguous_view` after two writes is refused, as zenoh-pico's is). `append`
-moves the other payload's pieces into the table and drops the tail, as
-`_z_bytes_writer_append_z_bytes` does. No byte written is copied again: `reserve`'s growth
-copy goes. The state fits the writer's handle (`z_owned_bytes_writer_t`, five words), so the
-writer's slot kind goes with it.
+`ChainWriter` is the writer's and the serializer's state: the chain and the room its last piece
+still promises. `write_all` fills the last piece while it is the writer's and has room, and
+otherwise opens a piece cut where zenoh-pico cuts (`_z_bytes_writer_ensure_cache`): the first
+write after an empty writer or an append is a piece of exactly its bytes, the next a piece of room
+twice the last's length; the block under it may be larger, the cut is the promise
+(`z_bytes_get_contiguous_view` after two writes is refused, as zenoh-pico's is). No cut is longer
+than the largest block of the payload pools holds (`LARGEST_BLOCK`), where zenoh-pico's heap
+holds any. `append` moves the other payload's pieces in and closes the last piece, as
+`_z_bytes_writer_append_z_bytes` does. No byte written is copied again but by the room-making of
+3.4: `reserve`'s growth copy goes. The state fits the writer's handle (`z_owned_bytes_writer_t`,
+five words), so the writer's slot kind goes with it (TB-3b).
 
 ### 3.4 K
 
 K is a limit of the build (`PAYLOAD_CHAIN_PIECES`, in `deploy/Kconfig.limits` beside the
-payload block sizes). A write or an append that needs piece K+1 is refused with
-`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, zenoh-pico's code when its slice vector cannot grow, the
-payload as it was. Its default, 16, is set in TB-2a from the C tests' longest chain, ten.
+payload block sizes). An append that needs piece K+1 is refused with
+`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, zenoh-pico's code when its slice vector cannot grow, the payload
+as it was. A write never is for want of a piece (coordinator ruling, 2026-12-18: what is written
+is what zenoh-pico holds, the count of pieces is not): where it would open piece K+1 the writer
+first makes its pieces fuller, one block at a time, each copy at most one block of the largest
+room: its last piece grown to twice its cut or that room, else the first piece short of that room
+filled to it with the bytes after it, the piece taken in part keeping the rest where it lies.
+Each piece so filled stays full, so the copies are bounded by what is written, and a writer
+holds K blocks of the largest room (K x 4,352 B by default) however its writes were cut. Past
+that, or where the pools have no block, a write is refused with the same code, the writer as it
+was. Its default, 16, is set in TB-2a from the C tests' longest chain, ten.
 
 ### 3.5 RAM contract (nostd, no heap)
 
@@ -317,13 +326,23 @@ an encoding is read in one slice and an attachment is the sample's metadata. **D
 `Block::kept_parts`, `get::lend_whole`, `get::lend_copied`, `get::whole_parts`. Tests: each
 reader over a lent chain; both policy values over a walked reply, its kept copy among them.
 
-### 5.3 TB-3: one writer
+### 5.3 TB-3a: one writer
 
-`ChainWriter` (3.3): `write_all` at zenoh-pico's cuts, the serializer through it, the state in
-the handle. **Deletes**: `ByteBuf::reserve`, `ByteBuf::put_after`, `ByteBuf::append`, the
-writer's slot (`serde::placed_state`, `serde::free_writer`), `serde::one_shot`'s own writer.
-Tests: the piece count and bytes after each write and append sequence, against zenoh-pico's
-cuts; a refused write leaves the writer as it was.
+`ChainWriter` (3.3, 3.4): `write_all` at zenoh-pico's cuts and the room-making past K, the
+append that closes the last piece, the serializer through it, in the slot it had. The one-shot
+serializations write their length and run into one piece of their own, with no writer.
+**Deletes**: `ByteBuf::reserve`, `ByteBuf::put_after`, `ByteBuf::write_all`,
+`ByteBuf::append`, the table's open-piece bit, `serde::one_shot`'s own writer. Tests: the
+pieces and bytes after each write and append against zenoh-pico's cuts; the same length held
+whatever the first write; one byte past it refused, the writer as it was; a gather that copies
+one block; a refused write that leaves the writer as it was.
+
+### 5.3b TB-3b: the writer in its handle
+
+The state in the writer's handle, its five words, as the owned payload lies in its value's: the
+pool of writers (`Kind::Writer`) and its count `HELD_WRITERS` go, the kind's number a gap and
+the counts struct's `writers` kept and of no effect, as the payload's and the declared key's
+were. **Deletes**: `serde::placed_state`, `serde::free_writer`, the pool of writers.
 
 ### 5.4 TB-4: slices and strings as one piece
 

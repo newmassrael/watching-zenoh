@@ -7,4 +7,4 @@ cases = ["*"]
 owner = "e2e-core-c-1215"
 estimate = [0, 1000]
 deletes = ["HeldRun::joined", "HeldRun::text", "HeldRun::store_shared", "store_run", "free_run"]
-after = ["TB-3"]
+after = ["TB-3b"]

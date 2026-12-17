@@ -51,7 +51,8 @@ use crate::abi::{
     z_owned_string_t,
 };
 use crate::bytes::{
-    bytes_ref, store_owned_bytes, store_owned_slice, store_owned_string, ByteBuf, NoRoom,
+    bytes_ref, store_owned_bytes, store_owned_slice, store_owned_string, ByteBuf, ChainWriter,
+    NoRoom,
 };
 use crate::codec::{decode_zint, encode_zint_into, VLE_LEN};
 use crate::ffi::{guard_val, guarded};
@@ -71,14 +72,14 @@ use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 /// inline helpers write through the writer's door among them, and a plain writer under none. A
 /// build without `serialize-quota` keeps no quota: the state is the buffer alone, in its bytes.
 ///
-/// A [`ByteBuf`] rather than a bare `Vec<u8>` so the pieces a `z_bytes_writer_append`
-/// moves in survive `z_bytes_writer_finish` into the payload — which is what upstream's own
-/// `z_bytes.c` then walks with `z_bytes_get_slice_iterator`.
-pub(crate) type WriterState = Quota<ByteBuf>;
+/// A [`ChainWriter`], so the pieces a `z_bytes_writer_append` moves in and the pieces its writes
+/// are cut into survive `z_bytes_writer_finish` into the payload as zenoh-pico's slices do, which
+/// upstream's own `z_bytes.c` then walks with `z_bytes_get_slice_iterator`.
+pub(crate) type WriterState = Quota<ChainWriter>;
 
-/// The buffer as storage of the format's rules: a write the heap has no room for is refused
+/// The writer as storage of the format's rules: a write the pools have no room for is refused
 /// whole.
-impl Sink for ByteBuf {
+impl Sink for ChainWriter {
     type Refusal = crate::bytes::NoRoom;
 
     fn put(&mut self, bytes: &[u8]) -> Result<(), Self::Refusal> {
@@ -251,7 +252,7 @@ pub unsafe extern "C" fn z_bytes_writer_empty(writer: *mut z_owned_bytes_writer_
             return Z_ERR_NULL;
         }
         *writer = z_owned_bytes_writer_t::null_value();
-        let handle = match placed_state(Quota::unbounded(ByteBuf::new())) {
+        let handle = match placed_state(Quota::unbounded(ChainWriter::new())) {
             Ok(handle) => handle,
             Err(code) => return code,
         };
@@ -308,9 +309,9 @@ unsafe fn write_into(writer: *mut c_void, bytes: &[u8]) -> ZResult {
 }
 
 /// Append a moved payload (pico `z_bytes_writer_append`), consuming it: its pieces are moved in
-/// after the writer's, each a share of its block, and no byte is copied (`ByteBuf::append`), so
-/// three payloads appended are three slices a program walks with `z_bytes_get_slice_iterator`,
-/// as pico's list of slices is.
+/// after the writer's, each a share of its block, and no byte is copied
+/// (`ChainWriter::append`), so three payloads appended are three slices a program walks with
+/// `z_bytes_get_slice_iterator`, as pico's list of slices is.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_writer_append(
     writer: *mut z_loaned_bytes_writer_t,
@@ -350,7 +351,8 @@ pub unsafe extern "C" fn z_bytes_writer_finish(
         if bytes.is_null() {
             return Z_ERR_NULL;
         }
-        let collected = take_writer_handle(writer as *mut c_void).map(Quota::into_inner);
+        let collected =
+            take_writer_handle(writer as *mut c_void).map(|state| state.into_inner().finish());
         store_owned_bytes(bytes, Ok(collected.unwrap_or_default()))
     });
 }
@@ -385,7 +387,7 @@ pub unsafe extern "C" fn ze_serializer_empty(serializer: *mut ze_owned_serialize
             return Z_ERR_NULL;
         }
         *serializer = ze_owned_serializer_t::null_value();
-        let handle = match placed_state(Quota::of_process(ByteBuf::new())) {
+        let handle = match placed_state(Quota::of_process(ChainWriter::new())) {
             Ok(handle) => handle,
             Err(code) => return code,
         };
@@ -407,7 +409,8 @@ pub unsafe extern "C" fn ze_serializer_finish(
         if bytes.is_null() {
             return Z_ERR_NULL;
         }
-        let collected = take_writer_handle(serializer as *mut c_void).map(Quota::into_inner);
+        let collected =
+            take_writer_handle(serializer as *mut c_void).map(|state| state.into_inner().finish());
         store_owned_bytes(bytes, Ok(collected.unwrap_or_default()))
     });
 }
@@ -1049,13 +1052,16 @@ pub unsafe extern "C" fn ze_serialize_bool(bytes: *mut z_owned_bytes_t, val: boo
     })
 }
 
-/// Build a payload holding the one length-prefixed run of `len` bytes at `data`: a fresh
-/// serializer, the run written by [`ze_serializer_serialize_buf`], then finished into `bytes`.
+/// Build a payload holding the one length-prefixed run of `len` bytes at `data`, its length as
+/// [`ze_serializer_serialize_sequence_length`] writes it and the run after it, both in one piece
+/// of its own: the bytes zenoh-pico's one-shot form writes through a serializer of its own
+/// (`vendor/zenoh-pico/src/api/serialization.c` @ `_Z_BUILD_BYTES_FROM_SERIALIZER(ze_serializer_serialize_buf(&serializer, data, len));`),
+/// with no writer to make and finish. `bytes` is left null where it is refused: a null `data`
+/// of some bytes, a run past the process's quota, or no room for the piece.
 ///
-/// Shared by every length-prefixed `ze_serialize_*` above so the "null the destination, build,
-/// finish" sequence — and its failure path — cannot drift between them. Each of them names its
-/// value as the run the serializer's own form of it writes, so this body is not generic and is
-/// never inlined: the five doors call one copy of it.
+/// Shared by every length-prefixed `ze_serialize_*` above, each naming its value as the run the
+/// serializer's own form of it writes, so this body is not generic and is never inlined: the five
+/// doors call one copy of it.
 ///
 /// # Safety
 /// `bytes` must be null or valid and writable; `data` null with `len` zero, or `len` readable
@@ -1067,21 +1073,19 @@ unsafe fn one_shot(bytes: *mut z_owned_bytes_t, data: *const u8, len: usize) -> 
             return Z_ERR_NULL;
         }
         *bytes = z_owned_bytes_t::null_value();
-        let mut serializer = ze_owned_serializer_t::null_value();
-        let rc = ze_serializer_empty(&mut serializer);
-        if rc != Z_OK {
-            return rc;
+        let Some(run) = c_run(data, len) else {
+            return Z_ERR_NULL;
+        };
+        let mut vle = [0u8; VLE_LEN];
+        let n = encode_zint_into(&mut vle, len as u64);
+        let Some(length) = vle.get(..n) else {
+            return Z_ERR_GENERIC;
+        };
+        #[cfg(feature = "serialize-quota")]
+        if let Some(code) = one_value_past_the_quota(bytes, n.saturating_add(len)) {
+            return code;
         }
-        let rc = ze_serializer_serialize_buf(ze_serializer_loan_mut(&mut serializer), data, len);
-        if rc != Z_OK {
-            // Release the half-built serializer rather than leaking it; the
-            // caller sees a null payload, which `z_internal_bytes_check`
-            // reports as absent.
-            ze_serializer_drop(ze_serializer_move(&mut serializer));
-            return rc;
-        }
-        ze_serializer_finish(ze_serializer_move(&mut serializer), bytes);
-        Z_OK
+        store_owned_bytes(bytes, ByteBuf::copy_of_parts(&[length, run]))
     })
 }
 
@@ -1258,11 +1262,13 @@ mod tests {
     #[test]
     fn a_reader_and_the_deserializers_read_across_pieces() {
         let chain = |parts: &[&[u8]]| {
-            let mut buf = ByteBuf::new();
+            let mut writer = ChainWriter::new();
             for part in parts {
-                buf.append(&ByteBuf::copy_of(part).expect("room"))
+                writer
+                    .append(&ByteBuf::copy_of(part).expect("room"))
                     .expect("room");
             }
+            let buf = writer.finish();
             assert_eq!(buf.pieces(), parts.len());
             let mut owned = z_owned_bytes_t::null_value();
             // SAFETY: a value this test owns, dropped by the caller.
@@ -1398,8 +1404,8 @@ mod tests {
     /// A serializer's state under a quota of `quota` bytes, behind a serializer's handle.
     #[cfg(feature = "serialize-quota")]
     fn serializer_under(quota: usize) -> ze_owned_serializer_t {
-        let handle =
-            placed_state(Quota::new(ByteBuf::new(), quota)).expect("the pool of writers has room");
+        let handle = placed_state(Quota::new(ChainWriter::new(), quota))
+            .expect("the pool of writers has room");
         ze_owned_serializer_t {
             handle,
             _pad: [core::ptr::null_mut(); 4],
@@ -1441,7 +1447,7 @@ mod tests {
                 &mut bytes,
             );
             let buf = bytes_ref(crate::bytes::z_bytes_loan(&bytes)).expect("payload");
-            assert_eq!(buf.as_slice(), &[1, 2, 3, 7, 7, 7]);
+            assert_eq!(buf.copied().expect("room").as_slice(), &[1, 2, 3, 7, 7, 7]);
             crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut bytes));
 
             let mut writer = core::mem::zeroed();
@@ -1491,7 +1497,7 @@ mod tests {
     fn a_serializer_without_a_quota_is_its_buffer_alone() {
         assert_eq!(
             core::mem::size_of::<WriterState>(),
-            core::mem::size_of::<ByteBuf>()
+            core::mem::size_of::<ChainWriter>()
         );
         unsafe {
             let mut serializer = ze_owned_serializer_t::null_value();
@@ -1507,7 +1513,7 @@ mod tests {
                 &mut bytes,
             );
             let buf = bytes_ref(crate::bytes::z_bytes_loan(&bytes)).expect("payload");
-            assert_eq!(buf.as_slice(), &[3, 7, 7, 7]);
+            assert_eq!(buf.copied().expect("room").as_slice(), &[3, 7, 7, 7]);
             crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut bytes));
             let mut one = core::mem::zeroed();
             assert_eq!(ze_serialize_bool(&mut one, true), Z_OK);
@@ -1972,15 +1978,15 @@ mod tests {
     }
 
     /// Every length-prefixed one-shot form writes the run its serializer form writes, through the
-    /// one body: the length, then the bytes; a null string is a run of none; a run with no bytes
-    /// behind it is refused with the destination left null, and so is no destination.
+    /// one body, in one piece: the length, then the bytes; a null string is a run of none; a run
+    /// with no bytes behind it is refused with the destination left null, and so is no
+    /// destination. Turned red by a one-shot form that writes through a writer's cuts.
     #[test]
     fn every_length_prefixed_one_shot_form_writes_one_run() {
         unsafe fn written(bytes: &z_owned_bytes_t) -> alloc::vec::Vec<u8> {
-            bytes_ref(crate::bytes::z_bytes_loan(bytes))
-                .expect("payload")
-                .as_slice()
-                .to_vec()
+            let buf = bytes_ref(crate::bytes::z_bytes_loan(bytes)).expect("payload");
+            assert!(buf.pieces() <= 1, "one piece, its length and its run");
+            buf.as_slice().to_vec()
         }
         unsafe fn release(mut bytes: z_owned_bytes_t) {
             crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut bytes));
@@ -2084,7 +2090,7 @@ mod tests {
                     &mut bytes,
                 );
                 let buf = bytes_ref(crate::bytes::z_bytes_loan(&bytes)).expect("payload");
-                assert_eq!(buf.as_slice().len(), 17, "the length and the sixteen bytes");
+                assert_eq!(buf.len(), 17, "the length and the sixteen bytes");
                 crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut bytes));
                 let mut writer = z_owned_bytes_writer_t::null_value();
                 assert_eq!(z_bytes_writer_empty(&mut writer), Z_OK);
