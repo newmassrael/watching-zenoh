@@ -5,6 +5,8 @@
 //! declaration only where that peer was told it.
 
 use wz_capi_port::{SessionApi, WireKey};
+#[cfg(feature = "query")]
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
@@ -43,7 +45,7 @@ fn opened_naming(sim: &Sim) -> (StandIn, EngineHold<IpEngine>, Vec<wz_capi_port:
 }
 
 /// A blocking put on `key`, named by the declaration `id`, and where the build asks, a get on it
-/// named the same way.
+/// named the same way (`gets_named`).
 fn writes_named(client: &IpEngine, id: ExprId, key: &str) {
     client
         .publish_on_wire_all(
@@ -56,6 +58,12 @@ fn writes_named(client: &IpEngine, id: ExprId, key: &str) {
         )
         .expect("a put the link carries");
     #[cfg(feature = "query")]
+    gets_named(client, id, key);
+}
+
+/// A get on `key`, named by the declaration `id`, which the session's link carries.
+#[cfg(feature = "query")]
+fn gets_named(client: &IpEngine, id: ExprId, key: &str) {
     assert_eq!(
         client.get(
             wz_capi_port::GetAsk {
@@ -210,6 +218,81 @@ fn a_write_amid_a_paced_replay_names_its_key_so_the_peer_reads_it() {
             names_of(&next),
             named,
             "read until the replay ended, by its id after it (seed {seed:#x})"
+        );
+        for hold in holds {
+            hold.release(&*client);
+        }
+    });
+}
+
+/// What `peer` was sent as the key of each get, none of them by a declaration the peer had not
+/// been told.
+#[cfg(feature = "query")]
+fn requests_of(peer: &StandIn) -> Vec<(ExprId, Option<String>)> {
+    peer.seen(|seen| {
+        assert_eq!(
+            seen.undeclared_requests,
+            [],
+            "a get the peer cannot resolve"
+        );
+        seen.request_wire.clone()
+    })
+}
+
+/// A get made alone while a paced replay is under way, on the key the replay has not reached yet,
+/// is sent at once and names that key whole, which its peer reads, and once the replay told the
+/// peer the declaration a get names the key by it: a key named whole waits for no turn of the
+/// replay, in every build (`Replays::names_on`). CONTROLS: the peer was told the first key alone
+/// when the get was made, and the world's idle waits spend its clock, so a get that waits for the
+/// replay's turn ends and is seen to have waited. Turned red by a get that names a key by a
+/// declaration its link's replay has not told, or that waits for that turn to name it so.
+#[cfg(feature = "query")]
+#[test]
+fn a_get_amid_a_paced_replay_names_a_key_not_told_yet_whole_at_once() {
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, client, holds) = opened_naming(&sim);
+        let [first, second] = [0, 1].map(|at: usize| holds[at].mapping_id());
+        drop(peer);
+        sim.reads_until(&client, "the link to be lost", || client.faces_up() == 0);
+        client
+            .set_replay_pacing(ReplayPacing::new(1, 200))
+            .expect("CONTROL: the build reaches a pace");
+        let next = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        sim.steps_with_time(&client, 10, "the replay's first turn", || {
+            next.seen(|seen| !seen.keyexprs.is_empty())
+        });
+        assert_eq!(
+            next.seen(|seen| seen.keyexprs.clone()),
+            [u64::from(first)],
+            "CONTROL: the replay told the first key alone (seed {seed:#x})"
+        );
+        sim.spend_idle_waits();
+        let asked_at = sim.clock().now_us();
+        gets_named(&client, second, NAMED[1]);
+        assert_eq!(
+            sim.clock().now_us(),
+            asked_at,
+            "the get waited for the replay's turn (seed {seed:#x})"
+        );
+        sim.rest(&client);
+        assert_eq!(
+            requests_of(&next),
+            [(0, Some(NAMED[1].to_owned()))],
+            "a get before the replay told its key names it whole (seed {seed:#x})"
+        );
+        sim.steps_with_time(&client, 10, "the replay's second turn", || {
+            next.seen(|seen| seen.keyexprs.len()) == NAMED.len()
+        });
+        gets_named(&client, second, NAMED[1]);
+        sim.rest(&client);
+        assert_eq!(
+            requests_of(&next),
+            [(0, Some(NAMED[1].to_owned())), (second, None)],
+            "whole before the replay told its key, by its id after (seed {seed:#x})"
         );
         for hold in holds {
             hold.release(&*client);
