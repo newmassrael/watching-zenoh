@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A declaration or its retraction behind a cut put is answered at once and follows the whole put on the wire: one test over subscriber, queryable and token rows replaces the subscriber-only test.
+'''
+changes = '''
+crates/wz-capi-coop/src/tests.rs (stand-in records entity changes), tests::short_writes
+'''
+verification = '''
+a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put: default form 1 passed, queryable+liveliness 1 passed (six rows); clippy 0 on both forms; test only, no image changes.
+'''
+carry = '''
+perf-tx pays the T1 one-body size on its own line.
+'''
