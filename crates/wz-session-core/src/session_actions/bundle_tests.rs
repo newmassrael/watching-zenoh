@@ -6856,7 +6856,9 @@ mod counted_gets {
         });
         let owned = counted_as(StatMessage::Query, space, |actions| {
             prepare(actions);
-            let request = parts.owned_request().expect("the owned request");
+            let request = parts
+                .owned_request(actions.query_form())
+                .expect("the owned request");
             assert_eq!(actions.dispatch_request(request, true), Ok(()), "{parts:?}");
         });
         [lent, owned]
@@ -12731,6 +12733,172 @@ mod room_ask {
             "CONTROL: the retraction was owed, and the link had room for it"
         );
     }
+
+    /// A declaration the reconnect replay sends again is written from its parts, as the live one
+    /// is: byte for byte the owned declaration of its kind, a complete queryable complete. An
+    /// entry that names the zero keyexpr id is refused and sends nothing. Turned red by a replay
+    /// arm that writes another kind, drops the completeness, or sends the zero id.
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    #[test]
+    fn a_replayed_declaration_is_written_from_its_parts() {
+        use crate::declare_build::{
+            build_declare_kexpr, build_declare_queryable, build_declare_subscriber,
+            build_declare_token, set_declare_queryable_info,
+        };
+        use crate::reconnect::{CachedDeclaration, ReplayDeclarationsError};
+        use crate::send_declare_error::SendDeclareError;
+        use crate::transport_profile::owned::DeclareOwned;
+
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        let form = actions.declare_form();
+        let bytes = |declare: DeclareOwned| {
+            declare
+                .try_as_borrowed()
+                .expect("a declaration carries its few extensions")
+                .encode_to_vec()
+        };
+        let mut complete = build_declare_queryable(form, 4, 5, Some("q")).expect("a queryable");
+        set_declare_queryable_info(
+            &mut complete,
+            crate::queryable_info::QueryableInfo::local(true),
+        )
+        .expect("its info");
+        let cases = [
+            (
+                CachedDeclaration::Keyexpr {
+                    mapping_id: 5,
+                    suffix: "home".into(),
+                },
+                bytes(build_declare_kexpr(form, 5, "home").expect("a keyexpr")),
+            ),
+            (
+                CachedDeclaration::Subscriber {
+                    subscriber_id: 3,
+                    mapping_id: 5,
+                    suffix: Some("s".into()),
+                },
+                bytes(build_declare_subscriber(form, 3, 5, Some("s")).expect("a subscriber")),
+            ),
+            (
+                CachedDeclaration::Queryable {
+                    queryable_id: 4,
+                    mapping_id: 5,
+                    suffix: Some("q".into()),
+                    complete: true,
+                },
+                bytes(complete),
+            ),
+            (
+                CachedDeclaration::Token {
+                    token_id: 6,
+                    mapping_id: 0,
+                    suffix: Some("home/t".into()),
+                },
+                bytes(build_declare_token(form, 6, 0, Some("home/t")).expect("a token")),
+            ),
+        ];
+        for (index, (entry, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(actions.replay_one_entry(entry), Ok(()), "{index}");
+            let sent = link.sent();
+            assert_eq!(sent.len(), index + 1, "{index}: one frame");
+            assert!(
+                sent[index]
+                    .windows(expected.len())
+                    .any(|at| at == expected.as_slice()),
+                "{index}: the owned declaration's bytes"
+            );
+        }
+        assert_eq!(
+            actions.replay_one_entry(CachedDeclaration::Keyexpr {
+                mapping_id: 0,
+                suffix: "home".into(),
+            }),
+            Err(ReplayDeclarationsError::Declare(
+                SendDeclareError::ReservedMappingIdZero
+            ))
+        );
+        assert_eq!(link.sent().len(), 4, "CONTROL: the zero id sends nothing");
+    }
+
+    /// An answer to an interest is asked of the gate of replies by the facts of its parts, its arm
+    /// and its literal key (none for the final), and leaves, written from them, only when the gate
+    /// admits it: the owned answer's bytes. Turned red by an answer judged as another arm or key,
+    /// or written when the gate refuses it.
+    #[cfg(all(feature = "reply-egress-gate", feature = "declare-subscriber"))]
+    #[test]
+    fn an_answer_is_judged_by_the_facts_of_its_parts() {
+        use crate::judged::{DeclareArm, JudgedFacts, JudgedKey, JudgedKind};
+        use crate::response_sink::DeclareReplySink;
+
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let admits = Arc::new(AtomicBool::new(false));
+        let (noted, open) = (Arc::clone(&asked), Arc::clone(&admits));
+        let gate: crate::session_actions::ReplyEgressGate =
+            alloc::boxed::Box::new(move |facts: &JudgedFacts<'_>| {
+                let named = facts.key()
+                    == Some(JudgedKey::Wire {
+                        id: 0,
+                        suffix: Some("home/a"),
+                        senders: true,
+                    });
+                noted
+                    .lock()
+                    .expect("the asks")
+                    .push((facts.kind(), named, facts.key().is_none()));
+                open.load(Ordering::SeqCst)
+            });
+        actions.set_egress_reply_gate(Some(gate));
+        let answer = || DeclareReplySink::send_declare_subscriber_reply(&*actions, 7, "home/a", 42);
+        assert_eq!(answer(), Ok(()));
+        assert_eq!(
+            DeclareReplySink::send_declare_final_reply(&*actions, 42),
+            Ok(())
+        );
+        assert!(
+            link.sent().is_empty(),
+            "a refused answer is consumed unsent"
+        );
+        let declared = |arm| JudgedKind::Declare {
+            arm,
+            undeclare: false,
+        };
+        assert_eq!(
+            *asked.lock().expect("the asks"),
+            [
+                (declared(DeclareArm::Subscriber), true, false),
+                (declared(DeclareArm::Final), false, true)
+            ]
+        );
+        admits.store(true, Ordering::SeqCst);
+        assert_eq!(answer(), Ok(()));
+        let expected = crate::declare_build::build_declare_subscriber_reply_with_id(
+            actions.declare_form(),
+            42,
+            7,
+            "home/a",
+        )
+        .expect("an answer")
+        .try_as_borrowed()
+        .expect("an answer carries its few extensions")
+        .encode_to_vec();
+        let sent = link.sent();
+        assert_eq!(sent.len(), 1, "the admitted answer");
+        assert!(
+            sent[0]
+                .windows(expected.len())
+                .any(|at| at == expected.as_slice()),
+            "written as the owned answer"
+        );
+    }
 }
 
 /// A link's own transport messages leave by its own door (`TxRoute::send_unframed`), each on
@@ -13218,12 +13386,15 @@ mod namespace_egress {
 /// `liveliness-interest-keyexprs` = `ask` and for the tokens alone under `omit`, the session's
 /// value read where the Interest is written, from its parts under `tx-lend-only` and from the
 /// owned message otherwise: the two frames differ in the `K` bit of the body header and nowhere
-/// else. Turned red by a send that asks `K` whatever the session's value.
+/// else. The subscriber's carries the QoS extension under `liveliness-interest-qos` = `carry`
+/// alone, the get's under neither, which is the CONTROL. Turned red by a send that asks `K` or
+/// writes the extension whatever the session's value.
 #[cfg(feature = "declare-interest")]
 #[test]
-fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() {
+fn a_liveliness_interest_is_written_as_the_sessions_policies_say() {
     use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
-    use crate::policy::LivelinessInterestKeyexprs;
+    use crate::policy::{LivelinessInterestKeyexprs, LivelinessInterestQos, SessionPolicy};
+    use crate::policy_binding::PolicyValue;
     use crate::qos::Priority;
     use std::sync::Mutex;
 
@@ -13274,13 +13445,10 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
         fn tx_slot_abort(&self, _slot: TxSlot) {}
     }
 
-    let frames_for = |value: LivelinessInterestKeyexprs| {
+    let frames_under = |select: &dyn Fn(&mut SessionPolicy)| {
         let link = Arc::new(KeptFrames::default());
         let mut params = params();
-        params
-            .policy
-            .select_liveliness_interest_keyexprs(value)
-            .expect("the policy's domain holds every value");
+        select(&mut params.policy);
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
         let actions =
             SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
@@ -13295,8 +13463,15 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
             Ok(())
         );
         let frames = link.sent.lock().expect("the sends").clone();
-        assert_eq!(frames.len(), 2, "{value:?}: one frame each");
+        assert_eq!(frames.len(), 2, "one frame each");
         frames
+    };
+    let frames_for = |value: LivelinessInterestKeyexprs| {
+        frames_under(&|policy: &mut SessionPolicy| {
+            policy
+                .select_liveliness_interest_keyexprs(value)
+                .expect("the policy's domain holds every value");
+        })
     };
     let asked = frames_for(LivelinessInterestKeyexprs::Ask);
     let omitted = frames_for(LivelinessInterestKeyexprs::Omit);
@@ -13313,6 +13488,26 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
             [(0x79, 0x78)],
             "K | T | R | N | M under ask, K clear under omit"
         );
+    }
+    // The QoS extension's literal entry: id 0x01 as a z64, the declare QoS.
+    const QOS_EXT: [u8; 2] = [0x21, 0x08];
+    let pico = frames_under(&|policy: &mut SessionPolicy| {
+        policy
+            .select_liveliness_interest_qos(LivelinessInterestQos::Omit)
+            .expect("zenoh-pico's value is in every build");
+    });
+    for frame in &pico {
+        assert!(!frame.ends_with(&QOS_EXT), "{frame:02x?}");
+    }
+    if LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Carry) {
+        let zenoh = frames_under(&|policy: &mut SessionPolicy| {
+            policy
+                .select_liveliness_interest_qos(LivelinessInterestQos::Carry)
+                .expect("inside the domain");
+        });
+        assert_eq!(zenoh[0], pico[0], "CONTROL: the get");
+        assert!(zenoh[1].ends_with(&QOS_EXT), "{:02x?}", zenoh[1]);
+        assert_eq!(zenoh[1].len(), pico[1].len() + QOS_EXT.len());
     }
 }
 

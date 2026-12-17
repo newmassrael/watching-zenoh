@@ -1,0 +1,10 @@
+title = "QUERY to its bound: the get, its legs and the replies"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [5293, 8391]
+deletes = ["pin_request"]
+after = ["OL-3c"]

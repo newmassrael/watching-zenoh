@@ -253,7 +253,6 @@ fn establish(link: &Rc<LwipLink>, runtime: &Rt, port: u16) -> (End, End) {
             a_link,
             a_actions.clone(),
             a_entropy,
-            CoopTime::new(runtime),
             config(SessionRole::Acceptor),
         )
         .expect("the heap has room"),
@@ -269,7 +268,6 @@ fn establish(link: &Rc<LwipLink>, runtime: &Rt, port: u16) -> (End, End) {
             i_link,
             i_actions.clone(),
             i_entropy,
-            CoopTime::new(runtime),
             config(SessionRole::Initiator),
         )
         .expect("the heap has room"),

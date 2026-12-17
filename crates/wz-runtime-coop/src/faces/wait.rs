@@ -276,7 +276,13 @@ impl<
         let mut look_again = false;
         let mut own_loop = false;
         // A stack's own timer is the one time the wait reads off a link or port: no row holds it.
-        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        #[cfg(all(
+            any(
+                feature = "quic",
+                all(feature = "dtls", feature = "udp-listen", feature = "listen")
+            ),
+            not(feature = "session-slot")
+        ))]
         let mut stack_left_us: Option<u64> = None;
         let WaitedFaces { table, lent } = faces;
         for (at, place) in table.placed() {
@@ -369,7 +375,13 @@ impl<
                 }
                 // A port whose stack has a timer of its own is asked when it falls due, whatever its
                 // input.
-                #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+                #[cfg(all(
+                    any(
+                        feature = "quic",
+                        all(feature = "dtls", feature = "udp-listen", feature = "listen")
+                    ),
+                    not(feature = "session-slot")
+                ))]
                 if let Some(left_ms) = listener.step_due_ms() {
                     let left_us = left_ms.saturating_mul(1_000);
                     stack_left_us = Some(stack_left_us.map_or(left_us, |held| held.min(left_us)));
@@ -424,7 +436,13 @@ impl<
         for other in others {
             look_again |= !put_wait(&mut waits, other);
         }
-        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        #[cfg(all(
+            any(
+                feature = "quic",
+                all(feature = "dtls", feature = "udp-listen", feature = "listen")
+            ),
+            not(feature = "session-slot")
+        ))]
         let most_us = stack_left_us.map_or(most_us, |left| left.min(most_us));
         let us = if most_us > 0 {
             // A link that waits in its own loop, or a port that gives no wait or that the room

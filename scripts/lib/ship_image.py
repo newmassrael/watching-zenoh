@@ -17,9 +17,9 @@ and the Windows package job still reads the DLL whole.
 
 ## It runs in any tree
 
-A verdict builds a base that may be older than this file, so `size-verdict.sh` hands this file's
-text to the build and nothing here is imported from the measured tree but its packager. The link is
-that tree's own `dll_check`, whatever its commands are there: this file replaces three functions
+A verdict builds a base that may be older than this file, so the verdict's driver
+(`size_image.py`) hands this file's text to the build and nothing here is imported from the
+measured tree but its packager. The link is that tree's own `dll_check`, whatever its commands are there: this file replaces three functions
 `dll_check` calls by name, `resolve_build` to give the build a profile kept outside the tree and to
 say what it was, `library_features` to read and to narrow the capabilities it builds, and
 `linked_findings` to keep the link it is handed, and empties the widths it names by
@@ -42,6 +42,9 @@ What `dll_check` judges (names, imports) is Layer C1pd's and is not read here.
 
 ## Modes
 
+- `capabilities --profile ID`: print the `CAP` lines of the capabilities the tree's packager resolves
+  the registered profile ID to, as `dll_check` resolves it, and build nothing; the size verdict's
+  DLL of the capabilities two trees share is built of them (scripts/lib/size_image.py).
 - `build (--profile ID | --profile-file PATH) [--only CAP,...]`: link the DLL of the registered
   profile ID, or of one kept outside the tree as its packager reads it (`profile_input.py`; how a run
   on another machine is given the file is in that module's docstring), and print it.
@@ -195,6 +198,36 @@ def link(package: types.ModuleType, library: types.ModuleType, named: tuple[str,
     return linked[0], built[0], maps[0], plans[0].get("profile_file")
 
 
+def resolved_capabilities(package: types.ModuleType, config: types.ModuleType, named: tuple[str, str]) -> list[str]:
+    """The capabilities the packager `package` resolves the profile `named` to, over the tree's
+    declaration and the pico manifest's features read by `config` (its `wz_config`), as its
+    `dll_check` resolves a profile before it links one."""
+    plan = package.resolve_build(config.load_decl(), *named)
+    return list(package.library_features(plan["features"], config.manifest_features(config.MANIFESTS["pico"])))
+
+
+def capabilities(named: tuple[str, str]) -> int:
+    """`capabilities`, in the tree that is the working directory."""
+    sys.path.insert(0, str(Path("scripts/lib").resolve()))
+    package = importlib.import_module("pico_windows_package")
+    config = importlib.import_module("wz_config")
+    try:
+        got = resolved_capabilities(package, config, named)
+    except (package.Refusal, ValueError, OSError) as err:
+        print(f"ship-image: {err}", file=sys.stderr)
+        return 1
+    for capability in got:
+        print(f"CAP {capability}")
+    return 0
+
+
+def attributes_read(source: str, function: str) -> set[str]:
+    """The attributes the body of the module-level `function` of the Python text `source` reads."""
+    return {node.attr for body in ast.parse(source).body
+            if isinstance(body, ast.FunctionDef) and body.name == function
+            for node in ast.walk(body) if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)}
+
+
 def build(named: tuple[str, str], only: list[str] | None) -> int:
     """`build`, in the tree that is the working directory."""
     # The measured tree's modules, found from its root: this text may be another tree's.
@@ -326,6 +359,21 @@ def selftest() -> int:
     read = names_read(Path(__file__).with_name("pico_windows_package.py").read_text(encoding="utf-8"), "dll_check")
     expect("this tree's dll_check calls by name what a link is taken by", read.issuperset(TAKEN), sorted(read))
     expect("this tree's dll_check reads by name the widths it links switch arms at", ARMS_AT in read, sorted(read))
+    packaged = Path(__file__).with_name("pico_windows_package.py").read_text(encoding="utf-8")
+    expect("this tree's dll_check resolves a profile from what capabilities reads",
+           {"load_decl", "manifest_features", "MANIFESTS"} <= attributes_read(packaged, "dll_check")
+           and {"resolve_build", "library_features"} <= read, sorted(attributes_read(packaged, "dll_check")))
+    expect("the attributes a function reads are its own",
+           attributes_read("def other():\n    a.b\n\ndef dll_check():\n    c.d = e.f\n", "dll_check") == {"f"})
+    asked: list[object] = []
+    resolver = types.SimpleNamespace(
+        resolve_build=lambda decl, option, name: asked.append((decl, option, name)) or {"features": ["os-host", "peer"]},
+        library_features=lambda stated, table: [f for f in stated if f in table])
+    config = types.SimpleNamespace(load_decl=lambda: "decl", MANIFESTS={"pico": "m"},
+                                   manifest_features=lambda manifest: {"peer": [manifest]})
+    expect("a profile's capabilities are its packager's features over the pico manifest's",
+           resolved_capabilities(resolver, config, ("--profile", "p")) == ["peer"]
+           and asked == [("decl", "--profile", "p")], asked)
 
     for failure in failures:
         print(f"ship_image selftest: FAIL {failure}")
@@ -343,7 +391,11 @@ def main(argv: list[str]) -> int:
     which.add_argument("--profile")
     which.add_argument("--profile-file")
     bld.add_argument("--only", type=lambda words: words.split(","))
+    cap = sub.add_parser("capabilities")
+    cap.add_argument("--profile", required=True)
     args = parser.parse_args(argv)
+    if args.mode == "capabilities":
+        return capabilities(("--profile", args.profile))
     named = ("--profile", args.profile) if args.profile_file is None else ("--profile-file", args.profile_file)
     return build(named, args.only)
 
