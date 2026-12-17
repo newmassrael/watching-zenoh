@@ -3795,6 +3795,8 @@ pub(crate) struct Takes {
     /// The publishes that began to wait for their links' room with nothing held
     /// (`Session::until_room`): what waits now is these less [`Self::slot_waits_ended`].
     #[cfg(all(
+        test,
+        feature = "std",
         feature = "listen",
         feature = "push",
         any(not(feature = "threads"), wz_send_waits)
@@ -3803,6 +3805,8 @@ pub(crate) struct Takes {
     /// The publishes that stopped waiting for an outbound slot, counted once each has sent or
     /// given up.
     #[cfg(all(
+        test,
+        feature = "std",
         feature = "listen",
         feature = "push",
         any(not(feature = "threads"), wz_send_waits)
@@ -4015,6 +4019,7 @@ pub(crate) struct Takes {
 /// returns ([`Takes::slot_waits_begun`], [`Takes::slot_waits_ended`]).
 #[cfg(all(
     test,
+    feature = "std",
     wz_send_waits,
     not(wz_one_link),
     feature = "listen",
@@ -4024,6 +4029,7 @@ struct SlotWaiting<'a>(&'a Takes);
 
 #[cfg(all(
     test,
+    feature = "std",
     wz_send_waits,
     not(wz_one_link),
     feature = "listen",
@@ -4038,6 +4044,7 @@ impl<'a> SlotWaiting<'a> {
 
 #[cfg(all(
     test,
+    feature = "std",
     wz_send_waits,
     not(wz_one_link),
     feature = "listen",
