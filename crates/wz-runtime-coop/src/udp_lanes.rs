@@ -290,6 +290,8 @@ where
         D::bind_on_interface(net, at, iface).map(|bound| bound.map(Self::Own))
     }
 
+    const PASSES_OVER_INTERFACE: bool = D::PASSES_OVER_INTERFACE;
+
     // A lane's end is the address the node answers its peer from, on the port's port.
     fn local(&self) -> SocketAddr {
         match self {

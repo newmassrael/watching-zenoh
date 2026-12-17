@@ -181,6 +181,13 @@ pub trait DatagramSocket: Sized {
         None
     }
 
+    /// Whether a dial over these sockets passes over the NIC its endpoint names and binds as one
+    /// that names none ([`dial_socket`]), as zenoh-pico's open of a unicast UDP link on the
+    /// platform's stack reads no interface (`vendor/zenoh-pico/src/link/transport/udp/udp_windows.c`
+    /// @ `_ZP_UNUSED(iface);`). A constant, so a stack that passes it over links no reading of
+    /// [`Self::bind_on_interface`]. The provided answer is no.
+    const PASSES_OVER_INTERFACE: bool = false;
+
     /// The address and port this socket is bound to.
     fn local(&self) -> SocketAddr;
 
@@ -643,8 +650,10 @@ pub fn dial_interface(endpoint: &str) -> Option<&str> {
 /// The socket of a dial to `peer` from a node whose own address is `local`, of `endpoint`, the
 /// text dialled: bound where [`dial_bind`] says, or, where the endpoint names a NIC
 /// ([`dial_interface`]), out of that NIC ([`DatagramSocket::bind_on_interface`]), on a stack
-/// that binds no socket to one refused as a link it does not carry. A failed bind is the stack's
-/// refusal ([`bind_refused`]). Every `udp/` dial of a stack binds its socket here.
+/// that binds no socket to one refused as a link it does not carry; a stack whose zenoh-pico port
+/// passes the NIC over ([`DatagramSocket::PASSES_OVER_INTERFACE`]) binds where it names none. A
+/// failed bind is the stack's refusal ([`bind_refused`]). Every `udp/` dial of a stack binds its
+/// socket here.
 pub fn dial_socket<S: DatagramSocket>(
     net: &S::Net,
     local: IpAddr,
@@ -654,6 +663,7 @@ pub fn dial_socket<S: DatagramSocket>(
     let at = dial_bind(local, peer);
     let bound = match dial_interface(endpoint) {
         None => S::bind(net, at),
+        Some(_) if S::PASSES_OVER_INTERFACE => S::bind(net, at),
         Some(iface) => S::bind_on_interface(net, at, iface)
             .ok_or(wz_session_core::transport_refusal::LinkOpenError::Unsupported)?,
     };
@@ -1825,6 +1835,8 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         S::bind_on_interface(net, at, iface)
             .map(|bound| bound.map(Self::Own).map_err(PortPeerError::Socket))
     }
+
+    const PASSES_OVER_INTERFACE: bool = S::PASSES_OVER_INTERFACE;
 
     fn refuses_address(error: &Self::Error) -> bool {
         match error {
@@ -3152,6 +3164,78 @@ mod tests {
             dial_socket::<Lending>(&(), node, peer, "udp/10.0.0.1:7447").is_ok(),
             "CONTROL"
         );
+    }
+
+    /// A socket of a stack whose zenoh-pico port passes over the NIC a dial names: bound where it
+    /// is asked to be, and answering nothing.
+    struct Passing(SocketAddr);
+
+    impl DatagramSocket for Passing {
+        type Error = Refused;
+        type Carried = crate::erased_socket::Present;
+
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Waits = crate::session_drive::NoWaits;
+
+        type Net = ();
+
+        const PASSES_OVER_INTERFACE: bool = true;
+
+        fn bind(_net: &(), at: SocketAddr) -> Result<Self, Refused> {
+            Ok(Self(at))
+        }
+
+        // Never asked: the stack passes the NIC over.
+        fn bind_on_interface(
+            _net: &(),
+            _at: SocketAddr,
+            _iface: &str,
+        ) -> Option<Result<Self, Refused>> {
+            Some(Err(Refused::Failed))
+        }
+
+        fn local(&self) -> SocketAddr {
+            self.0
+        }
+
+        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), Refused> {
+            Ok(())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn times_out(&self) -> bool {
+            false
+        }
+
+        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            Ok(None)
+        }
+
+        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            Ok(None)
+        }
+    }
+
+    /// A dial over a stack whose zenoh-pico port passes over the NIC an endpoint names binds where
+    /// a dial that names none binds, an absent NIC as well as a present one, as pico's open on
+    /// that stack dials unbound. Turned red by a dial that asks such a stack to bind out of the NIC
+    /// (refused here), or refuses the dial.
+    #[test]
+    fn a_dial_over_a_stack_that_passes_over_the_nic_binds_as_one_that_names_none() {
+        let node = IpAddr::from([10, 0, 0, 2]);
+        let peer = SocketAddr::from(([10, 0, 0, 1], 7447));
+        let unnamed = dial_socket::<Passing>(&(), node, peer, "udp/10.0.0.1:7447")
+            .expect("CONTROL")
+            .local();
+        assert_eq!(unnamed, dial_bind(node, peer), "CONTROL");
+        for endpoint in [
+            "udp/10.0.0.1:7447#iface=lo",
+            "udp/10.0.0.1:7447#iface=wz-no-such-if0;tout=5",
+        ] {
+            let bound = dial_socket::<Passing>(&(), node, peer, endpoint).expect(endpoint);
+            assert_eq!(bound.local(), unnamed, "{endpoint}");
+        }
     }
 
     /// A datagram the test queues for the driver to receive: its bytes and its source.
