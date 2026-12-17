@@ -7,7 +7,7 @@
 //! run over the sealed socket as over a plain one.
 //!
 //! No call waits and no timer of the host's runs: a dial is begun ([`DtlsSocket::begin_dial`])
-//! and stepped on its owner's turns ([`DtlsSocket::connected`]), and a port ([`DtlsPort`])
+//! and stepped on its owner's turns until it says it is sealed (`DatagramSocket::sealed`), and a port ([`DtlsPort`])
 //! steps each peer's handshake as that peer's datagrams come and as its retransmission timer falls
 //! due, which it names to its owner (`DatagramSocket::step_due_ms`); every timer is read on the
 //! clock the socket was given. Once a handshake is done each datagram the link sends is one record
@@ -265,8 +265,6 @@ pub struct DtlsSocket<S: DatagramSocket, C: ClockSource> {
     // would make a record long: its session reads the socket itself (`DialBelow`).
     below: DialBelow<S, C>,
     session: RefCell<Session<'static, DialBelow<S, C>>>,
-    /// When the handshake is given up, on the session's clock in milliseconds.
-    deadline_ms: u64,
     /// How long a waiting read waits for the socket, in milliseconds: [`SERVICE_WAIT_MS`], or
     /// what the link bounded the socket's reads by (`DatagramSocket::set_receive_timeout`).
     wait_ms: Cell<c_int>,
@@ -274,40 +272,23 @@ pub struct DtlsSocket<S: DatagramSocket, C: ClockSource> {
 
 impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
     /// The dialling end over `socket`, bound already, to `peer`, its handshake begun and not
-    /// waited for: [`Self::connected`] steps it, and refuses it once `within_ms` passed on
-    /// `clock`. Its first flight is sent here.
+    /// waited for: its owner steps it until it says it is sealed (`DatagramSocket::sealed`), and
+    /// bounds how long that may take. Its first flight is sent here, its timers run on `clock`.
     pub fn begin_dial(
         socket: S,
         peer: SocketAddr,
         psk: &Psk,
         clock: C,
-        within_ms: u64,
     ) -> Result<Self, LinkOpenError> {
         let session = Session::dial_dtls_psk(psk).map_err(TlsError::link_open)?;
         let below = Below::new(socket, peer, clock);
-        let deadline_ms = below.now_ms().saturating_add(within_ms);
         let dial = Self {
             below,
             session: RefCell::new(session),
-            deadline_ms,
             wait_ms: Cell::new(SERVICE_WAIT_MS),
         };
         dial.turn().map_err(TlsError::link_open)?;
         Ok(dial)
-    }
-
-    /// Step the handshake without waiting: `Ok(true)` once it is done, `Ok(false)` while it is
-    /// under way, [`LinkOpenError::Refused`] once the peer refused it or proved another key, or
-    /// the time a dial begun by [`Self::begin_dial`] was given passed. A flight the peer did not
-    /// answer is sent again once the session's timer runs out.
-    pub fn connected(&self) -> Result<bool, LinkOpenError> {
-        if self.turn().map_err(TlsError::link_open)? {
-            return Ok(true);
-        }
-        if self.below.now_ms() >= self.deadline_ms {
-            return Err(LinkOpenError::Refused);
-        }
-        Ok(false)
     }
 
     /// One turn of the handshake: the session reads each datagram of the peer the socket holds,
@@ -440,19 +421,18 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         }
     }
 
-    // A handshake stepped as `Self::connected` steps it, but given up only by the session's own
-    // bound on its link's opening, which the link's owner keeps.
+    // A handshake gives up on no time of its own: the session's bound on its link's opening, which
+    // the link's owner keeps, does.
     fn sealed(&self) -> Result<bool, Self::Error> {
         self.turn().map_err(|error| self.failure(error))
     }
 
-    // A handshake under way sends its lost flight again once its timer falls due, and a dial's is
-    // given up at the time it was given, neither of which a datagram wakes the owner for. The
-    // library cancels its timer once the handshake is done, and the socket names none after.
+    // A handshake under way sends its lost flight again once its timer falls due, which no datagram
+    // wakes the owner for. The library cancels its timer once the handshake is done, and the
+    // socket names none after.
     fn step_due_ms(&self) -> Option<u64> {
         let _turn = self.below.turns.take();
-        let timer = self.session.borrow_mut().timer_ms(&self.below)?;
-        Some(timer.min(self.deadline_ms.saturating_sub(self.below.now_ms())))
+        self.session.borrow_mut().timer_ms(&self.below)
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -1158,8 +1138,7 @@ mod tests {
         let wall = client.time.clone();
         let port = port(server, wall.clone());
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let dial =
-            DtlsSocket::begin_dial(client, SERVER, &psk, wall, 60_000).expect("the dial begins");
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall).expect("the dial begins");
         (stepped(&port, dial), port, to_client, to_server)
     }
 
@@ -1187,7 +1166,7 @@ mod tests {
         let (client, _server, _to_client, to_server) = pair();
         let time = client.time.clone();
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time, 3_000).unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time).unwrap();
         assert_eq!(to_server.datagrams.lock().unwrap().len(), 1, "the hello");
         drop(dial);
         assert_eq!(
@@ -1232,11 +1211,11 @@ mod tests {
             let wall = client.time.clone();
             let port = port(server, wall.clone());
             let psk = Psk::new(&KEY, b"wz-node").unwrap();
-            let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall.clone(), 600_000).unwrap();
+            let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall.clone()).unwrap();
             let mut buf = [0u8; 2048];
             assert_eq!(port.try_recv(&mut buf), Ok(None), "the cookie request");
             wall.0.fetch_add(waited_ms * 1_000, Ordering::Relaxed);
-            assert_eq!(dial.connected(), Ok(false));
+            assert_eq!(dial.sealed(), Ok(false));
             assert_eq!(
                 to_server.datagrams.lock().unwrap().len(),
                 sent,
@@ -1260,15 +1239,11 @@ mod tests {
             let wall = client.time.clone();
             let port = port(server, wall.clone());
             let psk = Psk::new(&KEY, b"wz-node").unwrap();
-            let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall.clone(), 600_000).unwrap();
+            let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall.clone()).unwrap();
             let mut buf = [0u8; 2048];
             assert_eq!(port.try_recv(&mut buf), Ok(None), "the cookie request");
             wall.0.fetch_add(waited_s * 1_000_000, Ordering::Relaxed);
-            assert_eq!(
-                dial.connected(),
-                Ok(false),
-                "the hello again, with its cookie"
-            );
+            assert_eq!(dial.sealed(), Ok(false), "the hello again, with its cookie");
             assert_eq!(port.try_recv(&mut buf), Ok(None));
             assert_eq!(port.sessions(), held, "a cookie {waited_s} s old");
         }
@@ -1337,16 +1312,16 @@ mod tests {
         assert_eq!(&buf[..4], b"next");
     }
 
-    /// A dial names when its handshake's timer falls due, no later than the time it was given,
-    /// `Some(0)` once the timer has fallen due, and nothing once its handshake is done. Turned red
-    /// by a dial that names no time, or one past its own deadline (`DtlsSocket::step_due_ms`).
+    /// A dial names when its handshake's timer falls due, `Some(0)` once it has fallen due, and
+    /// nothing once its handshake is done. Turned red by a dial that names no time
+    /// (`DtlsSocket::step_due_ms`).
     #[test]
     fn a_dial_names_its_timer_until_its_handshake_is_done() {
         let _library = library();
         let (client, _server, _to_client, _to_server) = pair();
         let time = client.time.clone();
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time.clone(), 3_000).unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time.clone()).unwrap();
         let due = dial.step_due_ms().expect("the hello's timer runs");
         assert!(
             (1..=1_000).contains(&due),
@@ -1355,46 +1330,36 @@ mod tests {
         time.0.fetch_add(due * 1_000, Ordering::Relaxed);
         assert_eq!(dial.step_due_ms(), Some(0), "fallen due");
 
-        let (client, _server, _to_client, _to_server) = pair();
-        let time = client.time.clone();
-        let short = DtlsSocket::begin_dial(client, SERVER, &psk, time, 300).unwrap();
-        assert_eq!(
-            short.step_due_ms(),
-            Some(300),
-            "the time it was given comes first"
-        );
-
         let (sealed, _port, _to_client, _to_server) = meet();
         assert_eq!(sealed.step_due_ms(), None, "a handshake done runs no timer");
     }
 
     /// A dial no peer answers sends its hello again only once its timer has fallen due on its
-    /// clock, never on a look before, and is refused once the time it was given has passed. Turned
-    /// red by a dial that waits, sends on every look, or is never refused
-    /// (`DtlsSocket::connected`).
+    /// clock, never on a look before, and is not refused at a time of its own: the session's bound
+    /// on its link's opening gives it up, not the socket. Turned red by a dial that waits, sends on
+    /// every look, or refuses at a time of its own (`DatagramSocket::sealed`).
     #[test]
-    fn a_dial_no_peer_answers_sends_again_at_its_timer_and_is_refused_at_its_time() {
+    fn a_dial_no_peer_answers_sends_again_at_its_timer_and_gives_up_on_no_time_of_its_own() {
         let _library = library();
         let (client, _server, _to_client, to_server) = pair();
         let time = client.time.clone();
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
         let hellos = || to_server.datagrams.lock().unwrap().len();
-        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time.clone(), 3_000).unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time.clone()).unwrap();
         assert_eq!(hellos(), 1, "the first hello");
-        assert_eq!(dial.connected(), Ok(false));
+        assert_eq!(dial.sealed(), Ok(false));
         assert_eq!(hellos(), 1, "no hello again before the timer");
         // The library's first delay is 1 s (`MBEDTLS_SSL_DTLS_TIMEOUT_DFL_MIN`).
         time.0.fetch_add(1_000_000, Ordering::Relaxed);
-        assert_eq!(dial.connected(), Ok(false));
+        assert_eq!(dial.sealed(), Ok(false));
         assert_eq!(hellos(), 2, "the hello again once the timer fell due");
-        time.0.fetch_add(2_000_000, Ordering::Relaxed);
-        assert_eq!(dial.connected(), Err(LinkOpenError::Refused));
+        time.0.fetch_add(600_000_000, Ordering::Relaxed);
+        assert_eq!(dial.sealed(), Ok(false), "under way, whatever time passed");
     }
 
-    /// A dial says it carries the session's datagrams once its handshake is done and not before,
-    /// and past the time it was given it is still under way: the session's bound on its link's
-    /// opening gives it up, not the socket. Turned red by `sealed` left as provided, sealed from
-    /// the start, or by one that refuses at the dial's own time (`DatagramSocket::sealed`).
+    /// A dial says it carries the session's datagrams once its handshake is done and not before.
+    /// Turned red by `sealed` left as provided, or sealed from the start
+    /// (`DatagramSocket::sealed`).
     #[test]
     fn a_dial_is_sealed_once_its_handshake_is_done() {
         let _library = library();
@@ -1402,10 +1367,8 @@ mod tests {
         let time = client.time.clone();
         let port = port(server, time.clone());
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time.clone(), 300).unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time.clone()).unwrap();
         assert_eq!(dial.sealed(), Ok(false), "the hello sent, nothing answered");
-        time.0.fetch_add(1_000_000, Ordering::Relaxed);
-        assert_eq!(dial.sealed(), Ok(false), "past the dial's own time");
         let mut buf = [0u8; 2048];
         let mut turns = 0;
         while dial.sealed() != Ok(true) {
@@ -1482,7 +1445,7 @@ mod tests {
     fn stepped(port: &Port, client: Sealed) -> Sealed {
         let mut buf = [0u8; 2048];
         for _ in 0..64 {
-            if client.connected().expect("a handshake under way") {
+            if client.sealed().expect("a handshake under way") {
                 return client;
             }
             assert_eq!(port.try_recv(&mut buf), Ok(None), "a handshake's records");
@@ -1508,7 +1471,7 @@ mod tests {
         let wall = client.time.clone();
         let port = port(server, wall.clone());
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall, 5_000).expect("a dial");
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall).expect("a dial");
         assert_eq!(dial.hold_for(40), (true, 41));
         assert_eq!(port.hold_for(70), (true, 71));
     }
@@ -1524,7 +1487,7 @@ mod tests {
         let wall = client.time.clone();
         let port = port(server, wall.clone());
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall, 5_000).expect("a dial");
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall).expect("a dial");
         let mut buf = [0u8; 2048];
         assert_eq!(port.try_recv(&mut buf), Ok(None));
         assert_eq!(
@@ -1537,19 +1500,14 @@ mod tests {
             1,
             "the cookie request"
         );
-        assert_eq!(
-            dial.connected(),
-            Ok(false),
-            "the hello again, with its cookie"
-        );
+        assert_eq!(dial.sealed(), Ok(false), "the hello again, with its cookie");
         assert_eq!(port.try_recv(&mut buf), Ok(None));
         assert_eq!(port.sessions(), 1, "the session the cookie began");
     }
 
     /// A dial begun without waiting is stepped to its end against a port; the port hands each
     /// record of the dial opened, from the dial's address, seals its reply by that peer's
-    /// session, and refuses a datagram to a peer it holds no session with. A dial no port
-    /// answers is refused once its time passed. Turned red by a port that hands up a record's
+    /// session, and refuses a datagram to a peer it holds no session with. Turned red by a port that hands up a record's
     /// bytes still sealed, or one that seals a reply with no peer's session.
     #[test]
     fn a_port_opens_each_peers_records_and_seals_its_replies() {
@@ -1558,7 +1516,7 @@ mod tests {
         let wall = client.time.clone();
         let port = port(server, wall.clone());
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
-        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall.clone(), 5_000).unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall.clone()).unwrap();
         let client = stepped(&port, dial);
         assert_eq!(port.sessions(), 1);
         client.send_to(SERVER, b"hello").unwrap();
@@ -1577,10 +1535,6 @@ mod tests {
         let elsewhere = SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::LOCALHOST), 40_009);
         assert_eq!(port.send_to(elsewhere, b"x"), Err(DtlsError::Unbound));
         assert_eq!(<Port as DatagramSocket>::LINK.kind, LinkKind::Dtls);
-
-        let (lone, _server, _to_client, _to_server) = pair();
-        let unanswered = DtlsSocket::begin_dial(lone, SERVER, &psk, wall, 0).unwrap();
-        assert_eq!(unanswered.connected(), Err(LinkOpenError::Refused));
     }
 
     /// A dial of `client` begun against `port` until the port holds its session and has sent its
@@ -1588,15 +1542,11 @@ mod tests {
     fn half_open(port: &Port, client: Mem) -> Sealed {
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
         let wall = client.time.clone();
-        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall, 600_000).unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall).unwrap();
         let mut buf = [0u8; 2048];
         assert_eq!(port.step_due_ms(), None, "CONTROL: no handshake under way");
         assert_eq!(port.try_recv(&mut buf), Ok(None), "the cookie request");
-        assert_eq!(
-            dial.connected(),
-            Ok(false),
-            "the hello again, with its cookie"
-        );
+        assert_eq!(dial.sealed(), Ok(false), "the hello again, with its cookie");
         assert_eq!(port.try_recv(&mut buf), Ok(None), "the port's flight");
         assert_eq!(port.sessions(), 1);
         dial
