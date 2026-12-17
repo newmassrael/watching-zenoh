@@ -6,3 +6,9 @@ commit = "d009f8bd6cc286db91c5738cc14a838e761cc31d"
 base = "a19b7941352c8ef801df50e64016e06202bfcf83"
 machine = "mf977c53d872e"
 at = 1797531435
+
+[return]
+reason = "conflict"
+detail = "crates/wz-capi-coop/src/tests.rs crates/wz-session-core/src/session_actions.rs"
+report = "m4ebcafa55b94:0000002701-e25d647f6002/attempt-2.log"
+at = 1797541820
