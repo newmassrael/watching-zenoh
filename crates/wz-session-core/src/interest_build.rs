@@ -617,8 +617,13 @@ pub(crate) const fn interest_header(current: bool, future: bool) -> u8 {
 }
 
 /// Whether an Interest of outer `header` asks once: for what is declared now (CURRENT) and for
-/// nothing declared later.
-#[cfg(wz_data_send)]
+/// nothing declared later. Compiled with the owned send (`owned_send`), the set within which
+/// every framing of an Interest is.
+#[cfg(all(
+    wz_data_send,
+    feature = "alloc",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
 pub(crate) const fn asked_once(header: u8) -> bool {
     header & (interest_header(true, true) ^ interest_header(false, false))
         == (interest_header(true, false) ^ interest_header(false, false))
