@@ -3529,23 +3529,16 @@ impl<T: GroupTransport> GroupPlace<T> {
             host,
             chains: &mut *chains,
         };
-        // SAFETY: the step is made with the session's lock held (`Session::step_group`), and
-        // nothing is handed out before its reads.
-        let held = unsafe { Hold::assume() };
-        let begun = step.begin(run.params, clock.ms_at(now_us), &mut parts, stats, held);
-        match begun {
-            Ok(begun) => {
-                let mut reads = step.reads(begun, most, &mut parts, stats);
-                reads.run(reader, now_us, deadline_us);
-                reads.settle(reader.hand());
-                false
-            }
-            Err(outcome) => {
-                chains.let_go_every();
-                run.cells.write_end(outcome);
-                true
-            }
-        }
+        let begun = step.reading(run.params, clock.ms_at(now_us), &*parts.link);
+        let mut reads = step.reads(begun, most, &mut parts, stats);
+        reads.run(reader, now_us, deadline_us);
+        reads.settle(reader.hand());
+        let Some(outcome) = reads.ended() else {
+            return false;
+        };
+        chains.let_go_every();
+        run.cells.write_end(outcome);
+        true
     }
 
     /// Stop the session the place holds (`wz_session_core::group_step::GroupStep::stop`): what

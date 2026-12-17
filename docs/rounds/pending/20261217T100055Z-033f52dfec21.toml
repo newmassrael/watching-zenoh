@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement G0 step 3 of 6 (G0-f interface): a group face is a FaceRx; begin sends, serve sweeps members when due, and the group step runs on the one FaceRead walk.
+'''
+changes = '''
+- FaceRx gains begin (empty default) and FaceRead::serve; the Due walk runs begin, first unit, serve, the rest; the walk module builds under session-multicast.
+- GroupStep::begin only sends; judge sweeps members; settle sets due; StepReads is a FaceRx; the engine GroupPlace::step runs reading, reads.run, settle, ended.
+- Member lease is judged after the first datagram, as a link's is.
+- Deleted old bodies: GroupStep::step's read_one loop and settle loop, StepReads::serve's empty body, the engine step's begin Result branch, Hold::assume.
+'''
+verification = '''
+- session-core group_step:: face_read::walk:: multicast_rx:: 57 passed; session-mcu group_drive:: 3 passed; check capi-coop and mcu forms rc0; clippy session-core, capi-coop group, session-mcu rc0; static gates, size_register, merge_keeps_parents, deterministic_test_layer ok.
+- Kind: structural replacement G0, step 3 of 6.
+'''
+carry = '''
+- capi-coop tests::group:: with app-transport run once the step_group test fix lands.
+- perform_link_duties and GroupFace::due_us go with the L2 merge.
+'''
