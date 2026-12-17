@@ -1,0 +1,9 @@
+title = "a refused ask handed back whole into its order, one value let go after the lock"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+branch = "sessionsback-fold-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [40, 80]
+measured = ["pico-client-coop-nostd=-110", "pico-api-coop-nostd=-311"]

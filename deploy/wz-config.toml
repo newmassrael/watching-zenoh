@@ -3995,6 +3995,24 @@ abis = ["core", "pico"]
 implies = []
 help = "A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it."
 
+# A pending get that names the faces owing it a Final, so a face's loss ends its own legs. Off in
+# the zenoh-pico preset: zenoh-pico's pending query counts the Finals it is owed and any Final of
+# it takes one (`vendor/zenoh-pico/src/session/query.c` @ `pen_qry->_remaining_finals--;`), and
+# nothing of a lost peer reaches the count, so a get whose peer went before its Final ends at its
+# deadline. On where zenoh's router ends the queries a closed face owed. A behaviour of the
+# cooperative engine's get (`crates/wz-capi-coop/src/engine/registry.rs` @
+# `pub(super) type GetColumn`), not a door: it changes what a get's row keeps, so a build decides it.
+[[capability]]
+id = "get-legs-by-face"
+kconfig = "WZ_CAP_GET_LEGS_BY_FACE"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
+implies = ["query"]
+help = "A pending get that names the faces owing it a Final (wz-own): a face's loss ends its own legs, the last ending the get, a group's members are counted by the group's face, and a reply or a Final is taken only of a face that owes one. Off, the get counts the Finals it is owed, as zenoh-pico's pending query does: any face's Final takes one, and a get whose face went before its Final ends at its deadline."
+
 [[capability]]
 id = "unheld-token-retraction"
 kconfig = "WZ_CAP_UNHELD_TOKEN_RETRACTION"
@@ -4799,11 +4817,11 @@ binding_fixed = "build"
 read = "snapshot"
 wire = "none"
 help = '''
-How many callback invocations a delivery lane owes at once. A host that admits
-a sample once for each subscription it reaches owes one callback per sample, so
-this binds only past the event limit and is left larger than it; a host that
-admits a sample once for all its subscriptions owes several. It must be at
-least 1.
+How many callback invocations a delivery lane owes at once. Every lane charges
+a sample one callback, whether it is one subscription's or a path's dispatch
+lane, whose task finds the subscribers a sample reaches as it hands it on, so
+this binds only where it is set below the event limit and is left larger than
+it. It must be at least 1.
 '''
 
 [limit.pico]

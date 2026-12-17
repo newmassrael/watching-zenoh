@@ -1,0 +1,8 @@
+title = "the interest and the response final laid out from their parts"
+design = "docs/design/d7-one-body-helpers.md"
+section = "12.8"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "sz-get"
+estimate = [100, 170]
+measured = ["pico-api-coop-nostd=-234", "pico-client-coop-nostd=-152"]

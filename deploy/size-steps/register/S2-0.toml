@@ -1,0 +1,8 @@
+title = "the told bits and write_owed for the send lock's build"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "3.3"
+status = "branch"
+branch = "nrt-s2"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "nr-tests"

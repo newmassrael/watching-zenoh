@@ -29,8 +29,8 @@ pub fn cobs_decode_into<SceStorage: ::sce_forge_runtime::portable::ListStorage, 
     let mut prev: u16 = 255;
     let mut done: bool = false;
     while (i as usize) < data.len() && done == false {
-        let code: u16 = sce_forge_runtime::algorithm::at(&data, i)? as u16;
-        i = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
+        let code: u16 = sce_forge_runtime::algorithm::checked::at(&data, i as i128)? as u16;
+        i = sce_forge_runtime::algorithm::proven::u32::add(i, 1);
         if code == 0 {
             done = true;
         } else {
@@ -40,9 +40,9 @@ pub fn cobs_decode_into<SceStorage: ::sce_forge_runtime::portable::ListStorage, 
             }
             let mut j: u16 = 1;
             while j < code && (i as usize) < data.len() {
-                out.push(sce_forge_runtime::algorithm::at(&data, i)?)?;
-                i = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
-                j = sce_forge_runtime::algorithm::proven::add::<u16>(j, 1);
+                out.push(sce_forge_runtime::algorithm::checked::at(&data, i as i128)?)?;
+                i = sce_forge_runtime::algorithm::proven::u32::add(i, 1);
+                j = sce_forge_runtime::algorithm::proven::u16::add(j, 1);
             }
             prev = code;
         }

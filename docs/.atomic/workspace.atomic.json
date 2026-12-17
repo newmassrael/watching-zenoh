@@ -5236,6 +5236,81 @@
       "carry_forward_bullets": [
         "none."
       ]
+    },
+    "Round 6040": {
+      "decision_summary": "The SCE pin moves and out/ is regenerated; the request-put-del build crosses a Query body instead of reading it; the host C compiler is pinned as its own tool and its recipe builds the same libraries on every machine.",
+      "changes_bullets": [
+        "out/ regenerated at the moved SCE pin; wz-capi-coop request-put-del crossing; bx.toml pinned cc tool; scripts/toolchain/cc/install.sh deterministic archives, SOURCE_DATE_EPOCH, file prefix map, work path check."
+      ],
+      "verification_bullets": [
+        "Size verdict d6f38aa45d against a3a6368ceb: nostd -2,367, pdef 0, api 0, ship 0, RAM 0. session-core default and capi-coop request-put-del check pass; pinned_cc selftest passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "compiler = true in bx.toml waits for a bx release that knows the key."
+      ]
+    },
+    "Round 6041": {
+      "decision_summary": "The size register keeps each step and each case reading in its own file under deploy/size-steps; deploy/size_register.toml keeps only the family order, accept and document tables, and every reader composes them into the one text it judged before.",
+      "changes_bullets": [
+        "deploy/size_register.toml, deploy/size-steps/register/*.toml, deploy/size-steps/readings/*.toml, scripts/lib/size_register_gate.py, perf_landings, bx.toml size-view inputs, docs."
+      ],
+      "verification_bullets": [
+        "size_register_gate --selftest and --check ok; perf_landings --selftest 116 OK and --check OK; the old file parse equals the composed parse; 16 static gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S1 (derive at landing) lands after a learn run of wz-config-write; rst1 is rewritten in the new layout."
+      ]
+    },
+    "Round 6042": {
+      "decision_summary": "A datagram link reads its kind where its subject is made; the unused-type-parameter helper is gone.",
+      "changes_bullets": [
+        "wz-runtime-coop udp_link.rs: datagram_kind removed, kind read in the constructor under dtls / not(dtls)."
+      ],
+      "verification_bullets": [
+        "clippy -p wz-runtime-coop --features alloc,link-interfaces --all-targets -D warnings rc0, and with dtls rc0; cause commit 9d3010a527."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6043": {
+      "decision_summary": "A get counts its Finals unless the build carries get-legs-by-face, and get-legs-by-face no longer turns on query in the coop library.",
+      "changes_bullets": [
+        "wz-session-core query get legs, wz-capi-coop features, tests."
+      ],
+      "verification_bullets": [
+        "Size verdict 4b7aff4568 against 7cf5d10a09: nostd 0, pdef -1,488, api -1,056, ship -1,112, RAM 0; merged with origin/main as 62d823dac4, wz_config --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q2 (db35b91240, merged as e51a77b4cf) follows on its verdict."
+      ]
+    },
+    "Round 6044": {
+      "decision_summary": "Every delivery lane charges a sample one callback, on a subscription's lane and on a path dispatch lane alike.",
+      "changes_bullets": [
+        "deploy/wz-config.toml help of WZ_LIMIT_DELIVERY_LANE_CALLBACKS, regenerated deploy/Kconfig.limits, zext/links.h comment."
+      ],
+      "verification_bullets": [
+        "wz_config.py --check rc0, gate_provenance_lint rc0, reason_citation_gate --check rc0; comments and help only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

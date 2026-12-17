@@ -39,15 +39,15 @@ pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], r_first: bool, relation: u8, wild
         if m >= 63 {
             return false;
         }
-        m = sce_forge_runtime::algorithm::proven::add::<u32>(m, 1);
+        m = sce_forge_runtime::algorithm::proven::u32::add(m, 1);
         if col_star && keyexpr_chunk_kind::keyexpr_chunk_kind(c, cs0, ce0) == 2 {
-            let below0: u32 = sce_forge_runtime::algorithm::proven::sub::<u32>(m, 1);
-            if sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, below0) & 1 == 1 {
-                prev = prev | sce_forge_runtime::algorithm::proven::shl::<u64, _>(1u64, m);
+            let below0: u32 = sce_forge_runtime::algorithm::proven::u32::sub(m, 1);
+            if sce_forge_runtime::algorithm::proven::u64::shr(prev, below0) & 1 == 1 {
+                prev = prev | sce_forge_runtime::algorithm::proven::u64::shl(1u64, m);
             }
         }
         if (ce0 as usize) < c.len() {
-            cs0 = sce_forge_runtime::algorithm::proven::add::<u32>(ce0, 1);
+            cs0 = sce_forge_runtime::algorithm::proven::u32::add(ce0, 1);
         } else {
             more0 = false;
         }
@@ -66,15 +66,15 @@ pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], r_first: bool, relation: u8, wild
         let mut cs: u32 = 0;
         let mut cmore: bool = true;
         while cmore && j < 63 {
-            let jb: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(j, 1);
-            let left: bool = sce_forge_runtime::algorithm::proven::shr::<u64, _>(cur, j) & 1 == 1;
-            if sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, j) == 0 && !left {
+            let jb: u32 = sce_forge_runtime::algorithm::proven::u32::add(j, 1);
+            let left: bool = sce_forge_runtime::algorithm::proven::u64::shr(cur, j) & 1 == 1;
+            if sce_forge_runtime::algorithm::proven::u64::shr(prev, j) == 0 && !left {
                 cmore = false;
             } else {
                 let ce: u32 = keyexpr_chunk_end::keyexpr_chunk_end(c, cs);
                 let ckind: u8 = keyexpr_chunk_kind::keyexpr_chunk_kind(c, cs, ce);
-                let up: bool = sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, jb) & 1 == 1;
-                let diag: bool = sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, j) & 1 == 1;
+                let up: bool = sce_forge_runtime::algorithm::proven::u64::shr(prev, jb) & 1 == 1;
+                let diag: bool = sce_forge_runtime::algorithm::proven::u64::shr(prev, j) & 1 == 1;
                 let mut v: bool = false;
                 if r_stretches {
                     v = up || ckind != 3 && left;
@@ -92,11 +92,11 @@ pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], r_first: bool, relation: u8, wild
                     }
                 }
                 if v {
-                    cur = cur | sce_forge_runtime::algorithm::proven::shl::<u64, _>(1u64, jb);
+                    cur = cur | sce_forge_runtime::algorithm::proven::u64::shl(1u64, jb);
                 }
                 j = jb;
                 if (ce as usize) < c.len() {
-                    cs = sce_forge_runtime::algorithm::proven::add::<u32>(ce, 1);
+                    cs = sce_forge_runtime::algorithm::proven::u32::add(ce, 1);
                 } else {
                     cmore = false;
                 }
@@ -107,10 +107,10 @@ pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], r_first: bool, relation: u8, wild
         }
         prev = cur;
         if (re as usize) < r.len() {
-            rs = sce_forge_runtime::algorithm::proven::add::<u32>(re, 1);
+            rs = sce_forge_runtime::algorithm::proven::u32::add(re, 1);
         } else {
             rmore = false;
         }
     }
-    return sce_forge_runtime::algorithm::proven::shr::<u64, _>(prev, m) & 1 == 1;
+    return sce_forge_runtime::algorithm::proven::u64::shr(prev, m) & 1 == 1;
 }

@@ -1,0 +1,10 @@
+title = "one standing wait set: each row writes its entry, the read waits with nothing held"
+design = "docs/size/steps/peer-proportion.md"
+section = "9.9"
+status = "not-started"
+families = ["read-turn"]
+cases = ["*"]
+owner = "l3-readturn"
+# l3-W1 to l3-W3 together: the gathering goes in the first, the look's split may span the next two.
+estimate = [900, 5300]
+deletes = ["link_wait", "LinkSupervisor::idle_wait", "LinkSupervisor::seen", "tell_found", "WaitRoom", "Session::look", "SessionState::look", "carry_look"]

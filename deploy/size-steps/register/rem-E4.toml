@@ -1,0 +1,9 @@
+title = "an endpoint's metadata span read in one walk of its pairs"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e4r-1211"
+families = ["text"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [100, 250]

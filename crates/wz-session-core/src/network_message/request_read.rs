@@ -45,6 +45,7 @@ impl<'f> RequestExts<'f> {
     }
 
     /// The next entry of the Query's chain.
+    #[cfg(feature = "request-query")]
     #[inline(always)]
     pub(crate) fn keep_query_entry(
         &mut self,
@@ -84,14 +85,19 @@ pub(super) fn read_request_view<'f>(
     #[cfg(not(feature = "storage-profile"))]
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Request));
     RequestView::decode_with(cursor, &mut out.view, &mut hook)?;
-    // A Put or a Del, named by what it is not: the codec names those arms only where some crate
-    // of the build asks `wz-codecs/request-put-del`, which a build of this crate without it may.
-    #[cfg(not(feature = "request-put-del"))]
-    if !matches!(
-        out.view.body,
+    // A body whose chain no rule of this build judges: one read past by its framing (a crossed
+    // arm, which shows its hook nothing), or a Put or a Del where this crate names neither (the
+    // codec names those arms only where some crate of the build asks `wz-codecs/request-put-del`,
+    // which a build of this crate without it may).
+    let unjudged = match &out.view.body {
+        wz_codecs::request::RequestViewVariant::Crossed(_) => true,
+        #[cfg(feature = "request-query")]
         wz_codecs::request::RequestViewVariant::CodecZenohQuery(_)
-            | wz_codecs::request::RequestViewVariant::Default { .. }
-    ) {
+        | wz_codecs::request::RequestViewVariant::Default { .. } => false,
+        #[allow(unreachable_patterns)]
+        _ => !cfg!(feature = "request-put-del"),
+    };
+    if unjudged {
         return Ok(crate::ext_admit::then_judge(hook.verdict(), || {
             ExtAdmission::Unjudged
         }));
@@ -102,6 +108,31 @@ pub(super) fn read_request_view<'f>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A build that reads no Query (`request-query` off) reads a Request whose body is a Query
+    /// past by its framing: the reader stops at the record's end, the body is held as its bytes,
+    /// and the verdict is the envelope chain's, then `Unjudged`. Turned red by a crossed body
+    /// judged `Admissible`, or a reader that stops short of the body.
+    #[cfg(not(feature = "request-query"))]
+    #[test]
+    fn a_crossed_query_is_read_past_and_left_unjudged() {
+        // Header (mid 0x1C, M set), id 7, key id 5; then a Query with parameters and two entries.
+        let bytes = [
+            0x5C, 0x07, 0x05, 0xC3, 0x02, 0x61, 0x62, 0xB1, 0x2A, 0x52, 0x02, 0xAB, 0xCD,
+        ];
+        let (view, read, verdict) = reading(&bytes).expect("the Request reads");
+        assert_eq!(read, bytes.len());
+        match &view.body {
+            wz_codecs::request::RequestViewVariant::Crossed(crossed) => {
+                assert_eq!(crossed.tag(), 0x03);
+                assert_eq!(crossed.body().as_slice(), &bytes[3..]);
+            }
+            // A build that reads neither a Query nor a publication has no other arm.
+            #[allow(unreachable_patterns)]
+            other => panic!("the Query is crossed; got {other:?}"),
+        }
+        assert_eq!(verdict, ExtAdmission::Unjudged);
+    }
 
     /// What the reader reads from `bytes`: the view, how far it read and the verdict.
     fn reading(bytes: &[u8]) -> Result<(RequestView<'_>, usize, ExtAdmission), CodecError> {

@@ -1,0 +1,10 @@
+title = "an endpoint read once into its row, its text written from the address"
+design = "docs/size/win-design/win-peer.md"
+section = "5.7"
+status = "not-started"
+families = ["text"]
+cases = ["pico-peer-coop"]
+owner = "link-words"
+estimate = [400, 900]
+after = ["WS-2"]
+deletes = ["address_text::read_socket_addr", "Session::dialled_text"]

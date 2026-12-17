@@ -1,0 +1,8 @@
+title = "one write path for every form of a put"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.4"
+status = "folded"
+into = ["S3-1a", "rem-P3"]
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"

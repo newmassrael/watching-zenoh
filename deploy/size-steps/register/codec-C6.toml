@@ -1,0 +1,15 @@
+# codec-C6 and codec-C9 wait for SCE's SR11 in the pin: sz-codec-c6-1210 (aa32c6cfe0) holds both.
+title = "the readers and consumers read the entries the view keeps"
+design = "docs/size/steps/codec-parity.md"
+section = "11.5"
+status = "branch"
+branch = "sz-codec-c6-1210"
+change = "Iff2a9bb50e7a31c31c6f4aae3719efc7bf60334e"
+families = ["codec", "inbound"]
+# pico-peer-coop since it reads Requests: its codec cell, 33,174 B at f4a5cf0e13 and 37,248 B at
+# 59a1f16e3d, gained read_request 1,376, QueryExtEntryView::read 1,325 and ::keep_in 459, the
+# entries a reader keeps by hand that this step folds into the view.
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "sz-codec-1210"
+estimate = [1000, 2500]
+after = ["codec-C9"]

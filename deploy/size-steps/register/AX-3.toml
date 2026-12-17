@@ -1,0 +1,8 @@
+title = "the multicast plane, read and owned"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.3"
+status = "folded"
+into = ["D2-left"]
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
