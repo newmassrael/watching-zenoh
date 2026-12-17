@@ -845,6 +845,7 @@ dependencies = [
  "wz-codecs",
  "wz-conformance-build",
  "wz-heap",
+ "wz-own",
  "wz-package-face",
  "wz-package-slot",
  "wz-platform",

@@ -2349,6 +2349,9 @@ wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-fe
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "process-runtime", "original-zenoh-pico"] }
 # The tables of chunks the process pools lay, and the late commits of their pages (`commit-rows`).
 wz-heap = { path = "../wz-heap", default-features = false }
+# The ownership kernel's reach of a parent that counts nothing (`Under`), which what lies in a
+# session's own places reads the session's engine by: no `std`, nothing allocated.
+wz-own = { path = "../wz-own" }
 # The wire vocabulary the ABI layer exports over: the encoding id table and the VLE codec of the
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).

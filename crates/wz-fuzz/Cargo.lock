@@ -1096,6 +1096,7 @@ dependencies = [
  "wz-heap",
  "wz-host-sync",
  "wz-node-time",
+ "wz-own",
  "wz-package-face",
  "wz-package-slot",
  "wz-platform",
