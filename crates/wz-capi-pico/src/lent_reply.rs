@@ -79,7 +79,12 @@ unsafe fn copy_reply_err(
     dst: *mut z_owned_reply_err_t,
     src: *const z_loaned_reply_err_t,
 ) -> ZResult {
-    crate::abi::element_copy_none(dst.cast(), src.cast(), <z_owned_reply_err_t>::facts())
+    crate::abi::element_copy_none(
+        dst.cast(),
+        src.cast(),
+        <z_owned_reply_err_t>::facts(),
+        crate::result::Z_EINVAL,
+    )
 }
 
 // --- opaque loaned reply ---------------------------------------------------

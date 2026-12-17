@@ -21,8 +21,12 @@ use core::net::{IpAddr, SocketAddr};
 use core::ops::Deref;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use wz_runtime_coop::dtls_open::DtlsOpen;
+use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::tls_stream::ChannelError;
-use wz_runtime_coop::udp_link::{DatagramLink, DatagramSocket, Received, SERVICE_WAIT_MS};
+use wz_runtime_coop::udp_link::{
+    bind_refused, dial_bind, DatagramLink, DatagramSocket, Received, SERVICE_WAIT_MS,
+};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::link::{LinkKind, LostCause};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -1072,6 +1076,126 @@ where
     }
 }
 
+/// The port of a node that listens on no `dtls/` port ([`PskDial`]): no value of it is made, so a
+/// stack whose links may hold one compiles none of a port's reads.
+pub struct NoDtlsPort<S, C> {
+    never: core::convert::Infallible,
+    _of: core::marker::PhantomData<fn() -> (S, C)>,
+}
+
+impl<S, C> NoDtlsPort<S, C> {
+    fn never(&self) -> ! {
+        match self.never {}
+    }
+}
+
+impl<S: DatagramSocket, C: ClockSource> DatagramSocket for NoDtlsPort<S, C> {
+    type Error = DtlsError<S::Error>;
+
+    type Net = S::Net;
+
+    const LINK: DatagramLink = SEALED;
+
+    type Carried = S::Carried;
+
+    const IPV6: bool = S::IPV6;
+
+    const RESOLVES: bool = S::RESOLVES;
+
+    fn bind(_net: &S::Net, _at: SocketAddr) -> Result<Self, Self::Error> {
+        Err(DtlsError::Unbound)
+    }
+
+    fn local(&self) -> SocketAddr {
+        self.never()
+    }
+
+    fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), Self::Error> {
+        self.never()
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {
+        self.never()
+    }
+
+    fn times_out(&self) -> bool {
+        self.never()
+    }
+
+    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+        self.never()
+    }
+
+    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+        self.never()
+    }
+
+    fn resolve(
+        name: &wz_runtime_coop::locator_text::NamedHost<'_>,
+        found: &mut [SocketAddr],
+    ) -> usize {
+        S::resolve(name, found)
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        type Waits = S::Waits;
+    }
+}
+
+/// The `dtls/` sessions of a node that dials with one pre-shared key and listens on no `dtls/`
+/// port: what an image of the slot profile hands its stack to dial a router over DTLS
+/// (`wz_runtime_coop::dtls_slot::DtlsStack`). Each dial binds a socket of its own in the network
+/// `net` at `local` (of the peer's family, `wz_runtime_coop::udp_link::dial_bind`) and begins
+/// there a session that proves `psk`, its flights timed on `clock` and its handshake bounded by
+/// the session that opens over its link. Every `dtls/` endpoint is dialled with the one key; a
+/// listen is refused as unsupported. The key is lent, so the value is copied with the stack that
+/// holds it, as a `tls/` dial lends its identity.
+pub struct PskDial<'k, S: DatagramSocket, C> {
+    net: S::Net,
+    local: IpAddr,
+    psk: &'k Psk,
+    clock: C,
+}
+
+impl<'k, S: DatagramSocket, C: ClockSource + Clone> PskDial<'k, S, C> {
+    /// The dials of a node at `local` in `net` that prove `psk`, timed on `clock`.
+    pub fn new(net: S::Net, local: IpAddr, psk: &'k Psk, clock: C) -> Self {
+        Self {
+            net,
+            local,
+            psk,
+            clock,
+        }
+    }
+}
+
+impl<S: DatagramSocket<Net: Copy>, C: Copy> Clone for PskDial<'_, S, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: DatagramSocket<Net: Copy>, C: Copy> Copy for PskDial<'_, S, C> {}
+
+impl<S, C> DtlsOpen for PskDial<'_, S, C>
+where
+    S: DatagramSocket + 'static,
+    C: ClockSource + Clone + 'static,
+{
+    type Session = DtlsSocket<S, C>;
+
+    type Port = NoDtlsPort<S, C>;
+
+    fn dial(&self, at: SocketAddr, _peer: DialPeer<'_>) -> Result<Self::Session, LinkOpenError> {
+        let socket = S::bind(&self.net, dial_bind(self.local, at)).map_err(bind_refused::<S>)?;
+        DtlsSocket::begin_dial(socket, at, self.psk, self.clock.clone())
+    }
+
+    fn listen(&self, _at: SocketAddr) -> Result<Self::Port, LinkOpenError> {
+        Err(LinkOpenError::Unsupported)
+    }
+}
+
 #[cfg(all(test, feature = "vendored", feature = "host-lock"))]
 mod tests {
     use std::boxed::Box;
@@ -1110,11 +1234,12 @@ mod tests {
         wz_runtime_coop::with_heap_link_seams! {
             type Waits = wz_runtime_coop::session_drive::NoWaits;
         }
-        type Net = ();
+        // A network of at most one socket left to bind, which a bind takes whatever its address.
+        type Net = Arc<Mutex<Option<Mem>>>;
         type Carried = wz_runtime_coop::erased_socket::Present;
 
-        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
-            Err(())
+        fn bind(net: &Arc<Mutex<Option<Mem>>>, _at: SocketAddr) -> Result<Self, ()> {
+            net.lock().unwrap().take().ok_or(())
         }
         fn local(&self) -> SocketAddr {
             self.at
@@ -1602,6 +1727,40 @@ mod tests {
         let elsewhere = SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::LOCALHOST), 40_009);
         assert_eq!(port.send_to(elsewhere, b"x"), Err(DtlsError::Unbound));
         assert_eq!(<Port as DatagramSocket>::LINK.kind, LinkKind::Dtls);
+    }
+
+    /// A node's one-key dial binds a socket of its own in the network it was given and begins its
+    /// session there, which a port of that key seals; a network with no socket left refuses the
+    /// next dial, and the node listens on no port. Turned red by a dial that proves another key
+    /// or binds outside its network (`PskDial::dial`), or one whose refused bind is not refused.
+    #[test]
+    fn a_one_key_dial_binds_its_own_socket_and_is_sealed_by_a_port_of_its_key() {
+        let _library = library();
+        let (client, server, _to_client, _to_server) = pair();
+        let wall = client.time.clone();
+        let port = port(server, wall.clone());
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let dials =
+            PskDial::<Mem, Ticks>::new(Arc::new(Mutex::new(Some(client))), CLIENT.ip(), &psk, wall);
+        let dial = dials
+            .dial(SERVER, DialPeer::NONE)
+            .expect("a dial of the network's socket");
+        assert_eq!(dial.local(), CLIENT);
+        let dial = stepped(&port, dial);
+        assert_eq!(dial.sealed(), Ok(true));
+        assert_eq!(port.sessions(), 1);
+        assert!(
+            dials.dial(SERVER, DialPeer::NONE).is_err(),
+            "the network has no socket left"
+        );
+        assert!(matches!(
+            dials.listen(SERVER),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert_eq!(
+            <NoDtlsPort<Mem, Ticks> as DatagramSocket>::LINK.kind,
+            LinkKind::Dtls
+        );
     }
 
     /// A port lends each record of application data it opened, a handshake's never, and keeps it at

@@ -18,7 +18,9 @@ use wz_session_core::reliability::Reliability;
 use crate::erased_socket::OneOf;
 use crate::ip_stack::{IpLinks, IpSockets};
 use crate::link_cells::OneTask;
-use crate::session_drive::{LinkListener, NoWaits, PendingDial, SessionDatagramLink, WaitOn};
+use crate::session_drive::{
+    HeldDial, LinkListener, NoWaits, OpenedLink, SessionDatagramLink, WaitOn,
+};
 use crate::stream_link::NoDial;
 use crate::udp_link::{DatagramLink, DatagramSocket, LinkSocket, NoDatagram, Received};
 
@@ -216,6 +218,22 @@ fn links(open: &TestOpen) -> DtlsLinks<Stack, TestOpen> {
 /// The links the stack hands its sessions, a DTLS link among them.
 type Pump = <Stack as SessionLinks>::Pump;
 
+/// A dial of the DTLS links, as a holder that keeps its link in a cell of its own holds it.
+type Held =
+    HeldDial<<DtlsLinks<Stack, TestOpen> as SessionLinks>::Dial, <Stack as SessionLinks>::Body>;
+
+/// The dial of `to` as an address of `peer`, held as a holder that keeps its link in a cell
+/// of its own holds it.
+fn held_for(
+    links: &DtlsLinks<Stack, TestOpen>,
+    to: Locator,
+    peer: DialPeer<'_>,
+) -> Result<Held, LinkOpenError> {
+    HeldDial::begin(&links.link_cells(), |place| {
+        links.begin_initiator_for(to, peer, place)
+    })
+}
+
 /// The text a link reports as the end it writes to.
 fn dst(link: &OpenedLink<Pump>) -> Option<String> {
     link.sink()
@@ -233,9 +251,12 @@ fn dst(link: &OpenedLink<Pump>) -> Option<String> {
 fn a_dial_makes_its_dtls_link_at_once_and_its_handshake_seals_it() {
     let open = TestOpen::default();
     let links = links(&open);
-    let mut dial = links
-        .begin_initiator_for(Locator::dtls(AT), DialPeer::of("dtls/192.0.2.1:7447"))
-        .expect("a dial");
+    let mut dial = held_for(
+        &links,
+        Locator::dtls(AT),
+        DialPeer::of("dtls/192.0.2.1:7447"),
+    )
+    .expect("a dial");
     let dialled = match dial.poll() {
         Some(Ok(link)) => link,
         _ => panic!("the dial's link is made at once"),

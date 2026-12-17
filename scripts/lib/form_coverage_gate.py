@@ -45,12 +45,29 @@ of Layer C1bnl). No verdict is red (owner, 2026-12-12), and an arm no build comp
   that may hold more than cargo turns on (a weak feature's dependency) and never less, so an off
   arm is counted only where it is surely off. A package asked for every feature has no set and
   covers on arms only.
-* **The images**: each image `scripts/size-verdict.sh` judges a landing by (`IMAGE`) is a case of
-  that gate, so it is built in exactly its form by the lane that runs it.
+* **The images**: each image `scripts/size-verdict.sh` judges a landing by (its `ACTION` table) is
+  made by the bx product action it names, whose `run` (bx.toml) builds that image with
+  `scripts/lib/size_image.py`; and each image that program builds as a case of that gate (its
+  `IMAGES`) is a case, so it is built in exactly its form by the lane that runs it. The release DLL
+  (its `SHIP`) is no case: Layer C1pd links it.
+* **The shipped libraries** (`alone_findings`): each member of the tree's workspace whose library is
+  a `cdylib` or a `staticlib` (its manifest's `crate-type`) is built by the program that links it
+  with `-p <member>` alone: its library target, its default features, no dev-dependency. A test
+  build compiles the member's dev-dependencies, and cargo unifies what they ask of a dependency into
+  the library, so a member every lane tests can still ship a library no lane compiled
+  (2026-12-17: the dissection library, twice). A form of a presubmit lane (`lanes.toml`'s `tier`)
+  must resolve every package that build compiles with that build's features; Layer C1bf's
+  `library` configuration is one. A workspace of its own is built alone by whoever builds it.
+* **The consumer shapes** (`consumer_shapes`): each shape a member's manifest declares a program
+  outside the workspace builds it in (`[[package.metadata.wz.consumer-shapes]]`: its features,
+  default set and profile) is built so by a presubmit form too; Layer C1bf's `consumer-<name>`
+  configuration builds and links it.
 
 ## The verdict
 
-A gap is a package no form compiles (`<dir> * built`), a feature arm no form compiles
+A shipped library no presubmit form builds alone (`ALONE <dir>`) and a declared consumer shape no
+presubmit form builds (`SHAPE <dir> <name>`) fail, and no list holds them: a landing they let
+through ships a build no one compiled. A gap is a package no form compiles (`<dir> * built`), a feature arm no form compiles
 (`<dir> <feature> on|off`), a program that spawns cargo from an argv list no reader names
 (`spawner <program>`, unless `READ_SPAWNERS` reads its forms another way or `FORMLESS_SPAWNERS` says
 why no lane builds one of its), or a lane's or a hosted job's call whose features are computed (`unnamed <lane> <subcommand> <package>`): what those build
@@ -85,6 +102,8 @@ import lane_graph  # noqa: E402 -- after the path insert
 
 GAPS = "scripts/lib/form_coverage_gaps.txt"
 SIZE_VERDICT = "scripts/size-verdict.sh"
+#: The program a size image's bx action runs, and the file that declares the actions.
+SIZE_IMAGE, BX_TOML = "scripts/lib/size_image.py", "bx.toml"
 WORKFLOWS = ".github/workflows"
 EXIT_PASS, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 #: (lane, subcommand, package) of each call whose features no reader can name, read by `lane_forms`
@@ -106,6 +125,84 @@ FORMLESS_SPAWNERS = {
 #: The lane whose cargo calls are the sets the manifests declare (`plan_forms`), and the workspace
 #: whose members it clippies, which is the tree's own.
 PLAN_LANE, PLAN_ROOT = "C1bf", ""
+#: The crate types of a library a program outside the workspace links, and the label of the
+#: configuration Layer C1bf builds it in as that program does (`SHIPPED_CRATE_TYPES` and
+#: `LIBRARY_LABEL` of tools/wz-verify/wz-verify/src/gates/allfeat_clippy_plan.rs).
+SHIPPED_CRATE_TYPES = frozenset({"cdylib", "staticlib"})
+LIBRARY_LABEL = "library"
+#: What the program that links a shipped library asks of its package: the library target, the
+#: default features, no dev-dependency.
+CONSUMER_ASK = lane_graph.Ask(frozenset(), True, frozenset({"lib"}), False)
+#: The prefix of the label of a shape a manifest declares a consumer builds its package in
+#: (`CONSUMER_PREFIX` of the planner), and the keys such a shape may hold.
+CONSUMER_PREFIX = "consumer-"
+SHAPE_KEYS = frozenset({"name", "features", "default-features", "profile"})
+_SHAPE_NAME = re.compile(r"[a-z0-9-]+\Z")
+
+
+class Shape(NamedTuple):
+    """A shape a program outside the workspace builds a package in
+    (`[[package.metadata.wz.consumer-shapes]]`): its name, features, default set and profile."""
+    name: str
+    features: tuple[str, ...]
+    default: bool
+    profile: str
+
+    @property
+    def label(self) -> str:
+        return CONSUMER_PREFIX + self.name
+
+    def args(self) -> list[str]:
+        """The arguments of its `cargo build` after the package, as the planner writes them."""
+        out = [] if self.profile == "dev" else ["--release"] if self.profile == "release" \
+            else [f"--profile={self.profile}"]
+        if not self.default:
+            out.append("--no-default-features")
+        if self.features:
+            out.append(f"--features={','.join(self.features)}")
+        return out
+
+    def ask(self) -> lane_graph.Ask:
+        """What its build asks of the package: its library and binaries, no dev-dependency."""
+        return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib", "bins"}), False)
+
+
+def consumer_shapes(manifest: dict, declared: Iterable[str]) -> list[Shape]:
+    """The shapes a manifest declares a consumer builds its package in, as the planner reads them
+    (`consumer_shapes` of allfeat_clippy_plan.rs); a ValueError says what of one does not read."""
+    listed = ((manifest.get("package") or {}).get("metadata") or {}).get("wz") or {}
+    listed = listed.get("consumer-shapes") if isinstance(listed, dict) else None
+    if listed is None:
+        return []
+    if not isinstance(listed, list):
+        raise ValueError("`consumer-shapes` is no list of tables")
+    known = set(declared)
+    out: list[Shape] = []
+    for shape in listed:
+        if not isinstance(shape, dict):
+            raise ValueError("a consumer shape is no table")
+        if set(shape) - SHAPE_KEYS:
+            raise ValueError(f"a consumer shape has the key `{sorted(set(shape) - SHAPE_KEYS)[0]}`, which no shape reads")
+        name = shape.get("name")
+        if not isinstance(name, str) or not _SHAPE_NAME.match(name):
+            raise ValueError(f"a consumer shape's name {name!r} is not lower-case letters, digits and `-`")
+        if any(s.name == name for s in out):
+            raise ValueError(f"two consumer shapes are named `{name}`")
+        profile = shape.get("profile", "dev")
+        default = shape.get("default-features", True)
+        features = shape.get("features", [])
+        if not isinstance(profile, str) or not profile:
+            raise ValueError(f"the consumer shape `{name}`'s `profile` is no profile name")
+        if not isinstance(default, bool):
+            raise ValueError(f"the consumer shape `{name}`'s `default-features` is no boolean")
+        if not isinstance(features, list) or not all(isinstance(x, str) for x in features):
+            raise ValueError(f"the consumer shape `{name}`'s `features` is no list of names")
+        unknown = [x for x in features if x not in known]
+        if unknown:
+            raise ValueError(f"the consumer shape `{name}` names the feature `{unknown[0]}`, which the package "
+                             "does not declare")
+        out.append(Shape(name, tuple(features), default, profile))
+    return out
 
 
 def unnamed_rows(unnamed: Iterable[tuple[str, str, str]]) -> set[str]:
@@ -135,8 +232,11 @@ def formless_findings(unnamed: Iterable[tuple[str, str, str]]) -> list[str]:
 FEATURE = re.compile(r'\bfeature\s*=\s*"([^"\\]+)"')
 #: Where a `[patch]` entry says its copy is.
 PATCH_PATH = re.compile(r'\bpath\s*=\s*"([^"]+)"')
-#: The images of a landing's size verdict: `declare -A IMAGE=([nostd]=<case id> ...)`.
-IMAGES = re.compile(r"^declare -A IMAGE=\((?P<body>[^)]*)\)", re.M)
+#: The images of a landing's size verdict: `declare -A ACTION=([nostd]=<bx action> ...)`.
+ACTIONS = re.compile(r"^declare -A ACTION=\((?P<body>[^)]*)\)", re.M)
+#: A bx action's header in bx.toml, and its `run`.
+ACTION_HEADER = re.compile(r"^\[actions\.([\w.-]+)\]\s*$")
+ACTION_RUN = re.compile(r'^run\s*=\s*"([^"]*)"')
 
 
 class Form(NamedTuple):
@@ -408,7 +508,9 @@ def declared_package(name: str, manifest: dict) -> dict:
 def plan_texts(tree, ws: lane_graph.Workspace) -> tuple[list[tuple[str, str]], list[str]]:
     """(`<package> <label>`, the cargo call) of each configuration Layer C1bf clippies, as its
     planner deals them (`allfeat_clippy_plan`): each declared set of each member, and the member as
-    it builds alone where it declares a feature. A manifest whose sets do not read is unread."""
+    it builds alone where it declares a feature, its library alone where it ships one
+    (`ships_a_library`), and each shape its manifest declares a consumer builds it in, built
+    (`consumer_shapes`). A manifest whose sets or shapes do not read is unread."""
     import doc_feature_sets as sets
 
     out: list[tuple[str, str]] = []
@@ -416,16 +518,73 @@ def plan_texts(tree, ws: lane_graph.Workspace) -> tuple[list[tuple[str, str]], l
     for key in ws.members:
         p = ws.packages[key]
         try:
-            package = declared_package(p.name, lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or ""))
+            manifest = lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or "")
+            package = declared_package(p.name, manifest)
             asked = sets.clippy_arguments(package)
         except (sets.ManifestError, lane_graph.TomlError) as err:
             unread.append(f"UNREAD lane {PLAN_LANE}: the feature sets of {p.name}: {err}")
             continue
         if package["features"]:
             asked = [*asked, ("default", [sets.ALL_TARGETS])]
+        if ships_a_library(manifest):
+            asked = [*asked, (LIBRARY_LABEL, ["--lib"])]
         out += [(f"{p.name} {label}", f"cd {ws.root or '.'}\ncargo clippy -p {p.name} {' '.join(args)} -- -D warnings\n")
                 for label, args in asked]
+        try:
+            shapes = consumer_shapes(manifest, package["features"])
+        except ValueError as err:
+            unread.append(f"UNREAD lane {PLAN_LANE}: the consumer shapes of {p.name}: {err}")
+            continue
+        out += [(f"{p.name} {s.label}", f"cd {ws.root or '.'}\ncargo build -p {' '.join([p.name, *s.args()])}\n")
+                for s in shapes]
     return out, unread
+
+
+def ships_a_library(manifest: dict) -> bool:
+    """Whether a package's manifest makes its library a `SHIPPED_CRATE_TYPES` type."""
+    lib = manifest.get("lib") or {}
+    return bool(SHIPPED_CRATE_TYPES & set(lib.get("crate-type") or []))
+
+
+def _resolves_as(tree, ws: lane_graph.Workspace, form: Form, want: dict) -> bool:
+    """Whether `form` compiles each package of `want` with the features `want` gives it."""
+    got = lane_graph.feature_sets(tree, ws, {k: form.ask for k in form.keys})
+    return all(got.get(k) == on for k, on in want.items())
+
+
+def consumer_findings(tree, ws: lane_graph.Workspace, forms: Iterable[Form], tiers: dict[str, str]) -> list[str]:
+    """`ALONE <dir>` for each member of `ws` that ships a library (`ships_a_library`) and no form
+    of a presubmit lane builds as the program that links it does, and `SHAPE <dir> <name>` for each
+    shape its manifest declares a consumer builds it in (`consumer_shapes`) that no such form
+    builds: a form that resolves each package that build compiles with the features the build
+    gives it. A form is a lane's where its source is `lane <id> ...`; `tiers` is each lane's
+    tier. A shape that does not read is the plan's to say (`plan_texts`)."""
+    def presubmit(source: str) -> bool:
+        words = source.split()
+        return len(words) > 1 and words[0] == "lane" and tiers.get(words[1]) == "presubmit"
+
+    gating = [f for f in forms if f.root == ws.root and presubmit(f.source)]
+    out: list[str] = []
+    for key in ws.members:
+        p = ws.packages[key]
+        manifest = lane_graph.read_toml(tree.text(f"{p.dirs[0]}/Cargo.toml") or "")
+        wants: list[tuple[lane_graph.Ask, str]] = []
+        if ships_a_library(manifest):
+            wants.append((CONSUMER_ASK, f"ALONE {p.dirs[0]}: no presubmit lane builds {p.name}'s library as the "
+                                        f"program that links it does (`-p {p.name} --lib`, its default features, "
+                                        "no dev-dependency)"))
+        try:
+            shapes = consumer_shapes(manifest, declared_package(p.name, manifest)["features"])
+        except ValueError:
+            shapes = []
+        wants += [(s.ask(), f"SHAPE {p.dirs[0]} {s.name}: no presubmit lane builds {p.name} in the shape its "
+                            f"manifest declares a consumer builds it in (`cargo build -p "
+                            f"{' '.join([p.name, *s.args()])}`)") for s in shapes]
+        for ask, finding in wants:
+            want = lane_graph.feature_sets(tree, ws, {key: ask})
+            if not any(_resolves_as(tree, ws, f, want) for f in gating if key in f.keys):
+                out.append(finding)
+    return out
 
 
 def plan_forms(ctx) -> tuple[list[Form], list[str]]:
@@ -483,17 +642,85 @@ def case_forms(spaces: dict[str, lane_graph.Workspace]) -> tuple[list[Form], lis
 
 
 def images(text: str | None) -> dict[str, str]:
-    m = IMAGES.search(text or "")
+    """{image: the bx action that makes it} of the verdict's `ACTION` table."""
+    m = ACTIONS.search(text or "")
     if not m:
         return {}
     return dict(re.findall(r"\[(\w+)\]=([\w.-]+)", m.group("body")))
 
 
-def image_findings(named: dict[str, str], cases: set[str]) -> list[str]:
+def action_runs(text: str | None) -> dict[str, str]:
+    """{action: its `run`} of each `[actions.<name>]` table of bx.toml."""
+    out: dict[str, str] = {}
+    current = None
+    for line in (text or "").splitlines():
+        header = ACTION_HEADER.match(line)
+        if header:
+            current = header.group(1)
+        elif line.startswith("["):
+            current = None
+        elif current is not None and current not in out:
+            run = ACTION_RUN.match(line)
+            if run:
+                out[current] = run.group(1)
+    return out
+
+
+class ImageBuilds(NamedTuple):
+    """What size_image.py builds: {image: case id} of the images that are cases, and the DLL's image."""
+    cases: dict[str, str]
+    ship: str | None
+
+
+def image_builds(text: str | None) -> ImageBuilds:
+    """The `IMAGES` and `SHIP` assignments of size_image.py's text, read as literals."""
+    import ast
+
+    cases: dict[str, str] = {}
+    ship = None
+    try:
+        tree = ast.parse(text or "")
+    except SyntaxError:
+        return ImageBuilds({}, None)
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if isinstance(target, ast.Name) and target.id == "IMAGES":
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                cases = {str(k): str(v) for k, v in value.items()}
+        elif (isinstance(target, ast.Tuple) and target.elts and isinstance(target.elts[0], ast.Name)
+              and target.elts[0].id == "SHIP" and isinstance(node.value, ast.Tuple) and node.value.elts):
+            first = node.value.elts[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                ship = first.value
+    return ImageBuilds(cases, ship)
+
+
+def image_findings(named: dict[str, str], runs: dict[str, str], builds: ImageBuilds,
+                   cases: set[str]) -> list[str]:
+    """Each image of the verdict whose action does not build it with size_image.py, that program
+    does not build, or whose case is no case of the cost gate; and no table at all."""
     if not named:
-        return [f"IMAGE {SIZE_VERDICT}: no IMAGE table names the images a landing is judged by"]
-    return [f"IMAGE {short}: {case} is no case of capability_cost_gate.CASES, so no lane builds it in its form"
-            for short, case in sorted(named.items()) if case not in cases]
+        return [f"IMAGE {SIZE_VERDICT}: no ACTION table names the images a landing is judged by"]
+    out: list[str] = []
+    for short, action in sorted(named.items()):
+        words = (runs.get(action) or "").split()
+        built = any(w.endswith(SIZE_IMAGE) and words[i + 1:i + 3] == ["build", short] for i, w in enumerate(words))
+        if not built:
+            out.append(f"IMAGE {short}: the bx action {action} ({BX_TOML}) does not build it with {SIZE_IMAGE}")
+        elif short == builds.ship:
+            continue
+        elif short not in builds.cases:
+            out.append(f"IMAGE {short}: {SIZE_IMAGE} builds no image of that name")
+        elif builds.cases[short] not in cases:
+            out.append(f"IMAGE {short}: {builds.cases[short]} is no case of capability_cost_gate.CASES, "
+                       "so no lane builds it in its form")
+    return out
 
 
 def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
@@ -514,7 +741,10 @@ def read(root: Path, rev: str) -> tuple[list[Gap], list[str], dict]:
     more, why, cases = case_forms(spaces)
     forms += more
     unread += why
-    unread += image_findings(images(tree.text(SIZE_VERDICT)), cases)
+    unread += image_findings(images(tree.text(SIZE_VERDICT)), action_runs(tree.text(BX_TOML)),
+                             image_builds(tree.text(SIZE_IMAGE)), cases)
+    if PLAN_ROOT in spaces:
+        unread += consumer_findings(tree, spaces[PLAN_ROOT], forms, {i: d.tier for i, d in ctx.decls.items()})
     unread += formless_findings(UNNAMED)
     arms = population(tree, spaces)
     built = compiled(tree, spaces, forms)
@@ -651,7 +881,9 @@ def selftest() -> int:
     planned = MemoryTree({
         "w/Cargo.toml": '[workspace]\nmembers = ["bare", "both", "pick"]\n',
         "w/bare/Cargo.toml": '[package]\nname = "bare"\nversion = "0.1.0"\n',
-        "w/both/Cargo.toml": '[package]\nname = "both"\nversion = "0.1.0"\n\n[features]\na = []\n',
+        "w/both/Cargo.toml": '[package]\nname = "both"\nversion = "0.1.0"\n\n[lib]\ncrate-type = ["cdylib", "rlib"]\n\n'
+                             '[[package.metadata.wz.consumer-shapes]]\nname = "app"\nfeatures = ["a"]\n'
+                             'default-features = false\nprofile = "release"\n\n[features]\na = []\n',
         "w/pick/Cargo.toml": '[package]\nname = "pick"\nversion = "0.1.0"\n\n[package.metadata.wz-docs]\n'
                              'feature-sets = [\n    { name = "heap", except = ["slot"] },\n'
                              '    { name = "slot", except = ["heap"], clippy-targets = ["--lib"] },\n]\n\n'
@@ -668,15 +900,68 @@ def selftest() -> int:
         return " ".join(doc_feature_sets.features_argument(members))
 
     # Red if a member that declares sets is taken for one every feature holds in, if an optional
-    # dependency's own feature is in no set, or if a member with no feature is planned twice.
+    # dependency's own feature is in no set, if a member with no feature is planned twice, or if a
+    # shipped library is not planned alone, or an rlib is.
     check("the plan's calls are each member's declared sets and the member alone",
           not unread and calls == {
               "bare all": "cargo clippy -p bare --all-targets --all-features -- -D warnings",
               "both all": "cargo clippy -p both --all-targets --all-features -- -D warnings",
               "both default": "cargo clippy -p both --all-targets -- -D warnings",
+              "both library": "cargo clippy -p both --lib -- -D warnings",
+              "both consumer-app": "cargo build -p both --release --no-default-features --features=a",
               "pick heap": f"cargo clippy -p pick --all-targets {held(['default', 'heap', 'bare'])} -- -D warnings",
               "pick slot": f"cargo clippy -p pick --lib {held(['slot', 'bare'])} -- -D warnings",
               "pick default": "cargo clippy -p pick --all-targets -- -D warnings"}, (calls, unread))
+    shipping = MemoryTree({
+        "w/Cargo.toml": '[workspace]\nmembers = ["lib", "dep", "plain"]\n',
+        "w/lib/Cargo.toml": '[package]\nname = "lib"\nversion = "0.1.0"\n\n[lib]\ncrate-type = ["cdylib"]\n\n'
+                            '[[package.metadata.wz.consumer-shapes]]\nname = "app"\nfeatures = ["fast"]\n'
+                            'profile = "release"\n\n[features]\nfast = ["dep/extra"]\n\n'
+                            '[dependencies]\ndep = { path = "../dep" }\n\n'
+                            '[dev-dependencies]\ndep = { path = "../dep", features = ["extra"] }\n',
+        "w/plain/Cargo.toml": '[package]\nname = "plain"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "../dep" }\n',
+        "w/dep/Cargo.toml": '[package]\nname = "dep"\nversion = "0.1.0"\n\n[features]\nextra = []\n',
+        "w/Cargo.lock": ('version = 3\n\n[[package]]\nname = "dep"\nversion = "0.1.0"\n\n'
+                         '[[package]]\nname = "lib"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n\n'
+                         '[[package]]\nname = "plain"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'),
+    })
+    sws = lane_graph.workspaces(shipping)["w"]
+    lib = sws.find("lib")[0]
+    tested = Form("lane T", "w", (lib,), lane_graph.Ask(frozenset(), True))
+    linked = Form("lane T library", "w", (lib,), CONSUMER_ASK)
+    late = Form("lane P", "w", (lib,), CONSUMER_ASK)
+    shaped = Form("lane T consumer-app", "w", (lib,), Shape("app", ("fast",), True, "release").ask())
+    tiers = {"T": "presubmit", "P": "postsubmit"}
+    alone = consumer_findings(shipping, sws, [tested, shaped], tiers)
+    # Red if a test build, whose dev-dependency turns `extra` on, is taken for the library's own
+    # build, or if a member that ships no library is held to one.
+    check("a shipped library that only its tests build is a finding, and an rlib is none",
+          len(alone) == 1 and alone[0].startswith("ALONE w/lib: no presubmit lane builds lib's library"), alone)
+    check("a presubmit build of the library alone and of its shape holds both",
+          consumer_findings(shipping, sws, [tested, linked, shaped], tiers) == [],
+          consumer_findings(shipping, sws, [tested, linked, shaped], tiers))
+    # Red if a postsubmit lane's build is read as one that gates a landing.
+    check("a postsubmit lane's build of it does not",
+          len(consumer_findings(shipping, sws, [late, shaped], tiers)) == 1)
+    shapeless = consumer_findings(shipping, sws, [linked, tested], tiers)
+    # Red if a build of another feature set (the library's default, or its tests', which turn
+    # `extra` on as `fast` does) is taken for the declared shape, which names `fast`.
+    check("a declared shape no presubmit form builds in its features is a finding",
+          len(shapeless) == 1 and shapeless[0].startswith("SHAPE w/lib app: no presubmit lane builds lib")
+          and "cargo build -p lib --release --features=fast" in shapeless[0], shapeless)
+    for bad, says in [({"name": "x", "features": ["gone"]}, "`gone`"), ({"name": "X"}, "lower-case"),
+                      ({"name": "x", "target": "y"}, "`target`"), ({"name": "x", "profile": True}, "`profile`")]:
+        try:
+            consumer_shapes({"package": {"metadata": {"wz": {"consumer-shapes": [bad]}}}}, ["fast"])
+            check(f"a consumer shape refused for {says}", False)
+        except ValueError as err:
+            check(f"a consumer shape refused for {says}", says in str(err), str(err))
+    try:
+        consumer_shapes({"package": {"metadata": {"wz": {"consumer-shapes": [{"name": "x"}, {"name": "x"}]}}}}, [])
+        check("two shapes of one name are refused", False)
+    except ValueError as err:
+        check("two shapes of one name are refused", "two consumer shapes" in str(err), str(err))
+
     holed = MemoryTree({**{p: planned.text(p) for p in planned.entries},
                         "w/pick/Cargo.toml": planned.text("w/pick/Cargo.toml").replace('except = ["heap"]',
                                                                                      'except = ["heap", "bare"]')
@@ -697,13 +982,33 @@ def selftest() -> int:
           "      - run: bash scripts/run-ci.sh --layer C1\n")
     check("each step of a job that names cargo is read, and no other",
           job_steps({"f.yml": wf}) == [("job f.yml:fuzz", "cargo build -p wz-fuzz")], job_steps({"f.yml": wf}))
-    script = 'x=1\ndeclare -A IMAGE=([nostd]=pico-client [pdef]=pico-default [api]=pico-api)\n'
+    script = 'x=1\ndeclare -A ACTION=([nostd]=size-nostd [api]=size-api [ship]=size-ship [gone]=size-gone)\n'
+    named = images(script)
     check("the images of the size verdict are read",
-          images(script) == {"nostd": "pico-client", "pdef": "pico-default", "api": "pico-api"})
-    check("an image that is no case fails, as does no table",
-          image_findings(images(script), {"pico-client", "pico-default"})
-          == ["IMAGE api: pico-api is no case of capability_cost_gate.CASES, so no lane builds it in its form"]
-          and image_findings({}, set())[0].startswith("IMAGE "))
+          named == {"nostd": "size-nostd", "api": "size-api", "ship": "size-ship", "gone": "size-gone"}, named)
+    bx = ('[actions.size-nostd]\nrun = "python3 scripts/lib/size_image.py build nostd products/size-nostd"\n'
+          'sources = []\n\n[actions.size-api]\nrun = "python3 scripts/lib/size_image.py build api products/a"\n\n'
+          '[actions.size-ship]\nrun = "python3 scripts/lib/size_image.py build ship products/s"\n\n'
+          '[actions.size-gone]\nrun = "python3 scripts/lib/size_image.py build nostd products/g"\n\n'
+          '[other]\nrun = "x"\n')
+    runs = action_runs(bx)
+    check("each action's run is read, and a run of another table is none",
+          sorted(runs) == ["size-api", "size-gone", "size-nostd", "size-ship"], runs)
+    builder = ('IMAGES = {"nostd": "pico-client", "api": "pico-api"}\n'
+               'SHIP, SHIP_PROFILE = "ship", "a-profile"\nOTHER = 1\n')
+    builds = image_builds(builder)
+    check("the images size_image.py builds are read as its literals",
+          builds == ImageBuilds({"nostd": "pico-client", "api": "pico-api"}, "ship"), builds)
+    found = image_findings(named, runs, builds, {"pico-client"})
+    # Red if the DLL is held to be a case, if an action that builds another image is taken for the
+    # image's own, or if an image whose case the gate has not is let through.
+    check("an image whose action builds another, or whose case is no case, fails; the DLL is none",
+          found == ["IMAGE api: pico-api is no case of capability_cost_gate.CASES, so no lane builds it in its form",
+                    f"IMAGE gone: the bx action size-gone ({BX_TOML}) does not build it with {SIZE_IMAGE}"], found)
+    check("an image size_image.py does not build fails",
+          image_findings({"x": "size-x"}, {"size-x": "python3 scripts/lib/size_image.py build x o"}, builds, set())
+          == [f"IMAGE x: {SIZE_IMAGE} builds no image of that name"])
+    check("no table fails", image_findings({}, {}, builds, set())[0].startswith(f"IMAGE {SIZE_VERDICT}: no ACTION"))
     if failures:
         for f in failures:
             print(f"form-coverage selftest FAIL: {f}", file=sys.stderr)

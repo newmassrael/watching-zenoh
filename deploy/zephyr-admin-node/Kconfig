@@ -34,7 +34,8 @@ config WZ_CLIENT_ENDPOINT
 	default "udp/192.168.100.1:7447"
 	depends on WZ_ROLE_CLIENT
 	help
-	  `udp/<ipv4>:<port>`, or `tls/<ipv4>:<port>` with WZ_TLS. It is read when the image is
+	  `udp/<ipv4>:<port>`, `tls/<ipv4>:<port>` with WZ_TLS, or `dtls/<ipv4>:<port>` with
+	  WZ_DTLS. It is read when the image is
 	  built: an endpoint longer than a locator row does not build.
 
 config WZ_TLS
@@ -51,6 +52,43 @@ config WZ_TLS
 	  overlays/t2g_client_tls.conf and overlays/qemu_admin_fixed_tls.conf state the Mbed TLS
 	  configuration it needs. The admin node over Zephyr's sockets takes a session only this way:
 	  it needs this switch on.
+
+config WZ_DTLS
+	bool "The client dials its router over DTLS 1.2 with a pre-shared key"
+	depends on WZ_ROLE_CLIENT && !WZ_TLS
+	depends on WZ_NET_BACKEND_ZEPHYR_SOCKETS
+	depends on MBEDTLS && PSA_CRYPTO
+	select MBEDTLS_SSL_PROTO_TLS1_2
+	select MBEDTLS_SSL_PROTO_DTLS
+	select MBEDTLS_CIPHERSUITE_TLS_PSK_WITH_AES_128_GCM_SHA256
+	select PSA_WANT_ALG_HMAC
+	select PSA_WANT_ALG_SHA_256
+	help
+	  The client dials `dtls/`: DTLS 1.2 (RFC 6347) sealed by the pre-shared key below
+	  (RFC 4279) on TLS_PSK_WITH_AES_128_GCM_SHA256, through wz-tls-mbedtls over Zephyr's UDP
+	  sockets, the DTLS engine every platform of wz runs. The link's sealed socket is held in
+	  the session's slot and its handshake is timed on the node's clock, with no thread or timer
+	  of its own; its memory is the arena Zephyr gives Mbed TLS (CONFIG_MBEDTLS_HEAP_SIZE). The
+	  library's DTLS, its hello verification and the HMAC-SHA256 the C side is compiled
+	  against are selected here. The node's zid is the one the board derives: a pre-shared key
+	  names no node. overlays/qemu_client_dtls.conf states the rest of the configuration.
+
+config WZ_DTLS_PSK_KEY
+	string "The pre-shared key the client's dtls/ link proves: 16 to 32 bytes, lowercase hex"
+	default ""
+	depends on WZ_DTLS
+	help
+	  Two lowercase hex digits a byte, as a `dtls/` endpoint's `psk` states it on a host. Read
+	  when the image is compiled, so the key is in the image's flash: a text that is not such a
+	  key does not build.
+
+config WZ_DTLS_PSK_IDENTITY
+	string "The identity the client names its pre-shared key by"
+	default ""
+	depends on WZ_DTLS
+	help
+	  1 to 128 bytes, as a `dtls/` endpoint's `psk_identity` states it on a host. Read when the
+	  image is compiled: an empty identity does not build.
 
 config WZ_COMMANDERS_OPEN
 	string "Who may hold a peer by its zid (open): comma-separated lowercase hex zids"

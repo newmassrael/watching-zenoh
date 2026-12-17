@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A sample whose byte strings may each lie in several slices ([`WalkedSample`]): one a subscriber
-//! held back in a chain of chunks, or a reply its answerer lent walked across its memory. It is
-//! read where it lies; a reader that needs each part in one slice copies it whole once
+//! held back or a cache keeps in a chain of chunks, or a reply its answerer lent walked across its
+//! memory. It is the one form a sample over its parts has, so a record is laid as one by one body
+//! (`RecordRuns::sample`) whoever reads it. It is read where it lies; a reader that needs each part in one slice copies it whole once
 //! ([`WalkedSample::copy_whole`]), into memory of its own choosing.
 
 use wz_session_core::byte_run::RunRef;
@@ -34,6 +35,7 @@ impl<'a> WalkedSample<'a> {
     /// The sample `view` reads, its attachment wherever the view held it.
     // Out of line: the machine's steps, its delivery and its hand-outs each read a lent sample
     // walked, and a copy in line at each is the same code again.
+    #[cfg(any(test, feature = "advanced-subscriber", feature = "cache-heap"))]
     #[inline(never)]
     pub(crate) fn of(view: &'a SampleRef<'a>) -> Self {
         let sample = *view;
@@ -57,7 +59,7 @@ impl<'a> WalkedSample<'a> {
     }
 
     /// The sample a recovery or history reply recovers, read as
-    /// [`super::plans::recovered_record`] reads it: a Del with no payload for a Del reply, no QoS
+    /// [`crate::advanced_subscriber::plans::recovered_record`] reads it: a Del with no payload for a Del reply, no QoS
     /// and the default reliability; `None` for an error reply, which recovers nothing.
     // Out of line: a reply walked in its turn and one kept for it are read through this one body.
     #[cfg(feature = "engine-host")]
@@ -83,6 +85,12 @@ impl<'a> WalkedSample<'a> {
             qos: None,
             reliability: Reliability::default(),
         })
+    }
+
+    /// The view the sample was lent as, when the session lent it whole, with every field it was lent
+    /// with; `None` for a sample laid from a record or a reply.
+    pub fn lent(&self) -> Option<&'a SampleRef<'a>> {
+        self.lent
     }
 
     /// The encoding's schema, when the encoding names one.
@@ -156,12 +164,14 @@ impl<'a> WalkedSample<'a> {
         self.view_over(keyexpr, payload, attachment, schema)
     }
 
-    /// The sample over its parts, each in one slice: its key read as text, a part it lacks left
-    /// out. Every key a walked sample holds was text where it was read from; one that is not, cut
-    /// by a short copy ([`Self::copy_whole`]), reads as the text before its cut.
-    // Out of line: a sample lent whole and one laid from a copy are both read over it.
+    /// The sample over its parts, each in one slice, given in [`Self::parts`]' order: its key read
+    /// as text, a part it lacks left out. Every key a walked sample holds was text where it was
+    /// read from; one that is not, cut by a short copy ([`Self::copy_whole`]), reads as the text
+    /// before its cut.
+    // Out of line: a sample laid from a copy and one whose parts a reader lent each in one slice
+    // (the C sample's marshal) are both read over it.
     #[inline(never)]
-    fn view_over<'s>(
+    pub fn view_over<'s>(
         &'s self,
         keyexpr: &'s [u8],
         payload: &'s [u8],
@@ -202,8 +212,9 @@ mod tests {
         }
     }
 
-    /// A sample every part of which lies in one slice is lent flat as it came; one a part of which
-    /// is walked is not. Turned red by a flat read that lends a walked part's first slice.
+    /// A sample every part of which lies in one slice is lent flat as it came, and answers the view
+    /// it was lent as; one a part of which is walked is not, and answers none. Turned red by a flat
+    /// read that lends a walked part's first slice, or a `lent` that answers another view.
     #[test]
     fn a_sample_is_flat_only_where_every_part_lies_in_one_slice() {
         let view = SampleRef {
@@ -211,12 +222,21 @@ mod tests {
             ..SampleRef::new("k/a", b"pay", SampleKind::Put, Reliability::Reliable)
         };
         let flat = WalkedSample::of(&view);
+        assert!(
+            flat.lent().is_some(),
+            "a sample lent whole is lent as its view"
+        );
         let read = flat.flat().expect("every part in one slice");
         assert_eq!((read.keyexpr, read.payload), ("k/a", &b"pay"[..]));
         assert_eq!(read.attachment, Some(&b"att"[..]));
         let mut span = [0u8; 16];
         let chain = laid_in_chunks(&mut span, 2, b"pay").expect("a chain");
-        assert!(walked_payload(&view, &chain).flat().is_none());
+        let walked = walked_payload(&view, &chain);
+        assert!(walked.flat().is_none());
+        assert!(
+            walked.lent().is_none(),
+            "a laid sample has no view it was lent as"
+        );
     }
 
     /// A whole copy lays the key, payload, attachment and schema one after another and reads each

@@ -23,13 +23,13 @@ use wz_heap::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 use wz_session_core::byte_run::RunRef;
 
 use super::state::sn_follows;
-use super::walked::WalkedSample;
 use crate::advanced_cache::chunks::{
     lent_table, read_record, write_record, CacheTable, Chain, RecordRuns, CHUNK_BYTES,
 };
 #[cfg(feature = "advanced-history")]
 use crate::sample_head::Head;
 use crate::sample_head::{HeadIn, HEAD_BYTES};
+use crate::walked::WalkedSample;
 
 // A record's first chunk, at these offsets.
 /// The record after this one in its source's chain ([`Chain`]), where a cache's sample keeps its
@@ -303,66 +303,24 @@ impl Held {
     /// The record of `chain` at `id`, read where it lies for as long as the chain is borrowed: a
     /// test's look at what a chain holds, as the machine reads a record only as it hands it on.
     #[cfg(test)]
-    pub(crate) fn chained<'c>(&self, _chain: &'c Chain, id: ChunkId) -> Option<HeldRuns<'c>> {
-        self.runs(id)
+    pub(crate) fn chained<'c>(&self, _chain: &'c Chain, id: ChunkId) -> Option<RecordRuns<'c>> {
+        let chunks: ChunkSpan<'c> = self.chunks;
+        let key = get_u32(chunks.bytes(id), R_KEY) as usize;
+        read_record(chunks, id, R_HEAD, RECORD_HEAD_BYTES - LINK_BYTES, key)
     }
 
     /// The record `kept` holds, read where it lies for as long as the token is borrowed: its
     /// holder's alone, so it is read with nothing else held.
-    pub(crate) fn read<'k>(&self, kept: &'k Kept) -> Option<HeldRuns<'k>> {
-        self.runs(kept.0)
-    }
-
-    /// The record `id`, read where it lies, for as long as its caller's borrow of what holds it.
-    // Out of line: a chain's record and a kept one are read through this one body, where the
-    // machine's walk, an outlet's pass and its drain each read one.
-    #[inline(never)]
-    fn runs<'r>(&self, id: ChunkId) -> Option<HeldRuns<'r>> {
-        let chunks: ChunkSpan<'r> = self.chunks;
-        let key = get_u32(chunks.bytes(id), R_KEY) as usize;
-        read_record(chunks, id, R_HEAD, RECORD_HEAD_BYTES - LINK_BYTES, key).map(HeldRuns)
+    pub(crate) fn read<'k>(&self, kept: &'k Kept) -> Option<RecordRuns<'k>> {
+        let chunks: ChunkSpan<'k> = self.chunks;
+        let key = get_u32(chunks.bytes(kept.0), R_KEY) as usize;
+        read_record(chunks, kept.0, R_HEAD, RECORD_HEAD_BYTES - LINK_BYTES, key)
     }
 }
 
 /// A word as a header keeps a length, which every length a record holds is.
 fn word(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
-}
-
-/// A record held back, read where its chain lies: its header and where each part lies.
-pub(crate) struct HeldRuns<'r>(RecordRuns<'r>);
-
-impl HeldRuns<'_> {
-    /// The record as a sample a subscriber hands on, each part lent where it lies along its chain.
-    // Out of line: the machine's walk of a source's chain and an outlet's pass each read a held
-    // record as a sample, and the sample is laid field by field.
-    #[inline(never)]
-    pub(crate) fn sample(&self) -> WalkedSample<'_> {
-        let RecordRuns {
-            head,
-            keyexpr,
-            schema,
-            payload,
-            attachment,
-        } = &self.0;
-        WalkedSample {
-            lent: None,
-            keyexpr: keyexpr.run(),
-            payload: payload.run(),
-            kind: head.kind,
-            encoding: head
-                .encoding
-                .map(|packed_id| (packed_id, head.schema.map(|_| schema.run()))),
-            attachment: head.attachment.map(|_| attachment.run()),
-            source_info: head.source_info.as_ref(),
-            timestamp: head
-                .timestamp
-                .as_ref()
-                .map(|stamp| (stamp.time, stamp.zid_prefix())),
-            qos: head.qos,
-            reliability: head.reliability,
-        }
-    }
 }
 
 /// A record kept apart from every source's chain, held by this token alone: what a drain took out
@@ -443,7 +401,7 @@ mod tests {
     type Parts = (Vec<u8>, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
     /// The sample `runs` reads, its parts copied whole.
-    fn parts_of(runs: &HeldRuns<'_>) -> Parts {
+    fn parts_of(runs: &RecordRuns<'_>) -> Parts {
         let sample = runs.sample();
         let mut whole = alloc::vec![0u8; sample.whole_len()];
         let view = sample.copy_whole(&mut whole);

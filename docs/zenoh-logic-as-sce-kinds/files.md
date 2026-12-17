@@ -769,7 +769,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/sources.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-ext-pubsub/src/advanced_subscriber/walked.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/group.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/group/aggregate.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/group/host.rs` | S6 | |
@@ -779,6 +778,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/sync.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/test_alloc.rs` | excluded: test | Allocation counter of the lib test binary, reached only by `#[cfg(all(test, feature = "advanced-recovery"))] mod test_alloc` (`lib.rs:65`). |
 | `crates/wz-ext-pubsub/src/time_range.rs` | S6, S10 | |
+| `crates/wz-ext-pubsub/src/walked.rs` | S6 | |
 | `crates/wz-heap/src/atomic.rs` | excluded: test | The crate's names for the atomics of the words threads share with no lock: `core`'s, or the model checker's (`wz-host-sync`) in a test build with `model`, re-exported; no logic of its own. |
 | `crates/wz-heap/src/block.rs` | S9 | |
 | `crates/wz-heap/src/chunks.rs` | S3 | |
@@ -1142,6 +1142,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/node_declaration.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/node_stats.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/observer.rs` | S5 | |
+| `crates/wz-runtime-tokio/src/owned_declare.rs` | S2 | |
 | `crates/wz-runtime-tokio/src/peer_board.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/peer_identity.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/periodic.rs` | S5 | |
@@ -1302,7 +1303,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/declare/queryable.rs` | S2 | |
 | `crates/wz-session-core/src/declare/remote.rs` | S2 | |
 | `crates/wz-session-core/src/declare/subscriber.rs` | S2 | |
-| `crates/wz-session-core/src/declare_build.rs` | S2 | |
 | `crates/wz-session-core/src/declare_ext_keyexpr.rs` | S2 | |
 | `crates/wz-session-core/src/declare_ext_qos.rs` | S2 | |
 | `crates/wz-session-core/src/declare_form.rs` | S2 | |

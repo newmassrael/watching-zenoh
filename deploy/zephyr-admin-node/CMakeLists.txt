@@ -39,12 +39,11 @@ if(CONFIG_WZ_FIXED_MEMORY)
   list(APPEND backend_env WZ_DECISION_ROWS=${CONFIG_WZ_DECISION_ROWS})
 endif()
 
-# The secure channel (decision D9 of docs/session-lifecycle-intent.md): the channel's C side is
-# compiled here, against Zephyr's own Mbed TLS (the crate is built without its `vendored`), and the
-# stream calls and the channel's calls are the Rust side's to find at the image link. A macro, so
-# that it adds to the caller's `backend_undefined`: the client that dials with it and the admin node
-# that accepts with it both name them.
-macro(wz_secure_channel)
+# The channel library every sealed link is made with: its C side is compiled here, against Zephyr's
+# own Mbed TLS (the crate is built without its `vendored`), and the calls into it a session makes
+# whatever seals it are the Rust side's to find at the image link. A macro, so that it adds to the
+# caller's `backend_undefined`.
+macro(wz_channel_library)
   # The arena Mbed TLS allocates from, which the node reports the peak of as a share of.
   list(APPEND backend_env WZ_TLS_ARENA_BYTES=${CONFIG_MBEDTLS_HEAP_SIZE})
   set(tls_src ${CMAKE_CURRENT_SOURCE_DIR}/../../crates/wz-tls-mbedtls)
@@ -52,12 +51,30 @@ macro(wz_secure_channel)
   target_include_directories(app PRIVATE ${tls_src}/csrc)
   target_include_directories(mbedtls_iface INTERFACE ${tls_src}/config/zephyr)
   list(APPEND backend_undefined
-    connect send recv getpeername shutdown setsockopt
-    wz_tls_start wz_tls_arena_peak wz_tls_arena_peak_reset
-    wz_tls_identity_generate wz_tls_identity_zid wz_tls_identity_cert wz_tls_identity_free
-    wz_tls_session_open wz_tls_session_set_io_ctx wz_tls_session_handshake
-    wz_tls_session_peer_zid wz_tls_session_suite wz_tls_session_write wz_tls_session_read
+    wz_tls_start wz_tls_arena_peak
+    wz_tls_session_set_io_ctx wz_tls_session_handshake wz_tls_session_write wz_tls_session_read
     wz_tls_session_pending wz_tls_session_close_notify wz_tls_session_free)
+endmacro()
+
+# The secure channel (decision D9 of docs/session-lifecycle-intent.md): the channel library, and the
+# stream calls and the certificate's calls. The client that dials with it and the admin node that
+# accepts with it both name them.
+macro(wz_secure_channel)
+  wz_channel_library()
+  list(APPEND backend_undefined
+    connect send recv getpeername shutdown setsockopt
+    wz_tls_arena_peak_reset
+    wz_tls_identity_generate wz_tls_identity_zid wz_tls_identity_cert wz_tls_identity_free
+    wz_tls_session_open wz_tls_session_peer_zid wz_tls_session_suite)
+endmacro()
+
+# The client's `dtls/` link: the channel library compiled with its pre-shared keys and its DTLS
+# (`WZ_TLS_PSK`, `WZ_TLS_DTLS`, which the crate's build defines on a host), and the calls that open
+# and time a session over datagrams. The datagrams themselves are the sockets' calls named below.
+macro(wz_datagram_channel)
+  wz_channel_library()
+  target_compile_definitions(app PRIVATE WZ_TLS_PSK=1 WZ_TLS_DTLS=1)
+  list(APPEND backend_undefined wz_tls_session_open wz_tls_dtls_timer_ms wz_tls_dtls_payload_max)
 endmacro()
 
 if(CONFIG_WZ_NET_BACKEND_ZEPHYR_SOCKETS)
@@ -137,6 +154,15 @@ if(CONFIG_WZ_NET_BACKEND_ZEPHYR_SOCKETS)
       if(CONFIG_WZ_TLS)
         list(APPEND backend_feature tls)
         wz_secure_channel()
+      endif()
+      # The client dials over `dtls/` with the pre-shared key the build states, which the Rust side
+      # reads when it compiles.
+      if(CONFIG_WZ_DTLS)
+        list(APPEND backend_feature dtls)
+        wz_datagram_channel()
+        list(APPEND backend_env
+          WZ_DTLS_PSK_KEY=${CONFIG_WZ_DTLS_PSK_KEY}
+          WZ_DTLS_PSK_IDENTITY=${CONFIG_WZ_DTLS_PSK_IDENTITY})
       endif()
       if(CONFIG_WZ_GET)
         list(APPEND backend_feature get)

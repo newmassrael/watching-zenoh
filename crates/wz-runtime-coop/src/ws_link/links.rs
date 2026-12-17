@@ -32,7 +32,8 @@ use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, WaitOn, WsLocator,
+    BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, PendingDial, SessionLinks, WaitOn,
+    WsLocator,
 };
 use crate::stream_link::{
     stream_ends_fit, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket, Taken,
@@ -138,10 +139,10 @@ impl<N: CountKind> WsShape<N> {
 
 impl<N: CountKind> WsPlace<N> {
     /// The link over `stream`, whose handshake left `held` bytes of its first frames at the front
-    /// of `rx`, placed in a cell by the stack `T` as one of its own links:
+    /// of `rx`, placed in `place` by the stack `T` as one of its own links:
     /// [`LinkOpenError::Unsupported`] when the rows of the build cannot name its ends (a `ws/` text
-    /// is shorter than the `tcp/` one the question is asked of), [`LinkOpenError::Exhausted`] when
-    /// no cell is free.
+    /// is shorter than the `tcp/` one the question is asked of), refused as the place is when it
+    /// has no room.
     fn link<O, T>(
         &self,
         stream: Stream<O>,
@@ -149,7 +150,8 @@ impl<N: CountKind> WsPlace<N> {
         held: usize,
         tx: TxOf<N>,
         framing: WsFraming,
-    ) -> Result<OpenedLink<T::Pump, N>, LinkOpenError>
+        place: &mut dyn BodyPlace<T::Body>,
+    ) -> Result<(), LinkOpenError>
     where
         O: WsOpen,
         Stream<O>: 'static,
@@ -162,7 +164,7 @@ impl<N: CountKind> WsPlace<N> {
         #[cfg(feature = "handshake-sieve")]
         let reads_through = self.reads_through;
         let fits = stream_ends_fit(&stream);
-        let placed = T::place(&self.cells, fits, |place| {
+        T::place(place, &self.cells, fits, |place| {
             let framing = StreamFraming::Ws(framing);
             let link = WsDriverOf::<T::Place, N>::framed_in(place, stream, rx, held, tx, framing);
             if owner_waits {
@@ -173,8 +175,7 @@ impl<N: CountKind> WsPlace<N> {
             #[cfg(feature = "handshake-sieve")]
             link.read_handshakes_through(reads_through);
             link
-        })?;
-        Ok(T::opened(placed))
+        })
     }
 }
 
@@ -217,7 +218,7 @@ impl<P: StreamSocket, N: CountKind> WsDialing<P, N> {
 /// taken out whole once the server answers.
 type DialCell<O, N> = RefCell<Option<WsDialing<Stream<O>, N>>>;
 
-/// A `ws/` dial ([`SessionLinks::begin_initiator`]): asked at each poll, without waiting, until
+/// A `ws/` dial ([`SessionLinks::begin_initiator_in`]): asked at each poll, without waiting, until
 /// the server answers its request. Its handshake lies in a cell of the table its link is made in,
 /// or on the heap where the stack's links are, so a dial is a handle and its place in a face is
 /// the size of the stack's own dials.
@@ -228,15 +229,15 @@ pub struct WsDial<O: WsOpen, T, N: CountKind = OneTask> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O: WsOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Pump, N> for WsDial<O, T, N>
+impl<O: WsOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Body, N> for WsDial<O, T, N>
 where
     Stream<O>: 'static,
     <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
         let made = self.dialing.as_deref()?.borrow_mut().as_mut()?.step()?;
-        // The dial's cell goes back before its link claims one, so the two hold one cell of the
-        // table between them, as the link alone does.
+        // The dial's cell goes back before its link's place is asked for, so a holder that claims
+        // one for it holds one cell of the table between the two, as the link alone does.
         let cell = self.dialing.take()?;
         let dialing = cell.borrow_mut().take();
         drop(cell);
@@ -248,8 +249,13 @@ where
                 held,
                 dialing.tx,
                 WsFraming::client(dialing.keys),
+                place,
             )
         }))
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.place.cells
     }
 }
 
@@ -261,19 +267,26 @@ pub enum WsLinksDial<D, O: WsOpen, T, N: CountKind = OneTask> {
     Ws(WsDial<O, T, N>),
 }
 
-impl<D, O, T, N> PendingDial<T::Pump, N> for WsLinksDial<D, O, T, N>
+impl<D, O, T, N> PendingDial<T::Body, N> for WsLinksDial<D, O, T, N>
 where
-    D: PendingDial<T::Pump, N>,
+    D: PendingDial<T::Body, N>,
     O: WsOpen,
     T: PlacesStream<N>,
     N: CountKind,
     Stream<O>: 'static,
     <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
         match self {
-            Self::Links(dial) => dial.poll(),
-            Self::Ws(dial) => dial.poll(),
+            Self::Links(dial) => dial.poll_in(place),
+            Self::Ws(dial) => dial.poll_in(place),
+        }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        match self {
+            Self::Links(dial) => dial.link_cells(),
+            Self::Ws(dial) => dial.link_cells(),
         }
     }
 
@@ -292,20 +305,7 @@ where
     }
 
     // The stack's own dials name none.
-    const NAMES_ANSWER: bool = <D as PendingDial<T::Pump, N>>::NAMES_ANSWER;
-}
-
-/// A link made at once is the stack's: a WebSocket link is made by its handshake.
-impl<D, O, T, N> From<OpenedLink<T::Pump, N>> for WsLinksDial<D, O, T, N>
-where
-    D: From<OpenedLink<T::Pump, N>>,
-    O: WsOpen,
-    T: SessionLinks<N>,
-    N: CountKind,
-{
-    fn from(opened: OpenedLink<T::Pump, N>) -> Self {
-        Self::Links(D::from(opened))
-    }
+    const NAMES_ANSWER: bool = <D as PendingDial<T::Body, N>>::NAMES_ANSWER;
 }
 
 /// A connection accepted and its request not yet answered.
@@ -353,7 +353,7 @@ impl<O: WsOpen, T, N: CountKind> WsListener<O, T, N> {
     }
 }
 
-impl<O: WsOpen, T: PlacesStream<N>, N: CountKind> LinkListener<T::Pump, N> for WsListener<O, T, N>
+impl<O: WsOpen, T: PlacesStream<N>, N: CountKind> LinkListener<T::Body, N> for WsListener<O, T, N>
 where
     Stream<O>: 'static,
     <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
@@ -362,7 +362,7 @@ where
         Locator::ws(self.listener.local())
     }
 
-    fn accept(&self, into: &mut Option<OpenedLink<T::Pump, N>>) -> Taken {
+    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Taken {
         // A table with no row free leaves the next connection queued on the port until one is.
         let mut next = None;
         if self.has_room() {
@@ -412,14 +412,21 @@ where
         let Some((one, held)) = answered else {
             return Taken::Nothing;
         };
-        match self
-            .shape
-            .place
-            .link::<O, T>(one.stream, one.rx, held, one.tx, WsFraming::server())
-        {
+        match self.shape.place.link::<O, T>(
+            one.stream,
+            one.rx,
+            held,
+            one.tx,
+            WsFraming::server(),
+            place,
+        ) {
             Err(LinkOpenError::Unsupported) => Taken::Nothing,
-            made => Taken::placed(into, made),
+            made => Taken::written(made),
         }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.place.cells
     }
 
     // A connection whose request is still to come is read at the node's own pace: the
@@ -584,6 +591,8 @@ where
 {
     // A WebSocket link is one of the wrapped stack's own stream links, placed by it: its set closed
     // reads it with no table, an open one behind the link's tables.
+    type Body = S::Body;
+
     type Pump = S::Pump;
 
     type Dial = WsLinksDial<S::Dial, O, S, N>;
@@ -623,18 +632,26 @@ where
         self.links.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
-        self.links.open_acceptor(port)
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.open_acceptor_in(port, place)
     }
 
     // A WebSocket link is made by its handshake, which runs on the session's turns: only a dial
-    // begun and asked again there waits for the server (`Self::begin_initiator`), bounded by the
+    // begun and asked again there waits for the server (`Self::begin_initiator_in`), bounded by the
     // session's open deadline. An open that is not asked again would hold its caller's thread for
     // the whole handshake, so it is refused, and no connection is begun for it.
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
         match to.as_ws() {
             Some(_) => Err(LinkOpenError::Unsupported),
-            None => self.links.open_initiator(to),
+            None => self.links.open_initiator_in(to, place),
         }
     }
 
@@ -656,6 +673,10 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.place.cells = cells;
         self.links.lend_cells(cells);
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.place.cells
     }
 
     // A `ws/` dial is the stack's own; the IP links it wraps are told.
@@ -707,8 +728,12 @@ where
         self.links.wake_on_progress(waker);
     }
 
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, place)
     }
 
     // The wrapped stack's dial is handed the endpoint it reaches, as a secure channel there checks
@@ -717,13 +742,16 @@ where
         &self,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         match to.as_ws() {
-            Some(at) => self.dial_ws(at).map(WsLinksDial::Ws),
+            Some(at) => self
+                .dial_ws(at)
+                .map(|dial| DialBegun::Pending(WsLinksDial::Ws(dial))),
             None => self
                 .links
-                .begin_initiator_for(to, peer)
-                .map(WsLinksDial::Links),
+                .begin_initiator_for(to, peer, place)
+                .map(|begun| begun.map(WsLinksDial::Links)),
         }
     }
 
@@ -786,20 +814,16 @@ where
     N: CountKind,
 {
     type Place = S::Place;
-    type Placed = S::Placed;
 
     fn place(
+        place: &mut dyn BodyPlace<S::Body>,
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(
             &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
         ) -> &mut StreamFlow<S::Place, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        S::place(cells, fits, make)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        S::opened(placed)
+    ) -> Result<(), LinkOpenError> {
+        S::place(place, cells, fits, make)
     }
 }
 

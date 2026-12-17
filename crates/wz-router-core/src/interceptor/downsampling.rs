@@ -842,12 +842,14 @@ mod tests {
         );
 
         let declare = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_queryable(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                0,
-                0,
-                Some("demo/q"),
-            )
+            wz_session_core::lent_control::LentDeclaration::Queryable {
+                id: 0,
+                mapping_id: 0,
+                suffix: Some("demo/q"),
+                info: wz_session_core::queryable_info::QueryableInfo::DEFAULT,
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
             .expect("build decl queryable"),
         ));
         assert!(

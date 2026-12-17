@@ -280,7 +280,7 @@ row; the replacement is judged when all have landed (section 5).
 | SAMPLE | 3,337 | 3,971 | ADV-2 | 3,337 |
 | MISS | 887 | 1,497 | ADV-2 | 887 |
 | CACHE and STORE | 2,500 + 4,281 of 4.5 | 8,694 | ADV-1 | 6,781 |
-| PUB | 5,048 | 7,064 | ADV-3 | 5,048 |
+| PUB | 5,048 | 7,064 | ADV-3, OL-8h | 5,048 |
 | DECLARE | 4,539 | 4,888 | WS-4 | 4,539 |
 | UNDECLARE | 1,171 | 1,569 | WS-4 | 1,171 |
 | DETECT | 2,084 | 2,355 | WS-4 | 2,084 |
@@ -348,14 +348,26 @@ column is gone, the walk under way ends at its next borrow).
 
 ### 4.2 Step ADV-1: one kept sample, one reader
 
-**Deletes.** The record's second forms: `HeldRuns::sample` and `Held::runs` (a record read as a
-walked sample), the cache's `Held` and `HeldSamples::for_each_held` (the same record read as an
-answer's sample), `held_matches` beside the answer's one filter, and the walked forms that stay
-after ADV-2 (`WalkedSample::view_over`, `flat`).
+**Deletes.** The record's second forms: the cache's `Held`, the answer's own sample, which
+`QueuedSamples::for_each_held` laid field by field from a record (the heap's `HeapRecord::held`
+lays its one-slice view as the walked sample now); and `HeldRuns` and `Held::runs`, the
+hold-back's wrapper of the same record. `held_matches` stays, the answer's one filter, reading
+the walked sample.
 
-**Replaces with.** A kept record is read by one reader, `read_record`, whose `RecordRuns` the
-hand-over to the program and the cache's answer both take as it is. zenoh-pico keeps one form,
+**Replaces with.** A kept record is read by one reader, `read_record`, and laid as a sample by
+one body, `RecordRuns::sample`, into the one form a sample over its parts has, `WalkedSample`:
+the hand-over to the program and the cache's answer both take it. zenoh-pico keeps one form,
 `_z_sample_t`, in its ring and in its sorted map, and reads both with the same accessors.
+`WalkedSample` moves out of the subscriber to the crate's root, beside the cache, so a build
+with a cache and no subscriber has it.
+
+**What it does not take.** `WalkedSample::flat`, `view_over` and `copy_whole` stay: wz's C
+sample (`pubsub::marshal_sample`) reads each part in one slice, so a record across several
+chunks is copied whole for the call. zenoh-pico's `z_bytes` holds fragments, and is opaque, so
+wz's C sample bytes taking fragments is a replacement of the ABI's inside, not of its promise:
+step ADV-B, the consumer of the byte chain (`docs/size/steps/t-bytes.md` 5.5) after TB-2b, its
+lent chain, takes `flat` and `copy_whole` out of the C library and reads the parts over
+`view_over`; the copy stays the default policy's, through the chain's one copy body.
 
 ### 4.3 Step WS-4: the advanced subscriber a row, its parts rows it owns
 
@@ -366,14 +378,25 @@ entry go. It owns DECLARE, UNDECLARE and DETECT.
 
 ### 4.4 Step ADV-3: the advanced put is the plain put with its cache handed in
 
-**Deletes.** `Block::publish` and its closures, `ze_advanced_publisher_put`'s own body,
-`time_head`; with `OL-8h` (`stamp_and_send`, owner `preset-api-b`), which this step meets
-and does not take.
+**Deletes.** `ze_advanced_publisher_put`'s and `ze_advanced_publisher_delete`'s own bodies
+(493 and 75 B in section 2's reading: each read its options, took its payload, resolved the
+publisher and called the block), and `Block::publish` as a body of its own beside them.
 
 **Replaces with.** zenoh-pico's: `ze_advanced_publisher_put` is `_z_publisher_put_impl(...,
-pub->_cache)` (`src/api/advanced_publisher.c` @ `ze_advanced_publisher_put`). The plain put's
-one body takes the block's cache and sequence as an argument and writes the record in the put's
-body.
+pub->_cache)` (`src/api/advanced_publisher.c` @ `ze_advanced_publisher_put`). Both doors are
+the plain write's one body (`pubsub::write_family`) with a source of their own
+(`WriteSource::Advanced`) and a row of the options they read (`ADVANCED_PUT_SEND`,
+`ADVANCED_DELETE_SEND`): the moved payload, encoding and attachment are read and spent there, as
+every plain write's are, and its last arm hands them to one out-of-line send
+(`advanced_block::send_on_advanced`), which resolves the publisher and runs the one put body
+(`publish_sample`) with the block's cache and stamps. A lent payload is read where it lies: the
+door no longer copies it, as the cache copies what it keeps.
+
+**What stays, and whose it is.** `stamp_and_send` and the closures `publish_sample` takes are
+`OL-8h`'s (owner `preset-api-b`), which this step meets and does not take. `time_head` stays: it
+is the cache's reader of a query's `_time` over the C library's `strtod`, as zenoh-pico's cache
+reads it, a CACHE body that section 2's reading listed under PUB by its file. So PUB reaches its
+target with `OL-8h` (section 4's table), not with this step alone.
 
 ### 4.5 The bodies zenoh-pico counts outside the cell, paired
 

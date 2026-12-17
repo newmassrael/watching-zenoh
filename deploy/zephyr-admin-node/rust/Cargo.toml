@@ -236,6 +236,12 @@ tls = ["fixed-client", "secure-channel"]
 # image's CMake gives the Mbed TLS the platform carries (`vendored` stays off). The fixed client
 # dials with it (`tls`), the fixed admin node (`fixed-admin`) accepts with it.
 secure-channel = ["dep:wz-tls-mbedtls"]
+# The fixed client dials its router over `dtls/` (`CONFIG_WZ_DTLS`): DTLS 1.2 with a pre-shared key
+# the build states, through `wz-tls-mbedtls` over Zephyr's UDP sockets, the one DTLS engine every
+# platform runs (`fixed_dtls.rs`). The sealed socket is held in the session's slot, so the image
+# still has no allocator. The channel's C side is compiled by the image's CMake against Zephyr's
+# own Mbed TLS, as for `tls`; the crate is named for its `dtls` form alone, with no certificate.
+dtls = ["fixed-client", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/dtls"]
 # The FIXED-MEMORY ADMIN NODE over Zephyr's sockets (`CONFIG_WZ_FIXED_MEMORY` with a peer role on
 # `CONFIG_WZ_NET_BACKEND_ZEPHYR_SOCKETS`, `fixed_admin.rs`): the admin node of the slot profile,
 # `wz_session_mcu::slot_admin::AcceptingAdminNode`, whose sessions come from the secure channel's

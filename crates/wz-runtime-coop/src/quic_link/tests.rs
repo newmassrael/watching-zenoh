@@ -20,7 +20,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::ip_stack::OwnedHeapLink;
-use crate::session_drive::{Dialled, NoWaits, SessionDatagramLink};
+use crate::session_drive::{Dialled, HeldDial, NoWaits, OpenedLink, SessionDatagramLink};
 use crate::stream_link::StreamEnds;
 
 /// The bytes one end wrote and the other has not read yet.
@@ -309,21 +309,30 @@ struct NoLinks {
 }
 
 impl SessionLinks for NoLinks {
+    type Body = crate::session_drive::HeapBody;
     type Pump = OwnedHeapLink;
-    type Dial = Dialled<OwnedHeapLink>;
+    type Dial = Dialled<crate::session_drive::HeapBody>;
     type Group = crate::group_transport::NoGroup;
-    type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
+    type Listener = crate::session_drive::NoListener<crate::session_drive::HeapBody>;
     type Waits = NoWaits;
 
     fn waits(&self) -> NoWaits {
         NoWaits
     }
 
-    fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+    fn open_acceptor_in(
+        &self,
+        _port: u16,
+        _: &mut dyn crate::session_drive::BodyPlace<crate::session_drive::HeapBody>,
+    ) -> Result<(), LinkOpenError> {
         Err(LinkOpenError::Unsupported)
     }
 
-    fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        _to: Locator,
+        _: &mut dyn crate::session_drive::BodyPlace<crate::session_drive::HeapBody>,
+    ) -> Result<(), LinkOpenError> {
         self.dials.set(self.dials.get() + 1);
         Err(LinkOpenError::Unsupported)
     }
@@ -501,9 +510,10 @@ fn a_locator_s_streams_reach_the_host_as_written() {
     };
     let listener = links.open_listener(quic(asked)).expect("a listener");
     assert_eq!(listener.local(), quic(asked));
-    let _dial = links
-        .begin_initiator_for(quic(asked), DialPeer::of("quic/host.example:7447"))
-        .expect("a dial");
+    let _dial = HeldDial::begin(&links.link_cells(), |place| {
+        links.begin_initiator_for(quic(asked), DialPeer::of("quic/host.example:7447"), place)
+    })
+    .expect("a dial");
     let required = QuicStreams {
         multistream: QuicStreamChoice::Auto,
         mixed_rel: QuicStreamChoice::Enabled,

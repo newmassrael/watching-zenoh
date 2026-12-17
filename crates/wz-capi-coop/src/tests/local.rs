@@ -561,7 +561,7 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
 /// `return ((peer == NULL) && ctx->allow_local) || ((peer != NULL) && ctx->allow_remote);`); the
 /// session's own subscriber opens it and its listener is told. The CONTROL is the filter beside
 /// it for every destination, which the router's subscriber opens. Turned red by an order that
-/// asks the row to count the peers whatever its destination (`RowOrder::WriteFilter`).
+/// asks the row to count the peers whatever its destination (`filter_row`).
 #[test]
 fn a_filter_for_the_sessions_own_alone_is_opened_by_no_peers_subscriber() {
     each_seed(|seed| {

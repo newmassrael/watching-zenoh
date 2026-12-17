@@ -99,7 +99,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-runtime-core` | S9 | |
 | `wz-runtime-freertos` | S9 | |
 | `wz-runtime-posix` | S9 | |
-| `wz-runtime-tokio` | S4, S5, S10, S12 | |
+| `wz-runtime-tokio` | S2, S4, S5, S10, S12 | |
 | `wz-runtime-tokio-multicast-tests` | excluded: test | Multicast tests of the tokio runtime. |
 | `wz-runtime-tokio-test-support` | excluded: test | Helpers for the tokio runtime's tests. |
 | `wz-runtime-zephyr` | S9 | |

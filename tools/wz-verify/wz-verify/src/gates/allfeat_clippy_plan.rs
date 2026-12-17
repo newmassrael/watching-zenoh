@@ -17,8 +17,12 @@
 //! of its features by `compile_error!`, each set its manifest declares under
 //! `[package.metadata.wz-docs]`, read through `doc_feature_sets`; and, where it declares a feature,
 //! in its default configuration with every target, one member to a command, so no other member's
-//! features are unified into what its own tests build. Every configuration is clippied with every
-//! target unless its set declares `clippy-targets`. The configurations are partitioned
+//! features are unified into what its own tests build; and, where its library is a `cdylib` or a
+//! `staticlib`, as its consumer builds it: the library target alone, which compiles no
+//! dev-dependency, so none of their features is unified into it; and in each shape its manifest
+//! declares a program outside the workspace builds it in (`[[package.metadata.wz.consumer-shapes]]`),
+//! built and linked as that program builds it. Every configuration is clippied with every target
+//! unless its set declares `clippy-targets`. The configurations are partitioned
 //! into shards by their measured cost (`scripts/lib/allfeat_clippy_costs.txt`); `plan` prints a
 //! shard's commands, and `--check` refuses a manifest whose sets leave a feature out, a selector it
 //! does not know, or a cost row with no configuration.
@@ -71,6 +75,23 @@ of a dependency behind a feature their default build does not turn on compile in
 configuration and in a build of the whole workspace, where another member turns that feature on,
 and fail for whoever builds the crate alone. A member that declares no feature builds the same
 with every feature on, and is planned once. A set may not be named `default`.
+
+THE SHIPPED LIBRARY. Each member whose library target is a `cdylib` or a `staticlib` (its
+manifest's `crate-type`, as cargo metadata lists it) is also clippied as the program that links it
+builds it: `-p <member> --lib` with its default features (`library`). A test or bench build
+compiles the member's dev-dependencies, and cargo unifies the features those ask of a dependency
+into the library's own build, so every other configuration of the member may compile its library
+with a dependency's feature on that the consumer's build leaves off. A set may not be named
+`library` either.
+
+THE CONSUMER SHAPES. Each shape a member's manifest declares a program outside the workspace
+builds it in, `[[package.metadata.wz.consumer-shapes]]` with its `name`, its `features`, whether
+with the `default-features` (yes unless it says `false`) and its `profile` (`dev` unless it says),
+is built and linked in that shape (`consumer-<name>`): `cargo build -p <member>` with the profile
+and features it names, alone. A clippy compiles no link, and the shape a consumer pins is built by
+no other configuration: cargo unifies the features of each build of the workspace's packages. A
+feature the member does not declare, a key the table does not know and two shapes of one name are
+refused. A set may not be named with the `consumer-` prefix.
 
 THE TARGETS. Every configuration is clippied with every target (`--all-targets`), unless its set
 declares `clippy-targets`, a list of cargo target selectors, in the same manifest table. That is
@@ -174,19 +195,143 @@ fn workspace_packages(corpus: &Corpus) -> Result<Vec<J>, Stop> {
 /// names any, with every target.
 pub const DEFAULT_LABEL: &str = "default";
 
+/// The label of a shipped library's configuration: its library target alone, default features.
+pub const LIBRARY_LABEL: &str = "library";
+
+/// The crate types of a library a program outside the workspace links, built by `-p` alone.
+pub const SHIPPED_CRATE_TYPES: &[&str] = &["cdylib", "staticlib"];
+
+/// The prefix of the label of a shape a package's manifest declares a consumer builds it in, which
+/// Layer C1bf builds and links where it clippies every other configuration.
+pub const CONSUMER_PREFIX: &str = "consumer-";
+
+/// `[(label, cargo build arguments)]` of each shape the package's manifest declares a program
+/// outside the workspace builds it in (`[[package.metadata.wz.consumer-shapes]]`): its profile,
+/// its default features where it turns them off, then its features. A shape that does not read is
+/// refused by what is wrong with it.
+pub fn consumer_shapes(package: &J) -> Result<Vec<(String, Vec<String>)>, PlanError> {
+    let Some(shapes) = package
+        .get("metadata")
+        .and_then(|metadata| metadata.get("wz"))
+        .and_then(|wz| wz.get("consumer-shapes"))
+    else {
+        return Ok(Vec::new());
+    };
+    let J::List(shapes) = shapes else {
+        return Err("`consumer-shapes` is no list of tables".to_string());
+    };
+    let declared = |feature: &str| matches!(package.get("features"), Some(J::Dict(features)) if features.iter().any(|(f, _)| f == feature));
+    let mut listed: Vec<(String, Vec<String>)> = Vec::new();
+    for shape in shapes {
+        let J::Dict(keys) = shape else {
+            return Err("a consumer shape is no table".to_string());
+        };
+        if let Some((key, _)) = keys.iter().find(|(key, _)| {
+            !["name", "features", "default-features", "profile"].contains(&key.as_str())
+        }) {
+            return Err(format!(
+                "a consumer shape has the key `{key}`, which no shape reads"
+            ));
+        }
+        let name = shape.get("name").and_then(J::as_str).unwrap_or_default();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            return Err(format!(
+                "a consumer shape's name {} is not lower-case letters, digits and `-`",
+                py::py_repr_str(name)
+            ));
+        }
+        let label = format!("{CONSUMER_PREFIX}{name}");
+        if listed.iter().any(|(seen, _)| *seen == label) {
+            return Err(format!("two consumer shapes are named `{name}`"));
+        }
+        let mut args = match shape.get("profile") {
+            None => Vec::new(),
+            Some(J::Str(profile)) if profile == "dev" => Vec::new(),
+            Some(J::Str(profile)) if profile == "release" => vec!["--release".to_string()],
+            Some(J::Str(profile)) if !profile.is_empty() => vec![format!("--profile={profile}")],
+            Some(_) => {
+                return Err(format!(
+                    "the consumer shape `{name}`'s `profile` is no profile name"
+                ))
+            }
+        };
+        match shape.get("default-features") {
+            None | Some(J::Bool(true)) => {}
+            Some(J::Bool(false)) => args.push(NO_DEFAULT_FEATURES.to_string()),
+            Some(_) => {
+                return Err(format!(
+                    "the consumer shape `{name}`'s `default-features` is no boolean"
+                ))
+            }
+        }
+        let features: Vec<&str> = match shape.get("features") {
+            None => Vec::new(),
+            Some(J::List(features)) => features
+                .iter()
+                .map(J::as_str)
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                format!("the consumer shape `{name}`'s `features` are not all names")
+            })?,
+            Some(_) => {
+                return Err(format!(
+                    "the consumer shape `{name}`'s `features` is no list"
+                ))
+            }
+        };
+        if let Some(unknown) = features.iter().find(|feature| !declared(feature)) {
+            return Err(format!(
+                "the consumer shape `{name}` names the feature `{unknown}`, which the package does not declare"
+            ));
+        }
+        if !features.is_empty() {
+            args.push(format!("--features={}", features.join(",")));
+        }
+        listed.push((label, args));
+    }
+    Ok(listed)
+}
+
+/// Whether a package of cargo metadata has a target of a `SHIPPED_CRATE_TYPES` type.
+pub fn ships_a_library(package: &J) -> bool {
+    let Some(J::List(targets)) = package.get("targets") else {
+        return false;
+    };
+    targets.iter().any(|target| {
+        matches!(target.get("crate_types"), Some(J::List(types))
+            if types.iter().any(|t| t.as_str().is_some_and(|t| SHIPPED_CRATE_TYPES.contains(&t))))
+    })
+}
+
 /// `[(crate, label, cargo arguments)]` for the packages, in the fixed order: each largest
 /// configuration of a package, then its default one where it declares a feature (a package
-/// that declares none builds the same with every feature on).
+/// that declares none builds the same with every feature on), then its library alone where it
+/// ships one, then each shape its manifest declares a consumer builds it in.
 pub fn configurations(packages: &[J]) -> Result<Vec<Configuration>, PlanError> {
     let mut listed = Vec::new();
     for package in packages {
         let name = package.get("name").and_then(J::as_str).unwrap_or_default();
         let arguments = clippy_arguments(package).map_err(|error| format!("{name}: {error}"))?;
-        if arguments.iter().any(|(label, _)| label == DEFAULT_LABEL) {
+        for own in [DEFAULT_LABEL, LIBRARY_LABEL] {
+            if arguments.iter().any(|(label, _)| label == own) {
+                return Err(format!(
+                    "{name}: a feature set is named `{own}`, the label of a configuration the plan gives every member"
+                ));
+            }
+        }
+        if let Some((label, _)) = arguments
+            .iter()
+            .find(|(label, _)| label.starts_with(CONSUMER_PREFIX))
+        {
             return Err(format!(
-                "{name}: a feature set is named `{DEFAULT_LABEL}`, the label of the member's default configuration"
+                "{name}: a feature set is named `{label}`, with the prefix of a consumer shape"
             ));
         }
+        let shapes = consumer_shapes(package).map_err(|error| format!("{name}: {error}"))?;
         listed.extend(
             arguments
                 .into_iter()
@@ -199,6 +344,18 @@ pub fn configurations(packages: &[J]) -> Result<Vec<Configuration>, PlanError> {
                 vec![ALL_TARGETS.to_string()],
             ));
         }
+        if ships_a_library(package) {
+            listed.push((
+                name.to_string(),
+                LIBRARY_LABEL.to_string(),
+                vec!["--lib".to_string()],
+            ));
+        }
+        listed.extend(
+            shapes
+                .into_iter()
+                .map(|(label, args)| (name.to_string(), label, args)),
+        );
     }
     Ok(listed)
 }
@@ -431,32 +588,147 @@ pub fn selftest_checks(costs_text: &str) -> Result<(), String> {
         labels(&featureless) == [("bare", "all")],
         "a package that declares no feature is planned twice in one build: {featureless:?}"
     );
-    let named_default = dict(vec![
-        ("name", s("clash")),
+    let shipped = |name: &str, types: &[&str]| {
+        dict(vec![
+            ("name", s(name)),
+            ("features", dict(vec![])),
+            (
+                "targets",
+                J::List(vec![
+                    dict(vec![("name", s(name)), ("crate_types", list(types))]),
+                    dict(vec![("name", s("tool")), ("crate_types", list(&["bin"]))]),
+                ]),
+            ),
+        ])
+    };
+    let libraries = configurations(&[
+        shipped("dylib", &["cdylib", "rlib"]),
+        shipped("archive", &["staticlib"]),
+        shipped("linked", &["rlib"]),
+    ])?;
+    // Red if a crate-type is read off a target that is not the library, or an rlib is taken for
+    // a library a program outside the workspace links.
+    ensure!(
+        labels(&libraries)
+            == [
+                ("dylib", "all"),
+                ("dylib", LIBRARY_LABEL),
+                ("archive", "all"),
+                ("archive", LIBRARY_LABEL),
+                ("linked", "all")
+            ],
+        "a shipped library is not clippied alone, or another one is: {libraries:?}"
+    );
+    ensure!(
+        libraries[1].2 == ["--lib"],
+        "the shipped library is not its library target with the default features: {libraries:?}"
+    );
+    let consumer = |shapes: J| {
+        dict(vec![
+            ("name", s("app")),
+            (
+                "features",
+                dict(vec![("full", list(&[])), ("peer", list(&[]))]),
+            ),
+            (
+                "metadata",
+                dict(vec![("wz", dict(vec![("consumer-shapes", shapes)]))]),
+            ),
+        ])
+    };
+    let built = configurations(&[consumer(J::List(vec![
+        dict(vec![
+            ("name", s("analyzer")),
+            ("features", list(&["full"])),
+            ("profile", s("release")),
+        ]),
+        dict(vec![
+            ("name", s("lean")),
+            ("features", list(&["peer"])),
+            ("default-features", J::Bool(false)),
+        ]),
+    ]))])?;
+    // Red if a declared shape is not planned, or is planned with another profile or features.
+    ensure!(
+        labels(&built)
+            == [
+                ("app", "all"),
+                ("app", DEFAULT_LABEL),
+                ("app", "consumer-analyzer"),
+                ("app", "consumer-lean")
+            ],
+        "a consumer shape is not planned once: {built:?}"
+    );
+    ensure!(
+        built[2].2 == ["--release", "--features=full"]
+            && built[3].2 == [NO_DEFAULT_FEATURES, "--features=peer"],
+        "a consumer shape is not its profile and features: {built:?}"
+    );
+    for (bad, says) in [
         (
-            "features",
-            dict(vec![("ap", list(&[])), ("mcu", list(&[]))]),
+            J::List(vec![dict(vec![
+                ("name", s("x")),
+                ("features", list(&["gone"])),
+            ])]),
+            "`gone`",
         ),
         (
-            "metadata",
-            dict(vec![(
-                METADATA_KEY,
+            J::List(vec![
+                dict(vec![("name", s("x"))]),
+                dict(vec![("name", s("x"))]),
+            ]),
+            "two consumer shapes",
+        ),
+        (
+            J::List(vec![dict(vec![("name", s("x")), ("target", s("y"))])]),
+            "`target`",
+        ),
+        (J::List(vec![dict(vec![("name", s("X"))])]), "lower-case"),
+        (
+            J::List(vec![dict(vec![
+                ("name", s("x")),
+                ("profile", J::Bool(true)),
+            ])]),
+            "`profile`",
+        ),
+        (s("x"), "no list"),
+    ] {
+        match configurations(&[consumer(bad)]) {
+            Err(error) => ensure!(error.contains("app") && error.contains(says), "{error}"),
+            Ok(_) => return Err(format!("accepted consumer shapes refused for {says}")),
+        }
+    }
+    let named_set = |label: &str| {
+        dict(vec![
+            ("name", s("clash")),
+            (
+                "features",
+                dict(vec![("ap", list(&[])), ("mcu", list(&[]))]),
+            ),
+            (
+                "metadata",
                 dict(vec![(
-                    "feature-sets",
-                    J::List(vec![
-                        dict(vec![("name", s(DEFAULT_LABEL)), ("except", list(&["mcu"]))]),
-                        dict(vec![("name", s("mcu-only")), ("except", list(&["ap"]))]),
-                    ]),
+                    METADATA_KEY,
+                    dict(vec![(
+                        "feature-sets",
+                        J::List(vec![
+                            dict(vec![("name", s(label)), ("except", list(&["mcu"]))]),
+                            dict(vec![("name", s("mcu-only")), ("except", list(&["ap"]))]),
+                        ]),
+                    )]),
                 )]),
-            )]),
-        ),
-    ]);
-    match configurations(&[named_default]) {
-        Err(error) => ensure!(
-            error.contains("clash") && error.contains(DEFAULT_LABEL),
-            "{error}"
-        ),
-        Ok(_) => return Err("a set named as the default configuration was planned".to_string()),
+            ),
+        ])
+    };
+    for own in [DEFAULT_LABEL, LIBRARY_LABEL, "consumer-x"] {
+        match configurations(&[named_set(own)]) {
+            Err(error) => ensure!(error.contains("clash") && error.contains(own), "{error}"),
+            Ok(_) => {
+                return Err(format!(
+                    "a set named as the {own} configuration was planned"
+                ))
+            }
+        }
     }
     ensure!(
         listed[0].2 == [ALL_TARGETS, ALL_FEATURES],

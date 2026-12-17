@@ -384,15 +384,14 @@ pub const HELD_MEDIUM_PAYLOAD_BLOCKS: usize = generated::HELD_MEDIUM_PAYLOAD_BLO
 /// pool is.
 pub const HELD_LARGE_PAYLOAD_BLOCKS: usize = generated::HELD_LARGE_PAYLOAD_BLOCKS;
 
+/// The pieces a payload of the C ABI is made of at most: a writer's appends move pieces in, and a
+/// payload of more than one holds them in a table, a block of the payload pools.
+pub const PAYLOAD_CHAIN_PIECES: usize = generated::PAYLOAD_CHAIN_PIECES;
+
 /// The encodings a program holds through the C ABI at once: the slots of the process's pool of
 /// encodings, each with room for a schema of [`MAX_ENCODING_SCHEMA_BYTES`], reserved as
 /// [`HELD_SESSIONS`]'s pool is.
 pub const HELD_ENCODINGS: usize = generated::HELD_ENCODINGS;
-
-/// The bytes writers and serializers a program holds through the C ABI at once: the slots of the
-/// process's pool of writers, from a writer's empty to its finish or its drop, reserved as
-/// [`HELD_SESSIONS`]'s pool is.
-pub const HELD_WRITERS: usize = generated::HELD_WRITERS;
 
 /// The longest schema an encoding a program builds may carry, and the room every place that keeps
 /// an encoding to send it later holds for one. A longer one is refused where it is made, never cut

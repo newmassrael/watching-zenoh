@@ -94,10 +94,10 @@ use super::state::{
     Delivery, Drain, HoldBack, HoldFrom, HoldIn, HostOut, Miss, OnSample, RecoveryRequest, Run,
     SampleMissListener, SourceKey, SourceTag, State,
 };
-use super::walked::WalkedSample;
 use crate::advanced_cache::CacheMemoryAt;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
+use crate::walked::WalkedSample;
 
 use super::miss_listeners::{ListenerName, MissCallback, MissListeners, NONE_TAKEN};
 

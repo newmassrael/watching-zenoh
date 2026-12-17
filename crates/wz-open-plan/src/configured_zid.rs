@@ -4,7 +4,7 @@
 //! The identity a document states for its session (`id`), checked once, in the two forms a session
 //! holds it in. Every engine opens on this value; none re-reads the text.
 
-use wz_session_core::session_zid::SessionZid;
+use wz_session_core::session_zid::{SessionZid, WireZid};
 
 /// The length of the state form of an id: pico's `Z_ZID_LENGTH`
 /// (`~/zenoh-pico/include/zenoh-pico/config.h.in:184`; `ZENOH_ID_SIZE` = 16,
@@ -32,17 +32,17 @@ pub const ZID_LENGTH: usize = 16;
 /// own caller, which is the property the random path gets from minting once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfiguredZid {
-    wire: SessionZid,
+    wire: WireZid,
 }
 
 impl ConfiguredZid {
     /// The id a config's text names, or `None` for text zenoh refuses.
     pub fn from_zenoh_text(text: &str) -> Option<Self> {
         let wire = wz_session_core::zid_hex::zenoh_hex_to_zid(text)?;
-        // `zenoh_hex_to_zid` answers one to sixteen bytes for every text it
-        // accepts, and the `SessionZid` is the one place that is relied on.
+        // `zenoh_hex_to_zid` answers one to sixteen bytes, the last not zero, for
+        // every text it accepts, and the `WireZid` is the one place that is relied on.
         Some(Self {
-            wire: SessionZid::new(&wire).ok()?,
+            wire: WireZid::new(&wire)?,
         })
     }
 
@@ -52,17 +52,14 @@ impl ConfiguredZid {
     /// For an ABI whose config names the id in a form of its own: zenoh-pico's key is a UUID
     /// (`wz-capi-pico`), where [`Self::from_zenoh_text`] reads zenoh's `u128` text.
     pub fn from_wire(wire: &[u8]) -> Option<Self> {
-        if wire.last() == Some(&0) {
-            return None;
-        }
         Some(Self {
-            wire: SessionZid::new(wire).ok()?,
+            wire: WireZid::new(wire)?,
         })
     }
 
     /// The form an INIT carries.
     pub fn wire(&self) -> &[u8] {
-        self.wire.as_slice()
+        &self.wire
     }
 
     /// The form `z_info_zid` reports: sixteen bytes, zero-padded.
@@ -74,6 +71,11 @@ impl ConfiguredZid {
 
     /// The form an INIT carries, as the session holds it.
     pub fn into_wire(self) -> SessionZid {
+        self.wire.zid()
+    }
+
+    /// The form an INIT carries, as an engine's config states it.
+    pub fn wire_zid(&self) -> WireZid {
         self.wire
     }
 }

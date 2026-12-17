@@ -26,7 +26,7 @@ use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{ListensOver, PlacesStream, WrappedShape};
 use crate::ip_stack::HoldsDatagram;
 use crate::link_cells::{CellRc, CountKind, OneTask};
-use crate::session_drive::{ListenerBeside, Locator, OpenedLink, SessionLinks};
+use crate::session_drive::{BodyPlace, DialBegun, ListenerBeside, Locator, SessionLinks};
 use crate::stream_link::{DialPeer, StreamFlow};
 use crate::udp_link::UdpPort;
 
@@ -40,15 +40,16 @@ where
     <N as CountKind>::Flag: HoldsSocket<O::Session>,
 {
     /// The link of a session begun with the peer at `at` under the keys of the endpoint `peer`
-    /// names, placed by the stack these wrap as one of its datagram links. It is made before its
-    /// handshake is done, which the session opening over it waits for.
-    fn dial_dtls(
+    /// names, written in `place` as the stack these wrap places one of its datagram links. It is
+    /// made before its handshake is done, which the session opening over it waits for.
+    fn dial_dtls_in(
         &self,
         at: SocketAddr,
         peer: DialPeer<'_>,
-    ) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
         let session = self.opener.dial(at, peer)?;
-        self.shape.datagram_link::<_, S>(session, at)
+        self.shape.datagram_link::<_, S>(session, at, place)
     }
 }
 
@@ -110,6 +111,8 @@ where
     <N as CountKind>::Flag: HoldsSocket<O::Session> + HoldsDatagram<O::Port, N>,
 {
     // A DTLS link is one of the wrapped stack's own datagram links, placed by it.
+    type Body = S::Body;
+
     type Pump = S::Pump;
 
     type Dial = S::Dial;
@@ -152,16 +155,24 @@ where
         self.links.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
-        self.links.open_acceptor(port)
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.open_acceptor_in(port, place)
     }
 
     // A DTLS link is made at once: its handshake runs on the session's turns while the session
     // opens its link (`DatagramSocket::sealed`), so an open holds no caller for it.
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
         match to.as_dtls() {
-            Some(at) => self.dial_dtls(at.at, DialPeer::NONE),
-            None => self.links.open_initiator(to),
+            Some(at) => self.dial_dtls_in(at.at, DialPeer::NONE, place),
+            None => self.links.open_initiator_in(to, place),
         }
     }
 
@@ -183,6 +194,10 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.cells = cells;
         self.links.lend_cells(cells);
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 
     // The table of queues, where the stack it wraps keeps one.
@@ -249,8 +264,12 @@ where
         self.links.wake_on_progress(waker);
     }
 
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.begin_initiator_for(to, DialPeer::NONE)
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE, place)
     }
 
     // A `dtls/` dial proves the keys of the endpoint it dials, found by `peer`.
@@ -258,10 +277,13 @@ where
         &self,
         to: Locator,
         peer: DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         match to.as_dtls() {
-            Some(at) => self.dial_dtls(at.at, peer).map(S::Dial::from),
-            None => self.links.begin_initiator_for(to, peer),
+            Some(at) => self
+                .dial_dtls_in(at.at, peer, place)
+                .map(|()| DialBegun::Made),
+            None => self.links.begin_initiator_for(to, peer, place),
         }
     }
 
@@ -310,20 +332,16 @@ where
     N: CountKind,
 {
     type Place = S::Place;
-    type Placed = S::Placed;
 
     fn place(
+        place: &mut dyn BodyPlace<S::Body>,
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(
             &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
         ) -> &mut StreamFlow<S::Place, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        S::place(cells, fits, make)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        S::opened(placed)
+    ) -> Result<(), LinkOpenError> {
+        S::place(place, cells, fits, make)
     }
 }
 

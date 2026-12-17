@@ -853,19 +853,15 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // A client's established session answers its peer's Close where its `loss-close` policy owes
     // a Close on a link it lets go of: zenoh-pico's client reads the Close as a failed read
     // (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_CONNECTION_CLOSED;`), and
-    // its read task's failure closes its transport with EXPIRED as every other failure does. The
-    // end is still the peer's Close.
+    // its read task's failure closes its transport with EXPIRED as every other failure does,
+    // letting the link go at once. The answer is written here and the machine is told the peer's
+    // Close: a session the peer closed waits for nothing more of its link.
     #[cfg(feature = "codec-close")]
-    if matches!(facts, crate::inbound::ControlFacts::Close { .. }) && actions.is_established() {
-        let answered = failing_event(&actions.params, true, event);
-        if answered != event {
-            actions.note_end(
-                crate::link::LinkCause::new(crate::link::LinkCauseKind::ClosedByPeer, 0),
-                true,
-            );
-            *to_engine = Some(answered);
-            return DriverLoopOutcome::AdvancedFsm;
-        }
+    if matches!(facts, crate::inbound::ControlFacts::Close { .. })
+        && actions.is_established()
+        && failing_event(&actions.params, true, event) != event
+    {
+        actions.answer_peer_close();
     }
     *to_engine = Some(event);
     DriverLoopOutcome::AdvancedFsm
@@ -2671,7 +2667,7 @@ pub fn check_lease_deadline<R: SessionRuntime, T: TimeSource>(
     // "the wake fired" and "the window elapsed" cannot drift apart.
     match lease_deadlines(actions) {
         Some(deadlines) => judge_lease(actions, engine, now_ms, deadlines),
-        None if lease_monitored(actions) => LeaseCheckOutcome::NoBaseline,
+        None if actions.link.lease_armed() => LeaseCheckOutcome::NoBaseline,
         None => LeaseCheckOutcome::NotMonitored,
     }
 }
@@ -3193,11 +3189,6 @@ impl LeaseDeadlines {
     }
 }
 
-/// Whether the session machine runs the lease monitor of `actions`' link.
-fn lease_monitored<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> bool {
-    actions.link.lease_armed()
-}
-
 /// [`LeaseDeadlines`] of `actions`' link: `None` while the monitor is not running or no baseline
 /// exists. The watch has no deadline without the establishment stamp, which is a baseline itself,
 /// so no watch is lost to a `None`.
@@ -3209,10 +3200,18 @@ fn lease_monitored<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkAction
 pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> Option<LeaseDeadlines> {
-    use crate::session_actions::{word_stamp, LinkState};
-    let (established, heard) = actions
-        .link
-        .stamps_while(LinkState::lease_armed, LinkState::heard_words)?;
+    use crate::session_actions::word_stamp;
+    // The monitor runs while the session is established, asked before the stamps are read and
+    // after: a reopen lowers the phase before it clears them (`StampWords`), so stamps read in
+    // part after a clear are never answered.
+    let link = &actions.link;
+    if !link.lease_armed() {
+        return None;
+    }
+    let (established, heard) = link.heard_words();
+    if !link.lease_armed() {
+        return None;
+    }
     // A stamp is a reading, which names the millisecond that has begun, and the receipt may have
     // come anywhere in it: counted from the stamp itself, the lease would expire up to a
     // millisecond before it has passed. It is counted from the end of that millisecond here, where
@@ -3316,11 +3315,12 @@ impl KeepaliveDeadlines {
 pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> Option<KeepaliveDeadlines> {
-    use crate::session_actions::{word_stamp, LinkState};
-    let words = actions
-        .link
-        .stamps_while(LinkState::keepalive_armed, LinkState::line_words)?;
-    let (_, tick, line) = words;
+    use crate::session_actions::{keepalive_start, later_word, word_stamp};
+    // One load reads the worker's state and the tick it is in; a reopen's clear stops the worker
+    // in the same word, so no tick of a closed transport is read beside a cleared stamp.
+    let word = actions.link.keepalive_word();
+    let start = keepalive_start(word)?;
+    let established = actions.link.established_word();
     #[cfg(feature = "carries-keep-alive-after-send")]
     let after_send = paces_after_last_send(actions);
     #[cfg(not(feature = "carries-keep-alive-after-send"))]
@@ -3333,16 +3333,15 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     // interval after the establishment, as zenoh's tracker first sleeps a whole one
     // (`io/zenoh-transport/src/unicast/universal/link.rs` @
     // `tokio::time::sleep_until((latest_reset + timeout).into()).await;`).
-    let first = if word_stamp(tick).is_none() && !after_send {
-        0
-    } else {
-        interval
+    let (tick, line, first) = match start {
+        None if !after_send => (word, established, 0),
+        _ => (word, later_word(established, word), interval),
     };
     // Under `after-last-send` the due counts from the line's last send, and is taken by that word.
     #[cfg(feature = "carries-keep-alive-after-send")]
     let (tick, line) = if after_send {
         let sent = actions.link.tx.sent_word();
-        (sent, crate::session_actions::later_word(words.0, sent))
+        (sent, later_word(established, sent))
     } else {
         (tick, line)
     };
@@ -3378,7 +3377,7 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
                 .as_deref()
                 .and_then(|driver| driver.ms_since_wire_write_for(class))
                 .map(|ago| now.saturating_sub(ago));
-            word_stamp(words.0)
+            word_stamp(established)
                 .max(written)
                 .map(|b| b.saturating_add(interval))
         } else {
@@ -4058,13 +4057,11 @@ mod walk_admission_tests {
             (cfg!(feature = "rx-response"), wire!(done)),
             (
                 cfg!(feature = "rx-control"),
-                wire!(crate::declare_build::build_declare_subscriber(
-                    crate::policy::DeclareQosExt::Stamped,
+                wire!(fx::stamped(fx::declare(fx::decl_subscriber(
                     9,
                     0,
                     Some("home/sub")
-                )
-                .expect("declare")),
+                )))),
             ),
             (
                 cfg!(feature = "rx-control"),

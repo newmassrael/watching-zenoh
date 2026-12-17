@@ -2042,6 +2042,14 @@ impl TransportRows {
         self.group_rx.0
     }
 
+    /// The rows of the ports the plan counts, one for each endpoint the session listens on
+    /// (`ArenaPlan::lay_port_rows`): what the open's lend takes them by, before any endpoint's
+    /// text is written in its row.
+    #[cfg(feature = "listen")]
+    pub(crate) const fn port_rows(&self) -> usize {
+        self.endpoint_rows.1
+    }
+
     /// The groups' buffers where the tables take their memory on use: each group's own, as long
     /// as the buffer the arena would lend it (`Self::group_rx_from`), a burst of the plan's group
     /// batch;
@@ -3949,7 +3957,8 @@ pub(crate) const MAX_FACE_SETS: usize =
     not(wz_told_at_once),
     all(wz_send_lock, wz_in_place, feature = "push"),
     feature = "group",
-    all(wz_one_lock, feature = "listen")
+    all(wz_one_lock, feature = "listen"),
+    all(feature = "threads", feature = "listen")
 ))]
 pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as usize);
 

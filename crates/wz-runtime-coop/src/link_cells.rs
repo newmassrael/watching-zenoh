@@ -1040,6 +1040,32 @@ pub struct CellClaim<K, N: CountKind = OneTask> {
 }
 
 impl<K, N: CountKind> CellClaim<K, N> {
+    /// The place of the cell's value, not yet written, which the claim reaches alone.
+    pub fn place(&mut self) -> &mut MaybeUninit<K> {
+        let slot = self.head.cast::<Slot<K, N::Flag>>().as_ptr();
+        // SAFETY: the claim heads a cell of `Slot<K>`'s layout that only it reaches; the value's
+        // place is aligned for `K` and `MaybeUninit<K>` lays out as a `K`, borrowed for as long
+        // as the claim is.
+        unsafe { &mut *core::ptr::addr_of_mut!((*slot).value).cast::<MaybeUninit<K>>() }
+    }
+
+    /// The handle of the cell, its value written whole at [`Self::place`].
+    ///
+    /// # Safety
+    /// A whole `K` was written at the claim's place.
+    pub unsafe fn written(self) -> CellRc<K, N> {
+        let slot = self.head.cast::<Slot<K, N::Flag>>().as_ptr();
+        let head = self.head;
+        core::mem::forget(self);
+        CellRc {
+            head,
+            // SAFETY: the place of a cell's value, which is never null.
+            value: unsafe { NonNull::new_unchecked(core::ptr::addr_of_mut!((*slot).value)) },
+            _owns: PhantomData,
+            _count: PhantomData,
+        }
+    }
+
     pub fn made(self, make: impl FnOnce(&mut MaybeUninit<K>) -> &mut K) -> Option<CellRc<K, N>> {
         let slot = self.head.cast::<Slot<K, N::Flag>>().as_ptr();
         // SAFETY: the claim heads a cell of `Slot<K>`'s layout that only it reaches.
@@ -1310,9 +1336,10 @@ pub struct CellOwner<T: ?Sized, N: CountKind = OneTask> {
 /// copied and dropped with no write to the cell, and read only while the owner lives, which a
 /// debug build asserts at each read (`CellOwner`'s safety argument).
 pub struct CellRef<T: ?Sized, N: CountKind = OneTask> {
-    /// The cell's head, whose word a debug build reads at each read of the value.
+    /// The cell's head, whose word a debug build reads at each read of the value; `None` for a
+    /// value its holder keeps in a place of its own, outside any cell ([`Self::over_place`]).
     #[cfg(debug_assertions)]
-    head: NonNull<CellHead<N::Flag>>,
+    head: Option<NonNull<CellHead<N::Flag>>>,
     value: NonNull<T>,
     /// The owner's generation, which the cell's word holds while the owner lives.
     #[cfg(debug_assertions)]
@@ -1421,7 +1448,7 @@ impl<T: ?Sized, N: CountKind> CellOwner<T, N> {
     pub unsafe fn reference(&self) -> CellRef<T, N> {
         CellRef {
             #[cfg(debug_assertions)]
-            head: self.head,
+            head: Some(self.head),
             value: self.value,
             #[cfg(debug_assertions)]
             generation: N::read(&self.head().word).wrapping_shr(PLACE_BITS),
@@ -1494,6 +1521,25 @@ unsafe fn release<N: CountKind>(head: NonNull<CellHead<N::Flag>>) {
 }
 
 impl<T: ?Sized, N: CountKind> CellRef<T, N> {
+    /// A reference that counts nothing on the value at `value`, which its holder keeps in a place
+    /// of its own rather than in a cell (a face's row): no owner's generation is kept, so a debug
+    /// build has nothing to check a read against.
+    ///
+    /// # Safety
+    /// `value` is a whole `T`, and the answer, every copy of it and every reference made of it
+    /// is read only while the value lies there: their holders let them go, or never read them
+    /// again, before the holder of the place drops the value.
+    pub unsafe fn over_place(value: NonNull<T>) -> Self {
+        Self {
+            #[cfg(debug_assertions)]
+            head: None,
+            value,
+            #[cfg(debug_assertions)]
+            generation: 0,
+            _count: PhantomData,
+        }
+    }
+
     /// This reference as one on `U`, the value seen through `as_u`: a trait object of it.
     ///
     /// # Safety
@@ -1553,13 +1599,17 @@ impl<T: ?Sized, N: CountKind> CellRef<T, N> {
     }
 
     /// Whether the owner the reference was made from still owns the value, read off the cell's
-    /// word: always `true` outside a debug build, which keeps no generation to tell.
+    /// word: always `true` outside a debug build, which keeps no generation to tell, and for a
+    /// reference on a value kept outside any cell ([`Self::over_place`]).
     pub fn owner_lives(this: &Self) -> bool {
         #[cfg(debug_assertions)]
         {
+            let Some(head) = this.head else {
+                return true;
+            };
             // SAFETY: the head of a cell of a session's table stays readable while the table
             // lives, whoever owns the cell (`CellOwner`'s safety argument).
-            let word = N::read(&unsafe { this.head.as_ref() }.word);
+            let word = N::read(&unsafe { head.as_ref() }.word);
             word.wrapping_shr(PLACE_BITS) == this.generation
         }
         #[cfg(not(debug_assertions))]
