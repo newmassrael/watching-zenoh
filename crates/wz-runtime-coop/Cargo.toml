@@ -650,8 +650,8 @@ listen = ["session-unicast-accept"]
 # the call, as zenoh-pico's open does.
 listen-in-background = ["listen"]
 link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admission"]
-# `link-takeover`: a link taken off a port may take the place of an established one taken off a port
-# from the same node, the held link's session ended with nothing more written on it
+# `link-takeover`: a link taken off a port may take the place of a link held to the same node that
+# the session's package answers it takes, the held link's session ended with nothing more written on it
 # (`LinkSupervisor::take_over_links`). Without it every link a session takes stands beside the
 # held one until its lease ends it, as zenoh-pico's peer keeps each link.
 link-takeover = ["listen", "dep:wz-session-core", "wz-session-core/carries-link-takeover"]

@@ -358,8 +358,8 @@ accept-pending-close = [
     "wz-session-core/carries-accept-pending-close",
 ]
 # `link-takeover`: a link taken off a port from a node the session holds an established link from,
-# taken off a port too, takes that link's place once its handshake is done, for a session whose
-# policy of the same name is `retire-held`. No original does it, so it is off in every preset; the
+# takes that link's place once its handshake is done where the package's crate answers so, for a
+# session whose policy of the same name is `package`. No original does it, so it is off in every preset; the
 # tokio engine keeps the held link whatever is named, so it does not forward to it.
 link-takeover = [
     "peer",

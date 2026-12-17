@@ -726,9 +726,9 @@ mod tests {
         // A choice whose first value, `keep-held`, runs none of its capability's code.
         let carried = cfg!(feature = "carries-link-takeover");
         assert_eq!(
-            LinkTakeover::DOMAIN.contains(LinkTakeover::RetireHeld),
-            carried && LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::RetireHeld),
-            "carries-link-takeover: retire-held is admitted exactly where the build carries it"
+            LinkTakeover::DOMAIN.contains(LinkTakeover::Package),
+            carried && LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::Package),
+            "carries-link-takeover: package is admitted exactly where the build carries it and asks"
         );
         assert_eq!(
             LinkTakeover::DOMAIN.contains(LinkTakeover::KeepHeld),

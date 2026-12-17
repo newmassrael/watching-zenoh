@@ -3158,11 +3158,11 @@
 # module's `cfg` names; the rest of the crate's tests are the leg above's. `liveliness` and
 # `liveliness-get` join so that the Interests of a liveliness subscriber and of a liveliness
 # get are held to the link's key-wire form too (one test each, compiled only with them).
-# Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`),
-# which the build decides, so the module judges each value's retraction of a subscriber.
+# Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`),
+# which the build decides, so the module judges each value's retraction of a subscriber; `package`
+# needs a package that answers, which no leg links.
 "wz-capi-coop:tests::shared_key_ids:::da050f60" = "wz-capi-coop|hook|tests::shared_key_ids::|"
 "wz-capi-coop:tests::shared_key_ids:::da050f60 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
-"wz-capi-coop:tests::shared_key_ids:::da050f60 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 listen" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 liveliness" = ""
 "wz-capi-coop:tests::shared_key_ids:::da050f60 liveliness-get" = ""
@@ -6951,12 +6951,11 @@
 # `declarations-synced-event` and `remote-declaration-watch` join for the declaration
 # listener's synced event and the peer it names (`session::tests`, three tests); the census
 # of the hosted run of d7dc86a826 named all three unclaimed.
-# Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
+# Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the session's
 # tests of a retraction the declaring ABI hands a key judge `declared` here.
 "wz-runtime-tokio:*:50964007" = "wz-runtime-tokio|lane||"
 "wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
-"wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-runtime-tokio:*:50964007 access-acl" = ""
 "wz-runtime-tokio:*:50964007 access-acl-multicast" = ""
 "wz-runtime-tokio:*:50964007 access-downsampling" = ""
@@ -7435,12 +7434,11 @@
 "wz-session-core:*:7e915390 pubsub-put" = ""
 "wz-session-core:*:7e915390 query-queryable" = ""
 
-# Every value of `retraction-naming` is allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
+# Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the bundle's
-# tests of what a retraction names judge `declared` and `whole` here.
+# tests of what a retraction names judge `declared` here.
 "wz-session-core:*:991a4e99" = "wz-session-core|hook||"
 "wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
-"wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_WHOLE=on" = ""
 "wz-session-core:*:991a4e99 attachment-bytes" = ""
 "wz-session-core:*:991a4e99 clock-quality" = ""
 "wz-session-core:*:991a4e99 clock-source" = ""

@@ -3334,7 +3334,7 @@ os_needs = []
 upstream_off = ["zenoh-pico", "zenoh", "zenoh-c"]
 abis = ["core", "pico", "c"]
 implies = ["peer"]
-help = "The link-takeover policy's retire-held: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds."
+help = "The act of the link-takeover policy's package: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done where the package's crate answers so, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds."
 
 [[capability]]
 id = "config-limits"
@@ -11412,7 +11412,8 @@ zenoh-pico = "off"
 id = "link-takeover"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_TAKEOVER"
-choices = ["keep-held", "retire-held"]
+choices = ["keep-held", "package"]
+package_item = "TAKES_OVER"
 default = "keep-held"
 capability = "link-takeover"
 upstream = "A link taken off a port from a node held already keeps the held one standing until its lease ends it: zenoh hands it to the transport it holds to the node (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`), which refuses an inbound link past its one with MAX_LINKS (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), and zenoh-pico's peer adds it as a peer of its own beside the held one (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`)."
@@ -11430,10 +11431,12 @@ new session, its end of the held one having gone with no word that reached this
 end. `keep-held`, as zenoh-pico, zenoh-c and zenoh, leaves the held link
 standing until its lease ends it: the new link is a face of its own beside it,
 as zenoh-pico's peer keeps each link, or is refused as link-admission says, as
-zenoh refuses an inbound link past its one with MAX_LINKS. `retire-held` has
-the new link take the node's place once its handshake is done: each held link
-goes, its face and what it declared with it, and the new link is kept, before
-the held link's lease could end it. Nothing more is written on the held link, so
+zenoh refuses an inbound link past its one with MAX_LINKS. `package` asks the
+package's crate the build links whether the new link takes the node's place
+(CONFIG_WZ_PACKAGE_SLOT, the item TAKES_OVER); where it answers so, once the
+new link's handshake is done each held link goes, its face and what it declared
+with it, and the new link is kept, before the held link's lease could end it.
+The act is wz's and the decision the package's. Nothing more is written on the held link, so
 no Close of it reaches whatever answers at the held link's address now. Under
 link-admission on, the admission supersedes the held links in place of refusing
 the new one. A link this session dialled to the node is no link to take over:
@@ -11823,7 +11826,8 @@ zenoh-pico = "at-undeclare"
 id = "retraction-naming"
 kind = "choice"
 kconfig = "WZ_POLICY_RETRACTION_NAMING"
-choices = ["none", "declared", "whole"]
+choices = ["none", "declared", "package"]
+package_item = "RETRACTION_NAME"
 default = "declared"
 upstream = "Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`)."
 scope = "session"
@@ -11840,10 +11844,11 @@ zenoh-pico, names the key as the declaring library names the entity's own key:
 the id of the key expression declared for it and the rest of the key, or the
 whole key where none was declared; an entity that library retracts by its id
 alone, as zenoh-pico does a client's subscribers and queryables, is retracted so.
-`whole` names the whole key as one text wherever `declared` names a key, so a
-peer reads it without the declaration. Every peer finds the entity by its id
-under each value, and a key that cannot be composed within the bound of a key
-goes by the id alone. The retraction of a key expression and the end of an
+`package` names what the package's crate the build links answers for the
+entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the
+key as `declared` names it, or the whole key as one text, which a peer reads
+without the declaration. Every peer finds the entity by its id under each value,
+and a key that cannot be composed within the bound of a key goes by the id alone. The retraction of a key expression and the end of an
 Interest carry no key under any value. A session opens at the value its
 document or profile states, else at the build's; a build that keeps one value
 has no other.

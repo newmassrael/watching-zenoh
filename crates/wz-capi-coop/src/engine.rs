@@ -10817,6 +10817,19 @@ fn as_link_admission<C: ClockSource + 'static>(
     admission
 }
 
+/// What answers, as the session's `link-takeover` says, whether a link taken off a port takes the
+/// place of a link held to its node: the build's package under `package`, and nothing under
+/// `keep-held`. A test of this crate opens a session under a package of its own, which the build's
+/// domain cannot name (`tests::under_takeover_package`).
+#[cfg(feature = "link-takeover")]
+fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admission::TakesOver> {
+    #[cfg(test)]
+    if let Some(answer) = crate::tests::takeover_package() {
+        return answer;
+    }
+    wz_session_core::link_admission::takeover(policy.link_takeover())
+}
+
 /// Lay out on `plan`, the rows an open's limits size ([`ArenaPlan::count`]), the cells
 /// `holds.cells` sizes for each link, the faces' rooms, the ABI's places and then the span the
 /// session's runtime is placed in and the places of its planes,
@@ -15304,12 +15317,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .ok_or_else(|| heap_refused(link_rows.saturating_mul(LinkBook::row_bytes())))?
             .judging(policy.link_admission())
         };
-        // A link taken off a port supersedes the ones its node held where the session's
-        // `link-takeover` says so.
+        // A link taken off a port supersedes the ones its node held that the session's
+        // `link-takeover` answers it takes the place of.
         #[cfg(all(feature = "link-admission", feature = "link-takeover"))]
-        let admission = admission.taking_over(
-            policy.link_takeover() == wz_session_core::policy::LinkTakeover::RetireHeld,
-        );
+        let admission = admission.taking_over(takeover_answer(&policy));
         #[cfg(feature = "link-admission")]
         let admission = held.place(admission)?;
         // SAFETY: the handle is held by the transport and by each link's lease, in the link's
@@ -15520,10 +15531,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // each link's handshake asks the admission only then.
             #[cfg(feature = "listen")]
             (*addr_of_mut!((*transport).links)).admit_links(policy.link_admission());
-            // A link taken off a port takes the place of one taken from the same node before it
-            // where the session's `link-takeover` says so.
+            // A link taken off a port takes the place of the links held to its node that the
+            // session's `link-takeover` answers it takes the place of.
             #[cfg(feature = "link-takeover")]
-            (*addr_of_mut!((*transport).links)).take_over_links(policy.link_takeover());
+            (*addr_of_mut!((*transport).links)).take_over_links(takeover_answer(&policy));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.groups).write(group_rows);
             #[cfg(feature = "link-admission")]
