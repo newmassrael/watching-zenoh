@@ -13,7 +13,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 488,822 B against zenoh-pico 300,900 B (1.62); at 1.0 wz is 300,900 B, 187,922 B less.
 
-Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 51,386 to 109,559 B.
+Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 50,536 to 106,509 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -474,9 +474,9 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | WW-L: one link flow: a stream's and a datagram's link one body, the framing its data | not-started | links, read-turn, publish-tx | pico-api-coop-nostd | 800 to 2,000 | - | [win-design/win-wire.md 5.1](win-design/win-wire.md) | ww-unit-link-1216 |
 | WW-R1: the life stepped by what meets it, never looked at: no look a row | not-started | read-turn, rest | pico-api-coop-nostd | 5,000 to 7,500 | - | [win-design/win-wire.md 5](win-design/win-wire.md) | unowned |
 | WW-R2: the reader the row's only writer: no try and no debt of a face's place | not-started | read-turn, peers, rest | pico-api-coop-nostd | 1,000 to 2,000 | - | [win-design/win-wire.md 5](win-design/win-wire.md) | unowned |
-| WW-ROW: the transport is the row: one record a link, written once, its layers' views gone | not-started | peers, read-turn, links | pico-api-coop-nostd | 2,500 to 4,500 | - | [win-design/win-wire.md 5.2](win-design/win-wire.md) | ww-unit-link-1216 |
+| WW-ROW: the transport is the row: one record a link, written once, its layers' views gone | not-started | peers, read-turn, links | pico-api-coop-nostd | 2,000 to 2,700 | - | [steps/ww-u-row.md 5](steps/ww-u-row.md) | link-slots |
 | WW-S: a scout a group row's read, with no port of its own | not-started | scouting, rest | pico-api-coop-nostd | 800 to 1,500 | - | [win-design/win-wire.md 5](win-design/win-wire.md) | unowned |
-| WW-U: one pulled receive: the link hands back the unit it holds and the read dispatches it, no callback between the layers | not-started | transport, inbound, read-turn, peers, rest | pico-api-coop-nostd | 500 to 1,500 | - | [win-design/win-wire.md 5.1](win-design/win-wire.md) | ww-unit-link-1216 |
+| WW-U: one pulled receive: the link hands back the unit it holds and the read dispatches it, no callback between the layers | not-started | transport, inbound, read-turn, peers, rest | pico-api-coop-nostd | 150 to 250 | - | [steps/ww-u-row.md 4](steps/ww-u-row.md) | link-slots |
 | cfg-L1: one session config the runtime holds, each link borrowing it | not-started | open-close, peers | * | 250 to 450 | - | [steps/one-session-config.md 2](steps/one-session-config.md) | sessionsback |
 | codec-C12: one chain walk per entry type | not-started | codec | pico-api-coop-nostd | 400 to 700 | - | [steps/codec-parity.md 11.1](steps/codec-parity.md) | sz-codec-1210 |
 | codec-C8: the network message a peek-byte variant of the record's bodies | not-started | codec | pico-api-coop-nostd, pico-peer-coop | 0 to 700 | - | [steps/codec-parity.md 11.4](steps/codec-parity.md) | ax-form-1216 |
@@ -519,7 +519,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | S3-2: one keeper of a frame's room per link | folded into S3-5 | publish-tx, links | * | - | pico-api-coop-nostd=-690, pico-client-coop-nostd=-505 | [steps/s2-s3-declare-and-put.md 4.2](steps/s2-s3-declare-and-put.md) | sizes |
 | S3-4: one thread on one link waits on its link, with no passes | folded into ltx-R5 | publish-tx | pico-client-coop-nostd | 1,200 to 2,500 | - | [steps/s2-s3-declare-and-put.md 4.3](steps/s2-s3-declare-and-put.md) | sized-1210 |
 | S4-rest: the rest of the sessions, transport and driver layers, walked by body past D8-left | folded into WP-1, WP-4, WS-1, WP-2, S4-query | rest | pico-api-coop-nostd, pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | - | - | [docs/design/d8-rust-residue.md 7](../design/d8-rust-residue.md) | preset-api-b-1215 |
-| WW-RL: one row through the three layers: the runtime's, the core's and the engine's | folded into WW-U | read-turn, peers, inbound, rest | pico-api-coop-nostd | 1,000 to 2,000 | - | [win-design/win-wire.md 5](win-design/win-wire.md) | ww-unit-link-1216 |
+| WW-RL: one row through the three layers: the runtime's, the core's and the engine's | folded into WW-U | read-turn, peers, inbound, rest | pico-api-coop-nostd | 1,000 to 2,000 | - | [win-design/win-wire.md 5](win-design/win-wire.md) | link-slots |
 | codec-C5: declarations on their arm entries over the one layout | folded into D7-G1a, D7-G1b, D7-G1c | codec | pico-api-coop-nostd | 700 to 1,500 | - | [steps/codec-parity.md 11.1](steps/codec-parity.md) | sz-codec-1210 |
 | edge-LK2: the send | folded into ltx-S5 | links, publish-tx | * | - | - | [docs/design/edge-parity-2.md 5](../design/edge-parity-2.md) | edge |
 | heap-T3: no 64-bit atomic on the image's path (static RAM) | folded into D6-left |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | d6 |
@@ -616,6 +616,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | [steps/size-steps.md](steps/size-steps.md) | Size steps: the client cases' areas broken into body-level steps, and every cell above 1 after them | - |
 | [steps/step-choice.md](steps/step-choice.md) | which size step is taken next: the rule, what the estimates came to, the rows left to no step | - |
 | [steps/stream-read.md](steps/stream-read.md) | the stream carriage's read, read by line, and its steps | - |
+| [steps/ww-u-row.md](steps/ww-u-row.md) | WW-U and WW-ROW: the read of a unit and the link's row against zenoh-pico's, by bytes | - |
 | [win-budget/codec-scale.md](win-budget/codec-scale.md) | Codec scale: why the wire codec grows with each feature, and the structure that does not | - |
 | [win-budget/feature-cells.md](win-budget/feature-cells.md) | Feature cells: the Windows doors over budget, attributed and closed | - |
 | [win-budget/heap.md](win-budget/heap.md) | Winning the heap: the shipped preset's open against zenoh-pico | - |
