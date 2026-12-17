@@ -1561,7 +1561,7 @@ mod engine_tests {
             let count = hold
                 .head()
                 .expect("a hold of an open session names its count");
-            let _ = count.retain(row).expect("room for one more holder");
+            count.retain(row).expect("room for one more holder");
             let copy = wz_capi_port::KeyHold::taken(id, row, count);
             assert_eq!(copy.row(), Some(row), "held while the publisher is");
             copy.release(&*engine);
