@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Record the design that makes DTLS one implementation for host and MCU, driven by engine time with no heap.
+'''
+changes = '''
+- docs/design/dtls-one-engine.md: where DTLS still waits on OS time or the heap (file:line), the engine seam it uses (step_due_ms), the six steps, the place for DTLS 1.3 and the RFC 7925 differences.
+'''
+verification = '''
+- Document only: no code, no image moves.
+- Kind: required release feature, design.
+'''
+carry = '''
+- Step 1 drives the port timer from the engine and deletes the blocking handshake.
+'''
