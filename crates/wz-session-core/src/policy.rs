@@ -723,6 +723,7 @@ mod tests {
             "carries-initial-final-every-peer-link"
         );
         carried!(CongestionControlCheck, "carries-congestion-control-check");
+        carried!(EntityLinkRestriction, "carries-switch-doors");
         // A choice whose first value, `keep-held`, runs none of its capability's code.
         let carried = cfg!(feature = "carries-link-takeover");
         assert_eq!(

@@ -494,7 +494,14 @@ unsafe fn declare_querier_into(
     // complete (`vendor/zenoh-pico/src/api/api.c` @
     // `querier->_val._target == Z_QUERY_TARGET_ALL_COMPLETE`).
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let entity = unsafe { crate::write_filter::door_entity(zs, keyexpr, links) }?;
+    let entity = unsafe {
+        crate::write_filter::door_entity(
+            zs,
+            keyexpr,
+            wz_session_core::key_gate::EntityKind::Querier,
+            links,
+        )
+    }?;
     #[cfg(feature = "congestion-control-check")]
     crate::qos::congestion_admitted(
         Some(shape.qos.congestion_control),

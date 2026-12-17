@@ -1335,6 +1335,12 @@ pub(crate) unsafe fn declare_keyexpr_on(
         zs,
         keyexpr,
         crate::session::OnClosed::Declare,
+        // A key is no entity, so no set is read off a row.
+        #[cfg(feature = "entity-link-table")]
+        (
+            None,
+            &mut wz_session_core::link_restriction::LinkRestriction::Any,
+        ),
     ) {
         Ok(read) => read,
         Err(code) => return code,

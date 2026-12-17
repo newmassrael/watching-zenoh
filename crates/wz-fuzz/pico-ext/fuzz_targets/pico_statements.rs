@@ -644,7 +644,7 @@ fn key_set(a: &mut Reader) {
     let ents: Vec<zext_key_set_entity_t> = (0..entities)
         .map(|_| zext_key_set_entity_t {
             kind: a.u8() % 6,
-            reserved: 0,
+            link_set: 0,
             key: a.u16() % (keys as u16 + 2),
         })
         .collect();

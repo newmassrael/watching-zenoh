@@ -390,6 +390,10 @@ keyexpr-on-links = []
 matching-links = []
 link-set-reads = []
 entity-link-table = []
+# A set of a config document that names group rows by their ids (`wz-capi-pico/named-link-sets`),
+# which the pico ABI turns into slots at the open; the model has no document of sets, so the
+# feature only carries the capability's name.
+named-link-sets = []
 # How an entity's set is read (`ZEXT_LINK_RULE_*`, the pico ABI's `link_rule`), which the pico
 # ABI's cooperative engine carries out; the model reads no rule, so the feature only carries the
 # capability's name.

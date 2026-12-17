@@ -231,7 +231,7 @@ pub(crate) struct DoorEntity<'a> {
 /// What the publisher's door and the querier's read before they declare their entity: the session
 /// and the key (`crate::session::declaration_prologue`, a closed session met by the declaration),
 /// and the set of links the door admitted (`links`), or, for a door that stated none, the one the
-/// session's config gives the key.
+/// entity's own row of the closed key set names, the row of `kind` on the key.
 ///
 /// # Safety
 /// `zs` and `keyexpr` are null or live loans, which outlive the answer.
@@ -239,14 +239,25 @@ pub(crate) struct DoorEntity<'a> {
 pub(crate) unsafe fn door_entity<'a>(
     zs: *const crate::session::z_loaned_session_t,
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    kind: wz_session_core::key_gate::EntityKind,
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<DoorEntity<'a>, ZResult> {
+    #[cfg(feature = "entity-link-table")]
+    let mut set = links.set();
     // SAFETY: the caller's.
     let (handle, key) = unsafe {
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
+        crate::session::declaration_prologue(
+            zs,
+            keyexpr,
+            crate::session::OnClosed::Declare,
+            #[cfg(feature = "entity-link-table")]
+            (Some(kind), &mut set),
+        )
     }?;
     #[cfg(feature = "entity-link-table")]
-    let links = links.with_set(handle.ext.entity_links.entity_set(key, links.set()));
+    let links = links.with_set(set);
+    #[cfg(not(feature = "entity-link-table"))]
+    let _ = kind;
     Ok(DoorEntity {
         #[cfg(any(
             feature = "publish-retry",
