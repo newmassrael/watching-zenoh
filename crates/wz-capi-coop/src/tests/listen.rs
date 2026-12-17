@@ -4709,12 +4709,13 @@ fn looks_of(session: &IpEngine) -> usize {
         + session.takes.walk_looks.load(Ordering::Relaxed)
 }
 
-/// A read of the read task on a quiet world ends where its wait found nothing, its time spent, as
-/// zenoh-pico's read returns at its socket's timeout, with no look at the face: the read task's
-/// body reads again. CONTROL: the face found quiet, its life's entry at no time. Turned red by a
-/// pass that goes on past a wait that found nothing (`IdleWait::found_any` unread by
-/// `Session::turn_rows`), whose read never returns on a quiet world. Run under each seed of
-/// `SEEDS`.
+/// A read of the read task on a quiet world ends where its wait ran the read's whole bound and
+/// found nothing, as zenoh-pico's read returns at its socket's timeout, with no look at the face:
+/// the read task's body reads again. A wait bounded short of that bound, by a due or at nothing,
+/// does not end it. CONTROL: the face found quiet, its life's entry at no time. Turned red by a
+/// pass that goes on past a wait that spent the bound (`Waited::spent` unread by
+/// `Session::turn_rows`), whose read never returns on a quiet world, or by one that ends at a
+/// poll, whose wait spends none of the clock. Run under each seed of `SEEDS`.
 #[test]
 fn a_read_task_read_on_a_quiet_world_ends_when_its_wait_finds_nothing() {
     each_seed(|seed| {

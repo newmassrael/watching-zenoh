@@ -507,6 +507,14 @@ impl IdleWait {
         }
     }
 
+    /// The longest the wait lasts, in microseconds: `None` for a wait that is none.
+    pub fn bound_us(&self) -> Option<u64> {
+        match self {
+            IdleWait::None => None,
+            IdleWait::Input { us, .. } | IdleWait::Sleep(us) => Some(*us),
+        }
+    }
+
     /// Whether the wait found anything: an entry it found ready, or input held already, which a
     /// wait that is none stands for. A sleep, and a wait that ended at its time with no entry
     /// ready, found nothing.

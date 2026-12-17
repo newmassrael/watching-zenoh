@@ -13654,7 +13654,8 @@ mod tests {
     ///
     /// The entry found ready is named. A wait that cut its buffer to what it found reds the
     /// buffer's length, and the second wait would wait on one entry. A `IdleWait::found_any` that
-    /// read the entries rather than what the wait found reds the second wait's answer.
+    /// read the entries rather than what the wait found reds the second wait's answer, and a
+    /// `IdleWait::bound_us` that reads anything but the wait's own time reds its bound.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
     fn a_wait_keeps_its_buffer_whole_for_the_next_wait_on_it() {
@@ -13709,6 +13710,9 @@ mod tests {
             "input held already is something"
         );
         assert!(!IdleWait::Sleep(1).found_any(), "a sleep finds nothing");
+        assert_eq!(wait.bound_us(), Some(10_000), "the wait's bound");
+        assert_eq!(IdleWait::Sleep(7).bound_us(), Some(7), "a sleep's");
+        assert_eq!(IdleWait::None.bound_us(), None, "and none for no wait");
         assert!(
             matches!(wait, IdleWait::Input { ref on, .. } if on.len() == 2),
             "and waited on both"

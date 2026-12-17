@@ -4050,6 +4050,10 @@ struct Waited<'r> {
     /// wait on is a group's (`Session::link_wait`).
     #[cfg(feature = "group")]
     awaited_us: Option<u64>,
+    /// Whether the wait ran the read's whole bound and found nothing, as zenoh-pico's read
+    /// returns at its socket's timeout: the read task's run of passes ends there.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    spent: bool,
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> Clone for FaceTx<'_, C, D> {
@@ -8075,8 +8079,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the faces it claimed (`Self::step_lent`) and hands out what they read, then gives their rows
     /// back (`Self::give_back`) and makes the calls the pass's own entry left
     /// (`Self::make_seat_calls`). The read task's reads are those of the run `task` names, `None`
-    /// for any other read's: one leads another pass where its run goes on, its wait found something
-    /// and the pass made no look, as the read task of a session with one reader passes again
+    /// for any other read's: one leads another pass where its run goes on, its wait did not run the
+    /// read's whole bound with nothing found and the pass made no look, as the read task of a session with one reader passes again
     /// (`Self::turn_rows`), in the seat it kept where the pass turned its faces there
     /// (`Self::stays_seated`) and left no call; one whose run is over reads nothing
     /// (`Self::run_over`); any other read returns once its pass is done, as zenoh-pico's `zp_read`
@@ -8162,7 +8166,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::stays_seated`), turned there by its one turn (`Self::row_turn`). Then what the wait
     /// found is told and the session's own entry served (`Self::end_pass`), in the seat, on one
     /// thread at a time. `Continue` with the pass's reading, which its faces are turned at, and
-    /// whether its wait found something and it made no look of a face or a group's row; `Break`
+    /// whether its wait did not run the read's whole bound with nothing found and it made no look
+    /// of a face or a group's row; `Break`
     /// with what the read answers where no face is turned or a turn in the seat closed the session.
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     #[inline(always)]
@@ -8185,11 +8190,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             pass,
             #[cfg(feature = "group")]
             awaited_us,
+            spent,
         } = waited;
         #[cfg(all(test, feature = "std"))]
         self.hold_input_pass(&pass);
-        // A wait that ended at its time, nothing found, ends the read task's run of passes.
-        let found = wait.as_ref().is_some_and(IdleWait::found_any);
         // A group's row is turned where it lies by the row's one turn, the read in the seat its
         // one reader, which gives it to a thread of the read team where it may go; its wait is
         // told by the pass's end.
@@ -8326,7 +8330,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "group"))]
         let quiet = true;
         #[cfg(test)]
-        if lead.task && !found {
+        if lead.task && spent {
             self.takes.bound_ends.fetch_add(1, Ordering::Relaxed);
         }
         ControlFlow::Continue((
@@ -8335,7 +8339,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 now_ms: pass.now_ms,
                 every: pass.every,
             },
-            quiet && found && !looked,
+            quiet && !spent && !looked,
         ))
     }
 
@@ -9523,6 +9527,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if quiet {
             self.takes.quiet_waited(&gathered);
         }
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let spent =
+            waits && most_us > 0 && gathered.bound_us() == Some(most_us) && !gathered.found_any();
         #[cfg(any(feature = "listen", feature = "group"))]
         let wait = Some(gathered);
         // Where the dial role's face is the only face, no port is asked off what a wait found
@@ -9555,6 +9562,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             run: PhantomData,
             #[cfg(feature = "group")]
             awaited_us,
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            spent,
         })
     }
 
@@ -9563,8 +9572,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where it lies by the same turn, then the session's own entry served where it came
     /// (`Self::end_pass`) and the records handed out. What the wait found is told by the first
     /// look; its buffer goes back to `own`'s room. The read as the turn left it, and whether the
-    /// read task, of the run `run`, goes on to another pass: its run goes on, its wait found
-    /// something and the pass made no look, as zenoh-pico's read task reads again at once. Any other read returns once its pass
+    /// read task, of the run `run`, goes on to another pass: its run goes on, its wait did not run
+    /// the read's whole bound with nothing found (`Waited::spent`) and the pass made no look, as
+    /// zenoh-pico's read task reads again at once. Any other read returns once its pass
     /// is done, as zenoh-pico's `zp_read` does. `kept_slot`: the dial role's slot that a read of
     /// that face alone holds across the wait.
     #[cfg(not(wz_leaders))]
@@ -9587,13 +9597,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 run: _,
             #[cfg(feature = "group")]
             awaited_us,
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            spent,
         } = waited;
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let wait = None::<IdleWait>;
-        // Whether the wait found anything: one that ended at its time, nothing found, ends the
-        // read task's run of passes, as zenoh-pico's read returns at its socket's timeout.
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let found = wait.as_ref().is_some_and(IdleWait::found_any);
         let RowsWalked {
             mut read,
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -9621,12 +9629,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             test,
             all(feature = "threads", any(feature = "listen", feature = "group"))
         ))]
-        if run.is_some() && !found {
+        if run.is_some() && spent {
             self.takes.bound_ends.fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let again = run.is_some_and(|run| !self.run_over(Some(run)))
-            && found
+            && !spent
             && !looked
             && read.is_ok()
             && !self.closed.load(Ordering::Acquire);
