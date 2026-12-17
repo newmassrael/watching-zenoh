@@ -85,11 +85,25 @@ const OWES_PARTS_BIT: u64 = 0b1000;
 const _: () =
     assert!(OWES_PARTS_BIT & (RESTS_BIT | RowKind::Face.bits() | RowKind::Group.bits()) == 0);
 
+/// The bits of the marks word that name the row's kind ([`RowKind::bits`]).
+const KIND_BITS: u64 = RowKind::Face.bits() | RowKind::Group.bits();
+
+/// The bit of the marks word a read sets on the table's first row when it found the session's send
+/// lock held, for the lock's holder to wake the session's reader as it lets go
+/// ([`FaceMarks::leave_send_tell`], [`FaceMarks::take_send_tell`]). Set and cleared by any
+/// thread with no lock held, so every other write of the word is a read-modify-write.
+const SEND_TELL_BIT: u64 = 0b1_0000;
+
+// The tell lies in the same word as the table's other mark, apart from every bit of it.
+const _: () = assert!(SEND_TELL_BIT & (OWES_PARTS_BIT | RESTS_BIT | KIND_BITS) == 0);
+
 /// The marks a walk of a table of faces reads off each row with no lock held: the row's kind and
 /// whether its face rests (a face the read passes over: no pump, no dial, no life to look at, no
 /// chain staged), in one word written under the session's lock, which every change of a row's face
-/// or rest is made under, so its writers come one at a time. When a face that does not rest is
-/// looked at is its life's entry of the session's timers, not a mark.
+/// or rest is made under, so its writers come one at a time. A read sets the send lock's tell beside
+/// them with no lock held ([`SEND_TELL_BIT`]), so they write the bits they change by
+/// read-modify-write and never store the word whole. When a face that does not rest is looked at is
+/// its life's entry of the session's timers, not a mark.
 pub struct FaceMarks<W> {
     marks: W,
 }
@@ -130,12 +144,25 @@ impl<W: WordCell> FaceMarks<W> {
         self.marks.load(Ordering::Acquire) & RESTS_BIT != 0
     }
 
-    /// Mark the row as holding `kind`, its rest and the table's mark kept. Under the session's
-    /// lock.
+    /// Mark the row as holding `kind`, the word's other bits kept. Under the session's lock, which
+    /// keeps the kind's bits from changing between the read and the write.
     #[inline(always)]
     pub fn set_kind(&self, kind: RowKind) {
-        let kept = self.marks.load(Ordering::Acquire) & (RESTS_BIT | OWES_PARTS_BIT);
-        self.marks.store(kind.bits() | kept, Ordering::Release);
+        let was = self.marks.load(Ordering::Acquire) & KIND_BITS;
+        self.marks
+            .fetch_add(kind.bits().wrapping_sub(was), Ordering::AcqRel);
+    }
+
+    /// Set or clear `bit`, a bit only writers under the session's lock change: by
+    /// read-modify-write, so a bit another thread sets meanwhile stays.
+    #[inline(always)]
+    fn set_bit(&self, bit: u64, on: bool) {
+        let set = self.marks.load(Ordering::Acquire) & bit != 0;
+        if on && !set {
+            self.marks.fetch_add(bit, Ordering::AcqRel);
+        } else if !on && set {
+            self.marks.fetch_sub(bit, Ordering::AcqRel);
+        }
     }
 
     /// Whether a row of the table owes the parts of a link it lost to another row's send place,
@@ -148,25 +175,58 @@ impl<W: WordCell> FaceMarks<W> {
     /// Mark on the table's first row whether a row of the table owes the parts of a link it lost
     /// to another row's send place, the row's kind and rest kept. Under the session's lock.
     pub fn set_owes_parts(&self, owes: bool) {
-        let word = self.marks.load(Ordering::Acquire);
-        let word = if owes {
-            word | OWES_PARTS_BIT
-        } else {
-            word & !OWES_PARTS_BIT
-        };
-        self.marks.store(word, Ordering::Release);
+        self.set_bit(OWES_PARTS_BIT, owes);
+    }
+
+    /// Leave the session's send lock a tell, on the table's first row: a read found the lock held
+    /// and returns. With no lock held; `SeqCst`, as the read's next try of the lock is ordered
+    /// after it by a fence of its own.
+    pub fn leave_send_tell(&self) {
+        let mut word = self.marks.load(Ordering::SeqCst);
+        while word & SEND_TELL_BIT == 0 {
+            match self.marks.compare_exchange(
+                word,
+                word | SEND_TELL_BIT,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return,
+                Err(now) => word = now,
+            }
+        }
+    }
+
+    /// Take the send lock's tell off the table's first row: whether this call cleared it, which
+    /// one caller alone does for each tell left. One load where none is left.
+    #[inline(always)]
+    pub fn take_send_tell(&self) -> bool {
+        let word = self.marks.load(Ordering::SeqCst);
+        word & SEND_TELL_BIT != 0 && self.clear_send_tell(word)
+    }
+
+    /// Clear the send lock's tell, the word read as `word` with it set: whether this call cleared
+    /// it. Out of line: only a let go after a read found the lock held reaches it.
+    #[cold]
+    #[inline(never)]
+    fn clear_send_tell(&self, mut word: u64) -> bool {
+        while word & SEND_TELL_BIT != 0 {
+            match self.marks.compare_exchange(
+                word,
+                word & !SEND_TELL_BIT,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(now) => word = now,
+            }
+        }
+        false
     }
 
     /// Mark whether the row's face rests, its kind kept. Under the session's lock.
     #[inline(always)]
     pub fn set_rests(&self, rests: bool) {
-        let word = self.marks.load(Ordering::Acquire);
-        let word = if rests {
-            word | RESTS_BIT
-        } else {
-            word & !RESTS_BIT
-        };
-        self.marks.store(word, Ordering::Release);
+        self.set_bit(RESTS_BIT, rests);
     }
 }
 
@@ -229,6 +289,26 @@ mod tests {
         assert!(
             dial.rests() && dial.kind() == RowKind::Face,
             "the mark let go of keeps the rest and the kind"
+        );
+        assert!(!dial.take_send_tell(), "no tell is left on a new table");
+        dial.leave_send_tell();
+        dial.leave_send_tell();
+        assert!(
+            dial.rests() && dial.kind() == RowKind::Face && !dial.owes_parts(),
+            "a tell leaves the row's marks as they are"
+        );
+        dial.set_kind(RowKind::Group);
+        dial.set_kind(RowKind::Face);
+        dial.set_rests(false);
+        dial.set_owes_parts(true);
+        assert!(
+            dial.take_send_tell(),
+            "the marks written beside the tell keep it"
+        );
+        assert!(!dial.take_send_tell(), "a tell is taken once");
+        assert!(
+            dial.owes_parts() && !dial.rests() && dial.kind() == RowKind::Face,
+            "the take leaves the row's marks"
         );
     }
 

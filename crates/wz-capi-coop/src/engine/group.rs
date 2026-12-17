@@ -2836,8 +2836,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// One reply dropped: a member's answer not kept to be written again
     /// (`GroupNotes::answer_member`), or a reply the group refused that nothing owes, a query's
-    /// answer among them (`StageReplies`), or a refused Request's Final the row's send place had
-    /// no room for (`Session::keep_refused_final`).
+    /// answer among them (`StageReplies`), or a refused Request's Final the row's mark had no
+    /// slot for (`owed::OwesMark::take_drops`).
     pub(super) fn count_reply_drop(&self) {
         self.stage().counts().count_reply_drop();
     }

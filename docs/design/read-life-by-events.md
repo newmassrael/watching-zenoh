@@ -205,9 +205,37 @@ for before it (`PlaceTurn`, `Session::send_held`). L7b takes both by a try.
 The place: a try that finds the face's place held leaves the answer where it is already kept, the
 face's owed mark (`owed::OwesMark`) or its query's row, and a tell to the place
 (`FaceSite::tell_reader_or_next`); the pass the holder's let go wakes sends it
-(`Session::send_answers_owed` at the walk's start). A refused Final whose place is held goes to its
-query's row, as one whose link went does. Nothing new is kept: the marks and the row are the ones
-the reader keeps for a link with no room.
+(`Session::send_answers_owed` at the walk's start). A refused Request's Final has no query's row, and
+the parts of the place it lay in (`RowSend::refused`) are reached only by a holder of the place, so
+it moves to the face's mark: the mark keeps a ring of `REFUSED_FINALS` (4) slots beside its word,
+whose head, tail and a ready bit a slot sit in the word's bits above its debts. The read writes a
+Final there with no lock and no wait: a compare-and-swap of the word takes the tail's slot and sets
+`FINAL`, the slot is written, and a `Release` set of its ready bit publishes it. The sender, holding
+the face's place, reads the head's slot once its ready bit reads set with `Acquire`, sends it after
+the face's held replies and before its rows' Finals (`Session::write_owed`), and only then moves
+the head by a compare-and-swap that clears the slot's ready bit, and `FINAL` with the last. The ring
+has several producers, the reads of the links joined to one face, and one consumer, the place's
+holder. A link's read stops while its face owes a Final, so a link never fills it; a group's read
+never stops, so a group's Final past the four is dropped and counted in the word (`DROPS`), and
+the sender settles that count as its congestion's drops (`GroupTx::count_reply_drop`). A
+stream's Request read after the stop goes where a kept Request already goes (`parked::KeptRequests`), no
+new store.
+
+The room, per face row (`PLACES` = `ROWS`: each `DirectFace` holds one place and one mark), with
+`F` = `size_of::<UnsentFinal>()` = 12 B (two `u32`, a `u16`, a byte):
+
+    before:  place  4 x size_of::<Option<UnsentFinal>>()  >= 4F  (RowSend::refused)
+    after:   mark   4 x size_of::<MaybeUninit<UnsentFinal>>() = 4F, the word unchanged
+    delta per row = 4F - 4 x size_of::<Option<UnsentFinal>>() <= 0, times ROWS in every build
+
+No build grows: the ring replaces the parts' four slots row for row. A link's row holds four where
+one was ever used, as the parts did; a row type of its own for links would make the face table two.
+
+Deleted by L7b: `Session::keep_refused_final` (its waited `PlaceTurn` and `hold_send_under`),
+`RowSend::refused`, `RefusedFinals`, `LINK_REFUSED_FINALS`, `OwesMark`'s `seen`, `set_final`,
+`clear_final` and its count bits, `OwedAnswers::mark_refused` and `unmark_refused`, and the waited
+`place_turn` and `hold_send_under` of `Session::send_owed_at` where places wait
+(`wz_place_waits`).
 
 The send lock: the same device. A read that finds the lock held leaves a tell and returns; the
 holder carries the tell out as it lets go (`SendHeld`'s drop), after the release, by the fence pair
@@ -224,12 +252,26 @@ So the tell is `FaceMarks`' bit, which only a read sets and only a send lock's l
 build asserts at compile time that it is disjoint from the word's other bits and that the marks take
 no more room than before (`size_of` and `align_of` of `FaceMarks` equal to its word's).
 
+No wake is lost, by one order on each side. The read: (1) a try of the lock fails; (2) it sets the
+bit; (3) it tries the lock once more, and, taking it, goes on; (4) failing again,
+it returns. A read whose second try takes the lock leaves the bit set: its own let go takes it, and
+a clear there could take the tell another read left. The holder: it lets the lock go, then reads the bit and clears it, and wakes the reader
+where it was set. A `SeqCst` fence stands on each side, between the read's set of the bit and its
+second try, and between the holder's let go and its read of the bit, as in `FaceSite::leave` and
+`FaceSite::after_let_go`: a failed try is a load, and the set before it orders nothing by itself.
+With the two fences either the read's second try comes after the let go and takes the lock, or the
+holder's read comes after the set and wakes the reader. The bit's other writers, under the session's
+lock, write by read-modify-write, so a set made beside them is never lost. What the holder pays where
+no read waits is the fence and one load of the bit, its clear made only where the load finds it set.
+
 A group's row keeps its own wait for its send half (`Session::answer_owed`,
 `Session::group_row_place`); part (c), the group's lane, takes it under the same rule.
 
 Loom targets for the own-kernel lane: (1) a read's try of the send lock against its let go, the
-tell never lost; (2) an owed answer left to a held place against the place's let go, sent once and
-in order with the replies before it.
+bit's set and the let go crossing in every order: the reader is woken or takes the lock itself; (2) an owed answer left to a held place against the place's let go, sent once and
+in order with the replies before it; (3) the mark's ring of refused Finals, two reads producing
+against the place's holder consuming: each Final read once, in the order its slot was taken, none
+read before its ready bit, and `FINAL` set exactly while a slot is taken.
 
 ## 5. The estimate
 
@@ -284,6 +326,32 @@ W2 makes wz's read the same shape, in two parts, each a step that deletes what i
   the row's due entry (L2); a group's input where the group's step notes it. Deletes:
   `Session::look_input`, `DirectFace::next_input`, `LinkSupervisor::read_face`'s classification, and
   the look's own reading of `dial_opened`.
+
+The first step of (a), (a)1, puts the face half of each row's entry in the row: what a wait on the
+link's input names is told to the row's facts as the link is placed (`SiteFacts::tell_wait`, one
+word packed from `WaitOn` under a count of its own, as the node is) and cleared as its pump goes, so
+the wait over the rows (`SiteWire::input_wait`) and the read's claims (`Session::step_owed`, the
+owner's give) read it off the row with nothing of the session's record held. Deletes
+`LinkRx::input_on`, the read column's copy of the wait, and `PlacedLink::input`, the record's copy.
+The walk over the record's places stays for (a)2, which builds the wait from the rows alone. A link whose pump went while its wire stays placed (a face carried over its joined links, the
+engine's drop) names no wait from then on, so the wait over the rows looks at its row again after a
+short look (`own_loop`) where it waited on the dead link's socket before: no input is lost, as no
+pump reads that socket.
+
+No wake is lost once the wait is built with no lock (a)2, by the sleep and wake rule: every writer of
+a row's entry wakes or tells the read after its write, and the read reads the entries once more
+after it has put its wait in place, before it sleeps. Who keeps which half, and in what order:
+
+| entry of the row | writer | its order | the reader's order |
+|---|---|---|---|
+| the wait on its input (`SiteFacts::tell_wait`) | the placing, holding the row's read slot and the session's lock | count odd, Release fence, the two words, count even (Release), then the pump armed due now (`arm_pump`), whose due wakes the read | count (Acquire), the words, Acquire fence, count again: a torn read reads none, a look again |
+| the same, cleared | the pump's drop (`drop_pump`), holding the slot; the place's clear (`FaceSite::fill`, `take`, `empty`), holding the place | as above, no wake: a row with no wait is looked at again, not slept on | as above |
+| input held, buffer, a stop for room (`SiteFacts::tell`) | the read's own step, holding the slot | Release store, after the step; no wake, the read is the writer | Acquire load, after the wait is in place (a)2 |
+| a write left owed (`SiteFacts::wrote`) | a send of any thread, holding the place | AcqRel count, then the reader woken where the link begins to owe (`FaceSite::tell_written`) | Acquire loads of the two counts, after the wait is in place (a)2 |
+| input sorted for it by another link (`SiteFacts::tell_sorted`) | that link's read, any thread | AcqRel CAS, then `wake_reader_of` | Acquire load, after the wait is in place (a)2 |
+
+The invariant (a)2 keeps, stated for a model checker: for every row, a write to its entry that a read
+does not see before it sleeps is followed by a wake that ends that sleep.
 
 Targets, per case, R until each step is measured: `pico-api-coop-nostd`, the cell down by at least the
 bodies named above with bytes, 874 + 391 + 1,389 = 2,654 B, to at most 8,057 B; the rest of

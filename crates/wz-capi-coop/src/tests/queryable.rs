@@ -1453,6 +1453,164 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
     });
 }
 
+/// The thread that holds the send place of the face at row `face` of `engine`, the hold taken and
+/// told over `held`, and let go of once `go` says so or ten seconds passed: whether `go` said
+/// so, `None` where the place held no link.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers,
+    wz_face_places,
+    debug_assertions
+))]
+fn hold_until_told<'s>(
+    scope: &'s std::thread::Scope<'s, '_>,
+    engine: &'s super::sim::IpEngine,
+    face: usize,
+    held: std::sync::mpsc::Sender<()>,
+    go: std::sync::mpsc::Receiver<()>,
+) -> std::thread::ScopedJoinHandle<'s, Option<bool>> {
+    scope.spawn(move || {
+        engine.holding_the_send_place_of(face, || {
+            let _ = held.send(());
+            go.recv_timeout(std::time::Duration::from_secs(10)).is_ok()
+        })
+    })
+}
+
+/// While every query row is held and another send holds the face's send place, a query that
+/// finds no row is refused and the read does not wait for the place: its Final is kept in the
+/// face's mark, the read returns and stops, and nothing leaves while the place is held. Once the
+/// place is let go of, the Final leaves once, after the Final refused before it and before the
+/// Finals of the queries the rows hold, which leave as the program lets them go. CONTROL: with
+/// the place free, the query past the rows is refused and its Final sent at once. Turned red by a
+/// read that waits for the held place (the step never returns while it is held, and the holder is
+/// let go of by its own timeout), a Final sent past the holder or never, or one sent twice.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers,
+    wz_face_places,
+    debug_assertions
+))]
+#[test]
+fn a_refused_querys_final_waits_in_its_faces_mark_while_another_send_holds_the_place() {
+    /// More queries than the session has rows.
+    const MOST: u32 = 1024;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: config_zid(0xf6),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/held/**", move |engine, _query, row| {
+            if let Some(row) = engine.keep_query(row).expect("room to keep the query") {
+                slot.lock().unwrap().push(row);
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        let finals = || {
+            router.seen(|s| {
+                s.answers
+                    .iter()
+                    .zip(s.answer_ids.iter())
+                    .filter(|(answer, _)| **answer == "final")
+                    .map(|(_, rid)| *rid)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let mut sent = 0;
+        while engine.queries_refused() == 0 {
+            assert!(sent < MOST, "a query past the rows is refused");
+            sent += 1;
+            router.send(Command::Query(sent, "demo/held/a"));
+            sim.turn();
+            sim.rest(&engine);
+        }
+        let rows = sent - 1;
+        assert_eq!(
+            finals(),
+            [sent],
+            "CONTROL: the refused query's Final is sent at once"
+        );
+        let session = &*engine;
+        std::thread::scope(|scope| {
+            let (held, holding) = std::sync::mpsc::channel();
+            let (go, told) = std::sync::mpsc::channel();
+            let holder = hold_until_told(scope, session, 0, held, told);
+            holding
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the holder holds the face's place");
+            sent += 1;
+            router.send(Command::Query(sent, "demo/held/a"));
+            sim.turn();
+            sim.steps_until(&engine, 0, "the query past the rows to be refused", || {
+                engine.queries_refused() == 2
+            });
+            let mut steps = 0;
+            sim.steps_until(&engine, 0, "steps with the place held", || {
+                steps += 1;
+                steps > 20
+            });
+            assert!(
+                engine.reads_stopped_for_room(),
+                "the read stops at the refused query whose Final the face keeps"
+            );
+            assert_eq!(
+                finals(),
+                [sent - 1],
+                "nothing leaves while the place is held"
+            );
+            go.send(()).expect("the holder waits to be told");
+            assert_eq!(
+                holder.join().expect("the holder"),
+                Some(true),
+                "the place was held until the test let it go"
+            );
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            finals(),
+            [sent - 1, sent],
+            "the kept Final leaves once the place is let go of, once, after the one before it"
+        );
+        assert_eq!(engine.replies_unheld(), 0, "no Final is dropped");
+        let held = core::mem::take(&mut *kept.lock().unwrap());
+        assert_eq!(
+            held.len(),
+            rows as usize,
+            "the callback keeps each row's query"
+        );
+        for row in held {
+            engine.release_query(row);
+        }
+        sim.rest(&engine);
+        let every = finals();
+        assert_eq!(
+            every.get(..2),
+            Some(&[sent - 1, sent][..]),
+            "the refused queries' Finals leave before those the rows held"
+        );
+        let mut every = every;
+        every.sort_unstable();
+        assert_eq!(
+            every,
+            (1..=sent).collect::<Vec<_>>(),
+            "every query has its Final once"
+        );
+        assert_eq!(engine.faces_up(), 1, "the link stays up");
+    });
+}
+
 /// The Finals the session owes its links are bounded by its rows for queries, whichever link stops
 /// taking bytes: a Final left unsent keeps its query's place in the quota, so a second link's
 /// queries take no row the first link's unsent Finals hold and are refused instead, each answered

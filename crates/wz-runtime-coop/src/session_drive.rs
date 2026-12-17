@@ -504,6 +504,47 @@ pub enum WaitOn {
     Event(usize),
 }
 
+/// The bits of a packed [`WaitOn`] that name its kind ([`WaitOn::packed`]), above its value.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const WAIT_KIND_SHIFT: u32 = 61;
+
+/// The bits of a packed [`WaitOn`] that hold its value.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const WAIT_VALUE: u64 = u64::MAX >> 3;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+const _: () = assert!(WAIT_VALUE >> WAIT_KIND_SHIFT == 0 && (WAIT_VALUE << 3) >> 3 == WAIT_VALUE);
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl WaitOn {
+    /// The handle as one word, which a row keeps where a wait over the rows reads it with no lock
+    /// (`faces::SiteFacts::wait`): its kind in the three bits at the top, never all clear, and its
+    /// value below. `None` for a value the word has no room for, which no stack's handle reaches
+    /// (a descriptor's number, a handle of the program's or a pointer below 2^61).
+    pub fn packed(self) -> Option<u64> {
+        let (kind, value) = match self {
+            WaitOn::Socket(value) => (1, u64::try_from(value).ok()?),
+            WaitOn::AppLink(value) => (2, value),
+            WaitOn::Wake(value) => (3, u64::try_from(value).ok()?),
+            WaitOn::Event(value) => (4, u64::try_from(value).ok()?),
+        };
+        (value <= WAIT_VALUE).then_some((kind << WAIT_KIND_SHIFT) | value)
+    }
+
+    /// The handle a word [`Self::packed`] made holds; `None` for a word it never makes, the
+    /// clear word among them.
+    pub fn unpacked(word: u64) -> Option<Self> {
+        let value = word & WAIT_VALUE;
+        match word >> WAIT_KIND_SHIFT {
+            1 => usize::try_from(value).ok().map(WaitOn::Socket),
+            2 => Some(WaitOn::AppLink(value)),
+            3 => usize::try_from(value).ok().map(WaitOn::Wake),
+            4 => usize::try_from(value).ok().map(WaitOn::Event),
+            _ => None,
+        }
+    }
+}
+
 /// A wake a stack makes once for a session ([`LinkWaits::wake`]): what a wait names it by, and
 /// what makes it ready from any thread. Whoever holds its waker ends the session's next wait over
 /// its links by waking it, as the program's word that its clock moved on does. The value owns what
@@ -7908,6 +7949,38 @@ mod locator_kind_tests {
         let text = Locator::dtls(widest).text();
         assert_eq!(text.demanded(), LONGEST_DTLS_LOCATOR_LEN);
         assert!(text.finish().is_ok());
+    }
+
+    /// Each kind of handle comes back from its word as it went in, a word is never clear, and a
+    /// value the word has no room for packs to none; the clear word and a kind no handle has
+    /// unpack to none. Turned red by two kinds sharing their bits, a value cut to the word's room
+    /// (`WAIT_VALUE` narrower), or a clear word read as a descriptor 0.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_wait_handle_packs_into_one_word_and_back() {
+        use super::WaitOn;
+        let top = u64::MAX >> 3;
+        let wide = usize::try_from(top).map_or(WaitOn::Socket(usize::MAX), WaitOn::Socket);
+        for on in [
+            WaitOn::Socket(0),
+            WaitOn::Socket(7),
+            WaitOn::AppLink(0),
+            WaitOn::AppLink(top),
+            WaitOn::Wake(3),
+            WaitOn::Event(0x7fff_0000),
+            wide,
+        ] {
+            let word = on.packed().expect("room for the value");
+            assert_ne!(word, 0, "{on:?}: a word is never clear");
+            assert_eq!(WaitOn::unpacked(word), Some(on));
+        }
+        assert_eq!(WaitOn::AppLink(1 << 61).packed(), None);
+        assert_eq!(
+            WaitOn::unpacked(0),
+            None,
+            "CONTROL: the clear word is no handle"
+        );
+        assert_eq!(WaitOn::unpacked(7 << 61), None);
     }
 
     #[cfg(feature = "ws")]

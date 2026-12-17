@@ -3789,7 +3789,14 @@ impl Sim {
 
     /// Quiet every wake of the world's stack, as the waits that find them do: what a test that
     /// asserts a wake made after this reads (`Self::woken_wakes`).
-    #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "connectivity",
+        wz_joins_apart,
+        wz_face_places,
+        debug_assertions
+    ))]
     pub(super) fn quiet_wakes(&self) {
         for woken in self.net.state().wakes.values_mut() {
             *woken = false;
@@ -3797,7 +3804,14 @@ impl Sim {
     }
 
     /// How many wakes of the world's stack were woken and no wait found yet.
-    #[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "connectivity",
+        wz_joins_apart,
+        wz_face_places,
+        debug_assertions
+    ))]
     pub(super) fn woken_wakes(&self) -> usize {
         self.net
             .state()

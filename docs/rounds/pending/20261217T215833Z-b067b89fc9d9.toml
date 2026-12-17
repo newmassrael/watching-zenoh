@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement steps of l3: L7b, the read never waits on the send place, a refused Final kept in its face's mark ring; and W2 (a)1, a link's input wait stands in its row.
+'''
+changes = '''
+- FaceMarks tell bit with SeqCst fences on both sides; refused Finals in an MPSC ring in OwesMark; a link's WaitOn in SiteFacts by the row's seqlock, told at placing and cleared at let go.
+- Deleted old bodies: keep_refused_final, RowSend::refused, RefusedFinals, LINK_REFUSED_FINALS, mark and unmark_refused, LinkRx::input_on, PlacedLink::input.
+'''
+verification = '''
+- session-core 1, runtime-coop 2, owed 11, queryable 1, send_lock 1 and 8, group 115 passed; clippy rc0 in four forms; static gates 18 rc0.
+- Kind: structural replacement steps (register l3-W1, l3-W2-a1); RAM per row not up by note 4.3.
+'''
+carry = '''
+- loom targets I16 and I17 with the own-kernel lane; size measured; W2 (a)2.
+'''

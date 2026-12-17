@@ -1511,7 +1511,10 @@ pub struct WriteMark(u32);
 ///   whole: a step that ends as the input is sorted would write over it;
 /// - the node the link reached: told once per link by the read ([`Self::tell_node`]), and read
 ///   whole or not at all, as a sequence count guards its words across the change of the place's
-///   link.
+///   link;
+/// - what a wait on the link's input names: told once per link by the holder of the face's read
+///   as it places the link ([`Self::tell_wait`]), cleared with the rest, and read whole or not at
+///   all by a count of its own, as the node is.
 pub struct SiteFacts {
     /// The read's word ([`ReadFacts::word`]).
     read: AtomicU32,
@@ -1543,6 +1546,12 @@ pub struct SiteFacts {
     /// where one is stated for it, told as it is established: 0 for the session's.
     #[cfg(feature = "link-times")]
     send_wait_ms: AtomicU32,
+    /// Even while the wait's words are whole, odd while the holder of the read writes them.
+    wait_seq: AtomicU32,
+    /// What a wait on the link's input names, packed (`WaitOn::packed`) and cut in two, low word
+    /// first, both 0 for none: told as the link is placed and cleared as it goes, so a wait over
+    /// the rows reads it off the row and not off the session's record of the link.
+    wait_words: [AtomicU32; 2],
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
     telling: crate::atomic::AtomicBool,
@@ -1568,6 +1577,8 @@ impl SiteFacts {
             crossing: crate::atomic::AtomicU8::new(0),
             #[cfg(feature = "link-times")]
             send_wait_ms: AtomicU32::new(0),
+            wait_seq: AtomicU32::new(0),
+            wait_words: [AtomicU32::new(0), AtomicU32::new(0)],
             #[cfg(debug_assertions)]
             telling: crate::atomic::AtomicBool::new(false),
         }
@@ -1649,6 +1660,44 @@ impl SiteFacts {
             return None;
         }
         SessionZid::new(bytes.get(..len)?).ok()
+    }
+
+    /// What a wait on the link's input names, as the holder of the face's read told it as the
+    /// link was placed ([`Self::tell_wait`]); `None` for a link that gives no wait, for none,
+    /// and while the words are written, which the next wait over the rows reads again.
+    pub fn wait(&self) -> Option<WaitOn> {
+        let seq = self.wait_seq.load(Ordering::Acquire);
+        if seq & 1 != 0 {
+            return None;
+        }
+        let [low, high] = &self.wait_words;
+        let word = u64::from(low.load(Ordering::Relaxed))
+            | (u64::from(high.load(Ordering::Relaxed)) << 32);
+        // As in `Self::node`: the words read before the second read of the count.
+        fence(Ordering::Acquire);
+        if self.wait_seq.load(Ordering::Relaxed) != seq {
+            return None;
+        }
+        WaitOn::unpacked(word)
+    }
+
+    /// Tell what a wait on the input of the link placed now names, by the holder of the face's
+    /// read as it places the link; a handle the word has no room for is told as none, a link a
+    /// read looks at again rather than waits on.
+    pub fn tell_wait(&self, on: Option<WaitOn>) {
+        let _one = self.one_teller();
+        self.write_wait(on.and_then(WaitOn::packed).unwrap_or(0));
+    }
+
+    /// Write the wait's word `word` inside an odd count, as `Self::write_node` writes the node.
+    fn write_wait(&self, word: u64) {
+        let seq = self.wait_seq.load(Ordering::Relaxed);
+        self.wait_seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        let [low, high] = &self.wait_words;
+        low.store(word as u32, Ordering::Relaxed);
+        high.store((word >> 32) as u32, Ordering::Relaxed);
+        self.wait_seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 
     /// Whether the link's node, as the read told it, is `zid`: its words compared where they lie,
@@ -1821,6 +1870,9 @@ impl SiteFacts {
         if self.has_node() {
             self.write_node(&[]);
         }
+        if self.wait().is_some() {
+            self.write_wait(0);
+        }
         #[cfg(feature = "listen")]
         self.dialled.store(false, Ordering::Relaxed);
         #[cfg(all(feature = "listen", feature = "transport-multilink"))]
@@ -1893,17 +1945,17 @@ impl Drop for OneTeller<'_> {
 }
 
 /// What the session's record of a face keeps of the link placed at the face's row while the link
-/// is up or in its handshake ([`Link::Placed`]): a handle on that row, the waits on its input and
-/// its room, read off the link once, as it is placed, and what it counts (`resource-snapshot`,
+/// is up or in its handshake ([`Link::Placed`]): a handle on that row, the wait on its room, read
+/// off the link once, as it is placed, and what it counts (`resource-snapshot`,
 /// `link-loss-count`). The link's parts and its end lie in the row, apart from the session's
-/// state, and are read through the handle ([`Self::wire`]); the waits are the session's own, so a
-/// walk under the session's lock reads them with nothing of the row's read held.
+/// state, and are read through the handle ([`Self::wire`]). The wait on its input is told to the
+/// row's facts as it is placed ([`SiteFacts::tell_wait`]), where a wait over the rows reads it
+/// with nothing of the session held.
 // One handle on the row, not the row found by its place at each read: a read by place carries the
 // rows' handle, the place and the row's lookup into every read of a link, which measured above
 // the one load of a handle in every build (e2d 8.2).
 pub struct PlacedLink<R: SiteRow> {
     row: core::ptr::NonNull<R>,
-    input: Option<WaitOn>,
     room: Option<WaitOn>,
     /// What the link counts, kept with the record ([`Self::counted_by`]).
     #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
@@ -1921,9 +1973,9 @@ impl<R: SiteRow> PlacedLink<R> {
     /// link again. What a read asks of the link inside a lend of the row's place finds the place
     /// held, on every kind, and is owed or not done.
     pub unsafe fn new(row: &R, input: Option<WaitOn>, room: Option<WaitOn>) -> Self {
+        row.site().facts().tell_wait(input);
         Self {
             row: core::ptr::NonNull::from(row),
-            input,
             room,
             #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
             count: None,
@@ -2232,7 +2284,7 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
-        self.placed.input
+        self.row().site().facts().wait()
     }
 
     fn room_wait(&self) -> Option<WaitOn> {
@@ -9452,6 +9504,33 @@ mod tests {
             WireLook::Quiet,
             "the owed write drained, and nothing held"
         );
+    }
+
+    /// The wait a placing tells is read back off the facts until the place is cleared; a handle
+    /// the word has no room for and none are read as none, as is the word of a place never told.
+    /// Turned red by a wait left past the clear (`SiteFacts::clear`), or a wait cut to one of
+    /// its two words (`SiteFacts::write_wait`).
+    #[test]
+    fn a_placed_links_wait_is_read_off_its_facts_until_the_place_is_cleared() {
+        use crate::session_drive::WaitOn;
+        let facts = SiteFacts::new();
+        assert_eq!(facts.wait(), None, "CONTROL: nothing told");
+        let wide = WaitOn::AppLink((1 << 40) | 9);
+        facts.tell_wait(Some(wide));
+        assert_eq!(facts.wait(), Some(wide), "both words read back");
+        facts.tell_wait(Some(WaitOn::Socket(5)));
+        assert_eq!(
+            facts.wait(),
+            Some(WaitOn::Socket(5)),
+            "a told wait replaces the last"
+        );
+        facts.clear();
+        assert_eq!(facts.wait(), None, "the link went with its wait");
+        facts.tell_wait(Some(WaitOn::AppLink(1 << 61)));
+        assert_eq!(facts.wait(), None, "no room for the handle: no wait");
+        facts.tell_wait(Some(WaitOn::Wake(3)));
+        facts.tell_wait(None);
+        assert_eq!(facts.wait(), None, "a link with no wait");
     }
 
     /// Input another link's read sorted for the link reads as input the link holds until a step of
