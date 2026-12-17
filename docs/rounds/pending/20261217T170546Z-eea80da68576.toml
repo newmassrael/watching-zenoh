@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the red no-default build of wz-capi-coop: the link-lost answer names FanoutError in every form, so its import is in every form.
+'''
+changes = '''
+- engine.rs imports wz_capi_port::FanoutError with no cfg; the batch step that answers LinkLost compiles in every form.
+'''
+verification = '''
+- wz-capi-coop check --no-default-features rc0 (E0425 before), default rc0; static gates rc0.
+- Kind: defect fix, image 0 B.
+'''
+carry = '''
+- none.
+'''
