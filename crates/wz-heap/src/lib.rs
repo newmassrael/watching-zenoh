@@ -29,6 +29,8 @@ extern crate alloc;
 #[cfg(any(test, feature = "test-doors"))]
 extern crate std;
 
+#[cfg(target_has_atomic = "64")]
+mod atomic;
 mod block;
 pub mod chunks;
 #[cfg(feature = "commit-rows")]

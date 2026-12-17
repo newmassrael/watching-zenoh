@@ -59,12 +59,31 @@ use core::ptr::NonNull;
 #[cfg(feature = "commit-rows")]
 use crate::late_commit::{LateRows, OpenCommit};
 
+// A class several threads take from with no lock: its free list is this module's, its head a word
+// swapped whole.
+#[cfg(target_has_atomic = "64")]
+mod shared;
+#[cfg(target_has_atomic = "64")]
+pub use shared::SharedChunks;
+
 /// The bytes at the start of a chunk that link it to another: a `u32`, aligned as one. A chunk's
 /// size and the span's start are multiples of it.
 pub const LINK_BYTES: usize = core::mem::size_of::<u32>();
 
 /// The link that ends a chain; also the bound of the chunks' indices, none of which is it.
 const END: u32 = u32::MAX;
+
+/// The free chunk a free list's link names from chunk `at`: the link is the distance past the chunk
+/// after it, so a link of zero names the next chunk and a span of zeros is every chunk free in
+/// order. The one reading of a link, whichever class keeps it.
+const fn next_of(at: u32, past: u32) -> u32 {
+    at.wrapping_add(1).wrapping_add(past)
+}
+
+/// The link chunk `at` keeps to name free chunk `next`, as [`next_of`] reads it.
+const fn past_of(at: u32, next: u32) -> u32 {
+    next.wrapping_sub(at.wrapping_add(1))
+}
 
 /// A chunk of a pool, by its place among the pool's chunks, or of a table, by its place among all
 /// the table's chunks, the classes' in the order they are laid.
@@ -273,7 +292,7 @@ impl ChunkPool {
         // SAFETY: the caller's: a free chunk holds the distance to the next free one past the
         // chunk after it, in its first bytes, at whatever alignment its size leaves it.
         let past = unsafe { chunk.cast::<u32>().as_ptr().read_unaligned() };
-        at.wrapping_add(1).wrapping_add(past)
+        next_of(at, past)
     }
 
     /// Make `next` the free chunk after free chunk `at`, as [`Self::free_after`] reads it.
@@ -284,7 +303,7 @@ impl ChunkPool {
             self.chunk(at)
                 .cast::<u32>()
                 .as_ptr()
-                .write_unaligned(next.wrapping_sub(at.wrapping_add(1)))
+                .write_unaligned(past_of(at, next))
         };
     }
 
