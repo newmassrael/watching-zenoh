@@ -1,8 +1,0 @@
-summary = '''
-One capability a build may carry: keep-alive-after-send, the keep-alive-pace policy's
-after-last-send, where a link sends its KeepAlive one interval after it last sent anything. Off,
-as in the zenoh-pico preset, a link sends one at the end of each interval it was silent in, and a
-policy that states after-last-send is refused. The zenoh and zenoh-c presets carry it.
-'''
-change = "addition"
-adds = ["keep-alive-after-send"]

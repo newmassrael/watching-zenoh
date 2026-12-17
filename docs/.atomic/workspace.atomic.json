@@ -6557,6 +6557,23 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6118": {
+      "decision_summary": "Wire legality lane joins main: each wire difference from the zenoh presets is a defect fixed or a named policy whose default is pico.",
+      "changes_bullets": [
+        "23 commits cherry-picked onto the merge-base with their Change-Ids; peer-lease and its follow-up left out as the same behaviour as main's link-lease; the open_origin test left out (main's open-initial-sn default zero).",
+        "Conflicts resolved: loss-close test on established_as, ring_lend hand_on through route.emit, coop begin rid from begun.asked, .request() in main's new test."
+      ],
+      "verification_bullets": [
+        "session-core 59, 24 and 247 passed in their forms; coop wire_legality, interest_ids, snapshot and liveliness 38 of 40 and tokio keepalive 14 of 15, the reds reproduced on the base; clippy session-core, coop, capi-c, capi-core rc0; static gates rc0.",
+        "Kind: defect fixes and named policies."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The open_origin test re-armed under open-initial-sn = zid-hash."
+      ]
     }
   },
   "inventory_entries": {
