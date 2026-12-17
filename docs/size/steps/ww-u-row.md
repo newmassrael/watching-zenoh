@@ -138,7 +138,26 @@ handle on the row (`3e925ea266`), nostd +1,203 against +31. `DirectPlaced` keeps
 (`faces.rs` @ `pub struct PlacedLink<R: SiteRow> {`). A record that needs no handle is one that lies
 in its row, so a walk of the rows hands it the row: that joins the faces' records, kept under the
 session's lock, to the rows' fields, kept apart from it, and is read again once R4 has cleared
-`FaceSite`'s lend, not as a step of this table. `LinkRx::stepped` outlives R2: it lends the face's Router to a step
+`FaceSite`'s lend, not as a step of this table.
+
+R4 and the read's lane (`read-life-by-events.md`, L7b and W2) divide `FaceSite` (`faces.rs` @
+`pub struct FaceSite<K: LockKind, P: WireParts> {`) by its two halves. The lock and the word beside
+it are the read's: the next change's bits (`NEXT_CLOSE`, `NEXT_EMPTY`, `NEXT_TELL`) and the doors
+that leave and carry them (`tell_reader_or_next`, `know_reader`, `empty_or_next`, `carry_next`,
+the fence pair of `leave` and `after_let_go`), with what L7b adds to them, keep their signatures
+through R4, and R4 writes none of their bodies. What the lock guards is R4's: `Placed` and
+`FaceHeld`'s lend of `DirectParts` (`gather`, `parts_mut`, `parts_in`), the doors that answer it
+(`hold`, `fill`, `take`, `lend`, `try_lend`, `hold_send`, `try_hold_send`, `SiteSend::tx`),
+`RowSite`'s doors over them (`row_site.rs`), `LinkCells` and `WireParts::link`. After R4 a hold of
+the place answers the row's `RowSend`, a field of the row, link's or group's, written under the lock
+with no lend. The lend's `Send` bounds keep a counted cell's handles inside the parts; R4 first reads
+which the parts still hold once R3 put the link in the row's room (`LinkCells::facts`), and the hold
+answers the field only when none is a counted cell's. The reader the place keeps while it holds no
+link (`Placed::Gone`) stays in the room the absent send half leaves, under the same compile-time
+assertion (`KEEPS_READER_IN_PLACE`), so the read's doors find it where they do now; `SiteFacts`
+stays beside the place as it is. R4 begins once L7b is on main: L7b rewrites the holds the read takes
+of the place (`PlaceTurn`, `Session::send_answers_owed`, `SendHeld`'s drop) over `hold_send_under`.
+W2 changes the read's wait and its look, not the place, and runs beside R4. `LinkRx::stepped` outlives R2: it lends the face's Router to a step
 (`reassembly-router`), and where the Router is not lent (api) it is inlined and has no body. Each step lands as it is built, its measured change in the register.
 Every step keeps the tests that read a link's life, its receive and its close green. R1 changes
 `wz-runtime-coop` and the direct engine's making of a pump; it comes first because each later step
