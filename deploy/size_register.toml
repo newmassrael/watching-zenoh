@@ -2889,7 +2889,8 @@ cases = ["pico-api-coop-nostd"]
 owner = "unowned"
 estimate = [5000, 7500]
 deletes = ["SessionState::look", "DirectFace::begin_look", "DirectFace::step_look", "LinkTurn"]
-after = ["WW-E"]
+# l3-W1 folds the look first, in the read-turn lane that owns it; this step finds it gone.
+after = ["WW-E", "l3-W1"]
 
 [[step]]
 id = "WW-R2"
@@ -3174,6 +3175,10 @@ about = "cfg-L1: one session config the runtime holds, each link borrowing it"
 [[document]]
 path = "docs/size/steps/panic-report-parts.md"
 about = "a panic's report written as its parts, with no buffer and no formatting state"
+
+[[document]]
+path = "docs/size/steps/peer-one-form.md"
+about = "The peer and the client in one form: one body for each duty, the client a table of one face"
 
 [[document]]
 path = "docs/size/steps/peer-proportion.md"
