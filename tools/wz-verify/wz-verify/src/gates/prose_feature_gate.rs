@@ -79,6 +79,8 @@ const UNRESOLVED_DECLARED: &[((&str, &str), &str)] = &[
     (("scripts/lib/preflight_shapes.py", "both"), "the same fixture's build that its lane refuses to see succeed, of an invented package named wz-refused, which the selftest asserts is no shape"),
     (("scripts/run-ci.sh", "scouting-static"), concat!("a layer BANNER (`scripts/run-ci.sh` @ `Layer C1k — car", "go test ... --features scouting-static`), which names the lane rather than issuing it")),
     (("scripts/run-ci.sh", "transport-multilink"), "prose quoting the demo-cfg-site clippy step, again without a `-p`"),
+    (("scripts/lib/form_coverage_gate.py", "a"), "a FIXTURE call in that module's `--selftest`: the build of an invented package `both`'s consumer shape, read from a manifest the selftest writes in memory"),
+    (("scripts/lib/form_coverage_gate.py", "fast"), "the same selftest's invented package `lib` and the `fast` feature its declared consumer shape names, in the build the selftest expects a finding to quote"),
 ];
 
 /// Package -> its features.

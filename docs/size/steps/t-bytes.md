@@ -389,14 +389,93 @@ slice a part and are not in the pico images. Tests: the parts laid and lent unde
 values; a marshal over a chain and over one piece. After TB-2b, the step whose lent chain it
 lends.
 
-## 6. Not in this replacement
+## 6. TB-PUT: the put of pieces
 
-- Step TB-PUT: the session's put taking a payload of several pieces, each written into the
-  batch as zenoh-pico's `_z_bytes_encode` writes each slice (scatter), the ultimate form. It is
-  the publish path's (`wz-session-core`, family `publish-tx`, owner `perf-tx`), after TB-3, and
-  deletes `MovedBytes::joined_for_send`; until it lands a chain is sent from one block.
-- `byte_run` (`wz_session_core::byte_run`, sessions area) stays the lender's run the lent chain
-  reads.
+Moved into this replacement on 2026-12-18 (coordinator: its owner `perf-tx` holds two reds).
+Read on 2026-12-18 at this tree; the bytes of each body are still to read (section 6.4).
+
+### 6.1 zenoh-pico, line by line
+
+zenoh-pico sends a payload as the list of slices it is: nothing joins it on the way.
+
+| zenoh-pico function | file @ lines | what its lines do with the payload |
+|---|---|---|
+| `z_put` | `src/api/api.c` 1363-1395 | takes the moved `_z_bytes_t` by pointer (`_z_bytes_from_moved`), hands it to `_z_write`, drops it after |
+| `_z_write` | `src/net/primitives.c` 170-205 | builds one `_z_network_message_t` over the payload by reference (`_z_n_msg_make_push_put`), sends it (`_z_send_n_msg`), then hands the same `_z_bytes_t` to the session's own subscribers (`_z_session_deliver_push_locally`) |
+| `_z_push_body_encode` | `src/protocol/codec/message.c` 262-, payload at 305 | writes the attachment and the payload each by `_z_bytes_encode` |
+| `_z_bytes_encode` | `src/protocol/codec.c` 285-288 | the total length (`_z_zsize_encode` of `_z_bytes_len`), then the slices |
+| `_z_bytes_encode_val` | `src/protocol/codec.c` 276-283 | each slice in turn by `_z_buf_encode` |
+| `_z_buf_encode` | `src/protocol/codec.c` 236-244 | one slice into the write buffer (`_z_wbuf_write_bytes`, `src/protocol/iobuf.c` 320-), wrapped instead of copied where the buffer expands |
+
+### 6.2 wz, the same path
+
+wz's session takes one slice, so the door joins a chain first.
+
+| wz body | file @ lines | what it does with the payload |
+|---|---|---|
+| `pubsub::write_family` | `crates/wz-capi-pico/src/pubsub.rs` 5252- | reads the moved payload, joins it (`joined_for_send`), hands `&[u8]` to the source's send |
+| `MovedBytes::joined_for_send` | same, 3236-3255 | one piece as it is; a chain joined into a block of its own (`Flat::of`, `Flat::copy_of`, `crates/wz-capi-pico/src/bytes.rs` 1592-1605), refused without room |
+| `send_on_session`, `send_on_publisher`, `advanced_block::send_on_advanced` | `pubsub.rs` 5346-, 5456-; `advanced_block.rs` 970- | pass `&[u8]` on (`config_e2e::put_protected` frames it first where a judge protects the key) |
+| `Session::publish_on_wire_all` and the put record | `crates/wz-capi-coop/src/engine/push/put.rs` 5147-, `PutOn::payload` 34, `Publication` 186 | the slice by reference through the decision and every leg |
+| a leg's write | `put.rs` 595 → `write_push_form` (`crates/wz-session-core/src/session_actions.rs` 3013-) → `lent_push::write_plain_put` 246- / `write_publication` | the length, then the one slice, into the slot the link lends |
+| the allocating build | `put.rs` 705-717 → `push_build::build_push_*_with_meta` | the slice inside an owned message |
+| the session's own subscribers | `put.rs` 1508 → `publish_to_subscribers` | a `SampleRef` whose payload is the slice |
+| the router's own put | `put.rs` 1485 → `route_own_put` | the slice again |
+| a publish handed to a later turn | `put.rs` 5015-5021 → `handed::keep_within` | a copy of the slice in the session's hand-off place |
+
+### 6.3 The structure
+
+The put's value is the session's lender run, `wz_session_core::byte_run::RunRef`, which already
+reads one slice or a run walked across chunks by `len`, `each`, `flat` and `copy_into`, given
+a third form: its first slice and then what a walker hands (`Rest::walked` over the SCE codec's
+`RunWalk`, the trait a frame's run is written from), so a chain is handed where it lies and its
+table stays `wz-capi-pico`'s own, read by its own walker, with no layout shared across the crates. Every writer of the value writes its length and then `each` piece, as
+`_z_bytes_encode_val` does; the hand-off's keep copies by `copy_into`, as it copies the slice
+now. **Deletes**: `MovedBytes::joined_for_send`, `SentBytes` on the send path and the send's
+use of `Flat::copy_of`.
+
+The session's own subscribers are handed the run as the links are (coordinator, 2026-12-18):
+`SampleRef` carries it and the C marshal lends it as a chain (`ByteBuf::lent_run`), as
+zenoh-pico hands its local subscribers the list, so no body joins a put's pieces anywhere. A join
+needs a buffer the payload's size; the run's word is a value of the stack.
+
+Steps, each landing as it is ready, each correct alone: a run past its first slice is let in at
+the put's entry only once every reader of the put's payload reads a run, so no step has a reader
+that could be handed one it reads as its first slice.
+
+- **TB-PUT-a1**: `RunRef`'s walked form, its rest held in a slot the build's constants size.
+- **TB-PUT-a2**: every writer of a Put in `wz-session-core` writes from a run (`PushParts`,
+  `write_plain_put`, `write_publication`, `PutHead`, the one-step and at-rest sends), and a
+  reply's and a put's runs become the codec's fields through one body (`byte_run::frame_run`);
+  the coop engine hands `RunRef::of` its slice.
+- **TB-PUT-a3**: `SampleRef`'s payload is a `RunRef`; its readers read the run, and the C
+  marshal lends one past its first slice as a chain.
+- **TB-PUT-a4**: the coop engine's put record, its own leg, the router's leg of its own put
+  (`wz-router-core`) and the hand-off's keep (`copy_into`) take the run; the entry takes a run.
+- **TB-PUT-b**: `write_family` hands a chain as its walker; `joined_for_send` goes.
+
+### 6.4 The run's words, and what is still open
+
+- **One code shape, its size a constant.** `RunRef` is `{first, rest: [Option<&Rest>; N]}`, `N`
+  one where a run can lie past its first slice (`advanced-cache`, or `PAYLOAD_CHAIN_PIECES`
+  above one) and zero where it cannot: there the array is of no byte and the run is the words of
+  its slice, every test of the rest folds to none, and `RunRef::along` refuses a rest that holds
+  a byte rather than drop it (a payload of one piece never hands one). No `cfg` makes two code
+  shapes; the cache's chain is a variant of `Rest` under its feature, as before. The walker is
+  held behind `Rest` (one word in the run), not as a `&dyn` in it (two). Held by
+  `byte_run::tests::a_run_holds_its_rest_in_one_word_or_in_none`, run at 16 pieces and at one.
+- **The stack.** A build of more than one piece and no cache holds one word more in each run: a
+  `SampleRef` (a3) and a put's record (a4) one, a get's `ReplyRef` three (payload, schema,
+  attachment), 4 bytes a word on the MCU targets; a cache's build holds none more. Against it the
+  join's block, a pool block of the payload's size, goes (b). `stack_bound_gate.py` reads the bounds, the get's
+  among them, at each step's merge.
+- The bytes of every body in 6.1 and 6.2, per case: `scripts/size-explain.sh` over them, which
+  the coordinator runs in its measuring tree; the targets per case are set when they come.
+- `config_e2e::put_protected` frames the payload; a chain under it joins, or the frame writes the
+  pieces.
+
+`byte_run` (`wz_session_core::byte_run`, sessions area) stays the lender's run the lent chain
+reads, and becomes the put's.
 
 ## 7. Measured
 

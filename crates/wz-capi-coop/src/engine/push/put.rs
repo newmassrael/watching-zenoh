@@ -592,7 +592,7 @@ impl LinkLeg<'_> {
         };
         let parts = wz_session_core::session_actions::PushParts {
             kind: self.put.kind,
-            value: self.put.payload,
+            value: wz_session_core::byte_run::RunRef::of(self.put.payload),
             meta: &self.put.meta,
             head: self.put.head,
         };

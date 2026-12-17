@@ -628,7 +628,7 @@ impl RestFrame {
     pub(crate) fn write(
         &self,
         room: &mut [u8],
-        (head, value): (&crate::lent_push::PutHead, &[u8]),
+        (head, value): (&crate::lent_push::PutHead, &crate::byte_run::RunRef<'_>),
     ) -> Result<usize, CodecError> {
         use crate::frame_encode::frame_head::{lay_frame_head, FRAME_HEAD_ROOM};
         let header: &mut [u8; FRAME_HEAD_ROOM] =
@@ -1848,7 +1848,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         wire: &W,
         priority: Priority,
         reliable: bool,
-        put: (&crate::lent_push::PutHead, &[u8]),
+        put: (&crate::lent_push::PutHead, &crate::byte_run::RunRef<'_>),
     ) -> bool
     where
         L: BatchLend<W>,
@@ -2368,7 +2368,7 @@ impl PlaceState {
         &mut self,
         io: &mut I,
         lane: Lane,
-        (head, value): (&crate::lent_push::PutHead, &[u8]),
+        (head, value): (&crate::lent_push::PutHead, &crate::byte_run::RunRef<'_>),
     ) -> bool {
         if !self.joins(lane, true) || !self.claim_holds(io) {
             return false;

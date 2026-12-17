@@ -296,20 +296,6 @@ fn schema_bytes<const MAX: usize>(schema: &[u8]) -> Result<Bytes<'_, MAX>, Codec
     crate::codec_owned::sent(schema)
 }
 
-/// A reply's byte string as the codec's run within its bound `MAX`: a run in one slice lent
-/// through the bytes `held` keeps for it, and a run along a chain of chunks, as a sample a cache
-/// keeps in chunks is answered, walked where it lies, slice by slice, with nothing copied
-/// together (`FrameRun::walked`). `LengthOutOfRange` past the bound, in either form.
-fn lent_run<'r, const MAX: usize>(
-    run: &'r RunRef<'r>,
-    held: &'r mut Option<Bytes<'r, MAX>>,
-) -> Result<Bounded<FrameRun<'r>, MAX>, CodecError> {
-    match run.flat() {
-        Some(bytes) => Ok(Bounded::lent(held.insert(crate::codec_owned::sent(bytes)?))),
-        None => Bounded::new(FrameRun::walked(run)).ok_or(CodecError::LengthOutOfRange),
-    }
-}
-
 impl<'a> ResponseWriter<'a> {
     /// The reply as the codec's parts form of a `Response`, its envelope and its arm, handed to
     /// `write`: the one description of its bytes, which the entry of `ResponseWire` for that arm
@@ -471,7 +457,7 @@ impl<'a> ResponseWriter<'a> {
         let mut held_schema = None;
         #[cfg(feature = "pubsub-encoding")]
         let schema = match &schema_run {
-            Some(schema) => Some(lent_run(schema, &mut held_schema)?),
+            Some(schema) => Some(crate::byte_run::frame_run(schema, &mut held_schema)?),
             None => None,
         };
         #[cfg(feature = "pubsub-encoding")]
@@ -490,7 +476,10 @@ impl<'a> ResponseWriter<'a> {
         let mut held_attachment = None;
         #[cfg(feature = "pubsub-attachment")]
         let attachment: Option<Bounded<FrameRun<'_>, 4294967295>> = match &attachment {
-            Some(attachment) => Some(lent_run(attachment, &mut held_attachment)?),
+            Some(attachment) => Some(crate::byte_run::frame_run(
+                attachment,
+                &mut held_attachment,
+            )?),
             None => None,
         };
         // The entries a build carries: the source info, then the attachment.
@@ -521,7 +510,7 @@ impl<'a> ResponseWriter<'a> {
         // the value holds, and a chain of no entry is none.
         let mut held_payload = None;
         let payload: Option<Bounded<FrameRun<'_>, 4294967295>> = match &payload {
-            Some(payload) => Some(lent_run(payload, &mut held_payload)?),
+            Some(payload) => Some(crate::byte_run::frame_run(payload, &mut held_payload)?),
             None => None,
         };
         let put;
@@ -936,7 +925,7 @@ mod tests {
     /// keeps in a chain of chunks is answered, is written whole where it lies: the bytes of the
     /// same reply with each part in one slice, and the count of them; a schema across chunks past
     /// its `u8` bound is refused as one in a slice is. Turned red by a part along a chain refused as
-    /// past its bound (`lent_run`), which leaves such a sample answered by an Err in its place.
+    /// past its bound (`byte_run::frame_run`), which leaves such a sample answered by an Err in its place.
     #[cfg(all(
         feature = "advanced-cache",
         feature = "pubsub-encoding",
