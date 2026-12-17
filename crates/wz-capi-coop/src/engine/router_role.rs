@@ -1495,7 +1495,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rid,
                 key,
                 &meta,
-                wz_session_core::policy::QueryForm::of(&self.engine.policy),
+                self.query_form,
             )
             .ok()
         });
