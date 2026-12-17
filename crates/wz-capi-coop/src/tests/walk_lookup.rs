@@ -203,7 +203,7 @@ fn a_walk_that_looks_its_node_up_opens_to_the_node_that_answers() {
     assert_eq!(engine.faces_up(), 1);
     assert_eq!(node.scouts(), 1, "one Scout, answered at once");
     assert_eq!(
-        engine.dialled_text(),
+        engine.read_dialled(str::to_owned),
         Some(format!("udp/{STAND_IN_AT}")),
         "the dial role's link is to where the node answered"
     );
@@ -265,7 +265,7 @@ fn a_lost_node_is_looked_up_again_under_the_policy() {
             );
             assert_eq!(engine.faces_up(), 0);
             assert_eq!(
-                engine.dialled_text(),
+                engine.read_dialled(str::to_owned),
                 None,
                 "no link of the dial role is up"
             );

@@ -17144,10 +17144,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The text of the endpoint the dial role's face is dialled to while its link is up, whose
-    /// handshake has completed: one the session's config states, or one its lookup found, which
-    /// the walk wrote in the same rows. `None` while that face has no link up.
-    pub fn dialled_text(&self) -> Option<String> {
+    /// `read` handed the text of the endpoint the dial role's face is dialled to while its link
+    /// is up, whose handshake has completed: one the session's config states, or one its lookup
+    /// found, which the walk wrote in the same rows. Lent where the rows hold it, under the
+    /// session's lock, so no copy of it is made; `None` while that face has no link up.
+    pub fn read_dialled<R>(&self, read: impl FnOnce(&str) -> R) -> Option<R> {
         use wz_session_core::link_life::LinkRole;
         let core = self.live()?;
         let row = core.0.faces.placed().find_map(|(_, place)| {
@@ -17155,7 +17156,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (life.role() == LinkRole::Dial && place.face.facts(place.row).is_some())
                 .then(|| life.endpoint_row())
         })?;
-        Some(core.0.engine.transport.endpoints.dial_text(row).into())
+        Some(read(core.0.engine.transport.endpoints.dial_text(row)))
     }
 
     /// How many faces of the session `core` holds have a link that is up, whose handshake has

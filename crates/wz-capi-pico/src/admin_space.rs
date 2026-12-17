@@ -171,9 +171,8 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             link: match &ext.admin_space.transport_endpoint {
                 Some(stated) => TransportLink::parse(stated),
                 None => crate::session::engine_ref(handle)
-                    .dialled_text()
-                    .as_deref()
-                    .and_then(TransportLink::parse),
+                    .read_dialled(TransportLink::parse)
+                    .flatten(),
             },
         };
         let key = queryable_key(&identity.zid);
