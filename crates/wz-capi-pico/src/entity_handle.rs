@@ -116,6 +116,48 @@ pub(crate) unsafe fn entity_of<'a>(block: *const core::ffi::c_void) -> Option<&'
     Some(unsafe { &*block.cast::<EntityHandle>() })
 }
 
+/// What a door that tells the peers one entity's declaration asks of the entity's engine: the
+/// count of links told, or why none.
+#[cfg(any(feature = "redeclare", feature = "replay-cache"))]
+pub(crate) type Telling =
+    fn(&EngineHold, EntityRow) -> Result<usize, wz_capi_port::RedeclareRefusal>;
+
+/// The one body of the doors that tell the peers the declaration of one entity, whose block
+/// `loaned` is: what `tell` asks of its engine, as a result code ([`told_code`]). `Z_ERR_NULL` for a
+/// null block, or one whose entity was undeclared through its handle.
+///
+/// # Safety
+/// `loaned` is null or a live loaned subscriber, queryable or liveliness token of this library.
+#[cfg(any(feature = "redeclare", feature = "replay-cache"))]
+#[inline(never)]
+pub(crate) unsafe fn tell_entity(
+    loaned: *const core::ffi::c_void,
+    tell: Telling,
+) -> crate::result::ZResult {
+    // SAFETY: the caller's.
+    let Some(handle) = (unsafe { entity_of(loaned) }) else {
+        return crate::result::Z_ERR_NULL;
+    };
+    told_code(tell(handle.engine(), handle.row()))
+}
+
+/// The result code of a telling: the count of links told (`Z_OK` for none), or why none.
+#[cfg(any(feature = "redeclare", feature = "replay-cache"))]
+pub(crate) fn told_code(
+    told: Result<usize, wz_capi_port::RedeclareRefusal>,
+) -> crate::result::ZResult {
+    use crate::result::{
+        ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
+    };
+    use wz_capi_port::RedeclareRefusal;
+    match told {
+        Ok(links) => ZResult::try_from(links).unwrap_or(ZResult::MAX),
+        Err(RedeclareRefusal::Closed) => Z_ERR_SESSION_CLOSED,
+        Err(RedeclareRefusal::Unsupported) => ZEXT_ERR_UNSUPPORTED,
+        Err(RedeclareRefusal::Undeclared) => Z_ERR_ENTITY_UNKNOWN,
+    }
+}
+
 /// The one release of every entity kind's block: the entity undeclared, which returns once its
 /// callback has been let go of as the engine's undeclaration does, and the block's count of the
 /// engine given back. The caller nulls the block after ([`crate::abi::obj_retire`]). Answers as
