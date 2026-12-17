@@ -131,8 +131,8 @@ const MEMBER_SEAT: u32 = 1 << 31;
 const _: () = assert!(crate::arena::MAX_FACE_SETS <= 1 << (31 - MEMBER_ROW_BITS));
 #[cfg(feature = "group")]
 const _: () = assert!(group::GROUP_MEMBERS <= 1 << MEMBER_ROW_BITS);
-// The seats lent are as many as the queue counts in a word.
-const _: () = assert!(FACE_SEATS <= u32::MAX as usize);
+// The seats lent are as many as the queue holds at most.
+const _: () = assert!(FACE_SEATS <= wz_session_core::face_plane::MOST_SEATS);
 
 /// Where a row of the session's faces lies.
 #[derive(Clone, Copy)]

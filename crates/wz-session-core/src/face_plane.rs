@@ -267,15 +267,21 @@ impl SeatCells {
     }
 }
 
+/// The most seats a plane's queue holds: past it a growth is refused, so the ring's sums stay in a
+/// word.
+pub const MOST_SEATS: usize = 1 << 31;
+
+/// [`MOST_SEATS`] as the queue counts.
+const MOST_SEATS_HELD: u32 = 1 << 31;
+
 /// The seats of the changes held untold, the first held at the front, in the cells lent to the
-/// plane, or, once the owner's cells grew past them, in cells of the heap the queue holds.
+/// plane, or, once the owner's cells grew past them, in cells of the heap ([`Order::seats_of_heap`]).
+/// Counted in words of 32 bits beside the plane's flags, so the queue takes no word of padding.
 struct SeatQueue {
     cells: NonNull<MaybeUninit<Seat>>,
-    len: usize,
-    front: usize,
-    held: usize,
-    /// Whether the cells are the heap's, which the queue lets go of; lent ones are the owner's.
-    owned: bool,
+    len: u32,
+    front: u32,
+    held: u32,
 }
 
 // SAFETY: the cells are the queue's alone, lent to it or taken of the heap by it, and are reached
@@ -283,13 +289,13 @@ struct SeatQueue {
 unsafe impl Send for SeatQueue {}
 
 impl SeatQueue {
+    /// A queue in `cells`, of at most [`MOST_SEATS`] of them.
     fn new(cells: SeatCells) -> Self {
         Self {
             cells: cells.at,
-            len: cells.len,
+            len: u32::try_from(cells.len).map_or(MOST_SEATS_HELD, |len| len.min(MOST_SEATS_HELD)),
             front: 0,
             held: 0,
-            owned: false,
         }
     }
 
@@ -302,15 +308,20 @@ impl SeatQueue {
         );
         let at = self.ahead(self.held);
         // SAFETY: `at` is below the length of the cells, valid for writes of it.
-        unsafe { self.cells.as_ptr().add(at).write(MaybeUninit::new(seat)) };
+        unsafe {
+            self.cells
+                .as_ptr()
+                .add(at as usize)
+                .write(MaybeUninit::new(seat))
+        };
         // Below the length before, so it does not wrap.
         self.held = self.held.wrapping_add(1);
     }
 
     /// The cell `seats` past the front, round the ring: `seats` is at most the length.
-    fn ahead(&self, seats: usize) -> usize {
-        // The front is below the length and `seats` at most it, and the length is a count of cells
-        // that lie in the address space, so the sum does not wrap, and is below twice the length.
+    fn ahead(&self, seats: u32) -> u32 {
+        // The front is below the length and `seats` at most it, and the length is at most
+        // `MOST_SEATS`, so the sum does not wrap, and is below twice the length.
         let at = self.front.wrapping_add(seats);
         if at >= self.len {
             at.wrapping_sub(self.len)
@@ -325,7 +336,13 @@ impl SeatQueue {
             return None;
         }
         // SAFETY: the front cell holds the first seat held, which `push` wrote.
-        let seat = unsafe { self.cells.as_ptr().add(self.front).read().assume_init() };
+        let seat = unsafe {
+            self.cells
+                .as_ptr()
+                .add(self.front as usize)
+                .read()
+                .assume_init()
+        };
         self.front = self.ahead(1);
         // Above zero, so it does not wrap.
         self.held = self.held.wrapping_sub(1);
@@ -333,48 +350,46 @@ impl SeatQueue {
     }
 
     /// Room for `cells` more cells of the owner's: cells of the heap as many as the queue's and
-    /// theirs, the seats held moved there in their order. `false`, the queue as it was, where the
-    /// heap refuses them.
-    fn grow(&mut self, cells: usize) -> bool {
+    /// theirs, the seats held moved there in their order, and the cells it held let go of where
+    /// they are the heap's (`of_heap`). `false`, the queue as it was, where the heap refuses them
+    /// or they would pass [`MOST_SEATS`].
+    fn grow(&mut self, cells: usize, of_heap: bool) -> bool {
         let Some(len) = cells
             .checked_mul(SEATS_PER_CELL)
-            .and_then(|seats| seats.checked_add(self.len))
+            .and_then(|seats| seats.checked_add(self.len as usize))
+            .filter(|len| *len <= MOST_SEATS)
+            .and_then(|len| u32::try_from(len).ok())
         else {
             return false;
         };
         let mut moved: Vec<MaybeUninit<Seat>> = Vec::new();
-        if moved.try_reserve_exact(len).is_err() {
+        if moved.try_reserve_exact(len as usize).is_err() {
             return false;
         }
         for at in 0..self.held {
             // SAFETY: each held seat lies in a cell `push` wrote, below the length.
-            moved.push(unsafe { self.cells.as_ptr().add(self.ahead(at)).read() });
+            moved.push(unsafe { self.cells.as_ptr().add(self.ahead(at) as usize).read() });
         }
-        moved.resize(len, MaybeUninit::uninit());
+        moved.resize(len as usize, MaybeUninit::uninit());
         let moved = NonNull::from(Box::leak(moved.into_boxed_slice()));
-        self.let_go();
+        if of_heap {
+            // SAFETY: the cells held are the heap's, as the caller says, and are replaced here.
+            unsafe { self.let_go() };
+        }
         self.cells = moved.cast();
         self.len = len;
         self.front = 0;
-        self.owned = true;
         true
     }
 
-    /// Let go of the cells of the heap the queue holds.
-    fn let_go(&mut self) {
-        if core::mem::take(&mut self.owned) {
-            let cells = core::ptr::slice_from_raw_parts_mut(self.cells.as_ptr(), self.len);
-            // SAFETY: owned cells are the box `grow` leaked, of this length, let go of once.
-            drop(unsafe { Box::from_raw(cells) });
-        }
-    }
-}
-
-// The cells of the heap go with the queue, as its lock lets the queue go, so the plane's drop
-// takes no lock: one a fault left poisoned is let go of as any other.
-impl Drop for SeatQueue {
-    fn drop(&mut self) {
-        self.let_go();
+    /// Let go of the cells the queue holds.
+    ///
+    /// # Safety
+    /// The cells are the heap's, made by [`Self::grow`], and are not reached again.
+    unsafe fn let_go(&mut self) {
+        let cells = core::ptr::slice_from_raw_parts_mut(self.cells.as_ptr(), self.len as usize);
+        // SAFETY: the caller's contract: the box `grow` leaked, of this length, let go of once.
+        drop(unsafe { Box::from_raw(cells) });
     }
 }
 
@@ -384,6 +399,9 @@ struct Order {
     owed: bool,
     /// The seats of the changes held untold, in the order they were held.
     seats: SeatQueue,
+    /// Whether the seats' cells are the heap's, which the order lets go of; lent ones are the
+    /// owner's. Beside the other flags, not in the queue, so neither takes a word of padding.
+    seats_of_heap: bool,
     /// Whether a hand-out tells the watchers now: the one authority that takes the changes out
     /// ([`FacePlane::hand_out`]).
     telling: bool,
@@ -402,6 +420,24 @@ impl Order {
     fn hold(&mut self, seat: Seat) {
         self.seats.push(seat);
         self.owed = true;
+    }
+
+    /// Room in the queue for the changes of `cells` more cells ([`SeatQueue::grow`]).
+    fn room_for(&mut self, cells: usize) -> bool {
+        let grown = self.seats.grow(cells, self.seats_of_heap);
+        self.seats_of_heap |= grown;
+        grown
+    }
+}
+
+// The cells of the heap go with the order, as its lock lets it go, so the plane's drop takes no
+// lock: one a fault left poisoned is let go of as any other.
+impl Drop for Order {
+    fn drop(&mut self) {
+        if self.seats_of_heap {
+            // SAFETY: `grow` made the cells of the heap, and nothing reaches them after this.
+            unsafe { self.seats.let_go() };
+        }
     }
 }
 
@@ -479,6 +515,7 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
                 order.write(Order {
                     owed: false,
                     seats: SeatQueue::new(seats),
+                    seats_of_heap: false,
                     telling: false,
                     refused_held: 0,
                     taken: 0,
@@ -597,7 +634,7 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
     /// grow, so a change held is never refused for room. `false`, nothing taken, where the heap
     /// refuses them; the owner then makes none of those cells.
     pub fn room_for(&self, cells: usize) -> bool {
-        self.order.with(|order| order.seats.grow(cells))
+        self.order.with(|order| order.room_for(cells))
     }
 
     /// Whether a change may be held untold since the owner of the places last found none, read
