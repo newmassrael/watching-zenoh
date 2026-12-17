@@ -6489,6 +6489,23 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6114": {
+      "decision_summary": "Replacement WW-P step 1: a lent place goes back through one body.",
+      "changes_bullets": [
+        "capi-pico object_slot: give_back_lent(place, lender_at, open) is the one body; an unfilled Slot drop passes None, the owner's retire_lent and the last hold or keep pass the count; the Lender is read inside it.",
+        "Deleted old bodies: give_back_lent_place, give_back_place, Lender::give_back, lent_count, the three-argument give_back_lent."
+      ],
+      "verification_bullets": [
+        "capi-pico lent-path tests 7 passed before and after the merge; check default rc0; clippy object_slot clean; static gates and merge_keeps_parents rc0.",
+        "Kind: structural replacement WW-P, step 1 of 3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-P2 and WW-P3."
+      ]
     }
   },
   "inventory_entries": {
