@@ -832,12 +832,13 @@ unsafe fn includes(lib: &PicoLib, superset: &str, subset: &str) -> bool {
     answer
 }
 
-/// The three keys not in canon form whose inclusion the matcher reads apart from their canon
-/// form's, asked of each library's `z_keyexpr_includes`: each covers its subset as its canon form
-/// does, and wz answers so.
+/// A preset defect, fixed: the three keys not in canon form whose inclusion the matcher reads
+/// apart from their canon form's, asked of each library's `z_keyexpr_includes`. Each covers its
+/// subset as its canon form does, and wz answers so; zenoh-pico reads the text as it is held and
+/// answers false.
 #[test]
 #[ignore = "binary-dep (the CMake-built libzenohpico.so); Layer E runs via --ignored"]
-fn a_key_not_in_canon_form_includes_what_its_canon_form_includes() {
+fn zenoh_pico_misreads_what_a_key_not_in_canon_form_includes_and_wz_does_not() {
     let libraries = [
         ("wz", PicoLib::open()),
         ("zenoh-pico", PicoLib::open_at(&zenoh_pico_shared_library())),
@@ -852,6 +853,11 @@ fn a_key_not_in_canon_form_includes_what_its_canon_form_includes() {
         assert!(
             unsafe { includes(&libraries[0].1, superset, subset) },
             "wz: {superset} covers {subset} as its canon form does"
+        );
+        // SAFETY: as above.
+        assert!(
+            !unsafe { includes(&libraries[1].1, superset, subset) },
+            "zenoh-pico: {superset} over {subset} answered as its canon form, so no defect is left"
         );
     }
 }
