@@ -99,7 +99,7 @@ use crate::session_drive::{
     OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
     LOOK_US,
 };
-use crate::stream_link::{Opening, StreamEnds, StreamSocket, STREAM_RX_CAPACITY};
+use crate::stream_link::{Opening, StreamEnds, StreamSocket, Taken, STREAM_RX_CAPACITY};
 use crate::udp_link::{DatagramSocket, Received, UDP_RX_CAPACITY};
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -2015,21 +2015,29 @@ where
         Locator::Ip(self.at)
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<AppPump<N, P>, N>>, LinkOpenError> {
+    fn accept(&self, into: &mut Option<OpenedLink<AppPump<N, P>, N>>) -> Taken {
         // The program told a datagram source apart from the others, so the link's remote end is
         // known from the start, as a dialled link's is; the session over it still runs as the
         // acceptor.
-        let Some((held, peer)) = self.port.accept()? else {
-            return Ok(None);
+        let (held, peer) = match self.port.accept() {
+            Ok(Some(taken)) => taken,
+            Ok(None) => return Taken::Nothing,
+            Err(refused) => return Taken::of(refused),
         };
         // Claimed once the link is taken, as an IP listener claims: one the session's tables
         // have no buffers left for is let go of, not left waiting.
-        let buffers = self.lent.buffers(self.rx, 0, 0)?;
+        let buffers = match self.lent.buffers(self.rx, 0, 0) {
+            Ok(buffers) => buffers,
+            Err(refused) => return Taken::of(refused),
+        };
         let to = IpLocator {
             proto: self.at.proto,
             at: peer,
         };
-        placed(&self.place, held, to, Some(self.at.at), buffers).map(Some)
+        Taken::placed(
+            into,
+            placed(&self.place, held, to, Some(self.at.at), buffers),
+        )
     }
 
     // Ready when the program has accepted a link on the listener, which wakes it.
@@ -3239,7 +3247,7 @@ mod tests {
         let (_script, transport) = transport();
         let links = AppLinks::new(session(&transport, 64));
         let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
-        assert!(matches!(listener.accept(), Ok(None)));
+        assert!(matches!(listener.accepted(), Ok(None)));
         let listening = transport.with(|table| {
             (1..=8)
                 .find(|handle| table.kind(*handle) == Some(AppLinkKind::StreamListen))
@@ -3248,7 +3256,7 @@ mod tests {
         transport
             .accepted(listening, "tcp/198.51.100.3:50000")
             .unwrap();
-        assert!(matches!(listener.accept(), Ok(Some(_))));
+        assert!(matches!(listener.accepted(), Ok(Some(_))));
     }
 
     /// The handle the program was asked to open as a datagram listener, and the locator it was
@@ -3274,22 +3282,28 @@ mod tests {
         assert_eq!(listener.local(), Locator::udp(PEER));
         let (listening, locator) = datagram_listener_of(&script);
         assert_eq!(locator, "udp/192.0.2.9:7447");
-        assert!(matches!(listener.accept(), Ok(None)), "no source yet");
+        assert!(matches!(listener.accepted(), Ok(None)), "no source yet");
         transport
             .accepted(listening, "udp/198.51.100.3:50000")
             .expect("a datagram listener accepts");
         let opened = listener
-            .accept()
+            .accepted()
             .expect("the listener stands")
             .expect("the accepted source is a link");
         assert!(
             !wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()),
             "an accepted source carries datagrams, each a batch"
         );
-        assert!(matches!(listener.accept(), Ok(None)), "one link per source");
+        assert!(
+            matches!(listener.accepted(), Ok(None)),
+            "one link per source"
+        );
         // A listener the program closed is broken for good, and the engine lets it go.
         transport.event(listening, ProgramEvent::Closed).unwrap();
-        assert!(matches!(listener.accept(), Err(LinkOpenError::Unsupported)));
+        assert!(matches!(
+            listener.accepted(),
+            Err(LinkOpenError::Unsupported)
+        ));
     }
 
     /// A listener of the program's, of either kind, is asked for a link once a wait found the
@@ -4224,9 +4238,9 @@ mod tests {
         let port = port_of(&script, AppLinkKind::StreamListen);
         transport.event(port, ProgramEvent::Connected).unwrap();
         assert_eq!(listener.opening(), PortOpen::Listening);
-        assert!(matches!(listener.accept(), Ok(None)), "CONTROL: none yet");
+        assert!(matches!(listener.accepted(), Ok(None)), "CONTROL: none yet");
         transport.accepted(port, "tcp/198.51.100.3:50000").unwrap();
-        assert!(matches!(listener.accept(), Ok(Some(_))));
+        assert!(matches!(listener.accepted(), Ok(Some(_))));
         transport.release_drive(word);
     }
 
@@ -4618,7 +4632,7 @@ mod tests {
                         "woken by the accept, not the end of the wait"
                     );
                 });
-                assert!(matches!(listener.accept(), Ok(Some(_))));
+                assert!(matches!(listener.accepted(), Ok(Some(_))));
 
                 let socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
@@ -4948,7 +4962,7 @@ mod tests {
                         .unwrap();
                     opened.push(
                         listener
-                            .accept()
+                            .accepted()
                             .expect("the listener stands")
                             .expect("the accepted stream is a link"),
                     );

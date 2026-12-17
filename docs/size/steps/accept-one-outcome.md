@@ -119,14 +119,16 @@ writes the socket into a place its caller hands the accept, as zenoh-pico's call
 not a new outcome type returned by value: of the 70 vector moves in `accept_links`' copy, 58 are
 the socket and its buffers moved from the socket's `Result` into the port's and on into the
 link's opening (posix accept 16, the port's `?` of the socket 16, of the buffers 16, the port 8,
-the `map` 2), and only a place written once erases them. A stream listener's accept is
+the `map` 2). A place written once erases about 34 of them (the socket's) and the 16 of the
+buffers' `?`; the 8 inside `LinkPlace::link` stay, as the opening is built there. A stream listener's accept is
 `accept(&self, into: &mut Option<Self::Stream>) -> Taken`, the socket written into `into` and
 its ends learnt there (`learn_ends` on the place, not on a value then moved), and `Taken` one
 word: `Link`, `Nothing` (none queued, or one that gave up before its options were set),
 `NoRoom` (no descriptor, no memory) or `Gone` (the listener broken for good), the `errno` sorted
 into it where the call is made. A port's accept is the same shape over `OpenedLink`, writing the
-opening and the buffers into the port's frame once; `accept_at` reads the word once into
-`Accepted` and `accept_links` walks `accept_at` itself. The order stays: the connection is taken
+link into a place `accept_links` holds; `accept_at` reads the word once into `Accepted`, which
+carries no link, and `accept_links` walks `accept_at` itself. A caller that holds no place (a
+slot node's acceptor, a test) reads an accept as one value through the provided `accepted`. The order stays: the connection is taken
 off the port before the buffers are claimed, so one the tables have no room for is closed, not
 left queued to wake the port at every step. Deletes `TransportState::next_accepted`,
 `accept_failure` (its sort is the match that writes `Taken`), and the `?` re-wraps of

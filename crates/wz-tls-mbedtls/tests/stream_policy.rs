@@ -130,7 +130,7 @@ fn echo_through<S: StreamSocket>(stream: &S) {
 fn accept_within<L: StreamListen>(listener: &L, within: Duration) -> Option<L::Stream> {
     let until = Instant::now() + within;
     while Instant::now() < until {
-        if let Some(stream) = listener.accept().expect("the listener is sound") {
+        if let Some(stream) = listener.accepted().expect("the listener is sound") {
             return Some(stream);
         }
         thread::sleep(Duration::from_millis(1));
@@ -534,7 +534,10 @@ fn a_stalled_handshake_is_timed_by_the_sessions_clock_and_not_by_the_wall() {
         .expect("a timeout");
     let until = Instant::now() + Duration::from_millis(900);
     while Instant::now() < until {
-        assert!(listener.accept().expect("the listener is sound").is_none());
+        assert!(listener
+            .accepted()
+            .expect("the listener is sound")
+            .is_none());
         thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(
@@ -546,7 +549,10 @@ fn a_stalled_handshake_is_timed_by_the_sessions_clock_and_not_by_the_wall() {
     // The session's clock passes the budget: the next accept drops the connection, which the
     // peer sees as the end of the stream.
     now_us.store(301_000, Ordering::SeqCst);
-    assert!(listener.accept().expect("the listener is sound").is_none());
+    assert!(listener
+        .accepted()
+        .expect("the listener is sound")
+        .is_none());
     assert_eq!(
         listener.dropped(),
         1,

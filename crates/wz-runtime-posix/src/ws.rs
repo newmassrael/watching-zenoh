@@ -119,7 +119,7 @@ wz_runtime_coop::with_heap_link_seams! {
                     client = dial.poll().map(|made| made.expect("upgraded"));
                 }
                 if server.is_none() {
-                    server = listener.accept().expect("no failure");
+                    server = listener.accepted().expect("no failure");
                 }
                 if client.is_some() && server.is_some() {
                     break;

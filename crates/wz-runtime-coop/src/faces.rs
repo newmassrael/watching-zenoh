@@ -56,6 +56,8 @@ use crate::session_drive::{
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
 use crate::stream_link::DialPeer;
+#[cfg(feature = "listen")]
+use crate::stream_link::Taken;
 use crate::sync::{FacePlace, Lend, LockKind, NextWord, PlaceHold, PlaceNext};
 #[cfg(feature = "listen")]
 use wz_session_core::link_life::RetryPace;
@@ -2936,16 +2938,14 @@ enum PortState {
     Again(u64),
 }
 
-/// What a link taken off a port came to ([`LinkSupervisor::accept_at`]).
+/// What an ask of a port for a connection came to ([`LinkSupervisor::accept_at`]); the link of a
+/// connection taken is written into the place the caller handed the ask.
 #[cfg(feature = "listen")]
-// A path's text is held in place up to MAX_LOCATOR_LEN, with a heap or without one, so the
-// variants that name a path are as large as the bound; a value of this type is a step's, on the
-// stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
-#[allow(clippy::large_enum_variant)]
-pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
-    /// A connection, with the endpoint its port is stated for and the port's row in the list the
-    /// session listens on.
-    Link(OpenedLink<P, N>, Option<DialEndpoint>, usize),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accepted {
+    /// A connection, written into the place, with the row of the session's texts its port is
+    /// stated for ([`DialEndpoint::Port`]) and the port's row in the list the session listens on.
+    Link(Option<usize>, usize),
     /// No connection waits on the port now, no wait found it ready since it last had none, the
     /// stack had nothing left to take one with, or the ports are held
     /// (`LinkSupervisor::hold_ports`).
@@ -4174,13 +4174,17 @@ impl<
         }
     }
 
-    /// Take a connection off the port in row `at`: `None` past the ports' rows, and `Idle` for a
-    /// row that holds no port, or one kept to be listened on again, and for a port that listens
+    /// Take a connection off the port in row `at`, its link written into `into` (`Link`): `None`
+    /// past the ports' rows, and `Idle` for a row that holds no port, or one kept to be listened on again, and for a port that listens
     /// while the ports are held ([`Self::hold_ports`]). A port broken for good is let go of, its
     /// row left free. A port whose open is still under way is asked for no connection; its open
     /// is looked at held or not, so a refusal is answered while the handshakes run.
     #[cfg(feature = "listen")]
-    pub fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump, N>> {
+    pub fn accept_at(
+        &mut self,
+        at: usize,
+        into: &mut Option<OpenedLink<L::Pump, N>>,
+    ) -> Option<Accepted> {
         let mut ports = self.ports.edit();
         let held = ports.held();
         let slot = ports.rows().get_mut(at)?;
@@ -4218,7 +4222,7 @@ impl<
         if (listening.on.is_some() && !listening.ready) || listening.asleep() {
             return Some(Accepted::Idle);
         }
-        let accepted = listener.accept();
+        let taken = listener.accept(into);
         // An accept that set work of the port's own under way (a handshake) leaves no wait the
         // port named to find it: it is asked at every step from this one on, not once a wait
         // gathered anew reads it, which a read on its kept set would not gather. A port whose
@@ -4230,18 +4234,17 @@ impl<
             listening.on = None;
             self.moves = self.moves.wrapping_add(1);
         }
-        Some(match accepted {
-            Ok(Some(opened)) => {
-                Accepted::Link(opened, listening.endpoint.map(DialEndpoint::Port), at)
-            }
-            Ok(None) => {
+        Some(match taken {
+            Taken::Link if into.is_some() => Accepted::Link(listening.endpoint, at),
+            // A stack that answered a link it did not write took nothing.
+            Taken::Link | Taken::Nothing => {
                 listening.ready = false;
                 Accepted::Idle
             }
             // The connection still waits on the port, which the next step asks again; one the
             // memory had no room for goes, and the port that took it stands as well.
-            Err(LinkOpenError::Exhausted | LinkOpenError::NoMemory) => Accepted::Idle,
-            Err(_) => {
+            Taken::NoRoom => Accepted::Idle,
+            Taken::Gone => {
                 *slot = PortRow::Free;
                 Accepted::Broken
             }
@@ -5458,8 +5461,8 @@ mod tests {
         }
 
         #[cfg(feature = "listen")]
-        fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump>> {
-            self.links.accept_at(at)
+        fn accept_at(&mut self, at: usize) -> Option<Accepted> {
+            self.links.accept_at(at, &mut None)
         }
 
         fn next_face_id(&self) -> FaceId {
@@ -6134,9 +6137,9 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+        fn accept(&self, _: &mut Option<OpenedLink<OwnedHeapLink>>) -> Taken {
             self.0.set(self.0.get() + 1);
-            Ok(None)
+            Taken::Nothing
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -6189,9 +6192,9 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+        fn accept(&self, _: &mut Option<OpenedLink<OwnedHeapLink>>) -> Taken {
             self.0.set(self.0.get() + 1);
-            Ok(None)
+            Taken::Nothing
         }
 
         fn opening(&self) -> PortOpen {
@@ -6227,8 +6230,10 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([0, 0, 0, 0], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
-            Ok(None)
+        // Named in full: this port is a test's under every build, `Taken` is imported only where a
+        // session listens.
+        fn accept(&self, _: &mut Option<OpenedLink<OwnedHeapLink>>) -> crate::stream_link::Taken {
+            crate::stream_link::Taken::Nothing
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -7140,8 +7145,8 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
-            Ok(None)
+        fn accept(&self, _: &mut Option<OpenedLink<OwnedHeapLink>>) -> Taken {
+            Taken::Nothing
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -7274,11 +7279,11 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+        fn accept(&self, _: &mut Option<OpenedLink<OwnedHeapLink>>) -> Taken {
             if self.1 {
                 self.0.set(true);
             }
-            Ok(None)
+            Taken::Nothing
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -7442,9 +7447,9 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+        fn accept(&self, _: &mut Option<OpenedLink<OwnedHeapLink>>) -> Taken {
             self.0.set(self.0.get() + 1);
-            Ok(None)
+            Taken::Nothing
         }
 
         fn asked_when_ready(&self) -> bool {
@@ -7519,8 +7524,8 @@ mod tests {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
-            Ok(None)
+        fn accept(&self, _: &mut Option<OpenedLink<OwnedHeapLink>>) -> Taken {
+            Taken::Nothing
         }
 
         fn wake_on_progress(&self, waker: &core::task::Waker) {
@@ -12923,16 +12928,16 @@ mod tests {
         );
     }
 
-    /// A network whose ports answer each ask for a connection with the refusal `.0`.
+    /// A network whose ports answer each ask for a connection with `.0`, writing no link.
     #[cfg(feature = "listen")]
-    struct RefusingPorts(LinkOpenError);
+    struct SaysPorts(Taken);
 
     #[cfg(feature = "listen")]
-    impl SessionLinks for RefusingPorts {
+    impl SessionLinks for SaysPorts {
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
-        type Listener = Refusing;
+        type Listener = Says;
         type Waits = crate::session_drive::NoWaits;
 
         fn waits(&self) -> Self::Waits {
@@ -12947,23 +12952,23 @@ mod tests {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_listener(&self, _at: Locator) -> Result<Refusing, LinkOpenError> {
-            Ok(Refusing(self.0))
+        fn open_listener(&self, _at: Locator) -> Result<Says, LinkOpenError> {
+            Ok(Says(self.0))
         }
     }
 
-    /// A port that answers each ask for a connection with the refusal `.0`.
+    /// A port that answers each ask for a connection with `.0`, writing no link.
     #[cfg(feature = "listen")]
-    struct Refusing(LinkOpenError);
+    struct Says(Taken);
 
     #[cfg(feature = "listen")]
-    impl LinkListener<OwnedHeapLink> for Refusing {
+    impl LinkListener<OwnedHeapLink> for Says {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
-            Err(self.0)
+        fn accept(&self, _: &mut Option<OpenedLink<OwnedHeapLink>>) -> Taken {
+            self.0
         }
     }
 
@@ -12979,23 +12984,7 @@ mod tests {
             (LinkOpenError::Exhausted, true),
             (LinkOpenError::Refused, false),
         ] {
-            let mut faces: Supervised<RefusingPorts> = Supervised::new(
-                RefusingPorts(refused),
-                TestFace {
-                    life: idle_life(),
-                    id: 100,
-                    link: Link::Idle,
-                },
-                1,
-                2,
-            )
-            .expect("the heap holds two waits");
-            faces
-                .listen(
-                    Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
-                    None,
-                )
-                .expect("the port is bound");
+            let mut faces = says_port(Taken::of(refused));
             let accepted = faces.accept_at(0);
             assert_eq!(
                 matches!(accepted, Some(Accepted::Idle)),
@@ -13008,6 +12997,50 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    /// A port listened on, row 0, whose stack answers each ask with `says`.
+    #[cfg(feature = "listen")]
+    fn says_port(says: Taken) -> Supervised<SaysPorts> {
+        let mut faces: Supervised<SaysPorts> = Supervised::new(
+            SaysPorts(says),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        faces
+            .listen(
+                Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                None,
+            )
+            .expect("the port is bound");
+        faces
+    }
+
+    /// A port whose stack answered a link it did not write took nothing: the ask is idle and the
+    /// port stands, as one that found no connection (the CONTROL), and one gone for good is let
+    /// go, its row free for the next port. Turned red by an `accept_at` that answers `Link` for a
+    /// place left empty, which the walk would then take as a connection it does not hold, and by
+    /// a `Gone` that leaves the row held.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_port_that_wrote_no_link_took_nothing_and_one_gone_frees_its_row() {
+        for says in [Taken::Link, Taken::Nothing] {
+            let mut faces = says_port(says);
+            assert!(
+                matches!(faces.accept_at(0), Some(Accepted::Idle)),
+                "{says:?}"
+            );
+            assert!(faces.listens(), "{says:?}: the port stands");
+        }
+        let mut faces = says_port(Taken::Gone);
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Broken)));
+        assert!(!faces.listens(), "the broken port's row is free");
     }
 
     /// The looks at a port a test of `accept_at` makes, its port asked only when ready as

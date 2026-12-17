@@ -35,7 +35,7 @@ use crate::session_drive::{
     LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, WaitOn, WsLocator,
 };
 use crate::stream_link::{
-    stream_ends_fit, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
+    stream_ends_fit, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket, Taken,
 };
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -386,15 +386,20 @@ where
         Locator::ws(self.listener.local())
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
+    fn accept(&self, into: &mut Option<OpenedLink<T::Pump, N>>) -> Taken {
         // A table with no row free leaves the next connection queued on the port until one is.
-        let next = if self.has_room() {
-            self.listener.accept()?
-        } else {
-            None
-        };
+        let mut next = None;
+        if self.has_room() {
+            match self.listener.accept(&mut next) {
+                Taken::Link | Taken::Nothing => {}
+                refused => return refused,
+            }
+        }
         if let Some(stream) = next {
-            let (rx, tx) = self.shape.buffers()?;
+            let (rx, tx) = match self.shape.buffers() {
+                Ok(buffers) => buffers,
+                Err(refused) => return Taken::of(refused),
+            };
             let since_us = self.opener.now_us();
             if let Some(row) = self
                 .accepting
@@ -429,16 +434,15 @@ where
             }
         }
         let Some((one, held)) = answered else {
-            return Ok(None);
+            return Taken::Nothing;
         };
         match self
             .shape
             .place
             .link::<O, T>(one.stream, one.rx, held, one.tx, WsFraming::server())
         {
-            Ok(link) => Ok(Some(link)),
-            Err(LinkOpenError::Unsupported) => Ok(None),
-            Err(refused) => Err(refused),
+            Err(LinkOpenError::Unsupported) => Taken::Nothing,
+            made => Taken::placed(into, made),
         }
     }
 

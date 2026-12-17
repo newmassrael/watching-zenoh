@@ -114,7 +114,7 @@ fn bind(config: &CapiTlsConfig) -> (Provider, Listener, u16) {
 fn accept(listener: &Listener) -> Stream {
     let deadline = Instant::now() + STALL;
     loop {
-        match listener.accept() {
+        match listener.accepted() {
             Ok(Some(stream)) => return stream,
             Ok(None) => thread::sleep(Duration::from_millis(2)),
             Err(e) => panic!("the listener broke: {e:?}"),
@@ -152,7 +152,7 @@ fn takes_nothing_until_ended<T>(listener: &Listener, peer: &thread::JoinHandle<T
             Instant::now() < deadline,
             "stalled waiting for {what} to end"
         );
-        match listener.accept() {
+        match listener.accepted() {
             Ok(Some(_)) => panic!("the listener took a connection of {what}"),
             Ok(None) => thread::sleep(Duration::from_millis(2)),
             Err(e) => panic!("the listener broke: {e:?}"),
@@ -457,7 +457,7 @@ fn a_begun_dial_meets_the_listener_on_one_thread_and_no_roots_refuse_it() {
             made = dialled.connected().expect("the listener's chain verifies");
         }
         if accepted.is_none() {
-            accepted = listener.accept().expect("the listener is sound");
+            accepted = listener.accepted().expect("the listener is sound");
         }
         thread::sleep(Duration::from_millis(1));
     }
@@ -511,7 +511,7 @@ fn a_connection_that_is_no_handshake_is_dropped_and_the_event_log_is_told() {
             Instant::now() < deadline,
             "stalled waiting for the event log to be told of the dropped connection"
         );
-        match listener.accept() {
+        match listener.accepted() {
             Ok(None) => {}
             Ok(Some(_)) => panic!("bytes that are no handshake made a stream"),
             Err(e) => panic!("the listener broke: {e:?}"),

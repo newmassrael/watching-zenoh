@@ -104,7 +104,9 @@ use wz_runtime_coop::session_drive::{
     Dialled, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial, SessionDatagramLink,
     SessionLinks, SessionRole, StackWake, WaitOn,
 };
-use wz_runtime_coop::stream_link::{NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{
+    NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::datagram_peer::PeerBinding;
@@ -2397,18 +2399,22 @@ impl StreamListen for SimTcpListener {
         self.local
     }
 
-    fn accept(&self) -> Result<Option<SimStream>, LinkOpenError> {
+    fn accept(&self, into: &mut Option<SimStream>) -> Taken {
         let mut net = self.net.state();
         // A host's stack answers a bad descriptor so, which no later call mends.
         if net.broken_ports.contains(&self.id) {
-            return Err(LinkOpenError::Unsupported);
+            return Taken::Gone;
         }
-        Ok(net.accept(self.id).map(|(id, local, peer)| SimStream {
+        let Some((id, local, peer)) = net.accept(self.id) else {
+            return Taken::Nothing;
+        };
+        *into = Some(SimStream {
             net: self.net.clone(),
             id,
             local,
             peer,
-        }))
+        });
+        Taken::Link
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -5178,7 +5184,7 @@ impl StandInInner {
         let opened = match &*link {
             StandInLink::Listening(listening) => listening
                 .listener
-                .accept()
+                .accepted()
                 .expect("a listener of the world takes what waits"),
             StandInLink::Running(_) | StandInLink::Closed => return false,
         };
@@ -6227,7 +6233,7 @@ fn a_stream_of_the_world_connects_carries_bytes_both_ways_and_reads_its_end() {
         "CONTROL: no connection waits"
     );
     assert!(
-        matches!(listener.accept(), Ok(None)),
+        matches!(listener.accepted(), Ok(None)),
         "CONTROL: nothing to take"
     );
     let dialled = tcp.dial(at).expect("something listens there");
@@ -6237,7 +6243,7 @@ fn a_stream_of_the_world_connects_carries_bytes_both_ways_and_reads_its_end() {
         "a connection waits on the listener"
     );
     let accepted = listener
-        .accept()
+        .accepted()
         .expect("the listener is whole")
         .expect("the connection waits");
     assert_eq!(
@@ -6334,7 +6340,7 @@ fn a_stream_whose_other_side_is_let_go_of_reads_its_end() {
     let listener = tcp.listen(at).expect("the port is free again");
     let dialled = tcp.dial(at).expect("something listens there");
     let accepted = listener
-        .accept()
+        .accepted()
         .expect("the listener is whole")
         .expect("the connection waits");
     assert_eq!(dialled.write(b"last"), Ok(4));
@@ -6364,7 +6370,7 @@ fn a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound()
     let listener = tcp.listen(at).expect("the port is free");
     let dialled = tcp.dial(at).expect("something listens there");
     let accepted = listener
-        .accept()
+        .accepted()
         .expect("a listener of the world takes what waits")
         .expect("the dial waits at the listener");
     let waits = SimWaits {
@@ -6438,7 +6444,7 @@ fn a_wait_for_room_ends_at_once_at_its_own_ends_shutdown() {
     let listener = tcp.listen(at).expect("the port is free");
     let dialled = tcp.dial(at).expect("something listens there");
     let _accepted = listener
-        .accept()
+        .accepted()
         .expect("a listener of the world takes what waits")
         .expect("the dial waits at the listener");
     let waits = SimWaits {
@@ -6492,7 +6498,7 @@ fn a_stream_given_room_for_one_write_takes_that_write_and_no_more() {
     let listener = tcp.listen(at).expect("the port is free");
     let dialled = tcp.dial(at).expect("something listens there");
     let _accepted = listener
-        .accept()
+        .accepted()
         .expect("a listener of the world takes what waits")
         .expect("the dial waits at the listener");
     let waits = SimWaits {
@@ -6967,7 +6973,7 @@ fn an_unread_end_and_an_untaken_connection_wait_for_their_readers() {
     );
     assert!(sim.net.state().waiting_at(at), "at the listener's address");
     let accepted = listener
-        .accept()
+        .accepted()
         .expect("a listener of the world takes what waits")
         .expect("the dial waits at the listener");
     assert_eq!(sim.net.waiting_on(SESSION_HOST), 0, "taken, nothing waits");

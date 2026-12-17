@@ -70,6 +70,8 @@ use super::plan::{self, Draft, OnFull, PlanSlot};
 #[cfg(any(wz_plans, wz_owes_answers))]
 use wz_session_core::session_actions::RoomAsk;
 
+#[cfg(feature = "listen")]
+use wz_runtime_coop::faces::Accepted;
 #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
 #[cfg(wz_place_waits)]
@@ -14191,8 +14193,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn accept_links(&self) -> Result<(), SessionClosed> {
         let mut port = 0;
         let mut again = true;
-        loop {
-            let (opened, endpoint, at) = {
+        'take: loop {
+            // The link a port takes is written here once, and placed from here (`Self::take_link`).
+            let mut opened = None;
+            let (endpoint, at) = {
                 let Some(mut held) = self.live() else {
                     return Ok(());
                 };
@@ -14205,38 +14209,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A hold keeps connections on their port, not the refusal of a port's open from
                 // its judgement: a held port answers `Idle` and the walk goes on to the next one.
                 core.hold_ports_while_handshaking();
-                let Some(taken) = core.engine.transport.next_accepted(&mut port) else {
-                    return Ok(());
-                };
-                let (opened, endpoint, row) = match taken {
-                    Ok(taken) => taken,
-                    Err(refused) => {
-                        if core
-                            .port_refused(refused, PortRetry::Behind { now_us })
-                            .is_err()
-                        {
-                            self.end_with_links();
-                            return Err(SessionClosed);
+                // A port that had no socket or buffer for a connection just now is passed, and
+                // looked at again on the next step; one broken for good was let go of, its row
+                // left free. A port whose open under way was refused is judged as the open judges
+                // a port it could not listen on.
+                let (endpoint, row) = loop {
+                    match core.engine.transport.links.accept_at(port, &mut opened) {
+                        None => return Ok(()),
+                        Some(Accepted::Link(endpoint, row)) => break (endpoint, row),
+                        Some(Accepted::Idle | Accepted::Broken) => port = port.saturating_add(1),
+                        Some(Accepted::Refused(row, why)) => {
+                            let refused = TransportRefusal::Listen(EndpointRefusal::new(
+                                EndpointAt::Listen(row),
+                                Refusal::Link(why),
+                            ));
+                            if core
+                                .port_refused(refused, PortRetry::Behind { now_us })
+                                .is_err()
+                            {
+                                self.end_with_links();
+                                return Err(SessionClosed);
+                            }
+                            continue 'take;
                         }
-                        continue;
                     }
+                };
+                // `accept_at` answers a link only once it is written.
+                let Some(link) = opened.as_ref() else {
+                    continue;
                 };
                 // Where the tables take their memory on use, the face's row is made at its place's
                 // first face, before the place takes it: a link the allocator has no room for is
                 // refused as one past `max_faces` is.
                 match core.take_face(row, |core, at| self.make_row(core, at)) {
-                    Ok(at) => (opened, endpoint, at),
+                    Ok(at) => (endpoint.map(DialEndpoint::Port), at),
                     Err(faces_added::Untaken::Full)
                         if core.engine.policy.link_refusal()
                             == wz_session_core::policy::LinkRefusal::CloseWithReason =>
                     {
-                        refuse_with_reason(&opened);
+                        refuse_with_reason(link);
                         continue;
                     }
                     Err(_) => continue,
                 }
             };
-            self.take_link(at, opened, endpoint);
+            if let Some(opened) = opened {
+                self.take_link(at, opened, endpoint);
+            }
         }
     }
 

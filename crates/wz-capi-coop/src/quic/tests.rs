@@ -92,7 +92,7 @@ fn reaches(
     let mut taken = None;
     loop {
         // Every call drives the listener's endpoint, which the connection it took shares.
-        if let Some(connection) = listening.accept().expect("a sound listener") {
+        if let Some(connection) = listening.accepted().expect("a sound listener") {
             taken = Some(connection);
         }
         if dial.connected()? && taken.is_some() {

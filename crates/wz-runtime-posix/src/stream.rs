@@ -36,7 +36,9 @@ wz_runtime_coop::with_heap_link_seams! {
 }
 #[cfg(feature = "stream-socket-buffers")]
 use wz_runtime_coop::stream_link::endpoint_buffers;
-use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{
+    DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::policy::TcpKeepalive;
@@ -543,16 +545,15 @@ fn holds(bits: &[u64], errno: c_int) -> bool {
     })
 }
 
-/// What an accept that failed with `errno` answers: nothing to take now (`Ok`), no descriptor or
-/// memory to give the connection ([`LinkOpenError::Exhausted`]), or a bad descriptor, which no
-/// later call mends ([`LinkOpenError::Unsupported`]).
-fn accept_failure(errno: c_int) -> Result<(), LinkOpenError> {
+/// What an accept that failed with `errno` came to: nothing to take now, no descriptor or memory
+/// to give the connection, or a bad descriptor, which no later call mends.
+fn taken_by(errno: c_int) -> Taken {
     if holds(&NOTHING_TO_TAKE_BITS, errno) {
-        Ok(())
+        Taken::Nothing
     } else if holds(&NO_ROOM_BITS, errno) {
-        Err(LinkOpenError::Exhausted)
+        Taken::NoRoom
     } else {
-        Err(LinkOpenError::Unsupported)
+        Taken::Gone
     }
 }
 
@@ -571,40 +572,37 @@ impl StreamListen for PosixTcpListener {
 
     }
 
-    fn accept(&self) -> Result<Option<PosixTcpSocket>, LinkOpenError> {
+    fn accept(&self, into: &mut Option<PosixTcpSocket>) -> Taken {
         // SAFETY: a null address and length ask for no peer name; the descriptor is this
         // listener's own.
         let fd = unsafe { libc::accept(self.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
         if fd < 0 {
-            return accept_failure(errno()).map(|()| None);
+            return taken_by(errno());
         }
-        // Owned from here, so an early return closes it.
-        let mut socket = PosixTcpSocket {
+        // Owned by the caller's place from here, its ends learnt there, so a connection that gave
+        // up is closed by emptying the place.
+        let socket = into.insert(PosixTcpSocket {
             fd,
             local: self.local,
             peer: self.local,
-        };
+        });
         // A connection reset between the accept and these calls is one that gave up: nothing to
-        // take, and the close above is the answer its peer already has. The accepted socket is
+        // take, and the close is the answer its peer already has. The accepted socket is
         // close-on-exec and non-blocking, as a dialled one is; the flag is set, not inherited,
         // since a BSD accept passes the listener's `O_NONBLOCK` on and Linux's does not.
-        if set_close_on_exec(fd).is_err()
-            || set_nonblocking(fd, true).is_err()
-            || set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).is_err()
-            || keep_alive(fd, self.keepalive).is_err()
-        {
-            return Ok(None);
-        }
+        let set = set_close_on_exec(fd).is_ok()
+            && set_nonblocking(fd, true).is_ok()
+            && set_flag(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY).is_ok()
+            && keep_alive(fd, self.keepalive).is_ok();
         // And on macOS kept from SIGPIPE as a dialled one is (`net::open_socket`), whatever the
         // listener's own setting passed on.
         #[cfg(target_os = "macos")]
-        if set_no_sigpipe(fd).is_err() {
-            return Ok(None);
+        let set = set && set_no_sigpipe(fd).is_ok();
+        if set && socket.learn_ends().is_ok() {
+            return Taken::Link;
         }
-        if socket.learn_ends().is_err() {
-            return Ok(None);
-        }
-        Ok(Some(socket))
+        *into = None;
+        Taken::Nothing
     }
 }
 
@@ -1241,7 +1239,7 @@ mod tests {
                 let _near = std_connect(to.port());
                 let mut far = None;
                 for _ in 0..200 {
-                    far = listened.accept().expect("a sound port");
+                    far = listened.accepted().expect("a sound port");
                     if far.is_some() {
                         break;
                     }
@@ -1322,7 +1320,7 @@ mod tests {
                 let _near = std_connect(listened.local().port());
                 let mut far = None;
                 for _ in 0..200 {
-                    far = listened.accept().expect("a sound port");
+                    far = listened.accepted().expect("a sound port");
                     if far.is_some() {
                         break;
                     }
@@ -1336,7 +1334,7 @@ mod tests {
                 let _near = std_connect(listened.local().port());
                 let mut far = None;
                 for _ in 0..200 {
-                    far = listened.accept().expect("a sound port");
+                    far = listened.accepted().expect("a sound port");
                     if far.is_some() {
                         break;
                     }
@@ -1935,7 +1933,7 @@ mod tests {
     /// kernel before the peer calls `accept`, but not before this thread's next instruction.
     fn accepted(listener: &PosixTcpListener) -> PosixTcpSocket {
         for _ in 0..200 {
-            if let Some(socket) = listener.accept().expect("a sound listener") {
+            if let Some(socket) = listener.accepted().expect("a sound listener") {
                 return socket;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1947,7 +1945,7 @@ mod tests {
     fn an_accept_with_no_connection_waiting_answers_at_once() {
         let (listener, _) = listening();
         for _ in 0..3 {
-            assert!(matches!(listener.accept(), Ok(None)));
+            assert!(matches!(listener.accepted(), Ok(None)));
         }
     }
 
@@ -2025,22 +2023,18 @@ mod tests {
     }
 
     /// A failed accept answers by its errno as the accept(2) groups them: every number that leaves
-    /// nothing to take is `Ok`, every one of no room is `Exhausted`, and any other, a negative
-    /// one and one past the sets' words among them, is `Unsupported`. Turned red by a number left
+    /// nothing to take is `Nothing`, every one of no room is `NoRoom`, and any other, a negative
+    /// one and one past the sets' words among them, is `Gone`. Turned red by a number left
     /// out of its set, by a set tested at the wrong bit, or by a word of the sets read past its end.
     #[test]
     fn a_failed_accept_answers_by_its_errnos_set() {
         for &e in NOTHING_TO_TAKE.iter().chain(OFF_THE_NETWORK) {
-            assert_eq!(accept_failure(e), Ok(()), "errno {e}");
+            assert_eq!(taken_by(e), Taken::Nothing, "errno {e}");
         }
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(accept_failure(libc::ENONET), Ok(()));
+        assert_eq!(taken_by(libc::ENONET), Taken::Nothing);
         for e in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM] {
-            assert_eq!(
-                accept_failure(e),
-                Err(LinkOpenError::Exhausted),
-                "errno {e}"
-            );
+            assert_eq!(taken_by(e), Taken::NoRoom, "errno {e}");
         }
         let words = c_int::try_from(ACCEPT_ERRNO_WORDS * 64).expect("a few words");
         for e in [
@@ -2052,11 +2046,7 @@ mod tests {
             words,
             c_int::MAX,
         ] {
-            assert_eq!(
-                accept_failure(e),
-                Err(LinkOpenError::Unsupported),
-                "errno {e}"
-            );
+            assert_eq!(taken_by(e), Taken::Gone, "errno {e}");
         }
         // Each errno lies in one set, so the order the sets are asked in decides nothing.
         for e in 0..words {

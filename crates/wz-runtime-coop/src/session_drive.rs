@@ -62,6 +62,9 @@ use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::text_out::{FixedText, TextOut};
 use wz_session_core::transport_refusal::LinkOpenError;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::stream_link::Taken;
 use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
 use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
 
@@ -2651,11 +2654,22 @@ pub trait LinkListener<
     /// for was 0.
     fn local(&self) -> Locator;
 
-    /// The link of the connection waiting on the port, taken without blocking: `Ok(None)` when
-    /// none waits. [`LinkOpenError::Exhausted`] when the stack had no socket or buffer for it
-    /// (the connection is closed or stays queued, as the stack's listener says, and a later call
-    /// tries again); [`LinkOpenError::Unsupported`] when the listener is broken for good.
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError>;
+    /// Take the link of the connection waiting on the port without blocking, written into `into`
+    /// when one is taken ([`Taken::Link`]); `into` is left as it was otherwise.
+    /// [`Taken::Nothing`] when none waits, [`Taken::NoRoom`] when the stack had no socket or
+    /// buffer for it (the connection is closed or stays queued, as the stack's listener says, and
+    /// a later call tries again), [`Taken::Gone`] when the listener is broken for good.
+    fn accept(&self, into: &mut Option<OpenedLink<P, N>>) -> Taken;
+
+    /// [`Self::accept`] read as one value, for a caller that holds no place of its own: the link
+    /// taken, `Ok(None)` when none waited, and the refusal otherwise ([`Taken::refused`]).
+    fn accepted(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+        let mut into = None;
+        match self.accept(&mut into).refused() {
+            None => Ok(into),
+            Some(refused) => Err(refused),
+        }
+    }
 
     /// What a thread other than the one that accepts waits on for a connection
     /// ([`LinkWaits::wait`]); `None` when the stack gives none, and then the node looks for one
@@ -2760,7 +2774,7 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind> LinkListener<P, N> for N
         match self.0 {}
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+    fn accept(&self, _: &mut Option<OpenedLink<P, N>>) -> Taken {
         match self.0 {}
     }
 }
@@ -2790,10 +2804,10 @@ where
         }
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
+    fn accept(&self, into: &mut Option<OpenedLink<P, N>>) -> Taken {
         match self {
-            Self::Stack(port) => port.accept(),
-            Self::Own(port) => port.accept(),
+            Self::Stack(port) => port.accept(into),
+            Self::Own(port) => port.accept(into),
         }
     }
 
@@ -2863,8 +2877,8 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
         (**self).local()
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
-        (**self).accept()
+    fn accept(&self, into: &mut Option<OpenedLink<P, N>>) -> Taken {
+        (**self).accept(into)
     }
 
     fn input_wait(&self) -> Option<WaitOn> {

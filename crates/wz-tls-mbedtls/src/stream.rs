@@ -671,7 +671,7 @@ mod over_memory {
     use std::time::{Duration, Instant};
     use std::vec::Vec;
     use wz_runtime_coop::session_drive::LinkProto;
-    use wz_runtime_coop::stream_link::{StreamEnds, StreamSocket};
+    use wz_runtime_coop::stream_link::{StreamEnds, StreamSocket, Taken};
 
     /// One direction of an in-memory connection, holding at most `room` bytes; every change wakes
     /// whoever waits on it.
@@ -1049,8 +1049,14 @@ mod over_memory {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447)
         }
 
-        fn accept(&self) -> Result<Option<End>, LinkOpenError> {
-            Ok(self.0.borrow_mut().take())
+        fn accept(&self, into: &mut Option<End>) -> Taken {
+            match self.0.borrow_mut().take() {
+                Some(end) => {
+                    *into = Some(end);
+                    Taken::Link
+                }
+                None => Taken::Nothing,
+            }
         }
     }
 
@@ -1104,7 +1110,7 @@ mod over_memory {
         })
         .listener(Handing(RefCell::new(Some(server_end))))
         .expect("a listener");
-        assert!(listener.accept().expect("the handshake begins").is_none());
+        assert!(listener.accepted().expect("the handshake begins").is_none());
         assert!(
             !listener.waits_for_room(),
             "CONTROL: it waits for the client's hello"
@@ -1112,10 +1118,16 @@ mod over_memory {
         to_client.room.store(0, Ordering::SeqCst);
         let mut client = handshaking(client_end, Role::Client, c"CN=wz-client");
         assert!(!client.connected().expect("the client's hello is sent"));
-        assert!(listener.accept().expect("the handshake goes on").is_none());
+        assert!(listener
+            .accepted()
+            .expect("the handshake goes on")
+            .is_none());
         assert!(listener.waits_for_room(), "its flight found no room");
         to_client.room.store(usize::MAX, Ordering::SeqCst);
-        assert!(listener.accept().expect("the handshake goes on").is_none());
+        assert!(listener
+            .accepted()
+            .expect("the handshake goes on")
+            .is_none());
         assert!(
             !listener.waits_for_room(),
             "the flight went: it waits for the client's"

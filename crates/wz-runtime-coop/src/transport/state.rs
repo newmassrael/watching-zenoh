@@ -44,8 +44,6 @@ use super::LinkCalls;
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
 use crate::dial::Begun;
-#[cfg(feature = "listen")]
-use crate::faces::Accepted;
 use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
 use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
@@ -113,11 +111,6 @@ type LinkHandle<T> =
 
 /// The session's clock over the transport of `T`.
 type LinkTime<T> = CoopTime<<T as TransportFaces>::Clock>;
-
-/// A connection taken from a port the session listens on: its link, the endpoint the port is
-/// stated for, and the port's row in the list the session listens on.
-#[cfg(feature = "listen")]
-pub type AcceptedOf<T> = (OpenedOf<T>, Option<DialEndpoint>, usize);
 
 /// What a face's row keeps of the session of a link over the transport of `T` it places itself
 /// ([`PumpPlace::session`]).
@@ -1335,36 +1328,6 @@ impl<T: TransportFaces> TransportState<T> {
             room_wait,
             held,
         })
-    }
-
-    /// The next connection that waits on the ports the session listens on, from port `*at` on,
-    /// with the endpoint its port is stated for and the port's row in the list the session listens
-    /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
-    /// for one just now is passed, and looked at again on the next step; one that is broken for
-    /// good is let go of, its row left free, and passed. A port whose open, under way
-    /// when the session listened, was refused is let go of too, and answered as the
-    /// [`TransportRefusal::Listen`] of its endpoint, which the session judges as its open judges a
-    /// port it could not listen on. `None` once every port was looked at.
-    #[cfg(feature = "listen")]
-    // Always inlined: its one caller held these values in its own frame.
-    #[inline(always)]
-    pub fn next_accepted(
-        &mut self,
-        at: &mut usize,
-    ) -> Option<Result<AcceptedOf<T>, TransportRefusal>> {
-        while let Some(accepted) = self.links.accept_at(*at) {
-            match accepted {
-                Accepted::Link(opened, endpoint, row) => return Some(Ok((opened, endpoint, row))),
-                Accepted::Idle | Accepted::Broken => *at = at.saturating_add(1),
-                Accepted::Refused(row, why) => {
-                    return Some(Err(TransportRefusal::Listen(EndpointRefusal::new(
-                        EndpointAt::Listen(row),
-                        Refusal::Link(why),
-                    ))))
-                }
-            }
-        }
-        None
     }
 
     /// Whether a group took a datagram its next step reads (`group`): it is stepped again at

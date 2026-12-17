@@ -35,7 +35,7 @@ use crate::session_drive::{
     LinkListener, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial, PortOpen, SessionLinks,
     SessionWake, SharedPump, WaitOn, LOOK_US,
 };
-use crate::stream_link::DialPeer;
+use crate::stream_link::{DialPeer, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's;
@@ -547,8 +547,8 @@ where
         on_side!(EitherListener, self, listener => listener.local())
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<P, N>>, LinkOpenError> {
-        on_side!(EitherListener, self, listener => listener.accept())
+    fn accept(&self, into: &mut Option<OpenedLink<P, N>>) -> Taken {
+        on_side!(EitherListener, self, listener => listener.accept(into))
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -1379,8 +1379,12 @@ mod tests {
         fn local(&self) -> Locator {
             self.0
         }
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
-            Ok(self.1.replace(false).then(|| made(RIGHT)))
+        fn accept(&self, into: &mut Option<OpenedLink<OwnedHeapLink>>) -> Taken {
+            if !self.1.replace(false) {
+                return Taken::Nothing;
+            }
+            *into = Some(made(RIGHT));
+            Taken::Link
         }
     }
 
@@ -1630,11 +1634,11 @@ mod tests {
         assert_eq!(listener.local(), at);
         assert!(listener.input_wait().is_none());
         let taken = listener
-            .accept()
+            .accepted()
             .expect("the listener is whole")
             .expect("one connection waits");
         assert!(!taken.pump().holds_input(), "the second stack's link");
-        assert!(matches!(listener.accept(), Ok(None)));
+        assert!(matches!(listener.accepted(), Ok(None)));
         assert!(matches!(
             left().open_listener(at),
             Err(LinkOpenError::Unsupported)
