@@ -999,7 +999,7 @@ impl wz_session_core::link::BoxedLinkDriver for GroupWriteDriver {
 ///
 /// The lanes are shaped from the group's `TxQueueConf`, per priority in units of the group
 /// batch, one lane when the group runs no QoS. A receiver re-seeds its expected SN from every
-/// JOIN (`MulticastDispatcher::ingest_join_qos`, as zenoh-pico does), and a JOIN written on the
+/// JOIN (`MulticastDispatcher::meet_join`, as zenoh-pico does), and a JOIN written on the
 /// Control lane would pass data still queued behind it; had it advertised numbers past that data,
 /// the receiver would drop it as stale when it came. So the JOIN reads the numbers the transmit
 /// state handed the lanes and fences the lanes in the same call (`GroupTx::advertise`): every

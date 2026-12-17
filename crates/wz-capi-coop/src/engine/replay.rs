@@ -2297,7 +2297,7 @@ const TOLD_TOKENS: u8 = 4;
 
 /// An Interest whose answer stopped where its face had no room, a linked peer's or a group
 /// member's, kept past the frame it came in, its key copied, with how far its answer went: what
-/// a link's records owe (`OwedAnswers::head`), or a group's join (`group::GroupJoinPart`). One
+/// a link's records owe (`OwedAnswers::head`), or a group's row (`group::RowCells`). One
 /// a face at most: the Interests a link reads after it are kept owed in the rows of its peer's
 /// side until it is written (`OwedAnswers`), and a group answers another member's Interest with
 /// nothing while it is owed.

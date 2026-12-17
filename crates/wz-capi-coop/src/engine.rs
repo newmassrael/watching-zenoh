@@ -404,10 +404,6 @@ pub(crate) const fn watcher_row_bytes<Abi: EngineCallbacks>() -> usize {
 mod state_places;
 #[cfg(wz_face_spans)]
 pub(crate) use registry::set_peer_bytes;
-#[cfg(all(feature = "group", wz_face_spans))]
-use registry::FacePeerRows;
-#[cfg(all(feature = "group", wz_face_spans))]
-pub(crate) use registry::FACE_PEER_ROW_BYTES;
 // The face table's trait: how a dispatch, a get's legs and a link's tables reach each face's row.
 use registry::FaceSets;
 use registry::{App, AppHold, Dispatch, FaceId, FaceTable, HeldFace, Peers, DIAL_FACE};
@@ -8640,6 +8636,15 @@ fn group_at<'g, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
     groups.group(group_key_at(faces, groups, at)?)
 }
 
+/// The key a walk of the groups' members names the member in row `row` of the member table of
+/// the group whose face lies at place `at` by: the place, then the row, so the keys run in the
+/// order of both.
+#[cfg(feature = "group")]
+fn member_key(at: usize, row: usize) -> u64 {
+    // A place and a row each fit 32 bits: the table holds far fewer of either.
+    ((at as u64) << 32) | (row as u64 & u64::from(u32::MAX))
+}
+
 /// [`group_at`], to change the group (`group`).
 #[cfg(feature = "group")]
 #[inline(never)]
@@ -12091,7 +12096,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let _ = now_us;
         self.lose_link(id);
         // Each member went with the group's session, as a member's that left alone does.
-        self.faces.peers_went(at, &self.watchers);
+        #[cfg(feature = "connectivity")]
+        if let Some(group) = group_at(&self.faces, &self.engine.groups, at) {
+            group.members_went(&self.watchers);
+        }
         if outcome.warrants_rejoin() {
             return;
         }
@@ -24740,24 +24748,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.node_clock.view().clock_stamp()
     }
 
-    /// A member's key is the order it came in among every face's peers (`PeerId::arrival`), which
-    /// names it while it stands and no member after it goes: a walk reads each member that stands
-    /// throughout it once, whatever goes meanwhile.
+    /// A member's key is its group's face's place and its row of the group's member table, which
+    /// names it while it stands: a walk reads each member that stands throughout it once,
+    /// whatever comes or goes meanwhile, in the order of the places and of the rows.
     #[cfg(feature = "group")]
     #[inline(never)]
     pub(crate) fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
         let core = self.live()?;
-        let faces = &core.0.faces;
         // One walk that keeps the least key it met: a minimum taken of an iterator reads its first
-        // item apart from the rest, and so laid the search of a group's peers out twice.
+        // item apart from the rest, and so laid the search of a group's members out twice.
         let mut least: Option<(u64, SessionZid)> = None;
-        for (at, _) in core.0.engine.groups.placed() {
-            let Some((id, facts)) = faces.peer_from(at, from) else {
+        for (at, group) in core.0.engine.groups.placed() {
+            let Some((key, zid)) = group
+                .members()
+                .map(|(row, facts)| (member_key(at, row), facts.zid))
+                .find(|(key, _)| *key >= from)
+            else {
                 continue;
             };
-            let key = id.arrival();
             if least.is_none_or(|(held, _)| key < held) {
-                least = Some((key, facts.zid));
+                least = Some((key, zid));
             }
         }
         least

@@ -827,12 +827,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let faces = &held.0.faces;
             for (at, _) in self.direct.group_rows() {
-                routers.extend(
-                    faces
-                        .peers_of(at)
-                        .filter(|(_, facts)| facts.whatami == wz_session_core::WhatAmI::Router)
-                        .map(|(_, facts)| facts.zid.as_slice().to_vec()),
-                );
+                if let Some(group) = super::group_at(faces, &held.0.engine.groups, at) {
+                    routers.extend(
+                        group
+                            .members()
+                            .filter(|(_, facts)| facts.whatami == wz_session_core::WhatAmI::Router)
+                            .map(|(_, facts)| facts.zid.as_slice().to_vec()),
+                    );
+                }
                 if let Some(place) = faces.get(at) {
                     subs.extend(
                         place

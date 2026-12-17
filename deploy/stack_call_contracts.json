@@ -129,9 +129,9 @@
     },
     {
       "id": "layout-past-sink",
-      "where": {"file": "lent_layout.rs", "anchor": "sink.write_bytes(value)"},
-      "callees": "^(?!<wz_session_core::lent_layout::Layout as ).*SceSink>::write_bytes$",
-      "why": "a layout in turn writes each store to the codec sink it was made over (`Layout::past_into_sink`): the transmit sink of a buffer that hands out no window (`store_tx`, a `TxSink` whose writes are the rules of `tx_buf.rs`), or the sink a caller hands a writer's `encode`. The function is linked only where a layout in turn is made, which is where such a sink's table is. The sink is a `dyn SceSink<Error = CodecError>` (`Layout::in_turn`), and a layout is a sink whose error is `Infallible` (`impl SceSink for Layout`), so no layout is ever the sink of another: its `write_bytes`, whose address the image holds since the generated writers take their sink as `dyn` (rule cold-put-slice), is left out of the callees, where it drew a cycle `Layout::bytes`, `past_into_sink`, `write_bytes` that no execution takes"
+      "where": {"file": "lent_layout.rs", "anchor": "sink.put(value)"},
+      "callees": "lent_layout::InTurnSink>::put$",
+      "why": "a layout in turn writes each store to the codec sink it was made over (`Layout::past_into_sink`): the transmit sink of a buffer that hands out no window (`store_tx`, a `TxSink` whose writes are the rules of `tx_buf.rs`), or the sink a caller hands a writer's `encode`. The function is linked only where a layout in turn is made, which is where such a sink's table is. The sink is a `dyn InTurnSink` (`Layout::in_turn`), whose one method `put` is the sink's `write_bytes` for every codec sink whose error is `CodecError`; a layout's error is `Infallible` (`impl SceSink for Layout`), so a layout is no `InTurnSink` and never the sink of another, and the cycle `Layout::bytes`, `past_into_sink`, `write_bytes` cannot be drawn"
     },
     {
       "id": "cold-put-u8",
@@ -154,8 +154,8 @@
     {
       "id": "store-tx-lay",
       "where": {"file": "lent_layout.rs", "anchor": "lay(&mut "},
-      "callees": "(lent_request::RequestWriter>::encode_tx|lent_response::ResponseWriter>::encode_tx|lent_control::(InterestOf|ResponseFinalOf) as [a-z_:]+::WireWrite>::write_wire|lent_push::store_push)::\\{closure#\\d+\\}$",
-      "why": "the one store of a laid-out message (`lent_layout::store_tx`) runs the layout it is handed (a `&dyn Fn(&mut Layout)`) into the room of a slot, into a count and then a window, or in turn into a sink: the closure of the writer that sends, each of which calls its message's one layout (`RequestWriter::encode_tx`, `ResponseWriter::encode_tx`, the `write_wire` of `InterestOf` and of `ResponseFinalOf`, and `lent_push::store_push`, the callers of `store_tx` outside its tests). The layout's own calls by register are layout-overflow's and layout-past-sink's, ahead of this rule"
+      "callees": "((lent_request::RequestWriter>::encode_tx|lent_response::ResponseWriter>::encode_tx|lent_control::(InterestOf|ResponseFinalOf) as [a-z_:]+::WireWrite>::write_wire|lent_push::store_push|handshake_encode::(write_init|encode_open_head_into|encode_open_bound_into|write_close)|frame_encode::write_fragment_head)|handshake_encode::(encode_open_into|encode_held_chain_into)::\\{closure#\\d+\\})::\\{closure#\\d+\\}$",
+      "why": "the one store of a laid-out message (`lent_layout::store_tx`) runs the layout it is handed (a `&dyn Fn(&mut Layout)`) into the room of a slot, into a count and then a window, or in turn into a sink: the closure of the writer that sends, each of which calls its message's one layout (`RequestWriter::encode_tx`, `ResponseWriter::encode_tx`, the `write_wire` of `InterestOf` and of `ResponseFinalOf`, and `lent_push::store_push`, the Init, the Open, its head, held chain and bound, and the Close of `handshake_encode` (the Open's and the held chain's inside the closure `with_parts` is handed), and the fragment head of `frame_encode`: the callers of `store_tx` outside its tests). The layout's own calls by register are layout-overflow's and layout-past-sink's, ahead of this rule"
     },
     {
       "id": "canon-read",

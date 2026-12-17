@@ -730,11 +730,11 @@ impl<
     }
 
     // A stream's wait is its service's whatever its session has due.
-    fn service_within(&self, max_wait_ms: u64) {
+    fn service_within(&self, max_wait_us: u64) {
         match self {
-            LinkBody::Datagram(flow) => flow.service_within(max_wait_ms),
+            LinkBody::Datagram(flow) => flow.service_within(max_wait_us),
             LinkBody::Stream(flow) => flow.service(),
-            LinkBody::Added(link) => link.service_within(max_wait_ms),
+            LinkBody::Added(link) => link.service_within(max_wait_us),
         }
     }
 
