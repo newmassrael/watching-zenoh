@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every landing derives the state machines feature model (bx action sce-model-write after wz-config-write), so a lane tip is no longer refused for a stale model and the model merges by keeping main.
+'''
+changes = '''
+bx.toml [actions.sce-model-write] and [land].derive; .gitattributes merge=wz-derived for sources/features/wz-session-core.scxml; scripts/lib/land_preflight.py drops TipGate model; derive_outputs_gate selftest; docs/design/merge-conflict-structure.md.
+'''
+verification = '''
+bx --action sce-model-write --learn: looked at 296 files, inputs cover all of them, exit 0; sce_feature_model --selftest/--check, derive_outputs_gate, derived_merge, land_preflight --selftest pass.
+'''
+carry = '''
+Coordinator drops its own sce_feature_model --write step after this lands; 200 recent merges are re-measured.
+'''
