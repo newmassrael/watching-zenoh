@@ -3181,7 +3181,7 @@ mod arena_key_tests {
 
     /// A session that listens on a port of the loopback, opened as a program opens one, and the
     /// engine it runs on.
-    fn listening() -> (z_owned_session_t, crate::session::EngineHold) {
+    pub(super) fn listening() -> (z_owned_session_t, crate::session::EngineHold) {
         let session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
         let handle = unsafe { session_handle(z_session_loan(&session)) };
@@ -3190,7 +3190,7 @@ mod arena_key_tests {
     }
 
     /// Close and let go of a session [`listening`] opened.
-    fn close(mut session: z_owned_session_t) {
+    pub(super) fn close(mut session: z_owned_session_t) {
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
@@ -3224,10 +3224,10 @@ mod arena_key_tests {
     /// table of declared keys. Either way the store is bounded, refuses the one past its bound and
     /// gives a place back with its last holder.
     #[cfg(not(feature = "tables-on-use"))]
-    type Place = HeldKey;
+    pub(super) type Place = HeldKey;
     /// See the form whose tables are laid out at the open.
     #[cfg(feature = "tables-on-use")]
-    type Place = DeclaredKeyexpr;
+    pub(super) type Place = DeclaredKeyexpr;
 
     /// A place of the store for `text`, or `None` where the store is at its bound, which is the one
     /// refusal a fill meets.
@@ -3284,7 +3284,11 @@ mod arena_key_tests {
     /// keys, until no key at all has room; then give back the `room` places of `len` bytes taken
     /// last. The store is left with the room of `room` such keys and none for any other: a key no
     /// longer than `len` takes one of those places or is refused.
-    fn fill_leaving(engine: &crate::session::EngineHold, len: usize, room: usize) -> Vec<Place> {
+    pub(super) fn fill_leaving(
+        engine: &crate::session::EngineHold,
+        len: usize,
+        room: usize,
+    ) -> Vec<Place> {
         let mut held = fill_with(engine, len);
         assert!(
             held.len() >= room,
@@ -3299,14 +3303,14 @@ mod arena_key_tests {
     }
 
     /// Give back every place [`fill_leaving`] took.
-    fn give_back(engine: &crate::session::EngineHold, held: Vec<Place>) {
+    pub(super) fn give_back(engine: &crate::session::EngineHold, held: Vec<Place>) {
         for place in held {
             give(engine, place);
         }
     }
 
     /// Whether the session's key store has room for one more key of `len` bytes, asked and let go.
-    fn room_for(engine: &crate::session::EngineHold, len: usize) -> bool {
+    pub(super) fn room_for(engine: &crate::session::EngineHold, len: usize) -> bool {
         match take(engine, &"k".repeat(len)) {
             Some(place) => {
                 give(engine, place);
@@ -3821,60 +3825,6 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// The invariant a key covered whole reads its text by: a row whose count holds a hold is
-    /// neither removed nor taken again. A copy reads its text while another thread undeclares the
-    /// key it was copied from and declares keys of the same length into the room a removed row
-    /// would give back; the copy's text never changes, no such declaration finds room, and the
-    /// row's count is the copy's alone after. Turned red by a row removed while a copy's hold
-    /// counts it: another key's bytes read through the copy, or a declaration taking the place.
-    #[cfg(feature = "multi-thread")]
-    #[test]
-    fn a_copys_text_stands_while_another_thread_lets_its_original_go() {
-        use wz_session_core::session_tables::KeyexprCount;
-
-        /// What the other thread is handed: the key it lets go of and the engine it declares on.
-        struct Handed(DeclaredKeyexpr, crate::session::EngineHold);
-        // SAFETY: the key's hold is given back at its row's atomic count or under the session's
-        // lock, and its text under that lock; the engine is shared by its own count.
-        unsafe impl Send for Handed {}
-
-        let (session, engine) = listening();
-        let text = "demo/thr/aa";
-        let held = fill_leaving(&engine, text.len(), 1);
-        let key = DeclaredKeyexpr::declare(&engine, text, None).expect("the last place");
-        let copy = key.share().expect("a copy");
-        // SAFETY: the copy holds the row until it is dropped below, after the last read.
-        let count = unsafe { &*(copy.row_address() as *const KeyexprCount) };
-        let handed = Handed(key, engine.clone());
-        let other = std::thread::spawn(move || {
-            let Handed(key, engine) = handed;
-            drop(key);
-            let mut taken = 0_usize;
-            for round in 0..64 {
-                let next = format!("demo/thr/{round:02}");
-                if let Ok(declared) = DeclaredKeyexpr::declare(&engine, &next, None) {
-                    taken += 1;
-                    drop(declared);
-                }
-            }
-            taken
-        });
-        while !other.is_finished() {
-            assert_eq!(copy.literal(), text, "the copy's text stands");
-        }
-        let taken = other.join().expect("the other thread ends");
-        assert_eq!(copy.literal(), text);
-        assert_eq!(taken, 0, "no place came back while the copy held the row");
-        assert_eq!(count.holds(), 1, "the copy's hold alone counts the row");
-        drop(copy);
-        assert!(
-            room_for(&engine, text.len()),
-            "the last holder gave the place back"
-        );
-        give_back(&engine, held);
-        close(session);
-    }
-
     /// A publisher's request declares its whole key, whose one hold the record of its write filter
     /// takes over: one hold while the filter stands, the record's, and the declaration goes with
     /// the filter. A caller's declaration of the whole key is named, not declared again, and the
@@ -4050,6 +4000,68 @@ mod arena_key_tests {
             DeclaredKeyexpr::of_text(text_for(Some(&engine), "demo/b").expect("a copy of its own"));
         assert!(!copy.is_session());
         assert_eq!(held.share().expect("a share").literal(), "demo/a");
+        close(session);
+    }
+}
+
+// The one test of a key's hold across threads, apart from the unit tests above: a thread of the
+// host is its subject (docs/deterministic-tests/system-layer.tsv).
+#[cfg(all(test, feature = "peer", feature = "multi-thread"))]
+#[cfg(feature = "link-tcp")]
+mod arena_key_thread_tests {
+    use super::arena_key_tests::{close, fill_leaving, give_back, listening, room_for};
+    use super::DeclaredKeyexpr;
+
+    /// The invariant a key covered whole reads its text by: a row whose count holds a hold is
+    /// neither removed nor taken again. A copy reads its text while another thread undeclares the
+    /// key it was copied from and declares keys of the same length into the room a removed row
+    /// would give back; the copy's text never changes, no such declaration finds room, and the
+    /// row's count is the copy's alone after. Turned red by a row removed while a copy's hold
+    /// counts it: another key's bytes read through the copy, or a declaration taking the place.
+    #[test]
+    fn a_copys_text_stands_while_another_thread_lets_its_original_go() {
+        use wz_session_core::session_tables::KeyexprCount;
+
+        /// What the other thread is handed: the key it lets go of and the engine it declares on.
+        struct Handed(DeclaredKeyexpr, crate::session::EngineHold);
+        // SAFETY: the key's hold is given back at its row's atomic count or under the session's
+        // lock, and its text under that lock; the engine is shared by its own count.
+        unsafe impl Send for Handed {}
+
+        let (session, engine) = listening();
+        let text = "demo/thr/aa";
+        let held = fill_leaving(&engine, text.len(), 1);
+        let key = DeclaredKeyexpr::declare(&engine, text, None).expect("the last place");
+        let copy = key.share().expect("a copy");
+        // SAFETY: the copy holds the row until it is dropped below, after the last read.
+        let count = unsafe { &*(copy.row_address() as *const KeyexprCount) };
+        let handed = Handed(key, engine.clone());
+        let other = std::thread::spawn(move || {
+            let Handed(key, engine) = handed;
+            drop(key);
+            let mut taken = 0_usize;
+            for round in 0..64 {
+                let next = format!("demo/thr/{round:02}");
+                if let Ok(declared) = DeclaredKeyexpr::declare(&engine, &next, None) {
+                    taken += 1;
+                    drop(declared);
+                }
+            }
+            taken
+        });
+        while !other.is_finished() {
+            assert_eq!(copy.literal(), text, "the copy's text stands");
+        }
+        let taken = other.join().expect("the other thread ends");
+        assert_eq!(copy.literal(), text);
+        assert_eq!(taken, 0, "no place came back while the copy held the row");
+        assert_eq!(count.holds(), 1, "the copy's hold alone counts the row");
+        drop(copy);
+        assert!(
+            room_for(&engine, text.len()),
+            "the last holder gave the place back"
+        );
+        give_back(&engine, held);
         close(session);
     }
 }
