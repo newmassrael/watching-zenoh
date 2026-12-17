@@ -15026,3 +15026,23 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         "an entity that does not send to its own session counts none of it"
     );
 }
+
+/// A complete queryable whose key is held as the program declared it, not in canon form, answers
+/// a complete query on what its canon form includes: the three keys whose inclusion the matcher
+/// reads apart from their form's. Turned red by `includes` reading the text as held.
+#[cfg(all(
+    feature = "keyexpr-wildcard-single",
+    feature = "keyexpr-wildcard-double",
+    feature = "keyexpr-dollar-star",
+    feature = "keyexpr-includes"
+))]
+#[test]
+fn a_complete_queryable_held_as_given_answers_what_its_canon_form_includes() {
+    for (held, asked) in [("**/*", "a/**"), ("a/$*", "a/*"), ("a/$*/b", "a/*/b")] {
+        assert!(answers(held, true, asked, true), "{held} answers {asked}");
+        assert!(
+            !answers(held, false, asked, true),
+            "{held}: only a complete one counts"
+        );
+    }
+}

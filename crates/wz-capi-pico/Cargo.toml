@@ -456,7 +456,7 @@ session-memory = ["unstable-api", "wz-capi-coop?/memory-rows"]
 # the row. wz's own, which zenoh-pico has not, so off as the reference build is. The session's is the
 # engine's (`wz-capi-coop/commit-rows`), where its tables are placed at the open; memory a program
 # provides is laid whole.
-commit-rows = ["wz-capi-coop?/commit-rows", "wz-session-core/commit-rows"]
+commit-rows = ["wz-capi-coop?/commit-rows", "wz-session-core/commit-rows", "wz-heap/commit-rows"]
 # `panic-report-formatted`: the report the library's panic handler on a host writes before it ends
 # the process (`wz-cdylib-runtime`, `panicked`) carries the panic's message formatted with its
 # arguments by `core::fmt`, for a debug build. Off, a debug build's report is the place the panic
@@ -2362,6 +2362,8 @@ wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-fe
 # `original-zenoh-pico` in every build: a session of this ABI opens at zenoh-pico's own value of
 # each policy the build states nothing of, a build that keeps only its defaults included.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "process-runtime", "original-zenoh-pico"] }
+# The tables of chunks the process pools lay, and the late commits of their pages (`commit-rows`).
+wz-heap = { path = "../wz-heap", default-features = false }
 # The wire vocabulary the ABI layer exports over: the encoding id table and the VLE codec of the
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).

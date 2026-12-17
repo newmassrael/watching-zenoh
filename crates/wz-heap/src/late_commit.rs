@@ -141,9 +141,6 @@ pub struct LateRows {
     end: u32,
 }
 
-// SAFETY: an `Option` of a `NonNull`, whose none is null, and two `u32`s.
-unsafe impl crate::bounded::ZeroEmpty for LateRows {}
-
 impl LateRows {
     /// A column committed whole.
     pub const WHOLE: Self = Self {
@@ -287,27 +284,30 @@ impl OpenCommit {
 
 /// A memory of a test's that commits as a door does, and says in what order: each commit it was
 /// asked, as the first page and the pages from the block's start, and the one it refuses.
-#[cfg(test)]
-pub(crate) mod recorded {
+#[cfg(any(test, feature = "test-doors"))]
+pub mod recorded {
     use super::*;
     use std::cell::RefCell;
     use std::vec::Vec;
 
     /// What the door was asked on this thread, and the call it refuses, counted from zero.
     #[derive(Default)]
-    pub(crate) struct Asked {
-        pub(crate) base: usize,
-        pub(crate) commits: Vec<(usize, usize)>,
-        pub(crate) refuse: Option<usize>,
+    pub struct Asked {
+        /// The first byte of the block the door commits.
+        pub base: usize,
+        /// Each commit asked, as its first byte from the block's start and its bytes.
+        pub commits: Vec<(usize, usize)>,
+        /// The call the door refuses, counted from zero.
+        pub refuse: Option<usize>,
         calls: usize,
     }
 
     std::thread_local! {
-        pub(crate) static ASKED: RefCell<Asked> = RefCell::default();
+        pub static ASKED: RefCell<Asked> = RefCell::default();
     }
 
     /// Start over for a block at `base`.
-    pub(crate) fn start(base: NonNull<u8>) {
+    pub fn start(base: NonNull<u8>) {
         ASKED.with_borrow_mut(|asked| {
             *asked = Asked {
                 base: base.as_ptr() as usize,
@@ -317,17 +317,20 @@ pub(crate) mod recorded {
     }
 
     /// Refuse the call after `more` more, or none.
-    pub(crate) fn refuse_after(more: Option<usize>) {
+    pub fn refuse_after(more: Option<usize>) {
         ASKED.with_borrow_mut(|asked| asked.refuse = more.map(|more| asked.calls + more));
     }
 
     /// What was committed since the last reading, in order: each call's first byte and its bytes.
-    pub(crate) fn taken() -> Vec<(usize, usize)> {
+    pub fn taken() -> Vec<(usize, usize)> {
         ASKED.with_borrow_mut(|asked| core::mem::take(&mut asked.commits))
     }
 
     /// The door.
-    pub(crate) unsafe fn door(at: NonNull<u8>, bytes: usize) -> bool {
+    ///
+    /// # Safety
+    /// As [`CommitDoor`]'s: `at` lies in the block [`start`] was handed last.
+    pub unsafe fn door(at: NonNull<u8>, bytes: usize) -> bool {
         ASKED.with_borrow_mut(|asked| {
             let call = asked.calls;
             asked.calls += 1;
@@ -342,10 +345,11 @@ pub(crate) mod recorded {
     }
 
     /// A zeroed block of whole pages on a page, given back when dropped.
-    pub(crate) struct Block(pub(crate) NonNull<u8>, std::alloc::Layout);
+    pub struct Block(pub NonNull<u8>, std::alloc::Layout);
 
     impl Block {
-        pub(crate) fn of(pages: usize) -> Self {
+        /// A block of `pages` pages, which the door commits from here on.
+        pub fn of(pages: usize) -> Self {
             let layout = std::alloc::Layout::from_size_align(pages * PAGE, PAGE).expect("a layout");
             // SAFETY: a layout of some bytes.
             let base = unsafe { std::alloc::alloc_zeroed(layout) };

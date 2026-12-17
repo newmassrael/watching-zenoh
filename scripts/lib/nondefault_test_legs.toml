@@ -2999,6 +2999,12 @@
 "wz-capi-coop:tests::redial_heap:::277e4e1f" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::277e4e1f host-pages" = ""
 
+# A face's loss told to its watchers with nothing of the heap taken, and a lost link dialled again
+# with nothing taken (`tests::redial_heap::`, `connectivity`): the build that watches its faces,
+# which the host-pages and link-settings rows do not compile those tests in.
+"wz-capi-coop:tests::redial_heap:::53dc657c" = "wz-capi-coop|hook|tests::redial_heap::|"
+"wz-capi-coop:tests::redial_heap:::53dc657c connectivity" = ""
+
 # What a link states apart from the session's (`link-settings`): an origin past the session's
 # ring is refused at the open, before anything is dialled (`tests::redial_heap::`).
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
@@ -5242,6 +5248,12 @@
 "wz-capi-pico:link_facts::world_tests:::d1afda0c time-base" = ""
 "wz-capi-pico:link_peer:::59875b29" = "wz-capi-pico|hook|link_peer::|"
 "wz-capi-pico:link_peer:::59875b29 link-peer" = ""
+
+# The link a face reports where the build carries wz's own `dtls/` link: pico has no link of that
+# kind, so it keeps the registry's answers (`connectivity`, which compiles `link_properties`).
+"wz-capi-pico:link_properties:::6eaadac3" = "wz-capi-pico|hook|link_properties::|"
+"wz-capi-pico:link_properties:::6eaadac3 connectivity" = ""
+"wz-capi-pico:link_properties:::6eaadac3 link-dtls" = ""
 "wz-capi-pico:link_reads:::381637ad" = "wz-capi-pico|hook|link_reads::|"
 "wz-capi-pico:link_reads:::381637ad keyexpr-on-links" = ""
 "wz-capi-pico:link_reads:::381637ad link-set-reads" = ""

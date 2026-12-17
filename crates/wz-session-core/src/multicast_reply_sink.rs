@@ -21,27 +21,19 @@
 //! Folding the impls here removes both: the two profiles now contribute only a
 //! [`MulticastReplyEnqueue`] backing.
 
-#[cfg(any(
-    feature = "codec-response",
-    feature = "liveliness-token",
-    feature = "declare-subscriber"
-))]
+#[cfg(feature = "codec-response")]
 use alloc::boxed::Box;
 
 #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
 use crate::multicast_tx::DeclarationReply;
-#[cfg(any(
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "liveliness-token",
-    feature = "declare-subscriber"
-))]
+#[cfg(feature = "codec-response")]
 use crate::network_message::NetworkMessage;
 use crate::owned_send::OwnedSend;
 
 /// A reply a group's sink hands its backing, lent for the call: each kind as what its writer is
-/// made from. A backing that queues owned messages queues [`Self::owned`]; one that encodes its
-/// replies where they wait writes `Self::encoded`, and builds no owned record of it. The kinds
+/// made from. A backing that sends each where it is written writes `Self::encoded`; one that
+/// keeps its replies until its loop sends them queues `Self::written`. Neither builds an owned
+/// record of it. The kinds
 /// a build carries are this crate's features, read here and in no crate that backs the trait.
 #[derive(Clone, Copy)]
 pub enum MulticastReply<'a> {
@@ -84,55 +76,109 @@ pub enum MulticastReply<'a> {
 }
 
 impl MulticastReply<'_> {
-    /// The owned message a backing that queues owned messages queues for the reply: `None` for
-    /// one the wire cannot carry (a reply its writer refuses, a keyexpr past the protocol's bound).
-    // Inlined where the sink names the kind, so a build compiles the builder of each kind it hands
-    // and no other, as a method of each kind would.
+    /// The reply written once where it lies by the writer of its kind, as the send a backing that
+    /// keeps its replies until its loop sends them queues (`OwnedSend::written`): no owned record
+    /// of it is built. `None` for one the wire cannot carry (a reply its writer refuses, a keyexpr
+    /// past the protocol's bound).
+    // Inlined where the sink names the kind, as `Self::encoded` is. Every kind of reply is a
+    // message the build sends, so a build that sends none has no reply to write.
     #[inline(always)]
-    pub fn owned(self) -> Option<OwnedSend> {
+    pub fn written(self) -> Option<OwnedSend> {
+        #[cfg(wz_data_send)]
+        {
+            self.encoded(OwnedSend::written).and_then(Result::ok)
+        }
+        #[cfg(not(wz_data_send))]
+        match self {
+            Self::Unbuilt(never, _) => match never {},
+        }
+    }
+
+    /// `f` handed the facts the egress rules of a governed group judge the reply by, read as a
+    /// link's gate of replies reads its own: an answer to an interest off the arguments of its
+    /// writer, its key the literal it names, as the reply carries it; a queryable's reply off the
+    /// owned record its parts build, as a link whose replies are judged builds one
+    /// (`SessionLinkActions::dispatch_reply_parts`); the final of a query's replies as the bare
+    /// kind it is. `None` for a queryable's reply whose own bytes cannot be written, with `f` not
+    /// called.
+    #[cfg(all(wz_egress_gate, feature = "codec-push"))]
+    pub fn judged<R>(self, f: impl FnOnce(&crate::judged::JudgedFacts<'_>) -> R) -> Option<R> {
+        #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+        use crate::judged::DeclareArm;
+        #[cfg(any(
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "liveliness-token",
+            feature = "declare-subscriber"
+        ))]
+        use crate::judged::JudgedFacts;
+        /// The facts of an answer to an interest of `arm`, naming `keyexpr` literal where it
+        /// names one.
+        #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+        fn answer(arm: DeclareArm, undeclare: bool, keyexpr: Option<&str>) -> JudgedFacts<'_> {
+            JudgedFacts::of_sent(
+                crate::judged::JudgedKind::Declare { arm, undeclare },
+                keyexpr.map(|suffix| crate::judged::JudgedKey::Wire {
+                    id: 0,
+                    suffix: Some(suffix),
+                    senders: true,
+                }),
+                true,
+            )
+        }
         match self {
             #[cfg(feature = "codec-response")]
-            Self::Parts(parts) => crate::query::QueryReply::from_parts(&parts)
-                .into_response()
-                .ok()
-                .map(|response| OwnedSend::reliable(NetworkMessage::Response(Box::new(response)))),
-            #[cfg(feature = "liveliness-token")]
-            Self::Token {
-                token_id,
-                keyexpr,
-                interest_id,
-                ..
-            } => crate::declare::local_token::build_token_reply(token_id, keyexpr, interest_id)
-                .and_then(|reply| {
-                    reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
-                })
-                .ok()
-                .map(|declare| OwnedSend::reliable(NetworkMessage::Declare(Box::new(declare)))),
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::Declaration(reply, form) => reply
-                .owned(form)
-                .map(|declare| OwnedSend::reliable(NetworkMessage::Declare(Box::new(declare)))),
-            #[cfg(feature = "codec-response-final")]
-            Self::ResponseFinal { request_id, qos } => {
-                Some(OwnedSend::reliable(NetworkMessage::ResponseFinal(
-                    crate::response_final_build::build_response_final(request_id, qos),
-                )))
+            Self::Parts(parts) => {
+                let response = crate::query::QueryReply::from_parts(&parts)
+                    .into_response()
+                    .ok()?;
+                Some(f(&JudgedFacts::of_response(&response, true)))
             }
+            #[cfg(feature = "liveliness-token")]
+            Self::Token { keyexpr, .. } => {
+                Some(f(&answer(DeclareArm::Token, false, Some(keyexpr))))
+            }
+            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+            Self::Declaration(reply, _) => Some(f(&match reply {
+                DeclarationReply::Final { .. } => answer(DeclareArm::Final, false, None),
+                #[cfg(feature = "declare-subscriber")]
+                DeclarationReply::Subscriber { keyexpr, .. } => {
+                    answer(DeclareArm::Subscriber, false, Some(keyexpr))
+                }
+                #[cfg(feature = "declare-queryable")]
+                DeclarationReply::Queryable { keyexpr, .. } => {
+                    answer(DeclareArm::Queryable, false, Some(keyexpr))
+                }
+                #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+                DeclarationReply::UndeclareSubscriber { .. } => {
+                    answer(DeclareArm::Subscriber, true, None)
+                }
+                DeclarationReply::Keyexpr { .. } => answer(DeclareArm::Keyexpr, false, None),
+            })),
+            #[cfg(feature = "codec-response-final")]
+            Self::ResponseFinal { .. } => Some(f(&JudgedFacts::of_sent(
+                crate::judged::JudgedKind::ResponseFinal,
+                None,
+                true,
+            ))),
             #[cfg(not(any(
                 feature = "codec-response",
                 feature = "liveliness-token",
                 feature = "declare-subscriber"
             )))]
-            Self::Unbuilt(never, _) => match never {},
+            Self::Unbuilt(never, _) => {
+                let _ = f;
+                match never {}
+            }
         }
     }
 
     /// `f` handed the reply as a message lent for the call, written from where it lies by the
-    /// writer of its kind and framed as its owned item is: `None` where that writer refuses it,
-    /// with `f` not called.
+    /// writer of its kind and framed as a message of its kind is: `None` where that writer refuses
+    /// it, with `f` not called.
     // Inlined where the sink names the kind, so a build compiles the writer of each kind it hands
-    // and no other: the owned record's writers are reached only where an owned record is handed.
-    #[cfg(feature = "codec-push")]
+    // and no other.
+    #[cfg(wz_data_send)]
     #[inline(always)]
     pub fn encoded<R>(
         self,
@@ -187,9 +233,10 @@ pub trait MulticastReplyEnqueue {
     /// Enqueue one outbound reply, owned, for the loop to frame + multicast.
     fn enqueue(&self, send: OwnedSend);
 
-    /// Enqueue `reply`, lent for the call: a backing that queues owned messages queues its owned
-    /// message ([`MulticastReply::owned`]), one that encodes its replies where they wait writes it
-    /// from where it lies (`MulticastReply::encoded`). No default: a backing states which of
+    /// Enqueue `reply`, lent for the call: a backing that keeps its replies until its loop sends
+    /// them queues the send its writer wrote (`MulticastReply::written`), one that sends each where
+    /// it is written writes it from where it lies (`MulticastReply::encoded`). No default: a
+    /// backing states which of
     /// the two it is once, for every kind of reply, so the kinds this crate's features build are
     /// never mirrored by the features of a crate that backs the trait, and an encoding backing
     /// never falls back on an owned record it has no means to carry. Whether a backing inlines
@@ -683,19 +730,19 @@ impl GroupKeyexprAnswers {
         }
     }
 
-    /// [`Self::take_declarations`], each answer handed as the owned message of its `Declare` in
-    /// `form` ([`DeclarationReply::owned`]); one the wire cannot carry is skipped. An engine whose
-    /// push may wait for room queues each with its own lock let go.
+    /// [`Self::take_declarations`], each answer handed as the send its writer wrote in `form`
+    /// (`OwnedSend::written`); one the wire cannot carry is skipped. An engine whose push may wait
+    /// for room queues each with its own lock let go.
     pub fn take_answers(
         &mut self,
         form: crate::policy::DeclareQosExt,
         mut each: impl FnMut(OwnedSend),
     ) {
         self.take_declarations(|reply| {
-            if let Some(declare) = reply.owned(form) {
-                each(OwnedSend::reliable(NetworkMessage::Declare(Box::new(
-                    declare,
-                ))));
+            if let Some(Ok(send)) =
+                crate::multicast_tx::multicast_tx_declaration_reply(form, reply, OwnedSend::written)
+            {
+                each(send);
             }
         });
     }
@@ -714,8 +761,22 @@ mod tests {
     use alloc::vec::Vec;
     use core::cell::RefCell;
 
-    /// What a backing that queues owned items queued, in order: each reply as its owned item.
+    /// What a backing that queues its sends queued, in order: each reply as the send its writer
+    /// wrote, and each owned item as it is.
     struct Recorded(RefCell<Vec<OwnedSend>>);
+
+    /// The bytes `send` is sent as by a session whose Declares are stamped.
+    fn sent_bytes(send: &OwnedSend) -> Vec<u8> {
+        crate::owned_send::with_send(send, crate::policy::DeclareQosExt::Stamped, |message| {
+            let mut bytes = Vec::new();
+            message
+                .body
+                .write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
+                .expect("the message encodes");
+            bytes
+        })
+        .expect("framed")
+    }
 
     impl MulticastReplyEnqueue for &Recorded {
         fn enqueue(&self, item: OwnedSend) {
@@ -723,7 +784,7 @@ mod tests {
         }
 
         fn enqueue_reply(&self, reply: MulticastReply<'_>) -> Enqueued {
-            match reply.owned() {
+            match reply.written() {
                 Some(item) => {
                     self.0.borrow_mut().push(item);
                     Enqueued::Taken
@@ -1070,13 +1131,14 @@ mod tests {
         }
     }
 
-    /// A backing that queues owned items is handed, for each answer to an interest, the owned reply
-    /// the builder of its kind builds, and nothing for a keyexpr past the protocol's bound; the
-    /// final of a query's replies reaches it as the owned item. Turned red by a
-    /// `MulticastReply::owned` that builds another reply than the builder of its kind, queues a
-    /// refused reply, or makes another item of a final.
+    /// A backing that queues what its replies were written to is handed, for each answer to an
+    /// interest, a send of the bytes the builder of its kind builds, which reads back, and nothing
+    /// for a keyexpr past the protocol's bound; the final of a query's replies is sent as the final.
+    /// Turned red by a `MulticastReply::written` that writes another reply than the builder of its
+    /// kind, queues a refused reply, or writes another message for a final.
     #[test]
     fn an_answer_reaches_an_owned_backing_as_its_builders_reply() {
+        use crate::network_message::NetworkMessage;
         let recorded = Recorded(RefCell::new(Vec::new()));
         let sink = MulticastReplySink::new(
             &recorded,
@@ -1097,7 +1159,7 @@ mod tests {
         #[cfg(feature = "codec-response-final")]
         sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);
         let declare = |declare: crate::transport_profile::owned::DeclareOwned| {
-            OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(declare)))
+            NetworkMessage::Declare(alloc::boxed::Box::new(declare))
         };
         let expected = Vec::from([
             declare(crate::declare_build::build_declare_final_reply(
@@ -1131,24 +1193,31 @@ mod tests {
                 9,
             )),
             #[cfg(feature = "codec-response-final")]
-            OwnedSend::reliable(NetworkMessage::ResponseFinal(
-                crate::response_final_build::build_response_final(
-                    7,
-                    crate::sample::QosLevel::DEFAULT,
-                ),
+            NetworkMessage::ResponseFinal(crate::response_final_build::build_response_final(
+                7,
+                crate::sample::QosLevel::DEFAULT,
             )),
         ]);
-        assert_eq!(
-            alloc::format!("{:?}", *recorded.0.borrow()),
-            alloc::format!("{expected:?}")
+        let recorded = recorded.0.into_inner();
+        let sent: Vec<_> = recorded.iter().map(sent_bytes).collect();
+        let built: Vec<_> = expected
+            .into_iter()
+            .map(|message| sent_bytes(&OwnedSend::reliable(message)))
+            .collect();
+        assert_eq!(sent, built);
+        assert!(
+            recorded
+                .into_iter()
+                .all(|send| send.into_message().is_some()),
+            "written sends read back"
         );
     }
 
-    /// Each kind of reply written where it lies (`MulticastReply::encoded`) is the message its owned
-    /// item is (`MulticastReply::owned`, framed as `owned_send::with_send` frames it): framed
-    /// alike and written to the same bytes, in either `declare-qos-ext` form. Turned red by an arm
-    /// of `encoded` that hands another writer or another framing than the owned item of the same
-    /// reply reads.
+    /// Each kind of reply queued as the send its writer wrote (`MulticastReply::written`) is sent
+    /// as the reply written where it lies is (`MulticastReply::encoded`), framed as
+    /// `owned_send::with_send` frames it: framed alike and written to the same bytes, in either
+    /// `declare-qos-ext` form, and answering what was asked. Turned red by a written send that
+    /// keeps another framing or other bytes than its writer handed (`OwnedSend::written`).
     #[cfg(feature = "codec-push")]
     #[test]
     fn a_reply_written_where_it_lies_is_its_owned_items_message() {
@@ -1163,7 +1232,7 @@ mod tests {
                 .expect("the message encodes");
             (message.outbound, bytes)
         }
-        // Each reply with the form of the session that framed its owned item.
+        // Each reply with the form of the session that frames its send.
         let replies = [
             (
                 MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }, Stamped),
@@ -1216,21 +1285,121 @@ mod tests {
         ];
         for (reply, form) in replies {
             let lent = reply.encoded(read).expect("the writer takes the reply");
-            let owned = reply.owned().expect("the wire carries the reply");
+            let written = reply.written().expect("the wire carries the reply");
+            assert!(written.is_reply());
             assert_eq!(
                 Some(lent),
-                with_send(&owned, form, |message| read(&message))
+                with_send(&written, form, |message| read(&message))
             );
         }
     }
 
-    /// A held token's answer to a member's interest reaches a backing that queues owned items as
-    /// the owned reply `build_token_reply` builds, and a keyexpr past the protocol's bound reaches
-    /// it as nothing. Turned red by a `MulticastReply::owned` that queues another reply for a
-    /// token, or one that queues a refused reply.
+    /// The facts a governed group judges a reply by, read off its parts, are the facts of the
+    /// message the reply is sent as, read back whole: each kind of answer to an interest, a
+    /// queryable's reply and the final of a query's replies. Turned red by an arm of
+    /// `MulticastReply::judged` that names another kind, arm, key or reliability than the message
+    /// it stands for carries.
+    #[cfg(all(wz_egress_gate, feature = "codec-push"))]
+    #[test]
+    fn a_reply_is_judged_as_the_message_it_is_sent_as() {
+        use crate::judged::JudgedFacts;
+        use crate::network_message::NetworkMessage;
+        use crate::policy::DeclareQosExt::Stamped;
+        let mapping_id = core::num::NonZero::new(3).expect("a declared id");
+        let replies = [
+            MulticastReply::Declaration(DeclarationReply::Final { interest_id: 42 }, Stamped),
+            MulticastReply::Declaration(
+                DeclarationReply::Keyexpr {
+                    interest_id: 42,
+                    mapping_id,
+                    keyexpr: "demo/k",
+                },
+                Stamped,
+            ),
+            #[cfg(feature = "declare-subscriber")]
+            MulticastReply::Declaration(
+                DeclarationReply::Subscriber {
+                    interest_id: 42,
+                    subscriber_id: 9,
+                    keyexpr: "demo/s",
+                },
+                Stamped,
+            ),
+            #[cfg(feature = "declare-queryable")]
+            MulticastReply::Declaration(
+                DeclarationReply::Queryable {
+                    interest_id: 42,
+                    queryable_id: 8,
+                    keyexpr: "demo/q",
+                    complete: true,
+                },
+                Stamped,
+            ),
+            #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+            MulticastReply::Declaration(
+                DeclarationReply::UndeclareSubscriber { subscriber_id: 9 },
+                Stamped,
+            ),
+            #[cfg(feature = "liveliness-token")]
+            MulticastReply::Token {
+                token_id: 9,
+                keyexpr: "demo/token",
+                interest_id: 42,
+                form: Stamped,
+            },
+            #[cfg(feature = "codec-response")]
+            MulticastReply::Parts(crate::reply_stage::ReplyParts::new(
+                7,
+                "demo/r",
+                None,
+                crate::sample::QosLevel::DEFAULT,
+                crate::reply_stage::PartsKind::Reply {
+                    body: crate::reply_stage::PartsBody::Put(crate::byte_run::RunRef::of(b"v")),
+                    encoding: None,
+                    timestamp: None,
+                    attachment: None,
+                    source_info: None,
+                },
+            )),
+            #[cfg(feature = "codec-response-final")]
+            MulticastReply::ResponseFinal {
+                request_id: 7,
+                qos: crate::sample::QosLevel::DEFAULT,
+            },
+        ];
+        let mut judged = 0usize;
+        for reply in replies {
+            assert_eq!(
+                reply.encoded(|message| OwnedSend::written(message).map(|_| ())),
+                Some(Ok(())),
+                "reply {judged} is written"
+            );
+            let written = reply
+                .written()
+                .unwrap_or_else(|| panic!("reply {judged} is written"));
+            let sent: NetworkMessage = written
+                .into_message()
+                .unwrap_or_else(|| panic!("reply {judged} reads back"));
+            let expected = JudgedFacts::of_message(&sent, true);
+            assert_eq!(
+                reply.judged(|facts| *facts == expected),
+                Some(true),
+                "{}",
+                sent.name()
+            );
+            judged += 1;
+        }
+        assert_eq!(judged, replies.len());
+    }
+
+    /// A held token's answer to a member's interest reaches a backing that queues its sends as a
+    /// send that reads back as the reply `build_token_reply` builds, and a keyexpr past the
+    /// protocol's bound reaches it as nothing. Turned red by a `MulticastReply::written` that
+    /// queues another reply for a token, or one that queues a refused reply.
     #[cfg(feature = "liveliness-token")]
     #[test]
     fn a_token_reply_reaches_an_owned_backing_as_the_owned_reply() {
+        use crate::network_message::NetworkMessage;
         let recorded = Recorded(RefCell::new(Vec::new()));
         let sink = MulticastReplySink::new(
             &recorded,
@@ -1245,10 +1414,16 @@ mod tests {
                 reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
             })
             .expect("an owned reply");
-        let items = recorded.0.borrow();
+        let items = recorded.0.into_inner();
         assert_eq!(items.len(), 1, "the refused reply queues nothing");
-        match items.first().and_then(|send| send.message()) {
-            Some(NetworkMessage::Declare(declare)) => assert_eq!(**declare, expected),
+        assert_eq!(
+            items.iter().map(sent_bytes).collect::<Vec<_>>(),
+            [sent_bytes(&OwnedSend::reliable(NetworkMessage::Declare(
+                alloc::boxed::Box::new(expected)
+            )))]
+        );
+        match items.into_iter().next().and_then(OwnedSend::into_message) {
+            Some(NetworkMessage::Declare(declare)) => assert!(declare.interest_id.is_some()),
             _ => panic!("the answer is a declaration reply"),
         }
     }
@@ -1374,7 +1549,7 @@ mod tests {
     }
 
     /// The answers to a member's keyexpr interest are handed as the arguments of their writers, in
-    /// the order the owned replies go, each the parts of the owned reply `take_answers` hands; an
+    /// the order the replies go, each the parts of the reply `take_answers` writes; an
     /// answer once handed is not owed again. Turned red by a walk that hands another id, key or
     /// interest than the owned answer (`take_declarations`), or the final before the keys.
     #[cfg(all(
@@ -1406,9 +1581,20 @@ mod tests {
         assert!(owed);
         let mut handed = Vec::new();
         answers.take_declarations(|reply| {
+            let written = crate::multicast_tx::multicast_tx_declaration_reply(
+                crate::policy::DeclareQosExt::Stamped,
+                reply,
+                OwnedSend::written,
+            );
             handed.push((
                 alloc::format!("{reply:?}"),
-                reply.owned(crate::policy::DeclareQosExt::Stamped),
+                match written
+                    .and_then(Result::ok)
+                    .and_then(OwnedSend::into_message)
+                {
+                    Some(NetworkMessage::Declare(declare)) => Some(*declare),
+                    _ => None,
+                },
             ))
         });
         let key = |id: crate::wire_id::ExprId| core::num::NonZero::new(id).expect("a declared id");
@@ -1482,6 +1668,7 @@ mod tests {
         use crate::declare_build::{build_declare_final_reply, build_declare_kexpr_reply};
         use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
         use crate::interest_build::{build_interest_exact, InterestKinds};
+        use crate::network_message::NetworkMessage;
         let ask = |id: u64, current: bool, key: Option<(crate::wire_id::ExprId, Option<&str>)>| {
             NetworkMessage::Interest(
                 build_interest_exact(id, InterestKinds::KEYEXPRS, current, !current, key)
