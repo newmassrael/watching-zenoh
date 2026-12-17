@@ -5838,6 +5838,60 @@
       "carry_forward_bullets": [
         "G0-e lands next as step 1, then G0-f."
       ]
+    },
+    "Round 6078": {
+      "decision_summary": "Replacement G0 step 1 (G0-e): the group placing step, one of six steps toward the multicast cell target.",
+      "changes_bullets": [
+        "G0-e as described in docs group-one-face.md section 1.2 (3,661 B of wz bodies to delete), merged onto main without hand conflicts.",
+        "The register row records its measured bytes in a later item."
+      ],
+      "verification_bullets": [
+        "Lane checks on 4bb84b141b; merge onto main dc24615de6 auto-resolved; 0m rc0.",
+        "Kind: replacement G0, step 1 of 6."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-f builds on this step."
+      ]
+    },
+    "Round 6079": {
+      "decision_summary": "Read an IPv6 scope given by interface name the way pico does: a name is asked of the host's interface table where the build reads it.",
+      "changes_bullets": [
+        "session-core address_text: read_socket_addr_v6 reads %scope through scope_of (a number as it is, else host::interface_index = if_nametoindex where host-address-text is built, else none).",
+        "host module: c_text, posix libc and Windows iphlpapi raw-dylib.",
+        "The v6 doc names that a named scope differs from core; the locator_text refusal row uses wz-no-such-if0."
+      ],
+      "verification_bullets": [
+        "session-core host-address-text and default forms address_text:: ran=6 each; runtime-coop bracketed IPv6 dial ran=1.",
+        "clippy session-core (both forms) and runtime-coop rc0; static gates rc0.",
+        "Kind: preset defect fixed (we refused what pico accepts). Size of ee034d0c2c: nostd 0, pdef +176, api +176, ship +248."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Windows form is judged by the hosted run."
+      ]
+    },
+    "Round 6080": {
+      "decision_summary": "Repay the dead-code red of the one-lock queryable build: a face's told mark reader is built only where something reads it.",
+      "changes_bullets": [
+        "wz-capi-coop DirectFace::owes_told is built under all(not(wz_told_at_once), any(wz_plans, wz_window_joins, test)), the union of its readers; its doc names them.",
+        "No allow attribute; the owes field stays for owes_answers and owed.rs."
+      ],
+      "verification_bullets": [
+        "bx clippy -p wz-capi-coop --features queryable --all-targets -D warnings rc0, and the same with WZ_COOP_VALUE_LOCKS=off rc0.",
+        "Static gates rc0.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "When capability 155 (window-joins) retires, wz_window_joins leaves this any() too."
+      ]
     }
   },
   "inventory_entries": {
