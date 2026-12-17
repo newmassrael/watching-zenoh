@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Key expressions are held in canonical form where pico and the router read them, and a router passes a declaration on as it came by a named policy whose default is the preset's.
+'''
+changes = '''
+- Router writes a Push in canonical form once at the entry; declarations, undeclarations, interests and request keys resolve to canonical form or are dropped.
+- New policy router-declared-key (as-given default, canon): resolve_declared and resolve_sourced hold the key by it; linkstate complete checks read includes_as_canon.
+- capi-pico put and get send owned keys (a null state no longer reads as judged); the three includes checks are one keyexpr_includes_as_canon.
+'''
+verification = '''
+- capi-pico keyexpr:: ran 43; router not_in_canon_form ran 2, complete-queryable ran 1, policy_tests ran 4; session-core keyexpr_canon ran 17; open-plan ran 3; integration ran 2.
+- Static gates, deterministic_test_layer, wz_config --check rc0.
+- Kind: defect fix with a promise-layer policy; classification tests assert same, stronger guarantee and preset defect against zenohd and pico.
+'''
+carry = '''
+- None.
+'''
