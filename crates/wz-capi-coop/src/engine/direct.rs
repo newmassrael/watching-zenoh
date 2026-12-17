@@ -96,7 +96,7 @@ use wz_runtime_coop::session_runtime::RowCell;
 use wz_runtime_coop::stream_link::DialPeer;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
-use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
+use wz_runtime_coop::transport::{LinkOf, LinkRecordOf, OpenedAs, PlacedWire, PumpPlace};
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(wz_push_runs)]
 use wz_session_core::driver_loop::RepeatSink;
@@ -151,9 +151,10 @@ use wz_runtime_coop::once_rows::OnceRows;
 use wz_session_core::response_sink::FaceSink;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 
-/// The pump of the session's one link, which the read steps itself, reading the link as the type
-/// the stack's links are (`LinkOf`): where their set is closed, with no table.
-type DirectPump<L, C, Abi> = LinkPump<Face<C, L, Abi>, LinkOf<Face<C, L, Abi>>>;
+/// The record of a face's link, its session and the transport it is stepped with, which the read
+/// steps itself with no loop and no runtime, reading the link as the type the stack's links are
+/// (`LinkOf`): where their set is closed, with no table.
+type DirectRecord<L, C, Abi> = LinkRecordOf<Face<C, L, Abi>, LinkOf<Face<C, L, Abi>>>;
 
 /// What the read and the link's end share of the link's session: whether its pump ended, and
 /// whether the session asked it to end. Read and written with loads and stores: the pump's end is
@@ -3153,7 +3154,7 @@ fn driven_look_ms(most_us: u64) -> u32 {
 /// in a group's (`group-face.md` 5.3), never both, so a face row is as large as the larger alone.
 #[repr(C)]
 union Column<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    link: ManuallyDrop<DirectPump<L, C, Abi>>,
+    link: ManuallyDrop<DirectRecord<L, C, Abi>>,
     #[cfg(feature = "group")]
     group: ManuallyDrop<super::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>>,
 }
@@ -3180,14 +3181,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rea
     }
 
     /// The place a link's pump is written in. Never a group's row's.
-    fn link_place(&mut self) -> &mut MaybeUninit<DirectPump<L, C, Abi>> {
+    fn link_place(&mut self) -> &mut MaybeUninit<DirectRecord<L, C, Abi>> {
         #[cfg(feature = "group")]
         debug_assert!(!self.grouped, "a group's row holds no link's pump");
         // SAFETY: the field is projected without a read, and `ManuallyDrop` and `MaybeUninit`
         // are each laid out as what they hold.
         unsafe {
             &mut *core::ptr::addr_of_mut!((*self.held.as_mut_ptr()).link)
-                .cast::<MaybeUninit<DirectPump<L, C, Abi>>>()
+                .cast::<MaybeUninit<DirectRecord<L, C, Abi>>>()
         }
     }
 
@@ -3197,7 +3198,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rea
     ///
     /// The pump is written: the records beside it are held.
     #[inline(always)]
-    unsafe fn link(&self) -> &DirectPump<L, C, Abi> {
+    unsafe fn link(&self) -> &DirectRecord<L, C, Abi> {
         // SAFETY: by the caller, the `link` field is the one written.
         unsafe { &(*self.held.as_ptr()).link }
     }
@@ -3208,7 +3209,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rea
     ///
     /// As [`Self::link`]'s.
     #[inline(always)]
-    unsafe fn link_mut(&mut self) -> &mut DirectPump<L, C, Abi> {
+    unsafe fn link_mut(&mut self) -> &mut DirectRecord<L, C, Abi> {
         // SAFETY: by the caller, the `link` field is the one written.
         unsafe { &mut (*self.held.as_mut_ptr()).link }
     }
@@ -3436,7 +3437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     /// Run `step` on the written pump, with the face's Router lent where its receive looks for it
     /// where the link's fragments rejoin in the Router (`reassembly-router`, its policy on).
     #[inline(always)]
-    fn stepped<T>(&mut self, step: impl FnOnce(&mut DirectPump<L, C, Abi>) -> T) -> T {
+    fn stepped<T>(&mut self, step: impl FnOnce(&mut DirectRecord<L, C, Abi>) -> T) -> T {
         #[cfg(feature = "reassembly-router")]
         {
             let Self {
@@ -3466,7 +3467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         column: &mut ReadColumn<L, C, Abi>,
         router: &mut SessionReassembly,
         place: Option<RouterPlace>,
-        step: impl FnOnce(&mut DirectPump<L, C, Abi>) -> T,
+        step: impl FnOnce(&mut DirectRecord<L, C, Abi>) -> T,
     ) -> T {
         // SAFETY: the receive is walked only while the records beside it are held, exactly while
         // the pump is written in its place (`pump_of`).
@@ -3488,7 +3489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     fn placing(
         &mut self,
         chains: &ChainSource,
-    ) -> (&mut MaybeUninit<DirectPump<L, C, Abi>>, LinkStage) {
+    ) -> (&mut MaybeUninit<DirectRecord<L, C, Abi>>, LinkStage) {
         let stage = if self.router.is_some() {
             // SAFETY: the cell lies in the row, unmoved until the row is dropped, after its pump
             // (`DirectFace::init_at`); it is written by the lend alone, through shared references.
@@ -3510,7 +3511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
     fn placing(
         &mut self,
         chains: &ChainSource,
-    ) -> (&mut MaybeUninit<DirectPump<L, C, Abi>>, LinkStage) {
+    ) -> (&mut MaybeUninit<DirectRecord<L, C, Abi>>, LinkStage) {
         let stage = LinkStage::new(<crate::ChainPolicy as ChainStore<
             crate::arena::LinkCellFlag,
         >>::chains(chains));
@@ -4809,7 +4810,7 @@ fn records_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
 #[inline(always)]
 fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     read: &RowRead<L, C, Abi>,
-) -> Option<&DirectPump<L, C, Abi>> {
+) -> Option<&DirectRecord<L, C, Abi>> {
     records_of(read)?;
     // SAFETY: the records are held exactly while the pump is written in its place
     // (`Session::place_link_session`, `drop_receive`).
@@ -6398,7 +6399,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The link's due read through the face's pump and held in its word (`LinkPump::due_ms`, the
+    /// The link's due read through the face's pump and held in its word (`LinkRecord::due_ms`, the
     /// one read every wait of a link makes). A slot another read holds is left to it: its step
     /// holds the due as it ends. A group's row holds its group's due, which its step reads.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -14031,7 +14032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             input_wait: input,
             room_wait: room,
             dispatch,
-            pump: _,
+            record: _,
             held: link_cell,
         } = placed;
         slot.rx_mut().placed = link_cell.as_ref().map(RowCell::place);
@@ -17647,7 +17648,7 @@ mod parts_size_tests {
         let column =
             core::mem::size_of::<super::ReadColumn<Links, Clock, wz_capi_port::PortCallbacks>>();
         let link =
-            core::mem::size_of::<super::DirectPump<Links, Clock, wz_capi_port::PortCallbacks>>();
+            core::mem::size_of::<super::DirectRecord<Links, Clock, wz_capi_port::PortCallbacks>>();
         let group = core::mem::size_of::<
             super::super::group::GroupPump<Sink, Clock, Group, wz_capi_port::PortCallbacks>,
         >();
