@@ -73,39 +73,21 @@ pub type LentCore<C> = GroupTxCore<LentRuntime<C>, LentDriver>;
 const LENT_HOLDS: bool = cfg!(feature = "multicast-send-hold");
 
 /// The place of fixed size a [`GroupTransmit`]'s batch lies in on the fixed-memory profile: a
-/// `static` of the image, or a field of one, which one transmit state holds at a time.
+/// `static` of the image, or a field of one, which one transmit state holds at a time (the
+/// ownership kernel's claim: a refused claim frees nothing).
 #[cfg(feature = "session-slot")]
-pub struct TransmitPlace {
-    bytes: core::cell::UnsafeCell<[u8; UDP_GROUP_DATAGRAM as usize]>,
-    taken: core::cell::Cell<bool>,
-}
-
-// SAFETY: the profile's rule (one cooperative task on one core drives a group): `taken` is set and
-// cleared inside a critical section, and the bytes are reached only through the one
-// `PlacedBatch` a claim handed out.
-#[cfg(feature = "session-slot")]
-unsafe impl Sync for TransmitPlace {}
+pub struct TransmitPlace(wz_own::ClaimCell<[u8; UDP_GROUP_DATAGRAM as usize]>);
 
 #[cfg(feature = "session-slot")]
 impl TransmitPlace {
     /// A place no transmit state holds.
     pub const fn new() -> Self {
-        Self {
-            bytes: core::cell::UnsafeCell::new([0; UDP_GROUP_DATAGRAM as usize]),
-            taken: core::cell::Cell::new(false),
-        }
+        Self(wz_own::ClaimCell::new([0; UDP_GROUP_DATAGRAM as usize]))
     }
 
     /// The place's bytes, held until the handle is dropped: `None` while another holds them.
     fn claim(&'static self) -> Option<PlacedBatch> {
-        let free = wz_runtime_coop::cs::with(|_| !self.taken.replace(true));
-        // A handle is made only of a claim taken: one made of a refusal and let go of would free
-        // the place under the holder that has it, and the next claim would hand it out again.
-        if free {
-            Some(PlacedBatch(self))
-        } else {
-            None
-        }
+        self.0.try_claim().map(PlacedBatch)
     }
 }
 
@@ -116,31 +98,22 @@ impl Default for TransmitPlace {
     }
 }
 
-/// The bytes of a [`TransmitPlace`] a transmit state holds, given back when it is dropped.
+/// The bytes of a [`TransmitPlace`] a transmit state holds, given back when it is dropped (the
+/// claim's drop).
 #[cfg(feature = "session-slot")]
-pub struct PlacedBatch(&'static TransmitPlace);
+pub struct PlacedBatch(wz_own::Claim<'static, [u8; UDP_GROUP_DATAGRAM as usize]>);
 
 #[cfg(feature = "session-slot")]
 impl AsRef<[u8]> for PlacedBatch {
     fn as_ref(&self) -> &[u8] {
-        // SAFETY: the claim that made this handle is the place's one holder until it is dropped,
-        // so nothing else reaches the bytes.
-        unsafe { &*self.0.bytes.get() }
+        &self.0[..]
     }
 }
 
 #[cfg(feature = "session-slot")]
 impl AsMut<[u8]> for PlacedBatch {
     fn as_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as for `as_ref`, and the handle is borrowed mutably.
-        unsafe { &mut *self.0.bytes.get() }
-    }
-}
-
-#[cfg(feature = "session-slot")]
-impl Drop for PlacedBatch {
-    fn drop(&mut self) {
-        wz_runtime_coop::cs::with(|_| self.0.taken.set(false));
+        &mut self.0[..]
     }
 }
 

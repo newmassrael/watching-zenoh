@@ -277,10 +277,7 @@ fn take_tail(
     // SAFETY: the count is live (the head's, held until the state's owner lets go), so this one is
     // taken for the arena; its last holder gives the block back to a memory that is `Sync`
     // (`ArenaMemory`), which any thread may.
-    let hold = unsafe {
-        base.cast::<Kept>().as_ref().retain();
-        KeptHold::of(base.cast())
-    };
+    let hold = unsafe { KeptHold::another_of(base.cast()) };
     // SAFETY: the arena starts `at` bytes into the block, inside it (`Layout::extend`).
     let at = unsafe { NonNull::new_unchecked(base.as_ptr().add(at)) };
     Ok((
@@ -307,10 +304,8 @@ unsafe fn taken<S: ZeroEmpty, E>(head: NonNull<ImageHead<S, E>>) -> Taken<S, E> 
     // claimed once, here, and takes a count of its own (`SharedClaim::in_place`).
     unsafe {
         let at = head.as_ptr();
-        let engine = SharedClaim::in_place(
-            NonNull::new_unchecked(addr_of_mut!((*at).engine)),
-            hold.kept(),
-        );
+        let engine =
+            SharedClaim::in_place(NonNull::new_unchecked(addr_of_mut!((*at).engine)), &hold);
         Taken {
             state: ImageState {
                 at: NonNull::new_unchecked(addr_of_mut!((*at).state)),

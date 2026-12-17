@@ -4614,6 +4614,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-own"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "portable-atomic",
+]
+
+[[package]]
 name = "wz-package-face"
 version = "0.1.0"
 
@@ -4743,6 +4751,7 @@ dependencies = [
  "wz-auth",
  "wz-heap",
  "wz-host-sync",
+ "wz-own",
  "wz-runtime-core",
  "wz-session-core",
  "wz-shm-host",
@@ -4954,6 +4963,7 @@ dependencies = [
  "heapless",
  "wz-admin",
  "wz-codecs",
+ "wz-own",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-session-core",
