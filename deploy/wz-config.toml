@@ -3003,17 +3003,33 @@ help = "The set of links a publisher, a subscriber, a queryable, a querier or a 
 [[capability]]
 id = "entity-link-table"
 kconfig = "WZ_CAP_ENTITY_LINK_TABLE"
-# Off by default: zenoh-pico's config gives no entity a set of links. The pico ABI's table of a
-# config, lent by the program (zext_config_set_entity_links) or stated by its document
-# (zext/entity-links), that gives an entity declared with no set the set of the first row whose
-# key includes its key; a door over the sets switch-doors states, which it implies. Without it a
-# document that states zext/entity-links is refused by name.
+# Off by default: zenoh-pico's config gives no entity a set of links. The pico ABI's numbered
+# sets of a config, lent by the program (zext_config_set_link_sets) or stated by its document
+# (zext/link-sets), which an entity of the closed key set names in its own row, so an entity
+# declared with no set takes the set its row names; a door over the sets switch-doors states,
+# which it implies. Without it a document that states zext/link-sets, and a key set row that
+# names a set, are refused.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
-help = "A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door)."
+help = "A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door)."
+
+[[capability]]
+id = "named-link-sets"
+kconfig = "WZ_CAP_NAMED_LINK_SETS"
+# Off by default: zenoh-pico's config names no group by an id and gives no entity a set. A set of
+# the config document's zext/link-sets that names group rows by their ids beside its slots, and a
+# name of its own that only the document and the program composing it read; the open reads each
+# id as the slot of its row's group, so a session reads its sets by number as entity-link-table's.
+# Off in every core profile: a package that composes its nodes turns it on.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["entity-link-table", "session-groups", "config-document"]
+help = "A set of links of a config document's zext/link-sets that names group rows by their ids (groups) beside its slots, and bears a name of its own (name); the open turns each id into the slot of its row's group, and a set naming an id no row has refuses the open (wz-own)."
 
 [[capability]]
 id = "entity-link-rules"
@@ -9132,6 +9148,12 @@ reason = "No key of upstream's configuration states it: zenoh's quic/ link is qu
 # The build's value of the policy is always inside its domain; a domain of one value makes the
 # policy a constant of the build, held in no byte.
 #
+# A choice whose `choices` hold `package` names in `package_item` the item of the package face
+# (crates/wz-package-face, docs/design/package-extension-points.md) that a session of that value
+# takes its behaviour from. The value is never a `default` nor an original's own, and no unset name
+# allows it: a build allows it by name, or by stating it as the policy's value, and one that does
+# and links no package's crate that states the item does not compile.
+#
 # A bool policy whose code a behaviour capability carries names it in `capability`: the capability
 # puts the code in the build and the policy turns it on, its `default` zenoh-pico's as for every
 # policy (docs/design/behaviour-capabilities-as-policies.md). A build without the capability keeps
@@ -9457,6 +9479,7 @@ id = "entity-link-restriction"
 kind = "bool"
 kconfig = "WZ_POLICY_ENTITY_LINK_RESTRICTION"
 default = "off"
+capability = "switch-doors"
 upstream = "Lets every entity use every link of the session: a put reaches every link that wants it, a declaration is made to every link, a query goes to every link."
 scope = "entity"
 binding = "open"
@@ -9473,7 +9496,8 @@ goes out on those links only. A link is named by a slot the engine derives:
 the dialling role is one and each listener is one, and the faces a listener
 accepts share its slot. A set is never empty. A restricted entity does not use
 a link that has no slot, and a link that comes up later is used if its slot
-is named.
+is named. A build without the switch-doors capability, whose engine keeps no
+set, has only off.
 '''
 
 [policy.original_default]
@@ -10061,9 +10085,10 @@ zenoh-pico = "reject"
 id = "link-tie-order"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_TIE_ORDER"
-choices = ["zid-number", "zid-bytes"]
+choices = ["zid-number", "package"]
+package_item = "ZID_ORDER"
 default = "zid-number"
-upstream = "Two nodes that dial each other at once keep one transport; zenoh orders the two zids as the 128-bit numbers they are, the wire carrying a zid's little-endian bytes. zenoh-pico keeps no such rule, and compares two ids byte by byte from the first wire byte (`_z_id_cmp`)."
+upstream = "Two nodes that dial each other at once keep one transport; zenoh orders the two zids as the 128-bit numbers they are, the wire carrying a zid's little-endian bytes. zenoh-pico keeps no such rule."
 scope = "link"
 binding = "open"
 mutability = "fixed"
@@ -10075,10 +10100,10 @@ How a node orders two zids when it and a peer dialled each other at the same
 moment and both ends must keep the same one of the two links: the link the node
 with the lower zid dialled is kept, and this says which zid is lower. `zid-number`
 reads each zid as the 128-bit number zenoh reads, its first wire byte the least
-significant. `zid-bytes` compares the two ids byte by byte from the first wire
-byte, as zenoh-pico compares ids. The two orders disagree on most pairs of zids,
-so both ends of a link must state the same value: a peer that keeps one link by
-the other order closes the link this node kept, and neither link survives.
+significant. `package` takes the order the package's crate of the build states
+(CONFIG_WZ_PACKAGE_SLOT), and only a build that links one may allow it. Both ends
+of a link must order the two zids alike: a peer that keeps one link by another
+order closes the link this node kept, and neither link survives.
 '''
 
 [policy.original_default]

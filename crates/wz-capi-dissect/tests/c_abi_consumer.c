@@ -2177,6 +2177,12 @@ static int check_proto_file_layout(void) {
           "proto_file text offset");
     CHECK(offsetof(wz_dissect_proto_file, text_len) == 2 * sizeof(void *),
           "proto_file text_len offset");
+    CHECK(sizeof(wz_dissect_proto_binding) == 2 * sizeof(void *),
+          "proto_binding is %zu bytes", sizeof(wz_dissect_proto_binding));
+    CHECK(offsetof(wz_dissect_proto_binding, key_pattern) == 0,
+          "proto_binding key_pattern offset");
+    CHECK(offsetof(wz_dissect_proto_binding, root_message) == sizeof(void *),
+          "proto_binding root_message offset");
     return 0;
 }
 
@@ -2279,6 +2285,42 @@ static int check_proto_door(void) {
                   strstr(doc, "Node -> Node") != NULL,
               "a recursive message must be named: %s", doc);
         wz_dissect_string_free(doc);
+    }
+
+    /* (ABI 73) -- TWO KEYS OF ONE SCHEMA, AND ONE NO MESSAGE IS NAMED FOR: the
+     * files once, then each pair's lines, and the third pair a row. */
+    {
+        static const wz_dissect_proto_binding pairs[3] = {
+            {"demo/temp", "m.Root"},
+            {"demo/stamp", "common.Stamp"},
+            {"demo/none", "m.None"},
+        };
+        doc = NULL;
+        rc = wz_dissect_declarations_from_proto_many(pairs, 3, files, 2, 0, &doc);
+        CHECK(rc == WZ_DISSECT_OK && doc != NULL, "from_proto_many rc=%d", rc);
+        CHECK(strstr(doc, "\"ok\":true,\"declarations\":\"#@m/root.proto=") != NULL,
+              "the files open the text: %s", doc);
+        CHECK(strstr(doc, "demo/temp:3.2=value\\n"
+                          "demo/stamp=protobuf@common.Stamp\\n"
+                          "demo/stamp:1=secs\\n\",\"installed\":11,"
+                          "\"refused\":[{\"pair\":2,\"file\":\"m/root.proto\","
+                          "\"reason\":") != NULL,
+              "the second pair's lines follow the first's, and the third is "
+              "refused alone: %s", doc);
+        wz_dissect_string_free(doc);
+
+        doc = NULL;
+        rc = wz_dissect_declarations_from_proto_many(NULL, 0, files, 2, 0, &doc);
+        CHECK(rc == WZ_DISSECT_OK && doc != NULL &&
+                  strstr(doc, "\"declarations\":\"\",\"installed\":0,"
+                              "\"refused\":[]}") != NULL,
+              "an empty list declares nothing: %s", doc ? doc : "(null)");
+        wz_dissect_string_free(doc);
+
+        doc = NULL;
+        rc = wz_dissect_declarations_from_proto_many(NULL, 3, files, 2, 0, &doc);
+        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
+              "a null list with a count rc=%d", rc);
     }
 
     /* Caller bugs are the argument error, with no string handed back. */
@@ -4555,7 +4597,7 @@ int main(void) {
         const char *name;
         unsigned revision;
         char *doc;
-    } revisioned[23];
+    } revisioned[24];
     revisioned[0].name = "census";
     /* R2119 (open-debt item 455) -- 2: the census announced `first_packet`'s
      * retirement beside its successor `first_anchor`.
@@ -5536,6 +5578,20 @@ int main(void) {
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && since == NULL,
               "null declarations rc=%d", rc);
         wz_dissect_live_close(moving);
+    }
+    /* (ABI 73) -- one text for many keys of a schema, at 1. */
+    revisioned[23].name = "declarations_from_proto_many";
+    revisioned[23].revision = 1;
+    revisioned[23].doc = NULL;
+    {
+        static const char tiny[] = "syntax = \"proto3\"; message M { int32 a = 1; }";
+        wz_dissect_proto_file one;
+        one.name = "a.proto";
+        one.text = (const unsigned char *)tiny;
+        one.text_len = sizeof tiny - 1;
+        rc = wz_dissect_declarations_from_proto_many(NULL, 0, &one, 1, 0,
+                                                     &revisioned[23].doc);
+        CHECK(rc == WZ_DISSECT_OK, "from_proto_many document rc=%d", rc);
     }
     /* (ABI 52) -- the sentence a node of the field document offers, at 1. The
      * node object is the one the field document above writes for a Frame's

@@ -3455,7 +3455,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     unreached: bool,
     /// The session's own node and the `link-tie-order` two links to one node are judged by
     /// (`Self::tie_links_by`): the order both ends read alike. Until the session tells it, its
-    /// node is none, which orders below every zid in either order, so no order is read.
+    /// node is none, which is ranked by number, below every zid.
     #[cfg(feature = "listen")]
     tie: Option<(SessionZid, LinkTieOrder)>,
     /// The session's `crossing-links` (`Self::cross_links_by`): whether a link is judged by the
@@ -4477,14 +4477,26 @@ impl<
         // A face that holds no link reads the departure of the one it lost, which the dial role's
         // face waits for before it dials again where its departures are held for watchers.
         let mut closed_by_peer = false;
+        // Whether the read ends a handshake this end closed for a reason no second dial answers
+        // (`Refusal::retries`), of a link the open waits on: a session that goes on without the
+        // link dials its endpoint on, as zenoh's peer does whatever a connection ended with.
+        let mut refused = false;
         let read = face.link().wire().map(|wire| {
             let read = life.read_link(now_us, || wire.established(), || wire.over());
+            refused = read.over
+                && !life.rests_when_unreached()
+                && wire
+                    .close_reason()
+                    .is_some_and(|reason| !Refusal::HandshakeClosed(reason).retries());
             // Asked only where the build may take a peer's Close as final.
             closed_by_peer = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
                 && read.input == LinkInput::Ended
                 && wire.closed_by_peer();
             read
         });
+        if refused {
+            face.end_retry(face_row);
+        }
         // A place's row holds a dial only while its face's link is that dial, which has no wire
         // (`Self::put_dial`).
         if read.is_none() {
@@ -4700,8 +4712,8 @@ impl<
                 };
                 if let Some((rival_at, dialled)) = rival {
                     let tie = self.tie;
-                    // A node the session has not been told orders below every zid in either order,
-                    // so the order named for it decides nothing.
+                    // A node the session has not been told is none, which no order of nodes' ids
+                    // need place: by number it is below every zid, so the link it dialled is kept.
                     let (local, order) = match &tie {
                         Some((zid, order)) => (zid.as_slice(), *order),
                         None => (&[][..], LinkTieOrder::ZidNumber),
@@ -10656,43 +10668,36 @@ mod tests {
         }
     }
 
-    /// A node whose zid orders above `[7, 1]`, the node these tests reach, in either
-    /// `link-tie-order`: its first byte is higher and so is its number.
+    /// A node whose zid is a higher number than `[7, 1]`, the node these tests reach.
     #[cfg(feature = "listen")]
     fn above_the_node() -> SessionZid {
         SessionZid::new(&[9, 9]).expect("a zid")
     }
 
-    /// A node whose zid orders below `[7, 1]` in either `link-tie-order`.
+    /// A node whose zid is a lower number than `[7, 1]`.
     #[cfg(feature = "listen")]
     fn below_the_node() -> SessionZid {
         SessionZid::new(&[3]).expect("a zid")
     }
 
-    /// A session not yet told its own node judges a second link alike in either
-    /// `link-tie-order`, which is why it names no order of the build's: its node, none, orders
-    /// below every zid, so the link it dialled is the one kept. Turned red by a judgement whose
-    /// untold node reads differently by the order, or orders above a node.
+    /// A session not yet told its own node keeps, of two links that crossed, the one it dialled:
+    /// its node, none, is below every zid by number. Turned red by a judgement whose untold node
+    /// ranks above a node.
     #[cfg(feature = "listen")]
     #[test]
-    fn an_untold_node_judges_a_second_link_alike_in_either_order() {
+    fn an_untold_node_keeps_the_link_it_dialled() {
         let at = SessionZid::new(&[7, 1]).expect("a zid");
         for node in [above_the_node(), below_the_node(), at] {
-            let node = node.as_slice();
-            for (held, new) in [(false, true), (true, false), (true, true), (false, false)] {
-                let by = |order| judge_second_link_by(order, held, new, &[], node);
-                assert_eq!(by(LinkTieOrder::ZidNumber), by(LinkTieOrder::ZidBytes));
-            }
-            assert_eq!(
-                judge_second_link_by(LinkTieOrder::ZidBytes, false, true, &[], node),
-                SecondLink::Replace,
-                "the link the untold node dialled is kept"
-            );
+            let judged = |held, new| {
+                judge_second_link_by(LinkTieOrder::ZidNumber, held, new, &[], node.as_slice())
+            };
+            assert_eq!(judged(false, true), SecondLink::Replace);
+            assert_eq!(judged(true, false), SecondLink::Refuse);
         }
     }
 
-    /// Under the `link-admission` policy off, two nodes that dial each other at once keep, at each
-    /// end, the link the lower zid dialled, judged once both links are up: the link that comes up
+    /// Under the `link-admission` policy off and `crossing-links` `tie-by-zid`, two nodes that
+    /// dial each other at once keep, at each end, the link the lower zid dialled, judged once both links are up: the link that comes up
     /// first is kept whatever the zids say and ends nothing, and the second is judged as it comes
     /// up, so the end state is the same in either order. Where the session's zid is the lower one
     /// the dial role's link is kept: up second, it ends the taken face's link; up first, the taken
@@ -10723,6 +10728,7 @@ mod tests {
             let mut faces = supervisor(Link::Placed(wire(&local, dial, false, true)), 2);
             faces.links.tie_links_by(local_zid, order);
             faces.links.admit_links(false);
+            faces.links.cross_links_by(CrossingLinks::TieByZid);
             let taken = TestFace {
                 life: idle_life(),
                 id: 1,
@@ -11327,7 +11333,8 @@ mod tests {
     /// one: a face of its own in a build without the link admission, or in one told the session
     /// admits nothing (its `link-admission` policy off), as zenoh-pico's peer keeps each link it
     /// dials; with the admission, as told nothing, the second is refused, the link up first kept.
-    /// The CONTROL is a crossing link, which the rule ends in both builds and under both values.
+    /// The CONTROL is a crossing link, which the rule ends in both builds and under both values
+    /// where the session's `crossing-links` is `tie-by-zid`, as told here.
     /// Turned red by a rule that judges a second link that went the same way without the
     /// admission or under the policy off, or not with the admission told nothing.
     #[cfg(feature = "listen")]
@@ -11352,6 +11359,7 @@ mod tests {
             if let Some(admits) = admits {
                 faces.links.admit_links(admits);
             }
+            faces.links.cross_links_by(CrossingLinks::TieByZid);
             let face = TestFace {
                 life: idle_life(),
                 id: 1,

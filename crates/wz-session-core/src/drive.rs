@@ -155,7 +155,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     chain: C,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
     actions: &SessionLinkActions<R, T>,
-    engine: &SessionEngine<R, T>,
 ) -> DriverLoopOutcome {
     // Every event this function hands the engine is a handshake's, an accepting side's or an
     // establishment extension's refusal (the auth and multilink stages, which name it even where no
@@ -168,17 +167,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         feature = "transport-multilink"
     ))]
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    // A handshake message is judged first by the machine's step, before any admission, check or
-    // merge below can take anything from it, and goes on only as the message that step awaits. So
-    // which step this is, is asked once and here: below, an InitAck is the initiator's awaited
+    // A handshake message reaches this only as the one the link's step awaits
+    // ([`crate::link_step`], read in `dispatch_unit`): below, an InitAck is the initiator's awaited
     // InitAck, and so are the other three theirs.
-    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
-    if let Some(message) = facts.handshake_message() {
-        let state = engine.get_current_state();
-        if let Some(outcome) = judge_handshake_step(message, state, to_engine, actions) {
-            return outcome;
-        }
-    }
     // The peer's chain is read once for every reader below: its patch level and its region
     // identity off an Init as one walk answers them (some for every Init; a chain read where it
     // lies answers what the walk of its read found), and, for the readers of a slice of owned
@@ -254,7 +245,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // recorded only once it is admitted
     // (`SessionLinkActions::admit_init`), below.
     //
-    // Only the InitAck the initiator awaits comes this far (`judge_handshake_step`), where pico
+    // Only the InitAck the initiator awaits comes this far (`crate::link_step`), where pico
     // validates it in its open sequence: an enlarging one aimed at an acceptor mid-handshake is
     // judged out of its step above and never by these sizes.
     //
@@ -278,8 +269,12 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     }) = facts
     {
         if !actions.init_ack_caps_acceptable(s.map(|s| s.sn_res), s.map(|s| s.batch_size)) {
-            *to_engine = Some(E::FramingError);
-            return DriverLoopOutcome::InitAckCapsRejected;
+            return refuse_awaited(
+                E::FramingError,
+                DriverLoopOutcome::InitAckCapsRejected,
+                to_engine,
+                actions,
+            );
         }
         // R311y823 — the PATCH reject leaves through
         // `establishment.ext_rejected`, not `framing.error`,
@@ -294,8 +289,12 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         // extension, so it takes the extension's reason even
         // though it is the fourth member of pico's rule block.
         if !actions.init_ack_patch_acceptable(peer_patch.unwrap_or_default()) {
-            *to_engine = Some(E::EstablishmentExtRejected);
-            return DriverLoopOutcome::InitAckPatchRejected;
+            return refuse_awaited(
+                E::EstablishmentExtRejected,
+                DriverLoopOutcome::InitAckPatchRejected,
+                to_engine,
+                actions,
+            );
         }
     }
     // R311il — §2.7 dispatcher admission pre-classify. The
@@ -330,13 +329,12 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         // node's InitAck.
         #[cfg(all(feature = "session-unicast-accept", feature = "codec-open-body"))]
         if matches!(event, E::OpenSynReceived) {
-            use crate::handshake_stray::{judge_refused_cookie, StrayVerdict};
-            let policy = actions.params.policy.handshake_stray_message();
-            if judge_refused_cookie(policy) == StrayVerdict::Reject {
-                *to_engine = Some(E::FramingError);
-                return DriverLoopOutcome::HandshakeStrayRejected;
-            }
-            return DriverLoopOutcome::HandshakeStrayIgnored;
+            return refuse_awaited(
+                E::FramingError,
+                DriverLoopOutcome::HandshakeStrayRejected,
+                to_engine,
+                actions,
+            );
         }
         return DriverLoopOutcome::SideEffectOnly;
     }
@@ -357,6 +355,21 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         if *version != wz_codecs::wire_const::PROTOCOL_VERSION {
             *to_engine = Some(E::FramingError);
             return DriverLoopOutcome::InitSynVersionRejected { version: *version };
+        }
+    }
+    // An Init of this node's own zid is a link of the node to itself, whichever side dialled it:
+    // it holds no peer, and what the node declared would reach it as a peer's. Upstream refuses it
+    // once the Opens were exchanged (`io/zenoh-transport/src/unicast/manager.rs` @
+    // `Attempt to establish transport to itself`); refused at the Init, no step of the handshake
+    // is answered for it.
+    #[cfg(feature = "codec-init-body")]
+    if let crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
+        zid: Some(zid), ..
+    }) = facts
+    {
+        if *zid == actions.params.zid {
+            *to_engine = Some(E::FramingError);
+            return DriverLoopOutcome::InitOfOwnZid;
         }
     }
     // The Init the step takes, admitted, is recorded here and nowhere else: the peer's zid, role
@@ -841,91 +854,78 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     DriverLoopOutcome::AdvancedFsm
 }
 
-/// [`decide_admitted`]'s first judgement of a handshake message, under the session's
-/// `handshake-stray-message` ([`crate::handshake_stray`]): `Some` is the outcome of a message the
-/// dispatch goes no further with, judged by the message the step of the machine's `state` takes
-/// ([`awaited_in`]). A message out of the establishment step the machine is in ends the attempt
-/// under `fail` (the event handed back is `framing.error`) and is dropped under `ignore`. One that
-/// no step awaits, the session being in none (a late Init or Open that reaches an established
-/// session), is no negotiation and is dropped under every value, as no step of the machine takes
-/// it: none of its facts is recorded and none of its extensions merged, so a session past its
-/// establishment keeps what it negotiated, the RX baseline a replayed OpenAck would seed anew
-/// with the rest.
-// Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
-#[cfg(all(
-    wz_frame_admission,
-    any(feature = "codec-init-body", feature = "codec-open-body")
+/// Refuse the message the link's step awaits for what it carries ([`crate::link_step::judge_refused`]):
+/// `event` for the engine and `outcome` under `fail`, and the message dropped with nothing of it
+/// recorded, the step waiting on for one it takes, under `ignore`.
+#[cfg(any(
+    feature = "codec-init-body",
+    all(feature = "session-unicast-accept", feature = "codec-open-body")
 ))]
-fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
-    message: crate::handshake_stray::HandshakeMessage,
-    state: crate::session_fsm_unicast::SessionFsmUnicastState,
+fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
+    event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
+    outcome: DriverLoopOutcome,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
     actions: &SessionLinkActions<R, T>,
-) -> Option<DriverLoopOutcome> {
-    use crate::handshake_stray::{established_drops_silently, judge, StrayVerdict};
-    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    use crate::session_fsm_unicast::SessionFsmUnicastState as S;
-    let policy = actions.params.policy.handshake_stray_message();
-    let Some(awaited) = awaited_in(state) else {
-        let ignored = state == S::Established && established_drops_silently(policy);
-        return Some(if ignored {
-            DriverLoopOutcome::HandshakeStrayIgnored
-        } else {
-            DriverLoopOutcome::SideEffectOnly
-        });
-    };
-    match judge(awaited, message, policy) {
-        StrayVerdict::Pass => None,
-        StrayVerdict::Reject => {
-            *to_engine = Some(E::FramingError);
-            Some(DriverLoopOutcome::HandshakeStrayRejected)
-        }
-        StrayVerdict::Drop => Some(DriverLoopOutcome::HandshakeStrayIgnored),
-        StrayVerdict::Replay => Some(replay_held_answer(actions)),
+) -> DriverLoopOutcome {
+    use crate::link_step::{judge_refused, Verdict};
+    if judge_refused(actions.params.policy.handshake_stray_message()) == Verdict::Reject {
+        *to_engine = Some(event);
+        return outcome;
     }
+    DriverLoopOutcome::HandshakeStrayIgnored
+}
+
+/// A unit that reaches a link whose session is not open, judged before anything of it is read
+/// ([`crate::link_step::judge`]): `None` for the message the step takes, which is read as any
+/// unit, and otherwise how the unit was read. Whatever follows a message the step does not take is
+/// passed over with it: a step of the establishment is one message, and upstream reads one of a
+/// batch there.
+// Cold and out of line: the units of an open session, the traffic's, are judged beside their read
+// (`dispatch_unit`).
+#[cfg(feature = "codec-frame")]
+#[cold]
+#[inline(never)]
+fn unit_out_of_step<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    step: crate::link_step::LinkStep,
+    unit: &[u8],
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    on_event: &mut F,
+) -> Option<UnitRead> {
+    use crate::link_step::{judge, LinkStep, Message, Verdict};
+    let policy = actions.params.policy.handshake_stray_message();
+    let outcome = match judge(step, Message::of_header(unit.first().copied()), policy) {
+        Verdict::Pass => return None,
+        Verdict::Reject => {
+            step_session(
+                engine,
+                crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError,
+            );
+            DriverLoopOutcome::HandshakeStrayRejected
+        }
+        Verdict::Drop if step == LinkStep::Shut => DriverLoopOutcome::SideEffectOnly,
+        Verdict::Drop => DriverLoopOutcome::HandshakeStrayIgnored,
+        Verdict::Replay => replay_held_answer(actions),
+    };
+    #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
+    note_rx_transport_message(actions);
+    on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
+    Some((DatagramPath::Control, unit.len(), false))
 }
 
 /// Send the held establishment answer again, for a peer that repeated the step it answers.
-// Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
-#[cfg(all(
-    wz_frame_admission,
-    any(feature = "codec-init-body", feature = "codec-open-body")
-))]
+#[cfg(feature = "codec-frame")]
 fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> DriverLoopOutcome {
     // A build that writes neither answer holds none, so it has nothing to send again.
-    #[cfg(wz_held_answer)]
+    #[cfg(all(wz_held_answer, wz_frame_admission))]
     if actions.resend_held_answer() {
         return DriverLoopOutcome::HandshakeStrayReplayed;
     }
-    #[cfg(not(wz_held_answer))]
+    #[cfg(not(all(wz_held_answer, wz_frame_admission)))]
     let _ = actions;
     DriverLoopOutcome::HandshakeStrayNotReplayed
-}
-
-/// The establishment message the machine's `state` reads next, or `None` outside the
-/// establishment. The acceptor's OpenAck is sent on the OpenSyn's own step into `Established`,
-/// so no state of the establishment awaits nothing.
-// Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
-#[cfg(all(
-    wz_frame_admission,
-    any(feature = "codec-init-body", feature = "codec-open-body")
-))]
-fn awaited_in(
-    state: crate::session_fsm_unicast::SessionFsmUnicastState,
-) -> Option<crate::handshake_stray::HandshakeMessage> {
-    use crate::handshake_stray::HandshakeMessage as M;
-    use crate::session_fsm_unicast::SessionFsmUnicastState as S;
-    match state {
-        S::SentInitSyn => Some(M::InitAck),
-        S::GotInitAck => Some(M::OpenAck),
-        #[cfg(feature = "session-unicast-accept")]
-        S::AwaitingInitSyn => Some(M::InitSyn),
-        #[cfg(feature = "session-unicast-accept")]
-        S::SentInitAck => Some(M::OpenSyn),
-        _ => None,
-    }
 }
 
 /// What [`admit_head_in_place`] made of the head of a `Frame` or a `Fragment`.
@@ -1577,6 +1577,15 @@ fn dispatch_unit<
     stage: &mut G,
     on_event: &mut F,
 ) -> UnitRead {
+    // What the link takes where it stands is one table, read here for every unit
+    // ([`crate::link_step`]): off an open session every unit is judged by it before it is read,
+    // and an open session, which takes its data, judges the units that carry none below.
+    let at = crate::link_step::LinkStep::of(engine.get_current_state());
+    if at != crate::link_step::LinkStep::Open {
+        if let Some(read) = unit_out_of_step(at, unit, actions, engine, on_event) {
+            return read;
+        }
+    }
     // Every arm but the two that read the unit as one message answers for itself.
     let (path, read) = match read_unit(unit, actions) {
         Unit::Frame(head, payload_at) => {
@@ -1610,7 +1619,7 @@ fn dispatch_unit<
             let path = lean_in_place(unit, actions, engine, step.received_ms, on_event);
             return (path, unit.len(), false);
         }
-        Unit::Control => (DatagramPath::Control, ControlRead::Message),
+        Unit::Control => (DatagramPath::Control, ControlRead::Message(at)),
         Unit::Refused(refused, error) => {
             (DatagramPath::Refused(refused), ControlRead::Refused(error))
         }
@@ -1892,7 +1901,7 @@ where
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy)]
 enum ControlRead {
-    Message,
+    Message(crate::link_step::LinkStep),
     Refused(Option<crate::parse_error::InboundParseError>),
 }
 
@@ -1929,7 +1938,7 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
 ) -> usize {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let (outcome, decided, used) = match read {
-        ControlRead::Message => read_control_in_place(unit, actions, engine),
+        ControlRead::Message(at) => read_control_in_place(unit, at, actions),
         ControlRead::Refused(Some(error)) => (
             DriverLoopOutcome::ParseError(error),
             Some(E::FramingError),
@@ -1970,8 +1979,8 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
 #[inline(never)]
 fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     unit: &[u8],
+    at: crate::link_step::LinkStep,
     actions: &SessionLinkActions<R, T>,
-    engine: &SessionEngine<R, T>,
 ) -> (
     DriverLoopOutcome,
     Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
@@ -1992,9 +2001,23 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         }
     };
     let facts = message.facts();
+    let got = crate::link_step::Message::of_header(unit.first().copied());
+    let policy = actions.params.policy.handshake_stray_message();
+    // An id no transport message has is never passed over: where the next message starts is not
+    // known past it, and it ends the session below.
+    let passed_over = !matches!(facts, crate::inbound::ControlFacts::Unread(_))
+        && crate::link_step::judge(at, got, policy) == crate::link_step::Verdict::Drop;
+    // A late handshake message an open session passes over in silence is no sign of its peer's
+    // life, and nothing of one is recorded either way.
+    let silent =
+        passed_over && got.of_handshake() && crate::link_step::established_drops_silently(policy);
     // A control message is rare beside a `Frame`, so its stamp reads the clock rather than the
     // in-place read carrying the turn's time through every call down to it.
-    actions.observe_control(facts, crate::session_actions::ReadClock);
+    if !passed_over {
+        actions.observe_control(facts, crate::session_actions::ReadClock);
+    } else if !silent {
+        actions.stamp_rx_activity();
+    }
     // R2825 — one transport message read off the front of the unit.
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(actions);
@@ -2003,27 +2026,22 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     } else {
         unit.len()
     };
-    if unicast_reads_past(message, engine) {
-        return (DriverLoopOutcome::SideEffectOnly, None, used);
+    // Read for its length alone. One whose extension chain must be refused ends the session, as
+    // any message's does.
+    if passed_over && !message.ext_admission().is_refusal() {
+        let outcome = if silent {
+            DriverLoopOutcome::HandshakeStrayIgnored
+        } else {
+            DriverLoopOutcome::SideEffectOnly
+        };
+        return (outcome, None, used);
     }
     let mut decided = None;
     let outcome = match crate::inbound::control_event(message.ext_admission(), facts) {
-        Some(event) => {
-            decide_admitted(event, facts, message.chain(), &mut decided, actions, engine)
-        }
+        Some(event) => decide_admitted(event, facts, message.chain(), &mut decided, actions),
         None => match facts {
             #[cfg(feature = "codec-keep-alive")]
             crate::inbound::ControlFacts::KeepAlive => DriverLoopOutcome::SideEffectOnly,
-            // A build with no accepting role drops a peer's InitSyn or OpenSyn silently, as
-            // the copying path does.
-            #[cfg(all(feature = "codec-init-body", not(feature = "session-unicast-accept")))]
-            crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
-                is_ack: false, ..
-            }) => DriverLoopOutcome::SideEffectOnly,
-            #[cfg(all(feature = "codec-open-body", not(feature = "session-unicast-accept")))]
-            crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
-                is_ack: false, ..
-            }) => DriverLoopOutcome::SideEffectOnly,
             // A `Frame` or a `Fragment` the in-place reader did not read is read no further.
             _ => {
                 decided = Some(E::FramingError);
@@ -2032,21 +2050,6 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         },
     };
     (outcome, decided, used)
-}
-
-/// Whether an established session reads on past `message`, a JOIN or a transport OAM whose chain is
-/// admissible, as zenoh's does (`io/zenoh-transport/src/unicast/universal/rx.rs` @
-/// `Message handling`): it has no use for either and neither ends the link. The machine's state is
-/// asked, as the establishment takes one message a step and refuses any other.
-#[cfg(feature = "codec-frame")]
-fn unicast_reads_past<R: SessionRuntime, T: TimeSource>(
-    message: &crate::inbound::ControlRead<'_>,
-    engine: &SessionEngine<R, T>,
-) -> bool {
-    matches!(message.facts(), crate::inbound::ControlFacts::Unhandled)
-        && !message.ext_admission().is_refusal()
-        && engine.get_current_state()
-            == crate::session_fsm_unicast::SessionFsmUnicastState::Established
 }
 
 /// The accounting of a unit's bytes, the on-the-wire total, before anything is decoded out of

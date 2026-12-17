@@ -3938,6 +3938,25 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: &[],
     },
+    // ONE DECLARATION TEXT FOR MANY KEYS OF ONE SCHEMA, or the place the schema
+    // was refused.
+    //
+    // The output of `wz_dissect_declarations_from_proto_many`. A document of its
+    // own and not a revision of `declarations_from_proto`, because `ok` says
+    // something else here: the files were read, and not that the key asked about
+    // was declared. The pairs that were not are rows of `refused`, each with
+    // `pair`, its index in the list given, and the keys a refusal has in the
+    // other document. A row and the refusal branch both OMIT the position keys
+    // that do not apply. No value family: every string is free text.
+    DocumentShape {
+        document: DECLARATIONS_FROM_PROTO_MANY,
+        revision: 1,
+        keys: DECLARATIONS_FROM_PROTO_MANY_R1_KEYS,
+        retiring: &[],
+        families: &[],
+        planes: &[],
+        carries: &[],
+    },
     // THE RELATION OF TWO KEY EXPRESSIONS, WITHOUT A CAPTURE.
     //
     // A document of its own because it is the verdict of a door of its own
@@ -6626,6 +6645,10 @@ pub const KEYEXPR_DIAGNOSE: &str = "keyexpr_diagnose";
 /// The declarations a `.proto` schema comes to, or why it was refused
 /// (`wz_dissect_declarations_from_proto`).
 pub const DECLARATIONS_FROM_PROTO: &str = "declarations_from_proto";
+/// One declaration text for many keys of a `.proto` schema, with the pairs that
+/// were refused, or why the schema was
+/// (`wz_dissect_declarations_from_proto_many`).
+pub const DECLARATIONS_FROM_PROTO_MANY: &str = "declarations_from_proto_many";
 /// The relation of two key expressions, or which of them was refused
 /// (`wz_dissect_keyexpr_relate`).
 pub const KEYEXPR_RELATE: &str = "keyexpr_relate";
@@ -21850,6 +21873,26 @@ pub const DECLARATIONS_FROM_PROTO_R1_KEYS: &[&str] = &[
     "name",
     "ok",
     "reason",
+    "revision",
+];
+
+/// The many-key declaration document's key set at revision 1, over BOTH branches:
+/// `{ok:true,declarations,installed,refused}`, a row of `refused` being
+/// `{pair,file,line,column,reason,message}`, and
+/// `{ok:false,file,line,column,reason,message}`.
+pub const DECLARATIONS_FROM_PROTO_MANY_R1_KEYS: &[&str] = &[
+    "column",
+    "declarations",
+    "document",
+    "file",
+    "installed",
+    "line",
+    "message",
+    "name",
+    "ok",
+    "pair",
+    "reason",
+    "refused",
     "revision",
 ];
 
@@ -73841,6 +73884,8 @@ mod tests {
             // To 2 when the text began to carry the schema files and to name
             // the root message in its rule.
             (DECLARATIONS_FROM_PROTO, 2),
+            // One text for many keys of a schema.
+            (DECLARATIONS_FROM_PROTO_MANY, 1),
             // The relation of two key expressions.
             (KEYEXPR_RELATE, 1),
             // Which rule of a declaration text covers a key.

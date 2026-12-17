@@ -212,6 +212,7 @@ carries-ext-body-rules = []
 carries-outbound-key-canon = []
 carries-tls-material-at-link = []
 carries-tls-empty-roots-refused = []
+carries-switch-doors = []
 
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
@@ -585,6 +586,12 @@ egress-qos-overwrite = ["reply-egress-gate", "storage-profile", "codec-push", "p
 # a mode it does not use. Additive (it adds modules and removes nothing), and it implies nothing: a
 # build with it and an open policy starts with an open gate and may be given a closed one.
 key-set-closed = []
+
+# `row-name-lists`: a member of a row of a configuration document that holds a list of strings, each
+# once (`json5_rows::RowValue::Names`), as the pico ABI's `named-link-sets` reads the group rows a
+# set of links names by their ids. Without it a row's members hold a string, a whole number or a set
+# of numbers, and a document reader that names none of the lists pays no code for them.
+row-name-lists = []
 
 # `rx-key-plans` keeps a delivery plan in the row of each key a peer declared
 # (`session_tables::KeyPlan`): a message that names the key by its alias reaches the rows the plan
@@ -2135,6 +2142,11 @@ wz-platform = { path = "../wz-platform", default-features = false, optional = tr
 # The model checker's atomics, threads and locks (`model`), for the tests alone.
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 wz-runtime-core = { path = "../wz-runtime-core" }
+# The face a package implements and the place its crate takes in a build, which a policy's value
+# `package` is answered by (docs/design/package-extension-points.md). Both are no_std and depend on
+# nothing outside the two.
+wz-package-face = { path = "../wz-package-face" }
+wz-package-slot = { path = "../wz-package-slot" }
 # The heap's one body (`on_use::take_block` / `give_block` re-export it), under `alloc`.
 wz-heap = { path = "../wz-heap", optional = true }
 # Tier B reassembly — host runtime for the SCE-generated reassembly slot

@@ -3325,7 +3325,7 @@ pub mod formats {
         /// R311y720 (PF4) — declared field names: (keyexpr pattern, field
         /// path, name). See [`FormatMap::name_field`] for why they are
         /// declared rather than derived.
-        names: Vec<(String, String, String)>,
+        names: crate::payload_names::FieldNames,
         /// R2114 (open-debt item 237) — the formats this run DESCRIBED, owned
         /// here because nothing else outlives them.
         described: Vec<crate::payload_described::DescribedFormat>,
@@ -3640,7 +3640,7 @@ pub mod formats {
         pub fn new() -> Self {
             Self {
                 rules: Vec::new(),
-                names: Vec::new(),
+                names: crate::payload_names::FieldNames::default(),
                 described: Vec::new(),
                 e2e_profiles: Vec::new(),
                 e2e_rules: Vec::new(),
@@ -3692,11 +3692,11 @@ pub mod formats {
                     }),
                 });
             }
-            for (at, (pattern, path, name)) in self.names.iter().enumerate() {
+            for (at, declared) in self.names.iter().enumerate() {
                 let (pattern, path, name) = (
-                    escape_field(pattern),
-                    escape_field(path),
-                    escape_field(name),
+                    escape_field(&declared.pattern),
+                    escape_field(&declared.path),
+                    escape_field(&declared.name),
                 );
                 out.push(Declaration {
                     id: DeclarationId(self.rules.len() + at),
@@ -4149,6 +4149,17 @@ pub mod formats {
             Ok(())
         }
 
+        /// Take `set` as the declared schema files read, in place of reading
+        /// them when a rule first names a message.
+        ///
+        /// For the `.proto` door, which linked the same files to write the text
+        /// it is checking here: `set` must be what the files declared so far
+        /// read to, and a file declared after it discards it, as it discards a
+        /// set this map read for itself.
+        pub(crate) fn adopt_schema_set(&mut self, set: crate::proto_decode::SchemaSet) {
+            self.schema_set = Some(alloc::rc::Rc::new(set));
+        }
+
         /// The message `message` in the declared schema files, or `None` when
         /// the declarations carry none (the name is then only carried, as a
         /// profile rule's has always been).
@@ -4174,7 +4185,7 @@ pub mod formats {
                             text: f.text.as_bytes(),
                         })
                         .collect();
-                    let set = crate::proto_decode::SchemaSet::read(&files).map_err(|why| {
+                    let set = crate::proto_schema::read_set(&files).map_err(|why| {
                         FormatMapError::SchemaRefused(token.to_owned(), alloc::boxed::Box::new(why))
                     })?;
                     let set = alloc::rc::Rc::new(set);
@@ -4901,8 +4912,7 @@ pub mod formats {
             if path.is_empty() || name.is_empty() {
                 return Err(FormatMapError::EmptyFieldName(pattern.to_owned()));
             }
-            self.names
-                .push((pattern.to_owned(), path.to_owned(), name.to_owned()));
+            self.names.push(pattern, path, name);
             Ok(())
         }
 
@@ -4914,13 +4924,8 @@ pub mod formats {
         /// R311y726 — the handle rides along, for the reason
         /// [`Self::for_keyexpr`] states.
         pub fn field_name(&self, keyexpr: &str, path: &str) -> Option<(DeclarationId, &str)> {
-            let at = self.names.iter().position(|(pattern, p, _)| {
-                p == path && wz_session_core::keyexpr_match::keyexpr_matches(pattern, keyexpr)
-            })?;
-            Some((
-                DeclarationId(self.rules.len() + at),
-                self.names[at].2.as_str(),
-            ))
+            let at = self.names.first(keyexpr, path)?;
+            Some((DeclarationId(self.rules.len() + at), self.names.at(at)))
         }
 
         /// Whether a field is declared UNDER `path` for `keyexpr`: a name whose
@@ -4931,11 +4936,7 @@ pub mod formats {
         /// the keyexpr and by the text of the path, so the two cannot disagree
         /// about which declarations apply to a field.
         pub fn declares_under(&self, keyexpr: &str, path: &str) -> bool {
-            self.names.iter().any(|(pattern, p, _)| {
-                p.strip_prefix(path)
-                    .is_some_and(|rest| rest.starts_with('.'))
-                    && wz_session_core::keyexpr_match::keyexpr_matches(pattern, keyexpr)
-            })
+            self.names.any_under(keyexpr, path)
         }
 
         /// Whether any field name was declared. A caller that renders the

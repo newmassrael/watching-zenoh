@@ -283,7 +283,6 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
     for part in [
         "session tables",
         "key arena",
-        "peer tables",
         "room places",
         "router lend",
         "registry lend",

@@ -919,8 +919,13 @@ pub(crate) enum OnClosed {
 /// The session and the key a door that declares an entity reads before it takes the entity's
 /// place, in that order: the session as [`session_handle`] reads it (`Z_ERR_NULL` for none), a
 /// closed one refused as `on_closed` says, then the key as [`crate::keyexpr::outbound_keyexpr`]
-/// judges it. One body out of line every such door calls once, so the two reads, their order and
-/// their codes are not copied into each door.
+/// judges it; and, in a build whose closed key set names an entity's set
+/// (`entity-link-table`), the set the entity is declared on: `entity` holds its kind (`None`
+/// for one the key set declares no row of) and the set its door stated, which a door that stated
+/// none finds replaced by the set its own row names
+/// ([`crate::link_table::EntitySets::entity_set`]). One body out of line every such door calls
+/// once, so the reads, their order and their codes are not copied into each door, and an entity's
+/// set is read by this one way whatever door declares it.
 ///
 /// # Safety
 /// As [`session_handle`] and [`crate::keyexpr::outbound_keyexpr`].
@@ -929,12 +934,21 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     zs: *const z_loaned_session_t,
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     on_closed: OnClosed,
+    #[cfg(feature = "entity-link-table")] entity: (
+        Option<wz_session_core::key_gate::EntityKind>,
+        &mut wz_session_core::link_restriction::LinkRestriction,
+    ),
 ) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
     let handle = session_handle(zs).ok_or(Z_ERR_NULL)?;
     if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
     let key = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
+    #[cfg(feature = "entity-link-table")]
+    {
+        let (kind, set) = entity;
+        *set = handle.ext.entity_sets.entity_set(kind, key, *set);
+    }
     Ok((handle, key))
 }
 
@@ -1407,11 +1421,15 @@ pub(crate) enum OpenRefused {
     /// A value of the keys of how pico's open goes on past an endpoint it could not open that
     /// pico's reading refuses ([`open_persistence`]).
     Persistence(ZResult),
-    /// A table of entity link sets (`zext_config_set_entity_links`, or `zext/entity-links` of the
-    /// config's document) on a session whose `entity-link-restriction` is off, which would limit
-    /// no entity.
+    /// Sets of links the session could not give its entities (`crate::link_table::refused_at_open`):
+    /// a table of sets (`zext_config_set_link_sets`, or `zext/link-sets` of the config's
+    /// document) or an entity of the closed key set that names one on a session whose
+    /// `entity-link-restriction` is off, which would limit no entity; an entity that names a set
+    /// past the table; a table with no closed key set, whose entities could name none; and a set
+    /// of the document that names a group row the session has not
+    /// (`crate::link_table::names_a_row_not_joined`).
     #[cfg(feature = "entity-link-table")]
-    EntityLinks,
+    LinkSets,
     /// A table of peers (`zext_config_set_peer_slots`) on a session whose
     /// `entity-link-restriction` is off, which no set would read.
     #[cfg(feature = "peer-slots")]
@@ -1465,7 +1483,7 @@ impl OpenRefused {
             Self::Group => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             Self::Endpoint(code) => code,
             #[cfg(feature = "entity-link-table")]
-            Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+            Self::LinkSets => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
             #[cfg(feature = "peer-slots")]
             Self::PeerSlots => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
             Self::UnpinnedGroup => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
@@ -1555,11 +1573,11 @@ pub(crate) fn read_open<'cfg>(
         feature = "transport-link-quic"
     ))]
     let tls = tls.refusing_empty_roots(policy.tls_empty_roots_refused());
-    // A table that gives entities their sets, lent or stated by the document, asks for the
-    // policy that lets an entity have one.
+    // Every set an entity names is one the session can give it, under the policy that lets an
+    // entity have one.
     #[cfg(feature = "entity-link-table")]
-    if crate::link_table::LinkTable::stated_by(cfg) && !policy.entity_link_restriction() {
-        return Err(OpenRefused::EntityLinks);
+    if crate::link_table::refused_at_open(cfg, policy.entity_link_restriction()) {
+        return Err(OpenRefused::LinkSets);
     }
     // A table of peers names slots only a set reads, which the policy that lets an entity have
     // one admits.
@@ -1639,6 +1657,12 @@ pub(crate) fn read_open<'cfg>(
         crate::session_groups::rides_program(cfg, endpoint)
     })
     .map_err(OpenRefused::Groups)?;
+    // A group row a set names by id is read as the slot the session gives that row's group, so the
+    // rows are composed before the sets are judged: a row the session has not refuses the set.
+    #[cfg(feature = "named-link-sets")]
+    if crate::link_table::names_a_row_not_joined(cfg, group) {
+        return Err(OpenRefused::LinkSets);
+    }
     // How the open goes on past an endpoint it could not open, read after the listen locators are
     // counted, as pico reads it.
     // The tokio engine's runtime opens every endpoint it is handed as it reads it, and reads none
@@ -1787,7 +1811,11 @@ unsafe fn open_request(
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
     #[cfg(feature = "entity-link-table")]
-    let entity_links = crate::link_table::LinkTable::of_config(cfg);
+    let entity_sets = crate::link_table::EntitySets::of_config(
+        cfg,
+        #[cfg(feature = "named-link-sets")]
+        opened_group(open.listen, open.connect),
+    );
     #[cfg(feature = "key-set-closed")]
     let key_set = cfg.key_set;
     #[cfg(feature = "peer-slots")]
@@ -1832,7 +1860,7 @@ unsafe fn open_request(
         #[cfg(feature = "entropy-source")]
         entropy,
         #[cfg(feature = "entity-link-table")]
-        entity_links,
+        entity_sets,
         #[cfg(feature = "key-set-closed")]
         key_set,
         #[cfg(feature = "peer-slots")]
@@ -1933,6 +1961,29 @@ fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
     bytes
         .get(..crate::zid::id_len(bytes))
         .and_then(|wire| SessionZid::new(wire).ok())
+}
+
+/// [`declaration_prologue`] of a door that declares no entity a row of the closed key set names a
+/// set for.
+#[cfg(test)]
+unsafe fn prologue_of_no_entity<'a, 'k>(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    on_closed: OnClosed,
+) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
+    // SAFETY: the caller's.
+    unsafe {
+        declaration_prologue(
+            zs,
+            keyexpr,
+            on_closed,
+            #[cfg(feature = "entity-link-table")]
+            (
+                None,
+                &mut wz_session_core::link_restriction::LinkRestriction::Any,
+            ),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -3213,10 +3264,10 @@ pub(crate) struct OpenRequest {
     /// of the session reads.
     #[cfg(feature = "entropy-source")]
     entropy: Option<crate::entropy::EntropyHold>,
-    /// The rows that give an entity declared with no set of links its set, which the session keeps
-    /// with its handle.
+    /// The sets of links the entities of the closed key set name, which the session keeps with
+    /// its handle.
     #[cfg(feature = "entity-link-table")]
-    entity_links: crate::link_table::LinkTable,
+    entity_sets: crate::link_table::EntitySets,
     /// What the session runs of the `zext/e2e` its config's document states, made from the
     /// config's statement before anything is dialled or bound.
     #[cfg(feature = "config-e2e")]
@@ -5641,9 +5692,9 @@ unsafe fn place_session(
                         policy,
                         limits,
                         #[cfg(feature = "entity-link-table")]
-                        entity_links: core::mem::replace(
-                            &mut request.entity_links,
-                            crate::link_table::LinkTable::EMPTY,
+                        entity_sets: core::mem::replace(
+                            &mut request.entity_sets,
+                            crate::link_table::EntitySets::EMPTY,
                         ),
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: request.e2e.take(),
@@ -8756,11 +8807,11 @@ mod session_place_tests {
             let key = z_view_keyexpr_loan(&view);
             let mut session = listening_on_loopback();
             for on_closed in [OnClosed::Refuse, OnClosed::Declare] {
-                let (_, read) = declaration_prologue(z_session_loan(&session), key, on_closed)
+                let (_, read) = prologue_of_no_entity(z_session_loan(&session), key, on_closed)
                     .expect("an open session and a canon key");
                 assert_eq!(read, "demo/prologue");
                 assert_eq!(
-                    declaration_prologue(z_session_loan(&session), core::ptr::null(), on_closed)
+                    prologue_of_no_entity(z_session_loan(&session), core::ptr::null(), on_closed)
                         .err(),
                     Some(Z_EINVAL)
                 );
@@ -8770,7 +8821,7 @@ mod session_place_tests {
                 Z_OK
             );
             assert_eq!(
-                declaration_prologue(
+                prologue_of_no_entity(
                     z_session_loan(&session),
                     core::ptr::null(),
                     OnClosed::Refuse
@@ -8779,7 +8830,7 @@ mod session_place_tests {
                 Some(Z_ERR_SESSION_CLOSED)
             );
             assert_eq!(
-                declaration_prologue(
+                prologue_of_no_entity(
                     z_session_loan(&session),
                     core::ptr::null(),
                     OnClosed::Declare
@@ -8787,7 +8838,7 @@ mod session_place_tests {
                 .err(),
                 Some(Z_EINVAL)
             );
-            let (_, read) = declaration_prologue(z_session_loan(&session), key, OnClosed::Declare)
+            let (_, read) = prologue_of_no_entity(z_session_loan(&session), key, OnClosed::Declare)
                 .expect("a closed session is read where the declaration meets the close");
             assert_eq!(read, "demo/prologue");
             z_session_drop(z_session_move(&mut session));
@@ -8827,7 +8878,7 @@ mod open_session_handle_tests {
         unsafe {
             for on_closed in [OnClosed::Refuse, OnClosed::Declare] {
                 assert_eq!(
-                    declaration_prologue(core::ptr::null(), core::ptr::null(), on_closed).err(),
+                    prologue_of_no_entity(core::ptr::null(), core::ptr::null(), on_closed).err(),
                     Some(Z_ERR_NULL)
                 );
             }
