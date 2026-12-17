@@ -189,14 +189,48 @@ struct wz_tls_identity {
 	uint8_t zid[WZ_TLS_ZID_BYTES];
 };
 
-static int write_self_signed(struct wz_tls_identity *id, const char *subject)
+/* What an identity holds released, the identity itself left to its owner. */
+static void identity_clear(struct wz_tls_identity *id)
+{
+	mbedtls_x509_crt_free(&id->crt);
+	/* A generated key is wrapped around a PSA key this identity owns; a parsed one owns its
+	 * own, which `mbedtls_pk_free` destroys. */
+	mbedtls_pk_free(&id->pk);
+	if (!mbedtls_svc_key_id_is_null(id->key)) {
+		psa_destroy_key(id->key);
+	}
+}
+
+/* Make into `id` a P-256 key in the key store, with the usage `also` beside signing, and a
+ * certificate self-signed over it: the one making of an identity, whether it is kept in the store
+ * (`wz_tls_identity_generate`) or written out for its owner's file
+ * (`wz_tls_identity_make_der`). What it made is released by `identity_clear` on any result. */
+static int make_self_signed(struct wz_tls_identity *id, const char *subject,
+			    psa_key_usage_t also)
 {
 	/* Serial 1: a certificate is only the container of the key (D9), and one key has one. */
 	static const unsigned char serial[] = { 1 };
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	mbedtls_x509write_cert w;
-	unsigned char *der = mbedtls_calloc(1, CERT_MAX);
+	unsigned char *der;
 	int rc;
 
+	mbedtls_pk_init(&id->pk);
+	mbedtls_x509_crt_init(&id->crt);
+	id->key = MBEDTLS_SVC_KEY_ID_INIT;
+	psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+	psa_set_key_bits(&attr, 256);
+	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_SIGN_MESSAGE | also);
+	psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH));
+	psa_status_t st = psa_generate_key(&attr, &id->key);
+	if (st != PSA_SUCCESS) {
+		return (int)st;
+	}
+	rc = mbedtls_pk_wrap_psa(&id->pk, id->key);
+	if (rc != 0) {
+		return rc;
+	}
+	der = mbedtls_calloc(1, CERT_MAX);
 	if (der == NULL) {
 		return MBEDTLS_ERR_X509_ALLOC_FAILED;
 	}
@@ -229,7 +263,6 @@ static int write_self_signed(struct wz_tls_identity *id, const char *subject)
 
 int wz_tls_identity_generate(struct wz_tls_identity **out, const char *subject)
 {
-	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	struct wz_tls_identity *id;
 	int rc;
 
@@ -240,23 +273,7 @@ int wz_tls_identity_generate(struct wz_tls_identity **out, const char *subject)
 	if (id == NULL) {
 		return MBEDTLS_ERR_SSL_ALLOC_FAILED;
 	}
-	mbedtls_pk_init(&id->pk);
-	mbedtls_x509_crt_init(&id->crt);
-	id->key = MBEDTLS_SVC_KEY_ID_INIT;
-
-	psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
-	psa_set_key_bits(&attr, 256);
-	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_SIGN_MESSAGE);
-	psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH));
-	psa_status_t st = psa_generate_key(&attr, &id->key);
-	if (st != PSA_SUCCESS) {
-		mbedtls_free(id);
-		return (int)st;
-	}
-	rc = mbedtls_pk_wrap_psa(&id->pk, id->key);
-	if (rc == 0) {
-		rc = write_self_signed(id, subject);
-	}
+	rc = make_self_signed(id, subject, 0);
 	if (rc == 0) {
 		rc = zid_of(&id->crt, id->zid);
 	}
@@ -271,34 +288,15 @@ int wz_tls_identity_generate(struct wz_tls_identity **out, const char *subject)
 int wz_tls_identity_make_der(const char *subject, unsigned char *cert, size_t cert_cap,
 			     size_t *cert_len, unsigned char *key, size_t key_cap, size_t *key_len)
 {
-	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	struct wz_tls_identity id;
 	int rc;
 
 	if (!started) {
 		return WZ_TLS_E_STATE;
 	}
-	memset(&id, 0, sizeof(id));
-	mbedtls_pk_init(&id.pk);
-	mbedtls_x509_crt_init(&id.crt);
-	id.key = MBEDTLS_SVC_KEY_ID_INIT;
-
-	/* The key a generated identity has, and exportable once: it is written to the device's own
-	 * file here and the store's copy is destroyed below, so it is in the key store only for the
-	 * length of this call. */
-	psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
-	psa_set_key_bits(&attr, 256);
-	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_SIGN_MESSAGE |
-					       PSA_KEY_USAGE_EXPORT);
-	psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH));
-	psa_status_t st = psa_generate_key(&attr, &id.key);
-	if (st != PSA_SUCCESS) {
-		return (int)st;
-	}
-	rc = mbedtls_pk_wrap_psa(&id.pk, id.key);
-	if (rc == 0) {
-		rc = write_self_signed(&id, subject);
-	}
+	/* The key exportable once: it is written to the device's own file here and the store's copy
+	 * is destroyed below, so it is in the key store only for the length of this call. */
+	rc = make_self_signed(&id, subject, PSA_KEY_USAGE_EXPORT);
 	if (rc == 0) {
 		if (id.crt.raw.len > cert_cap) {
 			rc = MBEDTLS_ERR_X509_BUFFER_TOO_SMALL;
@@ -320,9 +318,7 @@ int wz_tls_identity_make_der(const char *subject, unsigned char *cert, size_t ce
 			mbedtls_platform_zeroize(key, key_cap);
 		}
 	}
-	mbedtls_x509_crt_free(&id.crt);
-	mbedtls_pk_free(&id.pk);
-	psa_destroy_key(id.key);
+	identity_clear(&id);
 	return rc;
 }
 
@@ -449,13 +445,7 @@ void wz_tls_identity_free(struct wz_tls_identity *id)
 	if (id == NULL) {
 		return;
 	}
-	mbedtls_x509_crt_free(&id->crt);
-	/* A generated key is wrapped around a PSA key this identity owns; a parsed one owns its
-	 * own, which `mbedtls_pk_free` destroys. */
-	mbedtls_pk_free(&id->pk);
-	if (!mbedtls_svc_key_id_is_null(id->key)) {
-		psa_destroy_key(id->key);
-	}
+	identity_clear(id);
 	mbedtls_free(id);
 }
 

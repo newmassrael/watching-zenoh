@@ -549,7 +549,7 @@ fn channel_functions_calling(callee: &str) -> std::collections::BTreeSet<&'stati
 fn only_the_making_of_an_identity_writes_der() {
     assert_eq!(
         channel_functions_calling("mbedtls_x509write_"),
-        std::collections::BTreeSet::from(["write_self_signed"]),
+        std::collections::BTreeSet::from(["make_self_signed"]),
         "CONTROL: the certificate a generated identity is self-signed in is written"
     );
     assert_eq!(
