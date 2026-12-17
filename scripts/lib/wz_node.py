@@ -1991,8 +1991,6 @@ C_REFUSED_IDENTITY = ("identity: a C session is handed its key and certificate b
                       "by files its config names")
 C_REFUSED_ALLOW = "allow: a C session's closed key set carries no allowance of a peer"
 C_REFUSED_TTL = "endpoint multicast: the group locator of a C session's config states no ttl"
-C_REFUSED_ONE_LISTEN = ("endpoint: a C session's config carries one listen locator, and the node "
-                        "listens on a port and joins a group")
 
 # zext_config_plan_t of zext/memory.h: the violations it holds the words of, the bytes of a limit's
 # id, and the alignment the pools' memory is handed on (zext_object_pool_place).
@@ -2048,8 +2046,6 @@ def c_session(data: dict, decl: dict) -> dict:
     groups = [ep for ep in endpoints if ep.get("role") == "multicast"]
     if any("ttl" in ep for ep in groups):
         problems.append(C_REFUSED_TTL)
-    if listens and groups:
-        problems.append(C_REFUSED_ONE_LISTEN)
     if "control" in data.get("node", {}):
         problems.append(C_REFUSED_CONTROL)
     if "identity" in data:
@@ -2072,12 +2068,17 @@ def c_session(data: dict, decl: dict) -> dict:
                             f"{word.lower().replace('_', ' ')}")
     if problems:
         raise ValueError("; ".join(problems))
+    # The listen key takes the node's port, else its group, as zenoh-pico's one listen locator; a
+    # group beside a port is a row of the document's `zext/groups`, which the session joins beside
+    # what the key opens (zext_config_group), with the members the declaration states of it.
     listen = (listens or groups or [None])[0]
+    beside = groups if listens else []
     policies = data.get("policy", {})
     return {
         "mode": "peer" if listen is not None else "client",
         "connect": [ep["locator"] for ep in dials],
         "listen": listen["locator"] if listen is not None else None,
+        "groups": [{"endpoint": ep["locator"], "members": ep["members"]} for ep in beside],
         "limits": {k: v for k, v in stated.items() if c_document_limit(by_id[k])},
         "policies": {pol["id"]: policies[pol["id"]] for pol in decl["policies"] if pol["id"] in policies},
         "counts": counts,
@@ -2090,14 +2091,17 @@ def c_session(data: dict, decl: dict) -> dict:
 
 def c_document(session: dict) -> str | None:
     """The zenoh JSON5 document of a C session (only its zext member is read), or None when the
-    node states no limit and no policy a document carries, so the program needs no reader of one."""
-    if not session["limits"] and not session["policies"]:
+    node states no limit, no policy and no group beside its port, so the program needs no reader of
+    one."""
+    if not session["limits"] and not session["policies"] and not session["groups"]:
         return None
     zext: dict = {"version": 1}
     if session["policies"]:
         zext["policies"] = session["policies"]
     if session["limits"]:
         zext["limits"] = session["limits"]
+    if session["groups"]:
+        zext["groups"] = session["groups"]
     return json.dumps({"zext": zext}, separators=(", ", ": "))
 
 
@@ -3598,7 +3602,7 @@ document_bytes = 8
     expect("a limit only the build decides is no document's, and is held to the build's",
            "MAX_KEYEXPR_BYTES" not in built_only["limits"] and ("MAX_KEYEXPR_BYTES", 300) in built_only["stated"])
     expect("a node that states nothing a document carries has no document",
-           c_document({"limits": {}, "policies": {}}) is None)
+           c_document({"limits": {}, "policies": {}, "groups": []}) is None)
 
     def c_refuses(what: str, changed: dict, needle: str) -> None:
         try:
@@ -3617,9 +3621,6 @@ document_bytes = 8
               "endpoint peer")
     c_refuses("a commander", with_endpoint({"role": "commander", "zid": "ab", "verbs": "status"}),
               "endpoint commander")
-    listening = with_endpoint({"role": "listen", "locator": "tcp/0.0.0.0:7448", "accepts": 2})
-    listening["endpoint"].append({"role": "multicast", "locator": "udp/224.0.0.224:7490", "members": 4})
-    c_refuses("a port and a group", listening, "one listen locator")
     c_refuses("a group's ttl", with_endpoint({"role": "multicast", "locator": "udp/224.0.0.224:7490",
                                               "members": 4, "ttl": 2}), "ttl")
     piped = wz_config.read_decl_toml(SAMPLE)
@@ -3637,6 +3638,20 @@ document_bytes = 8
            and listener["shape"] == (1, 1, 0, 0) and ("ACCEPTS", 2, "MAX_FACES") in listener["counts"])
     udp_listener = c_session(with_endpoint({"role": "listen", "locator": "udp/0.0.0.0:7448", "accepts": 2}), decl)
     expect("a udp port is told from the others a node listens on", udp_listener["shape"] == (1, 1, 1, 0))
+    listening = with_endpoint({"role": "listen", "locator": "tcp/0.0.0.0:7448", "accepts": 2})
+    listening["endpoint"].append({"role": "multicast", "locator": "udp/224.0.0.224:7490", "members": 4})
+    both = c_session(listening, decl)
+    expect("a node that listens on a port and joins a group listens on the port by the key and joins "
+           "the group as a row of its document, with the members it states",
+           both["mode"] == "peer" and both["listen"] == "tcp/0.0.0.0:7448"
+           and both["groups"] == [{"endpoint": "udp/224.0.0.224:7490", "members": 4}]
+           and both["shape"] == (1, 1, 0, 1)
+           and json.loads(c_document(both))["zext"]["groups"] == both["groups"])
+    grouped = c_session(with_endpoint({"role": "multicast", "locator": "udp/224.0.0.224:7490", "members": 4}),
+                        decl)
+    expect("a node that only joins a group joins it by the listen key, and its document states no row",
+           grouped["listen"] == "udp/224.0.0.224:7490" and grouped["groups"] == []
+           and "groups" not in json.loads(c_document(grouped))["zext"])
 
     # The header: the config, the assertions and the storage of the plan it is given.
     given = {"violations": [], "violation_count": 0,
