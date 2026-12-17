@@ -1559,21 +1559,20 @@ pub trait BoxedLinkDriver {
 
     fn open_blocking(&self);
 
-    /// Close the link beside the other links of its session, as the session's machine lets go of it:
-    /// what it holds is written, waiting no
-    /// longer than its close's wait for a stream that takes nothing, its stream ends behind it, and
-    /// its peer's end is not waited for. The thread that closes it reads the session's other links, so
-    /// each of them goes unread for as long as this takes, and the peer may be the one whose silence
-    /// ended the link.
-    fn close_blocking(&self);
+    /// Close the link as its session lets go of it: what it holds is written, its Close behind it,
+    /// its stream ends behind that, and the close waits for what `wait` names. A link closed
+    /// beside the session's other links is closed on the thread that may read them, each unread for
+    /// as long as this takes, so only a link ended alone waits for its peer's end
+    /// ([`CloseWait::PeerEnd`]).
+    fn close(&self, wait: CloseWait);
 
-    /// [`Self::close_blocking`] where no other link is read by the thread that ends this one: the
-    /// link waits, within its linger, for the peer to have every byte and to end its
-    /// own stream. The provided form is a link whose close waits for no peer. A driver that WRAPS
-    /// another must forward this.
-    fn close_lingering(&self) {
-        self.close_blocking();
-    }
+    /// The link's peer went quiet past its lease and reads nothing more: the link's close, when it
+    /// comes, writes what its stream takes at once, its Close behind it, and waits for no room
+    /// ([`CloseWait::Room`] is then a wait for nothing). A wait for room that never comes
+    /// would hold the thread that closes the link, and the session's other links that thread
+    /// reads, for the close's whole wait. The provided form is a link whose close waits for
+    /// nothing already. A driver that WRAPS another must forward this.
+    fn peer_gone(&self) {}
 
     /// The largest single frame this link can carry, in bytes — the wz
     /// analogue of zenoh-pico's per-link `zl->_mtu` (set by the link's
@@ -3848,6 +3847,17 @@ pub enum LinkEvent {
 
 pub use wz_link_cause::{LinkCause, LinkCauseKind};
 
+/// What a link's close waits for ([`BoxedLinkDriver::close`]) once it has written what its stream
+/// takes at once. A link whose peer is gone waits for neither ([`BoxedLinkDriver::peer_gone`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseWait {
+    /// The stream's room for what the link holds, no longer than the close's wait
+    /// ([`TxPipeline::close_wait_us`]), and not the peer's end.
+    Room,
+    /// The room as [`Self::Room`], then the peer's end of its stream within the link's linger.
+    PeerEnd,
+}
+
 /// Why a link's session lost its link, as its driver saw it. What a face's departure tells a
 /// program of it is [`Self::link_cause`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4328,7 +4338,7 @@ mod tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: crate::link::CloseWait) {}
             fn link_ends(&self) -> Option<LinkEnds<'_>> {
                 let (src, dst) = self.0.as_ref()?;
                 Some(LinkEnds::named(LinkKind::Unixpipe, src, dst))
@@ -5030,7 +5040,7 @@ mod tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: crate::link::CloseWait) {}
         }
         for priority in [crate::qos::Priority::DEFAULT, crate::qos::Priority::Control] {
             let permit = Inline
@@ -5110,7 +5120,7 @@ mod tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
         fn wait_for_room_lent(
             &self,
             _class: Reliability,

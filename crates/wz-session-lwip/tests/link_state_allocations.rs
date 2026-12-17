@@ -254,7 +254,6 @@ fn a_session_pair_from_open_to_teardown(link: Rc<LwipLink>, port: u16) -> bool {
         acceptor_link,
         wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
             .expect("the heap has room"),
-        CoopTime::new(&runtime),
         config(SessionRole::Acceptor),
         |_| {},
     );
@@ -275,7 +274,6 @@ fn a_session_pair_from_open_to_teardown(link: Rc<LwipLink>, port: u16) -> bool {
         initiator_link,
         wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
             .expect("the heap has room"),
-        CoopTime::new(&runtime),
         config(SessionRole::Initiator),
         |_| {},
     );

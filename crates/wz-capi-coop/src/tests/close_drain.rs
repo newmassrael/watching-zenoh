@@ -199,3 +199,52 @@ fn a_put_its_door_took_before_the_close_began_is_sent() {
         SessionDrive::close(&*engine);
     });
 }
+
+/// A link whose lease ran out, its peer silent and reading nothing, is closed by the read that
+/// finds the lease's end with one attempt at what it owes and its Close, waiting for nothing, in
+/// either dialect: a peer that is gone holds no read of the session, and so none of the session's
+/// other faces, for the close's window, which a live peer's close is given. The clock moves past
+/// the lease at once, as on a host that slept, and the next read finds the end. The CONTROL is the
+/// put the stream owes when the lease runs out. Turned red by a close of a link lost to its lease
+/// that waits for its stream's room (`SessionLinkActions::lease_lost`).
+#[test]
+fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
+    /// What the read may spend on the lease's end: under the finest wait of the close's clock.
+    const AT_ONCE_US: u64 = 1_000;
+    /// The most steps of the read, none of which waits, until it tells the face lost.
+    const STEPS: usize = 16;
+    each_seed(|seed| {
+        for (dialect, whatami) in CASES {
+            let sim = Sim::new(seed);
+            let lease_ms = sim.config().lease_ms;
+            let (router, engine) = opened(&sim, dialect, whatami);
+            sim.withhold_room(STAND_IN_AT);
+            assert!(put(&engine, 0).is_ok(), "CONTROL: the put accepted");
+            assert!(
+                engine.owes_write(),
+                "CONTROL {dialect:?} as {whatami:?}: the stream owes the put"
+            );
+            router.freeze();
+            sim.advance_ms(lease_ms + 1);
+            let from = sim.clock().now_us();
+            for _ in 0..STEPS {
+                if engine.faces_up() == 0 {
+                    break;
+                }
+                let _ = SessionDrive::step_once(&*engine, 0);
+            }
+            let spent = sim.clock().now_us() - from;
+            assert_eq!(
+                engine.faces_up(),
+                0,
+                "{dialect:?} as {whatami:?}: the read after the lease's end lost the face \
+                 (seed {seed:#x})"
+            );
+            assert!(
+                spent < AT_ONCE_US,
+                "{dialect:?} as {whatami:?}: the read spent {spent} us closing a link whose peer \
+                 is gone (seed {seed:#x})"
+            );
+        }
+    });
+}

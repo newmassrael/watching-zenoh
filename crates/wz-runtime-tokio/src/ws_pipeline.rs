@@ -682,10 +682,10 @@ impl BoxedLinkDriver for WsWriteDriver {
         // The WS handshake already ran (dial_ws / accept_ws); open is a no-op.
     }
 
-    fn close_blocking(&self) {
+    fn close(&self, _: wz_session_core::link::CloseWait) {
         // The writer task sends the WS Close frame when every sender clone
         // drops (the owning scope releases the Arc) — the textbook
-        // receiver-drop channel idiom, mirroring UdpWriteDriver::close_blocking.
+        // receiver-drop channel idiom, mirroring UdpWriteDriver::close.
     }
 }
 

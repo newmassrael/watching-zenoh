@@ -1257,10 +1257,12 @@ mod tests {
                 observer.dispatch_event(event, &sink);
             },
             || {
-                let item = drain.pop();
+                // A reply is queued as the bytes its writer wrote: read back to be counted.
+                let mut item = drain.pop();
                 if item
-                    .as_ref()
-                    .is_some_and(|send| matches!(send.message(), Some(NetworkMessage::Declare(_))))
+                    .as_mut()
+                    .and_then(|send| send.message_mut().ok())
+                    .is_some_and(|message| matches!(message, NetworkMessage::Declare(_)))
                 {
                     drained_declares += 1;
                 }
@@ -1398,8 +1400,9 @@ mod tests {
                 );
             },
             || {
-                let item = drain.pop();
-                match item.as_ref().and_then(|send| send.message()) {
+                // A reply is queued as the bytes its writer wrote: read back to be counted.
+                let mut item = drain.pop();
+                match item.as_mut().and_then(|send| send.message_mut().ok()) {
                     Some(NetworkMessage::Response(_)) => drained_responses += 1,
                     Some(NetworkMessage::ResponseFinal(_)) => drained_finals += 1,
                     _ => {}

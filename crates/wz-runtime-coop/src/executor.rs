@@ -64,7 +64,7 @@ use core::ptr;
 use core::ptr::NonNull;
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 use alloc::boxed::Box;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec::Vec;
@@ -916,7 +916,7 @@ pub struct ExecutorState {
     /// The cells of a table that takes memory after it is made, beside `cells`: `None` for a
     /// table that does not (a `static` one, or one reserved), which then links none of them.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    taking: Option<Box<dyn TakesMemory>>,
+    taking: Option<wz_heap::Block<dyn TakesMemory>>,
     /// The number the next local set's tasks are marked with.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     next_set: Mutex<Cell<u32>>,
@@ -1083,8 +1083,12 @@ impl ExecutorState {
             chunks: Mutex::new(RefCell::new(Vec::new())),
         })
         .ok()?;
+        let taking = wz_heap::Block::into_raw(taking);
+        let taking: NonNull<dyn TakesMemory> = taking;
         let mut state = Self::over(Cells::Store(store), None, &MANY_CELLS);
-        state.taking = Some(taking);
+        // SAFETY: the place `into_raw` answered for the block just made, viewed as the cells that
+        // take memory, and owned by nothing else.
+        state.taking = Some(unsafe { wz_heap::Block::from_raw(taking) });
         Some(state)
     }
 

@@ -19,8 +19,8 @@ use wz_capi_port::{
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, OrderKind, Refusal, ReplyCallback,
     SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
+use wz_heap::chunks::ChunkId;
 use wz_session_core::cache_chunk::{CacheTable, CHUNK_BYTES, HOLD_BACK_CHUNKS};
-use wz_session_core::chunks::ChunkId;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;

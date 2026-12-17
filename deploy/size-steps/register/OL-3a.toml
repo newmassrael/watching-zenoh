@@ -1,0 +1,10 @@
+title = "the op once: a put one method of the core"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "perf-tx"
+estimate = [6000, 9000]
+deletes = ["put_on_faces", "decide_put", "Fresh", "FreshState", "put_on_links", "send_as", "decide_alone", "publish_on_wire_all", "send_to_publish", "publish_filtered", "LinkLeg", "PutOn", "Decided", "PutGoes", "PutFacts", "Answer", "Asked"]
+after = ["OL-2d"]
