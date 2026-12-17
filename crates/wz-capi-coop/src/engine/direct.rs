@@ -620,31 +620,6 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         entry(hand, face);
     }
 
-    /// Let go of the queries of the face whose Finals its dispatch owes, the replies it staged sent
-    /// already, each Final whose query nothing else holds sent now (`QueryPlane::end_arrivals`),
-    /// left in their rows to be sent once the session's lock is let go of
-    /// (`QueryPlane::end_arrivals_unsent`), on a link and on a group alike: a send under that lock
-    /// may wait neither for a link's room nor for a group row's send place. Only a Request's
-    /// dispatch makes arrivals (`queries::Arriving`), so its end is the one place they end
-    /// (`DirectSink::request`).
-    #[cfg(feature = "queryable")]
-    pub(super) fn end_arrivals(&self) {
-        #[cfg(wz_owes_answers)]
-        if self.plane.end_arrivals_unsent(self.generation) {
-            self.left_unsent.set(true);
-        }
-        #[cfg(not(wz_owes_answers))]
-        self.plane.end_arrivals(self.generation, |rid, qos| {
-            self.refused
-                .set(Some(wz_session_core::query_plane::UnsentFinal::of(
-                    self.generation,
-                    rid,
-                    self.face.at(),
-                    qos,
-                )));
-        });
-    }
-
     /// Keep the key form of each query `event` carries by an id of the shared dictionary, so a
     /// reply on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
@@ -1975,9 +1950,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
             }
         }
-        // Whichever way the Request went, what its dispatch still owes ends with it, so no later
-        // record or event of the face looks for an arrival.
-        self.records.end_arrivals();
     }
 
     /// A Declare, under `held`: dispatched under the session's lock by the Declare's own entry,
