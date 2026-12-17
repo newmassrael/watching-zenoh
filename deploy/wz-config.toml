@@ -3560,6 +3560,54 @@ abis = ["core", "pico"]
 implies = []
 help = "A group's joined socket is read in bursts: one call of a host that can (recvmmsg on Linux and Android) takes up to the GROUP_RECEIVE_BURST limit's datagrams into a buffer the session lays out that many batches long, lent one a receive (wz-own). Off, a group's socket is read a datagram a call into a buffer of one batch, as zenoh-pico's group read takes one."
 
+# A group's joined socket given the kernel's filter of the member's own datagrams (wz-runtime-posix's
+# and wz-capi-coop's feature of the same name; Linux's socket filter). Off in a build that names
+# nothing, as in the zenoh-pico preset: zenoh-pico's group read takes each datagram the member sent
+# off its socket and drops it by its source address and port
+# (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+# `if (!((a->sin_port == b->sin_port) && (a->sin_addr.s_addr == b->sin_addr.s_addr))) {`), as wz's
+# receive drops it with the filter or without. A behaviour of a group's reads, not a door.
+[[capability]]
+id = "group-own-source-filter"
+kconfig = "WZ_CAP_GROUP_OWN_SOURCE_FILTER"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A group's joined socket is given a filter the kernel runs on each datagram before it is queued, which drops the member's own, so they never wake its reader, on a host whose sockets take one (Linux) (wz-own). Off, the member's own datagrams reach the joined socket and its receive drops each by its source address and port, as zenoh-pico's group read drops them."
+
+# The port a group of port 0 was given at its first join, kept for its joins again, in a table of
+# the ports of a session's groups (wz-capi-coop's feature of the same name). Off in a build that
+# names nothing, as in the zenoh-pico preset: zenoh-pico binds the port its locator names at each
+# open (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+# `address.sin_port = ((struct sockaddr_in *)rep._iptcp->ai_addr)->sin_port;`) and keeps no table.
+# The table is what refuses a group on another group's port, so a session of more than one group
+# has it (multicast-beside-unicast implies it). A behaviour of a group's joins, not a door.
+[[capability]]
+id = "group-port-kept"
+kconfig = "WZ_CAP_GROUP_PORT_KEPT"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The port a group named on port 0 was given at its first join is kept for its joins again, so the group is addressed by one port for as long as the session holds it (wz-own). Off, each join binds the port the group's endpoint names, as zenoh-pico's open binds its locator's, and the session keeps no table of its groups' ports."
+
+# The multicast-loopback policy's on and off, set on a group's sockets (wz-runtime-posix's and
+# wz-capi-coop's feature of the same name). Off in a build that names nothing, as in the zenoh-pico
+# preset: no source of zenoh-pico sets IP_MULTICAST_LOOP, so each socket keeps the system's
+# setting, and the policy holds os-default alone. A behaviour of a group's sockets, not a door.
+[[capability]]
+id = "multicast-loopback"
+kconfig = "WZ_CAP_MULTICAST_LOOPBACK"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The multicast-loopback policy's on and off, each set on the sockets of a session's groups (wz-own). Off, the policy holds os-default alone, as no socket of zenoh-pico's sets the loopback, and a document that states on or off is refused by name."
+
 [[capability]]
 id = "multicast-beside-unicast"
 kconfig = "WZ_CAP_MULTICAST_BESIDE_UNICAST"
@@ -3573,7 +3621,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = []
+implies = ["group-port-kept"]
 help = "A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built."
 
 
@@ -3604,7 +3652,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 default = "off"
 abis = ["core", "pico"]
-implies = ["unstable-api", "multicast-transport", "multicast-beside-unicast"]
+implies = ["unstable-api", "multicast-transport", "multicast-beside-unicast", "multicast-loopback"]
 help = "One session in several multicast groups: each a row of the config, with its own loopback, member cap and batch, beside the group the listen key names, stated by zext_config_group, the zext/groups member of the config document or a group entry of its listen/endpoints (zext_config_group and zext_group_options_default, wz-own doors)."
 [[capability]]
 id = "udp-listen"
@@ -9331,6 +9379,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_MULTICAST_LOOPBACK"
 choices = ["os-default", "on", "off"]
 default = "os-default"
+capability = "multicast-loopback"
 upstream = "Never sets IP_MULTICAST_LOOP on a multicast socket, so each sending socket keeps the operating system's setting."
 scope = "link"
 binding = "open"
@@ -9343,7 +9392,8 @@ Whether a datagram a node sends to a multicast group is also delivered to
 members of that group on the same host. `os-default` leaves the operating
 system's setting alone. `on` and `off` set it on every multicast socket the
 node opens: `on` is for nodes that share a host and must hear one another,
-`off` for a node that must not hear its own host's traffic.
+`off` for a node that must not hear its own host's traffic. A build without
+the multicast-loopback capability has only os-default.
 '''
 
 [policy.original_default]

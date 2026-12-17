@@ -167,6 +167,16 @@ interface-by-address = []
 # the whole buffer, as zenoh-pico's link does, and no code of the burst is linked. Other hosts read
 # a datagram a call either way.
 group-rx-burst = ["host-multicast"]
+# A group link's joined socket given the kernel's filter of the member's own datagrams
+# (`PosixUdpSocket::drop_sent_by`, a socket filter on Linux), so they never wake its reader.
+# Without it they reach the joined socket and its receive drops each by its source address and
+# port (`group_locator::sent_by_own`), as zenoh-pico's group read drops them, and no filter is
+# linked.
+group-own-source-filter = ["host-multicast"]
+# The `multicast-loopback` policy's on and off (`multicast::Loopback::On` and `Off`), set on a
+# group link's sockets. Without it `Loopback` holds the system's setting alone, as zenoh-pico's
+# sockets keep it, and no setting of the loopback is linked for a group.
+multicast-loopback = []
 # A scouting window's socket joined to the scouting group beside its ask sockets (`scouting`), a
 # behaviour zenoh-pico's scout does not have: it hears a Hello sent to the group rather than to the
 # asker, and asks itself when no interface could be asked on. Without it a window has its ask

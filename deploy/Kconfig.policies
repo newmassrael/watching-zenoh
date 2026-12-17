@@ -19,12 +19,14 @@ config WZ_POLICY_RUN_TIME_SELECTION
 choice WZ_POLICY_MULTICAST_LOOPBACK
 	prompt "multicast-loopback"
 	default WZ_POLICY_MULTICAST_LOOPBACK_OS_DEFAULT
+	depends on WZ_CAP_MULTICAST_LOOPBACK
 	help
 	  Whether a datagram a node sends to a multicast group is also delivered to
 	  members of that group on the same host. `os-default` leaves the operating
 	  system's setting alone. `on` and `off` set it on every multicast socket the
 	  node opens: `on` is for nodes that share a host and must hear one another,
-	  `off` for a node that must not hear its own host's traffic.
+	  `off` for a node that must not hear its own host's traffic. A build without
+	  the multicast-loopback capability has only os-default.
 	  Upstream: Never sets IP_MULTICAST_LOOP on a multicast socket, so each sending
 	  socket keeps the operating system's setting.
 
@@ -50,6 +52,7 @@ config WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_OS_DEFAULT
 config WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_ON
 	bool "multicast-loopback allows on" if !WZ_POLICY_MULTICAST_LOOPBACK_ON
 	default y
+	depends on WZ_CAP_MULTICAST_LOOPBACK
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -58,6 +61,7 @@ config WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_ON
 config WZ_POLICY_MULTICAST_LOOPBACK_ALLOWS_OFF
 	bool "multicast-loopback allows off" if !WZ_POLICY_MULTICAST_LOOPBACK_OFF
 	default y
+	depends on WZ_CAP_MULTICAST_LOOPBACK
 	help
 	  Whether `off` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

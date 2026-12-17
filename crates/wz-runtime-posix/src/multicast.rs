@@ -59,15 +59,18 @@ use crate::group::{CallFailure, CallText, MulticastSocket};
 use crate::interfaces::{self, IfaceResolveError, Kept, MulticastInterface};
 
 /// Whether a same-host member of a group observes what a socket sends, as the
-/// `multicast-loopback` policy states it. `OsDefault` sets nothing, which is what upstream does.
+/// `multicast-loopback` policy states it. `OsDefault` sets nothing, which is what upstream does,
+/// and is the one value of a build without `multicast-loopback`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Loopback {
     /// Leave the system's setting alone.
     #[default]
     OsDefault,
     /// Set the loopback on.
+    #[cfg(feature = "multicast-loopback")]
     On,
     /// Set the loopback off.
+    #[cfg(feature = "multicast-loopback")]
     Off,
 }
 
@@ -407,8 +410,13 @@ impl<'a> Plan<'a> {
     /// The `multicast-loopback` policy on `socket`; `OsDefault` sets nothing.
     fn loop_back<S: MulticastSocket>(socket: &S, policy: Loopback) -> Result<(), S::Error> {
         match policy {
-            Loopback::OsDefault => Ok(()),
+            Loopback::OsDefault => {
+                let _ = socket;
+                Ok(())
+            }
+            #[cfg(feature = "multicast-loopback")]
             Loopback::On => socket.set_multicast_loopback(true),
+            #[cfg(feature = "multicast-loopback")]
             Loopback::Off => socket.set_multicast_loopback(false),
         }
     }
@@ -1465,6 +1473,7 @@ impl<S: MulticastSocket, L: RxBytes> HostGroupReceive<S, L> {
         let own = write.local();
         // Dropped in the kernel where it takes a filter, so the reader is never woken by them; the
         // receive still drops what reaches it.
+        #[cfg(feature = "group-own-source-filter")]
         read.drop_sent_by(own);
         let waits = wait && S::CAN_SET_RECEIVE_TIMEOUT && read.make_receive_wait();
         Self::of(
@@ -2144,6 +2153,18 @@ wz_runtime_coop::with_heap_link_seams! {
 
 /// What two group links of one host, each joined to its own group on one shared port, receive
 /// ([`port_cross_talk`]).
+/// The loopback a test's members on one host hear each other by: on where the build sets it, and
+/// the system's otherwise, which a POSIX host leaves on.
+#[cfg(all(test, feature = "group-destinations", feature = "multicast-loopback"))]
+const HEARD_ON_THIS_HOST: Loopback = Loopback::On;
+/// See the form with `multicast-loopback`.
+#[cfg(all(
+    test,
+    feature = "group-destinations",
+    not(feature = "multicast-loopback")
+))]
+const HEARD_ON_THIS_HOST: Loopback = Loopback::OsDefault;
+
 #[cfg(all(test, feature = "group-destinations"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CrossTalk {
@@ -2178,7 +2199,7 @@ pub(crate) fn port_cross_talk<S: MulticastSocket + 'static>(
     use std::time::{Duration, Instant};
     let cfg = SocketConfig {
         iface,
-        loopback: Loopback::On,
+        loopback: HEARD_ON_THIS_HOST,
         ..SocketConfig::default()
     };
     let told = if judged {
@@ -2265,7 +2286,7 @@ pub(crate) fn foreign_membership<S: MulticastSocket + 'static>(
     let joined_to_both = SocketConfig {
         iface,
         extra_joins: &both,
-        loopback: Loopback::On,
+        loopback: HEARD_ON_THIS_HOST,
         ..SocketConfig::default()
     };
     let told = if judged {
@@ -2285,7 +2306,7 @@ pub(crate) fn foreign_membership<S: MulticastSocket + 'static>(
         HostGroupTransport::with_rx(sockets.read, sockets.write, sockets.group, rx, destinations);
     let plain = SocketConfig {
         iface,
-        loopback: Loopback::On,
+        loopback: HEARD_ON_THIS_HOST,
         ..SocketConfig::default()
     };
     let sender = bind_link_told::<S>(own, port, &plain, Told::Nothing)?;
@@ -2418,6 +2439,52 @@ mod tests {
             seen,
             Some((b"member".to_vec(), member.local())),
             "the member's datagram, past the two its own sender sent"
+        );
+        assert!(!group.recv_with(&mut |_, _| panic!("its own datagrams were dropped")));
+    }
+
+    /// Without the kernel's filter (`group-own-source-filter`) the member's own datagrams reach the
+    /// joined socket, and its receive drops each by its source address and port, as zenoh-pico's
+    /// group read compares the source with its send socket's local endpoint
+    /// (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+    /// `if (!((a->sin_port == b->sin_port) && (a->sin_addr.s_addr == b->sin_addr.s_addr))) {`): a
+    /// datagram from the send socket's address on another port, and from its port on another
+    /// address, is a member's and is kept. Over the loopback, whose `127.0.0.2` stands in for
+    /// another host's address. Turned red by a receive that keeps the own datagram (the
+    /// `sent_by_own` arm), or drops by the address alone or by the port alone.
+    #[cfg(all(not(feature = "group-own-source-filter"), target_os = "linux"))]
+    #[test]
+    fn without_the_kernels_filter_a_receive_drops_its_own_by_address_and_port() {
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
+        let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
+        let own = write.local();
+        let same_address = PosixUdpSocket::bind(loopback).expect("a member on the own address");
+        let same_port = PosixUdpSocket::bind(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+            own.port(),
+        ))
+        .expect("a member on the own port");
+        let to = read.local();
+        let mut group = HostGroupTransport::<PosixUdpSocket>::new(read, write, to, None);
+        group.send_to_group(b"own");
+        same_address.send_to(to, b"same address").expect("sent");
+        group.send_to_group(b"own again");
+        same_port.send_to(to, b"same port").expect("sent");
+        let mut seen = std::vec::Vec::new();
+        for _ in 0..100_000 {
+            group.recv_with(&mut |bytes, from| seen.push((bytes.to_vec(), from)));
+            if seen.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                (b"same address".to_vec(), same_address.local()),
+                (b"same port".to_vec(), same_port.local()),
+            ],
+            "the two members' datagrams, past the two its own sender sent"
         );
         assert!(!group.recv_with(&mut |_, _| panic!("its own datagrams were dropped")));
     }
@@ -3354,10 +3421,15 @@ mod tests {
     /// reads keys of its own.
     #[test]
     fn a_links_sender_is_made_from_the_links_plan() {
+        // A build without `multicast-loopback` sets none, and the socket keeps the system's, on.
+        #[cfg(feature = "multicast-loopback")]
+        let (loopback, looped) = (Loopback::Off, 0);
+        #[cfg(not(feature = "multicast-loopback"))]
+        let (loopback, looped) = (Loopback::OsDefault, 1);
         let cfg = SocketConfig {
             iface: Some(LOOPBACK_IFACE),
             ttl: Some(3),
-            loopback: Loopback::Off,
+            loopback,
             ..SocketConfig::default()
         };
         let link = LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).expect("a plan on the loopback");
@@ -3387,7 +3459,7 @@ mod tests {
                 libc::IP_MULTICAST_LOOP,
                 -1
             ),
-            0
+            looped
         );
         assert!(!nonblocking(&sender.socket), "the plan's sender blocks");
     }

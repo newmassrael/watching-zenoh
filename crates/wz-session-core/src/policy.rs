@@ -870,6 +870,18 @@ mod tests {
             }};
         }
         carried_choice!(LinkTakeover, "carries-link-takeover", KeepHeld, Package);
+        carried_choice!(
+            MulticastLoopback,
+            "carries-multicast-loopback",
+            OsDefault,
+            On
+        );
+        carried_choice!(
+            MulticastLoopback,
+            "carries-multicast-loopback",
+            OsDefault,
+            Off
+        );
         macro_rules! zenoh_rule {
             ($policy:ident, $first:ident, $carried:ident) => {
                 carried_choice!($policy, "carries-zenoh-session-rules", $first, $carried)

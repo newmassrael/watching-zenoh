@@ -190,6 +190,9 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-send-hold", &["core", "pico"]),
     ("group-tx-coalesce", &["core", "pico"]),
     ("group-rx-burst", &["core", "pico"]),
+    ("group-own-source-filter", &["core", "pico"]),
+    ("group-port-kept", &["core", "pico"]),
+    ("multicast-loopback", &["core", "pico"]),
     ("multicast-beside-unicast", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),
@@ -1378,6 +1381,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
 /// Each policy that turns on what a capability's code carries: its environment name and the
 /// capability. A build without that capability's feature runs its first value alone.
 pub const CARRIED: &[(&str, &str)] = &[
+    ("WZ_POLICY_MULTICAST_LOOPBACK", "multicast-loopback"),
     ("WZ_POLICY_ENTITY_LINK_RESTRICTION", "switch-doors"),
     ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh-session-rules"),
     ("WZ_POLICY_OPEN_INITIAL_SN", "zenoh-session-rules"),

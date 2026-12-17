@@ -398,9 +398,14 @@ reach them.
 - Whether a link's record of its declarations for the replay (`declare_*_recorded`, the heap form)
   is a face fact a group states as "keeps none" or stays above the push in the link's hand: read at
   G0-L's design; it moves no byte of the `api` image, which keeps no record.
-- Whether three bodies of the group's open that zenoh-pico has no counterpart of are carried by
-  switches the zenoh-pico preset leaves off (section 2.4): the kernel's filter of the member's own
-  datagrams (`drop_sent_by`, a saving of the receive's work on Linux hosts, where the receive
-  drops them all the same), the table of ports a group of port 0 was given (`keep_in`), and the
-  setting of the `multicast-loopback` policy where it is the system's default. G0-o's target
-  counts all three at 0 in that preset; each is the coordinator's to rule before walk 2.
+- Ruled by the coordinator (2026-12-17), so no longer open: the three bodies of the group's open
+  that zenoh-pico has no counterpart of (section 2.4) are each carried by a Kconfig switch of its
+  own, off in the zenoh-pico preset, which is the core's default, so that image holds 0 B of them;
+  a named profile turns each on. The switches are the kernel's filter of the member's own
+  datagrams (`drop_sent_by`), the table of ports a group of port 0 was given (`keep_in`), and
+  the setting of the `multicast-loopback` policy. The promise stays one: with the filter off a
+  member's own datagram is still never the group's traffic, dropped by its source address as
+  zenoh-pico's read drops it (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+  `if (!((a->sin_port == b->sin_port) && (a->sin_addr.s_addr == b->sin_addr.s_addr))) {`) and
+  as wz's receive does (`group_locator::sent_by_own`), which a test of the build without the
+  switch asserts. Built in walk 2.

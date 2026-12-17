@@ -193,6 +193,9 @@ default = [
     "multicast-send-hold",
     "group-tx-coalesce",
     "group-rx-burst",
+    "group-own-source-filter",
+    "group-port-kept",
+    "multicast-loopback",
     "accept-cookie",
     "handshake-sieve",
     "reconnect-pace",
@@ -997,6 +1000,27 @@ group-tx-coalesce = [
 # read a datagram a call into a buffer of one batch. It changes nothing in a build that joins no
 # group on the host's sockets (`group-host`).
 group-rx-burst = ["wz-runtime-posix?/group-rx-burst"]
+# `group-own-source-filter`: a group joined on the host's sockets has its joined socket given the
+# kernel's filter of the member's own datagrams (`wz-runtime-posix`'s feature of the same name),
+# so they never wake its reader. A behaviour of a group's reads that zenoh-pico's does not have.
+# Off, they reach the joined socket and its receive drops each by its source address and port, as
+# zenoh-pico's group read drops them. It changes nothing in a build that joins no group on the
+# host's sockets (`group-host`).
+group-own-source-filter = ["wz-runtime-posix?/group-own-source-filter"]
+# `group-port-kept`: the port a group named on port 0 was given at its first join, kept by the
+# host's joiner for its joins again in a table of the session's groups' ports (`host_group`),
+# which also refuses a group on another group's port where the sockets tell no groups apart. Off,
+# each join binds the port the group's endpoint names, as zenoh-pico's open binds its locator's,
+# and no table is held. It changes nothing in a build that joins no group on the host's sockets.
+group-port-kept = []
+# `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
+# (`wz-runtime-posix`'s feature of the same name), which this feature puts in the policy's domain
+# (`wz-session-core`'s `carries-multicast-loopback`). Off, the policy holds os-default alone and
+# each socket keeps the system's loopback, as zenoh-pico's sockets do.
+multicast-loopback = [
+    "wz-session-core/carries-multicast-loopback",
+    "wz-runtime-posix?/multicast-loopback",
+]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what
 # the handshake negotiated, sealed under a key drawn for each attempt, and only an OpenSyn that
@@ -1155,8 +1179,9 @@ unixpipe-host = [
 # either, so its library leaves it off. Two of a session's groups on one port are refused by the
 # later group's row at its join, by the links (`LinkOpenError::GroupPortShared`), unless they
 # tell them apart (`group-shared-port`): a host that binds each group's socket on its port's
-# wildcard hands it every group joined on that port.
-multicast-beside-unicast = []
+# wildcard hands it every group joined on that port. The refusal reads the table of the groups'
+# ports (`group-port-kept`).
+multicast-beside-unicast = ["group-port-kept"]
 # `group-shared-port`: two groups of a session on one port, each group's link over the host's
 # sockets keeping the datagrams sent to its own group by the address each was sent to, which the
 # host tells with each one (`wz-runtime-posix`'s `group-destinations`) (wz-own). Off, as no

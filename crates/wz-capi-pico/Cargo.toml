@@ -250,6 +250,7 @@ multicast-transport = [
 # group-beside-links form. This door never asks for either: `z_open` joins a group as the
 # session's one transport.
 multicast-beside-unicast = [
+    "group-port-kept",
     "wz-capi-coop?/multicast-beside-unicast",
 ]
 # `group-shared-port`: two groups of a session on one port, each group's link keeping the datagrams
@@ -272,6 +273,7 @@ session-groups = [
     "unstable-api",
     "multicast-transport",
     "multicast-beside-unicast",
+    "multicast-loopback",
     "wz-capi-coop?/runtime-plan",
 ]
 # Open-debt item 913 — pico's `Z_FEATURE_MULTICAST_DECLARATIONS` (vendor default 0), off here
@@ -1200,6 +1202,24 @@ group-tx-coalesce = [
 # Off in a build that names nothing and in the zenoh-pico preset: a group's socket is read a
 # datagram a call, as zenoh-pico's link reads it.
 group-rx-burst = ["wz-capi-coop?/group-rx-burst"]
+# `group-own-source-filter`: a group's joined socket given the kernel's filter of the member's own
+# datagrams, so they never wake its reader (`wz-capi-coop`'s feature of the same name). Off in a
+# build that names nothing and in the zenoh-pico preset: those datagrams reach the joined socket and
+# its receive drops each by its source address and port, as zenoh-pico's group read drops them.
+group-own-source-filter = ["wz-capi-coop?/group-own-source-filter"]
+# `group-port-kept`: the port a group named on port 0 was given at its first join, kept for its
+# joins again (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing and in
+# the zenoh-pico preset: each join binds the port the group's endpoint names, as zenoh-pico's open
+# binds its locator's, and no table of the groups' ports is held.
+group-port-kept = ["wz-capi-coop?/group-port-kept"]
+# `multicast-loopback`: the `multicast-loopback` policy's on and off, set on a group's sockets
+# (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing and in the
+# zenoh-pico preset: the policy holds os-default alone, as no socket of zenoh-pico's sets the
+# loopback, and a config that states on or off is refused by name.
+multicast-loopback = [
+    "wz-capi-coop?/multicast-loopback",
+    "wz-session-core/carries-multicast-loopback",
+]
 # `advanced-source-retention`: the advanced subscriber's sweep of the sources that went away,
 # upstream zenoh's, which zenoh-pico's subscriber does not run (it keeps each source until the
 # subscriber goes). On in a build that names nothing, which has had it with `advanced`, and off in
@@ -1991,6 +2011,9 @@ pinning-lock = [
     "multicast-send-hold",
     "group-tx-coalesce",
     "group-rx-burst",
+    "group-own-source-filter",
+    "group-port-kept",
+    "multicast-loopback",
     "multicast-beside-unicast",
     "group-shared-port",
     "session-groups",

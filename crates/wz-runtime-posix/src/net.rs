@@ -1228,7 +1228,7 @@ mod tests {
     use wz_runtime_coop::group_transport::GroupInterface;
 
     use super::multicast::unicast_link_local;
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     use super::multicast::OwnSourceFilter;
     use super::*;
 
@@ -1791,7 +1791,7 @@ mod tests {
 
     /// A classic socket filter run as the kernel runs one at a UDP socket, on a datagram from
     /// `port` whose network header is `net`: how much of the datagram it keeps.
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     fn run_filter(program: &[libc::sock_filter], port: u16, net: &[u8]) -> u32 {
         let base = libc::SKF_NET_OFF as u32;
         let mut a = 0u32;
@@ -1828,7 +1828,7 @@ mod tests {
     /// zero) has no filter. Turned red by a comparison that jumps to the wrong place, a source
     /// read at the wrong offset of its header, or a filter made for a scoped or unspecified address
     /// (`OwnSourceFilter::of`).
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     #[test]
     fn the_own_source_filter_drops_only_the_own_address_and_port() {
         let keep = OwnSourceFilter::KEEP;
@@ -1895,7 +1895,7 @@ mod tests {
     /// queued behind it. The CONTROL is the same two sends to a socket with no filter, whose first
     /// datagram is the own one. Turned red by a filter the kernel refuses
     /// (`PosixUdpSocket::drop_sent_by`), or one that drops the member's datagram too.
-    #[cfg(all(feature = "host-multicast", target_os = "linux"))]
+    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
     #[test]
     fn the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members() {
         let own = PosixUdpSocket::bind(LOOPBACK).expect("the own socket");
