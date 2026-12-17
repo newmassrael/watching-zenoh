@@ -17,7 +17,6 @@
 
 use wz_capi_port::cancellation::TokenLink;
 use wz_capi_port::{EngineCallbacks, GetOutcome, PortReply};
-use wz_session_core::callbacks::GetCallback;
 use wz_session_core::reply_sink::ReplyRef;
 
 use crate::atomic::{AtomicBool, Ordering};
