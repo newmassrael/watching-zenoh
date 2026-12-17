@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+WW-ROW documents: R5 withdrawn on the measured read by place, WW-E's wait on SCE stated, and R4 read against zenoh-pico's send half with targets and its deletes.
+'''
+changes = '''
+- ww-u-row.md 6 and WW-ROW.toml: R5 withdrawn with the e2d 8.7 measurement (3e925ea266); DirectPlaced leaves the deletes.
+- ww-e-chart.md 6 E1: waits on SCE model translation (ADR 0156 2a to 2c); R4 and l3 FaceSite division paragraph.
+- ww-u-row.md 6.2: R4 read against zenoh-pico's send half line by line with bytes; targets api -370 to -580, client -100 to -250; no counted handle left, so the FaceHeld lend is deleted.
+'''
+verification = '''
+- row_table, prose_dep_graph, reason_citation and soft_job rc0; documents only.
+- Kind: structural replacement design (register WW-ROW, WW-E).
+'''
+carry = '''
+- R4 after L7b lands.
+'''
