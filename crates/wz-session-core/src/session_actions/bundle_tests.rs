@@ -9129,6 +9129,85 @@ mod link_stamps {
         assert!(!actions.owes_keep_alive(), "the speech paid it");
     }
 
+    /// A KeepAlive leaves behind the batch the session staged before it, whichever judge sends it:
+    /// the tick's and the owed one's retry each write the open batch first, then the KeepAlive, by
+    /// the one send of a KeepAlive. The CONTROL is the put waiting in the open batch. Turned red by
+    /// a KeepAlive written without the open batch flushed before it
+    /// (`SessionLinkActions::send_keep_alive` without `flush_open_batch`), or by a judge that
+    /// writes the KeepAlive past that send.
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "transport-batching",
+        feature = "codec-push"
+    ))]
+    #[test]
+    fn a_keepalive_leaves_behind_the_batch_staged_before_it_whichever_judge_sends_it() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use wz_codecs::wire_const::{T_MID_FRAME, T_MID_KEEP_ALIVE};
+        let (actions, link, interval) = keeping_alive();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        let stage = |key: &str| {
+            let key = crate::named_key::NamedKey::literal(key).expect("a key");
+            let send = crate::session_actions::SendAs {
+                reliable: true,
+                express: false,
+                priority: crate::qos::Priority::DEFAULT,
+            };
+            assert_eq!(
+                actions.send_plain_put_qos(key, b"v", None, send),
+                Some(Ok(()))
+            );
+        };
+        let kinds_since = |from: usize| -> alloc::vec::Vec<u8> {
+            link.frames.lock().expect("the writes")[from..]
+                .iter()
+                .map(|frame| frame[0] & 0x1F)
+                .collect()
+        };
+        assert_eq!(actions.batch_start(), Ok(()));
+
+        let from = link.frames.lock().expect("the writes").len();
+        stage("home/tick");
+        assert!(
+            kinds_since(from).is_empty(),
+            "CONTROL: the put waits in the open batch"
+        );
+        assert_eq!(
+            check(interval),
+            K::Emitted,
+            "the silent tick ends in a KeepAlive"
+        );
+        assert_eq!(
+            kinds_since(from),
+            [T_MID_FRAME, T_MID_KEEP_ALIVE],
+            "the tick's"
+        );
+
+        link.refuses
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(check(2 * interval), K::WithinInterval);
+        assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
+        link.refuses
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        let from = link.frames.lock().expect("the writes").len();
+        stage("home/owed");
+        assert!(
+            kinds_since(from).is_empty(),
+            "CONTROL: the put waits in the open batch"
+        );
+        assert_eq!(
+            check(2 * interval + 1),
+            K::Emitted,
+            "the turn with room pays it"
+        );
+        assert_eq!(
+            kinds_since(from),
+            [T_MID_FRAME, T_MID_KEEP_ALIVE],
+            "the owed one's"
+        );
+        assert!(!actions.owes_keep_alive(), "nothing owed after it");
+    }
+
     /// A frame holds back the keepalive of its own tick and of no other: the next tick, silent,
     /// ends in one, so a line that spoke once just after a tick began is silent for two intervals
     /// at most, which is inside the lease. The frame takes no stamp, so it reads no clock and no

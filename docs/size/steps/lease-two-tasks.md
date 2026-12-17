@@ -196,15 +196,14 @@ What is promised does not move:
 ### 4.1 One KeepAlive send (`LO-1`)
 
 `SessionLinkActions::send_keep_alive` out of line (`#[inline(never)]`), the one body a KeepAlive is
-written by in a link's turn: the tick's judge and the owed KeepAlive's retry each call it, where
-each inlines its own copy now (`send_owed_keep_alive` 180 B of `read_due`'s frames, 105 of them the
-send). The door `zp_send_keep_alive` sends through the engine's plan (`Session::send_keep_alive`,
-`planned_with(Some(&ControlMsg::KeepAlive), ...)` over `established_wires_at`): the step reads
-whether that plan's write is the same KeepAlive write of each established link, and calls the one
-body per link where it is; where the plan carries what the link's send does not, the door stays
-and its bytes are named in the step's register row as left. Deletes the inlined copies of the send
-in `TransportTimers::read_due`. Estimate: api 60 to 120, client 60 to 200, peer 60 to 220. RAM:
-none.
+written by: the tick's judge and the owed KeepAlive's retry each call it, where each inlines its
+own copy now (`send_owed_keep_alive` 180 B of `read_due`'s frames, 105 of them the send), and so
+does the control plane's one write (`ControlMsg::send_to`, `wz-capi-coop/src/engine/replay.rs`),
+which the door `zp_send_keep_alive` reaches for each established link. The door itself stays: its
+bytes are the engine's plan (`Session::send_keep_alive`, `planned_with(Some(&ControlMsg::KeepAlive),
+...)`), which writes what each face is owed before and after the KeepAlive under the session's send
+lock, and no copy of the send. Deletes the inlined copies of the send in `TransportTimers::read_due`
+and `ControlMsg::send_to`. Estimate: api 60 to 120, client 60 to 200, peer 60 to 220. RAM: none.
 
 ### 4.2 The keep-alive's word alone (`LO-2`)
 
@@ -289,8 +288,7 @@ a table.
 
 | step | test | what it asserts | turned red by |
 |---|---|---|---|
-| `LO-1` | a tick's KeepAlive and an owed one are one send | a silent tick and an owed KeepAlive each write one KeepAlive frame, the open batch flushed before it | a judge that writes the frame itself, or a send that does not flush the open batch |
-| `LO-1` | the door sends on every established link | `zp_send_keep_alive` with two links up writes one KeepAlive on each, and none on a link not established | the door's walk taking links that are not established |
+| `LO-1` | a KeepAlive leaves behind the batch staged before it, whichever judge sends it | a silent tick and an owed KeepAlive each write the open batch, then one KeepAlive | a judge that writes the frame itself, or a send that does not flush the open batch |
 | `LO-2` | a tick ends once whoever judges it | two judges of one tick at its end send one KeepAlive, the second finding the word moved | the word's compare-and-swap replaced by a store |
 | `LO-2` | a stopped worker sends nothing | the worker stopped in `Closing` leaves the word at no worker, `keepalive_armed()` reads false, and a judge at any time sends nothing | `set_keepalive_armed(false)` leaving the start stamp |
 | `LO-2` | the first tick ends at the establishment | a link established at t with nothing sent sends its first KeepAlive at t, the next an interval after | the first tick read as a start stamp |
