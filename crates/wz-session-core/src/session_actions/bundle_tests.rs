@@ -13854,9 +13854,15 @@ mod no_unicast_use {
     use crate::drive::{dispatch_datagram, step_session, DatagramReader, SessionEngine};
     use crate::driver_loop::IterationEvent;
     use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
-    use wz_codecs::wire_const::{
-        FLAG_T_FRAME_R, FLAG_T_JOIN_S, FLAG_T_Z, T_MID_FRAME, T_MID_JOIN, T_MID_OAM,
-    };
+    #[cfg(feature = "codec-join")]
+    use wz_codecs::wire_const::FLAG_T_JOIN_S;
+    use wz_codecs::wire_const::{FLAG_T_FRAME_R, FLAG_T_Z, T_MID_FRAME, T_MID_JOIN, T_MID_OAM};
+
+    /// The S flag of a JOIN's header (`_Z_FLAG_T_JOIN_S`, 1<<6), which only a build with the
+    /// JOIN's codec names: a build without it still writes a JOIN, to see the link end on it
+    /// (`a_join_a_build_cannot_read_ends_the_link`).
+    #[cfg(not(feature = "codec-join"))]
+    const FLAG_T_JOIN_S: u8 = 0x40;
 
     type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
     type Machine = SessionEngine<PlainRuntime, StillClock>;
