@@ -1291,7 +1291,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/declare/queryable.rs` | S2 | |
 | `crates/wz-session-core/src/declare/remote.rs` | S2 | |
 | `crates/wz-session-core/src/declare/subscriber.rs` | S2 | |
-| `crates/wz-session-core/src/declare_build.rs` | S2 | |
 | `crates/wz-session-core/src/declare_ext_keyexpr.rs` | S2 | |
 | `crates/wz-session-core/src/declare_ext_qos.rs` | S2 | |
 | `crates/wz-session-core/src/declare_form.rs` | S2 | |
