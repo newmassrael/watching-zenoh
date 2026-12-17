@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay two main reds: a Close a link sends over is written on the stack with no allocation, and the loss tests read through the closing timeout.
+'''
+changes = '''
+- hand_close and send_link_close share send_close_bytes, which write_close writes on the stack; write_close out of line; Layer F codec-close witness follows write_close; encode_close stays for heap forms.
+- redial_heap reads until the life is Backoff or Dialing; liveliness waits with steps_with_time.
+- Deleted old bodies: hand_close's heap arm, send_link_close's Vec.
+'''
+verification = '''
+- redial_heap:: connectivity 8 passed; liveliness:: 12 passed; clippy session-core and capi-coop forms rc0; static gates rc0.
+- Kind: defect fix (main reds since 77da71d857).
+'''
+carry = '''
+- redial_heap connectivity tests run in no lane form.
+'''
