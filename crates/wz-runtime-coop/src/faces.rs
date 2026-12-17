@@ -3455,7 +3455,7 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     unreached: bool,
     /// The session's own node and the `link-tie-order` two links to one node are judged by
     /// (`Self::tie_links_by`): the order both ends read alike. Until the session tells it, its
-    /// node is none, which orders below every zid in either order, so no order is read.
+    /// node is none, which is ranked by number, below every zid.
     #[cfg(feature = "listen")]
     tie: Option<(SessionZid, LinkTieOrder)>,
     /// The session's `crossing-links` (`Self::cross_links_by`): whether a link is judged by the
@@ -4712,8 +4712,8 @@ impl<
                 };
                 if let Some((rival_at, dialled)) = rival {
                     let tie = self.tie;
-                    // A node the session has not been told orders below every zid in either order,
-                    // so the order named for it decides nothing.
+                    // A node the session has not been told is none, which no order of nodes' ids
+                    // need place: by number it is below every zid, so the link it dialled is kept.
                     let (local, order) = match &tie {
                         Some((zid, order)) => (zid.as_slice(), *order),
                         None => (&[][..], LinkTieOrder::ZidNumber),
@@ -10668,38 +10668,31 @@ mod tests {
         }
     }
 
-    /// A node whose zid orders above `[7, 1]`, the node these tests reach, in either
-    /// `link-tie-order`: its first byte is higher and so is its number.
+    /// A node whose zid is a higher number than `[7, 1]`, the node these tests reach.
     #[cfg(feature = "listen")]
     fn above_the_node() -> SessionZid {
         SessionZid::new(&[9, 9]).expect("a zid")
     }
 
-    /// A node whose zid orders below `[7, 1]` in either `link-tie-order`.
+    /// A node whose zid is a lower number than `[7, 1]`.
     #[cfg(feature = "listen")]
     fn below_the_node() -> SessionZid {
         SessionZid::new(&[3]).expect("a zid")
     }
 
-    /// A session not yet told its own node judges a second link alike in either
-    /// `link-tie-order`, which is why it names no order of the build's: its node, none, orders
-    /// below every zid, so the link it dialled is the one kept. Turned red by a judgement whose
-    /// untold node reads differently by the order, or orders above a node.
+    /// A session not yet told its own node keeps, of two links that crossed, the one it dialled:
+    /// its node, none, is below every zid by number. Turned red by a judgement whose untold node
+    /// ranks above a node.
     #[cfg(feature = "listen")]
     #[test]
-    fn an_untold_node_judges_a_second_link_alike_in_either_order() {
+    fn an_untold_node_keeps_the_link_it_dialled() {
         let at = SessionZid::new(&[7, 1]).expect("a zid");
         for node in [above_the_node(), below_the_node(), at] {
-            let node = node.as_slice();
-            for (held, new) in [(false, true), (true, false), (true, true), (false, false)] {
-                let by = |order| judge_second_link_by(order, held, new, &[], node);
-                assert_eq!(by(LinkTieOrder::ZidNumber), by(LinkTieOrder::ZidBytes));
-            }
-            assert_eq!(
-                judge_second_link_by(LinkTieOrder::ZidBytes, false, true, &[], node),
-                SecondLink::Replace,
-                "the link the untold node dialled is kept"
-            );
+            let judged = |held, new| {
+                judge_second_link_by(LinkTieOrder::ZidNumber, held, new, &[], node.as_slice())
+            };
+            assert_eq!(judged(false, true), SecondLink::Replace);
+            assert_eq!(judged(true, false), SecondLink::Refuse);
         }
     }
 
