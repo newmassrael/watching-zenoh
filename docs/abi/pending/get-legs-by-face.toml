@@ -1,8 +1,0 @@
-summary = '''
-A capability of the pico ABI, off in its default build and in every preset: `get-legs-by-face`,
-under which a get keeps the faces that owe it a Final, so the loss of a face's link ends what the
-get was owed on that face, the last of them ending the get, and a reply or a Final is taken only
-of a face that owes one. A program reads which of the two a build holds by its capability macro.
-'''
-change = "addition"
-adds = ["get-legs-by-face"]
