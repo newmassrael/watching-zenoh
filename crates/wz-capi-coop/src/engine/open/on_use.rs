@@ -40,14 +40,15 @@ pub(in crate::engine) const fn image_block_layout<
 /// its image of `memory`: the session's own state, which holds the places of its values and the
 /// budget its keys are counted against, and the place of its engine. Each table of the session is
 /// counted as the plan counts its rows and takes them at its first row; the ABI's places, the
-/// looks' place and the queryables' tables take allocations of their own. Out of line, one body
-/// for every source the open is made over. What was made is written where the engine keeps it, at
+/// looks' place and the queryables' tables take allocations of their own. Inlined into the open's
+/// one body (`Session::assemble`), its one caller, as the region's lend is. What was made is
+/// written where the engine keeps it, at
 /// the engine's place in the session's image, field by field from the local each part was made in,
 /// and the tables of faces and of the application's half, by their makers there, after the open's
 /// last refusal of the lend: a refusal leaves nothing written there. What the engine does not keep
 /// as it was made is handed back beside it ([`LentBeside`]), in the hold of the whole
 /// ([`OpenHold`]). The session's `links` are told here how their parts are made ([`lend_links`]).
-#[inline(never)]
+#[inline(always)]
 pub(in crate::engine) fn lend_session<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,

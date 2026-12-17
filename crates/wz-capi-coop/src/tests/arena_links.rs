@@ -28,7 +28,8 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
 
     use wz_runtime_coop::link_body::LinkBody;
     use wz_runtime_coop::session_drive::SessionDatagramLink;
-    use wz_runtime_coop::udp_link::{DatagramFlow, DatagramSocket};
+    use wz_runtime_coop::stream_link::StreamFlow;
+    use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_session_core::limits::SessionLimits;
 
     use super::client_config;
@@ -53,7 +54,7 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
             SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a socket of the link");
         let at = socket.local();
         let link: LinkBody<wz_runtime_coop::erased_socket::OneDatagram<SimUdpSocket>, _> =
-            DatagramFlow::initiator_in(socket, peer.local(), rx, tx).into();
+            StreamFlow::initiator_in(socket, peer.local(), rx, tx).into();
         peer.send_to(at, b"a batch").expect("sent to the link");
         let mut read = None;
         assert!(

@@ -43,7 +43,7 @@ use wz::runtime_coop::ip_link::{owned_link, OwnedLink};
 use wz::runtime_coop::link_body::LinkBody;
 use wz::runtime_coop::link_cells::{CellRc, OneTask};
 use wz::runtime_coop::session_drive::OpenedLink;
-use wz::runtime_coop::udp_link::DatagramFlow;
+use wz::runtime_coop::stream_link::StreamFlow;
 use wz::runtime_coop::ClockSource;
 use wz::runtime_zephyr::glue::{log, log_line};
 use wz::runtime_zephyr::net::ZephyrUdpSocket;
@@ -90,7 +90,7 @@ struct ZephyrTopology {
     driver: Option<CellRc<SessionLink>>,
     peer: ZephyrUdpSocket,
     rx: Vec<u8>,
-    /// The link's receive failed: read as its session ended.
+    /// The link's socket failed: read as its session ended.
     rx_failed: bool,
     /// The link's two locators are its two sockets: read as its session ended, `None` when
     /// the link has none or no session ended over it.
@@ -108,7 +108,7 @@ impl AcceptorTopology for &mut ZephyrTopology {
     }
 
     fn session_ended(&mut self, link: &SessionLink) {
-        self.rx_failed = matches!(link, LinkBody::Datagram(flow) if flow.rx_error().is_some());
+        self.rx_failed = matches!(link, LinkBody::Flow(flow) if flow.error().is_some());
         // The link learnt its two locators from the InitSyn it answered.
         self.learnt = link
             .link_endpoints()
@@ -157,7 +157,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         return 1;
     };
     // Built with NO peer, as an acceptor is: it learns it from the InitSyn.
-    let Some(driver) = CellRc::try_boxed(LinkBody::from(DatagramFlow::acceptor(link))) else {
+    let Some(driver) = CellRc::try_boxed(LinkBody::from(StreamFlow::acceptor(link))) else {
         log(c"wz: FAIL - the heap has no room for the session link's cell");
         return 1;
     };
