@@ -9272,18 +9272,46 @@ mod unicast_transport {
     use core::mem::MaybeUninit;
 
     use super::{bundle, NoEntropy, PlainRuntime, StillClock};
-    use crate::drive::{new_session_engine, SessionEngine};
+    use crate::drive::{new_session_engine, step_session, SessionEngine};
     use crate::driver_loop::IterationEvent;
     use crate::session_actions::SessionLinkActions;
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     use crate::session_timeouts::SessionTimeouts;
     use crate::unicast_transport::UnicastTransport;
 
-    /// The session's machine over `actions`, entered in its initial state and given no role.
+    /// A dialled session's handshake as far as the InitAck it awaits.
+    #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
+    const DIALLED: &[E] = &[E::OutboundStart, E::LinkOpened];
+
+    /// A dialled session's handshake to its end, where the session stands open.
+    #[cfg(any(
+        feature = "rx-in-place",
+        all(
+            feature = "codec-frame",
+            feature = "codec-open-body",
+            not(feature = "session-slot")
+        )
+    ))]
+    const OPEN: &[E] = &[
+        E::OutboundStart,
+        E::LinkOpened,
+        E::InitAckReceived,
+        E::OpenAckReceived,
+    ];
+
+    /// The session's machine over `actions`, entered in its initial state, given no role and
+    /// stepped by `steps`. A link's receive reads a unit by the step its machine stands in
+    /// ([`crate::link_step`]), so a test that hands the receive a unit stands the machine where
+    /// the unit is taken.
     fn engine(
         actions: &Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+        steps: &[E],
     ) -> SessionEngine<PlainRuntime, StillClock> {
         let mut engine = new_session_engine::<PlainRuntime, StillClock>(actions, NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
+        for &event in steps {
+            step_session(&mut engine, event);
+        }
         engine
     }
 
@@ -9293,7 +9321,7 @@ mod unicast_transport {
     #[test]
     fn the_time_raises_the_application_layers_deadline_once() {
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, &[]);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -9320,7 +9348,7 @@ mod unicast_transport {
     #[test]
     fn the_transport_is_due_when_its_session_is() {
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, &[]);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -9358,7 +9386,7 @@ mod unicast_transport {
         use crate::due_word::DUE_READ_ANEW;
 
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, &[]);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -9463,7 +9491,7 @@ mod unicast_transport {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
 
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, &[]);
         for event in [
             E::OutboundStart,
             E::LinkOpened,
@@ -9509,7 +9537,7 @@ mod unicast_transport {
         use crate::due_word::DUE_READ_ANEW;
 
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, &[]);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -9555,7 +9583,7 @@ mod unicast_transport {
         use crate::unicast_rx::RxPathCounts;
 
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, OPEN);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -9594,7 +9622,7 @@ mod unicast_transport {
         use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
 
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, OPEN);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -9657,7 +9685,7 @@ mod unicast_transport {
             if admitted {
                 actions.install_link_admission(Arc::new(AdmitsEvery), true);
             }
-            let mut engine = engine(&actions);
+            let mut engine = engine(&actions, DIALLED);
             let close = [
                 wz_codecs::wire_const::T_MID_CLOSE,
                 crate::close_reason::CloseReason::MaxLinks as u8,
@@ -9698,7 +9726,7 @@ mod unicast_transport {
 
         for reason in [crate::close_reason::CloseReason::MaxSessions as u8, 0x42] {
             let (actions, _link) = bundle();
-            let mut engine = engine(&actions);
+            let mut engine = engine(&actions, DIALLED);
             assert_eq!(
                 actions.handshake_loss(),
                 HandshakeLoss::Unanswered,
@@ -9725,7 +9753,7 @@ mod unicast_transport {
             );
         }
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, DIALLED);
         actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
         let close = [wz_codecs::wire_const::T_MID_CLOSE, 0];
         let mut reader = crate::drive::DatagramReader::new();
@@ -9782,7 +9810,7 @@ mod unicast_transport {
                     before: &dyn Fn(&SessionLinkActions<PlainRuntime, StillClock>),
                     units: &[&[u8]]| {
             let (actions, _link) = super::bundle_gapping(Mode::Always, streamed)?;
-            let mut engine = engine(&actions);
+            let mut engine = engine(&actions, OPEN);
             assert!(actions.admit_open_ack(5, u64::from(ANNOUNCED), Ok(None)));
             before(&actions);
             let mut reader = crate::drive::DatagramReader::new();
@@ -9869,7 +9897,7 @@ mod unicast_transport {
     #[test]
     fn a_control_message_read_in_place_stamps_its_receipt_at_the_sessions_clock() {
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, OPEN);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -9915,7 +9943,7 @@ mod unicast_transport {
         }
         let read = |datagram: &[u8]| {
             let (actions, _link) = bundle();
-            let mut engine = engine(&actions);
+            let mut engine = engine(&actions, OPEN);
             let mut told = Vec::new();
             let path = crate::drive::dispatch_datagram(
                 datagram,
@@ -9980,10 +10008,8 @@ mod unicast_transport {
         use crate::drive::DatagramPath;
 
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
         assert!(actions.set_lowlatency_offer(true), "no QoS offer is staged");
-        actions.enter_established();
-        actions.link.set_lease_armed(true);
+        let mut engine = engine(&actions, OPEN);
         assert!(actions.is_lowlatency() && actions.is_established());
         let established = actions
             .link
@@ -10080,7 +10106,7 @@ mod unicast_transport {
         }
 
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, OPEN);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -10162,7 +10188,7 @@ mod unicast_transport {
         // Each read over a transport of its own: where a read stopped is the transport's.
         let read = |holds: bool, closes: bool| -> (usize, bool) {
             let (actions, _link) = bundle();
-            let mut engine = engine(&actions);
+            let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
             let transport =
                 UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -10264,7 +10290,7 @@ mod unicast_transport {
         // `leaves` says, whether the link is to keep it, and the empty frames told.
         let lends = |holds: bool, leaves: &[bool]| {
             let (actions, _link) = bundle();
-            let mut engine = engine(&actions);
+            let mut engine = engine(&actions, OPEN);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
             let transport =
                 UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -10353,12 +10379,11 @@ mod unicast_transport {
             let (actions, _link) = bundle();
             actions.set_compression_offer(true);
             actions.negotiate_compression_against_peer(true);
-            actions.enter_established();
+            let mut engine = engine(&actions, OPEN);
             assert!(
                 actions.compresses_batches(),
                 "the link inflates what it reads"
             );
-            let mut engine = engine(&actions);
             let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
             let transport =
                 UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -10402,7 +10427,7 @@ mod unicast_transport {
     #[test]
     fn a_turn_that_raises_nothing_leaves_the_deadline_for_the_time() {
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, &[]);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -10437,7 +10462,7 @@ mod unicast_transport {
         use crate::link::LostCause;
 
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, &[]);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
@@ -10463,7 +10488,7 @@ mod unicast_transport {
         use crate::link::{LinkCause, LinkCauseKind, LostCause};
 
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions);
+        let mut engine = engine(&actions, &[]);
         assert_eq!(
             actions.end_cause(),
             LinkCause::UNSTATED,
@@ -13688,7 +13713,7 @@ mod stray_init {
     /// not offer off (the CONTROL, which shows each merge reads it); the same InitAck reaching the
     /// established session is taken by no step, ends nothing and merges nothing, so the session
     /// keeps every capability and the patch level it negotiated. Turned red by any merge of an
-    /// Init the step does not take (`drive::judge_handshake_step`).
+    /// Init the step does not take (`crate::link_step`).
     #[test]
     fn an_init_ack_past_the_establishment_merges_none_of_its_extensions() {
         let Some((actions, mut engine)) = failing_after([E::OutboundStart, E::LinkOpened]) else {
@@ -13735,7 +13760,7 @@ mod stray_init {
     /// (the CONTROL); the same OpenAck reaching the established session is taken by no step, so
     /// neither the lease nor the RX baseline moves and a frame already delivered stays a
     /// duplicate. Turned red by an OpenAck admitted where no step awaits one
-    /// (`drive::judge_handshake_step`).
+    /// (`crate::link_step`).
     #[test]
     fn an_open_ack_past_the_establishment_takes_nothing() {
         let lease = |actions: &Actions| actions.fact_peer_open_lease_ms(|slot| *slot);
@@ -15654,7 +15679,7 @@ fn only_an_accepted_link_and_one_dialled_to_a_peer_wait_for_the_peers_declaratio
     ] {
         let (actions, _link) = bundle();
         actions.note_link_role(accepted);
-        actions.fact_peer_whatami(|slot| *slot = role.map(|said| said.to_wire()));
+        actions.note_peer_role(role.map(|said| said.to_wire()));
         assert_eq!(
             actions.peer_declarations_settled(),
             !watched,
@@ -15665,5 +15690,24 @@ fn only_an_accepted_link_and_one_dialled_to_a_peer_wait_for_the_peers_declaratio
             actions.peer_declarations_settled(),
             "the peer's final settles the link, accepted {accepted}, the peer said {role:?}"
         );
+    }
+    // The role the settle reads is the one an admitted Init records, and the settle reads it
+    // under no lock.
+    use crate::inbound::{ControlFacts, InitFacts};
+    let (actions, _link) = bundle();
+    actions.note_link_role(false);
+    for (role, settled) in [(WhatAmI::Router, true), (WhatAmI::Peer, false)] {
+        actions.admit_init(&ControlFacts::Init(InitFacts {
+            is_ack: true,
+            version: wz_codecs::wire_const::PROTOCOL_VERSION,
+            whatami: role.to_wire(),
+            zid: None,
+            s: None,
+            cookie: None,
+        }));
+        let mut read = !settled;
+        let holds = holds_in(|| read = actions.peer_declarations_settled());
+        assert_eq!(read, settled, "a dialled link whose InitAck said {role:?}");
+        assert_eq!(holds, 0, "the role is read under no lock");
     }
 }

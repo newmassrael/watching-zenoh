@@ -294,7 +294,10 @@ always = ["threads", "entropy"]
 #
 # A key a row leaves out is NOT ASSESSED, never guessed: `os_provides` (what the operating system
 # gives, from the facility vocabulary of `wz_config.py`) and `system_assumed` (the libraries the
-# row assumes a device has, which a measured build of the platform gives). The entry of the
+# row assumes a device has, which a measured build of the platform gives). `loader`, stated with
+# `system_assumed`, is the dynamic loader by the path an executable built for the platform names as its
+# interpreter (PT_INTERP), read from a build of one: `--verify` holds a package's executables to it, and
+# the entry's selftest holds it to the committed record of a real build. The entry of the
 # contract refuses a platform it has no such statement for, and `--check` lists them. `lane` is the
 # strongest lane that is green for the platform, `none` until a lane exists and has passed; it is
 # changed in the commit that lands the lane. `support` says in words why a lane is `none`:
@@ -329,6 +332,7 @@ libc_floor = "2.35"
 # Read from the standard C library's interface, NOT run on a board.
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-aarch64.so.1"]
+loader = "/lib/ld-linux-aarch64.so.1"
 # The C++ runtime is in a Yocto image only when one of its packages needs it, so it is bundled from
 # the SDK's sysroot, never assumed. `--sdk-bundle-check` read it from the glibc 2.35 SDK: it needs
 # libm.so.6, libc.so.6 and libgcc_s.so.1, all assumed.
@@ -351,6 +355,7 @@ sdk_kind = "android-ndk"
 # lock, which no wz build takes.
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libdl.so", "libm.so", "libc.so"]
+loader = "/system/bin/linker64"
 # The NDK's C++ runtime: an app that links it carries the file (the NDK's own rule), so it is
 # bundled and never assumed. `--sdk-bundle-check` read it from NDK 30: SONAME libc++_shared.so,
 # needing libc.so, libm.so and libdl.so.
@@ -376,6 +381,7 @@ sdk_kind = "qnx-sdp"
 # Unsupported (see the help).
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libsocket.so.4", "libgcc_s.so.1", "libc.so.5", "libm.so.3"]
+loader = "/usr/lib/ldqnx-64.so.2"
 # The SDP's C++ runtime and the message catalog it needs: a board of this stack was measured without
 # each, so they are bundled, never assumed. `--sdk-bundle-check` read them from the QNX 7.1 SDP:
 # libc++.so.1 (aarch64le/usr/lib) needs libcatalog.so.1, libc.so.5, libm.so.3 and libgcc_s.so.1.
@@ -397,6 +403,7 @@ sdk_kind = "qnx-sdp"
 # the same set as the io-sock row (IP_ADD_MEMBERSHIP and getifaddrs are declared in usr/include).
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libsocket.so.3", "libgcc_s.so.1", "libc.so.5", "libm.so.3"]
+loader = "/usr/lib/ldqnx-64.so.2"
 # The SDP's C++ runtime and the message catalog it needs, as for the io-sock row: an image carries
 # them only when its integrator chose to. Read from the same SDP by `--sdk-bundle-check`.
 bundle_from_sdk = ["libc++.so.1", "libcatalog.so.1"]
@@ -416,13 +423,15 @@ lane = "none"
 support = "built"
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"]
+loader = "/lib64/ld-linux-x86-64.so.2"
 help = "The x86_64 Linux host the workspace is built and tested on; the one platform the entry has run on."
 
 # The 32-bit width of the same Linux: the pico C library and the crates it links are built and
 # tested for this triple on the 64-bit host, which runs it natively (Layer C1p32). The kernel and
 # the C library are the host row's, so it provides what that row does; `system_assumed` is the
-# host row's set with the i386 dynamic loader in place of the x86_64 one, which only an executable
-# names (its PT_INTERP), so a package of libraries alone leaves it not measured. The SDK is the
+# host row's set with the i386 dynamic loader in place of the x86_64 one. Its `loader` is the path the
+# host's GCC links an executable of that width to start by (`gcc -dumpspecs`): only an executable names
+# one, so a package of libraries alone leaves it not measured. The SDK is the
 # host's own GCC at that width (`CC_i686_unknown_linux_gnu="cc -m32"`, the multilib packages).
 [[platform]]
 id = "linux-x86-glibc"
@@ -435,6 +444,7 @@ support = "built"
 sdk_kind = "gcc-multilib"
 os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethernet", "unix-sockets", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux.so.2"]
+loader = "/lib/ld-linux.so.2"
 help = "Linux on 32-bit x86 with glibc. Layer C1p32 builds the pico C library and the crates it links for it and runs their tests on the x86_64 host; the entry has not packaged for it."
 
 # The platform the pico C library ships on as a DLL (scripts/lib/pico_windows_package.py builds and
@@ -2993,17 +3003,33 @@ help = "The set of links a publisher, a subscriber, a queryable, a querier or a 
 [[capability]]
 id = "entity-link-table"
 kconfig = "WZ_CAP_ENTITY_LINK_TABLE"
-# Off by default: zenoh-pico's config gives no entity a set of links. The pico ABI's table of a
-# config, lent by the program (zext_config_set_entity_links) or stated by its document
-# (zext/entity-links), that gives an entity declared with no set the set of the first row whose
-# key includes its key; a door over the sets switch-doors states, which it implies. Without it a
-# document that states zext/entity-links is refused by name.
+# Off by default: zenoh-pico's config gives no entity a set of links. The pico ABI's numbered
+# sets of a config, lent by the program (zext_config_set_link_sets) or stated by its document
+# (zext/link-sets), which an entity of the closed key set names in its own row, so an entity
+# declared with no set takes the set its row names; a door over the sets switch-doors states,
+# which it implies. Without it a document that states zext/link-sets, and a key set row that
+# names a set, are refused.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
-help = "A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door)."
+help = "A config's numbered sets of links, which an entity of its closed key set names in its own row, so an entity declared with no set takes the set its row names, lent by the program or stated by the config's document as zext/link-sets (zext_config_set_link_sets, wz-own door)."
+
+[[capability]]
+id = "named-link-sets"
+kconfig = "WZ_CAP_NAMED_LINK_SETS"
+# Off by default: zenoh-pico's config names no group by an id and gives no entity a set. A set of
+# the config document's zext/link-sets that names group rows by their ids beside its slots, and a
+# name of its own that only the document and the program composing it read; the open reads each
+# id as the slot of its row's group, so a session reads its sets by number as entity-link-table's.
+# Off in every core profile: a package that composes its nodes turns it on.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["entity-link-table", "session-groups", "config-document"]
+help = "A set of links of a config document's zext/link-sets that names group rows by their ids (groups) beside its slots, and bears a name of its own (name); the open turns each id into the slot of its row's group, and a set naming an id no row has refuses the open (wz-own)."
 
 [[capability]]
 id = "entity-link-rules"
@@ -4777,6 +4803,74 @@ reason = "zenoh-pico keeps its queryables on its heap, bounded by no constant."
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session holds its queryables in a map that grows with each declaration, and zenoh-pico in a list on the heap with no constant of its own. A background queryable (`z_declare_background_queryable`) is one of them until the session's close lets it go, as zenoh-pico keeps it in that same list, so the pico ABI places it as it places one with a handle and counts it against this bound. The default is the most zenoh-pico's own tests hold on one session at once, a hundred in its client test (`vendor/zenoh-pico/tests/z_client_test.c` @ `#define SET 100`, `vendor/zenoh-pico/tests/z_client_test.c` @ `assert(z_declare_queryable(z_loan(s2), qle, z_loan(ke), z_move(callback), NULL) == _Z_RES_OK);`), so a session of the pico ABI takes every queryable a pico program of its tests declares."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) queryables: HashMap<Id, Arc<QueryableState>>,`"]
+
+[[limit]]
+id = "LINK_TX_BATCHES"
+kconfig = "WZ_LIMIT_LINK_TX_BATCHES"
+kind = "parameter"
+range = [1, 64]
+default = 1
+storage = "capacity"
+scope = "link"
+binding_heap = "build"
+binding_fixed = "build"
+# The batches a window filled leave in one write of the stream instead of a write each: the same
+# bytes, in the same order, later by at most the window's end.
+wire = "timing"
+help = '''
+How many batches a stream link's transmit ring holds, in a build whose links
+each lend their session one ring. At 1 the ring is the batch the session
+writes, and a batch a window filled is written to the stream as it fills. Past
+1, a batch a window filled is left in the ring while the ring has room for
+another, and the batches left there are written together, in one write of the
+stream, once the ring is full, the window ends, or a frame that may not wait is
+sent behind them; a larger value writes more batches in one system call and
+costs a batch of RAM per link for each.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps one write buffer for a transport and writes each batch to its socket as the batch fills."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: upstream's transmit task writes each batch its queue hands it in a write of its own."
+
+[limit.layers_owed]
+reason = "A constant of the build: how many batches each stream link's ring holds is one number for every link of every session, as the ring is laid out with the link's memory, and a peer sees only when the batches a window filled reach it. The second layer owed is a value a session states at its open, at most the build's, at zenoh-pico's one write buffer where nothing states another; past the build's value it needs ring memory the build did not lay out."
+
+[[limit]]
+id = "LINK_RX_BATCHES"
+kconfig = "WZ_LIMIT_LINK_RX_BATCHES"
+kind = "parameter"
+range = [1, 64]
+default = 1
+storage = "capacity"
+scope = "link"
+binding_heap = "build"
+binding_fixed = "build"
+# A peer's batches are taken from the stream in fewer reads: the bytes a peer receives are the same.
+wire = "none"
+help = '''
+How many batches a link's receive buffer holds, each link's own or each of the
+pool its links share. At 1 the buffer is one batch, as zenoh-pico's, and a read
+takes at most the batch it begins. Past 1, a read into a buffer that holds
+nothing takes as many of the peer's batches as have arrived, up to this many,
+and the link hands them to its session one after another without reading
+again; a read for the rest of a batch still reads no further than that batch's
+end, so a link over a shared pool gives its buffer back once its batches are
+handed over. Costs (N - 1) batches of RAM for each receive buffer: one for each
+link, or one for each buffer of the pool (RX_POOL_BUFFERS) where the links
+share one.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico reads a peer's batches into one buffer of its batch size."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it as a count of batches."
 
 [[limit]]
 id = "MAX_HISTORY_QUERYABLES"
@@ -9054,6 +9148,12 @@ reason = "No key of upstream's configuration states it: zenoh's quic/ link is qu
 # The build's value of the policy is always inside its domain; a domain of one value makes the
 # policy a constant of the build, held in no byte.
 #
+# A choice whose `choices` hold `package` names in `package_item` the item of the package face
+# (crates/wz-package-face, docs/design/package-extension-points.md) that a session of that value
+# takes its behaviour from. The value is never a `default` nor an original's own, and no unset name
+# allows it: a build allows it by name, or by stating it as the policy's value, and one that does
+# and links no package's crate that states the item does not compile.
+#
 # A bool policy whose code a behaviour capability carries names it in `capability`: the capability
 # puts the code in the build and the policy turns it on, its `default` zenoh-pico's as for every
 # policy (docs/design/behaviour-capabilities-as-policies.md). A build without the capability keeps
@@ -9379,6 +9479,7 @@ id = "entity-link-restriction"
 kind = "bool"
 kconfig = "WZ_POLICY_ENTITY_LINK_RESTRICTION"
 default = "off"
+capability = "switch-doors"
 upstream = "Lets every entity use every link of the session: a put reaches every link that wants it, a declaration is made to every link, a query goes to every link."
 scope = "entity"
 binding = "open"
@@ -9395,7 +9496,8 @@ goes out on those links only. A link is named by a slot the engine derives:
 the dialling role is one and each listener is one, and the faces a listener
 accepts share its slot. A set is never empty. A restricted entity does not use
 a link that has no slot, and a link that comes up later is used if its slot
-is named.
+is named. A build without the switch-doors capability, whose engine keeps no
+set, has only off.
 '''
 
 [policy.original_default]
@@ -9983,9 +10085,10 @@ zenoh-pico = "reject"
 id = "link-tie-order"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_TIE_ORDER"
-choices = ["zid-number", "zid-bytes"]
+choices = ["zid-number", "package"]
+package_item = "ZID_ORDER"
 default = "zid-number"
-upstream = "Two nodes that dial each other at once keep one transport; zenoh orders the two zids as the 128-bit numbers they are, the wire carrying a zid's little-endian bytes. zenoh-pico keeps no such rule, and compares two ids byte by byte from the first wire byte (`_z_id_cmp`)."
+upstream = "Two nodes that dial each other at once keep one transport; zenoh orders the two zids as the 128-bit numbers they are, the wire carrying a zid's little-endian bytes. zenoh-pico keeps no such rule."
 scope = "link"
 binding = "open"
 mutability = "fixed"
@@ -9997,10 +10100,10 @@ How a node orders two zids when it and a peer dialled each other at the same
 moment and both ends must keep the same one of the two links: the link the node
 with the lower zid dialled is kept, and this says which zid is lower. `zid-number`
 reads each zid as the 128-bit number zenoh reads, its first wire byte the least
-significant. `zid-bytes` compares the two ids byte by byte from the first wire
-byte, as zenoh-pico compares ids. The two orders disagree on most pairs of zids,
-so both ends of a link must state the same value: a peer that keeps one link by
-the other order closes the link this node kept, and neither link survives.
+significant. `package` takes the order the package's crate of the build states
+(CONFIG_WZ_PACKAGE_SLOT), and only a build that links one may allow it. Both ends
+of a link must order the two zids alike: a peer that keeps one link by another
+order closes the link this node kept, and neither link survives.
 '''
 
 [policy.original_default]

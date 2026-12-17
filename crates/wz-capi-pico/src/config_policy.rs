@@ -294,11 +294,11 @@ impl PolicyStatements {
         Ok(stated)
     }
 
-    /// The rows the `zext/entity-links` of the document `zext_config_apply_document` was handed
-    /// states, which its door read; none when the config was handed no document.
+    /// The sets the `zext/link-sets` of the document `zext_config_apply_document` was handed
+    /// states, in its order, which its door read; none when the config was handed no document.
     #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
-    pub(crate) fn document_entity_links(&self) -> &[crate::link_table::ReadRow] {
-        &self.document.entity_links
+    pub(crate) fn document_link_sets(&self) -> &[crate::link_table::StatedSet] {
+        &self.document.link_sets
     }
 
     /// The group rows the `zext/groups` of the document `zext_config_apply_document` was handed
@@ -399,11 +399,9 @@ impl PolicyStatements {
 
     /// Statements of the API layer for a test of what the open does with those it refuses: a
     /// policy only the build decides, or a value the build's domain leaves out
-    /// ([`Against::Refused`]). The test build keeps every value of every policy
-    /// (`policy-selection`, the crate's dev-dependency) and has neither, so there it is the
-    /// statement of a second value of a policy whose domain keeps two, which the resolution admits
-    /// ([`Against::Admitted`]); Layer C1pc runs the tests again over a build whose policies keep
-    /// their defaults alone, where each is refused. A build that refuses nothing and keeps no
+    /// ([`Against::Refused`]), as a build that links no package leaves out `package`. A build that
+    /// has neither states a second value of a policy whose domain keeps two, which the resolution
+    /// admits ([`Against::Admitted`]). A build that refuses nothing and keeps no
     /// second value of any policy has nothing to state, and fails the test that asks.
     #[cfg(test)]
     pub(crate) fn against_the_resolution() -> Against {
@@ -472,9 +470,9 @@ struct DocumentRows {
     #[cfg(feature = "key-wire-forms")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     owned_address: Option<[u8; 4]>,
-    /// The rows `zext/entity-links` states, in its order: what `zext_config_set_entity_links` lends.
+    /// The sets `zext/link-sets` states, in its order: what `zext_config_set_link_sets` lends.
     #[cfg(feature = "entity-link-table")]
-    entity_links: alloc::vec::Vec<crate::link_table::ReadRow>,
+    link_sets: alloc::vec::Vec<crate::link_table::StatedSet>,
     /// What `scouting/gossip` states, which the open resolves for the session's role.
     #[cfg(feature = "gossip")]
     gossip: crate::gossip::DocumentGossip,
@@ -950,7 +948,7 @@ impl DocumentRows {
         let stated =
             stated || self.key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default();
         #[cfg(feature = "entity-link-table")]
-        let stated = stated || !self.entity_links.is_empty();
+        let stated = stated || !self.link_sets.is_empty();
         // A group a session joins: a runtime's document that states one is refused by it. The
         // entries of `listen/endpoints` are zenoh's key, which a runtime's document steps over.
         #[cfg(feature = "session-groups")]
@@ -1029,7 +1027,7 @@ impl DocumentRows {
         self.owned_address = None;
         #[cfg(feature = "entity-link-table")]
         {
-            self.entity_links = alloc::vec::Vec::new();
+            self.link_sets = alloc::vec::Vec::new();
         }
         #[cfg(feature = "gossip")]
         {
@@ -1052,33 +1050,83 @@ impl DocumentRows {
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
     }
 
-    /// `zext/entity-links`: a list of rows, each `{ key, links }`, a canonical key expression and
-    /// the slots of its set as a list of whole numbers, the rows `zext_config_set_entity_links` is
-    /// lent written as text. A row is judged as the door judges a row it is lent
-    /// (`crate::link_table::ReadRow::judged`); a slot past the last a set names, a slot named
-    /// twice, a member a row does not have or states twice, a row without either member, and a
-    /// list nested deeper than the document's depth are refused too. A list of no row states none.
+    /// `zext/link-sets`: a list of sets, each `{ links }`, the slots of the set as a list of whole
+    /// numbers, the sets `zext_config_set_link_sets` is lent written as text and numbered as they
+    /// are, from 1. A set is judged as the door judges a set it is lent: a set of no slot, a slot
+    /// past the last a set names, a slot named twice, a member a set does not have or states
+    /// twice, a set without its member, more sets than a number names and a list nested deeper
+    /// than the document's depth are refused. A list of no set states none.
+    ///
+    /// In a build with `named-link-sets` a set is `{ links, groups, name }`, each member optional:
+    /// `groups` the ids of the group rows whose groups it names, each once, and `name` the set's
+    /// own, which no other set of the list bears; both under the rule of a link's name. A set that
+    /// names neither a slot nor a group is refused; an id no row has is the open's to refuse,
+    /// which composes the rows.
     #[cfg(feature = "entity-link-table")]
-    fn read_entity_links(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        const ROW: [RowMember; 2] = [
+    fn read_link_sets(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
+        use crate::link_table::StatedSet;
+        const LINKS: RowMember = RowMember {
+            name: "links",
+            value: RowValue::Set(wz_session_core::link_restriction::LINK_SLOTS),
+        };
+        #[cfg(not(feature = "named-link-sets"))]
+        const ROW: [RowMember; 1] = [LINKS];
+        #[cfg(feature = "named-link-sets")]
+        const ROW: [RowMember; 3] = [
+            LINKS,
             RowMember {
-                name: "key",
+                name: "groups",
+                value: RowValue::Names,
+            },
+            RowMember {
+                name: "name",
                 value: RowValue::Text,
             },
-            RowMember {
-                name: "links",
-                value: RowValue::Set(wz_session_core::link_restriction::LINK_SLOTS),
-            },
         ];
-        let mut rows = alloc::vec::Vec::new();
+        let mut sets = alloc::vec::Vec::new();
+        #[cfg(feature = "named-link-sets")]
+        let mut names: alloc::vec::Vec<wz_session_core::link_restriction::LinkName> =
+            alloc::vec::Vec::new();
         read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |mut row| {
-            let (Some(key), Some(slots)) = (row.text(0), row.whole(1)) else {
+            if sets.len() == crate::link_table::MOST_SETS {
                 return Err(Refused);
+            }
+            #[cfg(not(feature = "named-link-sets"))]
+            let set = StatedSet {
+                slots: row.whole(0).ok_or(Refused)?,
             };
-            rows.push(crate::link_table::ReadRow::judged(key, slots).ok_or(Refused)?);
+            #[cfg(feature = "named-link-sets")]
+            let set = {
+                use wz_session_core::link_restriction::LinkName;
+                let named = |text: &str| LinkName::new(text).map_err(|_| Refused);
+                if let Some(name) = row.text(2) {
+                    let name = named(&name)?;
+                    if names.contains(&name) {
+                        return Err(Refused);
+                    }
+                    names.push(name);
+                }
+                StatedSet {
+                    slots: row.whole(0).unwrap_or(0),
+                    groups: row
+                        .names(1)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|id| named(id))
+                        .collect::<Result<_, _>>()?,
+                }
+            };
+            #[cfg(not(feature = "named-link-sets"))]
+            let names_none = set.slots == 0;
+            #[cfg(feature = "named-link-sets")]
+            let names_none = set.slots == 0 && set.groups.is_empty();
+            if names_none {
+                return Err(Refused);
+            }
+            sets.push(set);
             Ok(())
         })?;
-        self.entity_links = rows;
+        self.link_sets = sets;
         Ok(())
     }
 
@@ -1267,7 +1315,7 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
             }
             RowsForm::OwnedAddress => self.rows.read_owned_address(lex),
             #[cfg(feature = "entity-link-table")]
-            RowsForm::EntityLinks => self.rows.read_entity_links(lex),
+            RowsForm::LinkSets => self.rows.read_link_sets(lex),
             #[cfg(feature = "session-groups")]
             RowsForm::Groups => self.rows.read_groups(lex),
             // A session's statement, which a runtime's document does not make.
@@ -1372,8 +1420,8 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// `zext/policies`, its `zext/limits`, the limits of a session it states, and, in a build with
 /// the `shared-key-ids` capability, its `zext/key-ids`, the key ids every node shares, under what
 /// `zext_config_set_key_ids` and `zext_config_set_key_wire_form` state, and, in a build with the
-/// `entity-link-table` capability, its `zext/entity-links`, the rows `zext_config_set_entity_links` is
-/// lent, which rows the program lends replace. In a build with the `gossip` capability its
+/// `entity-link-table` capability, its `zext/link-sets`, the sets `zext_config_set_link_sets` is
+/// lent, which sets the program lends replace. In a build with the `gossip` capability its
 /// `scouting/gossip` is read too, the keys a peer gossips under (`crate::gossip`), and a shape of
 /// them zenoh does not read is refused. A second call replaces what the first's `zext` member
 /// stated. Its other members are read by the table of
@@ -1394,10 +1442,10 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// `Z_ERR_CONFIG_FAILED_INSERT`. Text that is no JSON5 object, a `zext` member whose shape is
 /// refused (one that is not an object, a value that is not a string, a limit's value that is
 /// neither a whole number nor `unbounded`, a member wz does not read, `zext/key-ids` in a build
-/// without the capability, `zext/entity-links` in a build without the doors, a member stated
+/// without the capability, `zext/link-sets` in a build without the doors, a member stated
 /// twice), a profile or a limit the build does not have, a limit only the build decides, a limit of
 /// a runtime, a statement the build refuses, a refused part of `zext/key-ids`, a row of
-/// `zext/entity-links` the door that is lent rows refuses, a `zext/version`
+/// `zext/link-sets` the door that is lent sets refuses, a `zext/version`
 /// other than the one this build reads, and a `zext/transport` that is neither `system` nor, in a
 /// build with the `app-transport` capability, `application` are refused with
 /// `Z_ERR_CONFIG_INVALID_VALUE`. On every refusal the config is left as it was, its keys and what its
@@ -2123,9 +2171,9 @@ mod tests {
             "{ zext: { \"owned-address\": \"127.0.0.1\" } }",
             "{ zext: { \"owned-address\": \"127.0.0\" } }",
             "{ zext: { \"owned-address\": \"10.0.0.1\", \"owned-address\": \"10.0.0.2\" } }",
-            "{ zext: { \"entity-links\": [ { key: \"lab/**\", links: [0, 3] } ] } }",
-            "{ zext: { \"entity-links\": [ { key: \"lab/**\", links: [64] } ] } }",
-            "{ zext: { \"entity-links\": [], \"entity-links\": [] } }",
+            "{ zext: { \"link-sets\": [ { links: [0, 3] } ] } }",
+            "{ zext: { \"link-sets\": [ { links: [64] } ] } }",
+            "{ zext: { \"link-sets\": [], \"link-sets\": [] } }",
             r#"{ mode: "peer",
                 listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo", "tcp/192.0.2.1:7447"] },
                 zext: { groups: [
@@ -2228,7 +2276,7 @@ mod tests {
                 rows.transport,
                 rows.key_ids,
                 rows.owned_address,
-                rows.entity_links,
+                rows.link_sets,
                 rows.gossip,
                 rows.groups,
                 rows.e2e.is_some()
@@ -2357,7 +2405,7 @@ mod tests {
         (0x6c1ffae43f79748c, 0x7fe0baecc1d48036),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
-        (0x970986696de77002, 0xdc74bba09ffe1ffc),
+        (0x809aec35477958ba, 0x2b8ddb8ff2502624),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0x9fcef09fab9808cf, 0x9fcef09fab9808cf),
         (0xaca3465a298d2998, 0x3145f18932e95704),
@@ -2851,54 +2899,69 @@ mod tests {
         );
     }
 
-    /// The door reads `zext/entity-links` into the rows `zext_config_set_entity_links` is lent, in
-    /// the document's order, judged as that door judges them; the rows state no policy, a list of
-    /// no row states none, and each refused shape or row refuses the document with the config left
-    /// as it was. A runtime's document states no row, which is a session's. Turned red by a door
-    /// that drops the member (`read_entity_links`), takes a row the lent door refuses
-    /// (`ReadRow::judged`), takes a slot twice or past the last (`RowValue::Set`), or keeps what a
-    /// refused document stated.
+    /// The door reads `zext/link-sets` into the sets `zext_config_set_link_sets` is lent, in the
+    /// document's order, judged as that door judges them; the sets state no policy, a list of no
+    /// set states none, and each refused shape or set refuses the document with the config left as
+    /// it was. A runtime's document states no set, which is a session's. Turned red by a door that
+    /// drops the member (`read_link_sets`), takes a set of no slot, a slot twice or past the last
+    /// (`RowValue::Set`), more sets than a number names, or keeps what a refused document stated.
     #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
     #[test]
-    fn the_document_door_reads_entity_links_as_the_lent_rows_are_judged() {
-        use crate::link_table::{LinkTable, ReadRow};
+    fn the_document_door_reads_link_sets_as_the_lent_sets_are_judged() {
+        use crate::link_table::{LinkSets, StatedSet, MOST_SETS};
         use wz_session_core::link_restriction::LinkRestriction;
-        let text = r#"{ mode: "peer", zext: { "entity-links": [
-            { key: "lab/a/**", links: [1] },
-            { links: [0, 2], key: 'lab/**' },
+        let text = r#"{ mode: "peer", zext: { "link-sets": [
+            { links: [1] },
+            { links: [0, 2] },
         ] } }"#;
-        let row = |key: &str, slots: u64| ReadRow::judged(String::from(key), slots).expect("a row");
-        let stated = [row("lab/a/**", 0b10), row("lab/**", 0b101)];
+        let only = |slots: &[u8]| LinkRestriction::only(slots.iter().copied()).expect("a set");
+        let stated_of = |slots: u64| StatedSet {
+            slots,
+            #[cfg(feature = "named-link-sets")]
+            groups: Vec::new(),
+        };
+        let stated = [stated_of(1 << 1), stated_of(1 | 1 << 2)];
         let mut config = Config::new();
-        assert!(config.state().policies.document_entity_links().is_empty());
+        assert!(config.state().policies.document_link_sets().is_empty());
         assert_eq!(config.document(text), Z_OK);
-        assert_eq!(config.state().policies.document_entity_links(), &stated[..]);
+        assert_eq!(config.state().policies.document_link_sets(), &stated[..]);
         assert_eq!(
             config.resolved(),
             stating_nothing(),
-            "the rows state no policy"
+            "the sets state no policy"
         );
-        let table = LinkTable::of_config(config.state());
-        let only = |slots: &[u8]| LinkRestriction::only(slots.iter().copied()).expect("a set");
-        assert_eq!(table.set_of("lab/a/x"), Some(only(&[1])));
-        assert_eq!(table.set_of("lab/b"), Some(only(&[0, 2])));
-        assert_eq!(table.set_of("other/b"), None);
+        let table = LinkSets::of_config(
+            config.state(),
+            #[cfg(feature = "named-link-sets")]
+            None,
+        );
+        assert_eq!(table.set(1), Some(only(&[1])));
+        assert_eq!(table.set(2), Some(only(&[0, 2])));
+        assert_eq!(table.set(3), None);
+        let most = |count: usize| {
+            let sets = vec!["{ links: [0] }"; count].join(", ");
+            format!(r#"{{ zext: {{ "link-sets": [ {sets} ] }} }}"#)
+        };
+        let past_the_most = most(MOST_SETS + 1);
         for refused in [
-            r#"{ zext: { "entity-links": [ { key: "lab/**/**", links: [0] } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: "lab/**", links: [] } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: "lab/**", links: [64] } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: "lab/**", links: [1, 1] } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: "lab/**", links: [-1] } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: "lab/**", links: [1.5] } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: "lab/**", links: ["1"] } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: "lab/**", links: 1 } ] } }"#,
-            r#"{ zext: { "entity-links": [ { links: [0] } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: "lab/**" } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: 5, links: [0] } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: "lab/**", links: [0], colour: 1 } ] } }"#,
-            r#"{ zext: { "entity-links": [ { key: "lab/**", key: "lab/a", links: [0] } ] } }"#,
-            r#"{ zext: { "entity-links": { key: "lab/**", links: [0] } } }"#,
-            r#"{ zext: { "entity-links": [], "entity-links": [] } }"#,
+            r#"{ zext: { "link-sets": [ { links: [] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { links: [64] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { links: [1, 1] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { links: [-1] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { links: [1.5] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { links: ["1"] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { links: 1 } ] } }"#,
+            r#"{ zext: { "link-sets": [ {} ] } }"#,
+            r#"{ zext: { "link-sets": [ { key: "lab/**", links: [0] } ] } }"#,
+            r#"{ zext: { "link-sets": [ { links: [0], links: [1] } ] } }"#,
+            r#"{ zext: { "link-sets": { links: [0] } } }"#,
+            r#"{ zext: { "link-sets": [], "link-sets": [] } }"#,
+            past_the_most.as_str(),
+            // A set's name and its group rows are members only a build with `named-link-sets` has.
+            #[cfg(not(feature = "named-link-sets"))]
+            r#"{ zext: { "link-sets": [ { name: "a", links: [0] } ] } }"#,
+            #[cfg(not(feature = "named-link-sets"))]
+            r#"{ zext: { "link-sets": [ { links: [0], groups: ["cell"] } ] } }"#,
         ] {
             assert_eq!(
                 config.document(refused),
@@ -2906,21 +2969,29 @@ mod tests {
                 "{refused}"
             );
             assert_eq!(
-                config.state().policies.document_entity_links(),
+                config.state().policies.document_link_sets(),
                 &stated[..],
-                "a refused document keeps the rows the config held: {refused}"
+                "a refused document keeps the sets the config held: {refused}"
             );
         }
-        assert_eq!(config.document(r#"{ zext: { "entity-links": [] } }"#), Z_OK);
-        assert!(
-            config.state().policies.document_entity_links().is_empty(),
-            "a list of no row states none, in place of the rows stated before"
+        assert_eq!(
+            config.document(&most(MOST_SETS)),
+            Z_OK,
+            "the most sets a number names"
         );
         assert_eq!(
-            runtime_limits_of(r#"{ zext: { "entity-links": [ { key: "lab/**", links: [0] } ] } }"#)
-                .err(),
+            config.state().policies.document_link_sets().len(),
+            MOST_SETS
+        );
+        assert_eq!(config.document(r#"{ zext: { "link-sets": [] } }"#), Z_OK);
+        assert!(
+            config.state().policies.document_link_sets().is_empty(),
+            "a list of no set states none, in place of the sets stated before"
+        );
+        assert_eq!(
+            runtime_limits_of(r#"{ zext: { "link-sets": [ { links: [0] } ] } }"#).err(),
             Some(Z_ERR_CONFIG_INVALID_VALUE),
-            "a runtime's document states no row of a session"
+            "a runtime's document states no set of a session"
         );
     }
 
@@ -3013,13 +3084,13 @@ mod tests {
     }
 
     /// A build without the doors that give an entity its set refuses a document that states
-    /// `zext/entity-links`, by name, and keeps the config as it was.
+    /// `zext/link-sets`, by name, and keeps the config as it was.
     #[cfg(all(feature = "config-document", not(feature = "entity-link-table")))]
     #[test]
-    fn the_document_door_refuses_entity_links_without_the_doors() {
+    fn the_document_door_refuses_link_sets_without_the_doors() {
         let mut config = Config::new();
         assert_eq!(
-            config.document(r#"{ zext: { "entity-links": [ { key: "lab/**", links: [0] } ] } }"#),
+            config.document(r#"{ zext: { "link-sets": [ { links: [0] } ] } }"#),
             Z_ERR_CONFIG_INVALID_VALUE
         );
         assert_eq!(config.resolved(), stating_nothing());
