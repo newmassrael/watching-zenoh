@@ -75,6 +75,12 @@ result_kinds! {
     ReadDeadlinePassed,
     /// A store the call needs has no room left: the heap or a bounded table.
     NoRoom,
+    /// A read found fewer bytes than it was to read, or a seek a position outside the bytes.
+    ReadShort,
+    /// The bytes read are not a value of the type asked for, or more than one.
+    ValueMismatch,
+    /// The bytes do not decode as the encoded form they were read as.
+    DecodeFailed,
     /// A configured value the object refuses.
     ConfigValueInvalid,
     /// A config could not keep the value it was given.
@@ -173,6 +179,6 @@ mod tests {
                 "{kind:?} is listed twice"
             );
         }
-        assert_eq!(ResultKind::ALL.len(), 66);
+        assert_eq!(ResultKind::ALL.len(), 69);
     }
 }

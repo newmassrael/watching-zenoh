@@ -17,7 +17,6 @@ use super::test_session::fixture_session_init_params;
 use super::test_session::SessionLinkActions;
 use super::test_session::TestRouter as RouterForwarder;
 use super::*;
-use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::metadata::PushMetadata;
@@ -315,12 +314,13 @@ impl Rig {
             &fwd,
             DEST,
             vec![NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    7,
-                    0,
-                    Some("demo/x"),
-                )
+                wz_session_core::lent_control::LentDeclaration::Subscriber {
+                    id: 7,
+                    mapping_id: 0,
+                    suffix: Some("demo/x"),
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
                 .expect("declare subscriber"),
             ))],
         );
@@ -348,12 +348,13 @@ impl Rig {
             &self.fwd,
             face,
             vec![NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    7,
-                    0,
-                    Some("demo/x"),
-                )
+                wz_session_core::lent_control::LentDeclaration::Subscriber {
+                    id: 7,
+                    mapping_id: 0,
+                    suffix: Some("demo/x"),
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
                 .expect("declare subscriber"),
             ))],
         );
@@ -1255,12 +1256,13 @@ fn a_declaration_is_held_behind_the_data_its_destination_holds_and_leaves_after_
     assert_eq!(rig.fwd.egress_held(), 1, "the Put is held");
 
     let declare = NetworkMessage::Declare(Box::new(
-        build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            9,
-            0,
-            Some("demo/declared-after-the-put"),
-        )
+        wz_session_core::lent_control::LentDeclaration::Subscriber {
+            id: 9,
+            mapping_id: 0,
+            suffix: Some("demo/declared-after-the-put"),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .read_back()
         .expect("declare"),
     ));
     let sent = {
@@ -1305,7 +1307,6 @@ fn a_declaration_is_held_behind_the_data_its_destination_holds_and_leaves_after_
 /// sent with a wait for room on the routing face's thread.
 #[test]
 fn a_query_routed_from_a_face_is_held_behind_the_data_its_destination_holds() {
-    use wz_session_core::declare_build::build_declare_queryable;
     use wz_session_core::request_build::build_request_query;
 
     let rig = Rig::new(false);
@@ -1313,12 +1314,14 @@ fn a_query_routed_from_a_face_is_held_behind_the_data_its_destination_holds() {
         &rig.fwd,
         DEST,
         vec![NetworkMessage::Declare(Box::new(
-            build_declare_queryable(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                11,
-                0,
-                Some("demo/asked"),
-            )
+            wz_session_core::lent_control::LentDeclaration::Queryable {
+                id: 11,
+                mapping_id: 0,
+                suffix: Some("demo/asked"),
+                info: wz_session_core::queryable_info::QueryableInfo::DEFAULT,
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
             .expect("declare queryable"),
         ))],
     );
@@ -1703,12 +1706,13 @@ fn a_declaration_an_interest_and_a_final_are_probed_and_come_back_whole_when_the
     let messages = || {
         let messages = vec![
             NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    9,
-                    0,
-                    Some("demo/x"),
-                )
+                wz_session_core::lent_control::LentDeclaration::Subscriber {
+                    id: 9,
+                    mapping_id: 0,
+                    suffix: Some("demo/x"),
+                }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
                 .expect("declare"),
             )),
             NetworkMessage::Interest(

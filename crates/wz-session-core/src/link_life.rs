@@ -1893,6 +1893,9 @@ pub struct LifeCensus {
     handshakes: u16,
 }
 
+// No handshake counted, `Self::NONE`.
+crate::zero_empty!(LifeCensus { handshakes });
+
 impl LifeCensus {
     /// The census of a session none of whose faces runs a handshake.
     pub const NONE: Self = Self { handshakes: 0 };
@@ -3107,6 +3110,16 @@ mod state_look_tests {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+
+    /// The census an open leaves as its zeroed image holds it is the census of no handshake. Turned
+    /// red by a census whose empty value is not all zero bytes.
+    #[test]
+    fn a_zeroed_census_counts_no_handshake() {
+        // SAFETY: the census is `ZeroEmpty`: all zero bytes are a valid value of it.
+        let zeroed: LifeCensus = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed, LifeCensus::NONE);
+        assert_eq!(zeroed.handshakes(), 0);
+    }
 
     /// The clock is the test's: every input carries the time it is reported at, in microseconds.
     const MS: u64 = 1000;

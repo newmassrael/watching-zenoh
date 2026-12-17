@@ -26,8 +26,11 @@
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use crate::link_cells::CountKind;
+use crate::link_cells::OneTask;
 use crate::locator_text::{dial_reader, DialReader, DialTarget, NamedHost, NamedLink};
-use crate::session_drive::{LinkProto, Locator, SessionLinks};
+use crate::session_drive::{BodyPlace, DialBegun, LinkProto, Locator, MadeHold, SessionLinks};
+#[cfg(test)]
+use crate::session_drive::{InCell, OpenedLink};
 use crate::stream_link::DialPeer;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::Refusal;
@@ -115,10 +118,10 @@ impl HostWalk {
     /// Begin a dial over `links` of the next address the network begins, as an address of `peer`,
     /// the endpoint the dial reaches, passing over each one it refuses at once, on the stack that
     /// began `earlier`, the dial refused
-    /// (`SessionLinks::begin_initiator_as`): the stack's dial, or the refusal of the last address
-    /// tried, which is `refused` when none is left to try. Out of line: every dial a face passes
-    /// on is begun by this one shell, and the walk itself is `next_locator`'s, generic over
-    /// nothing.
+    /// (`SessionLinks::begin_initiator_as`): the link made at once in `place`, the dial left
+    /// under way, or the refusal of the last address tried, which is `refused` when none is left
+    /// to try. Out of line: every dial a face passes on is begun by this one shell, and the walk
+    /// itself is `next_locator`'s, generic over nothing.
     #[cfg(feature = "dial-in-flight")]
     #[inline(never)]
     pub(crate) fn pass_on<N: CountKind, L: SessionLinks<N>>(
@@ -127,11 +130,12 @@ impl HostWalk {
         earlier: &L::Dial,
         refused: LinkOpenError,
         peer: DialPeer<'_>,
-    ) -> Result<L::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<L::Body>,
+    ) -> Result<DialBegun<L::Dial>, LinkOpenError> {
         let mut last = refused;
         while let Some(to) = self.next_locator() {
-            match links.begin_initiator_as(earlier, to, peer) {
-                Ok(pending) => return Ok(pending),
+            match links.begin_initiator_as(earlier, to, peer, place) {
+                Ok(begun) => return Ok(begun),
                 Err(why) => last = why,
             }
         }
@@ -223,8 +227,9 @@ pub fn dial_step<'a>(
     }
 }
 
-/// A dial begun: the stack's dial, and, with `dial-in-flight`, the addresses of its host it
-/// passes to when that one is refused once under way.
+/// A dial begun: the stack's dial (as `begin` answers it, its link made at once or the dial
+/// under way, [`DialBegun`]), and, with `dial-in-flight`, the addresses of its host it passes to
+/// when that one is refused once under way.
 pub struct Begun<D> {
     /// The stack's dial of the address it is under way to.
     pub pending: D,
@@ -242,21 +247,32 @@ impl<D> Begun<D> {
             walk: HostWalk::NONE,
         }
     }
+
+    /// The same dial, its stack's dial held as `side` makes it, the addresses left kept.
+    pub fn map<E>(self, side: impl FnOnce(D) -> E) -> Begun<E> {
+        Begun {
+            pending: side(self.pending),
+            #[cfg(feature = "dial-in-flight")]
+            walk: self.walk,
+        }
+    }
 }
 
 /// Begin a dial of `peer`'s endpoint over `links`, which the network answers later: of the
 /// address it names, or of the first address of the host it names that the network begins, the
 /// rest kept for the dial to pass to with `dial-in-flight`. Each address is begun as an address
 /// of `peer`, the endpoint and the row of the session's that holds it, so the stack makes the link
-/// of that endpoint's material. Refused with why ([`DialAsk::Refused`]): the caller names the
-/// endpoint in the refusal it makes of it. The shell of [`dial_step`] over the stack: it does what
-/// the dial asks and nothing else, so its body is the stack's two calls and the loop.
+/// of that endpoint's material, a link made at once written in `place`. Refused with why
+/// ([`DialAsk::Refused`]): the caller names the endpoint in the refusal it makes of it. The shell
+/// of [`dial_step`] over the stack: it does what the dial asks and nothing else, so its body is
+/// the stack's two calls and the loop.
 #[cold]
 #[inline(never)]
 pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
     peer: DialPeer<'_>,
     links: &L,
-) -> Result<Begun<L::Dial>, Refusal> {
+    place: &mut dyn BodyPlace<L::Body>,
+) -> Result<Begun<DialBegun<L::Dial>>, Refusal> {
     #[cfg(feature = "dial-address-reader")]
     let reads_addresses = links.reads_dial_addresses();
     // A build without the reader holds the policy off alone.
@@ -267,7 +283,7 @@ pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
     let mut last = None;
     loop {
         match dial_step(&plan, &mut at, last) {
-            DialAsk::Begin(to) => match links.begin_initiator_for(to, peer) {
+            DialAsk::Begin(to) => match links.begin_initiator_for(to, peer, place) {
                 Ok(pending) => {
                     return Ok(Begun {
                         pending,
@@ -284,6 +300,78 @@ pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
             DialAsk::Refused(why) => return Err(why),
         }
     }
+}
+
+/// What a dial begun into a holder's place starts as ([`begin_in`]): the link the stack made in
+/// the call that began it, owned as the holder owns a link written in its place
+/// ([`MadeHold::Made`]), or the stack's dial under way.
+pub enum DialStart<D, M> {
+    /// The link, made at once.
+    Made(M),
+    /// The dial, under way.
+    UnderWay(D),
+}
+
+/// A dial begun over the links `L` into a holder's place whose made link is owned by `M`
+/// ([`begin_in`]), with the addresses of its host it passes to.
+pub type BegunDial<L, M, N = OneTask> = Begun<DialStart<<L as SessionLinks<N>>::Dial, M>>;
+
+/// [`begin`] for a holder that keeps each link in a cell of its own: a link made in the call is
+/// held in a cell of `links`' ([`SessionLinks::link_cells`]), claimed when the stack asks for its
+/// place.
+#[cfg(test)]
+pub(crate) fn begin_held<N: CountKind, L: SessionLinks<N>>(
+    peer: DialPeer<'_>,
+    links: &L,
+) -> Result<BegunDial<L, OpenedLink<L::Pump, N>, N>, Refusal> {
+    begin_in::<N, L, _>(peer, links, &mut InCell)
+}
+
+/// [`begin`] into the place `hold` hands: a link made in the call is written there and owned as
+/// the holder owns it, the place asked for only once the stack has its link to write.
+pub(crate) fn begin_in<N: CountKind, L: SessionLinks<N>, H: MadeHold<L::Body, N>>(
+    peer: DialPeer<'_>,
+    links: &L,
+    hold: &mut H,
+) -> Result<BegunDial<L, H::Made, N>, Refusal> {
+    held::<N, L, H>(links, hold, |place| begin::<N, L>(peer, links, place))
+}
+
+/// The dial `begin` begins in the place `hold` hands, a cell of `links`' for a holder that keeps
+/// each link in one: a link made in the call is held there, and a holder with no place left
+/// refuses the dial as the memory does. Out of line: every dial a holder begins, over any stack
+/// it rides, is held by this one body.
+#[inline(never)]
+pub(crate) fn held<N: CountKind, L: SessionLinks<N>, H: MadeHold<L::Body, N>>(
+    links: &L,
+    hold: &mut H,
+    begin: impl FnOnce(&mut dyn BodyPlace<L::Body>) -> Result<Begun<DialBegun<L::Dial>>, Refusal>,
+) -> Result<BegunDial<L, H::Made, N>, Refusal> {
+    let (made, begun) = hold
+        .open(&links.link_cells(), |place| {
+            let begun = begin(place);
+            let made = matches!(
+                begun,
+                Ok(Begun {
+                    pending: DialBegun::Made,
+                    ..
+                })
+            );
+            Ok((made, begun))
+        })
+        .map_err(Refusal::Link)?;
+    let begun = begun?;
+    let pending = match (begun.pending, made) {
+        (DialBegun::Pending(dial), _) => DialStart::UnderWay(dial),
+        (DialBegun::Made, Some(made)) => DialStart::Made(made),
+        // A stack that answers a link made wrote it in the place it asked for.
+        (DialBegun::Made, None) => return Err(Refusal::Link(LinkOpenError::Exhausted)),
+    };
+    Ok(Begun {
+        pending,
+        #[cfg(feature = "dial-in-flight")]
+        walk: begun.walk,
+    })
 }
 
 #[cfg(test)]

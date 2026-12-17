@@ -17,8 +17,13 @@ use super::UpFacts;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FacesStanding(u16);
 
+// No face standing, `Self::NONE`.
+wz_session_core::zero_empty!(FacesStanding(count));
+
 impl FacesStanding {
-    /// The count of a session none of whose faces holds facts.
+    /// The count of a session none of whose faces holds facts, as an open leaves it zero
+    /// (`ZeroEmpty`).
+    #[cfg(test)]
     pub(super) const NONE: Self = Self(0);
 
     /// How many faces' facts stand.
@@ -110,5 +115,20 @@ impl HeldFacts {
         self.facts = None;
         self.ended = false;
         standing.moved(was, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FacesStanding;
+
+    /// The count an open leaves as its zeroed image holds it is the count of no face standing.
+    /// Turned red by a count whose empty value is not all zero bytes.
+    #[test]
+    fn a_zeroed_count_holds_no_face_standing() {
+        // SAFETY: the count is `ZeroEmpty`: all zero bytes are a valid value of it.
+        let zeroed: FacesStanding = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed, FacesStanding::NONE);
+        assert_eq!(zeroed.count(), 0);
     }
 }

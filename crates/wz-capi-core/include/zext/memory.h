@@ -32,7 +32,7 @@ extern "C" {
  * The objects a program holds that no session holds for it: the object behind
  * each owned handle of a session, a publisher, a subscriber, a queryable, a
  * liveliness token or subscriber, behind an owned sample, reply, reply error,
- * query or payload, the bytes writers and serializers, and the configs and
+ * query or payload, and the configs and
  * kept hellos (z_hello_clone) a program makes before any session. They are taken from fixed pools reserved
  * once, in place of the heap, so that the program makes no allocation for
  * them while it runs. The library has the pools in every build, reserved by
@@ -108,7 +108,7 @@ extern "C" {
  * reserves the build's pools: HELD_SESSIONS sessions, each with the entities
  * its limits admit, HELD_SAMPLES, HELD_REPLIES, HELD_QUERIES and
  * HELD_ENCODINGS of the owned values, HELD_CONFIGS configs, HELD_HELLOS
- * kept hellos, HELD_WRITERS bytes writers and serializers, and HELD_SMALL_PAYLOAD_BLOCKS, HELD_MEDIUM_PAYLOAD_BLOCKS and
+ * kept hellos, and HELD_SMALL_PAYLOAD_BLOCKS, HELD_MEDIUM_PAYLOAD_BLOCKS and
  * HELD_LARGE_PAYLOAD_BLOCKS payload blocks. A program that states counts of
  * its own reserves them before its first object instead.
  *
@@ -177,8 +177,9 @@ typedef struct zext_object_pool_counts_t {
   size_t small_payload_blocks;
   size_t medium_payload_blocks;
   size_t large_payload_blocks;
-  size_t writers; /* bytes writers and serializers, each from its empty to
-                   * its finish or drop */
+  size_t writers; /* accepted, any value, and has no effect: a bytes writer
+                   * or a serializer lies in its own struct and takes no
+                   * slot, only payload blocks for its bytes */
   size_t cancellation_tokens; /* for all sessions together; 0: none */
 } zext_object_pool_counts_t;
 

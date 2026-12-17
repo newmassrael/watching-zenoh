@@ -224,7 +224,7 @@ mod tests {
             limits,
         )
         .expect("the limits admit the build's watchers");
-        let departed = super::super::Departed::new();
+        let departed = super::super::Departed::default();
         let sets = super::super::Sets::counted(keys, &peers, limits);
         (app, departed, sets)
     }
@@ -237,15 +237,9 @@ mod tests {
         set: &mut FaceRow,
         key: &str,
     ) -> bool {
-        use wz_session_core::declare_build::build_declare_subscriber;
+        use wz_session_core_test_support as fx;
         let peer = &mut set.peer;
-        let declare = build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            1,
-            0,
-            Some(key),
-        )
-        .expect("a declaration");
+        let declare = fx::stamped(fx::declare(fx::decl_subscriber(1, 0, Some(key))));
         let views = peer.views_mut();
         app.remote_subscribers.dispatch_declare(
             views.remote.into_subscribers(),
@@ -394,9 +388,9 @@ mod tests {
         use std::sync::{Arc, Mutex};
         use wz_capi_port::{LivelinessSink, WireKey};
         use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
-        use wz_session_core::declare_build::build_declare_token;
         use wz_session_core::limit_binding::Quota;
         use wz_session_core::session_tables::KeyForm;
+        use wz_session_core_test_support as fx;
 
         let mut limits = SessionLimits::defaults();
         if limits.select_max_remote_decls(Quota::at_most(2)).is_err() {
@@ -451,13 +445,7 @@ mod tests {
             let peer = &mut row_in(&mut state.faces, id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
-                let declare = build_declare_token(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    token,
-                    0,
-                    Some(&key),
-                )
-                .expect("a declaration");
+                let declare = fx::stamped(fx::declare(fx::decl_token(token, 0, Some(&key))));
                 let (_, mut subscribers) = state.app.tables.liveliness_mut();
                 let wz_session_core::peer_tables::PeerTablesMut {
                     subscribers: aliases,

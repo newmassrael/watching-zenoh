@@ -1,0 +1,11 @@
+title = "one walk of the faces: each walk one step out of line, its filter inside it"
+design = "docs/size/steps/peers-one-row.md"
+section = "6.1"
+status = "not-started"
+families = ["peers"]
+cases = ["*"]
+owner = "sz-get-1215"
+# Read by frame in the api image of 2026-12-17: the table's bodies are 1,613 / 1,172 / 571 B, most
+# of it the job (the row's writing, the node rule); the walk's layers are the step's share.
+estimate = [150, 500]
+deletes = ["face_table::Held::next", "face_table::HeldMut::next"]

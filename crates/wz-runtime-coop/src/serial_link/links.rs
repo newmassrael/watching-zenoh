@@ -41,8 +41,8 @@ use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, RxOf, TxOf};
 use crate::session_drive::{
-    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLocator, SessionLinks,
-    WaitOn,
+    BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, PendingDial, SerialLocator,
+    SessionLinks, WaitOn,
 };
 use crate::stream_link::{StreamFlow, StreamFraming};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -305,16 +305,16 @@ impl<N: CountKind> SerialShape<N> {
 
     /// The link over `line`, which `at` named, its handshake made and `held` bytes of what the
     /// line delivered after it at the front of `rx`: a stream link under the serial framing,
-    /// placed in a cell by the stack `T` as one of its own stream links;
-    /// [`LinkOpenError::Exhausted`] when no cell is free.
+    /// placed in `place` by the stack `T` as one of its own stream links, refused as the place
+    /// is when it has no room.
     fn link<D, T>(
         &self,
         line: LineLease<D, N::Shared>,
         at: SerialLocator,
         rx: RxOf<N>,
-        held: usize,
-        tx: TxOf<N>,
-    ) -> Result<OpenedLink<T::Pump, N>, LinkOpenError>
+        (held, tx): (usize, TxOf<N>),
+        place: &mut dyn BodyPlace<T::Body>,
+    ) -> Result<(), LinkOpenError>
     where
         D: SerialDevice + 'static,
         T: PlacesStream<N>,
@@ -326,7 +326,7 @@ impl<N: CountKind> SerialShape<N> {
         #[cfg(feature = "handshake-sieve")]
         let reads_through = self.reads_through;
         // A line's ends are its device's name, which every row of the build holds.
-        let placed = T::place(&self.cells, true, |place| {
+        T::place(place, &self.cells, true, |place| {
             let link = StreamFlow::erased_in(
                 place,
                 ErasedSocket::line(line),
@@ -343,8 +343,7 @@ impl<N: CountKind> SerialShape<N> {
             #[cfg(feature = "handshake-sieve")]
             link.read_handshakes_through(reads_through);
             link
-        })?;
-        Ok(T::opened(placed))
+        })
     }
 }
 
@@ -429,7 +428,7 @@ pub struct SerialDial<O: SerialOpen, T, N: CountKind = OneTask> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O, T, N> PendingDial<T::Pump, N> for SerialDial<O, T, N>
+impl<O, T, N> PendingDial<T::Body, N> for SerialDial<O, T, N>
 where
     O: SerialOpen,
     O::Device: 'static,
@@ -437,7 +436,7 @@ where
     N: CountKind,
     N::Flag: HoldsSocket<LineLease<O::Device, N::Shared>>,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
         let now_us = self.opener.now_us();
         let made = self
             .dialing
@@ -445,16 +444,25 @@ where
             .borrow_mut()
             .as_mut()?
             .step(now_us)?;
-        // The dial's cell goes back before its link claims one, so the two hold one cell of the
-        // table between them, as the link alone does.
+        // The dial's cell goes back before its link's place is asked for, so a holder that claims
+        // one for it holds one cell of the table between the two, as the link alone does.
         let cell = self.dialing.take()?;
         let dialing = cell.borrow_mut().take();
         drop(cell);
         let dialing = dialing?;
         Some(made.and_then(|held| {
-            self.shape
-                .link::<O::Device, T>(dialing.line, dialing.at, dialing.rx, held, dialing.tx)
+            self.shape.link::<O::Device, T>(
+                dialing.line,
+                dialing.at,
+                dialing.rx,
+                (held, dialing.tx),
+                place,
+            )
         }))
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 }
 
@@ -468,11 +476,12 @@ where
 {
     /// The dial, waited out: asked again each time the line has something to read or the
     /// `INIT` is due again, until the peer answers or [`OPEN_WAIT_US`] has passed on the
-    /// opener's clock, which refuses it as an open worth trying later.
-    fn wait(mut self) -> Result<OpenedLink<T::Pump, N>, LinkOpenError> {
+    /// opener's clock, which refuses it as an open worth trying later. The link is written in
+    /// `place`.
+    fn wait(mut self, place: &mut dyn BodyPlace<T::Body>) -> Result<(), LinkOpenError> {
         let deadline = self.opener.now_us().saturating_add(OPEN_WAIT_US);
         loop {
-            if let Some(made) = self.poll() {
+            if let Some(made) = self.poll_in(place) {
                 return made;
             }
             let now = self.opener.now_us();
@@ -499,19 +508,26 @@ pub enum SerialLinksDial<D, O: SerialOpen, T, N: CountKind = OneTask> {
     Serial(SerialDial<O, T, N>),
 }
 
-impl<D, O, T, N> PendingDial<T::Pump, N> for SerialLinksDial<D, O, T, N>
+impl<D, O, T, N> PendingDial<T::Body, N> for SerialLinksDial<D, O, T, N>
 where
-    D: PendingDial<T::Pump, N>,
+    D: PendingDial<T::Body, N>,
     O: SerialOpen,
     O::Device: 'static,
     T: PlacesStream<N>,
     N: CountKind,
     N::Flag: HoldsSocket<LineLease<O::Device, N::Shared>>,
 {
-    fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
         match self {
-            Self::Links(dial) => dial.poll(),
-            Self::Serial(dial) => dial.poll(),
+            Self::Links(dial) => dial.poll_in(place),
+            Self::Serial(dial) => dial.poll_in(place),
+        }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        match self {
+            Self::Links(dial) => dial.link_cells(),
+            Self::Serial(dial) => dial.link_cells(),
         }
     }
 
@@ -530,20 +546,7 @@ where
     }
 
     // The stack's own dials name none.
-    const NAMES_ANSWER: bool = <D as PendingDial<T::Pump, N>>::NAMES_ANSWER;
-}
-
-/// A link made at once is the stack's: a serial link is made by its handshake.
-impl<D, O, T, N> From<OpenedLink<T::Pump, N>> for SerialLinksDial<D, O, T, N>
-where
-    D: From<OpenedLink<T::Pump, N>>,
-    O: SerialOpen,
-    T: SessionLinks<N>,
-    N: CountKind,
-{
-    fn from(opened: OpenedLink<T::Pump, N>) -> Self {
-        Self::Links(D::from(opened))
-    }
+    const NAMES_ANSWER: bool = <D as PendingDial<T::Body, N>>::NAMES_ANSWER;
 }
 
 /// A line a listener waits on for its peer's `INIT`, and the buffers of the link it makes.
@@ -644,7 +647,7 @@ impl<O: SerialOpen, T, N: CountKind> SerialListener<O, T, N> {
     }
 }
 
-impl<O, T, N> LinkListener<T::Pump, N> for SerialListener<O, T, N>
+impl<O, T, N> LinkListener<T::Body, N> for SerialListener<O, T, N>
 where
     O: SerialOpen,
     O::Device: 'static,
@@ -656,24 +659,24 @@ where
         Locator::Serial(self.at)
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
+    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Result<bool, LinkOpenError> {
         let idle = self.waiting.borrow().is_none();
         if idle && !self.wait_on_line()? {
-            return Ok(None);
+            return Ok(false);
         }
         let step = match self.waiting.borrow_mut().as_mut() {
             Some(one) => one.step(),
-            None => return Ok(None),
+            None => return Ok(false),
         };
         match step {
-            Ok(false) => Ok(None),
+            Ok(false) => Ok(false),
             Ok(true) => {
                 let Some(one) = self.waiting.borrow_mut().take() else {
-                    return Ok(None);
+                    return Ok(false);
                 };
                 self.shape
-                    .link::<O::Device, T>(one.line, self.at, one.rx, one.filled, one.tx)
-                    .map(Some)
+                    .link::<O::Device, T>(one.line, self.at, one.rx, (one.filled, one.tx), place)
+                    .map(|()| true)
             }
             // A line that failed is let go, kept or not, and opened again by the next call.
             Err(_) => {
@@ -683,9 +686,13 @@ where
                     |home| home.kept.take(),
                 );
                 drop(failed);
-                Ok(None)
+                Ok(false)
             }
         }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -835,6 +842,8 @@ where
 {
     // A serial link is one of the wrapped stack's own stream links, placed by it: its set closed
     // reads it with no table, an open one behind the link's tables.
+    type Body = S::Body;
+
     type Pump = S::Pump;
 
     type Dial = SerialLinksDial<S::Dial, O, S, N>;
@@ -874,17 +883,25 @@ where
         self.links.waits()
     }
 
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
-        self.links.open_acceptor(port)
+    fn open_acceptor_in(
+        &self,
+        port: u16,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.open_acceptor_in(port, place)
     }
 
     // A serial link is made by its handshake, which waits for the peer: a caller that opens and
     // does not ask again (a node's dialer over an endpoint its config names) is held until the
     // peer answers, as a waiting open is (`SerialDial::wait`).
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
+    fn open_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
         match to.as_serial() {
-            Some(at) => self.dial_serial::<S>(at)?.wait(),
-            None => self.links.open_initiator(to),
+            Some(at) => self.dial_serial::<S>(at)?.wait(place),
+            None => self.links.open_initiator_in(to, place),
         }
     }
 
@@ -905,6 +922,10 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.cells = cells;
         self.links.lend_cells(cells);
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        self.shape.cells
     }
 
     // A serial dial is the stack's own; the stack it wraps is told.
@@ -956,8 +977,12 @@ where
         self.links.wake_on_progress(waker);
     }
 
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
+    fn begin_initiator_in(
+        &self,
+        to: Locator,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, place)
     }
 
     // The wrapped stack's dial is handed the endpoint it reaches, as a secure channel there checks
@@ -966,13 +991,16 @@ where
         &self,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
         match to.as_serial() {
-            Some(at) => self.dial_serial(at).map(SerialLinksDial::Serial),
+            Some(at) => self
+                .dial_serial(at)
+                .map(|dial| DialBegun::Pending(SerialLinksDial::Serial(dial))),
             None => self
                 .links
-                .begin_initiator_for(to, peer)
-                .map(SerialLinksDial::Links),
+                .begin_initiator_for(to, peer, place)
+                .map(|begun| begun.map(SerialLinksDial::Links)),
         }
     }
 
@@ -1041,20 +1069,16 @@ where
     N::Flag: HoldsSocket<LineLease<O::Device, N::Shared>>,
 {
     type Place = S::Place;
-    type Placed = S::Placed;
 
     fn place(
+        place: &mut dyn BodyPlace<S::Body>,
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(
             &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
         ) -> &mut StreamFlow<S::Place, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        S::place(cells, fits, make)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        S::opened(placed)
+    ) -> Result<(), LinkOpenError> {
+        S::place(place, cells, fits, make)
     }
 }
 
@@ -1074,7 +1098,9 @@ mod tests {
 
     use super::super::framing::{payload_bound, DATA_HEADER};
     use crate::ip_stack::OwnedHeapLink;
-    use crate::session_drive::{Dialled, NoWaits, SerialLine, SerialPath, SessionDatagramLink};
+    use crate::session_drive::{
+        Dialled, NoWaits, OpenedLink, SerialLine, SerialPath, SessionDatagramLink,
+    };
 
     /// One direction of a line: the bytes written into it and not read yet.
     type Queue = Rc<RefCell<VecDeque<u8>>>;
@@ -1236,21 +1262,30 @@ mod tests {
     }
 
     impl SessionLinks for NoLinks {
+        type Body = crate::session_drive::HeapBody;
         type Pump = OwnedHeapLink;
-        type Dial = Dialled<OwnedHeapLink>;
+        type Dial = Dialled<crate::session_drive::HeapBody>;
         type Group = crate::group_transport::NoGroup;
-        type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
+        type Listener = crate::session_drive::NoListener<crate::session_drive::HeapBody>;
         type Waits = NoWaits;
 
         fn waits(&self) -> NoWaits {
             NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn crate::session_drive::BodyPlace<crate::session_drive::HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn crate::session_drive::BodyPlace<crate::session_drive::HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             self.dials.set(self.dials.get() + 1);
             Err(LinkOpenError::Unsupported)
         }

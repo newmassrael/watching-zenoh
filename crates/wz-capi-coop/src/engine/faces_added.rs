@@ -7,7 +7,8 @@
 
 use super::*;
 use wz_capi_port::EngineCallbacks;
-use wz_runtime_coop::faces::{Dial, DialNamed, NodeZid};
+use wz_runtime_coop::faces::{DialNamed, NodeZid};
+use wz_runtime_coop::session_drive::InCell;
 use wz_runtime_coop::stream_link::DialPeer;
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
@@ -345,12 +346,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let begun = match &dial {
             Beside::Row { row, .. } => {
                 let peer = DialPeer::in_row(self.engine.transport.endpoints.dial_text(*row), *row);
-                self.engine.transport.begin_dial(peer)
+                self.engine.transport.begin_dial(peer, &mut InCell)
             }
             Beside::Named { named, .. } => self
                 .engine
                 .transport
-                .begin_dial(DialPeer::of(named.as_str())),
+                .begin_dial(DialPeer::of(named.as_str()), &mut InCell),
         };
         let begun = match (begun, &dial) {
             (Ok(begun), _) => Some(begun),
@@ -396,22 +397,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let answer = match begun {
             Some(begun) => {
                 // An endpoint of the session's own is the one in the life's row, so the dial names
-                // none apart (`Dial::begun`).
-                let dial = match dial {
-                    Beside::Row { .. } => Dial::begun(begun),
-                    Beside::Named { named, node } => Dial::named(
-                        match node {
-                            Some(node) => DialNamed::for_node(named.clone(), node),
-                            None => DialNamed::apart(named.clone()),
-                        },
-                        begun,
-                    ),
+                // none apart. A dial that wakes the session itself is looked at then, not at a
+                // dial's pace (`LinkSupervisor::under_way`).
+                let named = match dial {
+                    Beside::Row { .. } => DialNamed::default(),
+                    Beside::Named { named, node } => match node {
+                        Some(node) => DialNamed::for_node(named.clone(), node),
+                        None => DialNamed::apart(named.clone()),
+                    },
                 };
                 self.engine
                     .transport
                     .links
-                    .put_dial(&mut self.faces, at, dial);
-                LinkInput::DialPending
+                    .put_begun(&mut self.faces, at, named, begun)
             }
             None => LinkInput::DialRefused,
         };

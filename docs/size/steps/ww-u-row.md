@@ -161,9 +161,23 @@ written. A dial's row is known when the dial begins (the face's record holds the
 place is the row's from `begin_initiator` on, and a dial that fails gives it back at once. A
 listener's link is taken as zenoh-pico's is (`_zp_unicast_accept_task_fn`, `accept.c` 65): into
 the row the face table gives, or, with no row free, into a place of the read's frame and closed
-there, as pico closes `con_socket`. Deleted: `RowCell`, `PartsMade::held`, `LinkCells::_held`,
-the face link's `CellOwner` and `CellRef` (the record and the facts read the row's place), and the
-link cells of the session's arena (`LINK_CELL_BYTES` of each row's link).
+there, as pico closes `con_socket`. Deleted: `PartsMade::held`, `LinkCells::_held`, the row's use
+of `RowCell` (an owned session keeps it, as it keeps its link in a cell of its own), the face
+link's `CellOwner` (the record and the facts read the row's place by references that
+count nothing, made over the place with no cell head), and the link cells of the session's arena
+(`LINK_CELL_BYTES` of each row's link).
+
+**One place a row, and the link before it.** The row has one place for a link's body, so a dial
+or an accept writes it only once the parts of the row's last link went. On one thread they go
+as the link ends, so the place is free at once. Where another thread's send may hold the face's
+send place (`threads`), the parts go when that holder lets go. The look runs under the session's
+lock, so it takes the place by a try. A try that finds the place free lets the last parts go there
+and the dial begins. A try that finds it held leaves the place's tell (`NEXT_TELL`, kept in the
+room the parts leave, step L5 of `l3-W1`): the holder wakes the row's reader as it lets go, and
+the dial reads as under way until that read. That is the one wake for a held place; no second path
+is made for the dial. zenoh-pico runs one thread and never meets this case. RAM does not grow: a row
+holds one body. A test holds the wake to its order: a holder takes the place, the dial's try
+fails, the holder lets go, and the read that follows answers the dial made.
 
 **Bytes (api, explain 2026-12-17).** The link cell's bodies, `link_cells::lent_head` 243,
 `let_go` 166, `heap_head` 120, `hold` 116, `release` 90 and `give_back` 31, stay: the ports'

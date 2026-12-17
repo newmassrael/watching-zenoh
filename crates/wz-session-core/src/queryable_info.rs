@@ -107,7 +107,13 @@ impl Default for QueryableInfo {
 }
 
 /// Pack into the z64 ext value, zenoh's exact layout
-/// (`zenoh-codec .../declare.rs:556`): `(complete) | (distance << 8)`.
+/// (`zenoh-codec .../declare.rs:556`): `(complete) | (distance << 8)`. Present where something
+/// writes one: the owned chain (`alloc`) or the one writer's queryable.
+#[cfg(any(
+    feature = "alloc",
+    feature = "declare-queryable",
+    feature = "declare-relay"
+))]
 pub(crate) fn pack(info: QueryableInfo) -> u64 {
     (info.complete as u64) | ((info.distance as u64) << DISTANCE_SHIFT)
 }

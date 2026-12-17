@@ -509,6 +509,30 @@ fn bundle() -> Bundle {
     (actions, link)
 }
 
+/// [`bundle`] of a session made in the namespace `myns`, its ingress hashing under fixed keys.
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "codec-frame",
+    feature = "codec-declare",
+    any(feature = "codec-push", feature = "session-reconnect")
+))]
+fn bundle_in_namespace() -> Bundle {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let namespace = crate::namespace::Namespace::with_keys(
+        crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
+        crate::table_hasher::TableHasher::from_seeds(1, 2),
+    );
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic_made_in(
+        sink,
+        params(),
+        StillClock,
+        super::MadeIn::new(Some(namespace)),
+    )
+    .expect("the heap has room");
+    (actions, link)
+}
+
 /// [`bundle`] whose session states `entities` and `ends` for what it asks the peers beside it
 /// (`peer-asks-peers-entities`, `peer-ends-asks-on-peers`).
 fn bundle_asking_peers(
@@ -2391,7 +2415,6 @@ mod action_trace {
     ))]
     #[test]
     fn a_push_the_namespace_ingress_drops_is_counted_and_nothing_else() {
-        use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
         use crate::namespace::LentIngress;
         use crate::session_actions::NamespaceAdmit;
         use sce_forge_runtime::codec::{Bounded, FrameText, Maybe};
@@ -2413,17 +2436,14 @@ mod action_trace {
             }
         }
 
-        let (actions, _link) = bundle();
+        let (bare, _link) = bundle();
         assert!(
-            NamespaceAdmit(&actions).push(&mut literal("other/x")),
-            "no namespace drops nothing"
+            NamespaceAdmit(&bare).push(&mut literal("other/x")),
+            "a session made in no namespace drops nothing"
         );
-        assert_eq!(actions.trace_snapshot().namespace_dropped_pushes, 0);
+        assert_eq!(bare.trace_snapshot().namespace_dropped_pushes, 0);
 
-        actions.set_namespace(crate::namespace::Namespace::with_keys(
-            OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            crate::table_hasher::TableHasher::from_seeds(1, 2),
-        ));
+        let (actions, _link) = super::bundle_in_namespace();
         let mut admit = NamespaceAdmit(&actions);
         assert!(
             admit.push(&mut literal("myns/in")),
@@ -8197,8 +8217,15 @@ mod batch_budget {
 /// row reads, the deadlines read the stamps they compare only while their duty is armed, a tick
 /// ends once, and a reopen clears all three.
 mod link_stamps {
-    use super::{bundle, holds_in};
-    use crate::session_actions::LinkStamps;
+    use super::{bundle, holds_in, NoEntropy, PlainRuntime, StillClock};
+    use crate::session_actions::{EstablishPhase, LinkStamps};
+
+    /// What the machine's `Established` entry leaves the link, without a handshake: the phase
+    /// `record_established_at` raises, and the due `start_lease_monitor` has read anew.
+    fn establish(link: &crate::session_actions::LinkState<PlainRuntime>) {
+        link.set_establish_phase(EstablishPhase::Established);
+        link.rearm();
+    }
 
     /// Turned red by a door that writes another stamp than it names, or by a read of the row
     /// that takes a lock.
@@ -8227,7 +8254,7 @@ mod link_stamps {
     #[test]
     fn the_lease_deadline_reads_its_two_stamps_under_no_lock() {
         let (actions, _link) = bundle();
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         actions.link.fact_last_inbound_at(|slot| *slot = Some(250));
         let lease = actions.adopted_lease_ms();
@@ -8251,7 +8278,7 @@ mod link_stamps {
     #[test]
     fn the_lease_never_expires_before_it_has_passed_since_the_receipt() {
         let (actions, _link) = bundle();
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         let stamp_ms: u64 = 4_000;
         actions.link.fact_established_at(|slot| *slot = Some(3_000));
         actions
@@ -8317,7 +8344,7 @@ mod link_stamps {
             for (receipts, lost) in RECEIPTS.into_iter().zip(lost_at) {
                 let (actions, _link) = super::bundle_with_lease_expiry(rule);
                 let mut engine = machine(&actions);
-                actions.link.set_lease_armed(true);
+                establish(&actions.link);
                 actions.link.fact_established_at(|slot| *slot = Some(1_000));
                 assert_eq!(
                     actions.adopted_lease_ms(),
@@ -8354,7 +8381,7 @@ mod link_stamps {
     #[test]
     fn the_declaration_watch_reads_the_stamps_the_lease_read() {
         let (actions, _link) = bundle();
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         // A first event noted: the watch runs from the establishment.
         actions
@@ -8391,7 +8418,7 @@ mod link_stamps {
             super::NoEntropy,
         );
         engine.initialize().unwrap_or_else(|never| match never {});
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let expiry = crate::policy::LeaseExpiry::lapse_ms(100, 100, actions.adopted_lease_ms());
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -8459,7 +8486,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         assert!(
             101 < 100 + 1 + actions.adopted_lease_ms(),
@@ -8503,7 +8530,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -8541,7 +8568,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -8634,7 +8661,7 @@ mod link_stamps {
             step(100).is_empty(),
             "CONTROL: no lease while the monitor is not running"
         );
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         assert_eq!(step(100 + 1 + lease), [LeaseCheckOutcome::Expired]);
     }
 
@@ -8654,7 +8681,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
         let lapse =
@@ -8721,7 +8748,7 @@ mod link_stamps {
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
         assert_eq!(due_ms(&*actions, 100), None, "CONTROL: nothing is armed");
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         let wake = crate::drive::lease_wake_deadline(&*actions);
         assert!(wake.is_some(), "CONTROL: the armed lease has a wake");
         assert_eq!(
@@ -8796,7 +8823,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let wake = crate::drive::lease_wake_deadline(&*actions);
         assert!(wake.is_some(), "CONTROL: the armed lease has a wake");
@@ -8837,7 +8864,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -8859,7 +8886,7 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(0));
         let lease = actions.adopted_lease_ms();
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
@@ -8919,7 +8946,7 @@ mod link_stamps {
     fn a_build_without_the_declaration_watch_wakes_for_the_lease_alone() {
         use crate::driver_loop::IterationEvent;
         let (actions, _link) = bundle();
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         actions.link.begin_due_read();
         actions.link.hold_due(7);
@@ -8966,8 +8993,9 @@ mod link_stamps {
         );
     }
 
-    /// Every stamp is the closed transport's: a reopen clears the three, and lowers the lease
-    /// duty that reads them. Turned red by a reopen that leaves one of them standing.
+    /// Every stamp is the closed transport's: a reopen clears the three, lowers the lease duty that
+    /// reads them, and stops the keepalive worker with its word. Turned red by a reopen that leaves
+    /// one of them standing.
     #[cfg(feature = "session-reconnect")]
     #[test]
     fn a_reopen_clears_every_stamp() {
@@ -8975,40 +9003,78 @@ mod link_stamps {
         actions.link.fact_established_at(|slot| *slot = Some(1));
         actions.link.fact_last_inbound_at(|slot| *slot = Some(2));
         actions.link.fact_keepalive_tick_at(|slot| *slot = Some(3));
-        actions.link.set_lease_armed(true);
+        establish(&actions.link);
         actions.reset_for_reopen();
         assert_eq!(actions.link.stamps(), LinkStamps::default());
-        assert_eq!(
-            actions
-                .link
-                .stamps_while(crate::session_actions::LinkState::lease_armed, |link| link
-                    .stamps()),
-            None,
-            "the duty is lowered with them"
+        #[cfg(feature = "transport-keepalive")]
+        assert!(
+            !actions.link.keepalive_armed(),
+            "the keepalive worker stops with its word's clear"
         );
+        assert!(
+            !actions.link.lease_armed(),
+            "the lease is lowered with them"
+        );
+        assert!(crate::drive::lease_deadlines(&*actions).is_none());
     }
 
-    /// A duty reads the stamps only while it is armed: lowered, it is answered with nothing,
-    /// whatever the stamps hold. Turned red by a read that does not ask the duty's flag.
+    /// The lease reads the stamps only while the session is established: before it, in the
+    /// instant of a reopen between the phase's fall and the stamps' clear, and after the
+    /// machine left `Established`, it is answered with nothing whatever the stamps hold. The
+    /// CONTROL is the established session, which reads them. Turned red by a reader that does not
+    /// ask the phase (`drive::lease_deadlines`), or a phase that reads `Ended` as established.
     #[test]
-    fn a_duty_reads_the_stamps_only_while_it_is_armed() {
+    fn the_lease_reads_the_stamps_only_while_the_session_is_established() {
         let (actions, _link) = bundle();
+        let deadlines = || crate::drive::lease_deadlines(&*actions);
         actions.link.fact_established_at(|slot| *slot = Some(7));
-        let armed = crate::session_actions::LinkState::lease_armed;
-        actions.link.set_lease_armed(false);
-        let established =
-            |link: &crate::session_actions::LinkState<_>| link.stamps().established_at;
-        assert_eq!(
-            actions.link.stamps_while(armed, established),
-            None,
-            "a lowered duty"
+        actions.link.fact_last_inbound_at(|slot| *slot = Some(9));
+        assert!(!actions.link.lease_armed());
+        assert!(deadlines().is_none(), "before the establishment");
+        establish(&actions.link);
+        assert!(actions.link.lease_armed());
+        assert!(deadlines().is_some(), "CONTROL: the established session");
+        actions.link.set_establish_phase(EstablishPhase::Before);
+        assert!(
+            deadlines().is_none(),
+            "a reopen's phase fallen, its stamps standing"
         );
-        actions.link.set_lease_armed(true);
-        assert_eq!(
-            actions.link.stamps_while(armed, established),
-            Some(Some(7)),
-            "an armed one reads the stamps"
+        establish(&actions.link);
+        actions.link.leave_established();
+        assert!(!actions.link.lease_armed());
+        assert!(deadlines().is_none(), "after Established's exit");
+    }
+
+    /// The machine's lease duties run the monitor by the phase: `Established`'s entry raises it
+    /// and its exit lowers it, each having the due read anew, and a start with no establishment
+    /// runs none. Turned red by a start or a stop that leaves the held due, or a stop that leaves
+    /// the session established.
+    #[test]
+    fn the_lease_duties_move_the_monitor_with_the_phase() {
+        use crate::session_actions::SessionActionsBinding;
+        use crate::session_fsm_unicast::SessionFsmUnicastActions;
+        let (actions, _link) = bundle();
+        let link = &actions.link;
+        let hold = |due_ms| {
+            link.begin_due_read();
+            link.hold_due(due_ms);
+        };
+        let mut binding = SessionActionsBinding::<PlainRuntime, StillClock>::new(
+            std::sync::Arc::clone(&actions),
+            NoEntropy,
         );
+        hold(500);
+        binding.start_lease_monitor();
+        assert!(!link.lease_armed(), "no establishment, no monitor");
+        assert_eq!(link.held_due_ms(), None, "the start re-arms the due");
+        binding.record_established_at();
+        binding.start_lease_monitor();
+        assert!(link.lease_armed(), "Established's entry runs the monitor");
+        hold(500);
+        binding.stop_lease_monitor();
+        assert!(!link.lease_armed(), "its exit stops it");
+        assert!(!actions.is_established(), "with the phase");
+        assert_eq!(link.held_due_ms(), None, "the stop re-arms the due");
     }
 
     /// Raising a duty and lowering it each have the link's due read anew: a raised duty brings a
@@ -9032,17 +9098,6 @@ mod link_stamps {
             link.held_due_ms(),
             Some(500),
             "CONTROL: a read leaves the held due"
-        );
-        link.set_lease_armed(true);
-        assert!(link.lease_armed());
-        assert_eq!(link.held_due_ms(), None, "the lease raised re-arms the due");
-        hold(500);
-        link.set_lease_armed(false);
-        assert!(!link.lease_armed());
-        assert_eq!(
-            link.held_due_ms(),
-            None,
-            "the lease lowered re-arms the due"
         );
         #[cfg(feature = "transport-keepalive")]
         {
@@ -9084,9 +9139,9 @@ mod link_stamps {
         assert_eq!(actions.link.fact_last_inbound_at(|slot| *slot), None);
     }
 
-    /// What the lease and the keepalive count from is the later of the establishment and the
-    /// receipt or the tick, the one there is where the other is not, and no stamp where neither
-    /// is. Turned red by a comparison that reads the word of no stamp as the latest instant.
+    /// What the lease counts from is the later of the establishment and the receipt, the one there
+    /// is where the other is not, and no stamp where neither is. Turned red by a comparison that
+    /// reads the word of no stamp as the latest instant.
     #[test]
     fn the_later_of_two_stamps_is_the_one_there_is() {
         use crate::session_actions::word_stamp;
@@ -9103,17 +9158,10 @@ mod link_stamps {
             let link = &actions.link;
             link.fact_established_at(|slot| *slot = established);
             link.fact_last_inbound_at(|slot| *slot = other);
-            link.fact_keepalive_tick_at(|slot| *slot = other);
             assert_eq!(
                 word_stamp(link.heard_words().1),
                 later,
                 "{established:?} and a receipt at {other:?}"
-            );
-            #[cfg(feature = "transport-keepalive")]
-            assert_eq!(
-                word_stamp(link.line_words().2),
-                later,
-                "{established:?} and a tick at {other:?}"
             );
         }
     }
@@ -9145,6 +9193,107 @@ mod link_stamps {
             "a tick read as not yet begun does not end one that runs"
         );
         assert_eq!(actions.link.stamps().keepalive_tick_at, Some(40));
+    }
+
+    /// A stopped worker leaves no tick: the keep-alive's word holds the worker's state, so the stop
+    /// takes the tick it was in, a judge that read that tick ends nothing, and no judge after it
+    /// sends a KeepAlive. The CONTROL is the tick the worker was in. Turned red by a stop that
+    /// leaves the tick's start in the word (`LinkState::set_keepalive_armed` writing no worker
+    /// only where none ran).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_stopped_keepalive_worker_leaves_no_tick_and_sends_nothing() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use crate::session_actions::stamp_word;
+        let (actions, link, interval) = keeping_alive();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        assert_eq!(check(interval), K::Emitted);
+        assert_eq!(
+            actions.link.stamps().keepalive_tick_at,
+            Some(interval),
+            "CONTROL: the worker is in the tick that began at the last"
+        );
+        actions.link.set_keepalive_armed(false);
+        assert!(!actions.link.keepalive_armed(), "the worker stopped");
+        assert_eq!(
+            actions.link.stamps().keepalive_tick_at,
+            None,
+            "with its tick"
+        );
+        assert!(
+            !actions
+                .link
+                .end_keepalive_tick(stamp_word(Some(interval)), 2 * interval),
+            "a judge that read the tick before the stop ends nothing"
+        );
+        let before = written();
+        assert_eq!(check(2 * interval), K::Inactive);
+        assert_eq!(check(10 * interval), K::Inactive);
+        assert_eq!(written(), before, "no KeepAlive after the stop");
+    }
+
+    /// Arming a worker that runs keeps the tick it is in, and arming one that did not run begins
+    /// its first tick, which ends at the establishment. Turned red by an arming that begins the
+    /// first tick over a running one (`LinkState::set_keepalive_armed` storing it whatever the
+    /// word held), whose deadline would fall back to the establishment.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn arming_a_running_keepalive_worker_keeps_its_tick() {
+        let (actions, _link, interval) = keeping_alive();
+        let deadline = || crate::drive::keepalive_wake_deadline(&*actions);
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, interval),
+            crate::lease::KeepAliveCheckOutcome::Emitted
+        );
+        assert_eq!(
+            deadline(),
+            Some(2 * interval),
+            "CONTROL: the next tick ends then"
+        );
+        actions.link.set_keepalive_armed(true);
+        assert_eq!(actions.link.stamps().keepalive_tick_at, Some(interval));
+        assert_eq!(deadline(), Some(2 * interval), "the tick it was in is kept");
+        actions.link.set_keepalive_armed(false);
+        actions.link.set_keepalive_armed(true);
+        assert_eq!(actions.link.stamps().keepalive_tick_at, None);
+        assert_eq!(
+            deadline(),
+            Some(0),
+            "a worker started again ends its first tick at once"
+        );
+    }
+
+    /// The tick's door writes a tick that runs: a start written is the worker's tick, `None`
+    /// written over a running tick is the worker's first, and `None` written where no worker runs
+    /// starts none. Turned red by a door that starts a worker for `None`, or one whose start
+    /// leaves the worker stopped.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn the_keepalive_tick_door_writes_a_tick_that_runs() {
+        let (actions, _link) = bundle();
+        let link = &actions.link;
+        assert!(
+            !link.keepalive_armed(),
+            "CONTROL: a new link runs no worker"
+        );
+        link.fact_keepalive_tick_at(|slot| *slot = None);
+        assert!(!link.keepalive_armed(), "none written starts none");
+        link.fact_keepalive_tick_at(|slot| *slot = Some(5));
+        assert!(
+            link.keepalive_armed(),
+            "a start written is a tick that runs"
+        );
+        assert_eq!(link.stamps().keepalive_tick_at, Some(5));
+        link.fact_keepalive_tick_at(|slot| *slot = None);
+        assert!(link.keepalive_armed(), "the worker runs on");
+        assert_eq!(link.stamps().keepalive_tick_at, None, "in its first tick");
+        link.fact_keepalive_tick_at(|slot| *slot = Some(u64::MAX));
+        assert_eq!(
+            link.stamps().keepalive_tick_at,
+            Some(u64::MAX - 2),
+            "the latest start is kept below the worker's two states"
+        );
     }
 
     /// An established bundle whose keepalive worker runs, as the machine's `Established` entry
@@ -9344,6 +9493,85 @@ mod link_stamps {
         assert_eq!(check(interval + 1), K::WithinInterval, "nothing sent");
         assert_eq!(written(), before);
         assert!(!actions.owes_keep_alive(), "the speech paid it");
+    }
+
+    /// A KeepAlive leaves behind the batch the session staged before it, whichever judge sends it:
+    /// the tick's and the owed one's retry each write the open batch first, then the KeepAlive, by
+    /// the one send of a KeepAlive. The CONTROL is the put waiting in the open batch. Turned red by
+    /// a KeepAlive written without the open batch flushed before it
+    /// (`SessionLinkActions::send_keep_alive` without `flush_open_batch`), or by a judge that
+    /// writes the KeepAlive past that send.
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "transport-batching",
+        feature = "codec-push"
+    ))]
+    #[test]
+    fn a_keepalive_leaves_behind_the_batch_staged_before_it_whichever_judge_sends_it() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use wz_codecs::wire_const::{T_MID_FRAME, T_MID_KEEP_ALIVE};
+        let (actions, link, interval) = keeping_alive();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        let stage = |key: &str| {
+            let key = crate::named_key::NamedKey::literal(key).expect("a key");
+            let send = crate::session_actions::SendAs {
+                reliable: true,
+                express: false,
+                priority: crate::qos::Priority::DEFAULT,
+            };
+            assert_eq!(
+                actions.send_plain_put_qos(key, b"v", None, send),
+                Some(Ok(()))
+            );
+        };
+        let kinds_since = |from: usize| -> alloc::vec::Vec<u8> {
+            link.frames.lock().expect("the writes")[from..]
+                .iter()
+                .map(|frame| frame[0] & 0x1F)
+                .collect()
+        };
+        assert_eq!(actions.batch_start(), Ok(()));
+
+        let from = link.frames.lock().expect("the writes").len();
+        stage("home/tick");
+        assert!(
+            kinds_since(from).is_empty(),
+            "CONTROL: the put waits in the open batch"
+        );
+        assert_eq!(
+            check(interval),
+            K::Emitted,
+            "the silent tick ends in a KeepAlive"
+        );
+        assert_eq!(
+            kinds_since(from),
+            [T_MID_FRAME, T_MID_KEEP_ALIVE],
+            "the tick's"
+        );
+
+        link.refuses
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(check(2 * interval), K::WithinInterval);
+        assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
+        link.refuses
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        let from = link.frames.lock().expect("the writes").len();
+        stage("home/owed");
+        assert!(
+            kinds_since(from).is_empty(),
+            "CONTROL: the put waits in the open batch"
+        );
+        assert_eq!(
+            check(2 * interval + 1),
+            K::Emitted,
+            "the turn with room pays it"
+        );
+        assert_eq!(
+            kinds_since(from),
+            [T_MID_FRAME, T_MID_KEEP_ALIVE],
+            "the owed one's"
+        );
+        assert!(!actions.owes_keep_alive(), "nothing owed after it");
     }
 
     /// A frame holds back the keepalive of its own tick and of no other: the next tick, silent,
@@ -12190,7 +12418,6 @@ mod group_tx_tests {
 ))]
 #[test]
 fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
-    use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
     use crate::namespace::LentIngress;
     use crate::session_actions::NamespaceAdmit;
     use sce_forge_runtime::codec::{Bounded, FrameText, Maybe};
@@ -12230,11 +12457,7 @@ fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
         }
     }
 
-    let (actions, _link) = bundle();
-    actions.set_namespace(crate::namespace::Namespace::with_keys(
-        OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-        crate::table_hasher::TableHasher::from_seeds(1, 2),
-    ));
+    let (actions, _link) = bundle_in_namespace();
     let mut admit = NamespaceAdmit(&actions);
     assert!(
         !admit.declare(&mut declared(5, "other/x")),
@@ -13128,7 +13351,6 @@ mod room_ask {
     ))]
     #[test]
     fn a_retraction_owed_for_room_is_rebuilt_as_the_sessions_policy_says() {
-        use crate::declare_build::build_undeclare_subscriber_on_wire;
         use crate::policy::RetractionNaming;
         use crate::policy_binding::PolicyValue;
         for (value, named) in [
@@ -13159,8 +13381,10 @@ mod room_ask {
             link.free();
             assert_eq!(actions.send_owed_retractions(), Ok(()));
             let form = actions.declare_form();
-            let expected =
-                build_undeclare_subscriber_on_wire(form, 3, 0, named).expect("a short key");
+            let expected = fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_subscriber_naming(3, 0, named)),
+            );
             let expected = expected
                 .try_as_borrowed()
                 .expect("a retraction carries its few extensions")
@@ -13344,10 +13568,6 @@ mod room_ask {
     ))]
     #[test]
     fn a_replayed_declaration_is_written_from_its_parts() {
-        use crate::declare_build::{
-            build_declare_kexpr, build_declare_queryable, build_declare_subscriber,
-            build_declare_token, set_declare_queryable_info,
-        };
         use crate::reconnect::{CachedDeclaration, ReplayDeclarationsError};
         use crate::send_declare_error::SendDeclareError;
         use crate::transport_profile::owned::DeclareOwned;
@@ -13361,19 +13581,20 @@ mod room_ask {
                 .expect("a declaration carries its few extensions")
                 .encode_to_vec()
         };
-        let mut complete = build_declare_queryable(form, 4, 5, Some("q")).expect("a queryable");
-        set_declare_queryable_info(
-            &mut complete,
-            crate::queryable_info::QueryableInfo::local(true),
-        )
-        .expect("its info");
+        let complete = fx::stamped_if(
+            form == crate::policy::DeclareQosExt::Stamped,
+            fx::declare(fx::decl_queryable_with_info(4, 5, Some("q"), true, 0)),
+        );
         let cases = [
             (
                 CachedDeclaration::Keyexpr {
                     mapping_id: 5,
                     suffix: "home".into(),
                 },
-                bytes(build_declare_kexpr(form, 5, "home").expect("a keyexpr")),
+                bytes(fx::stamped_if(
+                    form == crate::policy::DeclareQosExt::Stamped,
+                    fx::declare(fx::decl_kexpr(5, "home")),
+                )),
             ),
             (
                 CachedDeclaration::Subscriber {
@@ -13381,7 +13602,10 @@ mod room_ask {
                     mapping_id: 5,
                     suffix: Some("s".into()),
                 },
-                bytes(build_declare_subscriber(form, 3, 5, Some("s")).expect("a subscriber")),
+                bytes(fx::stamped_if(
+                    form == crate::policy::DeclareQosExt::Stamped,
+                    fx::declare(fx::decl_subscriber(3, 5, Some("s"))),
+                )),
             ),
             (
                 CachedDeclaration::Queryable {
@@ -13398,7 +13622,10 @@ mod room_ask {
                     mapping_id: 0,
                     suffix: Some("home/t".into()),
                 },
-                bytes(build_declare_token(form, 6, 0, Some("home/t")).expect("a token")),
+                bytes(fx::stamped_if(
+                    form == crate::policy::DeclareQosExt::Stamped,
+                    fx::declare(fx::decl_token(6, 0, Some("home/t"))),
+                )),
             ),
         ];
         for (index, (entry, expected)) in cases.into_iter().enumerate() {
@@ -13477,13 +13704,10 @@ mod room_ask {
         );
         admits.store(true, Ordering::SeqCst);
         assert_eq!(answer(), Ok(()));
-        let expected = crate::declare_build::build_declare_subscriber_reply_with_id(
-            actions.declare_form(),
-            42,
-            7,
-            "home/a",
+        let expected = fx::stamped_if(
+            actions.declare_form() == crate::policy::DeclareQosExt::Stamped,
+            fx::answering(fx::declare(fx::decl_subscriber(7, 0, Some("home/a"))), 42),
         )
-        .expect("an answer")
         .try_as_borrowed()
         .expect("an answer carries its few extensions")
         .encode_to_vec();
@@ -13912,9 +14136,10 @@ mod namespace_egress {
     /// its routing namespace, a queryable's retraction naming its key under it too, while a
     /// subscriber's retraction names its key as held, as upstream's decorator leaves it; under a
     /// `retraction-naming` of `none`, the one value of a build that allows no other, neither
-    /// retraction names a key. The CONTROL is the same declaration before the namespace is
-    /// installed. Turned red by `send_owned_declaration`, `dispatch_originated_interest` or
-    /// `retract_queryable` dispatching what they send undecorated.
+    /// retraction names a key. The CONTROL is the same declaration of a session made in no
+    /// namespace. A keyexpr's declaration and an answer to an Interest go out under it too.
+    /// Turned red by `dispatch_written` or `dispatch_originated_interest` dispatching what they
+    /// send undecorated.
     #[test]
     fn the_declarations_and_interests_a_namespaced_session_sends_name_their_keys_under_it() {
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
@@ -13934,35 +14159,43 @@ mod namespace_egress {
         let literal = |text| NamedKey::literal(text).expect("a key");
 
         // The retractions name the keys they are handed, where the build allows it.
-        let link = Arc::new(CountingLink::default());
-        let mut params = params();
-        if RetractionNaming::DOMAIN.contains(RetractionNaming::Declared) {
+        let made = || {
+            let mut params = params();
+            if RetractionNaming::DOMAIN.contains(RetractionNaming::Declared) {
+                params
+                    .policy
+                    .select_retraction_naming(RetractionNaming::Declared)
+                    .expect("inside the build's domain");
+            }
             params
-                .policy
-                .select_retraction_naming(RetractionNaming::Declared)
-                .expect("inside the build's domain");
-        }
-        let names_keys = params.policy.retraction_naming() != RetractionNaming::None;
-        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
-            sink_of(&link),
-            params,
+        };
+        let names_keys = made().policy.retraction_naming() != RetractionNaming::None;
+        let bare_link = Arc::new(CountingLink::default());
+        let bare = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+            sink_of(&bare_link),
+            made(),
             StillClock,
         )
         .expect("the heap has room");
-        actions.enter_established();
-        assert_eq!(
-            actions.send_declare_subscriber(1, literal("demo/s0")),
-            Ok(())
-        );
+        bare.enter_established();
+        assert_eq!(bare.send_declare_subscriber(1, literal("demo/s0")), Ok(()));
         assert!(
-            wrote(&link, 0, "demo/s0") && !wrote(&link, 0, "myns/"),
-            "CONTROL: with no namespace the key goes out as named"
+            wrote(&bare_link, 0, "demo/s0") && !wrote(&bare_link, 0, "myns/"),
+            "CONTROL: a session made in no namespace sends the key as named"
         );
 
-        actions.set_namespace(crate::namespace::Namespace::with_keys(
-            OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            crate::table_hasher::TableHasher::from_seeds(1, 2),
-        ));
+        let link = Arc::new(CountingLink::default());
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic_made_in(
+            sink_of(&link),
+            made(),
+            StillClock,
+            crate::session_actions::MadeIn::new(Some(crate::namespace::Namespace::with_keys(
+                OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ))),
+        )
+        .expect("the heap has room");
+        actions.enter_established();
         let from = taken(&link);
         assert_eq!(
             actions.send_declare_subscriber(2, literal("demo/s")),
@@ -13978,6 +14211,39 @@ mod namespace_egress {
         let from = taken(&link);
         assert_eq!(actions.send_declare_token(4, literal("demo/t")), Ok(()));
         assert!(wrote(&link, from, "myns/demo/t"), "the token");
+        let from = taken(&link);
+        assert_eq!(
+            crate::declare_reply_sink::DeclareReplySink::send_declare_subscriber_reply(
+                &*actions, 8, "demo/r", 9
+            ),
+            Ok(())
+        );
+        assert!(
+            wrote(&link, from, "myns/demo/r"),
+            "the answer to an Interest"
+        );
+        #[cfg(feature = "declare-keyexpr")]
+        {
+            let from = taken(&link);
+            assert_eq!(actions.send_declare_keyexpr(10, "demo/k"), Ok(()));
+            assert!(
+                wrote(&link, from, "myns/demo/k"),
+                "the keyexpr's declaration"
+            );
+        }
+        #[cfg(feature = "session-reconnect")]
+        {
+            let from = taken(&link);
+            assert_eq!(
+                actions.replay_one_entry(crate::reconnect::CachedDeclaration::Token {
+                    token_id: 12,
+                    mapping_id: 0,
+                    suffix: Some("demo/rt".into()),
+                }),
+                Ok(())
+            );
+            assert!(wrote(&link, from, "myns/demo/rt"), "the replayed token");
+        }
         let from = taken(&link);
         assert_eq!(
             actions.send_interest_liveliness_subscriber(5, false, 0, Some("demo/l")),
@@ -16413,11 +16679,6 @@ mod ring_lend {
 ))]
 mod retraction_naming {
     use super::{params, PlainRuntime, StillClock};
-    use crate::declare_build::{
-        build_undeclare_kexpr, build_undeclare_queryable, build_undeclare_queryable_on_wire,
-        build_undeclare_subscriber, build_undeclare_subscriber_on_wire, build_undeclare_token,
-        build_undeclare_token_on_wire,
-    };
     use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
     use crate::policy::{DeclareQosExt, RetractionNaming};
     use crate::policy_binding::PolicyValue;
@@ -16506,18 +16767,30 @@ mod retraction_naming {
         names: Option<(crate::wire_id::ExprId, &str)>,
     ) -> Vec<u8> {
         let declare = match (kind, names) {
-            (DeclaredKind::Subscriber, None) => build_undeclare_subscriber(form, id),
-            (DeclaredKind::Subscriber, Some((m, s))) => {
-                build_undeclare_subscriber_on_wire(form, id, m, s).expect("a key within the bound")
-            }
-            (DeclaredKind::Queryable, None) => build_undeclare_queryable(form, id),
-            (DeclaredKind::Queryable, Some((m, s))) => {
-                build_undeclare_queryable_on_wire(form, id, m, s).expect("a key within the bound")
-            }
-            (DeclaredKind::Token, None) => build_undeclare_token(form, id),
-            (DeclaredKind::Token, Some((m, s))) => {
-                build_undeclare_token_on_wire(form, id, m, s).expect("a key within the bound")
-            }
+            (DeclaredKind::Subscriber, None) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_subscriber(id)),
+            ),
+            (DeclaredKind::Subscriber, Some((m, s))) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_subscriber_naming(id, m, s)),
+            ),
+            (DeclaredKind::Queryable, None) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_queryable(id)),
+            ),
+            (DeclaredKind::Queryable, Some((m, s))) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_queryable_naming(id, m, s)),
+            ),
+            (DeclaredKind::Token, None) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_token(id)),
+            ),
+            (DeclaredKind::Token, Some((m, s))) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_token_naming(id, m, s)),
+            ),
         };
         let bytes = declare
             .try_as_borrowed()
@@ -16734,10 +17007,13 @@ mod retraction_naming {
             let form = actions.declare_form();
             let from = taken(&link);
             assert_eq!(actions.send_undeclare_kexpr(5), Ok(()));
-            let bytes = build_undeclare_kexpr(form, 5)
-                .try_as_borrowed()
-                .expect("a retraction carries its few extensions")
-                .encode_to_vec();
+            let bytes = fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_kexpr(5)),
+            )
+            .try_as_borrowed()
+            .expect("a retraction carries its few extensions")
+            .encode_to_vec();
             assert!(
                 written_since(&link, from)
                     .windows(bytes.len())

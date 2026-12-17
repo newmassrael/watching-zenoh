@@ -3343,6 +3343,9 @@ def clippy_calls(where: str, configs: list[tuple[str, str, list[str]]], zephyr: 
 C1BF_DEFAULT_LABEL = "default"
 #: The label it gives a shipped library's build alone (`LIBRARY_LABEL` there), which is C1bf's too.
 C1BF_LIBRARY_LABEL = "library"
+#: The prefix of the label it gives a shape a manifest declares a consumer builds its package in
+#: (`CONSUMER_PREFIX` there), which C1bf builds and links, and no clippy is.
+C1BF_CONSUMER_PREFIX = "consumer-"
 
 
 @dataclass
@@ -3388,8 +3391,8 @@ def features_provider(ws: Workspace) -> Provider:
         by = {}
         for crate, label, a in ws.configs:
             # The gate clippies a member's declared sets; its default and library configurations
-            # are C1bf's alone.
-            if label not in (C1BF_DEFAULT_LABEL, C1BF_LIBRARY_LABEL):
+            # and its consumer shapes are C1bf's alone.
+            if label not in (C1BF_DEFAULT_LABEL, C1BF_LIBRARY_LABEL) and not label.startswith(C1BF_CONSUMER_PREFIX):
                 by.setdefault(crate, []).append((crate, label, a))
         calls: list[Call] = []
         unread: list[Unread] = []
@@ -4572,11 +4575,12 @@ def selftest() -> int:
     _, unread = legs_provider(legs_tree, ["--census"], "here")
     expect("the census is said", len(unread) == 1)
     # Red if the features gate is read as clippying a member's default or library configuration,
-    # which only Layer C1bf plans.
+    # or a consumer shape, which only Layer C1bf plans.
     feats = features_provider(Workspace([("p", "all", ["--all-targets", "--all-features"]),
                                          ("q", "tokio", ["--lib", "--features", "t"]),
                                          ("q", C1BF_DEFAULT_LABEL, ["--all-targets"]),
-                                         ("q", C1BF_LIBRARY_LABEL, ["--lib"])],
+                                         ("q", C1BF_LIBRARY_LABEL, ["--lib"]),
+                                         ("q", C1BF_CONSUMER_PREFIX + "app", ["--release"])],
                                         [("p", "all-targets"), ("q", "sets"), ("w", "excluded")], ["Z=1"]))
     calls, _ = feats(tree, [], "here")
     expect("the features gate's members at their tiers", [(c.env, c.argv[:4]) for c in calls] == [

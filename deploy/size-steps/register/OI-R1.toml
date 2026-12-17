@@ -1,0 +1,10 @@
+title = "the region of a one-shape build a type: each table a field the compiler places"
+design = "docs/size/steps/open-close-one-image.md"
+section = "8"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-client-coop-nostd"]
+owner = "session-open-s1c-1216"
+estimate = [1000, 1300]
+deletes = ["Placer::cells_record", "Placer::place_rows", "Placer::short", "TransportRows::lent_from"]
+after = ["OI-1"]

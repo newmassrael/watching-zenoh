@@ -310,7 +310,7 @@ jobs:
     outputs:
       # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
       # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["adminspace-lanes","allfeat-clippy","analyzer-crates","analyzer-docs","capability-cost","capture-shard","ci","codegen-verify","cross-mcu","defaults-off","feature-gates","feature-gates-peel","feature-gates-peel-2","feature-gates-peel-3","footprint","fuzz-regress","gate-provenance","image","interop","isolated-crates","nightly-verdict","pico-client-only","pico-dll-windows","pico-i686","routing-adminspace","session-observer","session-planes","tokio-matrices","transport-modes","validate-codegen","zephyr-admin","zephyr-mcu"]' }}
+      jobs: ${{ steps.plan.outputs.jobs || '["adminspace-lanes","allfeat-clippy","analyzer-crates","analyzer-docs","capability-cost","capture-shard","ci","codegen-verify","cross-mcu","defaults-off","feature-gates","feature-gates-peel","feature-gates-peel-2","feature-gates-peel-3","footprint","fuzz-regress","gate-provenance","image","interop","isolated-crates","landing-size","nightly-verdict","pico-client-only","pico-dll-windows","pico-i686","routing-adminspace","session-observer","session-planes","tokio-matrices","transport-modes","validate-codegen","zephyr-admin","zephyr-mcu"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
@@ -2423,6 +2423,74 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
+  # Layer C1ls, in a job of its own: the four images a landing of main is judged by (the three pico
+  # cases of the cost gate and the release DLL of host-peer-ext-admin), read from this tree. The
+  # fleet's postsubmit tier reads the lane's log at each landing and at its first parent and keeps
+  # their difference (docs/design/size-per-landing.md); this job wires the lane into hosted CI
+  # (unwired_lane_lint.py). Not a step of `capability-cost`: each of its two shards runs near its
+  # 1200 s budget, and four release builds more would take a shard past it.
+  #
+  # NO apt step and NOT in the build image: `wz-capi-pico`'s graph reaches no `bindgen`, `cmake`
+  # or `pkg-config` (see `pico-client-only`), so the runner's own C compiler and linker are what
+  # the cases link with, and the DLL is linked by the toolchain's `rust-lld`. The readings a landing
+  # record keeps are the fleet's, in the image bx.toml selects; each reading names its tools in its
+  # fingerprint, so a reading of other tools is never compared with it.
+  #
+  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the
+  # measurement, and `timeout-minutes` is a ceiling until then: three cold release builds of the
+  # pico library and one of the DLL, against C1cs's twelve minutes cold for its eight cases.
+  landing-size:
+    name: the four images a landing is judged by (Layer C1ls)
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'landing-size')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        # The pin holds the Windows target the DLL is built for; without it the lane says the DLL
+        # unmeasured and reads the other three.
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Cache Cargo registry + build artifacts
+        # A READER of the `ci` job's entry (class `rust-ci`); see there.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          add-job-id-key: "false"
+          save-if: "false"
+          workspaces: |
+            . -> target
+            vendor/sce -> target
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer C1ls — the four images a landing is judged by, read
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'landing-size/C1ls') }}
+        run: bash scripts/run-ci.sh --layer C1ls
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()

@@ -1817,8 +1817,6 @@ pub fn multicast_frame_or_fragments(
 ))]
 mod tests {
     use super::*;
-    #[cfg(feature = "codec-declare")]
-    use crate::declare_build::build_declare_kexpr;
     // parse_inbound / InboundFrame / Push are named only by the
     // encode_frame_with_push round-trip test (codec-push).
     #[cfg(feature = "codec-push")]
@@ -1961,8 +1959,7 @@ mod tests {
         }
         #[cfg(feature = "codec-declare")]
         {
-            let declare =
-                build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/test").unwrap();
+            let declare = fx::stamped(fx::declare(fx::decl_kexpr(7, "demo/test")));
             assert_eq!(
                 encoded_len(&|sink: &mut TxSink<'_>| declare.encode(sink)),
                 wz_codecs::declare::DeclareWire::measure(&declare).len()
@@ -2291,13 +2288,12 @@ mod tests {
     #[cfg(feature = "codec-declare")]
     #[test]
     fn encode_frame_with_declare_wraps_declare_in_frame_envelope() {
-        let declare =
-            build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/test").unwrap();
+        let declare = fx::stamped(fx::declare(fx::decl_kexpr(7, "demo/test")));
         let declare_bytes = declare.wire();
 
         let wire_reliable = encode_frame_with_declare(
             0,
-            build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/test").unwrap(),
+            fx::stamped(fx::declare(fx::decl_kexpr(7, "demo/test"))),
             true,
         );
         assert_eq!(
@@ -2314,7 +2310,7 @@ mod tests {
 
         let wire_best_effort = encode_frame_with_declare(
             0,
-            build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/test").unwrap(),
+            fx::stamped(fx::declare(fx::decl_kexpr(7, "demo/test"))),
             false,
         );
         assert_eq!(

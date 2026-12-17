@@ -1,7 +1,8 @@
 title = "a declaration's take-back in the core with the undeclaration, one body"
 design = "docs/size/steps/s2-one-declaration-writer.md"
 section = "6"
-status = "not-started"
+status = "folded"
+into = ["L3-1"]
 families = ["declare"]
 cases = ["*"]
 owner = "s2decl"

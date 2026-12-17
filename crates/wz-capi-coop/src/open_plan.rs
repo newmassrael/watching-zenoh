@@ -421,7 +421,7 @@ impl PlannedOpen {
                 listen_pace: PaceRule::of(listen.schedule),
             },
             whatami: plan.role,
-            zid: plan.zid.map(|zid| zid.into_wire()),
+            zid: plan.zid.map(|zid| zid.wire_zid()),
             owned_address: plan.session.owned_address,
             batch_size: plan.batch_size,
             lease_ms: plan.lease_ms,
