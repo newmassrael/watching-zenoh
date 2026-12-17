@@ -626,12 +626,12 @@ replacement is judged when it is finished (owner, 2026-12-17).
 | OI-2 | the open writes what the config states, over the zero | the stores of zero, `None`, `false` and empty cells of the engine's place (about thirty fields of `Session::assemble`'s writes), each left as the take zeroed it (`bounded::left_empty`) under the pattern that names every field | the state after an open reads as the config states and zero elsewhere (red when a field the config does not name is written) | 300 to 700 / 200 to 500 / 250 to 600 |
 | OI-3 | the close one walk of the image's rows, then one give (6.3) | `Tickers::take_all` and its second table: the waiting jobs go in the rows' walk | a close lets go of each waiting job once, after the lock (red when one is let go of under the lock or left past the close) | 50 to 250 / 0 / 0 |
 | OI-4 | the zid made once, in its wire form, at the door (6.4) | `wire_form`, `wire_zid` (into `WireZid::trimmed`), pico's trim at the door | a session announces the zid its config states as it is (red when the open writes it in a form of its own); a zid with a trailing zero is not in its wire form | 50 to 150 / 50 to 150 / 50 to 150 |
-| OI-6 | the door's open one call | `open_request`, `open_session_handle`, `declaration_prologue`, `place_requested` as bodies of their own | the door's open tests as they read now (`wz-capi-pico` open and close) | 400 to 600 / 150 to 250 / 200 to 300 |
+| OI-6 | the door's open one call (6.5) | `requested`, `open_request`, `place_requested`, `open_on_coop`, `OpenRequest` and its drop, the second reading of the endpoint keys | the door's open tests as they read now (`wz-capi-pico` open and close) | 200 to 500 / 100 to 250 / 150 to 300 |
 
 OI-5 (an endpoint read where the config holds it) is withdrawn: the config holds no text of its
 endpoints (`OpenInput`); the texts are the ABI's, borrowed for the open alone, so the session
 copies them. Their write moves into OI-1's lend, before any part is written. OI-2 and OI-3 are read
-to the line, as OI-1 is in 6.1, in 6.2 and 6.3; OI-4 in 6.4.
+to the line, as OI-1 is in 6.1, in 6.2 and 6.3; OI-4 in 6.4, OI-6 in 6.5.
 
 ### 6.1 The open read to the line (2026-12-17)
 
@@ -758,6 +758,41 @@ whole symbols of the api case (explain report of 2026-12-17).
 
 So OI-4 deletes the configured zid's second trim and check and pico's trim at the door, about
 50 to 150 bytes in each case.
+
+### 6.5 The door read to the line (2026-12-18)
+
+Read in `z_open`, `requested`, `open_request`, `place_requested`, `place_session`,
+`open_on_coop`, `plan_open`, `open_before_links`, `open_session_handle` and
+`declaration_prologue` (`wz-capi-pico`, `session.rs`) at `e1d61aedbe`. Bytes are each body's
+share of the cell in the api case (explain report of 2026-12-17): the code of the open-close
+family it inlines.
+
+- **The door's open was four bodies and a carrier.** `z_open` called `place_requested`, which
+  took the config (`taken_config`) and read it in `open_request`, a frame of its own that
+  answered an `OpenRequest`: every value the reading made (the policy and the limits, the zid,
+  the persistence, the TLS material, the time base and the entropy cloned out of the config, the
+  groups, the key ids, the link statements, the entity sets, the `zext/e2e` table), the config
+  moved in beside them. `place_session` then read the config's two endpoint keys a second time
+  (`endpoint_keys`), as the reading's `OpenConfig` borrows the config and could not be carried
+  beside it, and moved each value out of the request into the engine's input. The plan's door and
+  `zext_open` took a third path (`open_on_coop`), which dropped the request between the place
+  and the links.
+- **One call (OI-6).** Every door that opens a session takes its config and calls `open_of`
+  once, which places the session (`place_session`) and then takes the steps past the place
+  (`open_placed`). `place_session` reads the config and assembles the engine in one frame: the
+  reading's values are its locals, handed to the engine's input where they lie; the endpoints are
+  the reading's, read once where the config holds them; the time base and the entropy are borrowed
+  from the config, which stands until the frame returns. Deleted: `requested`, `open_request`,
+  `place_requested`, `open_on_coop`, `OpenRequest` and its drop, `endpoint_keys` and the
+  second reading of the two keys, and the clones of the time base and the entropy.
+- **The frame still returns before any link is opened,** and the config's place goes back with
+  it, as the request's did.
+- **`open_session_handle` and `declaration_prologue`, stay.** They are the gets' and the
+  declarations' doors, not the open's: their share of the cell (9 B each in the api case) is the
+  session's closed mark, read where each is asked.
+
+So OI-6's estimate is the bodies and the copies it deletes: api 200 to 500, client 100 to 250,
+peer 150 to 300.
 
 ## 7. Folds and owners
 
