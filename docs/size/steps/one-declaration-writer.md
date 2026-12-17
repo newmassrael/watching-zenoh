@@ -92,6 +92,9 @@ After DW-A lands, on a branch of its own:
   carry the lent pieces of a declaration, not an owned `Declare`;
 - every owned builder of `declare_build` is deleted, and their calls in `wz-capi-coop`,
   `wz-capi-core` and `wz-session-core` (the group's sends and answers, the peer tables);
+  the group's answers to an Interest stay below the face's push that step G0-L lifts the link's
+  writers above (`docs/size/steps/group-one-face.md`), so their owned build
+  (`MulticastReply::owned`, `DeclarationReply::owned`) is this step's, not G0's;
 - the builders the leaving engine (`wz-runtime-tokio`) still calls move into that crate until its
   exit lane deletes it, and nothing else of it is touched;
 - the tools (`wz-capture`, `wz-capi-dissect`, `wz-analyze`) keep the owned types and make them by
