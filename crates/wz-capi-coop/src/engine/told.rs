@@ -240,8 +240,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The change of one link of a face, held in the place of its own row.
             #[cfg(wz_face_joins)]
             Link(usize),
+            // A member's, in a row of the member table of the group whose face is at the place.
             #[cfg(feature = "group")]
-            Member(wz_session_core::face_table::PeerId),
+            Member(usize, usize),
         }
         let mut first: Option<(u64, First)> = None;
         for (at, place) in self.faces.placed() {
@@ -258,9 +259,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         #[cfg(feature = "group")]
-        if let Some((stamp, id)) = self.faces.first_untold_peer() {
-            if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
-                first = Some((stamp, First::Member(id)));
+        for (at, group) in self.engine.groups.placed() {
+            if let Some((stamp, row)) = group.first_untold_member() {
+                if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
+                    first = Some((stamp, First::Member(at, row)));
+                }
             }
         }
         let (stamp, first) = first?;
@@ -310,26 +313,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some((stamp, change))
             }
             #[cfg(feature = "group")]
-            First::Member(id) => {
-                // The row's place is read before the change is taken: a departure told frees it.
-                let at = self.faces.peer_place(id)?;
-                let (change, facts) = self.faces.take_peer_untold(id)?;
+            First::Member(at, row) => {
+                let group = group_at(&self.faces, &self.engine.groups, at)?;
+                let (change, facts) = group.take_member_untold(row)?;
                 let kind = match change {
                     UntoldChange::Came(_) => FaceEventKind::Up,
                     UntoldChange::Went(()) => FaceEventKind::Down,
                 };
-                // A member of a group no longer held at its place is told by no row.
-                let change = group_at(&self.faces, &self.engine.groups, at).map(|group| {
-                    let texts = FaceTexts {
-                        names: None,
-                        #[cfg(feature = "group")]
-                        groups,
-                    };
-                    let (row, texts) =
-                        LinkTexts::copied(&self.member_row(group.row(), &facts), &texts);
-                    (kind, row, texts, Said::default())
-                });
-                Some((stamp, change))
+                let texts = FaceTexts {
+                    names: None,
+                    #[cfg(feature = "group")]
+                    groups,
+                };
+                let (row, texts) = LinkTexts::copied(&self.member_row(group.row(), &facts), &texts);
+                Some((stamp, Some((kind, row, texts, Said::default()))))
             }
         }
     }
@@ -517,16 +514,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "group")]
         {
-            let faces = &self.faces;
             let member = self
                 .engine
                 .groups
                 .placed()
-                .flat_map(|(place, group)| {
+                .flat_map(|(_, group)| {
                     let lost = group.messages_lost_this_life();
-                    faces
-                        .peers_of(place)
-                        .map(move |(_, facts)| (self.member_row(group.row(), facts), lost))
+                    group
+                        .members()
+                        .map(move |(_, facts)| (self.member_row(group.row(), &facts), lost))
                 })
                 .nth(at);
             if let Some((row, lost)) = member {
@@ -576,15 +572,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "group")]
         {
-            let faces = &self.faces;
             let member = self
                 .engine
                 .groups
                 .placed()
-                .flat_map(|(place, group)| {
-                    faces
-                        .announced_peers_of(place)
-                        .map(move |(_, facts)| self.member_row(group.row(), facts))
+                .flat_map(|(_, group)| {
+                    group
+                        .announced_members()
+                        .map(move |facts| self.member_row(group.row(), &facts))
                 })
                 .nth(at);
             if let Some(row) = member {
@@ -638,14 +633,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some((snapshot, Some(read(facts))))
         });
         #[cfg(feature = "group")]
-        let faces = faces.chain(self.engine.groups.placed().flat_map(move |(place, group)| {
+        let faces = faces.chain(self.engine.groups.placed().flat_map(move |(_, group)| {
             let texts = FaceTexts {
                 names: None,
                 #[cfg(feature = "group")]
                 groups,
             };
-            rows.peers_of(place).map(move |(_, facts)| {
-                let row = self.member_row(group.row(), facts);
+            group.members().map(move |(_, facts)| {
+                let row = self.member_row(group.row(), &facts);
                 let mut face = FaceSnapshot::of_face_row(&row);
                 if let Some(link) = LinkSnapshot::of_row(&row, &texts) {
                     face.links = wz_session_core::face::FaceLinks::one(link);

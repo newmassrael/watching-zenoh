@@ -106,15 +106,14 @@
       "function": "^core::fmt::write$",
       "depth": 2,
       "why": "a Display that writes its parts with write! is itself called by core::fmt::write, so the function is on the stack twice; the two Displays the admin image holds the address of (Locator and Region) write only text and integers, which print with no further write, and the rule `fmt-arg` that lets a call by register reach any `::fmt` is what draws the cycle in the graph"
+    },
+    {
+      "function": "FrameRun as sce_forge_runtime::table::layout::RunWalk>::each$",
+      "depth": 2,
+      "why": "a walked run's walker, in these images, is a run lent by `cold::put_run` (rules run-each-walked and write-walked-each), and no code of the repository makes a walked run, so a run's walk is a run laid out: `each` reaches itself once at most"
     }
   ],
   "rules": [
-    {
-      "id": "tls-ring-claim",
-      "where": {"file": "wz-tls-mbedtls/src/wire.rs", "anchor": "locked(|| table.claim())"},
-      "callees": "ByteCells as .*ByteSource>::claim$",
-      "why": "the cell a secure stream's state and rings are kept in comes from the table the image declares (`TlsDial::with_rings`, a `&dyn ByteSource`), claimed under the library's lock (`RingBytes::lent`), as a stream link's buffers come from its byte cells (ip-claim-rx). Made where a dial or the listener's accept makes a stream, which a dial's claim of its slot and the admin node's loop inline; ahead of the rules that name those functions, which it would otherwise be counted under"
-    },
     {
       "id": "accept-clock",
       "where": {"file": "wz-runtime-coop/src/tls_stream.rs", "anchor": "(self.clock)()"},
@@ -129,9 +128,9 @@
     },
     {
       "id": "layout-past-sink",
-      "where": {"file": "lent_layout.rs", "anchor": "sink.write_bytes(value)"},
-      "callees": "^(?!<wz_session_core::lent_layout::Layout as ).*SceSink>::write_bytes$",
-      "why": "a layout in turn writes each store to the codec sink it was made over (`Layout::past_into_sink`): the transmit sink of a buffer that hands out no window (`store_tx`, a `TxSink` whose writes are the rules of `tx_buf.rs`), or the sink a caller hands a writer's `encode`. The function is linked only where a layout in turn is made, which is where such a sink's table is. The sink is a `dyn SceSink<Error = CodecError>` (`Layout::in_turn`), and a layout is a sink whose error is `Infallible` (`impl SceSink for Layout`), so no layout is ever the sink of another: its `write_bytes`, whose address the image holds since the generated writers take their sink as `dyn` (rule cold-put-slice), is left out of the callees, where it drew a cycle `Layout::bytes`, `past_into_sink`, `write_bytes` that no execution takes"
+      "where": {"file": "lent_layout.rs", "anchor": "sink.put(value)"},
+      "callees": "lent_layout::InTurnSink>::put$",
+      "why": "a layout in turn writes each store to the codec sink it was made over (`Layout::past_into_sink`): the transmit sink of a buffer that hands out no window (`store_tx`, a `TxSink` whose writes are the rules of `tx_buf.rs`), or the sink a caller hands a writer's `encode`. The function is linked only where a layout in turn is made, which is where such a sink's table is. The sink is a `dyn InTurnSink` (`Layout::in_turn`), whose one method `put` is the sink's `write_bytes` for every codec sink whose error is `CodecError`; a layout's error is `Infallible` (`impl SceSink for Layout`), so a layout is no `InTurnSink` and never the sink of another, and the cycle `Layout::bytes`, `past_into_sink`, `write_bytes` cannot be drawn"
     },
     {
       "id": "cold-put-u8",
@@ -154,8 +153,8 @@
     {
       "id": "store-tx-lay",
       "where": {"file": "lent_layout.rs", "anchor": "lay(&mut "},
-      "callees": "(lent_request::RequestWriter>::encode_tx|lent_response::ResponseWriter>::encode_tx|lent_control::(InterestOf|ResponseFinalOf) as [a-z_:]+::WireWrite>::write_wire|lent_push::store_push)::\\{closure#\\d+\\}$",
-      "why": "the one store of a laid-out message (`lent_layout::store_tx`) runs the layout it is handed (a `&dyn Fn(&mut Layout)`) into the room of a slot, into a count and then a window, or in turn into a sink: the closure of the writer that sends, each of which calls its message's one layout (`RequestWriter::encode_tx`, `ResponseWriter::encode_tx`, the `write_wire` of `InterestOf` and of `ResponseFinalOf`, and `lent_push::store_push`, the callers of `store_tx` outside its tests). The layout's own calls by register are layout-overflow's and layout-past-sink's, ahead of this rule"
+      "callees": "((lent_request::RequestWriter>::encode_tx|lent_response::ResponseWriter>::encode_tx|lent_control::(InterestOf|ResponseFinalOf) as [a-z_:]+::WireWrite>::write_wire|lent_push::store_push|handshake_encode::(write_init|encode_open_head_into|encode_open_bound_into|write_close)|frame_encode::write_fragment_head)|handshake_encode::(encode_open_into|encode_held_chain_into)::\\{closure#\\d+\\})::\\{closure#\\d+\\}$",
+      "why": "the one store of a laid-out message (`lent_layout::store_tx`) runs the layout it is handed (a `&dyn Fn(&mut Layout)`) into the room of a slot, into a count and then a window, or in turn into a sink: the closure of the writer that sends, each of which calls its message's one layout (`RequestWriter::encode_tx`, `ResponseWriter::encode_tx`, the `write_wire` of `InterestOf` and of `ResponseFinalOf`, and `lent_push::store_push`, the Init, the Open, its head, held chain and bound, and the Close of `handshake_encode` (the Open's and the held chain's inside the closure `with_parts` is handed), and the fragment head of `frame_encode`: the callers of `store_tx` outside its tests). The layout's own calls by register are layout-overflow's and layout-past-sink's, ahead of this rule"
     },
     {
       "id": "canon-read",
@@ -980,6 +979,18 @@
       "why": "the receive of the io table the Rust side gives the channel (struct wz_tls_io)"
     },
     {
+      "id": "tls-io-send-below",
+      "where": {"function": "wz_tls_mbedtls::channel::send_on$"},
+      "callees": "tls_stream::Transport>::send$",
+      "why": "the stream below a channel call is handed (`&dyn Transport`): the `Below` a `TlsStream` makes over its socket for the call (tls_stream.rs), the one transport the images' sessions run over"
+    },
+    {
+      "id": "tls-io-recv-below",
+      "where": {"function": "wz_tls_mbedtls::channel::recv_on$"},
+      "callees": "tls_stream::Transport>::recv$",
+      "why": "the read of the stream below a channel call is handed, as tls-io-send-below"
+    },
+    {
       "id": "entropy-source",
       "where": {"function": "^entropy_gather_internal"},
       "callees": "^mbedtls_entropy_poll_platform$",
@@ -1069,6 +1080,42 @@
       "callees": "NONE",
       "absent_reached": "^mbedtls_ssl_conf_sni$",
       "why": "the server-name callback of a TLS server (`f_sni`), which nothing the bound reaches sets: no code of the repository calls `mbedtls_ssl_conf_sni`"
+    },
+    {
+      "id": "unit-thin-call",
+      "where": {"file": "wz-session-core/src/thin_call.rs", "anchor": "unsafe { (self.call)(self.ctx $(, $arg)*) }"},
+      "callees": "session_drive::OnUnit>::new::call$",
+      "why": "a thin callback calls the closure it borrows through the trampoline its `new` made for that closure's type (`thin_fn_mut!`): in these images the one such type whose call is reached is a link's receive handing a unit to the session (`DatagramFlow::recv_copied`, an `OnUnit`), and the image holds one trampoline, `OnUnit::new::call` made over the session's receive. A thin type of another signature reached here would hold a trampoline of its own name, which this rule does not claim"
+    },
+    {
+      "id": "run-each-laid",
+      "where": {"file": "forge-runtime/src/table/layout.rs", "anchor": "f(slice.as_slice());"},
+      "callees": "bounded::write_walked::\\{closure#0\\}$",
+      "why": "a run laid out hands each of its slices to the function it is given (`FrameRun::each`, a `&mut dyn FnMut(&[u8])`): in these images that is the closure of the codec runtime's one write of a walked run (`bounded::write_walked`, one copy for each sink), which writes the slice to the sink, the only `FnMut(&[u8])` whose address the image holds"
+    },
+    {
+      "id": "run-each-walked",
+      "where": {"file": "forge-runtime/src/table/layout.rs", "anchor": "RunForm::Walked { walk, .. } => walk.each(f),"},
+      "callees": "FrameRun as sce_forge_runtime::table::layout::RunWalk>::each$",
+      "why": "a walked run hands its slices through its walker (a `&dyn RunWalk`), and the only walker whose table these images hold is a run itself, which `cold::put_run` lends where a cold body writes one. No code of the repository makes a walked run (`FrameRun::walked` is called only by the codec runtime's own tests), so the walk is a run laid out, and `each` is on the stack once more at most (the recursion row of `FrameRun::each`)"
+    },
+    {
+      "id": "write-walked-each",
+      "where": {"file": "forge-runtime/src/bounded.rs", "anchor": "walk.each(&mut |slice| {"},
+      "callees": "FrameRun as sce_forge_runtime::table::layout::RunWalk>::each$",
+      "why": "the codec runtime's one write of a run through its walker (`bounded::write_walked`, one copy for each sink, out of line by design: docs/adr/0204, decision 8 of the codec engine) asks the walker for its slices; the only walker whose table these images hold is a run, lent by `cold::put_run` (rule run-each-walked)"
+    },
+    {
+      "id": "canon-sink-span",
+      "where": {"file": "keyexpr_canon/pass.rs", "anchor": "(self.sink)(span)"},
+      "callees": "keyexpr_canon::canonize_keyexpr_as::\\{closure#0\\}$",
+      "why": "the canonical form of a key is handed to the sink it is written into a piece at a time (`IntoSink::flush`, a `&mut dyn FnMut(&str) -> bool`): the one pass serves every policy, and the one sink these images make is the storage policy's string the form is held in (`canonize_keyexpr_as`, its closure pushing the piece)"
+    },
+    {
+      "id": "canon-sink-spelling",
+      "where": {"file": "keyexpr_canon/pass.rs", "anchor": "self.flush() && (self.sink)(spelling)"},
+      "callees": "keyexpr_canon::canonize_keyexpr_as::\\{closure#0\\}$",
+      "why": "a chunk the pass spells in a form of its own (`IntoSink::spell`) goes to the same sink as the kept text (rule canon-sink-span)"
     }
   ]
 }

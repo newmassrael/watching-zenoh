@@ -1,0 +1,9 @@
+title = "one unit for the driver's waits, the one conversion at the call that waits"
+design = "docs/size/readings/inlined-runtime-bytes.md"
+section = "6"
+branch = "sz-dleft-1210"
+families = ["tasks", "read-turn", "platform", "liveliness", "query"]
+cases = ["*"]
+owner = "sz-dleft-1210"
+estimate = [0, 1682]
+after = ["S1-4"]

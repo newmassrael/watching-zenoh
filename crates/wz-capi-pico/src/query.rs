@@ -1356,7 +1356,7 @@ impl PlainQueryable {
         existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
         complete: bool,
         sink: crate::session::Queryable,
-        links: wz_session_core::link_restriction::LinkRestriction,
+        links: wz_session_core::link_restriction::EntityLinks,
     ) -> Result<Self, ZResult> {
         Self::declare_as(session, keyexpr, existing, complete, false, sink, links)
     }
@@ -1369,7 +1369,7 @@ impl PlainQueryable {
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
         sink: crate::session::Queryable,
-        links: wz_session_core::link_restriction::LinkRestriction,
+        links: wz_session_core::link_restriction::EntityLinks,
     ) -> Result<Self, ZResult> {
         Self::declare_as(session, keyexpr, None, false, true, sink, links)
     }
@@ -1383,7 +1383,7 @@ impl PlainQueryable {
         complete: bool,
         history: bool,
         sink: crate::session::Queryable,
-        links: wz_session_core::link_restriction::LinkRestriction,
+        links: wz_session_core::link_restriction::EntityLinks,
     ) -> Result<Self, ZResult> {
         // Declared as pico declares its own (`z_declare_queryable` with NULL options):
         // the default origin.
@@ -1401,7 +1401,7 @@ impl PlainQueryable {
                 history,
                 sink,
             ),
-            wz_session_core::link_restriction::EntityLinks::of(links),
+            links,
         )?
         .id;
         Ok(Self { row })
@@ -1450,14 +1450,32 @@ pub unsafe extern "C" fn z_declare_queryable(
     callback: *mut z_moved_closure_query_t,
     options: *const z_queryable_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &QUERYABLE,
-        zs,
-        queryable.cast(),
-        keyexpr,
-        callback.cast(),
-        options.cast(),
-    )
+    // With the doors that state a set, this door is theirs stating none: one body for both.
+    #[cfg(feature = "switch-doors")]
+    {
+        // SAFETY: the caller's; null options state no set.
+        unsafe {
+            crate::link_sets::zext_declare_queryable(
+                zs,
+                queryable,
+                keyexpr,
+                callback,
+                options,
+                core::ptr::null(),
+            )
+        }
+    }
+    #[cfg(not(feature = "switch-doors"))]
+    {
+        crate::door::declare(
+            &QUERYABLE,
+            zs,
+            queryable.cast(),
+            keyexpr,
+            callback.cast(),
+            options.cast(),
+        )
+    }
 }
 
 /// Declare a background queryable (pico `z_declare_background_queryable`): the

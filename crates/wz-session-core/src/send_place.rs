@@ -102,6 +102,15 @@ pub trait PlaceWire {
     /// Whether the transport's session ended, after which nothing drains its link.
     fn ended(&self) -> bool;
 
+    /// When the link's pacing of its fragments (`datagram-fragment-pacing`) next lets the
+    /// fragment it refused leave, on the host's clock in microseconds: what the place's holder
+    /// wakes on to offer what it keeps again. `None` for a link that refused nothing for its
+    /// pacing, which is the provided answer.
+    #[cfg(feature = "fragment-pacing")]
+    fn paced_due_us(&self) -> Option<u64> {
+        None
+    }
+
     /// A datagram of `bytes` bytes the place gave up on: the link had no room for it within
     /// the wait it was allowed, failed it, or was closed. What its holder counts as the
     /// transport's drop.
@@ -232,6 +241,19 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     /// `priority`'s conduit, to `wire`: [`PlaceOffer::Full`] leaves the claim, and every other
     /// answer ends it.
     fn offer(&mut self, wire: &W, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
+
+    /// [`Self::offer`] of a batch a window filled, which the link may leave in its ring for the
+    /// batches behind it (`BoxedLinkDriver::ring_park`). The default offers it as any batch.
+    #[cfg(any(wz_link_parks, test))]
+    fn offer_parked(
+        &mut self,
+        wire: &W,
+        len: usize,
+        priority: Priority,
+        reliable: bool,
+    ) -> PlaceOffer {
+        self.offer(wire, len, priority, reliable)
+    }
 
     /// End the claim with nothing offered.
     fn release(&mut self, wire: &W);
@@ -456,7 +478,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>, W: PlaceWire + ?Sized> BatchLend<W> for OwnBa
 #[derive(Debug)]
 pub struct RingBatch<'r, 'a, C: CellFlag> {
     ring: &'r TxRing<'a, C>,
-    held: Option<Reservation>,
+    held: Option<Reservation<'a>>,
 }
 
 impl<'r, 'a, C: CellFlag> RingBatch<'r, 'a, C> {
@@ -532,13 +554,13 @@ pub struct PlaceMessage {
 
 #[cfg(wz_data_send)]
 impl PlaceMessage {
-    /// What the place reads of `outbound`.
-    pub fn of(outbound: &Outbound) -> Self {
+    /// What the place reads of `outbound`, sent through `queue`.
+    pub fn of(outbound: &Outbound, queue: &crate::session_init_params::TxQueueConf) -> Self {
         Self {
             priority: outbound.conduit.priority,
             reliable: outbound.conduit.reliable,
             express: outbound.express(),
-            droppable: outbound.droppable(),
+            droppable: outbound.droppable(queue),
             #[cfg(feature = "link-loss-detail")]
             control: outbound.conduit.priority == Priority::Control,
         }
@@ -901,6 +923,10 @@ impl crate::tx_buf::TxBuf for MessageDigest {
 trait PlaceIo {
     /// The lender's `BatchLend::offer`.
     fn offer_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
+    /// The lender's `BatchLend::offer_parked`, which only a window's push asks
+    /// (`PlaceState::park_batch`).
+    #[cfg(all(wz_data_send, any(wz_link_parks, test)))]
+    fn offer_parked_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
     /// The lender's `BatchLend::release`.
     fn release(&mut self);
     #[cfg(any(feature = "transport-compression", wz_data_send))]
@@ -1014,6 +1040,11 @@ struct IoOf<'a, L, W: ?Sized> {
 impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
     fn offer_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer {
         self.lend.offer(self.wire, len, priority, reliable)
+    }
+
+    #[cfg(all(wz_data_send, any(wz_link_parks, test)))]
+    fn offer_parked_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer {
+        self.lend.offer_parked(self.wire, len, priority, reliable)
     }
 
     fn release(&mut self) {
@@ -1857,6 +1888,26 @@ impl PlaceState {
         }
     }
 
+    /// [`Self::send_batch`] of a batch a window filled, which the lender's link may leave in its
+    /// ring for the batches behind it (`BatchLend::offer_parked`), so the batches of a window
+    /// leave together; a link with no room for it now leaves it to the send.
+    #[cfg(any(wz_link_parks, test))]
+    fn park_batch<I: Io + ?Sized>(&mut self, io: &mut I, may_wait: bool) {
+        if self.len == 0 || self.held() {
+            return;
+        }
+        #[cfg(feature = "transport-compression")]
+        if self.limits.compresses {
+            return self.send_batch(io, may_wait);
+        }
+        let lane = self.lane();
+        let offered = io.offer_parked_lent(self.len, lane.priority, lane.reliable);
+        if offered == PlaceOffer::Full {
+            return self.send_batch(io, may_wait);
+        }
+        self.settle(io, offered);
+    }
+
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
     /// frames numbered from `sns`.
     #[cfg_attr(wz_place_one_body, inline(never))]
@@ -1904,8 +1955,16 @@ impl PlaceState {
                 Err(error) => return Ok(PushOutcome::Refused(error)),
             }
         }
-        // Nothing is open in front of most messages, so the batch is asked for before the call.
+        // Nothing is open in front of most messages, so the batch is asked for before the call. A
+        // batch the window filled may wait in its link's ring for the batches behind it.
         if self.len != 0 {
+            #[cfg(any(wz_link_parks, test))]
+            if ride.in_window {
+                self.park_batch(io, may_wait);
+            } else {
+                self.send_batch(io, may_wait);
+            }
+            #[cfg(not(any(wz_link_parks, test)))]
             self.send_batch(io, may_wait);
             if !self.room(io, &mut deadline) {
                 return Ok(PushOutcome::Congested);
@@ -4376,9 +4435,9 @@ mod tests {
     /// The records a ring's reader takes, each a batch, in the order they were committed.
     fn drain(ring: &TxRing<'_, Cell<bool>>) -> Vec<Vec<u8>> {
         let mut records = Vec::new();
-        while ring.take_record(|batch| {
+        while ring.take_record_part(|batch| {
             records.push(batch.to_vec());
-            true
+            batch.len()
         }) > 0
         {}
         records
@@ -4426,7 +4485,7 @@ mod tests {
     /// before claiming its own, so the reader takes the batches in the order their frames opened.
     /// Turned red by a claim of the second lane's batch while the first is held, which lets the
     /// first go, or by the first batch committed after the second.
-    #[cfg(not(wz_one_record))]
+    #[cfg(not(wz_ring_of_batches))]
     #[test]
     fn a_frame_of_another_lane_commits_the_open_batch_first() {
         let socket = Socket::with_room(8);
@@ -4458,6 +4517,107 @@ mod tests {
             drain(&ring),
             [frame(false, 0, &[b"a", b"b"]), frame(true, 0, &[b"c"])]
         );
+    }
+
+    /// A lender that answers as [`Lender`] does and notes of each offer whether it was of a batch
+    /// a window filled (`BatchLend::offer_parked`).
+    struct ParkLender {
+        inner: Lender,
+        parked: Vec<bool>,
+    }
+
+    impl BatchBytes for ParkLender {
+        fn capacity(&self) -> usize {
+            self.inner.capacity()
+        }
+
+        fn bytes(&mut self) -> &mut [u8] {
+            self.inner.bytes()
+        }
+
+        fn written(&self, len: usize) -> &[u8] {
+            self.inner.written(len)
+        }
+    }
+
+    impl BatchLend<Socket> for ParkLender {
+        fn claim(&mut self, wire: &Socket, want: usize, what: BatchFor) -> bool {
+            self.inner.claim(wire, want, what)
+        }
+
+        fn offer(
+            &mut self,
+            wire: &Socket,
+            len: usize,
+            priority: Priority,
+            reliable: bool,
+        ) -> PlaceOffer {
+            self.parked.push(false);
+            self.inner.offer(wire, len, priority, reliable)
+        }
+
+        fn offer_parked(
+            &mut self,
+            wire: &Socket,
+            len: usize,
+            priority: Priority,
+            reliable: bool,
+        ) -> PlaceOffer {
+            self.parked.push(true);
+            self.inner.offer(wire, len, priority, reliable)
+        }
+
+        fn release(&mut self, wire: &Socket) {
+            self.inner.release(wire);
+        }
+    }
+
+    /// A batch a window filled, which the next message did not fit, is offered as one its link
+    /// may leave in its ring for the batches behind it, and the batch the window's flush sends is
+    /// offered as any; outside a window every batch is offered as any. Turned red by a filled
+    /// batch offered as any (the call of `PlaceState::park_batch` in `push_within` taken out), or
+    /// by a flush that parks.
+    #[test]
+    fn a_batch_a_window_filled_may_wait_for_the_batches_behind_it() {
+        for in_window in [true, false] {
+            let socket = Socket::with_room(8);
+            let lender = ParkLender {
+                inner: Lender::new(true),
+                parked: Vec::new(),
+            };
+            let mut place = SendPlace::new(lender, limits(8), false);
+            let ride = PlaceRide { in_window, ..ALONE };
+            for bytes in [&b"abcd"[..], &b"efgh"[..], &b"ijkl"[..]] {
+                let body = body(bytes);
+                let deadline = PushDeadline::new(false, &waits(0));
+                assert_eq!(
+                    place.push_riding(
+                        &socket,
+                        message(true, false),
+                        &body as &dyn WireWrite,
+                        ride,
+                        deadline
+                    ),
+                    Ok(PushOutcome::Pushed)
+                );
+            }
+            place.flush(&socket);
+            let expected: &[bool] = if in_window {
+                &[true, true, false]
+            } else {
+                &[false, false, false]
+            };
+            assert_eq!(place.lend.parked, expected, "in a window: {in_window}");
+            assert_eq!(
+                socket.seen(),
+                [
+                    frame(true, 0, &[b"abcd"]),
+                    frame(true, 1, &[b"efgh"]),
+                    frame(true, 2, &[b"ijkl"])
+                ],
+                "the same frames, in order, either way"
+            );
+        }
     }
 
     /// The frames a place sends whole through one call of its lender

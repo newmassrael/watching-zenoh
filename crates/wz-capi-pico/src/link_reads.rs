@@ -613,12 +613,13 @@ mod tests {
             publisher
         }
 
-        /// The dialled link is slot 0 of the dialler and the listener's one port slot 1 of the
-        /// listener. Once the listener's subscriber is declared, the dialler's publisher on slot 0
-        /// reads a match on slot 0 and a write that goes there; its publisher limited to slot 1
-        /// reads the same match and a write that goes nowhere, since no link of its set is up; its
-        /// publisher on a key nobody subscribes reads neither; and the listener's own publisher, on
-        /// the key the dialler subscribes, reads both on slot 1. Turned red by an answer that
+        /// The dialled link is the slot of the dialler's one connect row, and the listener's one
+        /// port the slot of its one listen row. Once the listener's subscriber is declared, the
+        /// dialler's publisher on its connect row reads a match there and a write that goes there;
+        /// its publisher limited to a port's slot reads the same match and a write that goes
+        /// nowhere, since the dialler listens on no port; its publisher on a key nobody subscribes
+        /// reads neither; and the listener's own publisher, on the key the dialler subscribes,
+        /// reads both on its port's slot. Turned red by an answer that
         /// leaves the entity's set out of `routed` (`Reach`), counts a link without its peer's
         /// declaration as `matching` (`FilterMatch::declared_on`), or numbers a face by another
         /// slot than the one a set names it by (`link_sets::face_link`).
@@ -657,35 +658,43 @@ mod tests {
                     subscribe(&listener, &to_listener),
                     subscribe(&dialler, &to_dialler),
                 ];
-                let slot_0 = zext_link_set_t { slots: 1 };
-                let slot_1 = zext_link_set_t { slots: 1 << 1 };
+                let bit = |slot: Option<wz_session_core::link_restriction::LinkSlot>| {
+                    1u64 << slot.expect("a slot of the build").get()
+                };
+                let dialled = bit(wz_session_core::link_restriction::LinkSlot::dial(0));
+                let port = bit(wz_session_core::link_restriction::LinkSlot::listener(0));
+                let on_dialled = zext_link_set_t { slots: dialled };
+                let on_port = zext_link_set_t { slots: port };
                 let mut publishers = [
-                    publisher_on(&dialler, &to_listener, Some(&slot_0)),
-                    publisher_on(&dialler, &to_listener, Some(&slot_1)),
+                    publisher_on(&dialler, &to_listener, Some(&on_dialled)),
+                    publisher_on(&dialler, &to_listener, Some(&on_port)),
                     publisher_on(&dialler, &key("demo/reads/nobody"), None),
                     publisher_on(&listener, &to_dialler, None),
                 ];
                 world.turns_until("the listener's subscriber to reach the dialler", || {
-                    publisher_links(&publishers[0]).matching.slots == 1
+                    publisher_links(&publishers[0]).matching.slots == dialled
                 });
                 world.turns_until("the dialler's subscriber to reach the listener", || {
-                    publisher_links(&publishers[3]).matching.slots == 1 << 1
+                    publisher_links(&publishers[3]).matching.slots == port
                 });
-                let on_slot_0 = publisher_links(&publishers[0]);
-                assert_eq!(on_slot_0.routed.slots, 1, "a put goes to the dialled link");
-                assert!(!on_slot_0.matching_unnamed && !on_slot_0.routed_unnamed);
-                let on_slot_1 = publisher_links(&publishers[1]);
+                let to_dialled = publisher_links(&publishers[0]);
                 assert_eq!(
-                    on_slot_1.matching.slots, 1,
+                    to_dialled.routed.slots, dialled,
+                    "a put goes to the dialled link"
+                );
+                assert!(!to_dialled.matching_unnamed && !to_dialled.routed_unnamed);
+                let to_port = publisher_links(&publishers[1]);
+                assert_eq!(
+                    to_port.matching.slots, dialled,
                     "the peer declared it all the same"
                 );
-                assert_eq!(on_slot_1.routed.slots, 0, "no link of its set is up");
+                assert_eq!(to_port.routed.slots, 0, "no link of its set is up");
                 let nobody = publisher_links(&publishers[2]);
                 assert_eq!((nobody.matching.slots, nobody.routed.slots), (0, 0));
                 assert_eq!(
                     publisher_links(&publishers[3]).routed.slots,
-                    1 << 1,
-                    "the listener's port is slot 1"
+                    port,
+                    "the listener's port is its listen row's slot"
                 );
                 for publisher in &mut publishers {
                     z_publisher_drop(z_publisher_move(publisher));
@@ -811,8 +820,8 @@ mod tests {
         /// policy is off the door refuses the set by name and options short of their base are
         /// refused before the session is read, writing nothing. The CONTROL is the key declared on no set, named
         /// for every write. Turned red by a key that keeps no set (`WireDeclaration::links`), a
-        /// declaration named outside its set (`Covering::wire`, `held_on`), or a set taken for
-        /// another by the key alone (`declare_up_to`).
+        /// declaration named outside its set (`DeclaredKeyexpr::wire_on`, `held_on`), or a set taken for
+        /// another by the key alone (`declare_on`).
         #[test]
         fn a_key_declared_on_a_set_names_itself_within_its_set_alone() {
             use crate::keyexpr::{

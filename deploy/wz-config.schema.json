@@ -16,7 +16,6 @@
           "description": "The profile the document starts from: a named set of policy values the build declares, which the document's own policies override. The profile of an original, named by its id, opens a session that behaves as that original where the build holds it.",
           "enum": [
             "standard",
-            "fixed-keys",
             "extended",
             "zenoh-pico",
             "zenoh-c",
@@ -262,6 +261,54 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "negotiated"
             },
+            "join-sn-resolution": {
+              "description": "Which sequence-number width the Join of a multicast group states.",
+              "enum": [
+                "own",
+                "default"
+              ],
+              "default": "own",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "open-initial-sn": {
+              "description": "The first sequence number a unicast session announces in its Open, from which its peer reads the frames it sends.",
+              "enum": [
+                "zero",
+                "zid-hash"
+              ],
+              "default": "zero",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "link-lease": {
+              "description": "The lease a quiet peer is let go for.",
+              "enum": [
+                "dialler-adopts",
+                "peers"
+              ],
+              "default": "dialler-adopts",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "droppable": {
+              "description": "Which messages a session may drop when the link they would be sent on has no room within their wait.",
+              "enum": [
+                "congestion-control",
+                "best-effort-or-drop"
+              ],
+              "default": "congestion-control",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "supervision-after-expiry": {
               "description": "What a checkpoint does when it is fed after its deadline was missed.",
               "enum": [
@@ -384,11 +431,35 @@
               "x-zext-mutability": "hot",
               "x-zext-wire": "none"
             },
+            "fragment-first-after-gap": {
+              "description": "What a node does with a fragment that carries the First marker when a message is still open on the fragment's channel and the fragment's sequence number does not follow the last fragment of that message: the message after a lost final fragment, say.",
+              "enum": [
+                "drop",
+                "restart"
+              ],
+              "default": "drop",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
+            "stale-sn-chain": {
+              "description": "What a node does with the message it is rejoining from fragments on a channel when a Frame or a Fragment arrives on that channel whose sequence number does not follow the channel's last: a duplicate, or one older than the last.",
+              "enum": [
+                "end",
+                "keep"
+              ],
+              "default": "end",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "link-tie-order": {
               "description": "How a node orders two zids when it and a peer dialled each other at the same moment and both ends must keep the same one of the two links: the link the node with the lower zid dialled is kept, and this says which zid is lower.",
               "enum": [
                 "zid-number",
-                "zid-bytes"
+                "package"
               ],
               "default": "zid-number",
               "x-zext-scope": "link",
@@ -449,9 +520,10 @@
               "description": "What cookie a node puts in the InitAck of a link it accepts, and what it takes back.",
               "enum": [
                 "stateless",
-                "fixed"
+                "fixed",
+                "unchecked"
               ],
-              "default": "fixed",
+              "default": "unchecked",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -765,7 +837,7 @@
               "x-zext-wire": "timing"
             },
             "loss-close": {
-              "description": "What a session writes on a link it lets go of while it can still write to it: its own lease ran out, a send failed, or the peer ended the stream.",
+              "description": "What a session writes on a link it lets go of while it can still write to it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a Close.",
               "enum": [
                 "client-sessions",
                 "never"
@@ -888,7 +960,7 @@
               "description": "What a listening session does with a link taken off its port from a node it holds an established link from that it took off a port too: the node opened a new session, its end of the held one having gone with no word that reached this end.",
               "enum": [
                 "keep-held",
-                "retire-held"
+                "package"
               ],
               "default": "keep-held",
               "x-zext-scope": "session",
@@ -919,6 +991,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "reply-ext-chain": {
+              "description": "What a node does with a Reply whose own extension chain carries an extension.",
+              "enum": [
+                "refuse",
+                "read-past"
+              ],
+              "default": "refuse",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             },
             "outbound-key-canon": {
               "description": "Whether a key a session declares, asks or sends is held to canon form before it leaves.",
@@ -992,6 +1076,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "reply-err-qos": {
+              "description": "The QoS a session sends an Err at, in the Response that carries it and on the link.",
+              "enum": [
+                "data-block",
+                "query"
+              ],
+              "default": "data-block",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "liveliness-interest-keyexprs": {
               "description": "What the Interest of a liveliness subscriber and of a liveliness get asks the peer for besides its tokens.",
               "enum": [
@@ -1033,7 +1129,7 @@
               "enum": [
                 "none",
                 "declared",
-                "whole"
+                "package"
               ],
               "default": "declared",
               "x-zext-scope": "session",
@@ -1077,6 +1173,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "congestion-control-check": {
+              "description": "What a function does with a congestion control its options state that zenoh-pico's enum does not name.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "initial-push-interest-id": {
               "description": "What interest id a peer session writes on the declarations it pushes to a peer it meets, the push the DeclareFinal of the initial interest ends.",
               "enum": [
@@ -1084,6 +1192,18 @@
                 "zero"
               ],
               "default": "zero",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "initial-push-remote": {
+              "description": "Which remotes a peer session pushes its declarations to as it meets them, the push the DeclareFinal of the initial interest ends.",
+              "enum": [
+                "any-role",
+                "north-bound-peer"
+              ],
+              "default": "any-role",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -2091,7 +2211,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 5000000,
-              "default": 1000000,
+              "default": 5000000,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "session",
@@ -2122,9 +2242,9 @@
             "DATAGRAM_FRAGMENT_BURST": {
               "description": "How many fragments of a message a UDP link's writer writes in a row when the datagram-fragment-pacing policy is on, before the next one waits for DATAGRAM_FRAGMENT_GAP_US.",
               "type": "integer",
-              "minimum": 1,
+              "minimum": 0,
               "maximum": 4294967295,
-              "default": 8,
+              "default": 0,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "link",
@@ -2135,9 +2255,9 @@
             "DATAGRAM_FRAGMENT_GAP_US": {
               "description": "How long, in microseconds, must pass after the last fragment was written before a UDP link's writer writes another one past the burst, when the datagram-fragment-pacing policy is on.",
               "type": "integer",
-              "minimum": 1,
+              "minimum": 0,
               "maximum": 1000000,
-              "default": 1000,
+              "default": 0,
               "x-zext-kind": "parameter",
               "x-zext-storage": "quota",
               "x-zext-scope": "link",
@@ -2758,16 +2878,13 @@
           },
           "additionalProperties": false
         },
-        "entity-links": {
-          "description": "The set of links an entity declared with none takes: the first row whose key expression includes the entity's key gives its slots (the entity-link-table capability of the pico ABI).",
+        "link-sets": {
+          "description": "The sets of links the entities of the closed key set name by number, from 1 in the list's order: an entity declared with none takes the set its own row names (the entity-link-table capability of the pico ABI).",
           "type": "array",
+          "maxItems": 255,
           "items": {
             "type": "object",
             "properties": {
-              "key": {
-                "type": "string",
-                "minLength": 1
-              },
               "links": {
                 "type": "array",
                 "items": {
@@ -2775,13 +2892,46 @@
                   "minimum": 0,
                   "maximum": 63
                 },
-                "minItems": 1,
                 "uniqueItems": true
+              },
+              "groups": {
+                "description": "The ids of the group rows whose groups the set names (the named-link-sets capability of the pico ABI).",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                  "maxLength": 31
+                },
+                "uniqueItems": true
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                "maxLength": 31,
+                "description": "The set's own name, which the document and the program composing it read (the named-link-sets capability of the pico ABI)."
               }
             },
-            "required": [
-              "key",
-              "links"
+            "anyOf": [
+              {
+                "required": [
+                  "links"
+                ],
+                "properties": {
+                  "links": {
+                    "minItems": 1
+                  }
+                }
+              },
+              {
+                "required": [
+                  "groups"
+                ],
+                "properties": {
+                  "groups": {
+                    "minItems": 1
+                  }
+                }
+              }
             ],
             "additionalProperties": false
           }

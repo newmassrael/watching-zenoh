@@ -1,0 +1,9 @@
+title = "a get's groups asked in the hold that counts their members, on one member table"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [800, 1500]
+after = ["F5-2"]

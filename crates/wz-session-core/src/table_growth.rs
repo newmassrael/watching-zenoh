@@ -2,9 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! Whether a table whose rows a remote peer adds grows past the fixed rows it is built with: a
-//! group's member table (`multicast_dispatch::MulticastDispatcher`) and the rows of a face's peers
-//! (`face_table::PeerRows`). A host chooses one growth for both, since they hold the same
-//! population.
+//! group's member table (`multicast_dispatch::MulticastDispatcher`), the one record of the group's
+//! members for every reader of them.
 //!
 //! # A type, not a value
 //!

@@ -20,7 +20,7 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x0d69b8f2344a74c7;
 #[allow(unused_assignments)]
 pub fn capacity_calibrated_emission(recorded_ns: u64, measured_floor_ns: Option<u64>, headroom_percent: u64) -> u64 {
     if measured_floor_ns.is_some() {
-        let with_room: u64 = sce_forge_runtime::algorithm::proven::div::<u64>(u64::saturating_mul(sce_forge_runtime::optional::proven(measured_floor_ns), headroom_percent), 100);
+        let with_room: u64 = sce_forge_runtime::algorithm::proven::u64::div(u64::saturating_mul(sce_forge_runtime::optional::proven(measured_floor_ns), headroom_percent), 100);
         return u64::max(with_room, recorded_ns);
     }
     return recorded_ns;

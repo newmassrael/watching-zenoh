@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 6097f79de0389705ce154f5b8b03d775b1f95d5aba5372a623be5424d104d076
+// source-hash: 7d9a37a4dca1bd4727aa4759940051971cc0d774c17e95ed64252ea35935c477
 // source: unicast_link.scxml
 
 
@@ -39,10 +39,12 @@
 // `use sce_rust_runtime::{Engine, StatePolicy};`; fixtures with no
 // `<send delay=...>` and no engine-borrowing actions never reference
 // `Duration`/`Engine`, leaving the imports unused.
-// Method parameters such as `_engine: &mut ::sce_rust_runtime::EngineState<Self>` and per-state
-// fields (`pending_event_invokeid`, `script_engine_initialized`, ...) are
-// emitted on every fixture for the StatePolicy trait shape but read only
-// by fixtures that actually exercise the corresponding W3C feature.
+// Per-state fields (`pending_event_invokeid`, `script_engine_initialized`,
+// ...) and the helper methods that read them are emitted on every fixture
+// for the StatePolicy trait shape but read only by fixtures that actually
+// exercise the corresponding W3C feature. A parameter a body does not read
+// is named `_name` where the body is written (`named_if_read`), so no
+// allow covers unused variables.
 // Bindings emitted `mut` for the documents that write them: `json_parts` in
 // `<donedata>` evaluation is pushed only by a param that evaluates (test298
 // pushes nothing), and a send's `err_meta` gets a `send_id` only when the
@@ -1015,7 +1017,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
         };
         // SAFETY: every field was written above, and the check beside the writes
         // makes that a property of the source.
-        unsafe { sce_slot.assume_init_mut() }
+unsafe { sce_slot.assume_init_mut() }
     }
 
     /// docs/adr/0038: the compile-time refusal of a host that only simulates the
@@ -1164,8 +1166,12 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // transition guard reads a typed `_event.data.<field>` (NL→IR C1 Path A).
     type Payload = ();
     // docs/adr/0124: the data of the event being processed, as every guard,
-    // `<sce:arg>` and transition content reads it, queued or lent alike.
-    type EventData<'e> = ();
+    // `<sce:arg>` and transition content reads it, queued or lent alike. The
+    // trait's bound is stated again, which a policy that borrows what its
+    // opener lends needs (docs/adr/0206, D3). Every function handed the data
+    // names the type itself, `()`: the projection
+    // holds only where the policy outlives the data, which no hook states.
+    type EventData<'e> = () where Self: 'e;
     // SCE Protocol-Synthesis RFC §synth-5-J-2: under no_std the std-backed `StdHal`
     // (`std::time::Instant` / `OnceLock`) does not implement `Hal`. The
     // generated machine defaults to `NoOpHal` so the no_std surface compiles
@@ -1630,7 +1636,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // W3C SCXML 3.7: Execute <onentry> actions for a state
     #[doc = "SCE-MAP: unicast_link.scxml:126 :: _machine"]
 // SCE-MAP: unicast_link.scxml:126 :: _machine
-    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: (), engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             UnicastLinkState::ID_Backoff => self.sce_on_entry_Backoff(sce_event_data, engine, is_default_entry),
             #[cfg(feature = "link-dial-walk")] UnicastLinkState::ID_Dialing => self.sce_on_entry_Dialing(sce_event_data, engine, is_default_entry),
@@ -1644,15 +1650,14 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // history was taken with nothing recorded. The engine asks for it by the
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
-
     // W3C SCXML 3.8: Execute <onexit> actions for a state
     #[doc = "SCE-MAP: unicast_link.scxml:126 :: _machine"]
 // SCE-MAP: unicast_link.scxml:126 :: _machine
     fn execute_exit_actions(
         &mut self,
-        state: ::sce_rust_runtime::StateId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _state: ::sce_rust_runtime::StateId,
+        _sce_event_data: (),
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // §scxml-D-exitStates orders one state's exit as onexit, then
         // cancelInvoke, then configuration.delete(s), so `In(s)` inside s's
@@ -1672,7 +1677,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
+        sce_event_data: (),
         engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         match transition.0 {
@@ -1765,7 +1770,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Backoff` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Backoff(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Backoff(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: unicast_link.scxml:262 :: Backoff :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -1779,7 +1784,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Dialing` runs, a function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Dialing(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Dialing(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: unicast_link.scxml:152 :: Dialing :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -1793,7 +1798,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Up` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Up(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Up(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: unicast_link.scxml:196 :: Up :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -1807,10 +1812,12 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
 
 
+
+
     // Idle, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_2(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_2(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:146 :: Idle :: _transition_4
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1825,7 +1832,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_4(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:210 :: Up :: _transition_2
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1840,7 +1847,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_5(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_5(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:220 :: Up :: _transition_4
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1859,7 +1866,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_6(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_6(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:157 :: Dialing :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1881,7 +1888,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 3: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "link-dial-walk"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_7(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_7(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1900,7 +1907,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_8(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_8(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:256 :: Up :: _transition_10
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1923,7 +1930,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 5: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_9(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_9(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1938,7 +1945,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 6: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(feature = "link-dial-walk", all(feature = "carries-reconnect-pace", feature = "face-departures")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_10(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_10(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:164 :: Dialing :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1960,7 +1967,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Dialing, transition 6: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_12(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_12(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:168 :: Dialing :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1975,7 +1982,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Handshaking, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_14(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_14(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:175 :: Handshaking :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1990,7 +1997,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Handshaking, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_15(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_15(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:178 :: Handshaking :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2005,7 +2012,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Handshaking, transition 3: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_16(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_16(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:181 :: Handshaking :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2024,7 +2031,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Handshaking, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_17(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_17(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:185 :: Handshaking :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2039,7 +2046,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Handshaking, transition 5: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_18(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_18(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:188 :: Handshaking :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2054,7 +2061,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Handshaking, transition 6: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_19(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_19(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:191 :: Handshaking :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2069,7 +2076,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_30(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_30(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2084,7 +2091,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_31(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_31(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2099,7 +2106,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(feature = "group-role"), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_33(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_33(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2114,7 +2121,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(all(feature = "carries-reconnect-pace", feature = "group-role", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_32(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_32(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2129,7 +2136,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_34(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_34(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2144,7 +2151,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "group-role")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_35(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_35(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2159,7 +2166,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_36(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_36(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:277 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2174,7 +2181,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Idle, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_4(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:146 :: Idle :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2189,7 +2196,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_20(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_20(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:206 :: Up :: _transition_1
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2204,7 +2211,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_21(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_21(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:210 :: Up :: _transition_2
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2219,7 +2226,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_22(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_22(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:220 :: Up :: _transition_4
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2238,7 +2245,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 3: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_23(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_23(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2257,7 +2264,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "link-dial-walk")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_24(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_24(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2280,7 +2287,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 5: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(feature = "group-role", all(feature = "carries-reconnect-pace", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk"), all(feature = "link-dial-walk", feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_25(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_25(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2303,7 +2310,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 6: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "carries-reconnect-pace", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_26(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_26(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2326,7 +2333,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 7: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk"), all(feature = "carries-reconnect-pace", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_27(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_27(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
                 // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2349,7 +2356,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 8: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role"), all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"), all(feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_28(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_28(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:256 :: Up :: _transition_10
                 // W3C SCXML 3.13: Transition 8 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2372,7 +2379,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 9: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_29(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_29(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:251 :: Up :: _transition_9
                 // W3C SCXML 3.13: Transition 9 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2391,7 +2398,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
     // Up, transition 10: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "group-role", feature = "link-dial-walk", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_30(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_30(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: unicast_link.scxml:256 :: Up :: _transition_10
                 // W3C SCXML 3.13: Transition 10 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -2406,6 +2413,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkPolicy<A> {
 
                 }
     }
+
 
 }
 
@@ -2949,7 +2957,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
     /// refuses is answered as the engine answers it, and every guard that
     /// reads `_event.data` reads it in place.
     #[inline(never)]
-    pub fn process_event_with(&mut self, event: UnicastLinkEvent, event_data: <UnicastLinkPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+    pub fn process_event_with(&mut self, event: UnicastLinkEvent, event_data: ()) {
         self.sce_deliver(event, ::core::option::Option::Some(event_data));
     }
 
@@ -2959,7 +2967,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
     /// `error.execution` taken in its place is selected for, and counted as
     /// unhandled where nothing takes it, or, with none to take, the delivery
     /// is counted as discarded, as the engine counts them.
-    fn sce_deliver(&mut self, event: UnicastLinkEvent, lent: ::core::option::Option<<UnicastLinkPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
+    fn sce_deliver(&mut self, event: UnicastLinkEvent, lent: ::core::option::Option<()>) {
         if !self.run.is_running() {
             self.run.refuse(event);
             return;
@@ -2983,7 +2991,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
     /// counted as `untaken` says, the constant its caller states. The null
     /// event a host delivers selects the eventless transitions, as the engine
     /// selects for it.
-    fn sce_select(&mut self, event: UnicastLinkEvent, sce_event_data: <UnicastLinkPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
+    fn sce_select(&mut self, event: UnicastLinkEvent, _sce_event_data: (), untaken: ::sce_rust_runtime::compiled::Untaken) {
         match self.run.get_current_state() {
             UnicastLinkState::Idle => match event {
                 UnicastLinkEvent::DialEnded => {
@@ -3638,6 +3646,8 @@ compile_error!("feature `dissect` requires `codec-request`, which this build lea
 compile_error!("feature `dissect` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "dissect", not(feature = "codec-response-final")))]
 compile_error!("feature `dissect` requires `codec-response-final`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "request-query")))]
+compile_error!("feature `dissect` requires `request-query`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "dissect-serde", not(feature = "dissect")))]
 compile_error!("feature `dissect-serde` requires `dissect`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "egress-qos-overwrite", not(feature = "codec-push")))]
@@ -3748,12 +3758,14 @@ compile_error!("feature `pubsub-ts-stack` requires `alloc`, which this build lea
 compile_error!("feature `query-attachment` requires `attachment-bytes`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-consolidation", not(feature = "query-get")))]
 compile_error!("feature `query-consolidation` requires `query-get`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-get", not(feature = "request-query")))]
+compile_error!("feature `query-get` requires `request-query`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-get", not(feature = "rx-response")))]
 compile_error!("feature `query-get` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "query-queryable", not(feature = "codec-request")))]
-compile_error!("feature `query-queryable` requires `codec-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-queryable", not(feature = "codec-response")))]
 compile_error!("feature `query-queryable` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-queryable", not(feature = "request-query")))]
+compile_error!("feature `query-queryable` requires `request-query`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-queryable", not(feature = "rx-request")))]
 compile_error!("feature `query-queryable` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-reply", not(feature = "codec-response")))]
@@ -3768,6 +3780,8 @@ compile_error!("feature `reassembly` requires `codec-frame`, which this build le
 compile_error!("feature `reply-egress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "request-put-del", not(feature = "rx-request")))]
 compile_error!("feature `request-put-del` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "request-query", not(feature = "codec-request")))]
+compile_error!("feature `request-query` requires `codec-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "retry-schedule", not(feature = "session-unicast")))]
 compile_error!("feature `retry-schedule` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "room-promises", not(feature = "transport-tx-lend")))]

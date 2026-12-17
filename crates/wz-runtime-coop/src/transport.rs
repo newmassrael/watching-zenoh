@@ -157,10 +157,6 @@ pub trait GroupRecord {
     /// is looked at on its tick.
     fn unwaited(&self) -> bool;
 
-    /// When the group's session is next due with nothing arriving, in microseconds of the
-    /// session's clock; `None` when nothing is.
-    fn due_us(&self) -> Option<u64>;
-
     /// Ask the group's session to stop: at its next step it tells the group it leaves and lets the
     /// group's link go.
     fn stop(&self);
@@ -278,9 +274,6 @@ mod tests {
             }
             fn unwaited(&self) -> bool {
                 true
-            }
-            fn due_us(&self) -> Option<u64> {
-                None
             }
             fn stop(&self) {}
         }

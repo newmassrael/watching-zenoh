@@ -1,0 +1,9 @@
+title = "the send place the link's ring: one record of the open batch"
+design = "docs/design/sessions-remainder.md"
+section = "4"
+status = "folded"
+into = ["ltx-R2"]
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [2000, 3000]

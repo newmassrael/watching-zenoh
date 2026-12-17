@@ -84,6 +84,7 @@ use crate::abi::{
     z_owned_string_t, z_sample_kind_t, Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use crate::ffi::{guard_val, guarded};
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::session::{session_handle, EngineHold, ZENOH_UDP_MTU};
@@ -787,7 +788,7 @@ pub unsafe extern "C" fn z_link_clone(this_: *mut z_owned_link_t, link: *const z
 /// `this_` must be null or a valid moved link whose handle is live.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_drop(this_: *mut z_moved_link_t) {
-    crate::abi::owned_row!(drop z_owned_link_t, z_moved_link_t, z_internal_link_null, z_link_drop);
+    crate::abi::owned_row!(drop z_owned_link_t, z_moved_link_t, z_internal_link_null, z_internal_link_check, z_link_drop);
     guard_val((), || {
         // SAFETY: the caller's contract; a live handle is a leaked `Box<LinkState>`.
         unsafe { crate::abi::retire(this_, |v| drop(Box::from_raw(v.handle as *mut LinkState))) };
@@ -1129,6 +1130,7 @@ pub unsafe extern "C" fn z_link_event_drop(this_: *mut z_moved_link_event_t) {
         drop z_owned_link_event_t,
         z_moved_link_event_t,
         z_internal_link_event_null,
+        z_internal_link_event_check,
         z_link_event_drop,
     );
     guard_val((), || {
@@ -1317,6 +1319,7 @@ pub unsafe extern "C" fn z_transport_drop(this_: *mut z_moved_transport_t) {
         drop z_owned_transport_t,
         z_moved_transport_t,
         z_internal_transport_null,
+        z_internal_transport_check,
         z_transport_drop,
     );
     // SAFETY: the caller's contract; the gravestone is written and nothing is let go.
@@ -1576,6 +1579,7 @@ pub unsafe extern "C" fn z_transport_event_drop(this_: *mut z_moved_transport_ev
         drop z_owned_transport_event_t,
         z_moved_transport_event_t,
         z_internal_transport_event_null,
+        z_internal_transport_event_check,
         z_transport_event_drop,
     );
     // SAFETY: the caller's contract; the gravestone is written and nothing is let go.
@@ -1757,7 +1761,7 @@ macro_rules! closure_verbs {
         /// `closure_` must be null or a valid moved closure.
         #[no_mangle]
         pub unsafe extern "C" fn $drop(closure_: *mut $Moved) {
-            $crate::abi::owned_row!(drop $Owned, $Moved, $null, $drop);
+            $crate::abi::owned_row!(drop $Owned, $Moved, $null, $check, $drop);
             guard_val((), || {
                 // SAFETY: the caller's contract.
                 unsafe {
@@ -1802,7 +1806,7 @@ macro_rules! closure_verbs {
         pub unsafe extern "C" fn $check(this_: *const $Owned) -> bool {
             guard_val(false, || {
                 // SAFETY: the caller's contract.
-                !this_.is_null() && unsafe { (*this_).call }.is_some()
+                unsafe { $crate::abi::check_owned(this_) }
             })
         }
 
@@ -2070,18 +2074,12 @@ fn passes(filter: TransportFilter, snapshot: &FaceSnapshot) -> bool {
 pub unsafe extern "C" fn z_link_events_listener_options_default(
     this_: *mut z_link_events_listener_options_t,
 ) {
-    guard_val((), || {
-        if !this_.is_null() {
-            // SAFETY: the caller's contract.
-            unsafe {
-                *this_ = z_link_events_listener_options_t {
-                    history: false,
-                    transport: std::ptr::null_mut(),
-                }
-            };
-        }
-    });
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &LINK_EVENTS_DEFAULTS) };
 }
+
+/// The defaults [`z_link_events_listener_options_default`] writes: no history, any transport.
+static LINK_EVENTS_DEFAULTS: Defaults = Defaults::of::<z_link_events_listener_options_t>(&[]);
 
 /// Default transport-events listener options (zenoh-c
 /// `z_transport_events_listener_options_default`).
@@ -2092,13 +2090,13 @@ pub unsafe extern "C" fn z_link_events_listener_options_default(
 pub unsafe extern "C" fn z_transport_events_listener_options_default(
     this_: *mut z_transport_events_listener_options_t,
 ) {
-    guard_val((), || {
-        if !this_.is_null() {
-            // SAFETY: the caller's contract.
-            unsafe { *this_ = z_transport_events_listener_options_t { history: false } };
-        }
-    });
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &TRANSPORT_EVENTS_DEFAULTS) };
 }
+
+/// The defaults [`z_transport_events_listener_options_default`] writes: no history.
+static TRANSPORT_EVENTS_DEFAULTS: Defaults =
+    Defaults::of::<z_transport_events_listener_options_t>(&[]);
 
 /// Default `z_info_links` options (zenoh-c `z_info_links_options_default`).
 ///
@@ -2106,17 +2104,12 @@ pub unsafe extern "C" fn z_transport_events_listener_options_default(
 /// `this_` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_info_links_options_default(this_: *mut z_info_links_options_t) {
-    guard_val((), || {
-        if !this_.is_null() {
-            // SAFETY: the caller's contract.
-            unsafe {
-                *this_ = z_info_links_options_t {
-                    transport: std::ptr::null_mut(),
-                }
-            };
-        }
-    });
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &INFO_LINKS_DEFAULTS) };
 }
+
+/// The defaults [`z_info_links_options_default`] writes: any transport.
+static INFO_LINKS_DEFAULTS: Defaults = Defaults::of::<z_info_links_options_t>(&[]);
 
 /// Install a link-events listener, shared by the owned and background forms.
 ///
@@ -2421,6 +2414,7 @@ pub unsafe extern "C" fn z_link_events_listener_drop(this_: *mut z_moved_link_ev
         drop z_owned_link_events_listener_t,
         z_moved_link_events_listener_t,
         z_internal_link_events_listener_null,
+        z_internal_link_events_listener_check,
         z_link_events_listener_drop,
     );
     guard_val((), || {
@@ -2442,6 +2436,7 @@ pub unsafe extern "C" fn z_transport_events_listener_drop(
         drop z_owned_transport_events_listener_t,
         z_moved_transport_events_listener_t,
         z_internal_transport_events_listener_null,
+        z_internal_transport_events_listener_check,
         z_transport_events_listener_drop,
     );
     guard_val((), || {

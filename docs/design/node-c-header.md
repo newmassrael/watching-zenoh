@@ -9,7 +9,11 @@ carries the one to the other.
 ## 1. What the header states
 
 - the config: the mode, the locators to dial, the locator to listen on, and the document of the
-  limits and policies a session reads when it opens;
+  limits and policies a session reads when it opens and of the group it joins beside the port it
+  listens on (`zext/groups`);
+- each link's settings apart from the session's, for an endpoint that states the width of its
+  sequence numbers or a group that states its keepalives in a lease, handed with the endpoint to
+  `zext_config_set_link_settings` after the document;
 - what the node declares (entities, dials, accepts, group members), each asserted against the limit
   it is a row of, and each limit the node states;
 - the memory its session asks: the block of an open, the region that holds it, the pools of the

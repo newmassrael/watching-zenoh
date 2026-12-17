@@ -1570,3 +1570,75 @@ fn a_max_is_refused_where_no_node_states_the_value() {
         Some(7)
     );
 }
+
+/// A sixteen-byte header of a length, a two-byte counter, a four-byte identifier, a 32-bit CRC
+/// and a four-byte message cell split into a kind, a result and a sender, the counter read and not
+/// judged, the identifier, the length and the cell's kind and result judged against expected
+/// values, and the frame's size bounded.
+const SINK: &str = r#"{
+  "name": "syn-sink",
+  "fields": [
+    {"name": "length", "bytes": 2},
+    {"name": "counter", "bytes": 2},
+    {"name": "ident", "bytes": 4},
+    {"name": "crc", "bytes": 4},
+    {"name": "cell", "bytes": 4, "split": [
+      {"name": "kind", "lsb": 30, "width": 2, "max": 1},
+      {"name": "result", "lsb": 28, "width": 2, "max": 1},
+      {"name": "sender", "lsb": 0, "width": 28}]}
+  ],
+  "crc": {"field": "crc", "width": 32, "poly": "0xF4ACFB13", "init": "0xFFFFFFFF",
+          "refin": true, "refout": true, "xorout": "0xFFFFFFFF",
+          "cover": ["length", "counter", "ident", "cell", "@payload"]},
+  "length": {"field": "length", "counts": "frame"},
+  "counter": {"field": "counter", "judge": false},
+  "judge": {"ident": "ident", "length": true,
+            "expect": [{"field": "cell", "parts": ["kind", "result"]}]},
+  "frame": {"min_bytes": 16, "max_bytes": 4080},
+  "cell": {"field": "cell", "kind": "kind", "result": "result", "sender": "sender"}
+}"#;
+
+/// A receiver whose counter is read and not judged, under a header that judges its identifier,
+/// its length and parts of its cell against expected values and bounds the frame's size, is fine
+/// with every intact frame of a stream: the first, the next, the same frame again, a step of any
+/// size, a step back and the wrap from the counter's largest value, under each keying. Turned red
+/// by a receiver that judges the counter of such a profile, as one whose rules beside the counter
+/// turn its judging back on would.
+#[test]
+fn an_unjudged_counter_beside_expected_cell_parts_is_never_an_error() {
+    let p = Profile::parse(SINK).expect("valid");
+    assert!(!p.counter().judged, "CONTROL: the counter is not judged");
+    let values = Values::new()
+        .whole("ident", 0x0A0B_0C0D)
+        .parts("cell", &[("kind", 0), ("result", 0), ("sender", 0x12_3456)]);
+    let frame_at = |counter: u64| {
+        build(&p, &values.clone().whole("counter", counter), b"payload")
+            .expect("the frame builds")
+            .bytes
+    };
+    let arrival = Keying::Senders {
+        slots: 2,
+        bound: None,
+    };
+    let bound = Keying::Senders {
+        slots: 1,
+        bound: Some(alloc::vec![0x12_3456]),
+    };
+    for keying in [Keying::Indexed { streams: 1 }, arrival, bound] {
+        let mut rx = Receiver::new(p.clone(), &values, keying.clone(), None, 8).expect("made");
+        let mut statuses = Vec::new();
+        for (now, counter) in [0, 1, 1, 3, 6, 10, 11, 0xFFFF, 0].into_iter().enumerate() {
+            let v = rx
+                .receive(0, &frame_at(counter), now as u64)
+                .expect("judged");
+            statuses.push((counter, v.status, v.counter, v.stream));
+        }
+        for (counter, status, read, stream) in statuses {
+            assert_eq!(
+                (status, read, stream),
+                (Status::Ok, Some(counter), Some(0)),
+                "the frame of counter {counter} under {keying:?}"
+            );
+        }
+    }
+}

@@ -542,6 +542,20 @@ pub const ONLY_CAPI: &[OneSided] = &[
         scope: &[],
     },
     OneSided {
+        name: "declarations written from a .proto schema for many keys at once",
+        handle: "wz_dissect_declarations_from_proto_many",
+        reason: concat!(
+            "DELIBERATE for now, for the reason the one-key row above gives: the command ",
+            "line takes the lines a schema comes to and does not read the schema. The door ",
+            "exists because a consumer that LINKS this library and binds a message database ",
+            "to hundreds of keys would otherwise compile one schema once a key and carry its ",
+            "files in every answer. Both doors write their text through ",
+            "`wz_capture::proto_schema`, so a flag over either would add no code that reads ",
+            "the language.",
+        ),
+        scope: &[],
+    },
+    OneSided {
         name: "two key expressions related, without a capture",
         handle: "wz_dissect_keyexpr_relate",
         reason: concat!(

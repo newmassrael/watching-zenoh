@@ -245,9 +245,9 @@ pub(in crate::engine) fn lend_session<
         )
     }?;
     // A region whose faces come and go lends, after its head, the pools of what the peers write,
-    // which each face's tables find through the key arena's directory, and a block for each place
-    // of the face table, the place then the span its set is lent its rows from, so a face's bytes
-    // lie in one run; written by nothing until a face first takes the place.
+    // which each face's tables find through the key arena's directory, and the places of the face
+    // table as one run, a set holding no row of its own beside its place; written by nothing until
+    // a face first takes the place.
     #[cfg(wz_face_spans)]
     let sets = {
         wz_session_core::peer_tables::lend_peer_pools(arena.arena_mut(), keys, plan.peers().pools)
@@ -260,15 +260,6 @@ pub(in crate::engine) fn lend_session<
             core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>(),
         )
         .map_err(ArenaRefused::Lend)?
-    };
-    // The rows of the groups' members, a span apart from the table of faces, which holds them by
-    // its handle to it: written by nothing until a member takes a row.
-    #[cfg(all(wz_face_spans, feature = "group"))]
-    let members = {
-        let mut lend = wz_session_core::bounded::TableLender::new(arena.arena_mut());
-        let members = FacePeerRows::lent(&mut lend, plan.face_peer_rows());
-        lend.finish().map_err(ArenaRefused::Lend)?;
-        members
     };
     // The rows of the queues of the links over a program's transport, where the plan laid them
     // out: written by nothing until a link takes a row.
@@ -336,11 +327,7 @@ pub(in crate::engine) fn lend_session<
         // Where faces come and go, the table is written where the session keeps it, never in this
         // frame.
         #[cfg(wz_face_spans)]
-        sets.write_face_table(
-            NonNull::new_unchecked(addr_of_mut!((*core).faces)),
-            #[cfg(feature = "group")]
-            members,
-        );
+        sets.write_face_table(NonNull::new_unchecked(addr_of_mut!((*core).faces)));
         addr_of_mut!((*core).app).write(app);
         addr_of_mut!((*core).departed).write(departed);
         addr_of_mut!((*core).decl_watches).write(decl_watches);

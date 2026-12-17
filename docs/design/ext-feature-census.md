@@ -136,7 +136,7 @@ capability (`capability =` of a `[[policy]]` row).
 | `keyexpr-on-links` | — | door ×3: `crates/wz-capi-pico/src/link_reads.rs:491` `zext_keyexpr_get_link_set` | 0 · 0 of 3 · held | branch ×2: `crates/wz-capi-pico/src/link_reads.rs:490` | both | 68 |
 | `matching-links` | — | door ×3: `crates/wz-capi-pico/src/link_reads.rs:446` `zext_publisher_get_matching_links` | 0 · 0 of 2 · held | engine-not wz-capi-coop `filter-links` ×1: `crates/wz-capi-coop/src/tests/link_sets.rs:575` | both | 69 |
 | `link-set-reads` | — | door ×5: `crates/wz-capi-pico/src/link_reads.rs:481` `zext_publisher_get_link_set` | 0 · 0 of 5 · held | branch ×1: `crates/wz-capi-pico/src/link_reads.rs:480` | both | 70 |
-| `entity-link-table` | — | door ×2: `crates/wz-capi-pico/src/advanced.rs:2927` `zext_config_set_entity_links` | 0 · 0 of 1 · held | not ×1: `crates/wz-capi-pico/src/config_policy.rs:2400` | both | 71 |
+| `entity-link-table` | — | door ×2: `crates/wz-capi-pico/src/link_table.rs:304` `zext_config_set_link_sets` | 0 · 0 of 1 · held | not ×1: `crates/wz-capi-pico/src/config_policy.rs:3055` | both | 71 |
 | `token-state` | — | door ×1: `crates/wz-capi-pico/src/token_state.rs:216` `zext_liveliness_token_get_state` | 0 · 0 of 1 · held | none | both | 72 |
 | `key-set-closed` | — | door ×1: `crates/wz-capi-pico/src/key_set.rs:353` `zext_config_set_key_set` | 0 · 0 of 1 · held | branch ×1: `crates/wz-capi-pico/src/session.rs:2351` | both | 73 |
 | `config-policy` | — | door ×5: `crates/wz-capi-pico/src/advanced.rs:3191` `zext_config_set_policy` | 0 · 0 of 2 · held | not ×2: `crates/wz-capi-pico/src/config_policy.rs:3283` | both | 74 |

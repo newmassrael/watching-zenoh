@@ -28,7 +28,7 @@ instructions per get under a z_get of 3,860). Exclusive costs are additive whate
     op_stages.py read --run DIR --op OP --base N --count N [--arms P,W] [--rules FILE] [--tsv FILE]
                       [--detail N] [--unclassified-at-most SHARE] [--thread T|all]
         DIR/<OP>-<ARM>-<N>.callgrind and DIR/<OP>-<ARM>-<N>.op (its done= count) of both counts; prints
-        the stages of each arm with W over P, each stage's largest functions (--detail, 6), and the
+        the stages of each arm with the second over the first, each stage's largest functions (--detail, 6), and the
         unclassified functions of each arm; with --tsv, writes the rows stage, arm, instructions per
         operation to FILE. With --thread, the files a run under callgrind's --separate-threads=yes
         left, DIR/<OP>-<ARM>-<N>.callgrind-<T>: thread T's alone, or every thread's as one (all).
@@ -82,6 +82,9 @@ CALLER = "@caller"
 UNCLASSIFIED = "unclassified"
 STAGE_WORD = re.compile(r"^(@caller|[a-z][a-z0-9-]*)$")
 ARMS = ("P", "W", "*")
+# The arms a run has: zenoh-pico, wz, and B, the wz library of an earlier commit in a pair of counts
+# (pico-compare.sh opcount-pair), which arm W's rules read.
+RUN_ARMS = ("P", "W", "B")
 # How far a cost is handed up a chain of @caller bodies before it is called unclassified: a chain of
 # shared bodies longer than this is a cycle among them.
 CALLER_DEPTH = 32
@@ -93,12 +96,13 @@ class Refused(Exception):
 
 class Profile:
     """One callgrind file: the exclusive Ir of each function (by name, every node of the name merged),
-    the Ir of each call arc (caller name to callee name, inclusive), how many times each function was
-    called (every caller's calls= summed), and the file's total."""
+    the Ir of each call arc (caller name to callee name, inclusive) and its calls, how many times each
+    function was called (every caller's calls= summed), and the file's total."""
 
     def __init__(self) -> None:
         self.exclusive: dict[str, int] = {}
         self.arcs: dict[str, dict[str, int]] = {}
+        self.arc_calls: dict[str, dict[str, int]] = {}
         self.calls: dict[str, int] = {}
         self.total = 0
         self.summary: int | None = None
@@ -169,7 +173,11 @@ def parse_callgrind(text: str, where: str) -> Profile:
                 callee = name
         elif key == "calls":
             if callee is not None:
-                prof.calls[callee] = prof.calls.get(callee, 0) + int(value.split()[0])
+                times = int(value.split()[0])
+                prof.calls[callee] = prof.calls.get(callee, 0) + times
+                if current is not None:
+                    of_caller = prof.arc_calls.setdefault(current, {})
+                    of_caller[callee] = of_caller.get(callee, 0) + times
             call_cost_next = True
     if prof.summary is not None and prof.summary != prof.total:
         raise Refused(f"{where}: its functions' own costs add up to {prof.total}, its summary says {prof.summary}")
@@ -278,6 +286,10 @@ def merged(profiles: list[Profile]) -> Profile:
             into = whole.arcs.setdefault(caller, {})
             for callee, cost in callees.items():
                 into[callee] = into.get(callee, 0) + cost
+        for caller, called in prof.arc_calls.items():
+            times = whole.arc_calls.setdefault(caller, {})
+            for callee, count in called.items():
+                times[callee] = times.get(callee, 0) + count
         for callee, count in prof.calls.items():
             whole.calls[callee] = whole.calls.get(callee, 0) + count
         whole.total += prof.total
@@ -361,7 +373,7 @@ def read_arm(run: pathlib.Path, op: str, arm: str, base: int, count: int,
     thread's files, or of every thread's as one, where thread names it (run_profile)."""
     lo_prof, hi_prof = (run_profile(run, op, arm, n, thread) for n in (base, count))
     ops = operations(run, op, arm, base, count)
-    classify = Classifier(rules, op, arm)
+    classify = Classifier(rules, op, "W" if arm == "B" else arm)
     functions = per_operation(attribute(lo_prof, classify), attribute(hi_prof, classify), ops)
     stages: dict[str, float] = {}
     for name, cost in functions.items():
@@ -380,8 +392,8 @@ def cmd_read(args: argparse.Namespace) -> int:
     if not any(r.op == args.op for r in rules):
         raise Refused(f"{args.rules} has no rule for the operation {args.op}")
     arms = [a for a in args.arms.split(",") if a]
-    if not arms or any(a not in ("P", "W") for a in arms):
-        raise Refused(f"--arms {args.arms} is not a list of P and W")
+    if not arms or any(a not in RUN_ARMS for a in arms):
+        raise Refused(f"--arms {args.arms} is not a list of {', '.join(RUN_ARMS)}")
     run = pathlib.Path(args.run)
     read = {arm: read_arm(run, args.op, arm, args.base, args.count, rules, args.thread) for arm in arms}
     order = stage_order(rules, args.op)
@@ -390,17 +402,17 @@ def cmd_read(args: argparse.Namespace) -> int:
     of_thread = {"": "", "all": "; every thread"}.get(args.thread, f"; thread {args.thread}")
     print(f"  op={args.op} stages, instructions per operation (n={args.count} past n={args.base}; "
           f"rules {pathlib.Path(args.rules).name}{of_thread}):")
-    print("    " + f"{'stage':<14}" + "".join(f"{a:>12}" for a in arms) + ("     W/P" if arms == ["P", "W"] else ""))
+    print("    " + f"{'stage':<14}" + "".join(f"{a:>12}" for a in arms) + (f"{arms[1] + '/' + arms[0]:>8}" if len(arms) == 2 else ""))
     for stage in order:
         row = [read[a][0].get(stage, 0.0) for a in arms]
         if all(abs(v) < 0.05 for v in row):
             continue
-        tail = f"{ratio(row[1], row[0]):>8}" if arms == ["P", "W"] else ""
+        tail = f"{ratio(row[1], row[0]):>8}" if len(arms) == 2 else ""
         print("    " + f"{stage:<14}" + "".join(f"{v:>12.1f}" for v in row) + tail)
     sums = [sum(read[a][0].values()) for a in arms]
     lines = [read[a][2] for a in arms]
     print("    " + f"{'sum':<14}" + "".join(f"{v:>12.1f}" for v in sums)
-          + (f"{ratio(sums[1], sums[0]):>8}" if arms == ["P", "W"] else ""))
+          + (f"{ratio(sums[1], sums[0]):>8}" if len(arms) == 2 else ""))
     print("    " + f"{'line':<14}" + "".join(f"{v:>12.1f}" for v in lines))
     status = 0
     for arm in arms:
@@ -484,8 +496,8 @@ def read_received(stem: pathlib.Path, callback: str) -> tuple[list[tuple[str, in
 
 
 def cmd_received(args: argparse.Namespace) -> int:
-    if args.arm not in ("P", "W"):
-        raise Refused(f"--arm {args.arm} is not P or W")
+    if args.arm not in RUN_ARMS:
+        raise Refused(f"--arm {args.arm} is not {', '.join(RUN_ARMS)}")
     if args.messages <= 0:
         raise Refused(f"--messages {args.messages}: the larger run received no more than the smaller one")
     (lo_rows, lo_recv), (hi_rows, hi_recv) = (read_received(pathlib.Path(stem), args.callback)
@@ -512,8 +524,8 @@ def cmd_received(args: argparse.Namespace) -> int:
 
 
 def cmd_threads(args: argparse.Namespace) -> int:
-    if args.arm not in ("P", "W"):
-        raise Refused(f"--arm {args.arm} is not P or W")
+    if args.arm not in RUN_ARMS:
+        raise Refused(f"--arm {args.arm} is not {', '.join(RUN_ARMS)}")
     ops, rows = read_threads(pathlib.Path(args.run), args.op, args.arm, args.base, args.count, args.turn)
     print(f"  op={args.op} arm={args.arm} role=op by thread (callgrind --separate-threads=yes; n={args.count} "
           f"past n={args.base}, over {ops} operations; turns: calls of {args.turn}):")
@@ -555,8 +567,8 @@ def judge_declarations(lo: int, hi: int, done_lo: int, done_hi: int, per_op: int
 
 
 def cmd_declares(args: argparse.Namespace) -> int:
-    if args.arm not in ("P", "W"):
-        raise Refused(f"--arm {args.arm} is not P or W")
+    if args.arm not in RUN_ARMS:
+        raise Refused(f"--arm {args.arm} is not {', '.join(RUN_ARMS)}")
     if not args.add:
         raise Refused("no --add pattern: the counter names no function")
     run = pathlib.Path(args.run)
@@ -658,6 +670,7 @@ def cmd_selftest() -> int:
     expect("a call's cost is its arc's, not the caller's own", prof.arcs["z_get"]["send_request"], 170)
     expect("an arc named by its number", prof.arcs["send_request"]["memcpy"], 20)
     expect("a function's calls: every caller's calls= summed", prof.calls.get("memcpy"), 3)
+    expect("an arc's calls are its caller's alone", prof.arc_calls["send_request"]["memcpy"], 2)
     refused("a summary its functions do not add up to",
             lambda: parse_callgrind(callgrind_text(10, 100, 50, 30, 20, 40, 60, 5).replace("summary: 315", "summary: 316"), "s"))
     refused("a function named by a number never defined", lambda: parse_callgrind(
@@ -716,6 +729,15 @@ def cmd_selftest() -> int:
         expect("the tsv's row of W's entry", "entry\tW\t3.0" in rows, True)
         args.unclassified_at_most = 0.5
         expect("under the limit exits 0", cmd_read(args), 0)
+        for n in (200, 300):
+            for end in ("callgrind", "op"):
+                (run / f"get-B-{n}.{end}").write_text((run / f"get-W-{n}.{end}").read_text())
+        expect("arm B of a pair is read by arm W's rules", read_arm(run, "get", "B", 200, 300, rules)[0], stages)
+        args.arms = "B,W"
+        expect("and beside it", cmd_read(args), 0)
+        args.arms = "B,X"
+        refused("an arm no run has", lambda: cmd_read(args))
+        args.arms = "P,W"
         args.op = "put"
         refused("an operation the rules do not name", lambda: cmd_read(args))
         args.op = "get"

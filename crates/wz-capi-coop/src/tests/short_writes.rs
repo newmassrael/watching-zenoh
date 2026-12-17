@@ -34,9 +34,7 @@ use std::net::{IpAddr, Ipv4Addr};
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{BatchStep, SessionDrive, WireKey};
-#[cfg(all(feature = "listen", feature = "connectivity"))]
-use wz_capi_port::{EntityOrder, SubscriberSink};
+use wz_capi_port::{BatchStep, EntityOrder, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limits::SessionLimits;
 #[cfg(all(feature = "listen", feature = "connectivity"))]
@@ -46,7 +44,6 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
-#[cfg(all(feature = "listen", feature = "connectivity"))]
 use wz_session_core::sink::SampleRef;
 use wz_session_core::tx_deadline::PushDeadline;
 use wz_session_core::tx_ring::RING_RECORDS;
@@ -324,6 +321,184 @@ fn assert_the_waits(sim: &Sim, puts: &Cut, cut: usize) {
         "(cut {cut}) the blocking put took {} us of the clock, not what its peer took to read again",
         puts.last_took_us
     );
+}
+
+/// What a row of [`a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put`]
+/// declares, or retracts, behind the cut put: each kind of entity the build declares to its peers.
+#[derive(Clone, Copy, Debug)]
+enum Told {
+    Subscriber,
+    #[cfg(feature = "queryable")]
+    Queryable,
+    #[cfg(feature = "liveliness")]
+    Token,
+}
+
+impl Told {
+    /// Every kind the build declares.
+    const ALL: &'static [Self] = &[
+        Self::Subscriber,
+        #[cfg(feature = "queryable")]
+        Self::Queryable,
+        #[cfg(feature = "liveliness")]
+        Self::Token,
+    ];
+
+    /// The order of an entity of this kind, its callback answering nothing.
+    fn order(self) -> EntityOrder {
+        match self {
+            Self::Subscriber => EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+            #[cfg(feature = "queryable")]
+            Self::Queryable => EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(|_query, _row, _queryable| {}),
+            ),
+            #[cfg(feature = "liveliness")]
+            Self::Token => EntityOrder::token(),
+        }
+    }
+
+    /// The name the stand-in gives this kind's declaration, or its retraction where `retracted`
+    /// (`tests::entity_change`).
+    fn named(self, retracted: bool) -> &'static str {
+        match (self, retracted) {
+            (Self::Subscriber, false) => "subscriber",
+            (Self::Subscriber, true) => "undeclare-subscriber",
+            #[cfg(feature = "queryable")]
+            (Self::Queryable, false) => "queryable",
+            #[cfg(feature = "queryable")]
+            (Self::Queryable, true) => "undeclare-queryable",
+            #[cfg(feature = "liveliness")]
+            (Self::Token, false) => "token",
+            #[cfg(feature = "liveliness")]
+            (Self::Token, true) => "undeclare-token",
+        }
+    }
+}
+
+/// How many samples `peer` had heard when each declaration or retraction named `named` reached
+/// it, in the order they reached it.
+fn told_behind(peer: &StandIn, named: &str) -> Vec<usize> {
+    peer.seen(|seen| {
+        seen.entity_changes
+            .iter()
+            .filter(|(kind, _)| *kind == named)
+            .map(|(_, heard)| *heard)
+            .collect()
+    })
+}
+
+/// A declaration or a retraction of each kind of entity the build tells its peers (a subscriber, a
+/// queryable, a token), made while the stream holds part of a put's frame, is answered at once and
+/// waits for nothing, and its peer reads the put whole and then the declaration, once, when the
+/// stream takes bytes again; both sessions stand. The call waits for the room where the session
+/// keeps nothing of what its peers were told (`wz_told_at_once`), the link's ring having no place
+/// for what it owes. An Interest is not a row: its peer answers it, and it is not owed as these
+/// are. CONTROLS: an entity retracted was told on a link with room; the cut took part of a frame
+/// longer than it; and the peer of a call that did not wait had heard neither the put nor the
+/// declaration before the room came back. Turned red by a declaration written into the rest of
+/// the frame, read ahead of the put or lost for want of room (`Replays::tell_owed`,
+/// `StreamFlow::tx_offer`), by a call that waits for room where its declaration can be owed, or
+/// by one that ends the link it finds full.
+#[test]
+fn a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put() {
+    each_seed(|seed| {
+        for &kind in Told::ALL {
+            for retracted in [false, true] {
+                for cut in CUTS {
+                    let row = format!("({kind:?}, retracted {retracted}, cut {cut})");
+                    let sim = Sim::new(seed);
+                    let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+                    let publisher = publisher(&sim);
+                    sim.rest(&publisher);
+                    let declare = || {
+                        publisher
+                            .declare_entity_on_wire(KEY, WireKey::literal(), None, kind.order())
+                            .expect("a session with ids left declares")
+                            .id
+                    };
+                    let standing = retracted.then(|| {
+                        let entity = declare();
+                        sim.rest(&publisher);
+                        assert_eq!(
+                            told_behind(&peer, kind.named(false)).len(),
+                            1,
+                            "CONTROL {row}: the peer is told the entity on a link with room"
+                        );
+                        entity
+                    });
+                    sim.cut_the_next_write(STAND_IN_AT, cut);
+                    let torn = payload(4, 0, PAYLOAD);
+                    publisher
+                        .publish_on_wire_all(
+                            KEY,
+                            &WireKey::literal(),
+                            &torn,
+                            &put(CongestionControl::Block),
+                        )
+                        .expect("a blocking put whose frame the stream took in part is sent");
+                    let reads_again = sim.clock().now_us()
+                        + if cfg!(wz_told_at_once) {
+                            READS_AGAIN_US
+                        } else {
+                            0
+                        };
+                    if cfg!(wz_told_at_once) {
+                        sim.room_again_at(STAND_IN_AT, reads_again);
+                    }
+                    match standing {
+                        Some(entity) => assert!(
+                            matches!(
+                                publisher.undeclare_entity(entity),
+                                wz_capi_port::Retraction::Retracted
+                            ),
+                            "{row} the retraction ends the entity"
+                        ),
+                        None => {
+                            declare();
+                        }
+                    }
+                    assert_eq!(
+                        sim.clock().now_us(),
+                        reads_again,
+                        "{row} when the call returned"
+                    );
+                    assert_one_write_cut(&sim, cut);
+                    let named = kind.named(retracted);
+                    if !cfg!(wz_told_at_once) {
+                        assert_heard(&heard(&peer), &[], "CONTROL: the stream holds the put");
+                        assert!(
+                            told_behind(&peer, named).is_empty(),
+                            "CONTROL {row}: the stream holds the declaration"
+                        );
+                    }
+                    sim.give_room(STAND_IN_AT);
+                    sim.rest(&publisher);
+                    assert_heard(
+                        &heard(&peer),
+                        std::slice::from_ref(&torn),
+                        "the peer hears the put whole",
+                    );
+                    assert_eq!(
+                        told_behind(&peer, named),
+                        [1],
+                        "{row} the peer is told it once, behind the put"
+                    );
+                    assert!(!peer.ended(), "{row} the peer's session ended");
+                    assert!(
+                        !SessionDrive::is_closed(&*publisher),
+                        "{row} the publisher's session closed"
+                    );
+                    assert_eq!(publisher.faces_up(), 1, "{row} the link is down");
+                }
+            }
+        }
+    });
 }
 
 /// A peer's frame the stream takes in part, wherever the write is cut (inside the batch's length,

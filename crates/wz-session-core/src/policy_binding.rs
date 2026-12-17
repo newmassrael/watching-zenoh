@@ -11,9 +11,11 @@
 //! A value the build does not name is allowed on a target with an operating system in a build
 //! where something selects a policy after it (the `policy-selection` feature), and otherwise only
 //! when it is the build's default (`WZ_POLICY_DOMAINS`, `full` or `defaults`, forces either
-//! rule; [`Domain::from_stated`]). The build's default
-//! (`WZ_POLICY_<NAME>`) is always inside the domain; a build whose domain leaves it out does not
-//! compile. The open (or, for a policy bound `live`, a running session) then selects one value
+//! rule; [`Domain::from_stated`]). The value `package`, the answer of the package's crate a build
+//! links, is allowed only where the build asks for it ([`Domain::only_if_asked`]), and a build that
+//! allows it and links no crate that answers does not compile ([`package_answers`]). The build's
+//! default (`WZ_POLICY_<NAME>`) is always inside the domain; a build whose domain leaves it out does
+//! not compile. The open (or, for a policy bound `live`, a running session) then selects one value
 //! inside the domain with [`Bound::select`].
 //!
 //! A policy whose domain is one value is a constant of the build: [`Bound::get`] returns it
@@ -385,6 +387,23 @@ impl<T: PolicyValue> Domain<T> {
         }
     }
 
+    /// This domain without the value at `index` where the build neither asks for it (`stated`, its
+    /// `WZ_POLICY_<NAME>_ALLOWS_<VALUE>`) nor has it as its default, at `default_index`: the rule of
+    /// the value `package`, whatever the target and whatever `WZ_POLICY_DOMAINS` states, since a
+    /// build that links no package's crate has no answer for a session to take.
+    pub const fn only_if_asked(
+        self,
+        stated: Option<&str>,
+        index: usize,
+        default_index: usize,
+    ) -> Self {
+        if stated.is_none() && index != default_index && index < MAX_VALUES {
+            Self::with_bits(self.bits & !(1u32 << index))
+        } else {
+            self
+        }
+    }
+
     const fn with_bits(bits: u32) -> Self {
         Self {
             bits,
@@ -493,12 +512,24 @@ pub const fn default_is_allowed<P: PolicyValue>(default_index: usize) -> bool {
     P::DOMAIN.contains_index(default_index)
 }
 
+/// Whether a build's domain of `P` holds the value `package`, at `package_index` of
+/// [`PolicyValue::ALL`], only where the package's crate the build links states the item the value
+/// stands for (`stated`). The generated module asserts it in a constant of each policy with that
+/// value, so no session is offered an answer the build does not have.
+#[doc(hidden)]
+pub const fn package_answers<P: PolicyValue>(package_index: usize, stated: bool) -> bool {
+    stated || !P::DOMAIN.contains_index(package_index)
+}
+
 /// A policy's value, selected inside the build's domain, kept in `HELD` slots: none where the
 /// domain is one value ([`PolicyValue::HELD`]), so a policy the build fixes costs its holder no
 /// byte, and one otherwise. The generated `SessionPolicy` names `HELD` per concrete policy, which
 /// is how a stable compiler lets the storage depend on the domain: a const generic argument may
 /// be any constant expression that names no generic parameter.
+// Transparent, so a field of the snapshot that holds one value holds it at its own first byte,
+// where a policy's row reads and writes it ([`HeldAt`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
 pub struct Bound<P: PolicyValue, const HELD: usize> {
     value: [P; HELD],
 }
@@ -877,22 +908,148 @@ impl FieldAt {
         }
     }
 
-    /// Selects the value at `index` of the policy's values in `policy` ([`select_at`]).
+    /// Selects the value at `index` of the policy's values in `policy`, which the caller found
+    /// inside the build's domain ([`PolicyEntry::allows`]).
     fn select(self, policy: &mut SessionPolicy, index: usize) -> bool {
         match self {
-            Self::Snapshot(field) => field.select(policy, index),
+            Self::Snapshot(field) => {
+                field.held_at().write(policy, index);
+                true
+            }
             #[cfg(test)]
             Self::Fixture { select, .. } => select(policy, index),
         }
     }
 
-    /// The place among the policy's values of the one `policy` holds ([`held_at`]).
+    /// The place among the policy's values of the one `policy` holds.
     fn held(self, policy: &SessionPolicy) -> usize {
         match self {
-            Self::Snapshot(field) => field.held(policy),
+            Self::Snapshot(field) => field.held_at().read(policy),
             #[cfg(test)]
             Self::Fixture { held, .. } => held(policy),
         }
+    }
+}
+
+/// Where the generated [`SessionPolicy`] holds one policy's value, which a reader that names the
+/// policy by its id reads and selects through: the byte of its field, none where the build's
+/// domain is one value, and the byte each value is held as, read from the policy's own values when
+/// the build is compiled. A row of numbers a policy, so a policy the build adds adds data to the
+/// one reader and writer of them all rather than code of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HeldAt {
+    /// The byte of the snapshot the field lies at, or [`Self::NOT_HELD`].
+    at: u16,
+    /// The place of the build's default among the values, which a field of no byte reads as.
+    default: u8,
+    /// The byte of each value, two bits a value in the order of [`PolicyValue::ALL`]; zero where
+    /// each value is held as its place.
+    codes: u8,
+}
+
+impl HeldAt {
+    /// The `at` of a policy whose field holds no byte.
+    const NOT_HELD: u16 = u16::MAX;
+
+    /// The row of a place past the generated table, which no field's place reaches: a field of no
+    /// byte, read as the first value.
+    pub(crate) const NONE: Self = Self {
+        at: Self::NOT_HELD,
+        default: 0,
+        codes: 0,
+    };
+
+    /// The row of `P`, whose field lies at the byte `at` of the snapshot. A policy whose values
+    /// are not each one byte, or whose bytes are neither their places nor at most four values of
+    /// two bits, fails to compile, as does a field past what a row counts.
+    pub(crate) const fn of<P: PolicyValue>(at: usize) -> Self {
+        assert!(
+            core::mem::size_of::<P>() == 1,
+            "a policy's value is not one byte"
+        );
+        // Whether each value is held as its place, and the bytes as two bits a value.
+        let mut placed = true;
+        let mut coded = true;
+        let mut codes: u8 = 0;
+        let mut place: u32 = 0;
+        let mut rest = P::ALL;
+        while let [value, tail @ ..] = rest {
+            // SAFETY: `value` is a live value of `P`, which is one byte (asserted above), so its
+            // byte is initialized and is the byte a field of `P` holds it as.
+            let byte = unsafe { *core::ptr::from_ref(value).cast::<u8>() };
+            placed = placed && byte as u32 == place;
+            match byte.checked_shl(place.saturating_mul(2)) {
+                Some(code) if byte <= 0b11 && place < 4 => codes |= code,
+                _ => coded = false,
+            }
+            place = place.saturating_add(1);
+            rest = tail;
+        }
+        assert!(
+            placed || coded,
+            "a policy's values are held as bytes a row cannot name"
+        );
+        let held = P::HELD != 0;
+        assert!(
+            !held || at < Self::NOT_HELD as usize,
+            "a policy's field lies past what a row counts"
+        );
+        Self {
+            at: if held { at as u16 } else { Self::NOT_HELD },
+            default: P::DOMAIN.bits.trailing_zeros() as u8,
+            codes: if placed { 0 } else { codes },
+        }
+    }
+
+    /// The byte the value at `place` is held as.
+    fn byte_of(self, place: usize) -> u8 {
+        if self.codes == 0 {
+            return place as u8;
+        }
+        let shift = (place as u32).saturating_mul(2);
+        self.codes.checked_shr(shift).unwrap_or(0) & 0b11
+    }
+
+    /// Writes the value at `place` of the policy's values into its field of `policy`: nothing
+    /// where the field holds no byte. The caller found `place` inside the build's domain.
+    fn write(self, policy: &mut SessionPolicy, place: usize) {
+        if self.at == Self::NOT_HELD {
+            return;
+        }
+        let byte = self.byte_of(place);
+        // SAFETY: `at` is where `SessionPolicy` lays out the policy's field (the generated
+        // `SnapshotField::held_at` takes it from `core::mem::offset_of!`), a `Bound` of one value,
+        // which holds the value at its first byte (`repr(transparent)` over `[P; 1]`), and
+        // `byte` is the byte `P` holds the value at `place` as, read from that value itself in
+        // `Self::of`, so the field holds a value of `P` after the write.
+        unsafe {
+            core::ptr::from_mut(policy)
+                .cast::<u8>()
+                .add(usize::from(self.at))
+                .write(byte);
+        }
+    }
+
+    /// The place among the policy's values of the one its field of `policy` holds: the build's
+    /// default where the field holds no byte.
+    fn read(self, policy: &SessionPolicy) -> usize {
+        if self.at == Self::NOT_HELD {
+            return usize::from(self.default);
+        }
+        // SAFETY: as in `Self::write`, `at` is the first byte of the policy's field, a value of
+        // `P`, which is one initialized byte.
+        let byte = unsafe {
+            core::ptr::from_ref(policy)
+                .cast::<u8>()
+                .add(usize::from(self.at))
+                .read()
+        };
+        if self.codes == 0 {
+            return usize::from(byte);
+        }
+        (0..4)
+            .find(|&place| self.byte_of(place) == byte)
+            .unwrap_or(usize::from(self.default))
     }
 }
 
@@ -992,7 +1149,7 @@ impl PolicyEntry {
         let Some(index) = self.values().position(value) else {
             return Err(SelectError::NoSuchValue);
         };
-        if self.field.select(policy, index) {
+        if self.allows(index) && self.field.select(policy, index) {
             Ok(())
         } else {
             Err(SelectError::OutsideDomain(self.domain()))
@@ -1008,9 +1165,24 @@ impl PolicyEntry {
     }
 }
 
-/// The selection behind [`PolicyEntry::select`]: the value at `index` of [`PolicyValue::ALL`],
-/// through [`PolicyField::select_in`]; false where the build's domain refuses it or `index` is
-/// past the last value.
+/// The row ([`HeldAt`]) of the policy `$policy`, whose field of the snapshot is `$field`, made when
+/// the build is compiled: what the generated `SnapshotField::held_at` answers for each field.
+macro_rules! field_held {
+    ($policy:ty, $field:ident) => {
+        const {
+            $crate::policy_binding::HeldAt::of::<$policy>(::core::mem::offset_of!(
+                SessionPolicy,
+                $field
+            ))
+        }
+    };
+}
+pub(crate) use field_held;
+
+/// The selection of a test's policy ([`FieldAt::fixture`]): the value at `index` of
+/// [`PolicyValue::ALL`], through [`PolicyField::select_in`]; false where the build's domain
+/// refuses it or `index` is past the last value.
+#[cfg(test)]
 pub(crate) fn select_at<P: PolicyField>(policy: &mut SessionPolicy, index: usize) -> bool {
     match P::ALL.get(index) {
         Some(&value) => P::select_in(policy, value).is_ok(),
@@ -1018,7 +1190,8 @@ pub(crate) fn select_at<P: PolicyField>(policy: &mut SessionPolicy, index: usize
     }
 }
 
-/// The position in [`PolicyValue::ALL`] of the value `policy` holds of `P`.
+/// The position in [`PolicyValue::ALL`] of the value `policy` holds of `P`, for a test's policy.
+#[cfg(test)]
 pub(crate) fn held_at<P: PolicyField>(policy: &SessionPolicy) -> usize {
     P::held_in(policy).index()
 }
@@ -1112,6 +1285,34 @@ mod tests {
         assert!(none.is_empty());
         assert!(!none.is_singleton());
         assert_eq!(none.only(), None);
+    }
+
+    /// A value allowed only where it is asked for: left out where the build states nothing of it,
+    /// kept where the build allows it or runs it by default, and every other value as it was. Turned
+    /// red by a package's value that an unstated allowance lets in, or by one an `on` does not keep.
+    #[test]
+    fn a_value_allowed_only_when_asked_for_is_left_out_unstated() {
+        const HIGH: usize = Mode::High as usize;
+        let full = Domain::<Mode>::full();
+        let unasked = full.only_if_asked(None, HIGH, Mode::Low as usize);
+        assert_eq!(unasked, Domain::from_allowed(&[true, true, false]));
+        assert_eq!(full.only_if_asked(Some("on"), HIGH, 0), full);
+        assert_eq!(full.only_if_asked(None, HIGH, HIGH), full, "the default");
+        assert_eq!(full.only_if_asked(None, MAX_VALUES, 0), full);
+        // An allowance `off` was already left out of the domain it is handed.
+        let off = Domain::<Mode>::from_stated(&[None, None, Some("off")], 0, false);
+        assert_eq!(off.only_if_asked(Some("off"), HIGH, 0), off);
+        assert!(!off.contains(Mode::High));
+    }
+
+    /// A build that allows the package's value and links no crate that states its item is refused;
+    /// one that leaves the value out needs no such crate.
+    #[test]
+    fn a_domain_with_the_packages_value_needs_a_package_that_answers() {
+        // `Mode`'s domain holds `High` and not `Mid`.
+        assert!(!package_answers::<Mode>(Mode::High as usize, false));
+        assert!(package_answers::<Mode>(Mode::High as usize, true));
+        assert!(package_answers::<Mode>(Mode::Mid as usize, false));
     }
 
     #[test]
@@ -1407,6 +1608,133 @@ mod tests {
                 values.get(held).unwrap()
             });
         }
+    }
+
+    /// The row of a policy holds each value as the byte the value is: its place where the two
+    /// agree, the byte read from the value where they do not, as the wire codes of a coded policy;
+    /// a field of no byte reads as the place of the build's default. Turned red by a row that
+    /// writes a value's place where its byte differs, or reads a field of no byte.
+    #[test]
+    fn a_row_holds_each_value_as_the_byte_it_is() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u8)]
+        enum Coded {
+            Wide = 2,
+            Narrow = 0,
+            Mid = 1,
+            Widest = 3,
+        }
+
+        impl PolicyValue for Coded {
+            const POLICY: &'static str = "test-coded";
+            const ALL: &'static [Self] = &[Self::Wide, Self::Narrow, Self::Mid, Self::Widest];
+            const IDS: &'static [&'static str] = &["wide", "narrow", "mid", "widest"];
+            const NAMES: &'static str = "test-coded\0wide\0narrow\0mid\0widest";
+            const DOMAIN: Domain<Self> = Domain::from_allowed(&[true, true, true, true]);
+            const DEFAULT: Self = Self::Wide;
+            const SCOPE: Scope = Scope::Session;
+            const BINDING: Binding = Binding::Open;
+            const MUTABILITY: Mutability = Mutability::Fixed;
+            const WIRE: Wire = Wire::None;
+            const BOUNDARY: Option<&'static str> = None;
+
+            fn index(self) -> usize {
+                match self {
+                    Self::Wide => 0,
+                    Self::Narrow => 1,
+                    Self::Mid => 2,
+                    Self::Widest => 3,
+                }
+            }
+        }
+
+        let coded = HeldAt::of::<Coded>(3);
+        assert_eq!(coded.at, 3);
+        assert_eq!([0, 1, 2, 3].map(|place| coded.byte_of(place)), [2, 0, 1, 3]);
+        let placed = HeldAt::of::<Mode>(5);
+        assert_eq!((placed.at, placed.codes), (5, 0));
+        assert_eq!([0, 1, 2].map(|place| placed.byte_of(place)), [0, 1, 2]);
+        let pinned = HeldAt::of::<Pinned>(7);
+        assert_eq!(pinned.at, HeldAt::NOT_HELD);
+        assert_eq!(
+            pinned.read(&SessionPolicy::defaults()),
+            1,
+            "its default, `on`"
+        );
+    }
+
+    /// Every row of the build's table selects, through its numbers alone, each value its domain
+    /// allows and reads it back, leaving every other policy as it was, and refuses each value its
+    /// domain leaves out with the snapshot unchanged. Turned red by a row whose byte is another
+    /// field's, whose codes name another value, or a select that writes outside the domain.
+    #[test]
+    fn every_row_selects_and_reads_back_each_value_of_its_domain() {
+        let rows = &crate::policy::POLICIES;
+        for entry in rows.iter() {
+            let values = entry.values();
+            for (place, value) in values.iter().enumerate() {
+                let mut policy = SessionPolicy::defaults();
+                let before = policy;
+                if entry.allows(place) {
+                    assert_eq!(entry.select(&mut policy, value), Ok(()), "{}", entry.id());
+                    assert_eq!(entry.value_in(&policy), value, "{}", entry.id());
+                    for other in rows.iter().filter(|other| other.id() != entry.id()) {
+                        assert_eq!(
+                            other.value_in(&policy),
+                            other.value_in(&before),
+                            "{} moved {}",
+                            entry.id(),
+                            other.id()
+                        );
+                    }
+                } else {
+                    assert!(entry.select(&mut policy, value).is_err(), "{}", entry.id());
+                    assert_eq!(policy, before, "{}", entry.id());
+                }
+            }
+        }
+    }
+
+    /// Each field of the snapshot reads the row its own policy makes, at its place in the table:
+    /// a row holds a byte exactly where its policy's domain is wider than one value, at a byte no
+    /// other row names, and reads a field of no byte as the place of its policy's default; a value
+    /// selected through a policy's row is the one its field holds, read through its type. Turned
+    /// red by a table whose rows lie in another order than the fields.
+    #[test]
+    fn each_field_reads_the_row_its_own_policy_makes() {
+        fn reads_through_its_type<P: PolicyField>() {
+            let entry = PolicyEntry::of::<P>();
+            for place in 0..P::ALL.len() {
+                let mut policy = SessionPolicy::defaults();
+                if entry.allows(place) {
+                    let id = entry.values().get(place).unwrap();
+                    assert_eq!(entry.select(&mut policy, id), Ok(()), "{id}");
+                    assert_eq!(P::held_in(&policy).index(), place, "{id}");
+                }
+            }
+        }
+
+        let mut bytes = std::vec::Vec::new();
+        for entry in crate::policy::POLICIES.iter() {
+            let FieldAt::Snapshot(field) = entry.field else {
+                panic!("{} is not a field of the snapshot", entry.id());
+            };
+            let row = field.held_at();
+            let singleton = entry.domain.count_ones() == 1;
+            assert_eq!(row.at == HeldAt::NOT_HELD, singleton, "{}", entry.id());
+            assert_eq!(
+                u32::from(row.default),
+                entry.domain.trailing_zeros(),
+                "{}",
+                entry.id()
+            );
+            if !singleton {
+                assert!(!bytes.contains(&row.at), "{}", entry.id());
+                bytes.push(row.at);
+            }
+        }
+        reads_through_its_type::<crate::policy::SubscriberOverload>();
+        reads_through_its_type::<crate::policy::LeaseExpiry>();
     }
 
     /// The names a row was made from are its value type's, value for value.

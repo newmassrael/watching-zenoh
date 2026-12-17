@@ -1,0 +1,10 @@
+title = "a group's look, step, telling and replies the Group arm of S1R-4's row turn"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [2300, 3600]
+measured = ["pico-api-coop-nostd=-621"]
+after = ["GK3"]
+deletes = ["lend_group", "GroupPlaces", "RowReplies", "GroupReplies"]

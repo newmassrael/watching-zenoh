@@ -1,0 +1,8 @@
+title = "a get's legs owed whole in the issue's first hold"
+design = "docs/size/steps/get-one-life.md"
+section = "7"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [3500, 6000]
+measured = ["pico-api-coop-nostd=-185"]

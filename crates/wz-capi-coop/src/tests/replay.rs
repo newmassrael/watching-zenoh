@@ -550,9 +550,16 @@ fn a_put_reaches_a_new_link_only_after_the_declaration_it_names() {
         [],
         "the put named a declaration the link was not told yet"
     );
+    // A session that keeps nothing of what its peers were told waits for no declaration: it names
+    // the key whole.
+    let named = if cfg!(wz_told_at_once) {
+        (0, Some(owing.key.to_owned()))
+    } else {
+        (owing.id, None)
+    };
     assert_eq!(
         owing.router.seen(|seen| seen.push_keys.clone()),
-        [(owing.id, None)],
+        [named],
         "the put names the declaration once the link holds it"
     );
     owing.close();
@@ -648,7 +655,8 @@ fn a_put_by_each_way_of_its_own_reaches_a_new_link_only_after_the_declaration_it
 /// put can name one, so no put of pico's waits for one, and a link that cannot take the put now is
 /// one the put is not taken on, as a droppable put is dropped on a link with no room. The caller
 /// is answered at once, well inside the interval before the replay's next turn, and the router
-/// receives no Push. CONTROL: the declaration was owed when the put was made. Turned red by a
+/// receives no Push. Where the session keeps nothing of what its peers were told the link can take
+/// it, its key named whole, and the router receives it. CONTROL: the declaration was owed when the put was made. Turned red by a
 /// droppable put that waits for the declaration as a blocking one does (`Session::legs_unheld`,
 /// `Session::alone_names`), which a replay paced over seconds would hold for each of its turns.
 #[cfg(feature = "push")]
@@ -676,10 +684,15 @@ fn a_droppable_put_is_not_taken_on_a_new_link_that_does_not_hold_its_declaration
         "the put waited {took:?} for a declaration it does not wait for"
     );
     step_for(&owing.engine, Duration::from_millis(100));
+    let sent = if cfg!(wz_told_at_once) {
+        vec![(0, Some(owing.key.to_owned()))]
+    } else {
+        vec![]
+    };
     assert_eq!(
-        owing.router.seen(|seen| seen.pushes),
-        0,
-        "the link was sent nothing"
+        owing.router.seen(|seen| seen.push_keys.clone()),
+        sent,
+        "what the link was sent"
     );
     assert_eq!(
         owing.undeclared(),
@@ -905,17 +918,21 @@ fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
     SessionDrive::close(&*engine);
 }
 
-/// No Final goes to a face the peer hat does not push to, nor from a session whose rule tells no
-/// link one, nor over a zenoh-pico peer's first transport, which zenoh-pico opens with no push: a
-/// client meeting a peer, a peer meeting a router, a peer whose rule tells no link and a pico peer
-/// over the link it dialled with no port listening are each told the subscriber alone. The
-/// CONTROL is the peer meeting a peer under zenoh's rule, told the Final beside it. Turned red by
-/// a Final sent without reading the rule (`config.initial_final` in `start_link_replay`),
-/// the roles (`meets_remote_as_peer_hat`) or the place.
+/// No Final goes to a face the session's rules leave out: not from a client, which pushes to
+/// none, nor to a router under zenoh's `initial-push-remote`, nor from a session whose rule tells
+/// no link one, nor over a zenoh-pico peer's first transport, which zenoh-pico opens with no push:
+/// a client meeting a peer under zenoh-pico's value, a peer meeting a router under zenoh's, a peer
+/// whose rule tells no link and a pico peer over the link it dialled with no port listening are
+/// each told the subscriber alone. A peer meeting a router under zenoh-pico's value is told the
+/// Final, as zenoh-pico pushes to every peer link it adds whatever the remote's role. The CONTROL
+/// is the peer meeting a peer under zenoh's rule, told the Final beside it. Turned red by a Final
+/// sent without reading the rule (`config.initial_final` in `start_link_replay`), the roles
+/// (`meets_remote_as_peer_hat`), the session's `initial-push-remote` or the place.
 #[cfg(wz_initial_final)]
 #[test]
 fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off() {
     use crate::InitialFinal;
+    use wz_session_core::policy::InitialPushRemote::{self, AnyRole, NorthBoundPeer};
     use wz_session_core::wire_dialect::WireDialect;
     let cases = [
         (
@@ -924,13 +941,15 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
             WhatAmI::Peer,
             InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
+            AnyRole,
         ),
         (
-            "a peer meeting a router",
+            "a peer meeting a router under zenoh's value",
             WhatAmI::Peer,
             WhatAmI::Router,
             InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
+            NorthBoundPeer,
         ),
         (
             "a peer whose rule tells no link",
@@ -938,6 +957,7 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
             WhatAmI::Peer,
             InitialFinal::NO_LINK,
             WireDialect::Zenoh,
+            AnyRole,
         ),
         (
             "a pico peer over its first transport",
@@ -945,6 +965,15 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
             WhatAmI::Peer,
             InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
             WireDialect::Pico,
+            AnyRole,
+        ),
+        (
+            "a peer meeting a router under zenoh-pico's value",
+            WhatAmI::Peer,
+            WhatAmI::Router,
+            InitialFinal::EVERY_PEER_LINK,
+            WireDialect::Pico,
+            AnyRole,
         ),
         (
             "CONTROL: a peer meeting a peer",
@@ -952,28 +981,33 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
             WhatAmI::Peer,
             InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
+            NorthBoundPeer,
         ),
     ];
-    for (what, role, remote, rule, dialect) in cases {
+    for (what, role, remote, rule, dialect, push) in cases {
         let router = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
-        let engine = open_with(
-            CoopConfig {
-                whatami: role,
-                initial_final: rule,
-                ..config(&router)
-            }
-            .spoken_in(dialect),
-        );
+        let opening = CoopConfig {
+            whatami: role,
+            initial_final: rule,
+            ..config(&router)
+        }
+        .spoken_in(dialect);
+        let mut policy = crate::engine::resolve_policy(&opening);
+        policy
+            .select_initial_push_remote(push)
+            .expect("policy-selection keeps every value in the test build's domain");
+        let engine = super::open_with_policy(opening, policy);
         subscribe(&engine, "i/1");
         until(&engine, "the subscriber", || told(&router) >= 1);
         step_for(&engine, Duration::from_millis(100));
         let owed = role == WhatAmI::Peer
-            && remote == WhatAmI::Peer
-            && rule == InitialFinal::EVERY_PEER_LINK;
+            && rule == InitialFinal::EVERY_PEER_LINK
+            && (remote == WhatAmI::Peer || push == InitialPushRemote::AnyRole);
         assert_eq!(
             initial_finals(&router).len(),
             usize::from(owed),
-            "{what}: a Final only where both ends are peers and the switch is on"
+            "{what}: a Final only where the rule tells the link one and the session pushes to \
+             its remote"
         );
         assert_eq!(
             told(&router),
@@ -1014,7 +1048,9 @@ fn a_build_that_answers_no_interest_sends_no_initial_final() {
 /// the Final of the initial interest once, after the declaration its replay owed it, and a
 /// declaration it makes later is followed by no second Final: what a zenoh peer that dials a
 /// listener waits for before its open returns. A client that dials it is told the declarations
-/// and no Final. The CONTROL is the peer. The dialler is a stand-in that dials the listener over a
+/// and no Final under zenoh's `initial-push-remote`, and the Final as well under zenoh-pico's,
+/// as zenoh-pico pushes to each peer link it accepts whatever the remote's role. The CONTROL is
+/// the peer. The dialler is a stand-in that dials the listener over a
 /// stream of the simulated world, and the listener is handed to the world, so each wait is for
 /// the turn that brings what it waits for and each absence is read once the world rests, under
 /// each seed. A zenoh-pico peer's face taken off its port is told the Final as zenoh's is, as
@@ -1027,6 +1063,7 @@ fn a_build_that_answers_no_interest_sends_no_initial_final() {
 fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
     use crate::InitialFinal;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_session_core::policy::{InitialPushRemote, SessionPolicy};
     use wz_session_core::wire_dialect::WireDialect;
 
     use super::sim::{each_seed, Sim, SESSION_HOST};
@@ -1043,34 +1080,53 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
             WhatAmI::Client,
             InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
+            InitialPushRemote::NorthBoundPeer,
+        ),
+        (
+            "a client that dials a pico listener",
+            WhatAmI::Client,
+            InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
+            WireDialect::Pico,
+            InitialPushRemote::AnyRole,
         ),
         (
             "a peer that dials a pico listener",
             WhatAmI::Peer,
             InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
             WireDialect::Pico,
+            InitialPushRemote::AnyRole,
         ),
         (
             "CONTROL: a peer that dials the listener",
             WhatAmI::Peer,
             InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
+            InitialPushRemote::NorthBoundPeer,
         ),
     ];
     each_seed(|seed| {
-        for (what, remote, rule, dialect) in cases {
+        for (what, remote, rule, dialect, push) in cases {
             let sim = Sim::new(seed);
-            let listener = sim.open_handed(
-                SESSION_HOST,
-                CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa4),
-                    listen: vec![format!("tcp/{LISTENER_AT}")],
-                    initial_final: rule,
-                    reply_keys: Default::default(),
-                    ..client_config()
-                }
-                .spoken_in(dialect),
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_initial_push_remote(push)
+                .expect("policy-selection keeps every value in the test build's domain");
+            let listener = sim.hand(
+                sim.open_ip_keyed(
+                    SESSION_HOST,
+                    CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa4),
+                        listen: vec![format!("tcp/{LISTENER_AT}")],
+                        initial_final: rule,
+                        reply_keys: Default::default(),
+                        ..client_config()
+                    }
+                    .spoken_in(dialect),
+                    policy,
+                    crate::OpenKeyIds::none(),
+                )
+                .expect("the listener opens"),
             );
             subscribe(&*listener, "j/1");
             let dialler = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, ROUTER_ZID, remote);
@@ -1078,12 +1134,13 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
             let finals = || dialler.seen(|seen| seen.initial_finals.clone());
             sim.turns_until("the taken face to be told the subscriber", || told() >= 1);
             sim.turns_to_rest();
-            let owed = remote == WhatAmI::Peer;
+            let owed = remote == WhatAmI::Peer || push == InitialPushRemote::AnyRole;
             let owed_finals = if owed { vec![2] } else { Vec::new() };
             assert_eq!(
                 finals(),
                 owed_finals,
-                "{what}: the Final follows the subscriber where the two meet as peers, and only there"
+                "{what}: the Final follows the subscriber where the session pushes to its remote, \
+                 and only there"
             );
             subscribe(&*listener, "j/2");
             sim.turns_until("the later subscriber", || told() == 2 + usize::from(owed));
@@ -1693,15 +1750,16 @@ fn a_replay_names_a_subscriber_by_its_own_declaration() {
     SessionDrive::close(&*engine);
 }
 
-/// A session of role `role` under `initial-push-interest-id` `value`, whose rule ends every peer
-/// link's push with the Final, holding `keys` as subscribers, whose link to a stand-in of role
-/// `remote` is lost and dialled again: the new stand-in and the session, once the new link's
-/// replay has told it every subscriber.
+/// A session of role `role` under `initial-push-interest-id` `value` and `initial-push-remote`
+/// `push`, whose rule ends every peer link's push with the Final, holding `keys` as subscribers,
+/// whose link to a stand-in of role `remote` is lost and dialled again: the new stand-in and the
+/// session, once the new link's replay has told it every subscriber.
 #[cfg(wz_initial_final)]
 fn replayed_under(
     role: WhatAmI,
     remote: WhatAmI,
     value: wz_session_core::policy::InitialPushInterestId,
+    push: wz_session_core::policy::InitialPushRemote,
     keys: &[&str],
 ) -> (Router, EngineHold<Engine>) {
     let first = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
@@ -1716,6 +1774,9 @@ fn replayed_under(
     let mut policy = crate::engine::resolve_policy(&opening);
     policy
         .select_initial_push_interest_id(value)
+        .expect("policy-selection keeps every value in the test build's domain");
+    policy
+        .select_initial_push_remote(push)
         .expect("policy-selection keeps every value in the test build's domain");
     let engine = super::open_with_policy(opening, policy);
     for key in keys {
@@ -1739,19 +1800,22 @@ fn replayed_under(
 }
 
 /// The push a new link's replay makes names the initial interest's id in the envelope of each
-/// declaration only to a peer the session meets as the peer hat's, and only under
-/// `initial-push-interest-id` `zero`, zenoh-pico's own value; under `none`, zenoh's, it names
-/// none. A peer or a client meeting a router names none under either value, as a router refuses a
-/// token with an interest id from a node south of it, and a subscriber declared after the push
-/// names none anywhere. The CONTROL is the Final, which ends the push to the peer alone. Turned
-/// red by a replay whose declarations are sent as they are made (`Replay::push_id` naming none
-/// while the link owes the Final), or an envelope rule that marks another face or
-/// value (`wz_session_core::extbound::declaration_interest`).
+/// declaration only to a remote the session pushes to, and only under `initial-push-interest-id`
+/// `zero`, zenoh-pico's own value; under `none`, zenoh's, it names none. Under zenoh's
+/// `initial-push-remote` a peer pushes to the peer it meets as the peer hat's alone, so a peer
+/// meeting a router names none under either id value, as a router refuses a token with an interest
+/// id from a node south of it; under zenoh-pico's it pushes to the router too, with the id
+/// zenoh-pico writes. A client pushes to none, and a subscriber declared after the push names none
+/// anywhere. The CONTROL is the Final, which ends each push and only a push. Turned red by a replay
+/// whose declarations are sent as they are made (`Replay::push_id` naming none while the link owes
+/// the Final), an envelope rule that marks another face or value
+/// (`wz_session_core::extbound::declaration_interest`), or a push that reads the remote's role
+/// otherwise than `InitialPushRemote::pushes_to`.
 #[cfg(wz_initial_final)]
 #[test]
 fn the_push_to_a_peer_names_the_initial_interest_only_under_zero() {
     use wz_session_core::extbound::INITIAL_INTEREST_ID;
-    use wz_session_core::policy::InitialPushInterestId;
+    use wz_session_core::policy::{InitialPushInterestId, InitialPushRemote};
     for (what, role, remote) in [
         ("a peer meeting a peer", WhatAmI::Peer, WhatAmI::Peer),
         ("a peer meeting a router", WhatAmI::Peer, WhatAmI::Router),
@@ -1761,35 +1825,42 @@ fn the_push_to_a_peer_names_the_initial_interest_only_under_zero() {
             WhatAmI::Router,
         ),
     ] {
-        for value in [InitialPushInterestId::None, InitialPushInterestId::Zero] {
-            let (router, engine) = replayed_under(role, remote, value, &["m/1", "m/2"]);
-            let peer_hat = role == WhatAmI::Peer && remote == WhatAmI::Peer;
-            if peer_hat {
-                until(&engine, "the Final", || initial_finals(&router).len() == 1);
+        for push in [
+            InitialPushRemote::NorthBoundPeer,
+            InitialPushRemote::AnyRole,
+        ] {
+            for value in [InitialPushInterestId::None, InitialPushInterestId::Zero] {
+                let (router, engine) = replayed_under(role, remote, value, push, &["m/1", "m/2"]);
+                let pushed = role == WhatAmI::Peer
+                    && (remote == WhatAmI::Peer || push == InitialPushRemote::AnyRole);
+                if pushed {
+                    until(&engine, "the Final", || initial_finals(&router).len() == 1);
+                }
+                step_for(&engine, Duration::from_millis(100));
+                let marked =
+                    (pushed && value == InitialPushInterestId::Zero).then_some(INITIAL_INTEREST_ID);
+                assert_eq!(
+                    subscriber_envelopes(&router),
+                    vec![marked; 2],
+                    "{what} under {push:?} and {value:?}: the push"
+                );
+                assert_eq!(
+                    initial_finals(&router).len(),
+                    usize::from(pushed),
+                    "CONTROL: {what} under {push:?} and {value:?}: the Final ends a push alone"
+                );
+                subscribe(&engine, "m/3");
+                until(&engine, "the later subscriber", || {
+                    told_subscribers(&router).len() == 3
+                });
+                assert_eq!(
+                    subscriber_envelopes(&router).get(2).copied(),
+                    Some(None),
+                    "{what} under {push:?} and {value:?}: a subscriber declared after the push \
+                     names no interest"
+                );
+                SessionDrive::close(&*engine);
             }
-            step_for(&engine, Duration::from_millis(100));
-            let marked =
-                (peer_hat && value == InitialPushInterestId::Zero).then_some(INITIAL_INTEREST_ID);
-            assert_eq!(
-                subscriber_envelopes(&router),
-                vec![marked; 2],
-                "{what} under {value:?}: the push"
-            );
-            assert_eq!(
-                initial_finals(&router).len(),
-                usize::from(peer_hat),
-                "CONTROL: {what} under {value:?}: the Final ends the push to a peer alone"
-            );
-            subscribe(&engine, "m/3");
-            until(&engine, "the later subscriber", || {
-                told_subscribers(&router).len() == 3
-            });
-            assert_eq!(
-                subscriber_envelopes(&router).get(2).copied(),
-                Some(None),
-                "{what} under {value:?}: a subscriber declared after the push names no interest"
-            );
-            SessionDrive::close(&*engine);
         }
     }
 }

@@ -1,0 +1,13 @@
+title = "a put's face sent by one body of the session core, and the bodies section 4 lists deleted"
+design = "docs/size/steps/s3-5-one-walk-of-a-put.md"
+section = "4"
+status = "not-started"
+branch = "put-one-walk-1214"
+families = ["publish-tx", "transport", "links"]
+cases = ["*"]
+owner = "a731"
+after = ["S3-5"]
+# S3-5 landed the engine's walk for the send lock's forms alone. Read in the api image at
+# 5eaa167414: push_as 450, send_push_at 356, dispatch_asked 153 and decide_alone 277 go, and
+# TxRoute::write 452 is folded; put_on_links 2,015 and legs_after_take 2,442 become the walk.
+estimate = [1236, 1688]

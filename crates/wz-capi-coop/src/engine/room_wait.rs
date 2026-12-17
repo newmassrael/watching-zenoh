@@ -941,6 +941,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !self.program_drives()
     }
 
+    /// Whether a send `reliable` under `congestion` is dropped on a link with no room for it:
+    /// one the queue's `droppable` policy lets drop (`TxQueueConf::drops`), where the session
+    /// drops for room at all ([`Self::drops_for_room`]).
+    #[cfg(feature = "push")]
+    pub(super) fn drops(
+        &self,
+        reliable: bool,
+        congestion: wz_session_core::qos::CongestionControl,
+    ) -> bool {
+        self.drops_for_room() && self.droppable.get().drops(reliable, congestion)
+    }
+
     /// Whether the program drives the session over its own transport: opened with
     /// `OpenUntil::DialBegun`, its links stepped by the program's own calls on its drive thread.
     #[cfg(feature = "app-transport")]
@@ -1000,6 +1012,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn look_for_room(&self, waited: &DroppedOn, owing: Owing, left_us: u64) {
         #[cfg(wz_behind_waiters)]
         let left_us = left_us.min(ROOM_LOOK_MS.saturating_mul(1_000));
+        // A link that paces its fragments frees its room at the due of the frame it keeps first,
+        // which no wait below ends at: under the policy a look is a millisecond at most, as where
+        // other threads send.
+        #[cfg(all(feature = "fragment-pacing", not(wz_behind_waiters)))]
+        let left_us = match self.live() {
+            Some(core) if core.0.engine.policy.datagram_fragment_pacing() => left_us.min(1_000),
+            _ => left_us,
+        };
         #[cfg(all(test, feature = "listen", feature = "push"))]
         self.takes.slot_wait(
             (0..crate::arena::MAX_FACE_SETS)
@@ -1027,7 +1047,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(wz_held_waits, wz_behind_waiters)))]
         let _ = waited;
-        sleep_us(wz_runtime_coop::session_drive::LOOK_US);
+        // The tick is the session's clock, which a link that paces its fragments comes due on.
+        sleep_idle(wz_runtime_coop::session_drive::LOOK_US);
     }
 }
 

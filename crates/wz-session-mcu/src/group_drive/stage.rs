@@ -66,7 +66,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         // codec, which a group with no reassembly bound does not meet, is lost with the message.
         let (outcome, open) = self
             .with_place(|place, wire| {
-                let placed = PlaceMessage::of(&message.outbound);
+                let placed = PlaceMessage::of(&message.outbound, &self.params.tx_queue);
                 let ride = PlaceRide {
                     in_window: place.windowed()
                         || (coalesce && cfg!(feature = "group-tx-coalesce")),
@@ -127,6 +127,14 @@ impl<T: GroupTransport + 'static, P: GroupTxPace + 'static> ReadyDriver<T, P> {
             holds,
             framed,
         })
+    }
+
+    /// The driver paces the group's fragments with `pacer` (`GroupLinkDriver::pace_fragments`), as
+    /// the session's `datagram-fragment-pacing` policy says.
+    #[cfg(feature = "fragment-pacing")]
+    pub fn paced(self, pacer: wz_session_core::fragment_pacing::FragmentPacer) -> Self {
+        self.driver.pace_fragments(pacer);
+        self
     }
 
     /// The second, infallible half of a group's join: the transmit state of the group `params`
@@ -329,6 +337,20 @@ impl<T: GroupTransport> GroupSender<T> {
     pub fn is_open(&self) -> bool {
         self.cell().carries()
     }
+
+    /// Hold the sender `timeout_us` in the transport's hold (`GroupTransport::hold_for`): whether
+    /// it held, and how long it took. Nothing is held while another holder has the transport in
+    /// hand, nor once the session let it go.
+    #[cfg(feature = "fragment-pacing")]
+    pub fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        let cell = self.cell();
+        if !cell.carries() {
+            return (false, 0);
+        }
+        cell.transport
+            .try_borrow()
+            .map_or((false, 0), |transport| transport.hold_for(timeout_us))
+    }
 }
 
 impl<T: GroupTransport> GroupTransport for GroupLink<T> {
@@ -366,6 +388,11 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
 
     fn wait_for_room(&self, timeout_us: u64) -> bool {
         self.cell().transport.borrow().wait_for_room(timeout_us)
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        self.cell().transport.borrow().hold_for(timeout_us)
     }
 
     fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
@@ -472,6 +499,13 @@ mod tests {
         failed: usize,
         /// Whether the stack reports the group's carrier down.
         down: bool,
+        /// The host's clock, in microseconds.
+        now_us: u64,
+        /// Whether the host holds a sender for a time it is asked, and the holds it made.
+        #[cfg(feature = "fragment-pacing")]
+        can_hold: bool,
+        #[cfg(feature = "fragment-pacing")]
+        held: Vec<u64>,
     }
 
     /// A transport of the stack: it holds one of the stack's group tables until it is dropped.
@@ -593,12 +627,24 @@ mod tests {
         fn pass(&self) {}
 
         fn now_us(&self) -> u64 {
-            0
+            self.wire.borrow().now_us
         }
 
         fn wait_writable(&self, _wait_us: u64) -> bool {
             self.wire.borrow_mut().room += 1;
             true
+        }
+
+        // A hold takes on the host's clock what it is asked, where the host can hold.
+        #[cfg(feature = "fragment-pacing")]
+        fn hold_for(&self, wait_us: u64) -> (bool, u64) {
+            let mut wire = self.wire.borrow_mut();
+            if !wire.can_hold {
+                return (false, 0);
+            }
+            wire.held.push(wait_us);
+            wire.now_us += wait_us;
+            (true, wait_us)
         }
 
         fn ended(&self) -> bool {
@@ -677,6 +723,32 @@ mod tests {
         .placed(&params(), limits);
         assert!(link.open());
         Joined { core, cell }
+    }
+
+    /// [`joined`], its driver pacing the group's fragments one at a time, 1 000 us apart.
+    #[cfg(feature = "fragment-pacing")]
+    fn joined_paced(wire: &Rc<RefCell<Wire>>) -> Joined<GroupDriver<Socket, Host>> {
+        let socket = Socket::join(wire).expect("the stack's table is free");
+        let cell = alloc::boxed::Box::new(GroupLinkCell::new(socket));
+        // SAFETY: as for `Joined::link`: the box does not move and outlives the transmit state.
+        let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+        let core = ReadyDriver::over(link, &params(), true, |link| Host {
+            wire: Rc::clone(wire),
+            link,
+        })
+        .expect("the heap takes the batch")
+        .paced(wz_session_core::fragment_pacing::FragmentPacer::new(
+            1, 1_000,
+        ))
+        .placed(&params(), &SessionLimits::defaults());
+        assert!(link.open());
+        Joined { core, cell }
+    }
+
+    /// How many datagrams of a put the socket took: those that are not the group's JOIN.
+    #[cfg(feature = "fragment-pacing")]
+    fn fragments_taken(wire: &RefCell<Wire>) -> usize {
+        taken(wire).iter().filter(|&&what| what != "join").count()
     }
 
     fn put(payload: &str) -> OwnedSend {
@@ -965,7 +1037,7 @@ mod tests {
             let wire = wire(8);
             let placed = joined(&wire, &SessionLimits::defaults());
             let stage = &placed.core;
-            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.reply_err_key())
+            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.err_form())
                 .send_reply_parts(parts);
             let seen = wire.borrow().seen.clone();
             (seen, stage.counts().unwritable_replies(), stage.dropped())
@@ -1121,6 +1193,52 @@ mod tests {
         stage.enqueue(put("third"));
         assert_eq!(stage.dropped(), 1);
         assert_eq!(taken(&wire), ["join", "first", "third"]);
+    }
+
+    /// A put longer than the group's batch leaves as a chain whose second fragment the pacer
+    /// refuses for its gap: the place keeps it, the counts tell its holder when it is due, and it
+    /// leaves at that time, not a microsecond before, the due then told gone. Turned red by
+    /// counts not told the paced due (`GroupTxCore::with_place`), or a kept fragment that leaves
+    /// before it (`GroupLinkDriver::offer`).
+    #[cfg(all(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+    #[test]
+    fn a_paced_fragment_is_kept_and_its_due_told_to_the_holder() {
+        let wire = wire(8);
+        let stage_placed = joined_paced(&wire);
+        let stage = &stage_placed.core;
+        let long = "x".repeat(3_000);
+        let _ = push_put(stage, &long);
+        assert_eq!(fragments_taken(&wire), 1, "the first fragment left");
+        assert!(stage.holds(), "the next is kept for its gap");
+        assert_eq!(stage.counts().paced_due_us(), Some(1_000));
+        wire.borrow_mut().now_us = 999;
+        assert!(stage.offer_held(), "a microsecond early: still kept");
+        assert_eq!(fragments_taken(&wire), 1);
+        wire.borrow_mut().now_us = 1_000;
+        assert!(!stage.offer_held(), "taken at its due");
+        assert_eq!(fragments_taken(&wire), 2);
+        assert_eq!(stage.counts().paced_due_us(), None, "nothing kept");
+    }
+
+    /// Without the hold, a fragment the pacer refuses is waited out inside the send, in the host's
+    /// hold, as a full socket is waited on: the chain leaves in the call, its second fragment after
+    /// the host held for the gap, and nothing is kept, so the counts tell no due a holder would
+    /// wake to at every step once it passed. Turned red by a send that waits on the socket for a
+    /// gap (`GroupLinkDriver::wait_room`), or counts told the due of a refusal the place kept
+    /// nothing of (`GroupTxCore::with_place`).
+    #[cfg(all(feature = "fragment-pacing", not(feature = "multicast-send-hold")))]
+    #[test]
+    fn a_paced_fragment_is_waited_out_in_the_hosts_hold_and_tells_no_due() {
+        let wire = wire(8);
+        wire.borrow_mut().can_hold = true;
+        let stage_placed = joined_paced(&wire);
+        let stage = &stage_placed.core;
+        let long = "x".repeat(3_000);
+        assert_eq!(push_put(stage, &long), PushOutcome::Pushed);
+        assert_eq!(fragments_taken(&wire), 2, "the chain left in the call");
+        assert_eq!(wire.borrow().held, [1_000], "the gap, held once");
+        assert!(!stage.holds());
+        assert_eq!(stage.counts().paced_due_us(), None);
     }
 
     /// A group is left as its holder lets its row go: the transmit state first, whose driver, and
@@ -1299,9 +1417,11 @@ mod tests {
 
     /// A group's counts keep the width of what they count, a `u32` for each conduit's drops, the
     /// replies dropped and the replies their codec refused, the datagrams the stack lost and the
-    /// messages those held, of every kind and of data, and flags for its JOIN and its kept datagram,
-    /// so the counts take the room they took before they were read by holders that send nothing.
-    /// Turned red by counts held in 64-bit words (`GroupTxCounts`, `SessionRuntime::Count`).
+    /// messages those held, of every kind and of data, flags for its JOIN and its kept datagram,
+    /// and with `fragment-pacing` the microseconds its paced fragment is due at, a `u64`, so the
+    /// counts take the room they took before they were read by holders that send nothing, padded
+    /// to the widest of them. Turned red by counts held in 64-bit words (`GroupTxCounts`,
+    /// `SessionRuntime::Count`).
     #[test]
     fn a_groups_counts_keep_the_width_of_what_they_count() {
         let counts = crate::group_drive::GroupTxCounts::<Rt>::default();
@@ -1311,9 +1431,12 @@ mod tests {
             + usize::from(cfg!(feature = "link-loss-detail"));
         let flags = 1;
         let kept = Priority::NUM + replies + lost + flags;
+        let due = usize::from(cfg!(feature = "fragment-pacing")) * core::mem::size_of::<u64>();
+        let room = (kept * core::mem::size_of::<u32>() + due)
+            .next_multiple_of(core::mem::align_of_val(&counts));
         assert!(
-            core::mem::size_of_val(&counts) <= kept * core::mem::size_of::<u32>(),
-            "a u32 for each count and one for the flags, {} bytes of {kept} words",
+            core::mem::size_of_val(&counts) <= room,
+            "a u32 for each count, one for the flags and the due's u64, {} bytes of {room}",
             core::mem::size_of_val(&counts)
         );
         counts.count_drop(Priority::DEFAULT);

@@ -264,14 +264,6 @@ where = "local"
 mem_mb = 512
 where = "local"
 
-[tool."capi_c_engine_symbol_gate.py"]
-mem_mb = 512
-where = "local"
-
-[tool."capi_c_engine_symbol_gate.py --selftest"]
-mem_mb = 128
-where = "local"
-
 [tool."capi_c_opaque_arms.py"]
 mem_mb = 512
 where = "local"
@@ -1110,6 +1102,30 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."opcount_lowered.py"]
+mem_mb = 128
+where = "local"
+
+[tool."opcount_lowered.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."opcount_ratchet.py"]
+mem_mb = 512
+where = "local"
+
+[tool."opcount_ratchet.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."opcount_waits.py"]
+mem_mb = 512
+where = "local"
+
+[tool."opcount_waits.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."oracle_pin_gate.py"]
 mem_mb = 512
 where = "local"
@@ -1127,6 +1143,14 @@ mem_mb = 512
 where = "local"
 
 [tool."out_source_hash_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."package_face_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."package_face_gate.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -1211,6 +1235,14 @@ mem_mb = 512
 where = "local"
 
 [tool."pin_constant_binding_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."pinned_cc.py"]
+mem_mb = 512
+where = "local"
+
+[tool."pinned_cc.py --selftest"]
 mem_mb = 128
 where = "local"
 

@@ -7,8 +7,8 @@
 //! (`zext_link_set_from_slots`, the `links` of each door's options), each set read back
 //! (`zext_*_get_link_set`) and
 //! each write filter read link by link (`zext_*_get_matching_links`); writes retried for links with
-//! no room (the `retry` of each write's options); a config's table of the links an entity is declared on
-//! (`zext_config_set_entity_links`); a link the program says failed, and why
+//! no room (the `retry` of each write's options); a config's table of the sets of links its entities name
+//! (`zext_config_set_link_sets`); a link the program says failed, and why
 //! (`zext_transport_failed`), told to a link events listener that reads the cause
 //! (`zext_declare_link_events_listener`, `zext_link_event_get_cause`, `zext_link_event_with_cause_*`);
 //! channels laid out in the program's memory (`zext_channel_*`); and the history doors: an advanced
@@ -31,7 +31,7 @@
 //! | 4       | a put, or a get into a closure or a placed channel, on a set the next bytes state |
 //! | 5       | every entity's set read back, and every publisher's and querier's matching links |
 //! | 6       | a put or a delete, of the session or of a publisher, with a retry the next bytes state |
-//! | 7       | a table of rows the next bytes state handed to a config of its own |
+//! | 7       | a table of sets the next bytes state handed to a config of its own |
 //! | 8       | the link fails, for a cause the next bytes state |
 //! | 9       | a link events listener declared, or the one held undeclared |
 //! | 10      | a placed channel of samples or queries made and declared, drained, or closed |
@@ -43,7 +43,7 @@
 //! reads none; every answer is one the door's header states for that call and what has become of
 //! the session, judged in one table (`wz_fuzz_pico_ext::contract`); a struct short of
 //! its first version is refused with nothing written; a write filter's links are the one link the
-//! session dials; a table with a row of no key or no slot is refused; a link event's
+//! session dials; a table with a set of no slot is refused; a link event's
 //! cause is a kind the header names, unstated for a link that came, and a copy of the
 //! event reads the same cause; a listener's `drop(context)` runs once; a get's closure is dropped
 //! once, before the door returns on a refusal; a channel holds no more than its capacity, answers
@@ -54,7 +54,7 @@
 #![no_main]
 
 use std::cell::Cell;
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use libfuzzer_sys::fuzz_target;
@@ -84,7 +84,7 @@ use wz_capi_pico::history_storage::*;
 use wz_capi_pico::link_cause::*;
 use wz_capi_pico::link_reads::*;
 use wz_capi_pico::link_sets::*;
-use wz_capi_pico::link_table::{zext_config_set_entity_links, zext_entity_links_row_t};
+use wz_capi_pico::link_table::zext_config_set_link_sets;
 use wz_capi_pico::liveliness::{
     z_liveliness_token_drop, z_liveliness_token_loan, z_liveliness_token_move,
     z_owned_liveliness_token_t,
@@ -1243,52 +1243,39 @@ fn write_with_retry(far: &FarEnd, held: &[Entity], a: &mut Reader) {
 
 fn table(a: &mut Reader) {
     let count = usize::from(a.u8() % 5);
-    let mut keys: Vec<Option<CString>> = Vec::with_capacity(count);
-    let mut slots = Vec::with_capacity(count);
-    for _ in 0..count {
-        slots.push(if a.u8().is_multiple_of(8) {
-            0
-        } else {
-            a.u64() | 1
-        });
-        keys.push((!a.u8().is_multiple_of(8)).then(|| a.c_field()));
-    }
-    let rows: Vec<zext_entity_links_row_t> = keys
-        .iter()
-        .zip(&slots)
-        .map(|(key, &slots)| zext_entity_links_row_t {
-            keyexpr: key.as_ref().map_or(core::ptr::null(), |key| key.as_ptr()),
-            reserved_keyexpr: Default::default(),
-            links: zext_link_set_t { slots },
+    let sets: Vec<zext_link_set_t> = (0..count)
+        .map(|_| zext_link_set_t {
+            slots: if a.u8().is_multiple_of(8) {
+                0
+            } else {
+                a.u64() | 1
+            },
         })
         .collect();
     let mut config: z_owned_config_t = unsafe { core::mem::zeroed() };
-    // SAFETY: a writable config, and the rows and their keys outlive it.
+    // SAFETY: a writable config, and the sets outlive it.
     unsafe {
         assert_eq!(z_config_default(&mut config), Z_OK);
         let loaned = z_config_loan_mut(&mut config);
         if count > 0 {
             assert_eq!(
-                zext_config_set_entity_links(loaned, core::ptr::null(), count),
+                zext_config_set_link_sets(loaned, core::ptr::null(), count),
                 Z_ERR_NULL,
-                "config_entity_links of rows at null"
+                "config_link_sets of sets at null"
             );
         }
-        let rc = zext_config_set_entity_links(loaned, rows.as_ptr(), count);
-        contract::TABLE.hold("config_entity_links", None, Moment::default(), rc);
-        if keys.iter().any(Option::is_none) || slots.contains(&0) {
-            assert_ne!(
-                rc, Z_OK,
-                "config_entity_links of a row with no key or no slot"
-            );
+        let rc = zext_config_set_link_sets(loaned, sets.as_ptr(), count);
+        contract::TABLE.hold("config_link_sets", None, Moment::default(), rc);
+        if sets.iter().any(|set| set.slots == 0) {
+            assert_ne!(rc, Z_OK, "config_link_sets of a set with no slot");
         }
         if count == 0 {
-            assert_eq!(rc, Z_OK, "config_entity_links of no row");
+            assert_eq!(rc, Z_OK, "config_link_sets of no set");
         }
         assert_eq!(
-            zext_config_set_entity_links(loaned, core::ptr::null(), 0),
+            zext_config_set_link_sets(loaned, core::ptr::null(), 0),
             Z_OK,
-            "config_entity_links taking the table back"
+            "config_link_sets taking the table back"
         );
         z_config_drop(z_config_move(&mut config));
     }

@@ -60,6 +60,15 @@ use crate::transport_profile::ExtEntryOwned;
 ))]
 #[allow(unused_imports)]
 use crate::tx_buf::{TxBuf, TxSink};
+// Every handshake and close message is laid out over the session's one sink and stored by its one
+// store, so the codec's writers of them are the layout's instances and no transmit sink is made a
+// trait object of the codec.
+#[cfg(any(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-close"
+))]
+use crate::lent_layout::{store_tx, Layout};
 #[cfg(any(
     feature = "codec-init-body",
     feature = "codec-open-body",
@@ -306,7 +315,12 @@ fn write_init(
 ) -> Result<(), CodecError> {
     let message = init_message(params, caps, is_ack, chain, cookie_override)?;
     let parts = TransportInitParts::of(&message);
-    TransportInitWire::encode_form(&parts, &mut TxSink::new(&mut *buf))
+    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
+        '_,
+    >| {
+        let Ok(()) = TransportInitWire::encode_form(&parts, out);
+        Ok(())
+    })
 }
 
 /// What a lend-only handshake send asks its link to lend: the most an Init or an Open can be on
@@ -479,6 +493,22 @@ fn with_parts<R>(
     write(project_parts(entries, tail, bodies, parts))
 }
 
+/// The size parameters an Init leaves out, with S clear: 32-bit sequence numbers and request
+/// ids, and a batch of 65535 bytes. Both upstreams write the sizes only where one differs from
+/// these (`commons/zenoh-codec/src/transport/init.rs` @
+/// `if resolution != &Resolution::default() || batch_size != &batch_size::UNICAST {`, and
+/// `vendor/zenoh-pico/src/protocol/definitions/transport.c` @
+/// `if ((msg._body._init._batch_size != _Z_DEFAULT_UNICAST_BATCH_SIZE) ||`), and a reader takes
+/// these where S is clear.
+#[cfg(feature = "codec-init-body")]
+const INIT_S_IMPLIED: InitBodyS = InitBodyS {
+    sn_res: pack_sn_res(
+        crate::policy::SnResolution::Bits32.wire_code(),
+        crate::policy::SnResolution::Bits32.wire_code(),
+    ),
+    batch_size: u16::MAX,
+};
+
 /// An Init message as `transport_init` writes it: the body, and the chain where
 /// it is held. The header presents the message id alone; A and S follow from the
 /// body (a cookie, the size parameters) and Z from the chain.
@@ -504,7 +534,7 @@ impl TransportInitSource for InitMessage<'_, '_> {
             cbyte: self.cbyte,
             zid: Bounded::lent(&self.zid),
             cookie: self.cookie.as_ref().map(Bounded::lent).into(),
-            s: Some(self.s),
+            s: (self.s != INIT_S_IMPLIED).then_some(self.s),
         }
     }
 
@@ -615,7 +645,12 @@ pub fn encode_open_into(
     with_parts(extensions, None, |parts| {
         let message = open_message(params, initial_sn, is_ack, cookie_override, parts)?;
         let parts = TransportOpenParts::of(&message);
-        TransportOpenWire::encode_form(&parts, &mut TxSink::new(&mut *buf))
+        store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
+            '_,
+        >| {
+            let Ok(()) = TransportOpenWire::encode_form(&parts, out);
+            Ok(())
+        })
     })
 }
 
@@ -671,9 +706,15 @@ pub(crate) fn encode_open_head_into(
             ..message
         }
     };
-    buf.append_byte(open_head_byte(&message, has_ext))?;
+    let head = open_head_byte(&message, has_ext);
     let body = TransportOpenSource::body(&message);
-    body.encode(&mut TxSink::new(&mut *buf))
+    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
+        '_,
+    >| {
+        out.byte(head);
+        let Ok(()) = body.encode(out);
+        Ok(())
+    })
 }
 
 /// The extension chain of a held Open written after its head
@@ -701,16 +742,20 @@ pub(crate) fn encode_held_chain_into(
 ) -> Result<(), CodecError> {
     with_parts(entries, None, |parts| {
         let last = parts.len().wrapping_sub(1);
-        for (at, part) in parts.iter().enumerate() {
-            let mut part = part.clone();
-            if at == last {
-                part.header &= !crate::ext_header::EXT_FLAG_Z;
-            } else {
-                part.header |= crate::ext_header::EXT_FLAG_Z;
+        store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
+            '_,
+        >| {
+            for (at, part) in parts.iter().enumerate() {
+                let mut part = part.clone();
+                if at == last {
+                    part.header &= !crate::ext_header::EXT_FLAG_Z;
+                } else {
+                    part.header |= crate::ext_header::EXT_FLAG_Z;
+                }
+                let Ok(()) = wz_codecs::ext_entry::ExtEntryWire::encode_form(&part, out);
             }
-            wz_codecs::ext_entry::ExtEntryWire::encode_form(&part, &mut TxSink::new(&mut *buf))?;
-        }
-        Ok(())
+            Ok(())
+        })
     })
 }
 
@@ -752,7 +797,12 @@ pub(crate) fn encode_open_bound_into(
         header: crate::extbound::REMOTE_BOUND_EXT_HEADER,
         body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZint(value),
     };
-    wz_codecs::ext_entry::ExtEntryWire::encode_form(&entry, &mut TxSink::new(&mut *buf))
+    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
+        '_,
+    >| {
+        let Ok(()) = wz_codecs::ext_entry::ExtEntryWire::encode_form(&entry, out);
+        Ok(())
+    })
 }
 
 /// The header byte of the head [`encode_open_head_into`] writes: what
@@ -981,10 +1031,12 @@ pub(crate) fn write_close(
     reason: u8,
     session: bool,
 ) -> Result<(), CodecError> {
-    TransportCloseWire::encode_form(
-        &TransportCloseParts::of(&CloseMessage::new(reason, session)),
-        sink,
-    )
+    let message = CloseMessage::new(reason, session);
+    let parts = TransportCloseParts::of(&message);
+    store_tx(sink, true, &|out: &mut Layout<'_>| {
+        let Ok(()) = TransportCloseWire::encode_form(&parts, out);
+        Ok(())
+    })
 }
 
 /// R311y782 — the wire bytes a multicast group member puts on the group when
@@ -1086,7 +1138,7 @@ fn init_cbyte(whatami: WhatAmI, zid_len: usize) -> u8 {
 /// Pack `sn_res` per transport.c:196-197:
 /// `(seq_num_res & 0x03) | ((req_id_res & 0x03) << 2)`.
 #[cfg(feature = "codec-init-body")]
-fn pack_sn_res(seq_num_res: u8, req_id_res: u8) -> u8 {
+const fn pack_sn_res(seq_num_res: u8, req_id_res: u8) -> u8 {
     (seq_num_res & 0x03) | ((req_id_res & 0x03) << 2)
 }
 
@@ -1095,9 +1147,9 @@ mod tests {
     use super::{init_cbyte, pack_sn_res};
     use wz_codecs::whatami::WhatAmI;
 
-    /// A minimal params bundle for the OPEN lease-unit fixtures. Its signing key is the heap
-    /// profile's, so it is built where `alloc` is.
-    #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
+    /// A minimal params bundle for the OPEN lease-unit fixtures and the Init's sizes. Its signing
+    /// key is the heap profile's, so it is built where `alloc` is.
+    #[cfg(feature = "alloc")]
     fn open_params(lease_ms: u64) -> crate::session_init_params::SessionInitParams {
         use alloc::vec;
         crate::session_init_params::SessionInitParams {
@@ -1703,6 +1755,47 @@ mod tests {
     }
 
     /// pack_sn_res must match transport.c:196-197 packing exactly.
+    /// An Init writes its sizes behind S only where one of them is not the default a reader takes
+    /// without them, as both upstreams' encoders do: the default sizes leave S clear and three
+    /// bytes shorter, and each size apart from its default sets S. Turned red by an encoder that
+    /// sets S whatever the sizes (`s: Some(self.s)` in `InitMessage::body`).
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn an_init_states_its_sizes_only_where_one_is_not_the_default() {
+        use wz_codecs::wire_const::FLAG_T_INIT_S;
+        let params = open_params(10_000);
+        let encoded = |seq_num_res: u8, req_id_res: u8, batch_size: u16, is_ack: bool| {
+            let caps = super::InitCaps {
+                seq_num_res,
+                req_id_res,
+                batch_size,
+            };
+            let none: &[crate::transport_profile::ExtEntryOwned] = &[];
+            super::encode_init_with_caps(&params, caps, is_ack, none.into(), None).expect("encodes")
+        };
+        for is_ack in [false, true] {
+            let implied = encoded(2, 2, u16::MAX, is_ack);
+            assert_eq!(
+                implied[0] & FLAG_T_INIT_S,
+                0,
+                "the default sizes leave S clear"
+            );
+            for (seq, req, batch) in [(2, 2, 2048), (1, 2, u16::MAX), (2, 3, u16::MAX)] {
+                let stated = encoded(seq, req, batch, is_ack);
+                assert_eq!(
+                    stated[0] & FLAG_T_INIT_S,
+                    FLAG_T_INIT_S,
+                    "sizes {seq}/{req}/{batch} other than the default set S"
+                );
+                assert_eq!(
+                    stated.len(),
+                    implied.len() + 3,
+                    "S states the resolution byte and the two-byte batch"
+                );
+            }
+        }
+    }
+
     #[test]
     fn pack_sn_res_layout_matches_transport_h() {
         assert_eq!(pack_sn_res(0, 0), 0x00);

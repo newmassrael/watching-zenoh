@@ -46,7 +46,8 @@ before submission: nothing of them has to wait for the integrator.
   5. what those of the pre-push hook's gates say that read the item alone and build nothing of it (the
      merges of its range, the merge drivers of this clone, its Rust sources' format, a module it removes, the fleet's plan it moves,
      the layer of its test modules, the pinning lock's features, the capability macros its profiles turn on
-     with no pending record, which is waited for to its end): a candidate's refusal holds every
+     with no pending record, which is waited for to its end, the feature-gate tables' decision of each
+     non-default feature): a candidate's refusal holds every
      item behind it, and these are the gates whose refusal the folder that submits can read now
      (`TIP_GATES`); and, beside them and no gate of the hook, the arms of the gate modules of
      scripts/lib the item changes or that declare they read a path it changes, each an arm that
@@ -122,6 +123,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Callable, Iterator
@@ -150,6 +152,8 @@ from merge_keeps_parents_gate import (  # noqa: E402
     remerge,
     run_within,
 )
+import opcount_lowered  # noqa: E402
+import opcount_ratchet  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
@@ -258,6 +262,9 @@ TIP_GATES = (
             ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
     TipGate("1j", "scripts/lib/capi_abi_baseline_gate.py",
             ("python3", "-I", "-B", "scripts/lib/capi_abi_baseline_gate.py", "--macros", "{range}"), waited=True),
+    TipGate("1k", "scripts/lib/feature_gate_diagnostic.py",
+            ("python3", "-I", "-B", "scripts/lib/feature_gate_diagnostic.py", "--check"),
+            clean=("crates", "scripts/lib"), reads=("crates", "scripts/lib/feature_gate_diagnostic.py")),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
@@ -1111,7 +1118,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                  for name in ln.partition("(")[2].rstrip(")").split(", ")]
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
-               steps == ["fetch", "descriptor", "preflight", "descriptor-commit", "submit"], said)
+               steps == ["fetch", "descriptor", "readings", "preflight", "descriptor-commit", "submit"], said)
         rc, said, took, after = land(start, "--commit", start, "--ledger-only", *told)
         expect("land.sh: a round alone lands with --ledger-only",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == start, (rc, said))
@@ -1160,6 +1167,42 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a refused round leaves no descriptor and nothing staged",
                rc == 1 and not _text(root, "status", "--porcelain", "--", "docs").strip()
                and not list((root / ".git").glob("wz-land-index.*")), _text(root, "status", "--porcelain"))
+        # What a lane of main read below its row, on a main that holds the row, asked of a program in
+        # GitHub's place.
+        tool = {"valgrind": "3"}
+        row = {"ir": 100.0, "waits": 1.0, "commit": "a" * 40, "date": "2026-12-13", "counts": "1 2",
+               "instrument": opcount_ratchet.digest(tool)}
+        fewer = {**row, "ir": 90.0, "commit": start, "of": {"ir": 100.0, "commit": "a" * 40}}
+        rowed = fx.commit({
+            opcount_ratchet.TABLE: opcount_ratchet.render({"cells": {"get/op": row}, "instruments": {row["instrument"]: tool}}),
+            opcount_ratchet.LOWERED: opcount_ratchet.render(opcount_ratchet.EMPTY, lowered=True)})
+        git(root, "branch", "-f", TARGET, rowed)
+        theirs = fx.commit({"b.txt": "this item's own\n"})
+        with zipfile.ZipFile(tools / "lowered.zip", "w") as into:
+            into.writestr("get.json", opcount_ratchet.render(
+                {"cells": {"get/op": fewer}, "instruments": {row["instrument"]: tool}}, lowered=True))
+        (tools / "artifacts.json").write_text(json.dumps({"artifacts": [{
+            "id": 5, "name": opcount_lowered.ARTIFACT, "expired": False, "size_in_bytes": 400,
+            "workflow_run": {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}}]}), encoding="utf-8")
+        hub = tools / "gh"
+        hub.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$2" in\n*name=*) cat "$here/artifacts.json" ;;\n'
+                       '*) cat "$here/lowered.zip" ;;\nesac\n', encoding="utf-8")
+        hub.chmod(0o755)
+
+        def receipts_in(commit: str) -> list[str]:
+            return _text(root, "ls-tree", "-r", "--name-only", commit, "--", opcount_lowered.PENDING).split()
+
+        rc, said, took, after = land(theirs, "--commit", theirs, *told)
+        expect("land.sh: the round's commit carries what a lane of main read below its row",
+               rc == 0 and took == [after] and len(receipts_in(after)) == 1
+               and _text(root, "rev-parse", f"{after}^").strip() == theirs, (rc, said))
+        rc, said, took, after = land(theirs, "--commit", theirs)
+        expect("land.sh: a landing with no round is submitted as it was named", rc == 0 and took == [theirs], (rc, said))
+        hub.write_text("#!/bin/sh\necho 'no network' >&2\nexit 1\n", encoding="utf-8")
+        rc, said, took, after = land(theirs, "--commit", theirs, *told)
+        # Red when a landing waits on a reading it could not make.
+        expect("land.sh: a reading that cannot be made is said and holds nothing back",
+               rc == 0 and took == [after] and receipts_in(after) == [] and "no network" in said, (rc, said))
         (tools / "queue.json").write_text("not the queue", encoding="utf-8")
         rc, said, took, _ = land(own, "--commit", own)
         expect("land.sh: an item is not submitted past a queue that was not read", rc == 1 and took == [], (rc, said))

@@ -1,0 +1,10 @@
+title = "the open a layout the build writes: the steps its design's state still leaves"
+design = "docs/design/d5-build-time-open.md"
+section = "9"
+status = "branch"
+branch = "sized-d5l2-1210"
+families = ["open-close", "heap"]
+cases = ["*"]
+owner = "sized-1210"
+estimate = [0, 2500]
+measured = ["pico-api-coop-nostd=-4311", "pico-client-coop-nostd=-1466"]

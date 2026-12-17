@@ -405,6 +405,18 @@ impl SampleMarshal {
         }
     }
 
+    /// Write the payload's view again from the sample the marshal views, whose payload and the
+    /// buffer it lies in changed since; every other view stands, as the rest of the sample does.
+    ///
+    /// # Safety
+    /// The sample stands, as [`Self::viewing`] asks, and no accessor of the marshal runs.
+    unsafe fn view_payload_again(&mut self) {
+        // SAFETY: the caller's.
+        let parts = unsafe { &*self.sample };
+        self.pico_payload =
+            z_owned_bytes_t::borrowed(&ByteBuf::lent_in(parts.payload, parts.payload_cell));
+    }
+
     /// A marshal viewing nothing, for the tests of its views' claims. No accessor may read it.
     #[cfg(test)]
     pub(crate) fn unbound() -> Self {
@@ -1011,6 +1023,41 @@ pub(crate) unsafe fn marshal_sample(
     // SAFETY: the caller's; the marshal outlives the call, and the borrowed sample is valid only
     // for its length (pico's contract).
     unsafe { crate::ffi::InCallback::call(call, marshal.as_loaned().cast::<c_void>(), ctx) };
+}
+
+/// [`marshal_sample`] of a stretch of samples that differ in their payload and the buffer it lies
+/// in alone (`SampleCallback::hand_each`): one marshal over `sample`, its payload's view written
+/// again for each sample `next` writes over it, and the thread marked inside a callback once for
+/// the stretch. A view an accessor wrote of the first sample is every sample's, as nothing it
+/// reads differs.
+///
+/// # Safety
+/// [`marshal_sample`]'s, for every sample of the stretch.
+pub(crate) unsafe fn marshal_samples<'s>(
+    call: wz_capi_port::CCall,
+    ctx: *mut c_void,
+    sample: &mut SampleRef<'s>,
+    shows_timestamp: bool,
+    mut next: impl FnMut(&mut SampleRef<'s>) -> bool,
+) {
+    // The marshal and `next` both reach the sample through `at`, so neither's access ends the
+    // other's.
+    let at: *mut SampleRef<'s> = sample;
+    // SAFETY: the marshal is let go at the end of this call, inside the borrows the sample holds.
+    let mut marshal = unsafe { SampleMarshal::viewing(at.cast_const().cast(), shows_timestamp) };
+    crate::ffi::InCallback::run(|| loop {
+        // SAFETY: the caller's; the marshal outlives the call.
+        unsafe {
+            crate::ffi::InCallback::call_marked(call, marshal.as_loaned().cast::<c_void>(), ctx)
+        };
+        // SAFETY: `at` is the caller's sample, borrowed for the stretch, and the call that read it
+        // through the marshal returned.
+        if !next(unsafe { &mut *at }) {
+            break;
+        }
+        // SAFETY: the sample stands, its payload written anew, and no accessor runs.
+        unsafe { marshal.view_payload_again() };
+    });
 }
 
 /// A C subscriber's closure as the engine's row holds it: its C function, context and drop,
@@ -1718,7 +1765,7 @@ impl QosLevels {
         destination: Locality,
     ) -> Self {
         Self {
-            congestion_control: push_congestion_from_pico(congestion_control),
+            congestion_control: crate::qos::congestion_from_pico(congestion_control),
             priority: crate::qos::priority_from_pico(priority),
             is_express,
             reliability: reliability_from_pico(reliability),
@@ -2417,26 +2464,26 @@ impl PlainPublisher {
     }
 
     /// The publisher's key, where the filter's row on `engine` keeps it: valid while the
-    /// publisher stands, which outlives the borrow its owner lends it by.
+    /// publisher stands, which outlives the borrow its owner lends it by; empty once its session
+    /// closed.
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
     pub(crate) fn keyexpr<'a>(&'a self, engine: &crate::session::EngineHold) -> &'a str {
-        // SAFETY: the row keeps the text, which was a `str` there, at one address until the
-        // filter is undeclared, which is when the publisher goes.
-        unsafe { text_of(&self.key(engine)) }
+        self.key(engine).map_or("", DeclaredKeyexpr::literal)
     }
 
-    /// The publisher's key as the filter's row on `engine` lends it, read through its loan;
-    /// absent once the filter is gone.
+    /// The publisher's key in the words of the filter's row on `engine`, read as a key this crate
+    /// keeps is ([`crate::keyexpr::declared_of`]); `None` once its session closed.
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
-    fn key(&self, engine: &crate::session::EngineHold) -> wz_capi_port::KeyView {
-        // SAFETY: the words are the standing filter's own, as the engine answered them at the
-        // declaration (`Self::loan`).
-        unsafe { engine.key_of_loan(self.loan) }
+    fn key<'a>(&'a self, engine: &crate::session::EngineHold) -> Option<&'a DeclaredKeyexpr> {
+        // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
+        // the declaration (`crate::keyexpr::write_row_loan`); null once the session closed.
+        unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
     }
 
     /// A key of its own made of the publisher's, holding the declaration the filter's row holds on
     /// `engine`, the publisher's session, as a copy of the publisher's loan is
-    /// ([`DeclaredKeyexpr::of_record`]), or with `text_alone` the text and no declaration.
+    /// ([`DeclaredKeyexpr::share`]), or with `text_alone` the text and no declaration
+    /// ([`DeclaredKeyexpr::text_share`]); an empty key of its own once the session closed.
     // Out of line: an advanced publisher's cache asks for both.
     #[cfg(feature = "advanced")]
     #[inline(never)]
@@ -2445,11 +2492,11 @@ impl PlainPublisher {
         engine: &crate::session::EngineHold,
         text_alone: bool,
     ) -> Result<DeclaredKeyexpr, ZResult> {
-        let key = self.key(engine);
-        // SAFETY: as `Self::keyexpr`'s.
-        let text = unsafe { text_of(&key) };
-        let own = key.own.filter(|_| !text_alone);
-        DeclaredKeyexpr::of_record(engine, own, text, text)
+        match self.key(engine) {
+            Some(key) if text_alone => key.text_share(),
+            Some(key) => key.share(),
+            None => DeclaredKeyexpr::made_of(None, ""),
+        }
     }
 
     /// The loan of the publisher's key, in the words of the filter's row, written as it was
@@ -2764,19 +2811,6 @@ impl PlainPublisher {
         });
         Ok(())
     }
-}
-
-/// The text `key` lends, empty for an absent key.
-///
-/// # Safety
-/// The text `key` names stands, a `str`, for `'a`.
-#[cfg(any(feature = "advanced", feature = "config-e2e"))]
-unsafe fn text_of<'a>(key: &wz_capi_port::KeyView) -> &'a str {
-    if key.is_absent() {
-        return "";
-    }
-    // SAFETY: the caller's.
-    unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(key.start, key.len)) }
 }
 
 /// What a publisher's owned C block holds: a count of its session's engine, first, so the block's
@@ -3236,6 +3270,10 @@ pub(crate) struct SendParts {
     pub(crate) is_express: bool,
     /// The levels stated, where the row reads them.
     pub(crate) levels: Option<QosLevels>,
+    /// The congestion control among them as the struct holds it, which the session's
+    /// `congestion-control-check` judges ([`crate::qos::congestion_admitted`]).
+    #[cfg(feature = "congestion-control-check")]
+    congestion: Option<crate::qos::z_congestion_control_t>,
 }
 
 impl SendParts {
@@ -3259,6 +3297,8 @@ impl SendParts {
             source_info: None,
             is_express: false,
             levels: None,
+            #[cfg(feature = "congestion-control-check")]
+            congestion: None,
         };
         if options.is_null() {
             return parts;
@@ -3279,6 +3319,13 @@ impl SendParts {
             parts.is_express = facts
                 .is_express
                 .is_some_and(|offset| field::<bool>(options, offset));
+            #[cfg(feature = "congestion-control-check")]
+            {
+                parts.congestion = facts
+                    .levels
+                    .as_ref()
+                    .map(|levels| field(options, levels.congestion_control));
+            }
             parts.levels = facts.levels.as_ref().map(|levels| {
                 #[cfg(feature = "unstable-api")]
                 let reliability = field(options, levels.reliability);
@@ -4001,9 +4048,8 @@ mod put_options_tests {
     /// states another value.
     #[test]
     fn a_publisher_with_no_options_takes_the_c_defaults() {
-        use super::{
-            push_congestion_from_pico, reliability_from_pico, PublisherQos, Z_RELIABILITY_RELIABLE,
-        };
+        use super::{reliability_from_pico, PublisherQos, Z_RELIABILITY_RELIABLE};
+        use crate::qos::congestion_from_pico;
         // SAFETY: a null options pointer is the default.
         for declared in [PublisherQos::pico_default(), unsafe {
             PublisherQos::declared_by(core::ptr::null())
@@ -4012,7 +4058,7 @@ mod put_options_tests {
             let levels = declared.levels;
             assert_eq!(
                 levels.congestion_control,
-                push_congestion_from_pico(crate::qos::Z_CONGESTION_CONTROL_DROP)
+                congestion_from_pico(crate::qos::Z_CONGESTION_CONTROL_DROP)
             );
             assert_eq!(
                 levels.priority,
@@ -4751,25 +4797,6 @@ pub const Z_RELIABILITY_RELIABLE: z_reliability_t = 0;
 /// pico `Z_RELIABILITY_BEST_EFFORT`.
 pub const Z_RELIABILITY_BEST_EFFORT: z_reliability_t = 1;
 
-/// A caller's PUSH-side `z_congestion_control_t` as wz's.
-///
-/// Distinct from [`crate::qos::congestion_from_pico`] in ONE way, and it is
-/// the reason this is not a call to that function: the two differ in what an
-/// UNRECOGNISED value degrades to. pico's request-side default is BLOCK
-/// (`z_get_options_default`) and its push-side default is DROP
-/// (`z_put_options_default`), so each fallback has to be the default of the
-/// plane it serves. The two recognised values agree, and the mapping is written
-/// out rather than cast because the SIBLING zenoh-c ABI inverts them —
-/// R311y545 paid for exactly that.
-fn push_congestion_from_pico(
-    c: crate::qos::z_congestion_control_t,
-) -> wz_session_core::qos::CongestionControl {
-    match c {
-        crate::qos::Z_CONGESTION_CONTROL_BLOCK => wz_session_core::qos::CongestionControl::Block,
-        _ => wz_session_core::qos::CongestionControl::Drop,
-    }
-}
-
 /// A caller's `z_reliability_t` as wz's.
 ///
 /// INVERTED against wz's own enum: pico spells `RELIABLE = 0` /
@@ -4970,9 +4997,16 @@ pub(crate) unsafe fn write_family(
             Err(code) => return code,
         };
         match source {
-            WriteSource::Session { zs, keyexpr, .. } => {
-                send_on_session(zs, keyexpr, write.kind, payload, &mut opts, retry, stated)
-            }
+            WriteSource::Session { zs, keyexpr, .. } => send_on_session(
+                zs,
+                keyexpr,
+                payload,
+                &mut opts,
+                retry,
+                stated,
+                #[cfg(feature = "congestion-control-check")]
+                parts.congestion,
+            ),
             WriteSource::Publisher(publisher) => {
                 // A delete always sends its options, which name its kind; a put sends them when
                 // they carry something, or when the door states something beside them.
@@ -5001,11 +5035,13 @@ pub(crate) unsafe fn write_family(
 unsafe fn send_on_session<'a>(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
-    kind: SampleKind,
     payload: &[u8],
     opts: &mut PublishOptions<'a>,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     stated: &'a WriteStatements,
+    #[cfg(feature = "congestion-control-check")] congestion: Option<
+        crate::qos::z_congestion_control_t,
+    >,
 ) -> ZResult {
     #[cfg(feature = "publish-retry")]
     {
@@ -5016,6 +5052,10 @@ unsafe fn send_on_session<'a>(
     let Some(state) = session_handle(zs) else {
         return Z_ERR_NULL;
     };
+    #[cfg(feature = "congestion-control-check")]
+    if let Err(code) = crate::qos::congestion_admitted(congestion, &state.ext.policy) {
+        return code;
+    }
     // What the write states beside its options (`crate::publication`), admitted by the session it
     // is made on and laid over what the options folded. The session's policy is read only where a
     // write can state a destination.
@@ -5087,7 +5127,7 @@ unsafe fn send_on_session<'a>(
     let wire = wire_key_of(keyexpr, engine);
     // A put on a message the session protects puts the frame that protects it.
     #[cfg(feature = "config-e2e")]
-    if kind == SampleKind::Put {
+    if opts.kind == SampleKind::Put {
         if let Some(judge) = engine.sample_judge() {
             return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
                 let sent = engine.publish_on_wire_all(ke, &wire, frame, opts);
@@ -5096,8 +5136,6 @@ unsafe fn send_on_session<'a>(
             });
         }
     }
-    #[cfg(not(feature = "config-e2e"))]
-    let _ = kind;
     let sent = engine.publish_on_wire_all(ke, &wire, payload, opts);
     stated.sent(&sent);
     publish_code(sent)
@@ -5355,7 +5393,21 @@ unsafe fn declare_publisher_into(
     };
     // A closed session is met by the declaration.
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let entity = unsafe { crate::write_filter::door_entity(zs, keyexpr, links) }?;
+    let entity = unsafe {
+        crate::write_filter::door_entity(
+            zs,
+            keyexpr,
+            wz_session_core::key_gate::EntityKind::Publisher,
+            links,
+        )
+    }?;
+    // SAFETY: the caller's: `options` is null or valid publisher options.
+    #[cfg(feature = "congestion-control-check")]
+    crate::qos::congestion_admitted(
+        unsafe { options.cast::<z_publisher_options_t>().as_ref() }
+            .map(|options| options.congestion_control),
+        &entity.handle.ext.policy,
+    )?;
     let session = entity.session;
     let publisher = PlainPublisher::declare(
         session,
@@ -5484,14 +5536,32 @@ pub unsafe extern "C" fn z_declare_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *const crate::session::z_subscriber_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &SUBSCRIBER,
-        zs,
-        subscriber.cast(),
-        keyexpr,
-        callback.cast(),
-        options.cast(),
-    )
+    // With the doors that state a set, this door is theirs stating none: one body for both.
+    #[cfg(feature = "switch-doors")]
+    {
+        // SAFETY: the caller's; null options state no set.
+        unsafe {
+            crate::link_sets::zext_declare_subscriber(
+                zs,
+                subscriber,
+                keyexpr,
+                callback,
+                options,
+                core::ptr::null(),
+            )
+        }
+    }
+    #[cfg(not(feature = "switch-doors"))]
+    {
+        crate::door::declare(
+            &SUBSCRIBER,
+            zs,
+            subscriber.cast(),
+            keyexpr,
+            callback.cast(),
+            options.cast(),
+        )
+    }
 }
 
 /// Declare a subscriber with NO owned handle (pico
@@ -6071,6 +6141,61 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
+    /// What a C callback read of each sample of a stretch: its payload, and the sample it was lent.
+    unsafe extern "C" fn read_stretch(sample: *const z_loaned_sample_t, context: *mut c_void) {
+        let read = &mut *context.cast::<Vec<(Vec<u8>, usize)>>();
+        let payload = crate::bytes::bytes_ref(z_sample_payload(sample)).expect("a payload");
+        read.push((payload.as_slice().to_vec(), sample as usize));
+    }
+
+    /// A subscriber's row hands a stretch of samples that differ in their payload to its C
+    /// callback through one marshal, its payload read anew for each, the thread marked inside a
+    /// callback once for the stretch; a stretch whose step writes no sample hands its first alone.
+    /// Turned red by a stretch handed one sample at a time (a mark a sample), or by a marshal
+    /// whose payload view is not written again.
+    #[test]
+    fn a_stretch_is_handed_through_one_marshal_marked_once() {
+        use wz_session_core::callbacks::SampleCallback;
+        let mut read: Vec<(Vec<u8>, usize)> = Vec::new();
+        let context = core::ptr::from_mut(&mut read).cast::<c_void>();
+        let sink = subscriber_sink(CClosure::uncounted(context, Some(read_stretch), None), None);
+        let payloads: [&[u8]; 3] = [b"one", b"two-two", b"3"];
+        let mut sample = SampleRef::new(
+            "demo/run",
+            payloads[0],
+            SampleKind::Put,
+            Reliability::Reliable,
+        );
+        let mut at = 1;
+        let marks = crate::ffi::InCallback::marks();
+        sink.hand_each(&mut sample, true, |sample| {
+            let Some(payload) = payloads.get(at) else {
+                return false;
+            };
+            at += 1;
+            sample.payload = payload;
+            true
+        });
+        assert_eq!(
+            crate::ffi::InCallback::marks(),
+            marks + 1,
+            "one mark for the stretch"
+        );
+        let heard: Vec<&[u8]> = read.iter().map(|(payload, _)| payload.as_slice()).collect();
+        assert_eq!(heard, payloads, "each sample's payload, in order");
+        assert!(
+            read.iter().all(|&(_, lent)| lent == read[0].1),
+            "one marshal lent for the stretch"
+        );
+        read.clear();
+        let mut alone =
+            SampleRef::new("demo/run", b"alone", SampleKind::Put, Reliability::Reliable);
+        sink.hand_each(&mut alone, true, |_| false);
+        assert_eq!(read.len(), 1, "the first sample is handed alone");
+        assert_eq!(read[0].0, b"alone");
+        drop(sink);
+    }
+
     /// What a C callback read of the sample it was handed, through the program's accessors.
     #[derive(Debug, Default, PartialEq)]
     struct ReadSample {
@@ -6477,7 +6602,11 @@ mod tests {
             );
             assert_eq!((*lent)._start, record.start, "the bytes the record keeps");
             assert_eq!(crate::keyexpr::keyexpr_str(lent), Some(key));
-            assert_eq!((*lent)._handle, 0, "slot 2 holds no mark of a view's");
+            assert_eq!(
+                (*lent)._handle,
+                own.row_address(),
+                "slot 2 names the declaration's count, with no mark of a view's"
+            );
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_eq!(
                 wire.mapping_id, own.mapping,
@@ -6587,9 +6716,8 @@ mod tests {
                 words.as_ptr().cast::<usize>().cast_const(),
                 "the loan lies in the filter's row"
             );
-            let own = wz_capi_port::SessionApi::key_of_loan(shared, words)
-                .own
-                .expect("the loan names the declaration's row");
+            let at = (*lent)._handle;
+            assert_ne!(at, 0, "the loan names the declaration's count");
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_ne!(wire.mapping_id, 0, "named on the wire by the declaration");
             assert_eq!(
@@ -6598,16 +6726,17 @@ mod tests {
                 "the declaration covers the whole key"
             );
 
-            let count = &*(own.row_address() as *const KeyexprCount);
+            let count = &*(at as *const KeyexprCount);
+            assert_eq!(
+                count.facts().id(),
+                wire.mapping_id,
+                "the declaration the wire names"
+            );
             assert_eq!(count.holds(), 1, "the record alone holds it");
             let mut copy = z_owned_keyexpr_t::null_value();
             assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
             assert_eq!(count.holds(), 2, "the copy holds it");
-            assert_eq!(
-                (*z_keyexpr_loan(&copy))._handle,
-                own.row_address(),
-                "at its row"
-            );
+            assert_eq!((*z_keyexpr_loan(&copy))._handle, at, "at its row");
             z_keyexpr_drop(z_keyexpr_move(&mut copy));
             assert_eq!(count.holds(), 1, "the copy gave its hold back");
         }

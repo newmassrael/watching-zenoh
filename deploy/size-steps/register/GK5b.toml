@@ -1,0 +1,10 @@
+title = "a group's join, its open's refusals and its end judged by its row's life, not by its own upkeep"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+after = ["GK5a"]
+estimate = [800, 1800]
+deletes = ["Groups::upkeep_group", "Groups::group_join_judged", "Groups::group_link_judged", "Groups::group_refused", "GroupOpening", "GroupFace::changes_send_half"]

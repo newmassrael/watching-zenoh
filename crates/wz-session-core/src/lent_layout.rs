@@ -18,13 +18,13 @@ use crate::tx_buf::{TxBuf, TxSink};
 
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(feature = "codec-push", feature = "alloc")
 ))]
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(feature = "codec-push", feature = "alloc")
 ))]
 use wz_codecs::ext_zint::ExtZintParts;
@@ -46,7 +46,7 @@ pub(crate) struct Layout<'w> {
     /// in turn and of a count. Saturated: a count past `usize` is a window no buffer lends.
     beyond: usize,
     /// The sink a store past the window is written to, in turn.
-    sink: Option<&'w mut dyn SceSink<Error = CodecError>>,
+    sink: Option<&'w mut dyn InTurnSink>,
     /// The first refusal of the sink: nothing is written to it after one.
     refused: Option<CodecError>,
 }
@@ -65,7 +65,7 @@ impl<'w> Layout<'w> {
     }
 
     /// A layout written into `sink` in turn.
-    pub(crate) fn in_turn(sink: &'w mut dyn SceSink<Error = CodecError>) -> Self {
+    pub(crate) fn in_turn(sink: &'w mut dyn InTurnSink) -> Self {
         Self {
             rest: Default::default(),
             overflow: Self::past_into_sink,
@@ -165,8 +165,23 @@ impl<'w> Layout<'w> {
             return;
         };
         if self.refused.is_none() {
-            self.refused = sink.write_bytes(value).err();
+            self.refused = sink.put(value).err();
         }
+    }
+}
+
+/// What a layout in turn writes each store past its window to: the store's bytes, after the ones
+/// before it. A layout holds its sink as this and not as the codec's `dyn SceSink`: a table of
+/// that trait holds every method of the codec's sink, its fixed-width and QUIC writes included,
+/// for each buffer type made one, where a layout in turn hands its sink bytes alone.
+pub(crate) trait InTurnSink {
+    /// `bytes` after what the sink holds, or the sink's refusal.
+    fn put(&mut self, bytes: &[u8]) -> Result<(), CodecError>;
+}
+
+impl<S: SceSink<Error = CodecError> + ?Sized> InTurnSink for S {
+    fn put(&mut self, bytes: &[u8]) -> Result<(), CodecError> {
+        self.write_bytes(bytes)
     }
 }
 
@@ -223,7 +238,7 @@ pub(crate) fn store_tx<B: TxBuf<Error = CodecError>>(
 /// An entry no extension fills: a slot of a chain of parts that is never written.
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(feature = "codec-push", feature = "alloc")
 ))]
 pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
@@ -241,7 +256,7 @@ pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
 /// another entry.
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(feature = "codec-push", feature = "alloc")
 ))]
 pub(crate) struct EntrySlots<T, const N: usize> {
@@ -254,7 +269,7 @@ pub(crate) struct EntrySlots<T, const N: usize> {
 
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(feature = "codec-push", feature = "alloc")
 ))]
 impl<T, const N: usize> EntrySlots<T, N> {
@@ -294,7 +309,7 @@ impl<T, const N: usize> EntrySlots<T, N> {
 /// and two VLE `u32`s of five bytes (a responder carries only the first).
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(
         feature = "codec-push",
         feature = "alloc",
@@ -308,7 +323,7 @@ const IDENTITY_EXT_BODY_BYTES: usize = 1 + 16 + 5 + 5;
 /// the writer's, whose bytes the codec's extension writer then writes as the entry's value.
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(
         feature = "codec-push",
         feature = "alloc",
@@ -323,7 +338,7 @@ pub(crate) struct IdentityBody {
 
 #[cfg(any(
     feature = "codec-response",
-    feature = "codec-request",
+    feature = "request-query",
     all(
         feature = "codec-push",
         feature = "alloc",
@@ -764,7 +779,7 @@ mod tests {
     /// less one, or a body that writes the sequence number of a responder.
     #[cfg(any(
         feature = "codec-response",
-        feature = "codec-request",
+        feature = "request-query",
         all(
             feature = "codec-push",
             feature = "alloc",
@@ -790,7 +805,7 @@ mod tests {
     /// that reaches past the entries stored.
     #[cfg(any(
         feature = "codec-response",
-        feature = "codec-request",
+        feature = "request-query",
         all(feature = "codec-push", feature = "alloc")
     ))]
     #[test]

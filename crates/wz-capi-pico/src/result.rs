@@ -12,6 +12,92 @@
 /// The pico status type: `int8_t`.
 pub type ZResult = i8;
 
+pub use crate::result_kind::ResultKind;
+
+// The one table of the preset: a row per kind, the number zenoh-pico answers it with
+// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `} _z_res_t;`), and wz's own codes
+// with theirs (`zext/errors.h`). The match is the kind's whole enum, so a kind without a row does
+// not build, and a second row of a kind is a pattern clippy refuses as unreachable.
+macro_rules! code_table {
+    ($($kind:ident => $pico:literal;)*) => {
+        /// The number this library answers `kind` with: the one place a kind becomes a number.
+        pub const fn code(kind: ResultKind) -> ZResult {
+            match kind {
+                $(ResultKind::$kind => $pico,)*
+            }
+        }
+    };
+}
+
+code_table! {
+    ChannelEnded => 1;
+    ChannelEmpty => 2;
+    NothingRead => 3;
+    Unspecified => -128;
+    CountOverflow => -74;
+    NullArgument => -127;
+    KeyOutsideQuery => -108;
+    KeyOfAnotherSession => -70;
+    Cancelled => -69;
+    NoTimestampLeft => -68;
+    SessionClosed => -73;
+    InvalidArgument => -75;
+    NoScoutAnswer => -87;
+    LocatorSchemeUnknown => -92;
+    LocatorInvalid => -91;
+    SomeLocatorsUnreached => -104;
+    ModeInvalid => -90;
+    NoTransport => -103;
+    OpenFailed => -102;
+    SendFailed => -100;
+    MessageUnexpected => -117;
+    ReadFailed => -99;
+    ReadIncomplete => -97;
+    ReadDeadlinePassed => -120;
+    NoRoom => -78;
+    ConfigValueInvalid => -89;
+    ConfigNotKept => -95;
+    TaskNotSpawned => -121;
+    TaskFailed => -79;
+    EntityUnknown => -110;
+    SystemFailed => -80;
+    TimedOut => -71;
+    KeyChunkEmpty => -4;
+    KeyStarsInChunk => -5;
+    KeyDollarAfterDollarOrStar => -6;
+    KeySharpOrQmark => -7;
+    KeyUnboundDollar => -8;
+    PolicyOff => -9;
+    Unsupported => -10;
+    NotFound => -11;
+    Busy => -12;
+    SessionClosing => -13;
+    ScoutReentered => -17;
+    ReadTaskRuns => -18;
+    AppDriven => -19;
+    NotDriveThread => -20;
+    StepReentered => -21;
+    NoOwnedAddress => -22;
+    ClosePending => -23;
+    SessionNotStarted => -24;
+    LinkUnknown => -25;
+    LinkNotOpen => -26;
+    LinkClosed => -27;
+    LinkKind => -28;
+    LinkFull => -29;
+    GroupDestinationUnknown => -31;
+    KeyOutsideSet => -33;
+    KeyRoleUndeclared => -34;
+    PayloadPath => -41;
+    PayloadType => -42;
+    PayloadRange => -43;
+    PayloadAbsent => -44;
+    PayloadWire => -45;
+    LogReentered => -49;
+    ProcessNotOpen => -57;
+    ProcessReleased => -58;
+}
+
 /// Success. Matches pico `Z_OK` / `_Z_RES_OK`.
 pub const Z_OK: ZResult = 0;
 
@@ -22,36 +108,37 @@ pub const Z_OK: ZResult = 0;
 /// POSITIVE, unlike every error below: pico's channel loop is
 /// `while (z_recv(..) == Z_OK)`, so a channel that ends must not read as a
 /// failure to a caller testing `< 0`.
-pub const Z_RES_CHANNEL_CLOSED: ZResult = 1;
+pub const Z_RES_CHANNEL_CLOSED: ZResult = code(ResultKind::ChannelEnded);
 
 /// A channel `try_recv` found the channel open but empty. Matches pico
 /// `_Z_RES_CHANNEL_NODATA` / `Z_CHANNEL_NODATA` = 2 (`utils/result.h:42-43`).
-pub const Z_RES_CHANNEL_NODATA: ZResult = 2;
+pub const Z_RES_CHANNEL_NODATA: ZResult = code(ResultKind::ChannelEmpty);
 
 /// Generic failure. Matches pico `_Z_ERR_GENERIC` (`utils/result.h:101`).
-pub const Z_ERR_GENERIC: ZResult = -128;
+pub const Z_ERR_GENERIC: ZResult = code(ResultKind::Unspecified);
 
 /// A refcount increment passed pico's lazy `INT32_MAX` bound. Matches pico
 /// `_Z_ERR_OVERFLOW` (`utils/result.h:96`).
-pub const Z_ERR_OVERFLOW: ZResult = -74;
+pub const Z_ERR_OVERFLOW: ZResult = code(ResultKind::CountOverflow);
 
 /// A required argument was NULL. Matches pico `_Z_ERR_NULL`
 /// (`utils/result.h:100`).
-pub const Z_ERR_NULL: ZResult = -127;
+pub const Z_ERR_NULL: ZResult = code(ResultKind::NullArgument);
 
 /// A reply keyexpr is not covered by the query it answers. Matches pico
 /// `_Z_ERR_KEYEXPR_NOT_MATCH` (`utils/result.h:63`) EXACTLY, rather than
 /// collapsing onto [`Z_EINVAL`]: this is the one code a queryable is
 /// expected to branch on (`z_query_reply` is the only place pico raises it,
 /// `src/net/primitives.c:439`), so a C program that checks for it must see it.
-pub const Z_ERR_KEYEXPR_NOT_MATCH: ZResult = -108;
+pub const Z_ERR_KEYEXPR_NOT_MATCH: ZResult = code(ResultKind::KeyOutsideQuery);
 
 /// `z_undeclare_keyexpr` was handed a keyexpr another session declared.
 /// Matches pico `_Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION`
 /// (`include/zenoh-pico/utils/result.h`) EXACTLY, for the reason the two codes
 /// around it are not collapsed: it is the one answer that tells a caller its
 /// retraction went to the wrong session rather than failed.
-pub const Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION: ZResult = -70;
+pub const Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION: ZResult =
+    code(ResultKind::KeyOfAnotherSession);
 
 /// A get was issued with a cancellation token that had ALREADY cancelled.
 /// Matches pico `Z_ERR_CANCELLED` (`utils/result.h:98`) EXACTLY, for the reason
@@ -61,20 +148,20 @@ pub const Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION: ZResult = -70;
 /// (`src/session/cancellation.c:171-181`) and returns it out of `_z_query`
 /// without sending a Query, so a C program that hands over a spent token must
 /// see this rather than a generic failure or a success.
-pub const Z_ERR_CANCELLED: ZResult = -69;
+pub const Z_ERR_CANCELLED: ZResult = code(ResultKind::Cancelled);
 
 /// `z_timestamp_new` has no time left to give: the session already gave the greatest one there
 /// is, and every time it gives is greater than the last. Matches pico
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
 /// `_Z_ERR_TIMESTAMP_GENERATION_FAILED = -68,`) EXACTLY, the code pico's own `z_timestamp_new`
 /// returns for it.
-pub const Z_ERR_TIMESTAMP_GENERATION_FAILED: ZResult = -68;
+pub const Z_ERR_TIMESTAMP_GENERATION_FAILED: ZResult = code(ResultKind::NoTimestampLeft);
 
 /// The session this call names is closed, or is not a session at all. Matches
 /// pico `_Z_ERR_SESSION_CLOSED` (`utils/result.h`) EXACTLY: a caller declaring a
 /// listener branches on it to learn the declaration was refused for want of a
 /// live session, which [`Z_EINVAL`] cannot say.
-pub const Z_ERR_SESSION_CLOSED: ZResult = -73;
+pub const Z_ERR_SESSION_CLOSED: ZResult = code(ResultKind::SessionClosed);
 
 /// An argument the call cannot use: a value out of its range, text it cannot read, an identifier
 /// that names nothing the library gave or declares, an object in a state the call cannot take.
@@ -82,13 +169,13 @@ pub const Z_ERR_SESSION_CLOSED: ZResult = -73;
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_INVALID = -75,`) EXACTLY,
 /// the one code for it: every door of this library answers it for an argument it cannot use, as
 /// zenoh-pico's own doors do (rule E2 of `docs/design/zext-conventions.md`).
-pub const Z_EINVAL: ZResult = -75;
+pub const Z_EINVAL: ZResult = code(ResultKind::InvalidArgument);
 
 /// A `z_open` whose config names no locator scouted and nobody answered. Matches
 /// pico `_Z_ERR_SCOUT_NO_RESULTS` (`utils/result.h`), which `_z_open` returns for
 /// a scout that found nothing and for a build that cannot scout at all
 /// (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
-pub const Z_ERR_SCOUT_NO_RESULTS: ZResult = -87;
+pub const Z_ERR_SCOUT_NO_RESULTS: ZResult = code(ResultKind::NoScoutAnswer);
 
 /// A `z_open` whose `listen` locator names a kind of link this build has none of. Matches
 /// pico `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` (`utils/result.h`), which its listen link
@@ -96,7 +183,7 @@ pub const Z_ERR_SCOUT_NO_RESULTS: ZResult = -87;
 /// `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`): a multicast group in a build without the
 /// multicast transport, a scheme no link serves (MEASURED on the real library: `nope/...` and,
 /// in a build without its raweth transport, `reth/...`).
-pub const Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN: ZResult = -92;
+pub const Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN: ZResult = code(ResultKind::LocatorSchemeUnknown);
 
 /// A `z_open` whose config states more than one locator to listen on, which pico's open refuses
 /// (`vendor/zenoh-pico/src/net/session.c` @
@@ -106,7 +193,7 @@ pub const Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN: ZResult = -92;
 /// pico `_Z_ERR_CONFIG_LOCATOR_INVALID`
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
 /// `_Z_ERR_CONFIG_LOCATOR_INVALID = -91,`).
-pub const Z_ERR_CONFIG_LOCATOR_INVALID: ZResult = -91;
+pub const Z_ERR_CONFIG_LOCATOR_INVALID: ZResult = code(ResultKind::LocatorInvalid);
 
 /// A `z_open` of a peer told to fail when it cannot reach every locator it connects to
 /// (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`) whose session opened, but one of those locators did
@@ -115,27 +202,28 @@ pub const Z_ERR_CONFIG_LOCATOR_INVALID: ZResult = -91;
 /// `_Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY = -104,`), which its peer open answers then
 /// (`vendor/zenoh-pico/src/net/session.c` @
 /// `return _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;`).
-pub const Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY: ZResult = -104;
+pub const Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY: ZResult =
+    code(ResultKind::SomeLocatorsUnreached);
 
 /// A `z_open` whose config's mode is neither `client` nor `peer` (`router` among them: pico has
 /// no router role). Matches pico `_Z_ERR_CONFIG_INVALID_MODE` (`utils/result.h`), which its
 /// open answers for such a mode (`vendor/zenoh-pico/src/net/session.c` @
 /// `ret = _Z_ERR_CONFIG_INVALID_MODE;`).
-pub const Z_ERR_CONFIG_INVALID_MODE: ZResult = -90;
+pub const Z_ERR_CONFIG_INVALID_MODE: ZResult = code(ResultKind::ModeInvalid);
 
 /// The session has no transport to do this on: a client whose link is gone and has not come
 /// back. Matches pico `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`utils/result.h`), which its three
 /// `zp_batch_*` answer when `_z_transport_get_common` finds the transport cleared
 /// (`vendor/zenoh-pico/src/transport/transport.c` @ `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);`;
 /// MEASURED on the real library by `tests/z_api_batching_test.c`).
-pub const Z_ERR_TRANSPORT_NOT_AVAILABLE: ZResult = -103;
+pub const Z_ERR_TRANSPORT_NOT_AVAILABLE: ZResult = code(ResultKind::NoTransport);
 
 /// Open-debt item 911 (found on the way) — a `z_open` whose listen or connect link could not be
 /// opened. Matches pico `_Z_ERR_TRANSPORT_OPEN_FAILED` (`utils/result.h`), which its link
 /// answers when the link it took does not open (`vendor/zenoh-pico/src/link/link.c` @
 /// `ret = _Z_ERR_TRANSPORT_OPEN_FAILED;`; MEASURED on the real library: a listen on a port held
 /// elsewhere, a client connect to a port nobody listens on).
-pub const Z_ERR_TRANSPORT_OPEN_FAILED: ZResult = -102;
+pub const Z_ERR_TRANSPORT_OPEN_FAILED: ZResult = code(ResultKind::OpenFailed);
 
 /// A put or delete the session did not send: its congestion control let it be dropped, and
 /// another sender held the transmit lock (here, the conduit or the session) it needed. Matches
@@ -146,7 +234,7 @@ pub const Z_ERR_TRANSPORT_OPEN_FAILED: ZResult = -102;
 /// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`), as its dropping
 /// send does on a held lock (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `_Z_INFO("Dropping zenoh message because of congestion control");`).
-pub const Z_ERR_TRANSPORT_TX_FAILED: ZResult = -100;
+pub const Z_ERR_TRANSPORT_TX_FAILED: ZResult = code(ResultKind::SendFailed);
 
 /// A `z_open` whose dialled link the far end answered out of step: a message other than the next
 /// of the handshake where its answer should come, a Close among them, as a node answers that
@@ -154,14 +242,28 @@ pub const Z_ERR_TRANSPORT_TX_FAILED: ZResult = -100;
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_MESSAGE_UNEXPECTED = -117,`),
 /// which its open answers then (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`).
-pub const Z_ERR_MESSAGE_UNEXPECTED: ZResult = -117;
+pub const Z_ERR_MESSAGE_UNEXPECTED: ZResult = code(ResultKind::MessageUnexpected);
 
 /// A `z_open` whose dialled link was lost before the far end answered its handshake. Matches
 /// pico `_Z_ERR_TRANSPORT_RX_FAILED`
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_TRANSPORT_RX_FAILED = -99,`),
 /// which its open answers for a read of the handshake that found the link gone
 /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_RX_FAILED;`).
-pub const Z_ERR_TRANSPORT_RX_FAILED: ZResult = -99;
+pub const Z_ERR_TRANSPORT_RX_FAILED: ZResult = code(ResultKind::ReadFailed);
+
+/// A single read (`zp_read` with `single_read`) that found no message on its link. Matches pico
+/// `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES = -97,`), which its single read of a stream answers for a
+/// receive that brought too few bytes for a message's length
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES;`).
+pub const Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES: ZResult = code(ResultKind::ReadIncomplete);
+
+/// A read (`zp_read`) that found nothing to process: not an error, so positive. Matches pico
+/// `_Z_NO_DATA_PROCESSED` (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_NO_DATA_PROCESSED = 3,`), which its read answers when its link held no whole batch
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `return _Z_NO_DATA_PROCESSED;`).
+pub const Z_NO_DATA_PROCESSED: ZResult = code(ResultKind::NothingRead);
 
 /// A `z_open` whose dialled link the far end held and did not answer within the open's bound.
 /// Matches pico `_Z_ERR_TRANSPORT_RX_DURATION_EXPIRED`
@@ -169,30 +271,30 @@ pub const Z_ERR_TRANSPORT_RX_FAILED: ZResult = -99;
 /// `_Z_ERR_TRANSPORT_RX_DURATION_EXPIRED = -120,`), which its open answers for a read of the
 /// handshake past its deadline (`vendor/zenoh-pico/src/transport/common/rx.c` @
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`).
-pub const Z_ERR_TRANSPORT_RX_DURATION_EXPIRED: ZResult = -120;
+pub const Z_ERR_TRANSPORT_RX_DURATION_EXPIRED: ZResult = code(ResultKind::ReadDeadlinePassed);
 
 /// An allocation failed. Matches pico `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
 /// (`utils/result.h`).
-pub const Z_ERR_SYSTEM_OUT_OF_MEMORY: ZResult = -78;
+pub const Z_ERR_SYSTEM_OUT_OF_MEMORY: ZResult = code(ResultKind::NoRoom);
 
 /// A value the caller configured an object with is refused. Matches pico
 /// `_Z_ERR_CONFIG_INVALID_VALUE` (`utils/result.h`). Kept apart from
 /// [`Z_EINVAL`] where one door refuses both: the segment sender's
 /// `zext_segment_sender_new` answers this for a profile or values text it
 /// refuses, and `Z_EINVAL` for an argument it cannot read at all.
-pub const Z_ERR_CONFIG_INVALID_VALUE: ZResult = -89;
+pub const Z_ERR_CONFIG_INVALID_VALUE: ZResult = code(ResultKind::ConfigValueInvalid);
 
 /// A config's insert could not keep the value. Matches pico
 /// `_Z_ERR_CONFIG_FAILED_INSERT` (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
 /// `_Z_ERR_CONFIG_FAILED_INSERT = -95,`), which its insert answers when the value is not kept: here
 /// a new key past the config's rows or a value past its text.
-pub const Z_ERR_CONFIG_FAILED_INSERT: ZResult = -95;
+pub const Z_ERR_CONFIG_FAILED_INSERT: ZResult = code(ResultKind::ConfigNotKept);
 
 /// A periodic job the declaration needs was not started. Matches pico `_Z_ERR_FAILED_TO_SPAWN_TASK`
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_FAILED_TO_SPAWN_TASK = -121,`),
 /// which an advanced publisher whose heartbeat's task is refused answers
 /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `return _Z_ERR_FAILED_TO_SPAWN_TASK;`).
-pub const Z_ERR_FAILED_TO_SPAWN_TASK: ZResult = -121;
+pub const Z_ERR_FAILED_TO_SPAWN_TASK: ZResult = code(ResultKind::TaskNotSpawned);
 
 /// The entity a call acts on is no longer declared: its declaration was retracted, or its
 /// session let it go. Matches pico `_Z_ERR_ENTITY_UNKNOWN`
@@ -200,7 +302,7 @@ pub const Z_ERR_FAILED_TO_SPAWN_TASK: ZResult = -121;
 /// which its undeclaration of a subscriber answers for one it no longer holds
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `z_result_t _z_undeclare_subscriber(_z_subscriber_t *sub) {`).
-pub const Z_ERR_ENTITY_UNKNOWN: ZResult = -110;
+pub const Z_ERR_ENTITY_UNKNOWN: ZResult = code(ResultKind::EntityUnknown);
 
 /// The system refused. Matches pico `_Z_ERR_SYSTEM_GENERIC` (`utils/result.h:84`), what
 /// `_Z_CHECK_SYS_ERR` returns for any non-zero `pthread_*` result, and what a config file the
@@ -208,12 +310,34 @@ pub const Z_ERR_ENTITY_UNKNOWN: ZResult = -110;
 /// [`Z_ERR_GENERIC`]: a caller distinguishing "the system refused" from "zenoh refused" reads this
 /// code, and pico's own value is the only one that answers correctly. A code of every build, as
 /// the calls that answer it are not all of the multi-threaded arm.
-pub const Z_ERR_SYSTEM_GENERIC: ZResult = -80;
+pub const Z_ERR_SYSTEM_GENERIC: ZResult = code(ResultKind::SystemFailed);
 
 /// A wait reached its deadline. Matches pico `Z_ETIMEDOUT` (`utils/result.h:96`): the one
 /// non-generic outcome `z_condvar_wait_until` reports, and the reason it exists as a distinct
 /// export from `z_condvar_wait`.
-pub const Z_ETIMEDOUT: ZResult = -71;
+pub const Z_ETIMEDOUT: ZResult = code(ResultKind::TimedOut);
+
+/// The system gave no thread a task needs: what pico's Windows `_z_task_init` reports when
+/// `CreateThread` returns no handle. Matches pico
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_SYSTEM_TASK_FAILED = -79,`).
+pub const Z_ERR_SYSTEM_TASK_FAILED: ZResult = code(ResultKind::TaskFailed);
+
+// zenoh-pico's key expression canon statuses that a refused key is answered with, by its public
+// names (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+// `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`). The library's own codes keep out of -8 to -1
+// for them (`zext/errors.h`).
+
+/// A key expression with an empty chunk (pico `Z_KEYEXPR_CANON_EMPTY_CHUNK`).
+pub const Z_KEYEXPR_CANON_EMPTY_CHUNK: ZResult = code(ResultKind::KeyChunkEmpty);
+/// A key expression with a star inside a chunk (pico `Z_KEYEXPR_CANON_STARS_IN_CHUNK`).
+pub const Z_KEYEXPR_CANON_STARS_IN_CHUNK: ZResult = code(ResultKind::KeyStarsInChunk);
+/// A dollar after a dollar or a star (pico `Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR`).
+pub const Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR: ZResult =
+    code(ResultKind::KeyDollarAfterDollarOrStar);
+/// A `#` or a `?` (pico `Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK`).
+pub const Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK: ZResult = code(ResultKind::KeySharpOrQmark);
+/// A dollar that opens no wildcard (pico `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR`).
+pub const Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR: ZResult = code(ResultKind::KeyUnboundDollar);
 
 // The library's own codes. They lie in -64 to -9: zenoh-pico's result codes run from -128 to -65
 // (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_NOT_READY = -65,`), and -8 to
@@ -231,109 +355,108 @@ pub const Z_ETIMEDOUT: ZResult = -71;
 /// allow: a get addressed to one node (`zext_get`'s destination) while the
 /// `targeted-query` policy is off. Nothing was sent. Not `Z_EINVAL`, which says
 /// the value is wrong: the same call is right in a build whose policy is on.
-pub const ZEXT_ERR_POLICY_OFF: ZResult = -9;
+pub const ZEXT_ERR_POLICY_OFF: ZResult = code(ResultKind::PolicyOff);
 
 /// The engine the session runs on does not do what a wz door asked: the
 /// cooperative engine watches no peer's declarations, and a build without a plane
 /// hears no declaration of it. Nothing was declared or sent.
-pub const ZEXT_ERR_UNSUPPORTED: ZResult = -10;
+pub const ZEXT_ERR_UNSUPPORTED: ZResult = code(ResultKind::Unsupported);
 
 /// A look-up found nothing: no message of the catalog is put on the key, has the id or no node
 /// has the name the call gives, a message carries no node of the link it came over, a publisher
 /// was declared with no encoding. Nothing was written. Not `Z_EINVAL`: the argument is one the
 /// door takes, and "none" is an answer a program branches on.
-pub const ZEXT_ERR_NOT_FOUND: ZResult = -11;
+pub const ZEXT_ERR_NOT_FOUND: ZResult = code(ResultKind::NotFound);
 
 /// What the call changes is in use and was left as it was: another thread changes it, or a write is
 /// still being sent with it. The same call is taken once that is over. And of a write that states
 /// a retry (`crate::publish_retry`): no link had room for it on any pass, so nothing took it.
-pub const ZEXT_ERR_BUSY: ZResult = -12;
+pub const ZEXT_ERR_BUSY: ZResult = code(ResultKind::Busy);
 
 /// `zext_close` under `ZEXT_CLOSE_STAY_CLOSING` with a `timeout_ms`: the close's deadline passed
 /// before the session's threads and the callbacks in flight ended. Nothing of the session was let
 /// go of; it stays closing and refuses what a closed session refuses, and the same call goes on.
-pub const ZEXT_ERR_SESSION_CLOSING: ZResult = -13;
+pub const ZEXT_ERR_SESSION_CLOSING: ZResult = code(ResultKind::SessionClosing);
 
 // -17 to -24: a session's open, its scout, its drive and its step.
 
 /// Answered by no door: each scout's window lies in storage lent for its call, so a scout asked
 /// from inside a scout's callback runs a window of its own. Kept, as a code once given, so a program
 /// that names it still builds.
-pub const ZEXT_ERR_SCOUT_REENTERED: ZResult = -17;
+pub const ZEXT_ERR_SCOUT_REENTERED: ZResult = code(ResultKind::ScoutReentered);
 
 /// A step of a session the program runs on its own cycle (`zext_session_step`) was asked while
 /// the session's read task runs, which steps the session itself: nothing was read.
-pub const ZEXT_ERR_READ_TASK_RUNS: ZResult = -18;
+pub const ZEXT_ERR_READ_TASK_RUNS: ZResult = code(ResultKind::ReadTaskRuns);
 
 /// A start of the read task (`zp_start_read_task`) was asked of a session the application drives
 /// (`zext_config_set_drive`), which no thread of the library drives: nothing was started.
-pub const ZEXT_ERR_APP_DRIVEN: ZResult = -19;
+pub const ZEXT_ERR_APP_DRIVEN: ZResult = code(ResultKind::AppDriven);
 
 /// A call whose work is the drive's own (a step, the close) was made on a thread other than the
 /// drive thread of a session the application drives, or a session was opened over a transport
 /// another thread's session holds bound: nothing was done.
-pub const ZEXT_ERR_NOT_DRIVE_THREAD: ZResult = -20;
+pub const ZEXT_ERR_NOT_DRIVE_THREAD: ZResult = code(ResultKind::NotDriveThread);
 
 /// A step of a session the application drives was asked from inside a step of it or a call into
 /// its transport: nothing was done.
-pub const ZEXT_ERR_STEP_REENTERED: ZResult = -21;
+pub const ZEXT_ERR_STEP_REENTERED: ZResult = code(ResultKind::StepReentered);
 
 /// `z_open` was to derive the session's zid from the node's own address (`zid-derivation` =
-/// `address-ports`, as the `fixed-keys` profile states it) and the config gives it none: no
-/// `zext/owned-address`, no listener that binds an address of the node's and no stated zid.
-/// Nothing was dialled or bound.
-pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = -22;
+/// `address-ports`) and the config gives it none: no `zext/owned-address`, no listener that binds
+/// an address of the node's and no stated zid. Nothing was dialled or bound.
+pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = code(ResultKind::NoOwnedAddress);
 
 /// `zext_close` under `ZEXT_CLOSE_PENDING_REFUSE` found the session still owing its program a
 /// get's end or a query's Final: the session was not closed and stays open.
-pub const ZEXT_ERR_CLOSE_PENDING: ZResult = -23;
+pub const ZEXT_ERR_CLOSE_PENDING: ZResult = code(ResultKind::ClosePending);
 
 /// A read task was asked of a session opened prepared (`zext_open` with `ZEXT_OPEN_START_LATER`)
 /// and not started yet (`zext_session_start`): the start of the library's task
 /// (`zp_start_read_task`) or the run of the program's (`zext_session_task_run`, which stays
 /// armed), or a write or a get (a put, a delete, a publisher's put or delete, a get). Nothing was
 /// started, read or sent.
-pub const ZEXT_ERR_SESSION_NOT_STARTED: ZResult = -24;
+pub const ZEXT_ERR_SESSION_NOT_STARTED: ZResult = code(ResultKind::SessionNotStarted);
 
 // -25 to -32: the program's own transport.
 
 /// A call of the program's into its transport (`zext_transport_*`) named a link the transport
 /// does not hold: it never did, or the session has let it go.
-pub const ZEXT_ERR_LINK_UNKNOWN: ZResult = -25;
+pub const ZEXT_ERR_LINK_UNKNOWN: ZResult = code(ResultKind::LinkUnknown);
 
 /// A call of the program's into its transport named a link that is not up yet: bytes or an accept
 /// before the program said the link is connected.
-pub const ZEXT_ERR_LINK_NOT_OPEN: ZResult = -26;
+pub const ZEXT_ERR_LINK_NOT_OPEN: ZResult = code(ResultKind::LinkNotOpen);
 
 /// A call of the program's into its transport named a link that is closing or closed: the bytes
 /// were not taken.
-pub const ZEXT_ERR_LINK_CLOSED: ZResult = -27;
+pub const ZEXT_ERR_LINK_CLOSED: ZResult = code(ResultKind::LinkClosed);
 
 /// A call of the program's into its transport does not apply to the link's kind: bytes handed to a
 /// listener, an accept on a link that is not one.
-pub const ZEXT_ERR_LINK_KIND: ZResult = -28;
+pub const ZEXT_ERR_LINK_KIND: ZResult = code(ResultKind::LinkKind);
 
 /// A call of the program's into its transport handed bytes to a link that already queues its
 /// bound (`APP_LINK_QUEUE_BYTES`) of bytes the session has not read: nothing was taken. The
 /// program hands the same bytes in again after its `drained` call for the link.
-pub const ZEXT_ERR_LINK_FULL: ZResult = -29;
+pub const ZEXT_ERR_LINK_FULL: ZResult = code(ResultKind::LinkFull);
 
 /// `z_open` was to join two groups on one port, or one group on two interfaces, over the
 /// program's own transport, whose table does not say it hands each group datagram's destination
 /// (`ZEXT_DATAGRAM_FACT_DESTINATION`) or, for the interfaces, the interface it arrived on
 /// (`ZEXT_DATAGRAM_FACT_INTERFACE`): the session could not tell the groups' datagrams apart.
 /// Refused at the later group's join, before it is joined.
-pub const ZEXT_ERR_GROUP_DESTINATION_UNKNOWN: ZResult = -31;
+pub const ZEXT_ERR_GROUP_DESTINATION_UNKNOWN: ZResult = code(ResultKind::GroupDestinationUnknown);
 
 // -33 to -40: declarations a closed key set refuses.
 
 /// A declaration the session's closed key set refused: the key is not one of the image's set.
 /// Nothing was declared or told.
-pub const ZEXT_ERR_KEY_OUTSIDE_SET: ZResult = -33;
+pub const ZEXT_ERR_KEY_OUTSIDE_SET: ZResult = code(ResultKind::KeyOutsideSet);
 
 /// A declaration the session's closed key set refused: the key is one of the set, and the image
 /// declares no entity of this kind on it. Nothing was declared or told.
-pub const ZEXT_ERR_KEY_ROLE_UNDECLARED: ZResult = -34;
+pub const ZEXT_ERR_KEY_ROLE_UNDECLARED: ZResult = code(ResultKind::KeyRoleUndeclared);
 
 // -41 to -48: a catalog message's payload.
 
@@ -341,29 +464,29 @@ pub const ZEXT_ERR_KEY_ROLE_UNDECLARED: ZResult = -34;
 /// it addresses: not a path, a name the message has not, an index on a field that is not repeated,
 /// a repeated field where an element is named or the other way round, a map or a group. Nothing
 /// changed.
-pub const ZEXT_ERR_PAYLOAD_PATH: ZResult = -41;
+pub const ZEXT_ERR_PAYLOAD_PATH: ZResult = code(ResultKind::PayloadPath);
 
 /// The value given to a field is not of its type, or the field's value was asked for as another.
-pub const ZEXT_ERR_PAYLOAD_TYPE: ZResult = -42;
+pub const ZEXT_ERR_PAYLOAD_TYPE: ZResult = code(ResultKind::PayloadType);
 
 /// The value does not fit its field (or what it was asked for as), or an index is past the end of
 /// its list.
-pub const ZEXT_ERR_PAYLOAD_RANGE: ZResult = -43;
+pub const ZEXT_ERR_PAYLOAD_RANGE: ZResult = code(ResultKind::PayloadRange);
 
 /// The field is not set: one with presence, a field of a message that is not there, or a required
 /// field of an encoding.
-pub const ZEXT_ERR_PAYLOAD_ABSENT: ZResult = -44;
+pub const ZEXT_ERR_PAYLOAD_ABSENT: ZResult = code(ResultKind::PayloadAbsent);
 
 /// The bytes handed to the decoding door are not a message of the schema; the payload is as it
 /// was.
-pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = -45;
+pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = code(ResultKind::PayloadWire);
 
 // -49 to -56: the library's log handed to the program.
 
 /// A door of the library's log (`zext_log_set_callback`, `zext_log_set_level`) was called from
 /// inside the program's sink, its `write` or its `drop`: nothing changed. The sink and the level
 /// are changed between two deliveries only, so a record is never handed to a sink being replaced.
-pub const ZEXT_ERR_LOG_REENTERED: ZResult = -49;
+pub const ZEXT_ERR_LOG_REENTERED: ZResult = code(ResultKind::LogReentered);
 
 // -57 to -64: the process's instruments.
 
@@ -371,12 +494,12 @@ pub const ZEXT_ERR_LOG_REENTERED: ZResult = -49;
 /// before the process's instruments were opened: the program has made no first object
 /// (`z_config_default`), which reserves the process's block and opens them. Nothing was written
 /// or read.
-pub const ZEXT_ERR_PROCESS_NOT_OPEN: ZResult = -57;
+pub const ZEXT_ERR_PROCESS_NOT_OPEN: ZResult = code(ResultKind::ProcessNotOpen);
 
 /// A door of the event log or of the clock registry was called after `zext_object_pool_release`
 /// gave the process's block back, and with it the instruments, and before a next first object
 /// opened them again. Nothing was written or read.
-pub const ZEXT_ERR_PROCESS_RELEASED: ZResult = -58;
+pub const ZEXT_ERR_PROCESS_RELEASED: ZResult = code(ResultKind::ProcessReleased);
 
 #[cfg(test)]
 mod tests {
@@ -530,13 +653,39 @@ mod tests {
             .map_or(source, |at| &source[..at])
     }
 
-    /// Every code the library's sources define, `const NAME: ZResult = <integer>;`, with the file.
+    /// `library` without the preset's table, whose rows are the numbers the codes are named by.
+    fn without_table(library: &str) -> String {
+        let Some(at) = library.find("\ncode_table! {\n") else {
+            return library.to_string();
+        };
+        let end = library[at..]
+            .find("\n}\n")
+            .map_or(library.len(), |e| at + e);
+        std::format!("{}{}", &library[..at], &library[end..])
+    }
+
+    /// `source` with each definition rustfmt wrapped after its `=` on one line again.
+    fn joined(source: &str) -> String {
+        source.replace("=\n    code(", "= code(")
+    }
+
+    /// The kind `text` names, `Kind)` as a code's definition writes it.
+    fn kind_named(text: &str) -> ResultKind {
+        let name = text.trim_end_matches(')');
+        *ResultKind::ALL
+            .iter()
+            .find(|kind| std::format!("{kind:?}") == name)
+            .unwrap_or_else(|| panic!("{name} is no kind"))
+    }
+
+    /// Every code the library's sources define, `const NAME: ZResult = <integer>;` or by its kind
+    /// (`code(ResultKind::<Kind>)`, read in zenoh-pico's set), with the file.
     fn crate_codes() -> Vec<(String, String, i32)> {
         let mut files = Vec::new();
         rust_files(&crate_sources(), &mut files);
         let mut out = Vec::new();
         for path in files {
-            let source = read(&path);
+            let source = joined(&read(&path));
             for line in library_part(&source).lines() {
                 let line = line
                     .trim_start()
@@ -548,8 +697,15 @@ mod tests {
                 let Some((name, rest)) = rest.split_once(": ZResult = ") else {
                     continue;
                 };
-                let Some(value) = rest.strip_suffix(';').and_then(int_of) else {
-                    continue;
+                let rest = rest.strip_suffix(';').unwrap_or(rest);
+                let value = match rest.strip_prefix("code(ResultKind::") {
+                    Some(kind) => i32::from(code(kind_named(kind))),
+                    None => {
+                        let Some(value) = int_of(rest) else {
+                            continue;
+                        };
+                        value
+                    }
                 };
                 out.push((path.display().to_string(), name.to_string(), value));
             }
@@ -622,7 +778,7 @@ mod tests {
         let mut bare = Vec::new();
         for path in files {
             let source = read(&path);
-            let library = library_part(&source);
+            let library = &without_table(library_part(&source));
             let found = tokens(library);
             for (i, (at, word)) in found.iter().enumerate() {
                 if !word.bytes().all(|b| b.is_ascii_digit()) || !library[..*at].ends_with('-') {
@@ -651,6 +807,29 @@ mod tests {
             }
         }
         assert!(bare.is_empty(), "a code with no name: {bare:?}");
+    }
+
+    /// The table has a row for every kind, and every kind is one code's: a kind no constant
+    /// names would be an answer a program has no name for. Turned red by a kind added to the
+    /// port with no constant here, or by two constants of one kind.
+    #[test]
+    fn every_kind_is_one_codes() {
+        let mut named: Vec<ResultKind> = Vec::new();
+        let mut files = Vec::new();
+        rust_files(&crate_sources(), &mut files);
+        for path in files {
+            let source = joined(&read(&path));
+            for line in library_part(&source).lines() {
+                if let Some((_, rest)) = line.split_once(": ZResult = code(ResultKind::") {
+                    let kind = kind_named(rest.trim_end_matches(';'));
+                    assert!(!named.contains(&kind), "{kind:?} is two codes");
+                    named.push(kind);
+                }
+            }
+        }
+        for kind in ResultKind::ALL {
+            assert!(named.contains(kind), "{kind:?} is no code's");
+        }
     }
 
     /// E3: one table, under no condition, in bands. `zext/errors.h` has no `#if` but its include

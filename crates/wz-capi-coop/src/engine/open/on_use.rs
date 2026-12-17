@@ -213,8 +213,6 @@ pub(in crate::engine) fn lend_session<
         sets.write_face_table(
             NonNull::new_unchecked(addr_of_mut!((*core).faces)),
             plan.peers().sets(),
-            #[cfg(feature = "group")]
-            plan.face_peer_rows(),
         );
         addr_of_mut!((*core).departed).write(departed);
         addr_of_mut!((*core).decl_watches).write(decl_watches);

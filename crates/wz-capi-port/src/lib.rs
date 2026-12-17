@@ -111,6 +111,7 @@ pub mod lodge;
 mod peers;
 mod query;
 mod refusal;
+pub mod result_kind;
 pub mod scout_ask;
 // An in-memory network of groups over the program's transport, for the tests of both engines.
 #[cfg(feature = "test-groups")]
@@ -131,8 +132,8 @@ pub use drive::{
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
 pub use engine::{
-    EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
-    RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
+    EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, KeyHolds, RedeclareRefusal, Retraction,
+    SessionApi, Tickers, TokenState,
 };
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
@@ -144,6 +145,7 @@ pub use query::{
     RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
 };
 pub use refusal::Refusal;
+pub use result_kind::ResultKind;
 pub use scout_ask::ScoutAsk;
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
 // its doors name it here as they did before it moved.
@@ -1670,6 +1672,16 @@ impl LinksNotHonoured {
             Ok(())
         }
     }
+
+    /// The statement `links` makes, as this build carries it to an engine
+    /// ([`EntityLinks::stated`]): refused where the session core's rows keep no set, as every
+    /// engine of such a build refuses one, before an engine is called.
+    pub const fn carried(links: LinkRestriction) -> Result<EntityLinks, Self> {
+        match EntityLinks::stated(links) {
+            Some(stated) => Ok(stated),
+            None => Err(Self),
+        }
+    }
 }
 
 impl core::fmt::Display for LinksNotHonoured {
@@ -1879,18 +1891,9 @@ impl core::fmt::Debug for WireKey {
     }
 }
 
-/// Why a session took no more hold of a declaration ([`KeyHolds::retain_keyexpr`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HoldRefused {
-    /// The declaration's count holds as many holders as it can.
-    Full,
-    /// The declaration is no longer held (its row went) or the session is closed: there is
-    /// nothing to hold.
-    Gone,
-}
-
-/// One hold on a keyexpr declaration of a session, counted by the engine's own count of the
-/// declaration's holders ([`KeyHolds::retain_keyexpr`], [`KeyHolds::release_keyexpr`]).
+/// One hold on a keyexpr declaration of a session, counted by the count of holders at the head of
+/// the declaration's row ([`KeyexprCount`](wz_session_core::session_tables::KeyexprCount)), the
+/// declaration's one count, whose last hold goes back to the session ([`KeyHolds::release_keyexpr`]).
 ///
 /// It is the declaration's id, and the row of the session's tables the hold was taken in, by
 /// which it is given back: a declaration retracted whatever held it leaves its id to a later one
@@ -1901,9 +1904,9 @@ pub enum HoldRefused {
 /// of where it is made. What a session records holds its declarations in the same count itself,
 /// and takes no `KeyHold` ([`WireKey`]).
 ///
-/// An engine whose tables keep the row in place names its address too ([`Self::placed_at`]): a
-/// copy then takes its hold, and a holder that is not the last gives its own back, at the row
-/// itself, with no lock of the session.
+/// Every engine keeps its rows in place, so a hold names the address of its row's count
+/// ([`Self::taken`]): a copy takes its hold, and a holder that is not the last gives its own
+/// back, at the row itself, with no lock of the session.
 #[must_use = "a hold is given back to its session (`KeyHold::release`), or its declaration stays"]
 #[derive(Debug, PartialEq, Eq)]
 pub struct KeyHold {
@@ -1918,46 +1921,36 @@ pub struct KeyHold {
 
 impl KeyHold {
     /// The hold on `mapping_id` an engine took in `row` of its tables
-    /// ([`crate::SessionApi::acquire_keyexpr`]), kept by this from here on.
-    pub fn taken(
+    /// ([`crate::SessionApi::acquire_keyexpr`]), kept by this from here on, named by `head`, the
+    /// count of the row's head, where a copy takes its hold and a holder that is not the last gives
+    /// its own back.
+    ///
+    /// # Safety
+    /// `head` is the count of the head of `row`
+    /// ([`KeyexprHead::count`](wz_session_core::session_tables::KeyexprHead::count)), and stays
+    /// at its address while the row stands and the session's tables do: the engine's table keeps
+    /// its rows in place (a region, what it was lent, or the growable policy's chunks,
+    /// [`Chunked`](wz_session_core::slot_map::Chunked)).
+    pub unsafe fn taken(
         mapping_id: wz_session_core::wire_id::ExprId,
         row: wz_session_core::session_tables::KeyexprHandle,
+        head: &wz_session_core::session_tables::KeyexprCount,
     ) -> Self {
         Self {
             mapping_id,
             row: Some(row),
-            head: 0,
+            head: head as *const wz_session_core::session_tables::KeyexprCount as usize,
         }
     }
 
-    /// This hold, naming `head`, the head of the row it was taken in, as where its row lies: a
-    /// copy takes its hold and a holder that is not the last gives its own back there, with no
-    /// lock of the session.
-    ///
-    /// # Safety
-    /// `head` is the count of the head of the row this hold was taken in
-    /// ([`KeyexprHead::count`](wz_session_core::session_tables::KeyexprHead::count)), and stays
-    /// at its address while the row stands and the session's tables do: the engine's table keeps its rows in place (a
-    /// region, what it was lent, or the growable policy's chunks,
-    /// [`Chunked`](wz_session_core::slot_map::Chunked)).
-    pub unsafe fn placed_at(
-        mut self,
-        head: &wz_session_core::session_tables::KeyexprCount,
-    ) -> Self {
-        if self.row.is_some() {
-            self.head = head as *const wz_session_core::session_tables::KeyexprCount as usize;
-        }
-        self
-    }
-
-    /// The address of the row's count ([`Self::placed_at`]), `0` for none: what a lent key names
+    /// The address of the row's count ([`Self::taken`]), `0` for none: what a lent key names
     /// its declaration by.
     pub fn row_address(&self) -> usize {
         self.head
     }
 
-    /// The row's count, reached with no lock of the session ([`Self::placed_at`]); `None` when
-    /// the engine named none.
+    /// The row's count, reached with no lock of the session ([`Self::taken`]); `None` for a hold
+    /// that names none, which holds nothing.
     ///
     /// # Safety
     /// The session this hold was taken of stands (the caller holds it), so its tables, and the
@@ -1966,7 +1959,7 @@ impl KeyHold {
         if self.head == 0 {
             return None;
         }
-        // SAFETY: a non-zero address is the head `placed_at` was given, which stays where it is
+        // SAFETY: a non-zero address is the head `taken` was given, which stays where it is
         // while the row stands, and the row stands while this hold counts it in tables the caller
         // keeps standing.
         Some(unsafe { &*(self.head as *const wz_session_core::session_tables::KeyexprCount) })
@@ -2024,58 +2017,6 @@ impl KeyHold {
         self.row
     }
 
-    /// One more hold on the same declaration, taken of `session`, the session this one is on.
-    /// `None`, taking nothing, when the declaration's count holds as many holders as it can
-    /// ([`HoldRefused::Full`]): a copy that held nothing would name a declaration the last
-    /// counted holder's going retracts. A copy of a declaration no longer held, or of one on a
-    /// closed session ([`HoldRefused::Gone`]), holds nothing, so that giving it back lets go of
-    /// no hold another holder took.
-    ///
-    /// Taken at the row when the hold names where it lies ([`Self::placed_at`]), with no lock of
-    /// the session; `session` stands for the call, which is what keeps the row where it is.
-    pub fn share<H: KeyHolds + ?Sized>(&self, session: &H) -> Option<Self> {
-        let taken = self.row.map(|row| {
-            // SAFETY: `session` is the session this hold was taken of, standing for the call.
-            match unsafe { self.head() } {
-                Some(head) => {
-                    let taken = Self::retained_at(head, row);
-                    if taken.is_ok() {
-                        session.counted_at_row(1);
-                    }
-                    (row, taken)
-                }
-                None => (row, session.retain_keyexpr(row)),
-            }
-        });
-        let row = match taken {
-            Some((row, Ok(()))) => Some(row),
-            Some((_, Err(HoldRefused::Full))) => return None,
-            Some((_, Err(HoldRefused::Gone))) | None => None,
-        };
-        Some(Self {
-            mapping_id: self.mapping_id,
-            row,
-            head: if row.is_some() { self.head } else { 0 },
-        })
-    }
-
-    /// One more hold of the declaration in `row` taken at the row `head` heads, as the engine's
-    /// count answers it.
-    fn retained_at(
-        head: &wz_session_core::session_tables::KeyexprCount,
-        row: wz_session_core::session_tables::KeyexprHandle,
-    ) -> Result<(), HoldRefused> {
-        head.retain(row).map_err(Self::refused_at_row)
-    }
-
-    /// What a refusal at the row's address is to the holder.
-    fn refused_at_row(refused: wz_session_core::session_tables::RowHoldRefused) -> HoldRefused {
-        match refused {
-            wz_session_core::session_tables::RowHoldRefused::Full => HoldRefused::Full,
-            wz_session_core::session_tables::RowHoldRefused::Released => HoldRefused::Gone,
-        }
-    }
-
     /// A copy of a hold whose session is gone, which holds nothing.
     pub fn unheld(&self) -> Self {
         Self {
@@ -2094,7 +2035,6 @@ impl KeyHold {
         };
         // SAFETY: `session` is the session this hold was taken of, standing for the call.
         if unsafe { self.head() }.is_some_and(|head| head.release_shared(row)) {
-            session.counted_at_row(-1);
             return;
         }
         session.release_keyexpr(row);
@@ -2110,18 +2050,15 @@ impl KeyHold {
         } = self;
     }
 
-    /// Let go of a hold `session`'s record of an entity took over: the key the entity was declared
-    /// with handed it ([`WireKey::handing_own`]) and the declaration answered `Ok`, so the record
-    /// gives it back with its row, and this holder gives it back to no one. A session that tallies
-    /// the holds it handed out is told this one left its holders
-    /// ([`KeyHolds::counted_at_row`]).
-    pub fn handed_over<H: KeyHolds + ?Sized>(self, session: &H) {
+    /// Let go of a hold the session's record of an entity took over: the key the entity was
+    /// declared with handed it ([`WireKey::handing_own`]) and the declaration answered `Ok`, so
+    /// the record gives it back with its row, and this holder gives it back to no one.
+    pub fn handed_over(self) {
         let Self {
             mapping_id: _,
             row: _,
             head: _,
         } = self;
-        session.counted_at_row(-1);
     }
 }
 
@@ -2178,7 +2115,7 @@ impl KeyView {
     /// declaration does not begin cannot be named by it.
     ///
     /// # Safety
-    /// As [`KeyHold::placed_at`]: `count` is the count of the head of `row`, and stays at its
+    /// As [`KeyHold::taken`]: `count` is the count of the head of `row`, and stays at its
     /// address while the row stands and the session's tables do; and the engine's record of the
     /// entity holds the declaration until the entity is retracted.
     // Inlined into an engine's reader of the row, which has read every argument off it.
@@ -2382,9 +2319,10 @@ impl OwnKey {
         self.count
     }
 
-    /// The record's hold of the declaration, as a holder names it: a share of it
-    /// ([`KeyHold::share`]) takes one more at the row. It is the record's hold, given back by the
-    /// record alone, so a holder that names it gives it back to no one
+    /// The record's hold of the declaration, as a holder names it: one more is taken at the row's
+    /// count ([`KeyexprCount::retain`](wz_session_core::session_tables::KeyexprCount::retain)). It
+    /// is the record's hold, given back by the record alone, so a holder that names it gives it
+    /// back to no one
     /// ([`KeyHold::outlived_its_session`]).
     pub fn named_hold(&self) -> KeyHold {
         KeyHold {
@@ -3692,10 +3630,22 @@ mod tests {
             Err(LinksNotHonoured)
         );
         assert_eq!(
-            LinksNotHonoured::unless_unruled(EntityLinks::of(one)),
+            LinksNotHonoured::unless_unruled(EntityLinks::ANY),
             Ok(()),
-            "a set read with no rule is the set's to judge"
+            "a statement of no rule is its set's to judge"
         );
+        // A set is carried whole, or refused where the build keeps none: never as every link.
+        assert_eq!(
+            LinksNotHonoured::carried(LinkRestriction::Any),
+            Ok(EntityLinks::ANY)
+        );
+        match LinksNotHonoured::carried(one) {
+            Ok(carried) => assert_eq!(carried.set(), one),
+            Err(refused) => {
+                assert_eq!(refused, LinksNotHonoured);
+                assert_eq!(core::mem::size_of::<EntityLinks>(), 0);
+            }
+        }
         assert_eq!(
             FanoutError::from(LinksNotHonoured),
             FanoutError::NotHonoured(StatementNotHonoured::Links)
@@ -3910,7 +3860,13 @@ mod tests {
             core::num::NonZeroU32::new(0x0003_0002).expect("not zero"),
         )
         .expect("a row's bits");
-        let hold = KeyHold::taken(5, row);
+        let hold = OwnKey {
+            row,
+            mapping: 5,
+            prefix_len: 0,
+            count: 0,
+        }
+        .named_hold();
         let key = WireKey::literal().handing_own(&hold);
         assert!(key.hands_own(), "the hold is handed");
         assert_eq!(
@@ -3926,7 +3882,14 @@ mod tests {
             "a declaration named alone is not handed"
         );
         hold.outlived_its_session();
-        let empty = KeyHold::taken(6, row).unheld();
+        let empty = OwnKey {
+            row,
+            mapping: 6,
+            prefix_len: 0,
+            count: 0,
+        }
+        .named_hold()
+        .unheld();
         assert!(!WireKey::literal().handing_own(&empty).hands_own());
         assert_eq!(
             WireKey::literal().handing_own(&empty).own_declared(),
@@ -4169,15 +4132,11 @@ mod tests {
         );
     }
 
-    /// A session's count of a declaration's holders as a test keeps it: each hold taken and each
-    /// given back, by the bits of its row, in order, up to four of each; it refuses every hold
-    /// asked once `refuses` is set.
+    /// A session as a test keeps the holds given back to it: by the bits of their rows, in order,
+    /// up to four.
     #[derive(Default)]
     struct CountedHolds {
-        retained: Rows,
         released: Rows,
-        /// 0 takes every hold; 1 refuses as full; 2 as gone.
-        refuses: core::sync::atomic::AtomicU8,
     }
 
     /// Up to four rows, as the bits of their handles, in the order they were written.
@@ -4202,34 +4161,9 @@ mod tests {
         }
     }
 
-    impl CountedHolds {
-        fn refuse(&self, why: HoldRefused) {
-            let code = match why {
-                HoldRefused::Full => 1,
-                HoldRefused::Gone => 2,
-            };
-            self.refuses
-                .store(code, core::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
     impl KeyHolds for CountedHolds {
         fn release_keyexpr(&self, row: wz_session_core::session_tables::KeyexprHandle) {
             self.released.push(row);
-        }
-
-        fn retain_keyexpr(
-            &self,
-            row: wz_session_core::session_tables::KeyexprHandle,
-        ) -> Result<(), HoldRefused> {
-            match self.refuses.load(core::sync::atomic::Ordering::SeqCst) {
-                1 => Err(HoldRefused::Full),
-                2 => Err(HoldRefused::Gone),
-                _ => {
-                    self.retained.push(row);
-                    Ok(())
-                }
-            }
         }
 
         // The double counts holds and keeps no tables, so no row declares a key.
@@ -4252,56 +4186,16 @@ mod tests {
             .expect("an index half that is not zero")
     }
 
-    /// A hold shared is one more hold of the session's count, and each hold is given back once,
-    /// by its row, to the session it is handed. Turned red by `KeyHold::share` taking no hold of
-    /// the session (`retained` empty), or by `KeyHold::release` giving none back.
+    /// A hold that names no count of its row, as a record's named with none does, reaches none; the
+    /// hold itself goes back to its session by its row, and naming a record's hold of the
+    /// declaration gives nothing back.
+    ///
+    /// # Control
+    ///
+    /// A `named_hold` that names another declaration, row or address reds the first assertion; one
+    /// whose naming gives a hold back reds `released` before the last.
     #[test]
-    fn a_hold_is_shared_and_given_back_once_to_its_session() {
-        let session = CountedHolds::default();
-        let named = KeyHold::taken(4, row());
-        let shared = named.share(&session).expect("a count with room");
-        assert_eq!(session.retained.read(), [ROW_BITS]);
-        assert_eq!(shared.mapping_id(), 4);
-        assert_eq!(shared.row(), Some(row()));
-        shared.release(&session);
-        assert_eq!(session.released.read(), [ROW_BITS]);
-        named.release(&session);
-        assert_eq!(session.released.read(), [ROW_BITS, ROW_BITS]);
-    }
-
-    /// A share past a full count is refused, and a copy of a declaration no longer held, or of a
-    /// hold whose session is gone, holds nothing and gives nothing back: a hold given back by such
-    /// a copy would let go of one another holder took. Turned red by a `KeyHold::share` that makes
-    /// a copy past a full count (`Some`), or a copy that keeps a row its session took no hold of
-    /// (`released` not empty).
-    #[test]
-    fn a_share_past_a_full_count_is_refused_and_an_unheld_copy_gives_nothing_back() {
-        let session = CountedHolds::default();
-        let named = KeyHold::taken(4, row());
-        session.refuse(HoldRefused::Full);
-        assert_eq!(named.share(&session), None, "no copy past a full count");
-        session.refuse(HoldRefused::Gone);
-        let gone = named
-            .share(&session)
-            .expect("a copy of what is no longer held");
-        assert_eq!(gone.mapping_id(), 4, "the copy names the declaration");
-        assert_eq!(gone.row(), None);
-        let outlived = named.unheld();
-        assert_eq!(outlived.row(), None);
-        gone.release(&session);
-        outlived.release(&session);
-        assert!(session.retained.read().is_empty());
-        assert!(session.released.read().is_empty());
-        named.release(&session);
-        assert_eq!(session.released.read(), [ROW_BITS], "CONTROL: the held one");
-    }
-
-    /// The hold a record's declaration is named by is the record's: a share of it is one more of the
-    /// session's count, by its row, given back once, and naming it gives nothing back. Turned red
-    /// by a `named_hold` that names another declaration or row, or one whose letting go gives a
-    /// hold back.
-    #[test]
-    fn a_records_declaration_is_shared_by_its_row_and_its_named_hold_gives_nothing_back() {
+    fn a_hold_that_names_no_count_reaches_none_and_goes_back_to_its_session() {
         let session = CountedHolds::default();
         let own = OwnKey {
             row: row(),
@@ -4314,15 +4208,22 @@ mod tests {
             (named.mapping_id(), named.row(), named.row_address()),
             (4, Some(row()), own.row_address())
         );
-        let shared = named.share(&session).expect("a count with room");
-        named.outlived_its_session();
-        assert_eq!(session.retained.read(), [ROW_BITS]);
+        // SAFETY: the hold names no count, so no row is reached.
+        assert!(
+            unsafe { named.head() }.is_none(),
+            "a hold that names no count reaches none"
+        );
+        own.named_hold().outlived_its_session();
         assert!(
             session.released.read().is_empty(),
-            "naming it gave nothing back"
+            "the naming gave no hold back"
         );
-        shared.release(&session);
-        assert_eq!(session.released.read(), [ROW_BITS], "the share's, once");
+        named.release(&session);
+        assert_eq!(
+            session.released.read(),
+            [ROW_BITS],
+            "CONTROL: the hold goes back by its row"
+        );
         assert_eq!(
             KeyView::literal("demo/key").own,
             None,

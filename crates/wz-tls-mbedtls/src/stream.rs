@@ -6,8 +6,8 @@
 //! another one, [`TlsDial`] the [`StreamDial`] that connects the stream under it and completes
 //! the handshake before the link sees a byte, and [`TlsListener`] the [`StreamListen`] that takes
 //! a connection and completes the handshake as the accepting end. What this module adds is the
-//! channel those run over, an Mbed TLS session and its rings ([`MbedChannel`]), and the policy
-//! that makes it ([`MbedPolicy`]).
+//! channel those run over, an Mbed TLS session ([`MbedChannel`]), and the policy that makes it
+//! ([`MbedPolicy`]).
 //!
 //! Who the peer is depends on the policy the dial or the listener was made with:
 //!
@@ -19,11 +19,13 @@
 //!   ([`ChainTrust`]), as a zenoh router's and a zenoh-pico `tls/` link's does. The peer's zid
 //!   is not derived from its key (a router's is its own), so the stream offers no credential zid
 //!   and the session takes the zid the peer states; the chain was the proof.
+//! - [`TlsDial::psk`], pre-shared key (feature `psk`): both ends prove one key (RFC 4279) over
+//!   TLS 1.2 and present no certificate, so the stream offers no credential zid and the session
+//!   takes the zid the peer states; the key was the proof.
 //!
-//! Mbed TLS seals records into a ring of ciphertext the channel holds and opens them from another
-//! (`wire`), both in memory its dial took for it, so a call into the library is a computation
-//! over memory that returns want-write on a full ring and want-read on an empty one and cannot
-//! wait, as the stream over it asks of a channel.
+//! Mbed TLS sends and reads its records through the stream below each call of the channel hands
+//! it, from and into the buffers the session holds, so a call that finds no room or nothing to
+//! read returns want-write or want-read and cannot wait.
 //!
 //! [`StreamSocket`]: wz_runtime_coop::stream_link::StreamSocket
 //! [`StreamSocket::peer_credential_zid`]: wz_runtime_coop::stream_link::StreamSocket::peer_credential_zid
@@ -35,14 +37,16 @@ use core::net::SocketAddr;
 
 use wz_runtime_coop::locator_text::HOST_NAME_MAX;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen};
-use wz_runtime_coop::tls_stream::SealedChannel;
 use wz_runtime_coop::tls_stream::{self as tls, ChannelError, ChannelPolicy, DialName, Refused};
 pub use wz_runtime_coop::tls_stream::{AcceptBudget, AcceptTimer, ClockedAccept, HandshakeBudget};
-use wz_session_core::byte_cells::ByteSource;
+use wz_runtime_coop::tls_stream::{SealedChannel, Transport};
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use crate::channel::{Identity, Role, ServerName, Session, Step, TlsError, Trust, Zid};
-use crate::wire::{RingBytes, Wire, RING_BYTES};
+#[cfg(feature = "psk")]
+use crate::channel::Psk;
+use crate::channel::{
+    AnyTransport, Identity, Role, ServerName, Session, Step, TlsError, Trust, Zid,
+};
 
 /// Why a [`TlsStream`] call failed: the stream under the channel's, or the channel's.
 pub type TlsStreamError<E> = tls::TlsStreamError<E, TlsError>;
@@ -52,13 +56,12 @@ pub type TlsStreamError<E> = tls::TlsStreamError<E, TlsError>;
 /// holder of the key whose zid [`tls::TlsStream::peer_zid`] names.
 ///
 /// With `host-lock` it moves to another thread and is shared between threads wherever `S` is, as
-/// a link whose regions' flags are atomic asks of the socket it holds: its session and the rings
-/// it seals into are `Send` there, and its lock shares them.
+/// a link whose regions' flags are atomic asks of the socket it holds: its session is `Send`
+/// there, and its lock shares it.
 pub type TlsStream<S> = tls::TlsStream<S, MbedChannel>;
 
 /// The listening end of a secure channel over the listener `L` (`tls::TlsListener`). An arena or
-/// a key store with no room, or a ring table with no cell free ([`TlsDial::with_rings`]), is its
-/// [`TlsError::OutOfMemory`] drop (the arena measured, `tests/arena_exhaustion.rs`; the keys take
+/// a key store with no room is its [`TlsError::OutOfMemory`] drop (the arena measured, `tests/arena_exhaustion.rs`; the keys take
 /// their slots from the arena, `config/wz_tls_crypto_config.h`). Mbed TLS itself reports a key
 /// store with no slot as its generic handshake failure, so the channel asks the store when a
 /// handshake fails that way.
@@ -81,42 +84,51 @@ impl ChannelError for TlsError {
     }
 }
 
-/// What the session's lock guards: the session, and the wire that holds the rings it seals into
-/// and opens from and where the stream's writer stands in a write the session has not finished.
-/// Memory only: no call made while it is held reaches the stream below.
+/// What the session's lock guards: the session, and how many bytes long the write is that the
+/// session began and the stream below has not taken all of. A call made while it is held reaches
+/// the stream below only through calls that do not wait.
 struct Sealing {
-    session: Session<'static, Wire>,
-    wire: Wire,
+    session: Session<'static, AnyTransport>,
+    /// The length of the write to be made again, 0 for none. Mbed TLS finishes a record it began
+    /// and answers the length it is handed then, so the next write is handed that length and no
+    /// more (`vendor/mbedtls/library/ssl_msg.c` @ `static int ssl_write_real(`).
+    again: usize,
 }
 
 impl Sealing {
-    /// Seal the next record of `bytes`, of which `taken` have reached the stream below, into the
-    /// out-ring, which the caller has just found empty: what the last write sealed is on the stream
-    /// below then, and is taken. `false` once every byte of `bytes` is taken. A caller that hands
-    /// over fewer bytes than a write it must finish is [`TlsError::State`].
-    fn seal(&mut self, bytes: &[u8], taken: &mut usize) -> Result<bool, TlsError> {
-        *taken += self.wire.take_sealed();
-        let rest = bytes.get(*taken..).ok_or(TlsError::State)?;
-        if rest.is_empty() {
-            return Ok(false);
+    /// Write `bytes` record by record through `io`, each counted once it has reached the stream
+    /// below: how many of them are taken. A caller that hands over fewer bytes than a write it
+    /// must finish is [`TlsError::State`].
+    fn write(&mut self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, TlsError> {
+        let mut taken = 0;
+        loop {
+            let rest = bytes.get(taken..).ok_or(TlsError::State)?;
+            if rest.is_empty() {
+                return Ok(taken);
+            }
+            let offer = match self.again {
+                0 => rest,
+                len => rest.get(..len).ok_or(TlsError::State)?,
+            };
+            match self.session.write(io, offer)? {
+                Step::Done(n) => {
+                    self.again = 0;
+                    taken += n;
+                }
+                Step::Wait(_) => {
+                    self.again = offer.len();
+                    return Ok(taken);
+                }
+            }
         }
-        let offer = match self.wire.again() {
-            Some(len) => rest.get(..len).ok_or(TlsError::State)?,
-            None => rest,
-        };
-        match self.session.write(&self.wire, offer)? {
-            Step::Done(n) => self.wire.finished(n),
-            Step::Wait(_) => self.wire.make_again(offer.len()),
-        }
-        Ok(true)
     }
 }
 /// The channel's state, which a stream's read and its writes both reach: a link whose read steps
 /// it on one thread while another thread sends on it (the cooperative engine's read task beside a
 /// publisher, each holding its own half of the link) reaches it from both at once, and one Mbed
 /// TLS context seals the one's records and opens the other's one call at a time. With
-/// `host-lock` a call waits for the one another thread is making, which is a computation over
-/// memory and never a wait on the stream below (`Sealing`). A build without `host-lock` runs one
+/// `host-lock` a call waits for the one another thread is making, whose calls on the stream below
+/// never wait (`Sealing`). A build without `host-lock` runs one
 /// thread, where a call made inside another is a re-entrant use, refused.
 struct SessionCell<T> {
     #[cfg(feature = "host-lock")]
@@ -161,8 +173,7 @@ impl<T> SessionCell<T> {
 #[cfg(not(feature = "host-lock"))]
 const REENTERED: TlsError = TlsError::State;
 
-/// One Mbed TLS session and the two rings of ciphertext it seals into and opens from: the channel
-/// a [`TlsStream`] runs over.
+/// One Mbed TLS session: the channel a [`TlsStream`] runs over.
 pub struct MbedChannel {
     state: SessionCell<Sealing>,
 }
@@ -170,64 +181,34 @@ pub struct MbedChannel {
 impl SealedChannel for MbedChannel {
     type Error = TlsError;
 
-    // A move is copied through the caller's stack, as far as a ring holds.
-    const PUMP_BYTES: usize = if RING_BYTES < tls::PUMP_BYTES_MAX {
-        RING_BYTES
-    } else {
-        tls::PUMP_BYTES_MAX
-    };
-
-    // A turn after the session is done only moves what is left of its last flight
-    // (`vendor/mbedtls/library/ssl_tls.c` @ `while (ssl->state != MBEDTLS_SSL_HANDSHAKE_OVER)`).
-    fn handshake(&self) -> Result<Step<()>, TlsError> {
-        self.state
-            .call(|state| state.session.handshake(&state.wire))
+    // Done only once the last flight has reached the stream below: the library sends what it holds
+    // before each step, and the step that ends the handshake sends nothing
+    // (`vendor/mbedtls/library/ssl_tls.c` @ `static int ssl_prepare_handshake_step(`).
+    fn handshake(&self, io: &dyn Transport) -> Result<Step<()>, TlsError> {
+        self.state.call(|state| state.session.handshake(io))
     }
 
-    fn seal(&self, bytes: &[u8], taken: &mut usize) -> Result<bool, TlsError> {
-        self.state.call(|state| state.seal(bytes, taken))
+    fn write(&self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, TlsError> {
+        self.state.call(|state| state.write(io, bytes))
     }
 
-    fn open(&self, buf: &mut [u8]) -> Result<Step<usize>, TlsError> {
-        self.state
-            .call(|state| state.session.read(&state.wire, buf))
+    fn read(&self, io: &dyn Transport, buf: &mut [u8]) -> Result<Step<usize>, TlsError> {
+        self.state.call(|state| state.session.read(io, buf))
     }
 
     // A part of a record the session keeps is not among the bytes it holds: it waits for the rest
     // from the socket (`vendor/mbedtls/library/ssl_msg.c` @ `int mbedtls_ssl_check_pending(`).
     fn holds_unread(&self) -> bool {
         self.state
-            .with(|state| state.session.pending() || state.wire.in_held())
+            .with(|state| state.session.pending())
             .unwrap_or(false)
     }
 
     // A record a write left half sent goes in the notice's place, and the end of the stream below
     // is what ends that write (`vendor/mbedtls/library/ssl_msg.c` @
     // `int mbedtls_ssl_send_alert_message(`).
-    fn close_notify(&self) {
-        let _ = self
-            .state
-            .with(|state| state.session.close_notify(&state.wire));
-    }
-
-    fn peek_out(&self, into: &mut [u8]) -> Result<usize, TlsError> {
-        self.state.with(|state| state.wire.peek_out(into))
-    }
-
-    fn consume_out(&self, n: usize) -> Result<(), TlsError> {
-        self.state.with(|state| state.wire.consume_out(n))
-    }
-
-    fn in_room(&self) -> Result<usize, TlsError> {
-        self.state.with(|state| state.wire.in_room())
-    }
-
-    fn push_in(&self, bytes: &[u8]) -> Result<usize, TlsError> {
-        self.state.with(|state| state.wire.push_in(bytes))
-    }
-
-    fn end_in(&self) -> Result<(), TlsError> {
-        self.state.with(|state| state.wire.end_in())
+    fn close_notify(&self, io: &dyn Transport) {
+        let _ = self.state.with(|state| state.session.close_notify(io));
     }
 
     fn peer_zid(&self) -> Result<Zid, TlsError> {
@@ -276,6 +257,8 @@ pub struct ChainTrust {
 enum Policy {
     Pinned(&'static Identity),
     Chain(ChainTrust),
+    #[cfg(feature = "psk")]
+    Psk(&'static Psk),
 }
 
 impl Policy {
@@ -284,9 +267,12 @@ impl Policy {
         &self,
         role: Role,
         name: Option<DialName<'_>>,
-    ) -> Result<Session<'static, Wire>, TlsError> {
+    ) -> Result<Session<'static, AnyTransport>, TlsError> {
         match *self {
             Policy::Pinned(identity) => Session::open(role, identity),
+            // No name is sent or checked: no certificate is read.
+            #[cfg(feature = "psk")]
+            Policy::Psk(psk) => Session::open_psk(role, psk),
             Policy::Chain(chain) => {
                 // A mutual policy missing a half is a configuration error, not a plain TLS end:
                 // silently dropping the client certificate would be a quiet downgrade.
@@ -363,105 +349,46 @@ impl NameText {
 #[derive(Clone, Copy)]
 pub struct TlsDial<D, A = AcceptBudget>(tls::TlsDial<D, MbedPolicy, A>);
 
-/// The bytes of one cell of a table a dial takes its streams' rings from ([`TlsDial::with_rings`]):
-/// the state a stream keeps with its rings, and two rings of the size the heap form gives it.
-pub const RING_CELL_BYTES: usize = crate::wire::CELL_BYTES;
-
-/// Where a dial, and the listener it makes, take the two rings of each stream from.
-#[derive(Clone, Copy)]
-enum Rings {
-    /// The program's heap, [`RING_CELL_BYTES`] for each stream.
-    #[cfg(feature = "alloc")]
-    Heap,
-    /// A cell of a table the image declares, for each stream.
-    Lent(&'static (dyn ByteSource + Sync)),
-    /// None was given, and the build has no heap to take them from.
-    #[cfg(not(feature = "alloc"))]
-    Unset,
-}
-
-/// Where a dial takes its rings from until it is given a table: the heap where the build has one.
-#[cfg(feature = "alloc")]
-const DEFAULT_RINGS: Rings = Rings::Heap;
-#[cfg(not(feature = "alloc"))]
-const DEFAULT_RINGS: Rings = Rings::Unset;
-
-impl Rings {
-    /// The rings of one stream. A dial with nowhere to take them from, or a table whose cells are
-    /// too small to hold two, is [`LinkOpenError::Unsupported`]: the image's to change. A table
-    /// with every cell lent is [`LinkOpenError::Exhausted`], worth a later try as a full table of
-    /// buffers is.
-    fn claim(self) -> Result<Wire, LinkOpenError> {
-        let bytes = match self {
-            #[cfg(feature = "alloc")]
-            Self::Heap => RingBytes::heap(),
-            Self::Lent(table) => RingBytes::lent(table).ok_or(LinkOpenError::Exhausted)?,
-            #[cfg(not(feature = "alloc"))]
-            Self::Unset => return Err(LinkOpenError::Unsupported),
-        };
-        Wire::over(bytes).ok_or(LinkOpenError::Unsupported)
-    }
-
-    /// Whether there is a place to take them from.
-    #[cfg(feature = "alloc")]
-    fn given(self) -> bool {
-        true
-    }
-
-    /// Whether there is a place to take them from.
-    #[cfg(not(feature = "alloc"))]
-    fn given(self) -> bool {
-        !matches!(self, Self::Unset)
-    }
-}
-
-/// What makes an Mbed TLS session for a dial or an accept: who the peer must be, and where each
-/// stream's rings are taken from.
+/// What makes an Mbed TLS session for a dial or an accept: who the peer must be.
 #[derive(Clone, Copy)]
 pub struct MbedPolicy {
     policy: Policy,
-    rings: Rings,
 }
 
 impl MbedPolicy {
     const fn of(policy: Policy) -> Self {
-        Self {
-            policy,
-            rings: DEFAULT_RINGS,
-        }
+        Self { policy }
     }
 
-    /// The chain-verified policy of `trust`, its streams' rings taken from the heap until a dial
-    /// made with it is given a table ([`TlsDial::with_rings`]); a build without a heap refuses
-    /// every stream until then.
+    /// The chain-verified policy of `trust`.
     pub const fn chain(trust: ChainTrust) -> Self {
         Self::of(Policy::Chain(trust))
+    }
+
+    /// The policy whose ends prove the pre-shared key `psk`.
+    #[cfg(feature = "psk")]
+    pub const fn psk(psk: &'static Psk) -> Self {
+        Self::of(Policy::Psk(psk))
     }
 }
 
 impl ChannelPolicy for MbedPolicy {
     type Channel = MbedChannel;
 
-    // The rings and the policy first: a dial with no room for a stream, or a policy that cannot
-    // make a session, never connects.
+    // The policy first: one that cannot make a session never connects.
     fn open(
         &self,
         role: Role,
         name: Option<DialName<'_>>,
     ) -> Result<MbedChannel, Refused<TlsError>> {
-        let wire = self.rings.claim().map_err(Refused::Link)?;
         let session = self.policy.session(role, name).map_err(Refused::Channel)?;
         Ok(MbedChannel {
-            state: SessionCell::new(Sealing { session, wire }),
+            state: SessionCell::new(Sealing { session, again: 0 }),
         })
     }
 
     fn pinned(&self) -> bool {
         matches!(self.policy, Policy::Pinned(_))
-    }
-
-    fn can_open(&self) -> bool {
-        self.rings.given()
     }
 }
 
@@ -478,6 +405,12 @@ impl<D> TlsDial<D> {
     pub const fn chain(inner: D, trust: ChainTrust) -> Self {
         Self(tls::TlsDial::new(inner, MbedPolicy::chain(trust)))
     }
+
+    /// The channel of the pre-shared key `psk` over the streams `inner` connects.
+    #[cfg(feature = "psk")]
+    pub const fn psk(inner: D, psk: &'static Psk) -> Self {
+        Self(tls::TlsDial::new(inner, MbedPolicy::psk(psk)))
+    }
 }
 
 impl<D, A> TlsDial<D, A> {
@@ -492,31 +425,11 @@ impl<D, A> TlsDial<D, A> {
     pub fn with_accept<B: AcceptTimer>(self, accept: B) -> TlsDial<D, B> {
         TlsDial(self.0.with_accept(accept))
     }
-
-    /// The dial whose streams, and those of the listener it makes, each take their two rings (the
-    /// ciphertext a session seals into and opens from) from a cell of `table`, half of it each,
-    /// and give the cell back when they end; the cell also keeps where the rings and the stream's
-    /// write stand. Held in the stream, all of it would be part of every move of a link on its way
-    /// into its session's slot, each move a copy on the stack. A build without a heap has no other
-    /// place for them, and refuses every stream until it is given a table; the heap form takes them
-    /// from the heap until then. A cell of [`RING_CELL_BYTES`] holds two rings of the heap form's
-    /// size; a smaller one makes smaller rings, and one with no room past the state for two rings
-    /// of a byte is [`LinkOpenError::Unsupported`]. The table needs a cell for each stream
-    /// at once: every session over the channel, and the one handshake a listener runs. With
-    /// `host-lock` a cell is claimed and given back under the library's lock, so a stream may end
-    /// on another thread than the one that dialled it; the table is then the channel's, claimed
-    /// by nothing outside it.
-    #[must_use]
-    pub fn with_rings(mut self, table: &'static (dyn ByteSource + Sync)) -> Self {
-        self.0.policy_mut().rings = Rings::Lent(table);
-        self
-    }
 }
 
 impl<D, A: AcceptTimer> TlsDial<D, A> {
-    /// The listener over the one `inner` a platform opened, under this dial's policy, its
-    /// streams' rings taken where the dial's are. A dial with no [`AcceptTimer`] does not listen,
-    /// nor one with nowhere to take rings from: [`LinkOpenError::Unsupported`].
+    /// The listener over the one `inner` a platform opened, under this dial's policy. A dial with
+    /// no [`AcceptTimer`] does not listen: [`LinkOpenError::Unsupported`].
     pub fn listener<L: StreamListen>(&self, inner: L) -> Result<TlsListener<L, A>, LinkOpenError>
     where
         L::Stream: 'static,
@@ -631,51 +544,6 @@ mod tests {
         assert!(NameText::of(&past).is_none());
         assert!(NameText::of("router\0.example").is_none());
     }
-
-    /// A dial's streams take their rings from a cell each of the table it was given: a table with
-    /// every cell lent is a later try, a cell given back with a stream's rings is lent again, and
-    /// a cell too small for two rings is the image's to change. Turned red by a full table read as
-    /// permanent, by rings that keep their cell past the stream, or by a ring of no bytes.
-    #[test]
-    fn a_dial_takes_each_streams_rings_from_a_cell_of_its_table() {
-        use wz_session_core::byte_cells::ByteCells;
-        let table: &'static ByteCells<RING_CELL_BYTES, 1> =
-            std::boxed::Box::leak(std::boxed::Box::new(ByteCells::new()));
-        let rings = Rings::Lent(table);
-        assert!(rings.given(), "a table is a place to take rings from");
-        let first = rings.claim().expect("the cell is free");
-        assert_eq!(
-            rings.claim().err(),
-            Some(LinkOpenError::Exhausted),
-            "every cell is lent"
-        );
-        drop(first);
-        assert!(
-            rings.claim().is_ok(),
-            "the cell went back with the stream's rings"
-        );
-        let tiny: &'static ByteCells<1, 1> =
-            std::boxed::Box::leak(std::boxed::Box::new(ByteCells::new()));
-        assert_eq!(
-            Rings::Lent(tiny).claim().err(),
-            Some(LinkOpenError::Unsupported),
-            "a cell of one byte holds no two rings"
-        );
-        assert_eq!(tiny.in_use(), 0, "the refused cell went back");
-    }
-
-    /// The heap form's dial, given no table, gives each stream rings of its own from the heap.
-    /// Turned red by a default that refuses the heap form's streams.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn a_dial_given_no_table_takes_its_rings_from_the_heap() {
-        assert!(DEFAULT_RINGS.given());
-        let (first, second) = (DEFAULT_RINGS.claim(), DEFAULT_RINGS.claim());
-        assert!(
-            first.is_ok() && second.is_ok(),
-            "the heap gives each stream its own"
-        );
-    }
 }
 
 /// The stream in the place a link holds its socket in.
@@ -766,8 +634,6 @@ mod place {
 #[cfg(all(test, feature = "host-lock"))]
 mod threads {
     use super::*;
-    use std::boxed::Box;
-    use wz_session_core::byte_cells::ByteCells;
 
     fn moves<T: Send>() {}
 
@@ -776,35 +642,14 @@ mod threads {
     /// With `host-lock` the channel's objects move to another thread and those its sessions
     /// borrow are shared, so a stream over a socket that crosses threads crosses them with its
     /// channel, as a link held with atomic flags asks of it. Turned red by the `Send` of
-    /// `Session` (`channel.rs`) or of `RingBytes` (`wire.rs`) left out, or by the `Send` or the
-    /// `Sync` of `Identity` or `Trust`.
+    /// `Session` (`channel.rs`) left out, or by the `Send` or the `Sync` of `Identity` or
+    /// `Trust`.
     #[test]
     fn with_the_lock_a_stream_crosses_threads_with_its_channel() {
-        moves::<Session<'static, Wire>>();
-        moves::<Wire>();
+        moves::<Session<'static, AnyTransport>>();
         crosses::<Identity>();
         crosses::<Trust>();
         crosses::<TlsStream<super::place::WidestPlatformStream>>();
-    }
-
-    /// The cell a stream's rings were lent goes back to its table when the stream ends on
-    /// another thread than the one that claimed it, and is lent again. Turned red by a drop that
-    /// keeps the claim (`ManuallyDrop::drop` in the drop of `RingBytes`).
-    #[test]
-    fn rings_lent_on_one_thread_go_back_to_their_table_from_another() {
-        let table: &'static ByteCells<RING_CELL_BYTES, 1> = Box::leak(Box::new(ByteCells::new()));
-        let wire =
-            Wire::over(RingBytes::lent(table).expect("the cell is free")).expect("two rings");
-        assert_eq!(table.in_use(), 1, "the wire holds the cell");
-        std::thread::spawn(move || drop(wire))
-            .join()
-            .expect("the thread that dropped the wire");
-        assert_eq!(
-            table.in_use(),
-            0,
-            "the cell went back from the other thread"
-        );
-        assert!(RingBytes::lent(table).is_some(), "and is lent again");
     }
 }
 
@@ -980,8 +825,8 @@ mod over_memory {
     }
 
     // SAFETY: the threads reach the stream as a link's read and a send on it do, one reading and
-    // one writing: the session and its rings through their lock (`SessionCell`), the out-ring's
-    // mover through `flushing`, and the ends' pipes and hold through their own locks.
+    // one writing: the session through its lock (`SessionCell`), and the ends' pipes and hold
+    // through their own locks.
     unsafe impl Send for Lent<'_> {}
     // SAFETY: as `Send`.
     unsafe impl Sync for Lent<'_> {}
@@ -997,10 +842,7 @@ mod over_memory {
             .session(role, None)
             .expect("a session");
         let channel = MbedChannel {
-            state: SessionCell::new(Sealing {
-                session,
-                wire: crate::wire::test_wire(),
-            }),
+            state: SessionCell::new(Sealing { session, again: 0 }),
         };
         TlsStream::handshaking(end, channel, true)
     }
@@ -1045,14 +887,15 @@ mod over_memory {
         Ok(got)
     }
 
-    /// A write made while a read waits on its socket (the engine's read task reading the stream
-    /// below while the program publishes on another thread) carries its bytes before that read
-    /// returns: the read reaches the stream below outside the session and holds nothing the write
-    /// needs. The read is held in its socket until the write has finished or the guard has passed.
-    /// Turned red by a read that reaches the stream below inside the session (a transport that is
-    /// the stream below itself), where the write waits for the read to be let go.
+    /// A write made while a read is in its call on the socket (the engine's read task reading the
+    /// stream below while the program publishes on another thread) carries every byte once that
+    /// call returns, and the read ends alone: the session is held across the read's call on the
+    /// stream below, which never waits for the peer, and let go when it returns. The read is held
+    /// in its socket until the write has begun. Turned red by a read that keeps the session past
+    /// its call on the socket, where the write never finishes, or one whose call the write's
+    /// bytes reach.
     #[test]
-    fn a_write_beside_a_read_waiting_on_its_socket_finishes_before_the_read_returns() {
+    fn a_write_beside_a_read_in_its_socket_call_finishes_once_that_call_returns() {
         const SENT: &[u8] = b"a publish beside the read";
         let _library = crate::tests::library();
         let (client_end, server_end, ..) = End::pair(Duration::from_secs(60));
@@ -1061,30 +904,19 @@ mod over_memory {
         let (let_go, let_go_rx) = sync_channel(1);
         *client.below().hold.lock().expect("the hold") = Some((begun_tx, let_go_rx));
         let lent = Lent(&client);
-        let (beside, read, written) = std::thread::scope(|scope| {
+        let (read, written) = std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
                 let mut buf = [0u8; 64];
                 lent.stream().try_read(&mut buf)
             });
             begun.recv().expect("the read reaches its socket");
             let writer = scope.spawn(|| lent.stream().write(SENT));
-            // A guard against a hang, never a verdict: the write finishes at once.
-            let stalled = Instant::now() + Duration::from_secs(20);
-            while !writer.is_finished() && Instant::now() < stalled {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let beside = writer.is_finished();
             let_go.send(()).expect("the read is let go");
             (
-                beside,
                 reader.join().expect("the read's thread"),
                 writer.join().expect("the write's thread"),
             )
         });
-        assert!(
-            beside,
-            "the write finished while the read waited on its socket"
-        );
         assert_eq!(written, Ok(SENT.len()), "the write carried every byte");
         assert_eq!(
             read,
@@ -1096,13 +928,13 @@ mod over_memory {
     }
 
     /// Two ends that fill each other's stream at once, each from a thread that writes and a
-    /// thread that reads (each end's publisher beside its read task), over pipes of 64 bytes and
-    /// rings of seven: both writes finish and each end reads every byte the other wrote, in order.
-    /// A write waits for room outside the session, so the read beside it opens what came
-    /// meanwhile and makes the other end's room. Turned red by a write that holds the session
-    /// while it waits for room on the stream below (a transport that writes the stream below
-    /// inside the session): each end's read then waits for its own write, which waits for the
-    /// other end's read, and the guard ends both writes failed.
+    /// thread that reads (each end's publisher beside its read task), over pipes of 64 bytes: both
+    /// writes finish and each end reads every byte the other wrote, in order.
+    /// A write holds the session only across a call on the stream below that does not wait, and
+    /// waits for room outside it, so the read beside it opens what came meanwhile and makes the
+    /// other end's room. Turned red by a write that holds the session while it waits for room on
+    /// the stream below: each end's read then waits for its own write, which waits for the other
+    /// end's read, and the guard ends both writes failed.
     #[test]
     fn two_ends_that_fill_each_others_stream_at_once_both_finish() {
         const BYTES: usize = 64 << 10;
@@ -1148,7 +980,7 @@ mod over_memory {
     /// the record it began; a write handed fewer bytes than that record's is refused, and the next
     /// handed the same bytes and more finishes the record and goes on, so the peer reads each byte
     /// once. CONTROL: with room the stream takes a write whole. Turned red by a write made again
-    /// with the bytes it is handed rather than the length the session began (`Wire::again`:
+    /// with the bytes it is handed rather than the length the session began (`Sealing::again`:
     /// the repeat counted as written, the bytes behind the record lost), or by a write that counts
     /// a record before it reached the stream below.
     #[test]
@@ -1224,22 +1056,13 @@ mod over_memory {
         0
     }
 
-    /// A table of one cell of two rings, for the one stream of a test.
-    fn one_cell() -> &'static wz_session_core::byte_cells::ByteCells<RING_CELL_BYTES, 1> {
-        Box::leak(Box::new(wz_session_core::byte_cells::ByteCells::new()))
-    }
-
-    /// A dial whose table has no cell free is refused as a later try before it makes a session or
-    /// connects, waiting or begun; with the cell back the dial goes on to its policy, which here
-    /// makes no session (a client chain policy with no roots), and its rings go back with the
-    /// refusal. Turned red by a dial that connects before it has its rings, or that reads a full
-    /// table as permanent.
+    /// A dial whose policy makes no session (a client chain policy with no roots) is refused as
+    /// the image's to change before it connects, waiting or begun. Turned red by a dial that
+    /// connects before its policy has made the session (`MbedPolicy::open`).
     #[test]
-    fn a_dial_with_no_ring_free_never_connects() {
+    fn a_dial_whose_policy_makes_no_session_never_connects() {
         let _library = crate::tests::library();
         static DIALLED: AtomicUsize = AtomicUsize::new(0);
-        let table = one_cell();
-        let held = table.claim().expect("the cell is free");
         let dial = TlsDial::chain(
             Counted(&DIALLED),
             ChainTrust {
@@ -1248,59 +1071,14 @@ mod over_memory {
                 mutual: false,
                 verify_name: false,
             },
-        )
-        .with_rings(table);
+        );
         let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
-        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Exhausted));
-        assert_eq!(dial.dial_started(to).err(), Some(LinkOpenError::Exhausted));
+        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Unsupported));
+        assert_eq!(
+            dial.dial_started(to).err(),
+            Some(LinkOpenError::Unsupported)
+        );
         assert_eq!(DIALLED.load(Ordering::SeqCst), 0, "nothing was connected");
-        drop(held);
-        assert_eq!(
-            dial.dial(to).err(),
-            Some(LinkOpenError::Unsupported),
-            "the dial reached its policy"
-        );
-        assert_eq!(
-            DIALLED.load(Ordering::SeqCst),
-            0,
-            "a policy that makes no session never connects"
-        );
-        assert_eq!(table.in_use(), 0, "the refused dial's rings went back");
-    }
-
-    /// A connection the listener has no ring for is taken off the port, not served, and counted
-    /// as the channel's memory running out, the refusal a later try; with the cell back the next
-    /// connection's handshake begins and holds it. Turned red by an accept that serves a
-    /// connection with no rings, or one that does not count the drop.
-    #[test]
-    fn a_connection_with_no_ring_free_is_dropped_as_memory_running_out() {
-        let _library = crate::tests::library();
-        let table = one_cell();
-        let held = table.claim().expect("the cell is free");
-        let (first, _, _, _) = End::pair(Duration::from_secs(30));
-        let listener = TlsDial::new(
-            wz_runtime_coop::stream_link::NoDial,
-            identity(c"CN=wz-server"),
-        )
-        .with_accept(AcceptBudget {
-            clock: never,
-            timeout_ms: 1_000,
-        })
-        .with_rings(table)
-        .listener(Handing(RefCell::new(Some(first))))
-        .expect("a listener");
-        assert_eq!(listener.accept().err(), Some(LinkOpenError::Exhausted));
-        assert_eq!(listener.dropped(), 1, "the drop is counted");
-        assert_eq!(listener.last_drop(), Some(TlsError::OutOfMemory));
-        drop(held);
-        let (second, _, _, _) = End::pair(Duration::from_secs(30));
-        *listener.inner().0.borrow_mut() = Some(second);
-        assert!(
-            listener.accept().expect("the handshake begins").is_none(),
-            "the handshake waits for its peer"
-        );
-        assert_eq!(table.in_use(), 1, "the handshake holds the cell");
-        assert_eq!(listener.dropped(), 1, "and nothing more was dropped");
     }
 
     /// A handshake under way whose flight the stream below had no room for waits for room on its
@@ -1308,8 +1086,8 @@ mod over_memory {
     /// client's hello, it waits for input alone. Turned red by a listener that answers it waits
     /// for input alone (`TlsListener::waits_for_room` reading no `Pending::want`), one that
     /// keeps no want from the handshake's turn (`Pending::want` left as `Want::Read`), or a turn
-    /// that waits for the peer with its flight left unsent (`TlsStream::open_turn` returning
-    /// `Want::Read` before it flushes).
+    /// that waits for the peer with its flight left unsent (`MbedChannel::handshake` answering
+    /// `Want::Read` while the session holds bytes the stream below did not take).
     #[test]
     fn a_handshake_whose_flight_finds_no_room_waits_for_room() {
         let _library = crate::tests::library();

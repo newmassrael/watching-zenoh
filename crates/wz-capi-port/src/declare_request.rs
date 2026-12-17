@@ -576,7 +576,7 @@ fn take<'k, E: SessionApi + ?Sized>(
 #[inline(never)]
 fn settle<E: SessionApi + ?Sized>(engine: &E, taken: Option<KeyHold>, recorded: bool) {
     match taken {
-        Some(hold) if recorded => hold.handed_over(engine),
+        Some(hold) if recorded => hold.handed_over(),
         Some(hold) => hold.release(engine),
         None => {}
     }

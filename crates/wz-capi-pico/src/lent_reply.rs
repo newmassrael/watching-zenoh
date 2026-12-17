@@ -370,6 +370,7 @@ pub unsafe extern "C" fn z_reply_err_take_from_loaned(
 /// `err` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_reply_err_null(err: *mut z_owned_reply_err_t) {
+    crate::abi::owned_row!(null z_owned_reply_err_t, z_internal_reply_err_null);
     crate::abi::obj_null(err.cast(), <z_owned_reply_err_t>::facts());
 }
 
@@ -380,6 +381,7 @@ pub unsafe extern "C" fn z_internal_reply_err_null(err: *mut z_owned_reply_err_t
 /// `err` must be null or a valid owned reply error.
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_reply_err_check(err: *const z_owned_reply_err_t) -> bool {
+    crate::abi::owned_row!(check z_owned_reply_err_t, z_internal_reply_err_check);
     crate::abi::obj_check(err.cast())
 }
 

@@ -47,7 +47,8 @@ const INIT_ACK: [u8; 15] = [
 const OPEN_SYN: [u8; 8] = [0x42, 0x0A, 0xB4, 0x24, 0x03, 0xC0, 0xFF, 0xEE];
 
 /// An OpenAck with a lease of 1500 ms (T clear), initial SN 0, no cookie,
-/// and one entry: the patch level, a z64 of value 1.
+/// and one entry: the remote bound, id 0x7 of an Open, a z64 of value 1
+/// (`commons/zenoh-protocol/src/transport/open.rs` @ `pub type RemoteBound = zextz64!(0x7, false);`).
 const OPEN_ACK: [u8; 6] = [0xA2, 0xDC, 0x0B, 0x00, 0x27, 0x01];
 
 /// A session Close (S) with reason 0x05 and no chain.

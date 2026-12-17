@@ -68,7 +68,7 @@
 //! [`MulticastReplySink<Q>`](wz_session_core::multicast_reply_sink::MulticastReplySink)
 //! (the wz-session-core SSOT, R311md — the TX-staging twin of `multicast_rx` /
 //! `multicast_tx`). The application wraps the backing in that sink
-//! (`MulticastReplySink::new(queue.clone(), form, err_key)`) and its observer writes into the
+//! (`MulticastReplySink::new(queue.clone(), form, err_form)`) and its observer writes into the
 //! sink — the answers to a member's Interests where the dispatch reads them
 //! (`dispatch_event(event, &sink)`, R311ma), and each queryable `Response` as the
 //! queryable makes it, its `ResponseFinal` after them
@@ -335,7 +335,7 @@ pub use lent_tx::{AtOnce, GroupTransmit, LentCore, LentDriver, LentRuntime};
 /// [`MulticastReplyEnqueue`] provider for the shared generic
 /// [`MulticastReplySink`](wz_session_core::multicast_reply_sink::MulticastReplySink).
 /// An application's observer writes its interest / query responses through
-/// `MulticastReplySink::new(queue.clone(), form, err_key)` — the `on_event` closure hands that
+/// `MulticastReplySink::new(queue.clone(), form, err_form)` — the `on_event` closure hands that
 /// sink to `ApplicationLayerObserver::dispatch_event` (the answers to a member's Interests, where the
 /// session core's `interest-answer` is on; the group transport does not bring it), or to
 /// [`dispatch_event_replying`](wz_session_core::observer::ApplicationLayerObserver::dispatch_event_replying)
@@ -582,7 +582,7 @@ pub type ReplyEntries = wz_session_core::bounded::BoundedVec<
 /// ```text
 /// let entries = arena.lend(MulticastReplyQueue::ENTRIES)?;
 /// let replies: &'static MulticastReplyQueue = place(MulticastReplyQueue::over(entries));
-/// let sink = MulticastReplySink::new(replies, policy.declare_qos_ext(), policy.reply_err_key());
+/// let sink = MulticastReplySink::new(replies, policy.declare_qos_ext(), ErrForm::of(&policy));
 /// // next_tx: || replies.pop()
 /// ```
 ///
@@ -2930,13 +2930,17 @@ mod tests {
         );
     }
 
-    /// The pump is due at its beacon, at its members' first lapse, as a link's lease is due a whole
-    /// lease after its peer was heard, and on its tick only while the socket holds back a datagram
-    /// of the data emit. Read on a clock that stands at 0, so the reading is what is left. Turned
-    /// red by a pump that sweeps on a tick of its own (`MulticastPump::next_due_us`), or that
-    /// leaves the members' lapse out of its due.
+    /// The pump is due at its beacon, at the judgment of its members' leases, and on its tick only
+    /// while the socket holds back a datagram of the data emit. Under the build's lease rule:
+    /// `once-a-lease` judges a lease apart from the open whether or not a member stands, as
+    /// zenoh-pico's lease task wakes a lease after each turn; `after-last-receipt` judges a
+    /// member a whole lease after it was heard, as a link's lease is due. Read on a clock that
+    /// stands at 0, so the reading is what is left. Turned red by a pump that sweeps on a tick of
+    /// its own (`MulticastPump::next_due_us`), or that leaves the members' judgment out of its due.
     #[test]
     fn the_pump_is_due_at_its_beacon_at_its_members_lapse_and_on_its_tick_with_a_held_datagram() {
+        use wz_session_core::policy::LeaseExpiry;
+        use wz_session_core::policy_binding::PolicyValue;
         let wire = Rc::new(RefCell::new(Wire::default()));
         let mut socket = Socket(Rc::clone(&wire));
         let mut params = params();
@@ -2959,13 +2963,15 @@ mod tests {
             &runtime,
             &mut socket,
         );
+        let once_a_lease = matches!(
+            <LeaseExpiry as PolicyValue>::DEFAULT,
+            LeaseExpiry::OnceALease
+        );
+        // With no member: the first judgment, a lease on, or the beacon, ten seconds on.
+        let quiet_us = if once_a_lease { 5_000_000 } else { 10_000_000 };
 
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(
-            pump.next_due_us(),
-            10_000_000,
-            "no member: the beacon, ten seconds on"
-        );
+        assert_eq!(pump.next_due_us(), quiet_us, "no member");
 
         // With the hold a put the socket has no room for is held, and the tick offers it again;
         // without it nothing is held and nothing is due on the tick.
@@ -2979,9 +2985,10 @@ mod tests {
             assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         }
         assert!(!pump.tx_held());
-        assert_eq!(pump.next_due_us(), 10_000_000, "CONTROL: nothing held");
+        assert_eq!(pump.next_due_us(), quiet_us, "CONTROL: nothing held");
 
-        // A member's JOIN admits it, and its lease is the pump's due: heard at 0, held 5 s.
+        // A member's JOIN admits it: heard at 0 and held 5 s, it is lost a lease after it was
+        // heard, or at the judgment already due, which no JOIN moves.
         let mut theirs = params.clone();
         theirs.zid = wz_session_core::session_zid::SessionZid::from_array([0x01, 0x02, 0x03, 0x04]);
         let mut join = [0u8; JOIN_MAX_BYTES];
@@ -2995,7 +3002,11 @@ mod tests {
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(pump.dispatcher().active_peers(), 1, "the member admitted");
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        assert_eq!(pump.next_due_us(), 5_001_000, "the member's first lapse");
+        assert_eq!(
+            pump.next_due_us(),
+            if once_a_lease { 5_000_000 } else { 5_001_000 },
+            "the member's first lapse"
+        );
     }
 
     /// What the group receives and sends is counted into the counters of the pump's transmit

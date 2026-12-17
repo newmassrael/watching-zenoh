@@ -61,7 +61,7 @@
 
 use sce_forge_runtime::codec::{Bounded, CodecError, Maybe};
 #[cfg(feature = "codec-declare")]
-use sce_forge_runtime::codec::{Bytes, FromEntries, SceSink, SliceSink};
+use sce_forge_runtime::codec::{Bytes, FromEntries};
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
 #[cfg(feature = "codec-declare")]
 use wz_codecs::ext_zint::ExtZint;
@@ -129,8 +129,9 @@ pub(crate) const fn with_z(header: u8) -> u8 {
 /// `crate::declare_ext_keyexpr::build_ext_wireexpr` makes in a `Vec`. A
 /// retraction that NAMES the key it retracts (`undeclare_*_naming`) borrows it.
 ///
-/// The head is written through the codec's own sink (`SliceSink`), so the VLE is
-/// the one every generated codec writes and not a second implementation of it.
+/// The head is laid out over the session's one sink (`lent_layout::Layout`),
+/// whose VLE is the one every generated codec writes through it and not a second
+/// implementation of it.
 /// The body is held in [`PlacedBytes`](crate::bounded::PlacedBytes), its length
 /// first and its room read as a value, and named in place ([`Self::name`]) rather
 /// than made and returned: no frame or copy of the body's room is on the way, so
@@ -188,15 +189,19 @@ impl NamedKeyexpr {
             return Err(CodecError::BufferOverflow);
         }
         let mut head = [0u8; NAMED_KEYEXPR_HEAD];
-        let mut sink = SliceSink::new(&mut head);
         let has_suffix = if suffix.is_empty() {
             0
         } else {
             crate::declare_ext_keyexpr::INNER_HAS_SUFFIX
         };
-        sink.write_u8(crate::declare_ext_keyexpr::INNER_IS_LOCAL | has_suffix)?;
-        sink.write_vle_u64(u64::from(mapping_id))?;
-        let head = sink.into_written();
+        let mut out = Layout::window(&mut head);
+        out.byte(crate::declare_ext_keyexpr::INNER_IS_LOCAL | has_suffix);
+        out.vle(u64::from(mapping_id));
+        // The inner header and the longest VLE are the head's room, so the window holds them.
+        let left = out.left().ok_or(CodecError::BufferOverflow)?;
+        let head = head
+            .get(..NAMED_KEYEXPR_HEAD.wrapping_sub(left))
+            .unwrap_or_default();
         // Held within the bound its storage is sized by, so the entry lends it
         // to the `ZBuf` with no check.
         let named = self
@@ -898,6 +903,30 @@ pub fn interest<'a>(
     if !(current || future) {
         return Err(CodecError::PresentIfMismatch);
     }
+    interest_or_final(
+        interest_id,
+        InterestKinds::KEYEXPRS | kinds,
+        current,
+        future,
+        aggregate,
+        keyexpr_mapping_id,
+        keyexpr_suffix,
+    )
+}
+
+/// [`interest`] asking for `kinds` exactly, or, with neither CURRENT nor FUTURE, the Final of
+/// `interest_id` ([`interest_final`]), which holds no body: everything a session sends of an
+/// interest of its own, laid out by one body. `LengthOutOfRange` for a suffix past its `u16`
+/// length.
+pub fn interest_or_final<'a>(
+    interest_id: u64,
+    kinds: InterestKinds,
+    current: bool,
+    future: bool,
+    aggregate: bool,
+    keyexpr_mapping_id: crate::wire_id::ExprId,
+    keyexpr_suffix: Option<&'a str>,
+) -> Result<InterestParts<'a>, CodecError> {
     Ok(InterestParts {
         header: interest_header(current, future),
         interest_id,
@@ -905,11 +934,7 @@ pub fn interest<'a>(
             current,
             future,
             InterestBodyParts {
-                header: interest_body_header(
-                    InterestKinds::KEYEXPRS | kinds,
-                    Some(keyexpr_suffix.is_some()),
-                    aggregate,
-                ),
+                header: interest_body_header(kinds, Some(keyexpr_suffix.is_some()), aggregate),
                 keyexpr: Maybe::some(local_wireexpr(keyexpr_mapping_id, keyexpr_suffix)?),
             },
         ),
@@ -2403,22 +2428,27 @@ mod tests {
     }
 
     /// The entry of a named key lends the whole body the key was written into, and says
-    /// its length, and its parts lend the same body.
+    /// its length, and its parts lend the same body: for an id of each VLE width and for a key
+    /// with no suffix. Turned red by a head laid out with another id, another inner header, or a
+    /// length that leaves out a byte of the id's VLE or takes one past it.
     #[test]
     fn a_named_keyexprs_entry_is_its_body() {
-        let body = crate::declare_ext_keyexpr::ext_wireexpr_body(7, "x/y/**");
-        let key = NamedKeyexpr::new(7, "x/y/**", build_keys()).unwrap();
-        match key.entry().body {
-            ExtEntryVariant::CodecZenohExtZbuf(zbuf) => {
-                assert_eq!(zbuf.value_len, body.len() as u64);
-                assert_eq!(*zbuf.value, body.as_slice());
+        for (id, suffix) in [(7, "x/y/**"), (300, "x/y/**"), (u16::MAX, "a"), (9, "")] {
+            let body = crate::declare_ext_keyexpr::ext_wireexpr_body(id, suffix);
+            let key = NamedKeyexpr::new(id, suffix, build_keys()).unwrap();
+            match key.entry().body {
+                ExtEntryVariant::CodecZenohExtZbuf(zbuf) => {
+                    assert_eq!(zbuf.value_len, body.len() as u64, "{id} {suffix:?}");
+                    assert_eq!(*zbuf.value, body.as_slice(), "{id} {suffix:?}");
+                }
+                _ => panic!("an ext_keyexpr entry is a ZBuf"),
             }
-            _ => panic!("an ext_keyexpr entry is a ZBuf"),
+            assert_eq!(
+                *key.value().expect("a body within its bound"),
+                body.as_slice(),
+                "{id} {suffix:?}"
+            );
         }
-        assert_eq!(
-            *key.value().expect("a body within its bound"),
-            body.as_slice()
-        );
     }
 
     /// A retraction that names its key carries the `Z` flag and the extension; one by its id

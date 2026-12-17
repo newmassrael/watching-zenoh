@@ -1,0 +1,9 @@
+title = "a reply's body a publication's body: the reply a publication with a rid"
+design = "docs/size/steps/codec-one-form.md"
+section = "4"
+status = "not-started"
+families = ["query", "codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [500, 1200]
+after = ["codec-C6"]

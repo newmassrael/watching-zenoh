@@ -1,0 +1,9 @@
+title = "a listen endpoint a row the one open writes, its own port walk gone"
+design = "docs/size/win-design/win-peer.md"
+section = "5.2"
+status = "not-started"
+families = ["open-close", "peers", "links"]
+cases = ["pico-peer-coop"]
+owner = "session-open-1215"
+estimate = [1900, 3500]
+deletes = ["LinkPlan::open_ports", "LinkPlan::port_refused", "TransportState::listen_row", "Session::open_besides", "Ports::settle"]

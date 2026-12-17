@@ -11,7 +11,7 @@
 //! counts are the session's state, touched only under that lock. So such an object holds its key
 //! as a [`HeldKey`], whose text it reads with no lock and no branch (the bytes of a held block are
 //! written once, before its first holder, and never again while it is held), and asks the engine
-//! to hold, share or let go of a block through one call ([`SessionKeys::key`]), which the engine
+//! to hold or let go of a block through one call ([`SessionKeys::key`]), which the engine
 //! answers under the lock in one body. Sharing a block and letting it go take the proof of a hold
 //! of that lock ([`KeysLocked`]), which only the engine's hold of it makes, so a path that would
 //! touch the counts outside the lock does not compile.
@@ -52,7 +52,7 @@ pub struct HeldKey {
     len: usize,
 }
 
-// SAFETY: a key's count and its arena's state are touched only through `share` and `release`,
+// SAFETY: a key's count and its arena's state are touched only through `release`,
 // which take the proof of a hold of the lock of the session the arena belongs to, and a copy of
 // its own is touched only by its one owner's `free_own`; what any thread reads with no lock is the
 // text, which no one writes while a holder of it lives.
@@ -116,39 +116,26 @@ impl HeldKey {
         });
     }
 
-    /// Another holder of this key's block, counted, under the hold of the session's lock `keys`
-    /// proves.
-    ///
-    /// # Safety
-    /// `self` is a key of the arena whose lock `keys` proves held.
-    pub unsafe fn share(&self, keys: &KeysLocked<'_>) -> Self {
-        // SAFETY: the caller's contract; the key adopted is this holder, kept apart again below.
-        let key = unsafe { keys.adopt_text(self.text, self.len) };
-        let shared = Self::of(key.clone());
-        let _ = key.into_raw();
-        shared
-    }
-
     /// Let go of this holder, under the hold of the session's lock `keys` proves: the block goes
     /// back with its last.
     ///
     /// # Safety
-    /// As [`Self::share`].
+    /// `self` is a key of the arena whose lock `keys` proves held.
     pub unsafe fn release(self, keys: &KeysLocked<'_>) {
         // SAFETY: the caller's contract; the key adopted is this holder, which ends here.
         drop(unsafe { keys.adopt_text(self.text, self.len) });
     }
 
-    /// Another holder of this key's block that is not one of its count, for a session that will
-    /// neither make a key nor give a block back again.
+    /// The text of a declaration's row, named by a key that keeps no hold of its own: a key the
+    /// declaration covers whole, whose hold of the row keeps the text standing. Counted by nothing.
     ///
     /// # Safety
-    /// The session's arena makes no key and gives no block back for as long as the copy lives, and
-    /// the copy is never shared or let go of through the arena.
-    pub unsafe fn uncounted(&self) -> Self {
+    /// `text` stands for as long as the key does, and the key is never shared, let go of through
+    /// an arena or freed as a copy of its own.
+    pub unsafe fn at_row(text: &str) -> Self {
         Self {
-            text: self.text,
-            len: self.len,
+            text: NonNull::from(text.as_bytes()).cast::<u8>(),
+            len: text.len(),
         }
     }
 }
@@ -164,8 +151,6 @@ pub enum KeyAsk<'a> {
     /// Hold `text`: the block a key of the same text has already, whoever holds it, or one of its
     /// own.
     Hold(&'a str),
-    /// One more holder of a held key's block.
-    Share(&'a HeldKey),
     /// Let go of a held key; its block goes back with its last holder.
     Release(HeldKey),
 }
@@ -225,10 +210,10 @@ mod tests {
         assert_eq!(keys.counts().used, block);
         // SAFETY: no lock guards the arena, which the test, its one thread, holds alone.
         let locked = unsafe { KeysLocked::vouched(&keys) };
-        // SAFETY: the key is of the arena `locked` proves held, which is leaked.
-        let shared = unsafe { held.share(&locked) };
+        // A text the arena keeps already is its block, held once more.
+        let shared = HeldKey::of(locked.shared("demo/held/key").expect("kept already"));
         assert_eq!(keys.counts().used, block, "a share takes no block");
-        // SAFETY: as above.
+        // SAFETY: the key is of the arena `locked` proves held, which is leaked.
         unsafe { held.release(&locked) };
         assert_eq!(shared.as_str(), "demo/held/key", "the share still reads it");
         assert_eq!(keys.counts().used, block);
@@ -237,21 +222,24 @@ mod tests {
         assert_eq!(keys.counts().used, 0, "the last holder gave the block back");
     }
 
-    /// An uncounted copy reads the key and is no holder; the counted holder's release gives the
-    /// block back.
+    /// A key named at a row's text reads it and is no holder of its block: the block's holder's
+    /// release gives it back. Turned red by a key at a row that counts a hold of the block.
     #[test]
-    fn an_uncounted_copy_is_no_holder() {
+    fn a_key_at_a_rows_text_is_no_holder() {
         let keys = keys_of(128);
-        let held = HeldKey::of(keys.key("demo/uncounted").expect("room"));
-        // SAFETY: the test makes no key and gives no block back while the copy lives, and never
-        // hands the copy to the arena.
-        let copy = unsafe { held.uncounted() };
-        assert_eq!(copy.as_str(), "demo/uncounted");
+        let held = HeldKey::of(keys.key("demo/at/row").expect("room"));
+        // SAFETY: the text stands while the key is read, and the key is never handed to the arena.
+        let at_row = unsafe { HeldKey::at_row(held.as_str()) };
+        assert_eq!(at_row.as_str(), "demo/at/row");
+        assert!(
+            core::ptr::eq(at_row.as_str(), held.as_str()),
+            "the text where it lies"
+        );
         // SAFETY: no lock guards the arena, which the test, its one thread, holds alone.
         let locked = unsafe { KeysLocked::vouched(&keys) };
         // SAFETY: the key is of the arena `locked` proves held, which is leaked.
         unsafe { held.release(&locked) };
-        assert_eq!(keys.counts().used, 0, "the copy held nothing");
+        assert_eq!(keys.counts().used, 0, "the key at the row held nothing");
     }
 
     /// A copy of its own reads back its text and is freed by its owner.
@@ -303,10 +291,10 @@ mod tests {
         let both = keys.counts().used;
         // SAFETY: no lock guards the arena, which the test, its one thread, holds alone.
         let locked = unsafe { KeysLocked::vouched(&keys) };
-        // SAFETY: the key is of the arena `locked` proves held, which is leaked.
-        let shared = unsafe { held.share(&locked) };
+        // A text the arena keeps already is its block, held once more.
+        let shared = HeldKey::of(locked.shared("demo/behind/it").expect("kept already"));
         assert_eq!(shared.as_str(), "demo/behind/it");
-        // SAFETY: as above.
+        // SAFETY: the key is of the arena `locked` proves held, which is leaked.
         unsafe { held.release(&locked) };
         assert_eq!(keys.counts().used, both, "the share still holds the block");
         // SAFETY: as above.

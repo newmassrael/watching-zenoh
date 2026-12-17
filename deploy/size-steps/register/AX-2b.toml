@@ -1,0 +1,9 @@
+title = "one form a message: the codec's view the only reader, the layout the only writer"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.2"
+status = "not-started"
+families = ["query", "codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [2000, 4000]
+after = ["codec-C6"]

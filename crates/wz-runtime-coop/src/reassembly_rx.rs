@@ -62,7 +62,7 @@ use wz_session_core::chain_staging::OwnStaging;
 use wz_session_core::chain_staging::{ChainStaging, LentStaging, ReclaimsChains};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::reassembly_dispatch::{
-    ChainPeers, PoolOverflow, ReassemblyConfig, ReassemblyDispatcher,
+    ChainPeers, FirstAfterGap, PoolOverflow, ReassemblyConfig, ReassemblyDispatcher,
 };
 
 // Re-export the types the MCU loop needs to drive the dispatcher, so a
@@ -90,13 +90,15 @@ pub type CoopReassembly = ReassemblyDispatcher<MCU_REASSEMBLY_SLOTS, MCU_REASSEM
 /// [`ReassemblyConfig`] takes `u16` / `u64`, so the two widening casts
 /// are the only adaptation. What a full pool does is the
 /// `reassembly-pool-overflow` policy of `policy`, the snapshot of the session
-/// that reassembles.
+/// that reassembles, and what a First after a gap does its
+/// `fragment-first-after-gap`.
 pub fn mcu_reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
     ReassemblyConfig::new(
         crate::reassembly_pool_mcu::PER_PEER_QUOTA as u16,
         crate::reassembly_pool_mcu::REASSEMBLY_TIMEOUT_MS as u64,
     )
     .with_pool_overflow(PoolOverflow::of_policy(policy.reassembly_pool_overflow()))
+    .with_first_after_gap(FirstAfterGap::of_policy(policy.fragment_first_after_gap()))
 }
 
 /// Construct the MCU reassembly Router with the deploy-sourced MCU pool
@@ -354,15 +356,18 @@ pub type SessionFaceRejoin<S = SessionChains> =
 pub type SessionMemberRejoin<S = SessionChains> =
     wz_session_core::face_rejoin::MemberRejoin<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, S>;
 
-/// A row of a group's member table whose member's gates are kept in `W` and which holds its
-/// member's two buffers, claimed of what a [`SessionMemberRejoin`] over the same `S` stages in.
+/// A row of a group's member table whose member's gates are kept in `W`, which holds its
+/// member's two buffers, claimed of what a [`SessionMemberRejoin`] over the same `S` stages in,
+/// and whose told column is `T` (`wz_session_core::member_row::MemberTold`).
 #[cfg(any(feature = "alloc", feature = "session-slot"))]
-pub type SessionMemberRow<W, S = SessionChains> = wz_session_core::member_row::RowWithChains<
-    W,
-    wz_session_core::face_rejoin::RejoinPair<
-        <S as ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>>::Chain,
-    >,
->;
+pub type SessionMemberRow<W, S = SessionChains, T = ()> =
+    wz_session_core::member_row::RowWithChains<
+        W,
+        wz_session_core::face_rejoin::RejoinPair<
+            <S as ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>>::Chain,
+        >,
+        T,
+    >;
 
 /// The Router of a session whose snapshot is `policy`, staging into `chains`, holding the chains
 /// of the peers `P` says. Its owner lends it to the receives of the links it serves for the length
@@ -1083,6 +1088,30 @@ mod tests {
             assert_eq!(
                 mcu_reassembly_config(&policy).pool_overflow,
                 PoolOverflow::of_policy(value),
+                "{}",
+                value.id()
+            );
+            built += 1;
+        }
+        assert!(built >= 1, "the build's domain holds at least its default");
+    }
+
+    /// What a First after a gap does is the session's policy too: the config carries the value
+    /// of `fragment-first-after-gap` the snapshot holds, for every value the build's domain lets
+    /// a creator select. Turned red by a config that leaves the policy unread
+    /// (`mcu_reassembly_config`).
+    #[test]
+    fn the_mcu_first_after_gap_is_the_snapshots_policy() {
+        use wz_session_core::policy::FragmentFirstAfterGap;
+        let mut built = 0;
+        for value in [FragmentFirstAfterGap::Drop, FragmentFirstAfterGap::Restart] {
+            let mut policy = SessionPolicy::defaults();
+            if policy.select_fragment_first_after_gap(value).is_err() {
+                continue;
+            }
+            assert_eq!(
+                mcu_reassembly_config(&policy).first_after_gap,
+                FirstAfterGap::of_policy(value),
                 "{}",
                 value.id()
             );

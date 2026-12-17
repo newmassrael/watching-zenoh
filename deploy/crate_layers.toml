@@ -53,6 +53,8 @@ members = [
   "wz-tls-pem",
   "wz-plugin-abi",
   "wz-volume-abi",
+  "wz-package-face",
+  "wz-package-slot",
   "wz-platform",
   "zenoh-result",
 ]
@@ -343,6 +345,10 @@ on = [
 ]
 
 [[peer]]
+crate = "wz-package-slot"
+on = ["wz-package-face"]
+
+[[peer]]
 crate = "wz-router-core"
 on = ["wz-access-control", "wz-admin", "wz-node-time", "wz-routing-graph"]
 
@@ -572,20 +578,20 @@ why = "wz-cdylib-runtime: what a C library without std links."
 [[form]]
 name = "wz-capi-c"
 package = "wz-capi-c"
-about = "The zenoh-c library of the tokio engine (the default form)."
+about = "The zenoh-c library of its default features, on the cooperative engine."
 
 [[form]]
 name = "wz-capi-c-identity"
 package = "wz-capi-c"
 features = ["identity-make"]
-about = "The tokio form with the identity door, whose certificate read-back named the cooperative runtime."
+about = "The default form with the identity door, whose certificate read-back named the cooperative runtime."
 
 [[form]]
 name = "wz-capi-c-coop"
 package = "wz-capi-c"
 default_features = false
 features = ["os-host"]
-about = "The zenoh-c library of the cooperative engine."
+about = "The zenoh-c library of the cooperative engine, with none of the default features."
 
 [[form]]
 name = "wz-capi-c-coop-identity"
@@ -602,6 +608,11 @@ about = "The zenoh-pico library of the host."
 [[form]]
 name = "wz-capi-pico-ext"
 package = "wz-capi-pico-ext"
+
+[[form]]
+name = "wz-stable-link"
+package = "wz-cdylib-build"
+about = "The linker a package build runs in rust-lld's place, so a DLL's bytes name no directory of the build."
 
 [[form]]
 name = "wz-capi-dissect"
@@ -778,6 +789,11 @@ outside = ["wz-os", "wz-pico-board"]
 
 # The findings not yet repaid, each with the item that repays it (docs/design/crate-layers.md,
 # section 4). A row whose finding is gone fails as STALE, so the list only falls.
+
+[[accepted]]
+rule = "CHOSEN-BELOW"
+subject = "wz-capi-c -> default"
+why = "D1 (docs/design/crate-layers.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
 
 [[accepted]]
 rule = "CHOSEN-BELOW"

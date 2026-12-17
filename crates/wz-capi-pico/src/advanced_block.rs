@@ -33,7 +33,7 @@ use wz_ext_pubsub::advanced_publisher::{
     heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SamplePayload,
     SampleStamps, Sequencing,
 };
-use wz_session_core::link_restriction::{EntityLinks, LinkRestriction};
+use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
@@ -58,6 +58,41 @@ use crate::session::EngineHold;
 use crate::session_ext::NodeClockHold;
 use crate::write_filter::PicoSession;
 
+/// The `@adv` key of the publisher of id `eid` on `keyexpr` of the session `engine`, its samples
+/// sequenced by number and with no metadata, as its declaration writes it (`write_own_key`). For
+/// a test whose closed key set must hold the key.
+#[cfg(all(
+    test,
+    feature = "entity-link-table",
+    feature = "key-set-closed",
+    feature = "link-set-reads",
+    feature = "peer",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+pub(crate) fn sequenced_adv_key(
+    engine: &EngineHold,
+    keyexpr: &str,
+    eid: u32,
+) -> alloc::string::String {
+    let mut key = AdvKey::new();
+    wz_ext_pubsub::advanced_ke::write_entity_adv_ke(
+        &mut key,
+        AdvancedContract::ZenohPico,
+        keyexpr,
+        wz_ext_pubsub::advanced_ke::KE_ADV_PUB,
+        engine.session_zid().as_slice(),
+        Some(eid),
+        None,
+    );
+    key.finish().expect("a key a session stores").into()
+}
+
 /// The sets of links the parts the block of the advanced publisher at `place` declared stand on,
 /// read off `engine`, its session: its token's, its cache's queryable's and its heartbeat's
 /// publisher's, `None` for a part it does not hold. For a test that reads where they were declared.
@@ -67,6 +102,7 @@ use crate::write_filter::PicoSession;
 #[cfg(all(
     test,
     feature = "entity-link-table",
+    feature = "key-set-closed",
     feature = "link-set-reads",
     feature = "peer",
     feature = "config-policy",
@@ -81,7 +117,7 @@ pub(crate) unsafe fn part_sets(
     block: &Block,
     place: *mut AdvPubState,
     engine: &EngineHold,
-) -> [Option<LinkRestriction>; 3] {
+) -> [Option<wz_session_core::link_restriction::LinkRestriction>; 3] {
     let entity = |row: Option<EntityRow>| {
         row.and_then(|row| {
             wz_capi_port::SessionApi::entity_link_set(EngineHold::as_ref(engine), row)
@@ -117,7 +153,7 @@ pub(crate) struct BlockOptions<'a> {
     /// The links the publisher and every part of it are declared on (`entity-link-restriction`):
     /// the set its session's config gives its key, or every link. The parts are one entity's, so
     /// none is told where the publisher is not.
-    pub(crate) links: LinkRestriction,
+    pub(crate) links: EntityLinks,
     /// Whether the cache reads a query's `_time` range with zenoh's whole grammar, as its
     /// session's `advanced-time-grammar` policy says ([`reads_time_grammar`]), or as
     /// zenoh-pico's cache reads it.
@@ -143,14 +179,6 @@ pub(crate) fn reads_time_grammar(policy: &wz_session_core::policy::SessionPolicy
 /// An advanced publisher's `@adv` key, written where its declaration keeps it for the call: the
 /// shared grammar's key in place.
 pub(crate) use wz_ext_pubsub::advanced_ke::AdvKey;
-
-/// The session's clocks an advanced publisher stamps from, handed to its declaration together:
-/// how the node clock that proposes each sample's time is reached, and every time the session
-/// gives, which orders it and holds the session's history clock.
-pub(crate) struct SessionClocks {
-    pub(crate) clock: NodeClockHold,
-    pub(crate) time: SessionTime,
-}
 
 /// The block beside an advanced publisher's plain publisher.
 pub(crate) struct Block {
@@ -723,25 +751,19 @@ impl Block {
             None if cache.storage.is_some() => return Err(Z_EINVAL),
             None => {}
         }
-        let publisher = PlainPublisher::declare(
-            session,
-            keyexpr,
-            None,
-            declared,
-            EntityLinks::of(options.links),
-            None,
-        )?;
+        let publisher =
+            PlainPublisher::declare(session, keyexpr, None, declared, options.links, None)?;
         let eid = publisher.entity_id(session.engine);
         write_own_key(adv_keyexpr, session.engine, keyexpr, options, eid);
         Ok(publisher)
     }
 
-    /// The block of a publisher just declared, with nothing declared beside it, on `clocks`.
-    pub(crate) fn of(clocks: SessionClocks) -> Self {
-        let SessionClocks { clock, time } = clocks;
+    /// The block of a publisher just declared on the session of `ext`, with nothing declared
+    /// beside it, stamping from the session's clocks.
+    pub(crate) fn of(ext: &crate::session_ext::PicoSessionExt) -> Self {
         Self {
-            clock,
-            time,
+            clock: ext.clock.clone(),
+            time: ext.time.clone(),
             next: None,
             ticker: None,
             cache: None,
@@ -841,7 +863,7 @@ impl Block {
             adv_keyexpr,
             None,
             &beacon_qos(sporadic),
-            EntityLinks::of(options.links),
+            options.links,
             None,
         )?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
@@ -1345,7 +1367,7 @@ mod tests {
                 detection: true,
                 heartbeat,
                 metadata: None,
-                links: LinkRestriction::Any,
+                links: EntityLinks::ANY,
                 time_grammar: false,
                 key_gate: OutboundKeyGate::Canon,
                 #[cfg(feature = "link-history-gate")]
@@ -1355,14 +1377,10 @@ mod tests {
             unsafe {
                 crate::advanced::declare_advanced_in(
                     slot,
-                    pico,
+                    handle,
                     "demo/beat/refused",
                     PublisherQos::pico_default(),
                     &options,
-                    crate::advanced_block::SessionClocks {
-                        clock: handle.ext.clock.clone(),
-                        time: handle.ext.time.clone(),
-                    },
                     #[cfg(feature = "advanced-lent-storage")]
                     None,
                 )
