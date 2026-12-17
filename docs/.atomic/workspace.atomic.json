@@ -5221,6 +5221,21 @@
       "carry_forward_bullets": [
         "The declaring half of L3-1 was folded as the design note says; the lane's next step follows on this one."
       ]
+    },
+    "Round 6039": {
+      "decision_summary": "The package extension points note records the preset lane final read: all 66 result code calls are const items, so the design premise holds.",
+      "changes_bullets": [
+        "docs/design/package-extension-points.md section 5."
+      ],
+      "verification_bullets": [
+        "Docs only; read at b92d646df4."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
     }
   },
   "inventory_entries": {
