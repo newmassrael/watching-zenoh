@@ -548,6 +548,10 @@ pub struct LinkWait {
     pub input: bool,
     /// Whether room on the link ends the wait.
     pub room: bool,
+    /// The row of the port the entry waits on, one past it (`Self::port`), and `0` for an entry
+    /// that waits on no port: a wait that finds it ready names the port to ask for a connection,
+    /// with no walk of the ports. Held in the room the two flags leave, so an entry is no larger.
+    pub port: u8,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -558,6 +562,7 @@ impl LinkWait {
             on,
             input: true,
             room: false,
+            port: 0,
         }
     }
 
@@ -567,6 +572,7 @@ impl LinkWait {
             on,
             input: true,
             room: true,
+            port: 0,
         }
     }
 
@@ -577,9 +583,35 @@ impl LinkWait {
             on,
             input: false,
             room: true,
+            port: 0,
+        }
+    }
+
+    /// The wait of the port in row `row` on `on`, for its input, or for its input or room as
+    /// `room` says. A row past what the entry holds names no port, which no session's rows reach
+    /// (`PORT_ROWS`).
+    pub const fn port(on: WaitOn, row: usize, room: bool) -> Self {
+        Self {
+            on,
+            input: true,
+            room,
+            port: if row < PORT_ROWS { row as u8 + 1 } else { 0 },
+        }
+    }
+
+    /// The row of the port the entry waits on (`Self::port`), none for an entry of a link or a wake.
+    pub const fn port_row(&self) -> Option<usize> {
+        match self.port {
+            0 => None,
+            one_past => Some(one_past as usize - 1),
         }
     }
 }
+
+/// The most rows of ports an entry names (`LinkWait::port`): one fewer than its tag holds, the
+/// tag's `0` naming no port.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const PORT_ROWS: usize = u8::MAX as usize;
 
 /// A wait that only looks again: bounded at a millisecond, the shortest wait a platform that
 /// counts in milliseconds makes, so a look is no spin.

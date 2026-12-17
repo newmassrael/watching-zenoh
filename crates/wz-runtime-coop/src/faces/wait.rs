@@ -3,7 +3,7 @@
 
 //! The read task's wait over a session's links and ports: what a read waits for before it steps
 //! the session ([`IdleWait`], gathered by [`LinkSupervisor::idle_wait`] in the reader's
-//! [`WaitRoom`]) and what it tells the links and ports the wait found ([`LinkSupervisor::seen`]).
+//! [`WaitRoom`]), each port's entry named by its row ([`LinkWait::port_row`]).
 //!
 //! A module of its own so the size ledger reads it as the read task's work (the `tasks` job of
 //! `deploy/size_ledger.json`), as zenoh-pico's read task waits over its peers' sockets
@@ -27,6 +27,49 @@ fn put_wait(waits: &mut Vec<LinkWait>, wait: LinkWait) -> bool {
     // A spare row exists, so `len` is below the capacity and one more does not overflow.
     unsafe { waits.set_len(len.saturating_add(1)) };
     true
+}
+
+// Each port's row fits the tag its wait's entry names it by (`LinkWait::port`).
+#[cfg(feature = "listen")]
+const _: () = assert!(ENDPOINT_TEXT_ROWS <= crate::session_drive::PORT_ROWS);
+
+/// The ports the read's waits found ready (`LinkWait::port_row`), its own wait's and its kept
+/// set's, in the order the waits found them: asked by the read's accept before the ports it asks
+/// at every step, each until it answers that it holds no connection, with no walk of the ports
+/// and no mark left on them.
+#[cfg(feature = "listen")]
+pub struct FoundPorts<'w> {
+    lists: [&'w [LinkWait]; 2],
+}
+
+#[cfg(feature = "listen")]
+impl<'w> FoundPorts<'w> {
+    /// The ports `waits` found ready; none for a wait not made.
+    pub fn of(waits: [Option<&'w IdleWait>; 2]) -> Self {
+        Self {
+            lists: waits.map(|wait| wait.map_or(&[][..], IdleWait::found)),
+        }
+    }
+
+    /// The row of the next port to ask, the entries before it that name no port passed over.
+    pub fn row(&mut self) -> Option<usize> {
+        for list in &mut self.lists {
+            while let Some((first, rest)) = list.split_first() {
+                if let Some(row) = first.port_row() {
+                    return Some(row);
+                }
+                *list = rest;
+            }
+        }
+        None
+    }
+
+    /// Pass the port [`Self::row`] named: it holds no connection now.
+    pub fn pass(&mut self) {
+        if let Some(list) = self.lists.iter_mut().find(|list| !list.is_empty()) {
+            *list = list.get(1..).unwrap_or_default();
+        }
+    }
 }
 
 /// The rows of a session's face table a read's wait passes over ([`LinkSupervisor::idle_wait`]):
@@ -151,8 +194,8 @@ impl IdleWait {
 
     /// Wait on the links and ports with `waits`, the waits of their stack
     /// ([`SessionLinks::waits`]), sleeping with `sleep` (microseconds) where there is nothing to
-    /// wait on. The wait keeps the buffer it was made in whole, for the reader to tell what it
-    /// found ([`LinkSupervisor::seen`]) and put back ([`WaitRoom::put_back`]) or wait on again: in a build with ports or
+    /// wait on. The wait keeps the buffer it was made in whole, for the reader to ask the ports it
+    /// found ([`LinkWait::port_row`]) and put back ([`WaitRoom::put_back`]) or wait on again: in a build with ports or
     /// groups, naming the entries the stack found ready ([`LinkWaits::wait_ready`],
     /// [`Self::found`]), which only such a build reads; in one without, every entry. Out of line:
     /// a session's open and each of its reads wait.
@@ -244,8 +287,8 @@ impl<
     /// at once by the read task. `beside`, a wake of the stack's (the program's word that the
     /// session's clock moved on, and the read task's stop), ends whatever wait the read makes, a
     /// sleep among them. Bounded at nothing, the wait is a look of no time
-    /// at the same entries, made all the same: what it finds ready is told to the links and ports
-    /// as any wait's is ([`Self::seen`]). The wait is gathered in `room`, the reader's buffer,
+    /// at the same entries, made all the same: a port it finds ready is asked as any wait's is
+    /// ([`LinkWait::port_row`]). The wait is gathered in `room`, the reader's buffer,
     /// which a wait on entries keeps until the reader puts it back ([`WaitRoom::put_back`]); one
     /// on none leaves it there. A face of `faces` whose row is lent is passed over: its input, what
     /// its link holds and its time are the step's that holds it.
@@ -362,7 +405,12 @@ impl<
         {
             let mut ports = self.ports.edit();
             let held = ports.held();
-            for listening in ports.rows().iter_mut().filter_map(PortRow::held_mut) {
+            for (row, listening) in ports
+                .rows()
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(row, port)| port.held_mut().map(|listening| (row, listening)))
+            {
                 // A port refused holds no listener and gives nothing to wait on: its time to be
                 // listened on again is the session's due.
                 let Some(listener) = listening.listener.as_ref() else {
@@ -413,12 +461,9 @@ impl<
                 }
                 match on {
                     Some(on) => {
-                        let wait = if room {
-                            LinkWait::input_or_room(on)
-                        } else {
-                            LinkWait::input(on)
-                        };
-                        if !put_wait(&mut waits, wait) {
+                        // Named by its row, so the read asks the port a wait found ready with no
+                        // walk of the ports (`LinkWait::port_row`).
+                        if !put_wait(&mut waits, LinkWait::port(on, row, room)) {
                             // No wait can find a port ready that the read has no room to wait on:
                             // it is asked at every look until a read has room for it.
                             if listening.on.take().is_some() {
@@ -471,41 +516,6 @@ impl<
                 us.map_or(IdleWait::None, IdleWait::Sleep)
             }
         }
-    }
-
-    /// Tell what `wait` found ([`IdleWait::found`]), the buffer left with it: mark each port it
-    /// found ready, which is asked for a connection at the next look. What the reader tells under
-    /// the session's lock after each wait it gathered, before it puts the buffer back
-    /// ([`WaitRoom::put_back`]); telling it again tells the same. A link is told nothing: its step
-    /// reads its stack whatever a wait found there. Out of line: the open's steps and each read
-    /// tell their wait.
-    #[inline(never)]
-    pub fn seen(&mut self, wait: &IdleWait) {
-        #[cfg(feature = "listen")]
-        {
-            // A read that made no wait (none to wait on, a sleep) found no port ready.
-            if !matches!(wait, IdleWait::Input { .. }) {
-                return;
-            }
-            let found = wait.found();
-            for listening in self
-                .ports
-                .edit()
-                .rows()
-                .iter_mut()
-                .filter_map(PortRow::held_mut)
-            {
-                if listening
-                    .on
-                    .is_some_and(|port| found.iter().any(|ready| ready.on == port))
-                {
-                    listening.ready = true;
-                    self.moves = self.moves.wrapping_add(1);
-                }
-            }
-        }
-        #[cfg(not(feature = "listen"))]
-        let _ = wait;
     }
 
     /// Whether the session's dials may name their answers to a wait

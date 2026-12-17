@@ -216,9 +216,9 @@ impl KeptWaits {
     /// (`OnKept`), so nothing writes the faces or takes the set between the mark read here and
     /// the one its end makes. Until the pass waits on the set, it found nothing: the last pass
     /// served what the last wait found, and a set handed back unwaited (a pass that ends before
-    /// its wait, or steps input its faces held with no wait) tells no port it was ready
-    /// (`LinkSupervisor::seen`). Told every entry found, it would mark a port ready with no
-    /// connection waiting, whose asking moves the links' count and owes the session a look.
+    /// its wait, or steps input its faces held with no wait) asks no port as found ready
+    /// (`FoundPorts`). Read as every entry found, it would ask a port with no connection
+    /// waiting, whose asking moves the links' count and owes the session a look.
     pub(super) fn begin_wait(&mut self) -> Option<OnKept<'_>> {
         let Self {
             set,

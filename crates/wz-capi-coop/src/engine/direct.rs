@@ -70,6 +70,8 @@ use super::plan::{self, Draft, OnFull, PlanSlot};
 #[cfg(any(wz_plans, wz_owes_answers))]
 use wz_session_core::session_actions::RoomAsk;
 
+#[cfg(feature = "listen")]
+use wz_runtime_coop::faces::FoundPorts;
 #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
 #[cfg(wz_place_waits)]
@@ -9721,8 +9723,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if wait.is_none() {
             wait = Some(gathered);
         }
-        // Where the dial role's face is the only face, no link is told what a wait found
-        // (`LinkSupervisor::seen`): the buffer goes back to the room at once, and the turn after
+        // Where the dial role's face is the only face, no port is asked off what a wait found
+        // (`FoundPorts`): the buffer goes back to the room at once, and the turn after
         // the wait takes nothing of the session for it.
         #[cfg(not(any(feature = "listen", feature = "group")))]
         own.room.put_back(gathered);
@@ -10128,7 +10130,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let kept_found = kept.found_unowned();
             let came = self.session_came(pass.now_us);
-            if (back.is_some() && !told) || kept_found.is_some() || came {
+            // A port the wait found ready is asked off it at the end of the pass.
+            let port_found = back
+                .as_ref()
+                .is_some_and(|wait| wait.found().iter().any(|entry| entry.port_row().is_some()));
+            if (back.is_some() && (!told || port_found)) || kept_found.is_some() || came {
                 return self.session_turn(
                     room,
                     back,
@@ -10194,7 +10200,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it is owed (`Self::serve_session`), at `now_us`, the pass's reading of the clock, or one the
     /// take makes where the pass made none. The buffer goes back to the reader's room `room`. What
     /// the bookkeeping came to is carried out with the lock let go of: a lost link's tokens
-    /// retracted, the connections that wait on the ports taken, the endpoints owed their faces
+    /// retracted, the connections that wait on the ports taken, first on those the pass's waits
+    /// found ready (`FoundPorts`) and then on those asked at every step, the endpoints owed their faces
     /// dialled, the periodic jobs that are due run. The session's own work runs here, as its own
     /// handler, and in no face's look. `Err` where a port's refusal ended the session. Out of
     /// line: the end of a whole pass and of a pass on the kept set reach it.
@@ -10230,9 +10237,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let now_us = now_us.unwrap_or_else(|| core.now_us());
             self.serve_session(core, now_us)
         };
-        if let Some(wait) = back {
-            room.put_back(wait);
-        }
         let calls = SeatCalls::of(&served);
         // A read that leads makes them once it stood up (`Self::lead_read`), so the next read
         // leads while a callback runs; the one reader of a session makes them here.
@@ -10240,14 +10244,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let jobs_due_ms = self.make_seat_calls(calls);
         // Taken with no face's slot held: each connection's face is made in its row's place,
         // which is taken before the session's lock as every read of a face takes them.
+        // The ports the pass's waits found ready are asked off those waits, before their buffer
+        // goes back to the reader's room.
         #[cfg(feature = "listen")]
-        let read = if served.accepts {
-            self.accept_links()
-        } else {
-            Ok(())
+        let read = {
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            let kept = kept_found;
+            #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+            let kept = None;
+            let mut found = FoundPorts::of([back.as_ref(), kept]);
+            if served.accepts || found.row().is_some() {
+                self.accept_links(found)
+            } else {
+                Ok(())
+            }
         };
         #[cfg(not(feature = "listen"))]
         let read = Ok(());
+        if let Some(wait) = back {
+            room.put_back(wait);
+        }
         // The endpoints the dial role's settled face leaves are dialled with no face's slot held,
         // each face's row made as a taken link's is.
         #[cfg(feature = "listen")]
@@ -10331,12 +10347,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         room.put_back(wait);
     }
 
-    /// Tell the ports and dials what `wait` found, under the session's lock `core`
-    /// (`LinkSupervisor::seen`): a port it found ready is asked at the next look, and each face
-    /// whose dial it found answered is looked at next (`LinkSupervisor::dials_answered`).
+    /// Tell the dials what `wait` found, under the session's lock `core`: each face whose dial it
+    /// found answered is looked at next (`LinkSupervisor::dials_answered`). A port it found ready
+    /// is asked off the wait itself at the end of the pass (`FoundPorts`).
     #[inline(always)]
     fn tell_found(&self, core: &mut EngineState<L, C, Abi>, wait: &IdleWait) {
-        core.engine.transport.links.seen(wait);
         if core.engine.transport.links.dials_name_answers() {
             self.look_at_answered_dials(core, wait);
         }
@@ -14168,7 +14183,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Take the connections that wait on the ports the session listens on, each as a face of its
+    /// Take the connections that wait on the ports the session listens on, the ports `found` names
+    /// first (`FoundPorts`), each as a face of its
     /// own: a free row of the face table under the session's lock (`AddedFaces::take_face`), then the
     /// link's session made in that row's place (`Self::take_link`). Called with no face's slot
     /// held. A connection the session has no room for is closed, told why first under the
@@ -14179,7 +14195,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is judged as the open judges one (`LinkPlan::port_refused`), held or not: `Err` when that ends
     /// the session, which a handle reads closed from then on.
     #[cfg(feature = "listen")]
-    fn accept_links(&self) -> Result<(), SessionClosed> {
+    fn accept_links(&self, mut found: FoundPorts<'_>) -> Result<(), SessionClosed> {
         let mut port = 0;
         let mut again = true;
         loop {
@@ -14196,7 +14212,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A hold keeps connections on their port, not the refusal of a port's open from
                 // its judgement: a held port answers `Idle` and the walk goes on to the next one.
                 core.hold_ports_while_handshaking();
-                let Some(taken) = core.engine.transport.next_accepted(&mut port) else {
+                let Some(taken) = core.engine.transport.next_accepted(&mut port, &mut found) else {
                     return Ok(());
                 };
                 let (opened, endpoint, row) = match taken {
