@@ -5296,6 +5296,21 @@
       "carry_forward_bullets": [
         "Q2 (db35b91240, merged as e51a77b4cf) follows on its verdict."
       ]
+    },
+    "Round 6044": {
+      "decision_summary": "Every delivery lane charges a sample one callback, on a subscription's lane and on a path dispatch lane alike.",
+      "changes_bullets": [
+        "deploy/wz-config.toml help of WZ_LIMIT_DELIVERY_LANE_CALLBACKS, regenerated deploy/Kconfig.limits, zext/links.h comment."
+      ],
+      "verification_bullets": [
+        "wz_config.py --check rc0, gate_provenance_lint rc0, reason_citation_gate --check rc0; comments and help only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
