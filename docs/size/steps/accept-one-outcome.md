@@ -137,12 +137,14 @@ left queued to wake the port at every step. Deletes `TransportState::next_accept
 listeners, the secure channel's, QUIC's, the program's transport, serial, WebSocket, the socket
 stream's, the listeners beside each other, and the tests' own). Estimate 250 to 400 B.
 
-**AC-2, a port asked by one bit.** The row keeps `askable`, written by each writer of what it
+**AC-2, a port asked by one word.** The row keeps its ask, written by each writer of what it
 reads (`hold_ports`, the wait's gathering that sets `ready` and `on`, the open's answer that
 moves `UnderWay` to `Listening`, `port_refused`, the sleep of a port), and `accept_at` reads
-that one bit before it asks. The look at an open under way moves to the wait's gathering, where
-the port is looked at already. Deletes the per-step reads of `PortState`, `ready`, `on` and
-`asleep` in `accept_at`. Estimate 150 to 250 B.
+that one word before it asks. Written: the word is `Ask` (`Not`, `Open`, `Port`), set for every
+row by `Ports::settle`, the walk each change of the ports already ends with; an open under way
+stays looked at by the ask (`Open`), since a stack's answer to it moves on no wait the gathering
+could read. Deletes the per-step reads of `PortState`, `ready`, `on`, `asleep` and the hold in
+`accept_at`. Estimate 150 to 250 B.
 
 **AC-3, the face taken in one body.** `take_face` and `take_link` become one body that takes the
 face's slot first (the lock order), then the session's hold once: the row made, the face pushed,

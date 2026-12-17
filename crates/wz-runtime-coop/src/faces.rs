@@ -2800,6 +2800,21 @@ struct Listening<T> {
     /// The pace the port is listened on again at, from its first refusal after the session
     /// listened on it until it listens ([`LinkSupervisor::port_refused`]).
     pace: Option<RetryPace>,
+    /// What an ask of the port does at the next step, written with the ports' readings at the
+    /// end of every change of what it reads (`Ports::edit`), so an ask reads one word.
+    ask: Ask,
+}
+
+/// What an ask of a port does at the next step ([`Listening::ask`]).
+#[cfg(feature = "listen")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// Nothing: no listener, the ports held, a wait not found it ready, asleep, or not listening.
+    Not,
+    /// Its open is under way: the listener is asked how the open went.
+    Open,
+    /// It listens: the listener is asked for a connection.
+    Port,
 }
 
 #[cfg(feature = "listen")]
@@ -2814,6 +2829,23 @@ impl<T> Listening<T> {
         #[cfg(not(any(feature = "quic", feature = "serial")))]
         {
             false
+        }
+    }
+
+    /// Whether the port, listening, is asked for a connection now, the ports held as `held`
+    /// says: not while they are held, one a wait names only once a wait found it ready (under a
+    /// stream of input a step would otherwise ask the stack for a connection that is not there),
+    /// and one asleep only once a wait gathered after its wake finds it awake.
+    fn asked_now(&self, held: bool) -> bool {
+        !held && self.listener.is_some() && (self.on.is_none() || self.ready) && !self.asleep()
+    }
+
+    /// What an ask of the port does at the next step, the ports held as `held` says.
+    fn ask_for(&self, held: bool) -> Ask {
+        match self.state {
+            PortState::Listening if self.asked_now(held) => Ask::Port,
+            PortState::UnderWay if self.listener.is_some() => Ask::Open,
+            _ => Ask::Not,
         }
     }
 
@@ -3981,6 +4013,7 @@ impl<
             asleep: false,
             state,
             pace,
+            ask: Ask::Not,
         });
         Ok(())
     }
@@ -4191,16 +4224,22 @@ impl<
         let PortRow::Held(listening) = &mut *slot else {
             return Some(Accepted::Idle);
         };
-        // A refused port holds no listener, and is asked for nothing.
-        let Some(listener) = listening.listener.as_ref() else {
+        // The one word the last change of the ports wrote (`Listening::ask`); a refused port
+        // holds no listener, and is asked for nothing.
+        let (ask, Some(listener)) = (listening.ask, listening.listener.as_ref()) else {
             return Some(Accepted::Idle);
         };
-        match listening.state {
-            PortState::Listening => {}
-            PortState::UnderWay => match listener.opening() {
+        match ask {
+            Ask::Port => {}
+            Ask::Not => return Some(Accepted::Idle),
+            Ask::Open => match listener.opening() {
+                // Listening from this step, and asked at once if it is asked as one that listens.
                 PortOpen::Listening => {
                     listening.state = PortState::Listening;
                     listening.pace = None;
+                    if !listening.asked_now(held) {
+                        return Some(Accepted::Idle);
+                    }
                 }
                 PortOpen::UnderWay => return Some(Accepted::Idle),
                 PortOpen::Refused(why) => {
@@ -4211,16 +4250,6 @@ impl<
                     return Some(Accepted::Refused(at, why));
                 }
             },
-            PortState::Refused | PortState::Again(_) => return Some(Accepted::Idle),
-        }
-        if held {
-            return Some(Accepted::Idle);
-        }
-        // A port a wait names is asked only once a wait found it ready: under a stream of input
-        // a step a batch would otherwise ask the stack for a connection that is not there. One
-        // asleep is asked once a wait gathered after its wake finds it awake.
-        if (listening.on.is_some() && !listening.ready) || listening.asleep() {
-            return Some(Accepted::Idle);
         }
         let taken = listener.accept(into);
         // An accept that set work of the port's own under way (a handshake) leaves no wait the
