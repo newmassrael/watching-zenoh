@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the dead-code red of the one-lock queryable build: a face's told mark reader is built only where something reads it.
+'''
+changes = '''
+- wz-capi-coop DirectFace::owes_told is built under all(not(wz_told_at_once), any(wz_plans, wz_window_joins, test)), the union of its readers; its doc names them.
+- No allow attribute; the owes field stays for owes_answers and owed.rs.
+'''
+verification = '''
+- bx clippy -p wz-capi-coop --features queryable --all-targets -D warnings rc0, and the same with WZ_COOP_VALUE_LOCKS=off rc0.
+- Static gates rc0.
+- Kind: defect fix.
+'''
+carry = '''
+- When capability 155 (window-joins) retires, wz_window_joins leaves this any() too.
+'''
