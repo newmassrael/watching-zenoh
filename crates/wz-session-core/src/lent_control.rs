@@ -2413,7 +2413,7 @@ mod tests {
                 _ => panic!("an ext_keyexpr entry is a ZBuf"),
             }
             assert_eq!(
-                *key.value().expect("a body within its bound"),
+                *key.ext().value().expect("a body within its bound"),
                 body.as_slice(),
                 "{id} {suffix:?}"
             );
@@ -3691,7 +3691,7 @@ mod tests {
                                 None => owned::build_declare_queryable(form, id, 0, Some(keyexpr))
                                     .and_then(|mut declare| {
                                         owned::set_declare_queryable_info(&mut declare, info)
-                                            .map(|()| declare)
+                                            .map(|_| declare)
                                     }),
                             }
                             .expect("the owned queryable");
