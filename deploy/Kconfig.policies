@@ -3796,6 +3796,127 @@ config WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_REQUEST_TARGET
+	prompt "request-target"
+	default WZ_POLICY_REQUEST_TARGET_OMIT
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether the Request of a get carries the target its asker states. `carry` is
+	  zenoh's: the target extension rides in every Request whose target is not the
+	  default. `omit`, as zenoh-pico does, keeps the target with the asker and
+	  writes no target into any Request, so a peer answers every query at its
+	  default target.
+	  A build without the zenoh-session-rules capability has only omit.
+	  Upstream: Writes the target the asker of a get states into its Request
+	  (`zenoh/src/api/session.rs` @ `ext_target: target,`).
+
+config WZ_POLICY_REQUEST_TARGET_OMIT
+	bool "omit"
+
+config WZ_POLICY_REQUEST_TARGET_CARRY
+	bool "carry"
+
+endchoice
+
+config WZ_POLICY_REQUEST_TARGET_ALLOWS_OMIT
+	bool "request-target allows omit" if !WZ_POLICY_REQUEST_TARGET_OMIT
+	default y
+	help
+	  Whether `omit` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REQUEST_TARGET_ALLOWS_CARRY
+	bool "request-target allows carry" if !WZ_POLICY_REQUEST_TARGET_CARRY
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `carry` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_CONSOLIDATION_NUMBERING
+	prompt "consolidation-numbering"
+	default WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  How the Request of a get numbers the consolidation mode its asker states.
+	  `auto-at-zero` is zenoh's: 0 is the mode left to the default, and `none`,
+	  `monotonic` and `latest` are 1 to 3. `none-at-zero`, as zenoh-pico writes
+	  its own enum, numbers `none`, `monotonic` and `latest` 0 to 2. Neither
+	  writes the field for a mode left to the default. A peer reads the byte in its
+	  own numbering, so the sessions of one deployment state the same.
+	  A build without the zenoh-session-rules capability has only none-at-zero.
+	  Upstream: Numbers the consolidation field of a Query `Auto` 0 and the modes
+	  `None`, `Monotonic` and `Latest` 1 to 3
+	  (`commons/zenoh-codec/src/zenoh/query.rs` @
+	  `ConsolidationMode::Latest => 3,`).
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
+	bool "none-at-zero"
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_AUTO_AT_ZERO
+	bool "auto-at-zero"
+
+endchoice
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_NONE_AT_ZERO
+	bool "consolidation-numbering allows none-at-zero" if !WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
+	default y
+	help
+	  Whether `none-at-zero` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO
+	bool "consolidation-numbering allows auto-at-zero" if !WZ_POLICY_CONSOLIDATION_NUMBERING_AUTO_AT_ZERO
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `auto-at-zero` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_LIVELINESS_INTEREST_QOS
+	prompt "liveliness-interest-qos"
+	default WZ_POLICY_LIVELINESS_INTEREST_QOS_OMIT
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether the Interest of a liveliness subscriber carries the QoS extension.
+	  `carry` is zenoh's: the extension states the control priority every interest
+	  of zenoh's routing goes at, and the session sends it at that priority.
+	  `omit`, as zenoh-pico does, writes no extension into any Interest, which is
+	  then sent and read at the default QoS.
+	  A build without the zenoh-session-rules capability has only omit.
+	  Upstream: Writes the QoS of an interest into the Interest of a liveliness
+	  subscriber (`zenoh/src/api/session.rs` @
+	  `ext_qos: interest::ext::QoSType::INTEREST,`).
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_OMIT
+	bool "omit"
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_CARRY
+	bool "carry"
+
+endchoice
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_OMIT
+	bool "liveliness-interest-qos allows omit" if !WZ_POLICY_LIVELINESS_INTEREST_QOS_OMIT
+	default y
+	help
+	  Whether `omit` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_CARRY
+	bool "liveliness-interest-qos allows carry" if !WZ_POLICY_LIVELINESS_INTEREST_QOS_CARRY
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `carry` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS
 	prompt "liveliness-interest-keyexprs"
 	default WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK

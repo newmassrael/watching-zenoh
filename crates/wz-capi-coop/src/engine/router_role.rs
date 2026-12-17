@@ -1491,7 +1491,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (meta, shm)
         };
         let request = wz_session_core::wire_key::WireKey::literal(keyexpr).and_then(|key| {
-            wz_session_core::request_build::build_request_query_with_meta(rid, key, &meta).ok()
+            wz_session_core::request_build::build_request_query_with_meta(
+                rid,
+                key,
+                &meta,
+                self.query_form,
+            )
+            .ok()
         });
         let asked = self.router().zip(request).is_some_and(|(router, request)| {
             #[cfg(feature = "transport-shm")]

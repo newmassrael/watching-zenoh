@@ -1,0 +1,9 @@
+title = "one relation: one dispatcher and one hand-out of what a peer declared"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["declare", "inbound", "interest-replay"]
+cases = ["*"]
+owner = "perf-rx"
+estimate = [8000, 11000]
+after = ["OL-2a"]

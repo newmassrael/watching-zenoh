@@ -2717,10 +2717,7 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
     }
     if now_ms >= deadlines.expiry {
         // Told as the lease's end before the event, which a Close owed may follow.
-        actions.note_end_cause(crate::link::LinkCause::new(
-            crate::link::LinkCauseKind::Timeout,
-            0,
-        ));
+        actions.lease_lost();
         let event = failing_event(&actions.params, true, E::LinkLost);
         step_session(engine, event);
         LeaseCheckOutcome::Expired
@@ -3546,11 +3543,11 @@ pub fn new_session_engine<R: SessionRuntime, T: TimeSource>(
 /// caller that keeps it in a cell of a table never holds all of it (1 KB and more on the fixed
 /// client) on its own stack. The slot may be uninitialised; whatever it held is not dropped. The
 /// machine keeps `actions`, its holder's one handle on them ([`SessionActionsBinding::actions_handle`]).
-pub fn new_session_engine_in<'s, R: SessionRuntime, T: TimeSource>(
-    slot: &'s mut core::mem::MaybeUninit<SessionEngine<R, T>>,
+pub fn new_session_engine_in<R: SessionRuntime, T: TimeSource>(
+    slot: &mut core::mem::MaybeUninit<SessionEngine<R, T>>,
     actions: R::ActionsHandle<T>,
     entropy: R::EntropyDraw,
-) -> &'s mut SessionEngine<R, T> {
+) -> &mut SessionEngine<R, T> {
     let binding = SessionActionsBinding::new(actions, entropy);
     SessionFsmUnicastMachine::new_in_place(
         slot,

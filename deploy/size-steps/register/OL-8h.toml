@@ -1,0 +1,10 @@
+title = "ADV to its bound: the advanced publisher's stamp"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "preset-api-b"
+estimate = [876, 1324]
+deletes = ["stamp_and_send"]
+after = ["WS-4"]

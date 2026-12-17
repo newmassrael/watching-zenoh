@@ -537,7 +537,7 @@ mod tests {
                 self.0.sink().send_blocking(bytes, reliability)
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
         }
 
         let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -566,7 +566,7 @@ mod tests {
                 self.inner.sink().send_blocking(bytes, reliability)
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
             fn tx_lend(
                 &self,
                 want: usize,
@@ -733,7 +733,7 @@ mod tests {
                 self.0.sink().send_blocking(bytes, reliability)
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
         }
         /// The real link behind a count of which door each frame used.
         struct Doors {
@@ -747,7 +747,7 @@ mod tests {
                 self.inner.sink().send_blocking(bytes, reliability)
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
             fn tx_lend(
                 &self,
                 want: usize,
