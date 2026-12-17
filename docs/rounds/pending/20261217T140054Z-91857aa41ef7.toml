@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Records: WW-H's completion verdict is filed as a fail with its growth attributed, the leftover filed as WW-H3; WS-1's steps are read whole.
+'''
+changes = '''
+- WW-H measured client +240, api +496; WW-H2 filed late unmeasured; WW-H3 not-started, owner ws-conn, estimate 240 to 500, deleting the two walk closures at the rejoin callers.
+- WS-1f filed late (api -312); WS-1v reads WS-1 whole (api -1,792, client +0).
+'''
+verification = '''
+- size_register_gate --check, static gates and deterministic_test_layer rc0; documents only.
+'''
+carry = '''
+- WW-H3 after bx 626 gives the explain report.
+'''
