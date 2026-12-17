@@ -945,6 +945,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !self.program_drives()
     }
 
+    /// Whether a send `reliable` under `congestion` is dropped on a link with no room for it:
+    /// one the queue's `droppable` policy lets drop (`TxQueueConf::drops`), where the session
+    /// drops for room at all ([`Self::drops_for_room`]).
+    #[cfg(feature = "push")]
+    pub(super) fn drops(
+        &self,
+        reliable: bool,
+        congestion: wz_session_core::qos::CongestionControl,
+    ) -> bool {
+        self.drops_for_room() && self.droppable.get().drops(reliable, congestion)
+    }
+
     /// Whether the program drives the session over its own transport: opened with
     /// `OpenUntil::DialBegun`, its links stepped by the program's own calls on its drive thread.
     #[cfg(feature = "app-transport")]

@@ -1790,6 +1790,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         notes.hold_row(
             key,
             super::group::LendTx::new(&mut |tx| {
+                // Every Interest but its end, the CURRENT half answered or not.
+                if record
+                    .interest()
+                    .is_some_and(|asked| asked.c() || asked.f())
+                {
+                    tx.join_ahead();
+                }
                 if let Some(mut held) = session.live() {
                     held.0.hand().member_ask(face, record, |tables, ask| {
                         notes.answer_member(tx, tables, ask);

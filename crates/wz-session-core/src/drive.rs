@@ -105,7 +105,7 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 
 /// The one place a failure of the link under a session is told to its machine: the event for a
 /// link this end lets go of, `quiet` being the one that writes nothing (`link.lost`, the
-/// session's own lease's end included). `link.failing` where the session's
+/// session's own lease's end included, or `peer.close` for a Close its peer sent). `link.failing` where the session's
 /// `loss-close` policy owes the peer a Close and the link can still take one (`writable`): a
 /// client's session under `client-sessions`, as zenoh-pico's client closes its transport with
 /// EXPIRED on every failure of its lease and read tasks
@@ -850,6 +850,23 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     {
         actions.peer_deleted_transport();
     }
+    // A client's established session answers its peer's Close where its `loss-close` policy owes
+    // a Close on a link it lets go of: zenoh-pico's client reads the Close as a failed read
+    // (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_CONNECTION_CLOSED;`), and
+    // its read task's failure closes its transport with EXPIRED as every other failure does. The
+    // end is still the peer's Close.
+    #[cfg(feature = "codec-close")]
+    if matches!(facts, crate::inbound::ControlFacts::Close { .. }) && actions.is_established() {
+        let answered = failing_event(&actions.params, true, event);
+        if answered != event {
+            actions.note_end(
+                crate::link::LinkCause::new(crate::link::LinkCauseKind::ClosedByPeer, 0),
+                true,
+            );
+            *to_engine = Some(answered);
+            return DriverLoopOutcome::AdvancedFsm;
+        }
+    }
     *to_engine = Some(event);
     DriverLoopOutcome::AdvancedFsm
 }
@@ -1068,6 +1085,18 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         &DriverLoopOutcome::LinkLost(cause),
     ));
     HeadAdmission::Ended
+}
+
+/// Whether the message being rejoined on a channel ends where the SN gate drops a `Frame` or a
+/// `Fragment` of that channel (`stale-sn-chain`). A build whose domain holds one value reads a
+/// constant, and the test folds away.
+#[cfg(feature = "codec-frame")]
+#[inline(always)]
+fn stale_ends_chain<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> bool {
+    matches!(
+        actions.params.policy.stale_sn_chain(),
+        crate::policy::StaleSnChain::End
+    )
 }
 
 /// [`admit_head_in_place`] of a `Fragment`, one body for every stage that reads one.
@@ -1602,7 +1631,7 @@ fn dispatch_unit<
                 engine,
                 on_event,
             );
-            if dropped {
+            if dropped && stale_ends_chain(actions) {
                 stage.frame_dropped(actions, priority, reliable);
             }
             return (DatagramPath::InPlace, used, stopped);
@@ -1806,7 +1835,9 @@ where
     let follows = match admit_fragment(actions, engine, &head, step.received_ms, on_event) {
         HeadAdmission::Admitted { follows } => follows,
         HeadAdmission::Dropped => {
-            rejoin.clear_channel(reliable, priority);
+            if stale_ends_chain(actions) {
+                rejoin.clear_channel(reliable, priority);
+            }
             return (DatagramPath::FragmentInPlace, unit.len(), false);
         }
         HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
@@ -1822,6 +1853,9 @@ where
         more,
         priority,
         markers: actions.rx_fragment_markers().then_some(markers),
+        first_after_gap: crate::reassembly_dispatch::FirstAfterGap::of_policy(
+            actions.params.policy.fragment_first_after_gap(),
+        ),
         payload: unit.get(payload_at..).unwrap_or_default(),
     };
     let max_bytes = actions.params.link_rx.max_message_size;
@@ -2523,7 +2557,9 @@ where
     match admit_fragment(actions, engine, &head, now_ms, on_event) {
         HeadAdmission::Admitted { .. } => {}
         HeadAdmission::Dropped => {
-            abort_rejected_channel(reasm, actions, priority, reliable);
+            if stale_ends_chain(actions) {
+                abort_rejected_channel(reasm, actions, priority, reliable);
+            }
             return (DatagramPath::FragmentInPlace, unit.len(), false);
         }
         HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
@@ -3748,6 +3784,46 @@ mod mandatory_extension_seam_tests {
         );
     }
 
+    /// A batch whose Response carries a Reply with an extension that is not mandatory is refused
+    /// at the seam under `reply-ext-chain` = `refuse`, as zenoh-pico refuses it, and admitted
+    /// under `read-past`, as zenoh admits it; the same Reply with no extension is admitted under
+    /// both. Turned red by a seam that judges a Reply's chain by the `M` bit alone, or by the
+    /// build's rule and not the one it is handed.
+    #[cfg(all(feature = "alloc", feature = "codec-response"))]
+    #[test]
+    fn a_reply_carrying_an_extension_is_refused_or_read_as_its_rule_says() {
+        use crate::ext_admit::ChainRules;
+        use crate::policy::ReplyExtChain;
+        use crate::policy_binding::PolicyValue as _;
+        // A Response to request 1 on `k`, then its Reply: with the unit extension 0x0E, the last
+        // of its chain, and without, each followed by a Put of one byte.
+        let with_ext = [0x3B, 0x01, 0x00, 0x01, b'k', 0x84, 0x0E, 0x01, 0x01, 0xAA];
+        let without = [0x3B, 0x01, 0x00, 0x01, b'k', 0x04, 0x01, 0x01, 0xAA];
+        let admitted = |rules: ChainRules, bytes: &[u8]| {
+            crate::network_message::admit_frame_payload_in(
+                rules,
+                &crate::link::RxBytes::from(bytes.to_vec()),
+            )
+            .map(|messages| messages.len())
+        };
+        let mut judged = 0;
+        for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
+            if !ReplyExtChain::DOMAIN.contains(rule) {
+                continue;
+            }
+            judged += 1;
+            let rules = ChainRules::BUILD.reading_replies_by(rule);
+            let want = if rule == ReplyExtChain::Refuse {
+                Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
+            } else {
+                Ok(1)
+            };
+            assert_eq!(admitted(rules, &with_ext), want, "{rule:?}");
+            assert_eq!(admitted(rules, &without), Ok(1), "{rule:?}");
+        }
+        assert!(judged >= 1, "the build's domain holds a value");
+    }
+
     /// The seam and the walk of a link's frame judge a batch by the rules they are handed, not by
     /// the build's: a Put carrying an entry of the reserved encoding with the `M` bit clear passes
     /// zenoh-pico's rules and is refused by C33's, in one build. Turned red by a seam or a walk
@@ -3782,12 +3858,12 @@ mod mandatory_extension_seam_tests {
         reserved[entry] = 0x6F;
         let refusal = crate::parse_error::InboundParseError::ReservedExtEncoding { eid: 0x6F };
         let frame = crate::link::RxBytes::from(reserved.clone());
-        assert!(crate::network_message::admit_frame_payload_in(ChainRules::Pico, &frame).is_ok());
+        assert!(crate::network_message::admit_frame_payload_in(ChainRules::PICO, &frame).is_ok());
         assert_eq!(
-            crate::network_message::admit_frame_payload_in(ChainRules::Body, &frame).unwrap_err(),
+            crate::network_message::admit_frame_payload_in(ChainRules::BODY, &frame).unwrap_err(),
             refusal
         );
-        for (rules, admitted) in [(ChainRules::Pico, true), (ChainRules::Body, false)] {
+        for (rules, admitted) in [(ChainRules::PICO, true), (ChainRules::BODY, false)] {
             let mut host = Lent(0);
             let walked = super::walk_records_in_place(
                 rules,

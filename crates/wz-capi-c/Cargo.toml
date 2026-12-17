@@ -155,6 +155,9 @@ default = [
     # The session's faces read by several threads at once, as zenoh-c reads each link on a task of
     # its own (`deploy/wz-config.toml`, `concurrent-reads`).
     "concurrent-reads",
+    # The rules zenoh's session follows and zenoh-pico's does not, each a policy at zenoh-c's own
+    # value (`deploy/wz-config.toml`, `zenoh-session-rules`).
+    "zenoh-session-rules",
     # The threads a session starts named by their role and their count, as zenoh-c's runtime names
     # its threads (`deploy/wz-config.toml`, `thread-names`).
     "thread-names",
@@ -305,6 +308,13 @@ scout = [
 scout-wildcard-ask = [
     "wz-session-core/carries-scout-wildcard-ask",
 ]
+# The rules of a session that zenoh's follows and zenoh-pico's does not (`deploy/wz-config.toml`,
+# `zenoh-session-rules`): each is a policy whose zenoh-c value this puts in its domain. Without it
+# each policy is zenoh-pico's rule, a constant of the build.
+zenoh-session-rules = [
+    "wz-capi-coop?/zenoh-session-rules",
+    "wz-session-core/carries-zenoh-session-rules",
+]
 # A session's own put delivered to its own subscribers, and its own get to its own queryables, as
 # zenoh-c's session delivers them: the session's `local-subscriber` and `local-queryable` policies
 # turn each on, and the zenoh-c original's own values are on (`deploy/wz-config.toml`).
@@ -358,8 +368,8 @@ accept-pending-close = [
     "wz-session-core/carries-accept-pending-close",
 ]
 # `link-takeover`: a link taken off a port from a node the session holds an established link from,
-# taken off a port too, takes that link's place once its handshake is done, for a session whose
-# policy of the same name is `retire-held`. No original does it, so it is off in every preset; the
+# takes that link's place once its handshake is done where the package's crate answers so, for a
+# session whose policy of the same name is `package`. No original does it, so it is off in every preset; the
 # tokio engine keeps the held link whatever is named, so it does not forward to it.
 link-takeover = [
     "peer",

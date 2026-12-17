@@ -224,6 +224,15 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/feature_gate_diagnostic.py --check"],
+        seconds: "a few (its --check reads the manifests and sources of six packages and builds \
+                  no probe, 2026-12-17, a workstation at a load of 30)",
+        why: "a non-default feature a package adds with no probe and no row in the feature-gate \
+              tables was read only in a lane after the landing, and two landings each left main \
+              red on one; this refuses a landing to main whose features the tables do not decide",
+        judges: true,
+    },
+    Required {
         needles: &["scripts/wz-verify.sh", "retired_script_gate"],
         seconds: "0.3 (its --check over this repository in the test profile, 2026-12-11, on the \
                   binary the test layer's check beside it runs)",
@@ -1063,7 +1072,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 15 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 16 check(s) run on every push through .githooks/pre-push, \
              10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
         );
         let refused = check(

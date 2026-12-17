@@ -1778,11 +1778,11 @@ async fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_re
     );
 }
 
-/// An empty datagram a link lends is read once, as a unit that is no Frame, by the path that
-/// reads such a unit, which reports what it read; one the link keeps has nothing to read, so
-/// nothing is dispatched or reported and no step is noted to go on from.
+/// An empty datagram holds no message, so whether its link lends it or keeps it nothing is
+/// dispatched or reported, the session is left as it was and no step is noted to go on from.
+/// Turned red by a walk that reads a first message whatever the datagram holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_datagram_is_read_once_when_lent_and_not_at_all_when_kept() {
+async fn an_empty_datagram_is_passed_over_lent_or_kept() {
     use wz_session_core::drive::DatagramReader;
     use wz_session_core::drive::{dispatch_datagram, DatagramPath};
     use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -1812,10 +1812,10 @@ async fn an_empty_datagram_is_read_once_when_lent_and_not_at_all_when_kept() {
     let path = dispatch_datagram(&[], &actions, &mut engine, &mut reader, 0, &mut lends);
     assert_eq!(
         path,
-        DatagramPath::Control,
-        "a lent datagram is read from its first unit, an empty one too"
+        DatagramPath::InPlace,
+        "a lent empty datagram has no unit"
     );
-    assert_eq!(reported, 1, "what the empty unit read as is reported once");
+    assert_eq!(reported, 0, "nothing is dispatched");
 
     let (actions, mut engine) = fresh_setup();
     drive_to_sent_init_syn(&mut engine);
@@ -1973,6 +1973,69 @@ fn close_reason_byte(recorder: &LifecycleRecordingDriver) -> Option<u8> {
     let bytes = &closes.first()?.0;
     assert_eq!(bytes.len(), 2, "Close is a header plus one reason byte");
     Some(bytes[1])
+}
+
+/// What a session of `params`, established, puts on the wire once it reads its peer's Close: the
+/// reason byte of the Close it answers with, `None` for none. Its end is the peer's Close
+/// whatever it answers.
+async fn answer_to_a_peers_close(params: SessionInitParams) -> Option<u8> {
+    use wz_session_core::link::{LinkCause, LinkCauseKind};
+    let (recorder, actions, mut engine) = recording_setup_of(params);
+    drive_to_established(&mut engine);
+    let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(vec![T_MID_CLOSE, 0x00]))]);
+    let _ = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+    assert_eq!(
+        actions.end_cause(),
+        LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
+        "the session ends as its peer's Close"
+    );
+    close_reason_byte(&recorder)
+}
+
+/// A client's session that reads its peer's Close answers it with a Close carrying EXPIRED where
+/// the build writes that Close and its `loss-close` policy is `client-sessions`, as zenoh-pico's
+/// client reads the Close as a failed read and closes its transport with EXPIRED; a peer's
+/// session, and a client's under `never`, write nothing, as zenoh's. Turned red by a peer's Close
+/// left out of the ends `loss-close` answers (`drive::decide_admitted`), or answered whatever
+/// the mode or the policy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clients_session_answers_its_peers_close_where_its_policy_owes_one() {
+    use wz_runtime_tokio::session_glue::CloseReason;
+    use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
+    use wz_session_core::policy::LossClose;
+    let mut client = SessionInitParams {
+        whatami: wz_session_core::WhatAmI::Client,
+        ..fixture_session_init_params()
+    };
+    client
+        .policy
+        .select_loss_close(LossClose::ClientSessions)
+        .expect("a test build's domain holds client-sessions");
+    assert!(
+        client.loss_tells_peer(),
+        "CONTROL: a client's session under client-sessions owes the Close"
+    );
+    let owed = LEASE_EXPIRY_CLOSES.then_some(CloseReason::Expired as u8);
+    assert_eq!(
+        answer_to_a_peers_close(client.clone()).await,
+        owed,
+        "a client's session"
+    );
+    assert_eq!(
+        answer_to_a_peers_close(fixture_session_init_params()).await,
+        None,
+        "a peer's session writes nothing"
+    );
+    let mut never = client;
+    never
+        .policy
+        .select_loss_close(LossClose::Never)
+        .expect("a test build's domain holds never");
+    assert_eq!(
+        answer_to_a_peers_close(never).await,
+        None,
+        "a client's under never writes nothing"
+    );
 }
 
 // ── R311y823 A: an InitAck announcing a PATCH level above ours closes

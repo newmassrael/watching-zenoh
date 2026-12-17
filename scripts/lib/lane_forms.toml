@@ -32,10 +32,10 @@
 
 # The tokio crate over a unicast handshake. `transport-unicast` is on because each consumer plane
 # hangs off the unicast session; the multicast transport without it is the transport axis. The
-# four policy features (`local-subscriber`, `local-queryable`, `interest-future`,
-# `interest-answer`) compile no code: without them a session the tests open as zenoh's would
+# five policy features (`local-subscriber`, `local-queryable`, `interest-future`,
+# `interest-answer`, `zenoh-session-rules`) compile no code: without them a session the tests open as zenoh's would
 # run as zenoh-pico's default build, which no subset here is about.
-"base tokio-unicast" = "transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon,local-subscriber,local-queryable,interest-future,interest-answer"
+"base tokio-unicast" = "transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon,local-subscriber,local-queryable,interest-future,interest-answer,zenoh-session-rules"
 
 # wz-capture as Layer C1's selection resolves it, which its shard tests (C1cap).
 "forms c1cap-capture" = "wz-capture under Layer C1's selection"

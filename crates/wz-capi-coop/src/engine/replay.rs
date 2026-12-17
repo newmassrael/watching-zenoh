@@ -820,9 +820,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// (`SessionLinkActions::meets_remote_as_peer_hat`, read off the link as it came up): start
     /// its replay at `now_ms` ([`Self::start_replay`]), owing its peer the `DeclareFinal` of the
     /// initial interest once the replay has told it everything when the session's rule tells that
-    /// link so (`CoopConfig::initial_final`, as the open settled it) and the two meet as the peer
-    /// hat's two north-bound peers. A client, a router and a remote whose role never arrived are
-    /// owed none.
+    /// link so (`CoopConfig::initial_final`, as the open settled it) and the session's
+    /// `initial-push-remote` pushes to that remote (`InitialPushRemote::pushes_to`): the peer
+    /// hat's north-bound peer alone under zenoh's value, any remote whose role arrived under
+    /// zenoh-pico's. A client session and a remote whose role never arrived are owed none.
     #[cfg(wz_initial_final)]
     fn start_link_replay(&mut self, at: usize, now_ms: u64, peer_hat: Option<bool>);
 
@@ -1239,8 +1240,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_initial_final)]
     fn start_link_replay(&mut self, at: usize, now_ms: u64, peer_hat: Option<bool>) {
-        let owed = self.engine.config.initial_final.owes(at) && peer_hat == Some(true);
-        // The peer hat's face alone is owed the Final, so the push it ends is to that face.
+        let owed = self.engine.config.initial_final.owes(at)
+            && self
+                .engine
+                .policy
+                .initial_push_remote()
+                .pushes_to(self.engine.config.whatami, peer_hat);
+        // The push the Final ends carries the id the peer hat's push does, to whichever remote the
+        // session's `initial-push-remote` pushes: zenoh-pico writes it whatever the remote's role.
         let push_id = PushId::settled(declaration_interest(
             DeclarationCause::InitialPush,
             DeclaredFace::PeerHat,
@@ -1744,7 +1751,7 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
             // Named as the link named the declaration, which may be other than the session's.
             #[cfg(feature = "key-wire-forms")]
             let names = match (names, whole) {
-                (Some(named), Some(whole)) => Some(actions.retraction_on_link(named, whole)),
+                (Some(named), Some(whole)) => Some(actions.retraction_on_link(kind, named, whole)),
                 _ => names,
             };
             actions
@@ -3764,7 +3771,7 @@ mod tests {
                 &MulticastReplySink::new(
                     &link_written,
                     wz_session_core::policy::DeclareQosExt::Stamped,
-                    wz_session_core::policy::ReplyErrKey::default(),
+                    wz_session_core::policy::ErrForm::default(),
                 ),
             );
             let member_written = Written::default();

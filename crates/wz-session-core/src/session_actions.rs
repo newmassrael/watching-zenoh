@@ -563,9 +563,9 @@ impl<R: SessionRuntime> core::future::Future for OutOfBandSignalled<'_, R> {
 ))]
 const HANDSHAKE_LANE: Priority = Priority::Control;
 
-/// What the cookie-nonce slot holds under `handshake-cookie = fixed` between the InitAck and the
-/// OpenSyn admitted after it: no nonce is minted there, and the slot says that an accept is
-/// pending, so the configured cookie admits one OpenSyn per InitAck and none after the
+/// What the cookie-nonce slot holds under a held `handshake-cookie` (`fixed` or `unchecked`)
+/// between the InitAck and the OpenSyn admitted after it: no nonce is minted there, and the slot
+/// says that an accept is pending, so one OpenSyn is admitted per InitAck and none after the
 /// establishment (the admission spends the slot as it spends a nonce).
 #[cfg(feature = "session-unicast-accept")]
 const FIXED_COOKIE_PENDING: u64 = 0;
@@ -2930,7 +2930,8 @@ pub enum RoomAsk {
 pub struct WrittenReply {
     /// The bytes of the network message written.
     pub len: usize,
-    /// The QoS of the query the reply answers.
+    /// The QoS the message names, which its send goes on: the query's, or an Err's own where the
+    /// session gives it one (`reply-err-qos`).
     pub qos: crate::sample::QosLevel,
     /// What the link's statistics count it as.
     pub class: crate::stats::NetworkStatsClass,
@@ -3233,6 +3234,108 @@ impl DeclaredKind {
             Self::Queryable => GroupDeclaration::Queryable { complete },
             #[cfg(feature = "declare-token")]
             Self::Token => GroupDeclaration::Token,
+        }
+    }
+}
+
+/// What a session under `naming` names beside the id of an entity of `kind` it retracts, in a
+/// build that links the package `P`: no key under `none`, the key as declared under `declared`,
+/// and under `package` what `P` answers for the kind. A build whose domain holds `package`
+/// links a package that answers (the generated module asserts it), so one that answers nothing
+/// names as `declared`, the policy's default.
+#[cfg(all(
+    any(feature = "key-wire-forms", feature = "declare-undeclare"),
+    any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    )
+))]
+fn retraction_name<P: wz_package_face::Package>(
+    naming: crate::policy::RetractionNaming,
+    kind: DeclaredKind,
+) -> wz_package_face::RetractionName {
+    use crate::policy::RetractionNaming;
+    use wz_package_face::{RetractedEntity, RetractionName};
+    match (naming, P::RETRACTION_NAME) {
+        (RetractionNaming::None, _) => RetractionName::NoKey,
+        (RetractionNaming::Package, Some(name_of)) => name_of(match kind {
+            #[cfg(feature = "declare-subscriber")]
+            DeclaredKind::Subscriber => RetractedEntity::Subscriber,
+            #[cfg(feature = "declare-queryable")]
+            DeclaredKind::Queryable => RetractedEntity::Queryable,
+            #[cfg(feature = "declare-token")]
+            DeclaredKind::Token => RetractedEntity::Token,
+        }),
+        (RetractionNaming::Declared | RetractionNaming::Package, _) => RetractionName::AsDeclared,
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "declare-undeclare",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+mod retraction_name_tests {
+    use super::{retraction_name, DeclaredKind};
+    use crate::policy::RetractionNaming;
+    use wz_package_face::{Package, RetractedEntity, RetractionName};
+
+    /// A package that names a token's key whole and every other kind's as declared.
+    struct TokensWhole;
+    impl Package for TokensWhole {
+        const FACE_MAJOR: u16 = wz_package_face::MAJOR;
+        const FACE_REVISION: u32 = wz_package_face::REVISION;
+        const RETRACTION_NAME: Option<wz_package_face::RetractionNamer> = Some(|kind| match kind {
+            RetractedEntity::Token => RetractionName::Whole,
+            RetractedEntity::Subscriber => RetractionName::AsDeclared,
+            RetractedEntity::Queryable => RetractionName::NoKey,
+        });
+    }
+
+    const KINDS: [DeclaredKind; 3] = [
+        DeclaredKind::Subscriber,
+        DeclaredKind::Queryable,
+        DeclaredKind::Token,
+    ];
+
+    /// Under `package` each kind is named as the package answers for that kind, handed as its own
+    /// kind. Turned red by a kind handed the package as another, or by the package asked under
+    /// another value.
+    #[test]
+    fn under_package_each_kind_is_named_as_the_package_answers_for_it() {
+        let named =
+            KINDS.map(|kind| retraction_name::<TokensWhole>(RetractionNaming::Package, kind));
+        assert_eq!(
+            named,
+            [
+                RetractionName::AsDeclared,
+                RetractionName::NoKey,
+                RetractionName::Whole
+            ]
+        );
+    }
+
+    /// `none` and `declared` are wz's own whatever the package answers, and a package that
+    /// answers nothing leaves `package` at the default's naming. Turned red by a package read
+    /// under a value of wz's, or by an unanswered `package` that names no key.
+    #[test]
+    fn wzs_own_values_name_alike_whatever_the_package_answers() {
+        for kind in KINDS {
+            assert_eq!(
+                retraction_name::<TokensWhole>(RetractionNaming::None, kind),
+                RetractionName::NoKey
+            );
+            assert_eq!(
+                retraction_name::<TokensWhole>(RetractionNaming::Declared, kind),
+                RetractionName::AsDeclared
+            );
+            assert_eq!(
+                retraction_name::<wz_package_slot::Selected>(RetractionNaming::Package, kind),
+                RetractionName::AsDeclared
+            );
         }
     }
 }
@@ -3626,8 +3729,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.send_reply_as_descriptor(parts) {
             return Ok(());
         }
-        // The parts as the wire carries them: an Err under `reply-err-key` = `empty` names no key.
-        let wire = parts.with_err_key(self.params.policy.reply_err_key());
+        // The parts as the wire carries them: an Err in the form the session's policy states.
+        let wire = parts.with_err_form(crate::policy::ErrForm::of(&self.params.policy));
+        // The band, the express bit and the frame are of the one QoS the wire names.
+        let qos = wire.qos;
         #[cfg(feature = "alloc")]
         if !self.reply_can_be_written_from_parts() {
             let response = crate::query::QueryReply::from_parts(&wire)
@@ -3644,7 +3749,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let keys = &mut facts.link_keys;
             keys.reply_key(parts.rid, parts.keyexpr)
         }));
-        let qos = parts.qos;
         #[cfg(feature = "transport-stats")]
         let class = self.stats_keys_of(
             crate::network_message::reply_parts_stats_class(parts),
@@ -7013,8 +7117,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.reseed_tx_sn(self.with_facts(|f| self.derive_open_initial_sn(f)))
     }
 
-    /// The Open's `initial_sn` derived from the ring and the peer's zid, both read off `facts`,
-    /// the hold its caller has: `None` when the peer zid is not yet known. An origin stated for
+    /// The Open's `initial_sn`: 0 under `open-initial-sn` = `zero`, and under `zid-hash` derived
+    /// from the ring and the peer's zid, both read off `facts`, the hold its caller has, `None`
+    /// while the peer zid is not yet known. An origin stated for
     /// the link is announced in its place, projected onto the same ring, as zenoh projects its
     /// derived value (`io/zenoh-transport/src/unicast/establishment/mod.rs` @
     /// `TransportSn::from_le_bytes(array) & seq_num::get_mask(resolution.get(Field::FrameSN))`):
@@ -7026,11 +7131,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let Some(stated) = facts.handshake.stated_origin() {
             return Some(crate::sn::from_wire(stated & crate::sn::to_wire(mask)));
         }
-        facts
-            .handshake
-            .remote_peer_zid
-            .as_deref()
-            .map(|peer| crate::initial_sn::derive_initial_sn(&self.params.zid, peer, mask))
+        match self.params.policy.open_initial_sn() {
+            crate::policy::OpenInitialSn::Zero => Some(crate::sn::from_wire(0)),
+            crate::policy::OpenInitialSn::ZidHash => facts
+                .handshake
+                .remote_peer_zid
+                .as_deref()
+                .map(|peer| crate::initial_sn::derive_initial_sn(&self.params.zid, peer, mask)),
+        }
     }
 
     /// Re-seed the TX conduits to the Open's derived origin, when there is one, and hand it on.
@@ -8274,10 +8382,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         cfg!(feature = "handshake-regions") && self.params.link_rx.handshake_regions
     }
 
-    /// The rules this session judges its peers' extension chains by, as its link states them
-    /// (`LinkRxConf::chain_rules`).
+    /// The rules this session judges its peers' extension chains by: as its link states them
+    /// (`LinkRxConf::chain_rules`), a Reply's chain read as its `reply-ext-chain` policy says.
     pub fn chain_rules(&self) -> crate::ext_admit::ChainRules {
-        self.params.link_rx.chain_rules
+        self.params
+            .link_rx
+            .chain_rules
+            .reading_replies_by(self.params.policy.reply_ext_chain())
     }
 
     /// This node's region identity, `None` when it has none: the one the session was opened with
@@ -9907,7 +10018,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     pub(crate) fn admit_open_syn(&self, lease: u64, initial_sn: u64) {
-        // Under `handshake-cookie = fixed` the acceptor held what it negotiated and the
+        // Under a held `handshake-cookie` the acceptor held what it negotiated and the
         // cookie carries nothing to restore, as in a build without the stateless acceptor
         // (`accept-cookie`), which holds every accept.
         #[cfg(feature = "accept-cookie")]
@@ -9919,13 +10030,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R311ke — the peer's announced initial_sn seeds the RX gate on the
             // ring the restored caps give (peer.c:212-214).
             self.seed_rx_sn(f, initial_sn);
-            // R311kv — the peer's advertised lease (ms, R311ku boundary
-            // projection) for the deadline comparator's min(); pico adopts it at
-            // OpenSyn arrival (unicast/transport.c:269), which on its accept path
-            // is after the cookie is judged.
-            self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
-            // A shorter lease adopted brings both deadlines earlier.
-            self.link.rearm();
+            // The acceptor takes the OpenSyn's lease under `peers`; under `dialler-adopts` it keeps
+            // its own, as zenoh-pico adds an accepted peer without the lease its accept computed.
+            if matches!(
+                self.params.policy.link_lease(),
+                crate::policy::LinkLease::Peers
+            ) {
+                self.fact_peer_open_lease_ms(|slot| *slot = Some(lease));
+                // A shorter lease adopted brings both deadlines earlier.
+                self.link.rearm();
+            }
         });
     }
 
@@ -10083,7 +10197,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The length is what lets a caller walk to the NEXT message of a batch,
     /// and one framing unit is a batch: zenoh holds a batch open instead of
-    /// flushing it per message (`zenoh-transport-1.5.0/src/common/pipeline.rs:318`)
+    /// flushing it per message (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `if !self.batching || $msg.is_express() {`)
     /// and both reference receivers walk a received unit to its end. It is
     /// returned from HERE rather than measured by a second parse in the caller,
     /// because a second parse of a data frame copies the whole payload again.
@@ -11266,14 +11381,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let covered = stage == DispatchStage::ReservedChain;
         #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
         let covered = false;
-        // R2923 — zenoh's `is_droppable`, read as a group's send reads it, where the session drops
-        // for room (`Self::set_drops_for_room`).
+        // Read by the session's `droppable` policy as a group's send reads it, where the session
+        // drops for room (`Self::set_drops_for_room`).
         let droppable = crate::transport_tx::Outbound {
             conduit,
             qos,
             size: worst_case_payload,
         }
-        .droppable();
+        .droppable(&self.params.tx_queue);
         #[cfg(feature = "alloc")]
         let droppable = droppable
             && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
@@ -14623,7 +14738,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             qos,
             crate::transport_tx::size_hint(|| 0),
         )
-        .droppable()
+        .droppable(&self.params.tx_queue)
             && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
         Some((
             limits,
@@ -16384,14 +16499,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// by the dictionary's id and the rest after its entry. Under `on-use` `names` is kept: a
     /// retraction declares nothing, and one whose declaration the link was not told is named
     /// whole where it is sent (`Self::retraction_key`).
-    #[cfg(feature = "key-wire-forms")]
+    #[cfg(all(
+        feature = "key-wire-forms",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
     pub fn retraction_on_link<'k>(
         &self,
+        kind: DeclaredKind,
         names: (crate::wire_id::ExprId, &'k str),
         whole: &'k str,
     ) -> (crate::wire_id::ExprId, &'k str) {
         // A key named whole needs no form of the link's.
-        if self.retraction_naming() == crate::policy::RetractionNaming::Whole {
+        if self.retraction_form(kind) == wz_package_face::RetractionName::Whole {
             return (0, whole);
         }
         #[cfg(feature = "keyexpr-declare-on-use")]
@@ -16672,23 +16795,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.reached_session()
     }
 
-    /// R311kx — the governing lease window in milliseconds:
-    /// `min(params.lease_ms, peer OPEN-advertised)`, falling back to the
-    /// local window pre-OPEN (`peer_open_lease_ms` empty). The R311kv
-    /// comparator's min hoisted to an accessor so the lease-expiry check
-    /// ([`crate::drive::check_lease_deadline`]), the loop wake-deadline
-    /// computation ([`crate::drive::lease_wake_deadline`]), and the
-    /// keepalive TX cadence ([`crate::drive::keepalive_wake_deadline`])
-    /// share one definition — zenoh-pico adopts the min once at OPEN
-    /// arrival (unicast/transport.c:193/269) and every task reads the
-    /// same `_common._lease`.
+    /// The lease this link is let go for once its peer is quiet, in milliseconds, as the
+    /// session's `link-lease` says: under `peers` the one the peer's Open advertised, under
+    /// `dialler-adopts` the smaller of that and the link's own, where the link adopted it
+    /// (`admit_open_syn` adopts none under it). The link's own before the Open. The one
+    /// definition the lease-expiry check ([`crate::drive::check_lease_deadline`]), the loop's
+    /// wake ([`crate::drive::lease_wake_deadline`]) and a keepalive paced by the adopted lease
+    /// ([`crate::drive::keepalive_wake_deadline`]) read, as every task of zenoh-pico's transport
+    /// reads its one `_common._lease`.
     pub fn adopted_lease_ms(&self) -> u64 {
-        // The word of a peer that advertised none is above every lease, so it leaves the own one.
-        crate::runtime_cell::WordCell::load(
+        let advertised = crate::runtime_cell::WordCell::load(
             &self.peer_open_lease_ms,
             core::sync::atomic::Ordering::Acquire,
-        )
-        .min(self.own_lease_ms())
+        );
+        match self.params.policy.link_lease() {
+            crate::policy::LinkLease::Peers if advertised != NO_STAMP => advertised,
+            // The word of a peer that advertised none is above every lease, so it leaves the own one.
+            _ => advertised.min(self.own_lease_ms()),
+        }
     }
 
     /// The lease this link announces in its Open and adopts at most: the session's, or the one
@@ -16911,17 +17035,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What an entity's retraction names beside its id on this link: the one reading of the
-    /// session's `retraction-naming` (`Self::retraction_naming`), which every retraction of a
+    /// session's `retraction-naming` (`Self::retraction_form`), which every retraction of a
     /// subscriber, a queryable or a token asks before it is written. `named` is the key as the
     /// declaring API names the entity's own key (a declaration of the session's and the rest of the
     /// key past it, or `0` and the whole key), `None` for an entity that API retracts by its id
-    /// alone. `none` names no key, as upstream's session writes a retraction of `kind`: beside an
-    /// empty key, or by the id alone ([`DeclaredKind::retracted_beside_an_empty_key`]);
-    /// `declared` names `named`, under `on-use` as the link was told
-    /// it (`Self::retraction_key`); `whole` names the whole key, composed in `whole` from the
-    /// declaration's text and the rest. A key that cannot be composed goes by the id alone, which
-    /// the peer retracts by as well. A runtime that writes a retraction on a handle of its own
-    /// asks it too, so no retraction leaves the session in a form its policy does not give.
+    /// alone. A runtime that writes a retraction on a handle of its own asks it too, so no
+    /// retraction leaves the session in a form its policy does not give.
     #[cfg(all(
         feature = "declare-undeclare",
         any(
@@ -16939,14 +17058,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         named: Option<(crate::wire_id::ExprId, &'k str)>,
         whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
     ) -> Option<(crate::wire_id::ExprId, &'k str)> {
-        use crate::policy::RetractionNaming;
-        match self.retraction_naming() {
-            RetractionNaming::None => kind.retracted_beside_an_empty_key().then_some((0, "")),
+        self.retraction_names_as(self.retraction_form(kind), kind, named, whole)
+    }
+
+    /// What a retraction of `kind` names beside its id when it names `form`. `NoKey` is as
+    /// upstream's session writes a retraction of `kind`: beside an empty key, or by the id alone
+    /// ([`DeclaredKind::retracted_beside_an_empty_key`]); `AsDeclared` is `named`, under
+    /// `on-use` as the link was told it (`Self::retraction_key`); `Whole` is the whole key,
+    /// composed in `whole` from the declaration's text and the rest. A key that cannot be composed
+    /// goes by the id alone, which the peer retracts by as well.
+    #[cfg(all(
+        feature = "declare-undeclare",
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    #[inline(always)]
+    fn retraction_names_as<'k>(
+        &self,
+        form: wz_package_face::RetractionName,
+        kind: DeclaredKind,
+        named: Option<(crate::wire_id::ExprId, &'k str)>,
+        whole: &'k mut crate::wireexpr_resolve::KeyexprBuf,
+    ) -> Option<(crate::wire_id::ExprId, &'k str)> {
+        use wz_package_face::RetractionName;
+        match form {
+            RetractionName::NoKey => kind.retracted_beside_an_empty_key().then_some((0, "")),
             #[cfg(feature = "keyexpr-declare-on-use")]
-            RetractionNaming::Declared => self.retraction_key(named, whole),
+            RetractionName::AsDeclared => self.retraction_key(named, whole),
             #[cfg(not(feature = "keyexpr-declare-on-use"))]
-            RetractionNaming::Declared => named,
-            RetractionNaming::Whole => {
+            RetractionName::AsDeclared => named,
+            RetractionName::Whole => {
                 let (mapping_id, rest) = named?;
                 Some((0, self.whole_key(mapping_id, rest, whole)?))
             }
@@ -16980,21 +17124,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Some(whole.as_str())
     }
 
-    /// The session's `retraction-naming`, read by [`Self::retraction_names`] and, for a link
+    /// What the session's `retraction-naming` names beside the id of an entity of `kind`, in this
+    /// build, whose package is the slot's: read by [`Self::retraction_names`] and, for a link
     /// that names keys in a form of its own, by `Self::retraction_on_link`.
-    #[cfg(any(
-        feature = "key-wire-forms",
-        all(
-            feature = "declare-undeclare",
-            any(
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token"
-            )
+    #[cfg(all(
+        any(feature = "key-wire-forms", feature = "declare-undeclare"),
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
         )
     ))]
-    fn retraction_naming(&self) -> crate::policy::RetractionNaming {
-        self.params.policy.retraction_naming()
+    fn retraction_form(&self, kind: DeclaredKind) -> wz_package_face::RetractionName {
+        retraction_name::<wz_package_slot::Selected>(self.params.policy.retraction_naming(), kind)
     }
 
     /// The key an entity's retraction names on this link, `key` (the declaration its key was
@@ -18008,7 +18150,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: &crate::reply_stage::ReplyParts<'_>,
         out: &mut [u8],
     ) -> Result<Option<WrittenReply>, UnwritableReply> {
-        let wire = parts.with_err_key(self.params.policy.reply_err_key());
+        let wire = parts.with_err_form(crate::policy::ErrForm::of(&self.params.policy));
+        let qos = wire.qos;
         let writer =
             crate::lent_response::ResponseWriter::new(wire).map_err(|_| UnwritableReply)?;
         #[cfg(feature = "shared-key-ids")]
@@ -18037,13 +18180,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         Ok(Some(WrittenReply {
             len: crate::tx_buf::TxBuf::len(&buf),
-            qos: parts.qos,
+            qos,
             class,
         }))
     }
 
     /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
-    /// [`ResponseSink::send_reply_parts`] sends one: on the band of its query's QoS, under the way
+    /// [`ResponseSink::send_reply_parts`] sends one: on the band of the QoS it names, under the way
     /// the caller asks for room (`Self::set_room_ask`).
     ///
     /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
@@ -20467,10 +20610,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             // final HERE, which is what makes this the right site and not an
             // earlier one: each capability above is staged from the
             // post-InitSyn merge, and the comments on those lines say so.
-            // `handshake-cookie = fixed`: no cookie is minted. The InitAck carries the session's
-            // configured cookie (the `None` below falls back to it), nothing carried is released
-            // after the send, and the nonce slot marks the accept as pending until an OpenSyn
-            // is admitted, so the same value cannot admit a second OpenSyn after it.
+            // A held `handshake-cookie` (`fixed` or `unchecked`): no cookie is minted. The
+            // InitAck carries the session's configured cookie (the `None` below falls back to
+            // it), nothing carried is released after the send, and the nonce slot marks the
+            // accept as pending until an OpenSyn is admitted, so no second OpenSyn is admitted
+            // after it.
             //
             // The minting half is the stateless acceptor's (`accept-cookie`); a build without it
             // holds every accept, below, as `fixed` does.
@@ -20569,7 +20713,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                 a.release_multilink_accept_state();
             }
             // Without the stateless acceptor (`accept-cookie`, off in the zenoh-pico preset)
-            // every accept is held as under `handshake-cookie = fixed`, whatever the policy states
+            // every accept is held, `handshake-cookie = stateless` as `fixed`
             // (`SessionLinkActions::fixed_cookie`): nothing is drawn and nothing minted, the
             // InitAck carries the session's configured cookie, empty unless the configuration
             // states one, as zenoh-pico's acceptor answers with an empty cookie
@@ -20832,26 +20976,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether this session answers an InitSyn with its configured cookie and holds what it
-    /// negotiated itself (`handshake-cookie = fixed`), from the snapshot it was handed. Always,
-    /// whatever the snapshot states, in a build without the stateless acceptor (`accept-cookie`,
-    /// off in the zenoh-pico preset), which mints and reads no cookie.
+    /// negotiated itself (`handshake-cookie = fixed` or `unchecked`), from the snapshot it was
+    /// handed. Always, whatever the snapshot states, in a build without the stateless acceptor
+    /// (`accept-cookie`, off in the zenoh-pico preset), which mints and reads no cookie.
     pub fn fixed_cookie(&self) -> bool {
         !cfg!(feature = "accept-cookie")
-            || matches!(
+            || !matches!(
                 self.params.policy.handshake_cookie(),
-                crate::policy::HandshakeCookie::Fixed
+                crate::policy::HandshakeCookie::Stateless
             )
     }
 
-    /// `cookie_valid` under `handshake-cookie = fixed`: an accept is pending (its InitAck went
-    /// out and no OpenSyn has been admitted since), and the OpenSyn's cookie is exactly the
-    /// configured one, an absent cookie reading as an empty one. Nothing is decoded: the
-    /// acceptor holds the state the cookie would have carried.
+    /// `cookie_valid` of a held accept: an accept is pending (its InitAck went out and no
+    /// OpenSyn has been admitted since), and under `handshake-cookie = fixed` the OpenSyn's
+    /// cookie is exactly the configured one, an absent cookie reading as an empty one. Under
+    /// `unchecked` the pending accept is enough, as zenoh-pico's acceptor reads no cookie off
+    /// its OpenSyn. Nothing is decoded: the acceptor holds the state the cookie would have
+    /// carried.
     #[cfg(feature = "session-unicast-accept")]
     fn fixed_cookie_echoed(&self) -> bool {
         let pending = self.fact_cookie_nonce(|slot| *slot == Some(FIXED_COOKIE_PENDING));
         if !pending {
             return false;
+        }
+        if matches!(
+            self.params.policy.handshake_cookie(),
+            crate::policy::HandshakeCookie::Unchecked
+        ) {
+            return true;
         }
         let configured: &[u8] = &self.params.cookie;
         self.fact_inbound_opensyn_cookie(|echoed| echoed.as_deref().unwrap_or(&[]) == configured)
@@ -20879,7 +21031,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `cookie_nonce` slot the mint read, which is what makes
     /// this a check on THIS handshake rather than on the deploy: zenoh states
     /// the same rule as `input.cookie_nonce != cookie.nonce -> Unknown cookie`
-    /// (`unicast/establishment/accept.rs:500-503`). An absent nonce denies,
+    /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `if input.cookie_nonce != cookie.nonce {`). An absent nonce denies,
     /// like every other absent input here — an acceptor that cannot tell which
     /// handshake it is in must not admit one.
     ///

@@ -646,8 +646,8 @@ pub enum DialSet {
 /// Which of a session's peer links is told the `DeclareFinal` of the initial interest once the
 /// replay of the session's declarations has told it everything ([`CoopConfig::initial_final`]):
 /// the rule of the API the session is opened through, which the ABI states. A link is told it only
-/// where the session and its remote meet as the peer hat's two north-bound peers
-/// (`wz_session_core::extbound::sends_initial_interest_final`), and only by a build that listens,
+/// where the session pushes to its remote, as its `initial-push-remote` policy reads the two
+/// (`wz_session_core::policy::InitialPushRemote::pushes_to`), and only by a build that listens,
 /// joins groups or answers Interests (`wz_initial_final`, build.rs).
 ///
 /// Held as the places it tells, so the open settles it in one write and a link coming up reads it
@@ -3347,6 +3347,15 @@ pub struct Session<
     /// either is among them or is brought up after the write and reads it.
     batching: AtomicBool,
     held_drop: HeldDrop,
+    /// The queue's `droppable` policy (`TxQueueConf::droppable`), read with no take of the
+    /// session's lock by a send that judges whether it may be dropped ([`Self::drops`]).
+    #[cfg(feature = "push")]
+    droppable: wz_session_core::policy_binding::Bound<
+        wz_session_core::policy::Droppable,
+        {
+            <wz_session_core::policy::Droppable as wz_session_core::policy_binding::PolicyValue>::HELD
+        },
+    >,
     /// Whether a droppable put that one of its faces drops behind another sender is dropped on
     /// every face and sent to none, as the `held-publish-drop` policy the session opened under
     /// says (`every-face`), each face judged before any is sent: zenoh-pico's peers share one
@@ -3788,10 +3797,6 @@ pub(crate) struct Takes {
     /// out itself (`queries`).
     #[cfg(feature = "queryable")]
     pub(crate) held_answers: core::sync::atomic::AtomicUsize,
-    /// The holds of key expression declarations the session handed out (declared or retained)
-    /// less those given back, counted whether the session is open or closed: a hold given back to
-    /// a closed session is still one given back, and one never given back stays counted.
-    pub(crate) holds: core::sync::atomic::AtomicIsize,
     /// The publishes that began to wait for their links' room with nothing held
     /// (`Session::until_room`): what waits now is these less [`Self::slot_waits_ended`].
     #[cfg(all(
@@ -10861,6 +10866,19 @@ fn as_link_admission<C: ClockSource + 'static>(
     admission
 }
 
+/// What answers, as the session's `link-takeover` says, whether a link taken off a port takes the
+/// place of a link held to its node: the build's package under `package`, and nothing under
+/// `keep-held`. A test of this crate opens a session under a package of its own, which the build's
+/// domain cannot name (`tests::under_takeover_package`).
+#[cfg(feature = "link-takeover")]
+fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admission::TakesOver> {
+    #[cfg(test)]
+    if let Some(answer) = crate::tests::takeover_package() {
+        return answer;
+    }
+    wz_session_core::link_admission::takeover(policy.link_takeover())
+}
+
 /// Lay out on `plan`, the rows an open's limits size ([`ArenaPlan::count`]), the cells
 /// `holds.cells` sizes for each link, the faces' rooms, the ABI's places and then the span the
 /// session's runtime is placed in and the places of its planes,
@@ -15371,12 +15389,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .ok_or_else(|| heap_refused(link_rows.saturating_mul(LinkBook::row_bytes())))?
             .judging(policy.link_admission())
         };
-        // A link taken off a port supersedes the ones its node held where the session's
-        // `link-takeover` says so.
+        // A link taken off a port supersedes the ones its node held that the session's
+        // `link-takeover` answers it takes the place of.
         #[cfg(all(feature = "link-admission", feature = "link-takeover"))]
-        let admission = admission.taking_over(
-            policy.link_takeover() == wz_session_core::policy::LinkTakeover::RetireHeld,
-        );
+        let admission = admission.taking_over(takeover_answer(&policy));
         #[cfg(feature = "link-admission")]
         let admission = held.place(admission)?;
         // SAFETY: the handle is held by the transport and by each link's lease, in the link's
@@ -15587,10 +15603,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // each link's handshake asks the admission only then.
             #[cfg(feature = "listen")]
             (*addr_of_mut!((*transport).links)).admit_links(policy.link_admission());
-            // A link taken off a port takes the place of one taken from the same node before it
-            // where the session's `link-takeover` says so.
+            // A link taken off a port takes the place of the links held to its node that the
+            // session's `link-takeover` answers it takes the place of.
             #[cfg(feature = "link-takeover")]
-            (*addr_of_mut!((*transport).links)).take_over_links(policy.link_takeover());
+            (*addr_of_mut!((*transport).links)).take_over_links(takeover_answer(&policy));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.groups).write(group_rows);
             #[cfg(feature = "link-admission")]
@@ -16032,6 +16048,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.engine.config.lease_ms,
         );
         let held_drop = core.engine.config.tx_queue.held_drop;
+        #[cfg(feature = "push")]
+        let droppable = core.engine.config.tx_queue.droppable;
         #[cfg(wz_drops_whole)]
         let drops_whole = [core.engine.policy.held_publish_drop()
             == wz_session_core::policy::HeldPublishDrop::EveryFace;
@@ -16136,6 +16154,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
+            #[cfg(feature = "push")]
+            addr_of_mut!((*at).droppable).write(droppable);
             #[cfg(wz_drops_whole)]
             addr_of_mut!((*at).drops_whole).write(drops_whole);
             #[cfg(not(wz_links_wait))]
@@ -16311,6 +16331,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rooms: _,
                 wait_before_drop_us: _,
                 held_drop: _,
+                #[cfg(feature = "push")]
+                    droppable: _,
                 #[cfg(wz_drops_whole)]
                     drops_whole: _,
                 #[cfg(not(wz_links_wait))]
@@ -17400,6 +17422,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The holds of key expression declarations the program has, row by row: the key of each row
+    /// whose count is not the holds the session's own records of entities and of write filters
+    /// have of it, with the difference, so a hold no one gave back is told by its row. None on a
+    /// session no longer live, whose close retracted every count.
+    #[cfg(all(test, feature = "std", not(wz_on_use)))]
+    pub(crate) fn program_holds(&self) -> Option<Vec<(String, isize)>> {
+        let core = self.live()?;
+        let tables = tables(&core.0.app);
+        let mut recorded: Vec<KeyexprHandle> = Vec::new();
+        for (_, row) in tables.entity_rows() {
+            let (named, own) = row.key().holds();
+            recorded.extend(named.into_iter().chain(own));
+        }
+        for (_, row) in tables.write_filters().iter() {
+            recorded.extend(row.own());
+        }
+        let held = tables.keyexprs().iter().filter_map(|(handle, row)| {
+            let records = recorded.iter().filter(|held| **held == handle).count();
+            let program = row.holds() as isize - records as isize;
+            (program != 0).then(|| (String::from(row.key()), program))
+        });
+        Some(held.collect())
     }
 
     /// Whether the session's state could be taken now: what a callback of a test asks to tell
@@ -22760,13 +22806,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn declared_prefix(&self, row: KeyexprHandle, key: &str) -> Option<(ExprId, usize)> {
         Session::declared_prefix(self, row, key)
     }
-
-    // The tally of the holds handed out (`Takes::holds`) counts the ones taken and given back at
-    // their rows as it counts the ones the session took and was given back.
-    #[cfg(test)]
-    fn counted_at_row(&self, change: isize) {
-        self.takes.holds.fetch_add(change, Ordering::Relaxed);
-    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -24090,28 +24129,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live().is_some_and(|core| core.0.has_router_peer())
     }
 
-    /// The session's [`SessionApi::key_of_loan`].
-    ///
-    /// # Safety
-    /// `words` are what [`SessionApi::entity_key_loan`] or [`SessionApi::filter_key_loan`]
-    /// answered of an entity of this engine that still stands; the key answered is that row's, read
-    /// while it stands.
-    pub unsafe fn key_of_loan(
-        &self,
-        words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    ) -> KeyView {
-        // The row is the one the words lie in, found by their address in the one table of entities.
-        let Some(guard) = self.live() else {
-            return KeyView::ABSENT;
-        };
-        let tables = tables(&guard.0.app);
-        // An entity's words lie in the table of entities, a publisher's or a querier's in its
-        // filter's row: each table answers only for words of a row of its own.
-        tables
-            .key_of_loan(words)
-            .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
-    }
-
     /// The session's [`SessionApi::longest_key`].
     pub fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         self.longest_key
@@ -24184,8 +24201,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if declared.new {
                 made = Some(declared.handle);
             }
-            #[cfg(test)]
-            self.takes.holds.fetch_add(1, Ordering::Relaxed);
             // SAFETY: the hold just taken keeps the row standing, and the session's rows lie in its
             // region, in the span lent at its open, or in the rows their table took at its first
             // (`RowPolicy`), none of which moves while the session's state stands.
@@ -25300,11 +25315,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The key of the declaration `count` counts, read at its row with no lock of the session
+    /// ([`SessionTables::key_held`](wz_session_core::session_tables::SessionTables::key_held)):
+    /// the text a key its declaration covers whole names, which the row keeps while it is held.
+    ///
+    /// # Safety
+    /// `count` is the count of a row of a session of this engine's type, whose tables are of its
+    /// policy, and a hold counted there is not given back, nor the session let go of, while the
+    /// key is read.
+    pub unsafe fn key_held<'c>(count: &wz_session_core::session_tables::KeyexprCount) -> &'c str {
+        // SAFETY: the caller's.
+        unsafe { CoopTables::<Abi>::key_held(count) }
+    }
+
     /// The session's [`wz_capi_port::KeyHolds::release_keyexpr`].
     #[inline(never)]
     pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) {
-        #[cfg(test)]
-        self.takes.holds.fetch_sub(1, Ordering::Relaxed);
         let released = self.planned(|core, legs| {
             // A row that went names nothing, whichever declaration took its slot or its id since.
             let _ = core.undo(DeclaredRow::of(row), true, false, legs);
@@ -25443,9 +25469,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(core) = self.live() else {
             return match ask {
                 KeyAsk::Hold(_) => Err(KeyNotHeld::Closed),
-                // SAFETY: the session is closed, so its arena makes no key and gives no block
-                // back, and a release after the close hands nothing to the arena (below).
-                KeyAsk::Share(key) => Ok(Some(unsafe { key.uncounted() })),
+                // A closed session's arena gives no block back: a release hands nothing to it.
                 KeyAsk::Release(_) => Ok(None),
             };
         };
@@ -25458,10 +25482,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(KeyUnkept::TooLong) => Err(KeyNotHeld::TooLong),
                 Err(KeyUnkept::NoRoom) => Err(KeyNotHeld::NoRoom),
             },
-            // SAFETY: the key is of the arena whose lock `keys` proves held: the session's.
-            KeyAsk::Share(key) => Ok(Some(unsafe { key.share(&keys) })),
             KeyAsk::Release(key) => {
-                // SAFETY: as a share.
+                // SAFETY: the key is of the arena whose lock `keys` proves held: the session's.
                 unsafe { key.release(&keys) };
                 Ok(None)
             }
@@ -25487,9 +25509,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 HeldKey::own(text).map(Some).ok_or(KeyNotHeld::NoRoom)
             }
-            KeyAsk::Share(key) => HeldKey::own(key.as_str())
-                .map(Some)
-                .ok_or(KeyNotHeld::NoRoom),
             KeyAsk::Release(key) => {
                 // SAFETY: every key this engine hands out is a copy of its own, which its holder
                 // lets go of here, once.
@@ -26158,14 +26177,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[inline(always)]
-    unsafe fn key_of_loan(
-        &self,
-        words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    ) -> KeyView {
-        unsafe { Session::key_of_loan(self, words) }
-    }
-
-    #[inline(always)]
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         Session::longest_key(self)
     }
@@ -26224,7 +26235,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// The keys the C ABI's objects hold where the session's tables take their memory on use: the
-/// session keeps no key arena, so each is a copy of its own, made, shared and let go of with no
+/// session keeps no key arena, so each is a copy of its own, made and let go of with no
 /// lock taken, and refused past the session's `MAX_KEYEXPR_BYTES` as the arena refuses it, or as no
 /// room when the heap has none. Their bytes are not counted against the session's key budget until
 /// a held key is a holder of the key its row keeps (section 4 of

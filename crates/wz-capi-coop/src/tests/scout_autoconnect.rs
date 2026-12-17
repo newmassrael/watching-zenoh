@@ -71,7 +71,7 @@ fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
             on_group: false,
             rx_verdicts: false,
             chains: ScoutingExtRule::Refuse,
-            chain_rules: ChainRules::Pico,
+            chain_rules: ChainRules::PICO,
             wildcard: false,
         },
         AutoconnectSockets {

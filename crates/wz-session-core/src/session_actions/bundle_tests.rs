@@ -538,6 +538,67 @@ fn bundle_gapping(
     Some((actions, link))
 }
 
+/// [`bundle`] whose session states `value` for its Open's origin (`open-initial-sn`); `None`
+/// where the build's domain leaves it out.
+#[cfg(all(feature = "alloc", feature = "codec-open-body"))]
+fn bundle_with_open_initial_sn(
+    value: crate::policy::OpenInitialSn,
+) -> Option<(
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+)> {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.policy.select_open_initial_sn(value).ok()?;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    Some((actions, link))
+}
+
+/// [`bundle`] whose session states `value` for the cookie its acceptor sends and admits
+/// (`handshake-cookie`); `None` where the build's domain leaves it out.
+#[cfg(all(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "session-unicast-accept"
+))]
+fn bundle_with_handshake_cookie(
+    value: crate::policy::HandshakeCookie,
+) -> Option<(
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+)> {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.policy.select_handshake_cookie(value).ok()?;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    Some((actions, link))
+}
+
+/// [`bundle`] whose session states `value` for the lease it holds its peer for (`link-lease`);
+/// `None` where the build's domain leaves it out.
+#[cfg(feature = "codec-open-body")]
+fn bundle_with_link_lease(
+    value: crate::policy::LinkLease,
+) -> Option<(
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+)> {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.policy.select_link_lease(value).ok()?;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    Some((actions, link))
+}
+
 /// [`bundle`] whose session states `rule` for its lease (`lease-expiry`).
 fn bundle_with_lease_expiry(
     rule: crate::policy::LeaseExpiry,
@@ -3694,8 +3755,8 @@ fn the_heap_paths_opening_handshake_reaches_the_link() {
 /// What an acceptor holds between its InitAck and the OpenSyn, by its build. With the stateless
 /// acceptor (`accept-cookie`) under the policy's `stateless`, the InitAck mints a cookie under a
 /// nonce drawn for the handshake: the test's source is dry, so none is drawn and no OpenSyn is
-/// admitted. Without it, as the zenoh-pico preset builds the session core, every accept is held as
-/// under `handshake-cookie = fixed` whatever the policy states: nothing is drawn, the accept is
+/// admitted. Without it, as the zenoh-pico preset builds the session core, every accept is held, as
+/// under `handshake-cookie = fixed` or `unchecked`: nothing is drawn, the accept is
 /// marked pending, and the OpenSyn that echoes the session's configured cookie (empty here) is
 /// admitted, as zenoh-pico's acceptor answers with an empty cookie. Turned red by a
 /// `fixed_cookie` that reads the policy alone in a build without the stateless acceptor, or by a
@@ -3711,9 +3772,9 @@ fn an_acceptor_without_the_stateless_cookie_holds_its_accept() {
     use wz_codecs::wire_const::{FLAG_T_INIT_S, PROTOCOL_VERSION, T_MID_INIT, T_MID_OPEN};
 
     let held = !cfg!(feature = "accept-cookie")
-        || matches!(
+        || !matches!(
             params().policy.handshake_cookie(),
-            crate::policy::HandshakeCookie::Fixed
+            crate::policy::HandshakeCookie::Stateless
         );
     let (actions, _link) = bundle();
     let mut binding = super::SessionActionsBinding::<PlainRuntime, StillClock>::new(
@@ -3759,14 +3820,18 @@ fn an_acceptor_without_the_stateless_cookie_holds_its_accept() {
     );
 }
 
-/// The refusal beside the admission above: an OpenSyn whose cookie is not the one the InitAck
-/// carried opens nothing. Without the stateless acceptor (`accept-cookie`, off in the zenoh-pico
-/// preset) the accept is held and marked pending, and the OpenSyn's cookie is compared with the
-/// session's configured one (empty here), so one byte the acceptor never sent is refused while the
-/// mark stands. With it under the policy's `stateless`, the dry source drew no nonce and nothing
-/// was minted, so that OpenSyn is refused too. Its name extends the test above so that the
-/// non-default legs' filter of the held build runs both. Turned red by a held accept that admits
-/// any OpenSyn while it is pending (`fixed_cookie_echoed` reading the mark alone).
+/// The refusal beside the admission above, by the policy's value: an OpenSyn whose cookie is not
+/// the one the InitAck carried opens nothing under `fixed` and `stateless`, and opens the
+/// accept under `unchecked`, as zenoh-pico's acceptor reads no cookie off its OpenSyn. Without
+/// the stateless acceptor (`accept-cookie`, off in the zenoh-pico preset) every accept is held and
+/// marked pending, `stateless` as `fixed`, and under `fixed` the OpenSyn's cookie is compared
+/// with the session's configured one (empty here), so one byte the acceptor never sent is refused
+/// while the mark stands. With it under `stateless`, the dry source drew no nonce and nothing was
+/// minted, so that OpenSyn is refused too. Under every value an OpenSyn before any InitAck opens
+/// nothing. Its name extends the test above so that the non-default legs' filter of the held build
+/// runs both. Turned red by a `fixed` accept that admits any OpenSyn while it is pending, an
+/// `unchecked` one that compares the cookie (`fixed_cookie_echoed`), or one that admits with no
+/// accept pending.
 #[cfg(all(
     feature = "codec-init-body",
     feature = "codec-open-body",
@@ -3774,51 +3839,68 @@ fn an_acceptor_without_the_stateless_cookie_holds_its_accept() {
 ))]
 #[test]
 fn an_acceptor_without_the_stateless_cookie_holds_its_accept_from_another_cookie() {
+    use crate::policy::HandshakeCookie;
     use crate::session_fsm_unicast::SessionFsmUnicastActions;
     use wz_codecs::wire_const::{FLAG_T_INIT_S, PROTOCOL_VERSION, T_MID_INIT, T_MID_OPEN};
 
-    let held = !cfg!(feature = "accept-cookie")
-        || matches!(
-            params().policy.handshake_cookie(),
-            crate::policy::HandshakeCookie::Fixed
+    let mut ran = 0;
+    for (value, admits) in [
+        (HandshakeCookie::Stateless, false),
+        (HandshakeCookie::Fixed, false),
+        (HandshakeCookie::Unchecked, true),
+    ] {
+        let Some((actions, _link)) = bundle_with_handshake_cookie(value) else {
+            continue;
+        };
+        ran += 1;
+        let held = !cfg!(feature = "accept-cookie") || value != HandshakeCookie::Stateless;
+        let mut binding = super::SessionActionsBinding::<PlainRuntime, StillClock>::new(
+            Arc::clone(&actions),
+            NoEntropy,
         );
-    let (actions, _link) = bundle();
-    let mut binding = super::SessionActionsBinding::<PlainRuntime, StillClock>::new(
-        Arc::clone(&actions),
-        NoEntropy,
-    );
-    // A peer's InitSyn: role peer (wire 1) and a 4-byte zid, then the size block.
-    let init_syn = vec![
-        FLAG_T_INIT_S | T_MID_INIT,
-        PROTOCOL_VERSION,
-        0x31,
-        0xB0,
-        0xB1,
-        0xB2,
-        0xB3,
-        0x00,
-        0x00,
-        0x00,
-    ];
-    actions
-        .handle_inbound(&init_syn)
-        .expect("the InitSyn decodes");
-    binding.send_init_ack_with_cookie();
-    assert_eq!(
-        actions.cookie_nonce(),
-        held.then_some(super::FIXED_COOKIE_PENDING),
-        "a held accept is marked pending; a minted one under a dry source has no nonce"
-    );
-    // The peer's OpenSyn: a lease of 5 ms, initial SN 0, and a cookie of one byte the InitAck
-    // did not carry.
-    let open_syn = vec![T_MID_OPEN, 0x05, 0x00, 0x01, 0xAA];
-    actions
-        .handle_inbound(&open_syn)
-        .expect("the OpenSyn decodes");
-    assert!(
-        !actions.cookie_valid(),
-        "an OpenSyn whose cookie is not the one the InitAck carried opens no accept"
-    );
+        // The peer's OpenSyn: a lease of 5 ms, initial SN 0, and a cookie of one byte the
+        // InitAck does not carry.
+        let open_syn = vec![T_MID_OPEN, 0x05, 0x00, 0x01, 0xAA];
+        actions
+            .handle_inbound(&open_syn)
+            .expect("the OpenSyn decodes");
+        assert!(
+            !actions.cookie_valid(),
+            "{value:?}: an OpenSyn with no accept held opens nothing"
+        );
+        // A peer's InitSyn: role peer (wire 1) and a 4-byte zid, then the size block.
+        let init_syn = vec![
+            FLAG_T_INIT_S | T_MID_INIT,
+            PROTOCOL_VERSION,
+            0x31,
+            0xB0,
+            0xB1,
+            0xB2,
+            0xB3,
+            0x00,
+            0x00,
+            0x00,
+        ];
+        actions
+            .handle_inbound(&init_syn)
+            .expect("the InitSyn decodes");
+        binding.send_init_ack_with_cookie();
+        assert_eq!(
+            actions.cookie_nonce(),
+            held.then_some(super::FIXED_COOKIE_PENDING),
+            "{value:?}: a held accept is marked pending; a minted one under a dry source has no \
+             nonce"
+        );
+        actions
+            .handle_inbound(&open_syn)
+            .expect("the OpenSyn decodes");
+        assert_eq!(
+            actions.cookie_valid(),
+            admits,
+            "{value:?}: an OpenSyn whose cookie is not the one the InitAck carried"
+        );
+    }
+    assert!(ran >= 1, "the build's domain holds a value");
 }
 
 /// The lend-only handshake senders write each message once, into a slot asked for by the bound
@@ -6600,6 +6682,69 @@ mod staged_replies {
         assert_eq!(keyed.len() - keyless.len(), 1 + key.len());
     }
 
+    /// An Err of an express query goes on the band, and with the express bit, of the QoS it names:
+    /// the query's under `reply-err-qos` = `query`, and its own, which is not express, under
+    /// `data-block`. The reply held for its link names that QoS for its send, and the one sent at
+    /// once waits in the open batch or leaves at once as that QoS says. Turned red by a
+    /// `dispatch_reply_parts` or a `write_reply_into` that reads the QoS of the parts as staged.
+    #[cfg(feature = "query-reply-err")]
+    #[test]
+    fn an_err_goes_on_the_band_of_the_qos_it_names() {
+        use crate::policy::ReplyErrQos;
+        use crate::policy_binding::PolicyValue as _;
+        use crate::qos::{CongestionControl, Priority};
+        use alloc::sync::Arc;
+        let asked = QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true);
+        let err = ReplyParts {
+            qos: asked,
+            kind: PartsKind::Err {
+                encoding: None,
+                payload: b"refused",
+            },
+            ..staged("demo/asked", None)
+        };
+        let mut judged = 0;
+        for (value, named) in [
+            (ReplyErrQos::DataBlock, ReplyParts::DATA_BLOCK_ERR_QOS),
+            (ReplyErrQos::Query, asked),
+        ] {
+            if !ReplyErrQos::DOMAIN.contains(value) {
+                continue;
+            }
+            judged += 1;
+            let link = Arc::new(super::CountingLink::default());
+            let mut params = super::params();
+            params
+                .policy
+                .select_reply_err_qos(value)
+                .expect("inside the domain");
+            let actions =
+                super::SessionLinkActions::<super::PlainRuntime, super::StillClock>::new_generic(
+                    super::sink_of(&link),
+                    params,
+                    super::StillClock,
+                )
+                .expect("the heap has room");
+            actions.enter_established();
+            let mut out = [0u8; 64];
+            let written = actions
+                .write_reply_parts(&err, crate::session_actions::SentReply::Own, &mut out)
+                .expect("the Err is written");
+            assert_eq!(written.qos, named, "{value:?}: held for its link");
+            #[cfg(feature = "transport-batching")]
+            {
+                assert_eq!(actions.batch_start(), Ok(()));
+                actions.send_reply_parts(err);
+                assert_eq!(
+                    link.written.load(Ordering::SeqCst),
+                    usize::from(named.is_express()),
+                    "{value:?}: an Err that is not express waits in the batch"
+                );
+            }
+        }
+        assert!(judged >= 1, "the build's domain holds a value");
+    }
+
     /// A staged reply written from its parts is counted once, as the owned reply of the same parts
     /// is counted by a session that sends that record: one network message, one reply in the space
     /// of the key it is stamped with, by its payload.
@@ -7135,13 +7280,18 @@ mod facts_lock {
         }
     }
 
-    /// The Open's origin is derived from the ring and the peer's zid read in one hold of the facts,
-    /// and is none before the peer's zid is known. The conduits are then seeded at it under their
-    /// own locks, after the facts' hold is let go (`reseed_tx_sn`, measured alone here).
+    /// Under `open-initial-sn` = `zid-hash` the Open's origin is derived from the ring and the
+    /// peer's zid read in one hold of the facts, and is none before the peer's zid is known. The
+    /// conduits are then seeded at it under their own locks, after the facts' hold is let go
+    /// (`reseed_tx_sn`, measured alone here).
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
     #[test]
     fn the_open_origin_reads_the_ring_and_the_zid_in_one_hold() {
-        let (actions, _link) = bundle();
+        let Some((actions, _link)) =
+            bundle_with_open_initial_sn(crate::policy::OpenInitialSn::ZidHash)
+        else {
+            return;
+        };
         assert_eq!(actions.open_initial_sn(), None, "no peer zid, no origin");
         let peer = [0x0C; 4];
         actions.fact_remote_peer_zid(|slot| *slot = Some(peer.into()));
@@ -7163,6 +7313,30 @@ mod facts_lock {
                 &peer,
                 mask
             ))
+        );
+    }
+
+    /// Under `open-initial-sn` = `zero` the Open announces 0 whatever the peer, before its zid is
+    /// known and after, and the conduits start there. Turned red by a `derive_open_initial_sn`
+    /// that hashes the zids under `zero`, or that waits for the peer's zid.
+    #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
+    #[test]
+    fn under_zero_the_open_announces_zero_whatever_the_peer() {
+        let Some((actions, _link)) =
+            bundle_with_open_initial_sn(crate::policy::OpenInitialSn::Zero)
+        else {
+            return;
+        };
+        assert_eq!(
+            actions.open_initial_sn().map(crate::sn::to_wire),
+            Some(0),
+            "before the peer's zid is known"
+        );
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0C; 4].into()));
+        assert_eq!(
+            actions.open_initial_sn().map(crate::sn::to_wire),
+            Some(0),
+            "after it"
         );
     }
 
@@ -7366,19 +7540,71 @@ mod facts_lock {
         }
     }
 
-    /// An admitted OpenSyn spends the nonce that admitted it and takes the peer's lease.
+    /// An admitted OpenSyn spends the nonce that admitted it, and takes the peer's lease under
+    /// `link-lease` = `peers` and keeps the link's own under `dialler-adopts`, whether the peer's
+    /// is shorter or longer. Turned red by an `admit_open_syn` that adopts the lease under
+    /// `dialler-adopts`, or an `adopted_lease_ms` that takes the smaller under `peers`.
     #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
     #[test]
-    fn an_admitted_open_syn_spends_the_nonce_and_takes_the_lease() {
-        let (actions, _link) = bundle();
-        actions.fact_cookie_nonce(|slot| *slot = Some(7));
-        actions.admit_open_syn(5, 10);
-        let (nonce, lease) = (
-            actions.fact_cookie_nonce(|slot| *slot),
-            actions.fact_peer_open_lease_ms(|slot| *slot),
-        );
-        assert_eq!(nonce, None, "a spent nonce admits no replay");
-        assert_eq!(lease, Some(5), "the lease the OpenSyn advertised");
+    fn an_admitted_open_syn_spends_the_nonce_and_takes_the_lease_its_policy_says() {
+        use crate::policy::LinkLease;
+        let own = super::params().lease_ms;
+        let mut read = 0;
+        for advertised in [own / 2, own * 2] {
+            for (value, adopted, held) in [
+                (LinkLease::Peers, Some(advertised), advertised),
+                (LinkLease::DiallerAdopts, None, own),
+            ] {
+                let Some((actions, _link)) = bundle_with_link_lease(value) else {
+                    continue;
+                };
+                read += 1;
+                actions.fact_cookie_nonce(|slot| *slot = Some(7));
+                actions.admit_open_syn(advertised, 10);
+                assert_eq!(
+                    actions.fact_cookie_nonce(|slot| *slot),
+                    None,
+                    "a spent nonce admits no replay"
+                );
+                assert_eq!(
+                    actions.fact_peer_open_lease_ms(|slot| *slot),
+                    adopted,
+                    "{value:?}: the lease the OpenSyn advertised, {advertised}"
+                );
+                assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
+            }
+        }
+        assert!(read > 0, "the build's domain holds a value of link-lease");
+    }
+
+    /// A dialled link holds its peer for the lease the OpenAck advertised under `link-lease` =
+    /// `peers`, longer or shorter than its own, and for the smaller of the two under
+    /// `dialler-adopts`. Turned red by an `adopted_lease_ms` that reads one rule under both.
+    #[cfg(feature = "codec-open-body")]
+    #[test]
+    fn a_dialled_link_holds_its_peer_for_the_lease_its_policy_says() {
+        use crate::policy::LinkLease;
+        let own = super::params().lease_ms;
+        let mut read = 0;
+        for advertised in [own / 2, own * 2] {
+            for (value, held) in [
+                (LinkLease::Peers, advertised),
+                (LinkLease::DiallerAdopts, advertised.min(own)),
+            ] {
+                let Some((actions, _link)) = bundle_with_link_lease(value) else {
+                    continue;
+                };
+                read += 1;
+                assert_eq!(
+                    actions.adopted_lease_ms(),
+                    own,
+                    "{value:?}: its own before the Open"
+                );
+                assert!(actions.admit_open_ack(advertised, 0, Ok(None)));
+                assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
+            }
+        }
+        assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
     /// An InitAck at patch level 0 naming the zid `0x0C` four times, as its read hands it on.
@@ -12253,7 +12479,7 @@ mod room_ask {
 
     /// A retraction owed for want of room is rebuilt, once the link has room, in the form the
     /// session's `retraction-naming` gives it, as its first send was: beside upstream's empty key
-    /// under `none`, naming the subscriber's key under `declared` and `whole`. Turned red by a
+    /// under `none`, naming the subscriber's key under `declared`. Turned red by a
     /// rebuilt retraction that names the key whatever the session's value (`send_retraction_of`).
     /// A value the build's domain leaves out is refused and judged no further.
     #[cfg(all(
@@ -12269,7 +12495,6 @@ mod room_ask {
         for (value, named) in [
             (RetractionNaming::None, ""),
             (RetractionNaming::Declared, "home/room"),
-            (RetractionNaming::Whole, "home/room"),
         ] {
             let mut params = params();
             let selected = params.policy.select_retraction_naming(value);
@@ -13855,9 +14080,15 @@ mod no_unicast_use {
     use crate::drive::{dispatch_datagram, step_session, DatagramReader, SessionEngine};
     use crate::driver_loop::IterationEvent;
     use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
-    use wz_codecs::wire_const::{
-        FLAG_T_FRAME_R, FLAG_T_JOIN_S, FLAG_T_Z, T_MID_FRAME, T_MID_JOIN, T_MID_OAM,
-    };
+    #[cfg(feature = "codec-join")]
+    use wz_codecs::wire_const::FLAG_T_JOIN_S;
+    use wz_codecs::wire_const::{FLAG_T_FRAME_R, FLAG_T_Z, T_MID_FRAME, T_MID_JOIN, T_MID_OAM};
+
+    /// The S flag of a JOIN's header (`_Z_FLAG_T_JOIN_S`, 1<<6), which only a build with the
+    /// JOIN's codec names: a build without it still writes a JOIN, to see the link end on it
+    /// (`a_join_a_build_cannot_read_ends_the_link`).
+    #[cfg(not(feature = "codec-join"))]
+    const FLAG_T_JOIN_S: u8 = 0x40;
 
     type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
     type Machine = SessionEngine<PlainRuntime, StillClock>;
@@ -15373,7 +15604,8 @@ mod ring_lend {
 
 /// What a retraction of a subscriber, a queryable or a token names beside the entity's id is the
 /// session's `retraction-naming`: `none` the id alone, `declared` the key as the declaring API
-/// handed it, `whole` the whole key as one text. A retraction of a key expression names no key
+/// handed it, and under `package` the package's answer, of which the whole key as one text is
+/// judged here by its form alone. A retraction of a key expression names no key
 /// under any value. The build decides the policy, so a value its domain leaves out is refused and
 /// judged no further; the leg that allows every value (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*`)
 /// judges each.
@@ -15400,14 +15632,13 @@ mod retraction_naming {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
     use std::sync::Mutex;
+    use wz_package_face::RetractionName;
 
     type Actions = SessionLinkActions<PlainRuntime, StillClock>;
 
-    const VALUES: [RetractionNaming; 3] = [
-        RetractionNaming::None,
-        RetractionNaming::Declared,
-        RetractionNaming::Whole,
-    ];
+    /// The values of wz's own: `package`, which no build allows without a package that answers,
+    /// is judged by the forms it answers with ([`RetractionName`]).
+    const VALUES: [RetractionNaming; 2] = [RetractionNaming::None, RetractionNaming::Declared];
     const KINDS: [DeclaredKind; 3] = [
         DeclaredKind::Subscriber,
         DeclaredKind::Queryable,
@@ -15533,15 +15764,11 @@ mod retraction_naming {
 
     /// Each kind's retraction, handed the key as the session's declaration 5 and `/x`, names no
     /// key under `none` (an empty one for a subscriber and a queryable, as upstream's session
-    /// writes them, none at all for a token), `(5, "/x")` under `declared` and `demo/x` whole
-    /// under `whole`, and is none of the other values' bytes. Turned red by a send that names the key whatever
-    /// the session's value (`SessionLinkActions::retraction_names`), or by `whole` composed from
-    /// another declaration's text.
+    /// writes them, none at all for a token) and `(5, "/x")` under `declared`, and is none of the
+    /// other forms' bytes, the whole key among them. Turned red by a send that names the key
+    /// whatever the session's value (`SessionLinkActions::retraction_names`).
     #[test]
     fn each_kinds_retraction_names_its_key_as_the_sessions_policy_says() {
-        // A session that keeps its key expressions as rows of its own composes no whole key from
-        // them, and its retraction goes by the id alone.
-        let whole = (!cfg!(feature = "session-keeps-keyexprs")).then_some((0, "demo/x"));
         for kind in KINDS {
             let id = 7;
             for value in VALUES {
@@ -15558,7 +15785,7 @@ mod retraction_naming {
                         kind.retracted_beside_an_empty_key().then_some((0, ""))
                     }
                     RetractionNaming::Declared => Some((5, "/x")),
-                    RetractionNaming::Whole => whole,
+                    RetractionNaming::Package => unreachable!("not among the values judged"),
                 };
                 let forms = [None, Some((0, "")), Some((5, "/x")), Some((0, "demo/x"))];
                 for each in forms {
@@ -15574,10 +15801,9 @@ mod retraction_naming {
         }
     }
 
-    /// A retraction the declaring API hands no key names none under every value, `whole` among
-    /// them: the session has no key to compose. Under `none` a subscriber's and a queryable's go
-    /// beside the empty key upstream's session writes, and a token's by the id alone. Turned red by
-    /// a `whole` that names a key it was not handed.
+    /// A retraction the declaring API hands no key names none under every value. Under `none` a
+    /// subscriber's and a queryable's go beside the empty key upstream's session writes, and a
+    /// token's by the id alone. Turned red by a `declared` that names a key it was not handed.
     #[test]
     fn a_retraction_handed_no_key_names_none_under_every_value() {
         for kind in KINDS {
@@ -15640,42 +15866,66 @@ mod retraction_naming {
         }
     }
 
-    /// Under `whole`, a key whose declaration the session holds no text of is not composed: the
-    /// retraction goes by the id alone, which the peer retracts by as well. CONTROL: a key handed
-    /// whole (`0`) is named as handed. Turned red by a `whole` that writes the declaration's id
-    /// beside a rest that is not the whole key.
+    /// The whole key a package may answer with is composed from the session's declaration's text
+    /// and the rest: `demo/x` of declaration 5 and `/x`, and a key handed whole as handed. A
+    /// declaration whose text the session does not hold is not composed, and the retraction goes by
+    /// the id alone, which the peer retracts by as well. Turned red by a whole key that writes the
+    /// declaration's id beside a rest, or that is composed from another declaration's text.
     #[test]
-    fn under_whole_a_declaration_of_no_known_text_leaves_the_id_alone() {
-        let Some((actions, link)) = session(RetractionNaming::Whole) else {
-            return;
+    fn the_whole_key_is_composed_from_the_declarations_text() {
+        let (actions, _link) =
+            session(RetractionNaming::DEFAULT).expect("the build's default is in its domain");
+        let whole_of = |named| {
+            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+            actions
+                .retraction_names_as(
+                    RetractionName::Whole,
+                    DeclaredKind::Subscriber,
+                    named,
+                    &mut whole,
+                )
+                .map(|(id, text)| (id, alloc::string::String::from(text)))
         };
-        let form = actions.declare_form();
-        let from = taken(&link);
-        assert_eq!(
-            actions.send_undeclare_entity(DeclaredKind::Subscriber, 3, Some((9, "/x"))),
-            Ok(())
-        );
-        let wrote = written_since(&link, from);
-        for (names, found) in [(None, true), (Some((9, "/x")), false)] {
-            let bytes = retraction(form, DeclaredKind::Subscriber, 3, names);
+        // A session that keeps its key expressions as rows of its own composes no whole key from
+        // them.
+        let composed = (!cfg!(feature = "session-keeps-keyexprs")).then(|| (0, "demo/x".into()));
+        assert_eq!(whole_of(Some((5, "/x"))), composed);
+        assert_eq!(whole_of(Some((9, "/x"))), None);
+        assert_eq!(whole_of(Some((0, "demo/y"))), Some((0, "demo/y".into())));
+        assert_eq!(whole_of(None), None);
+    }
+
+    /// No key and the key as declared, the package's two other answers, are the forms `none` and
+    /// `declared` send: the retraction of each kind under each answer is the one its value writes.
+    /// Turned red by an answer read as another form.
+    #[test]
+    fn the_packages_other_answers_are_wzs_own_forms() {
+        let (actions, _link) =
+            session(RetractionNaming::DEFAULT).expect("the build's default is in its domain");
+        for kind in KINDS {
+            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
             assert_eq!(
-                wrote.windows(bytes.len()).any(|at| at == bytes.as_slice()),
-                found,
-                "{names:?}"
+                actions.retraction_names_as(
+                    RetractionName::NoKey,
+                    kind,
+                    Some((5, "/x")),
+                    &mut whole
+                ),
+                kind.retracted_beside_an_empty_key().then_some((0, "")),
+                "{kind:?}"
+            );
+            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+            assert_eq!(
+                actions.retraction_names_as(
+                    RetractionName::AsDeclared,
+                    kind,
+                    Some((0, "demo/y")),
+                    &mut whole
+                ),
+                Some((0, "demo/y")),
+                "{kind:?}"
             );
         }
-        let from = taken(&link);
-        assert_eq!(
-            actions.send_undeclare_entity(DeclaredKind::Token, 4, Some((0, "demo/y"))),
-            Ok(())
-        );
-        let bytes = retraction(form, DeclaredKind::Token, 4, Some((0, "demo/y")));
-        assert!(
-            written_since(&link, from)
-                .windows(bytes.len())
-                .any(|at| at == bytes.as_slice()),
-            "CONTROL: a key handed whole"
-        );
     }
 
     /// The retraction of a key expression has no place for a key, upstream's or zenoh-pico's, so it
