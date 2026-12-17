@@ -70,7 +70,7 @@ use crate::result::{
     Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES, Z_ERR_TRANSPORT_RX_FAILED, Z_NO_DATA_PROCESSED,
 };
 #[cfg(not(feature = "multi-thread"))]
-use wz_capi_coop::ReadTook;
+use wz_capi_coop::{ReadTook, TransportHeld};
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -6990,21 +6990,19 @@ pub unsafe extern "C" fn zp_read(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
-        let engine = engine_ref(handle);
-        if !engine.has_transport() {
-            return Z_ERR_TRANSPORT_NOT_AVAILABLE;
-        }
-        let read = engine.read_took(single);
+        let read = engine_ref(handle).read_took();
         // The read is over: what it told the library's log is handed on, on the program's thread.
         wz_session_core::diag::flush();
         match read {
             Ok(ReadTook::Input) => Z_OK,
             Ok(ReadTook::NoLink) => Z_ERR_TRANSPORT_RX_FAILED,
             Ok(ReadTook::NoDatagram) if single => Z_ERR_TRANSPORT_RX_FAILED,
-            Ok(_) if single => Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES,
-            Ok(_) => Z_NO_DATA_PROCESSED,
-            // Closed while it read: its links went with the close.
-            Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            Ok(ReadTook::Nothing | ReadTook::NoDatagram) if single => {
+                Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES
+            }
+            Ok(ReadTook::Nothing | ReadTook::NoDatagram) => Z_NO_DATA_PROCESSED,
+            // Closed before or while it read: its links went with the close.
+            Ok(ReadTook::NoTransport) | Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
         }
     })
 }
@@ -7045,11 +7043,10 @@ pub unsafe extern "C" fn zp_send_keep_alive(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
-        if !engine_ref(handle).has_transport() {
-            return Z_ERR_TRANSPORT_NOT_AVAILABLE;
-        }
-        if engine_ref(handle).listens() {
-            return crate::result::Z_ERR_TRANSPORT_TX_FAILED;
+        match engine_ref(handle).transport_held() {
+            TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
+            TransportHeld::Links => {}
         }
         match handle.drive.send_keep_alive() {
             Ok(()) => Z_OK,

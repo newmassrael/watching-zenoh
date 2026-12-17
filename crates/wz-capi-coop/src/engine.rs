@@ -1302,18 +1302,49 @@ pub struct StepReport {
 }
 
 /// What a read the program made came to ([`Session::read_took`]), which zenoh-pico's read answers
-/// apart.
+/// apart. Ordered by what a read's steps came to: the read is the most any of its steps came to.
 #[cfg(not(feature = "threads"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReadTook {
-    /// It took input.
-    Input,
+    /// The session held no transport, and nothing was read.
+    NoTransport,
+    /// No link of the session was up, and nothing was read.
+    NoLink,
     /// It took nothing, and no link it read carries datagrams.
     Nothing,
     /// It took nothing, and a link it read carries datagrams: a single read of it received none.
     NoDatagram,
-    /// No link of the session was up, and nothing was read.
-    NoLink,
+    /// It took input.
+    Input,
+}
+
+#[cfg(not(feature = "threads"))]
+impl ReadTook {
+    /// What a step of a link that took `units` of its input came to, `datagrams` whether the link
+    /// carries datagrams, asked only of a step that took none.
+    #[inline(always)]
+    pub(crate) fn of_step(units: usize, datagrams: impl FnOnce() -> bool) -> Self {
+        if units != 0 {
+            Self::Input
+        } else if datagrams() {
+            Self::NoDatagram
+        } else {
+            Self::Nothing
+        }
+    }
+}
+
+/// What a session's transport is, which the doors a program steps answer by
+/// ([`Session::transport_held`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportHeld {
+    /// None: the session was closed, or it is a client's whose link is gone.
+    None,
+    /// The listener of a peer whose listen came up, which zenoh-pico's peer holds as its
+    /// transport.
+    Listener,
+    /// The links the session dialled, or the groups it joined.
+    Links,
 }
 
 /// What a judgment of whether the session goes on without a locator it could not open or let go
@@ -3210,12 +3241,6 @@ pub struct Session<
     /// The puts a write filter held back because no peer declared what it counts, which the
     /// caller is answered `Z_OK` for and which reach no link (`Self::count_held_back`).
     held_back_puts: core::sync::atomic::AtomicUsize,
-    /// The units of input the session's reads took since the open, each a batch a face's walk
-    /// took or a datagram a group's step read: what tells a read that took something from one
-    /// that found nothing ([`Self::read_took`]). Only a library whose program steps its reads
-    /// asks it, one the engine starts no thread for.
-    #[cfg(not(feature = "threads"))]
-    units_read: core::sync::atomic::AtomicUsize,
     /// Whether a publisher of the session was gated by its history once (`link-history-gate`):
     /// a queryable's callback is matched against the gated publishers, under the session's lock,
     /// only from then on.
@@ -16151,8 +16176,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             addr_of_mut!((*at).held_back_puts).write(core::sync::atomic::AtomicUsize::new(0));
-            #[cfg(not(feature = "threads"))]
-            addr_of_mut!((*at).units_read).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).gated_once).write(core::sync::atomic::AtomicBool::new(false));
             addr_of_mut!((*at).releases).write(RowReleases::new());
@@ -16326,8 +16349,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "transport-stats")]
                     reassembly_drops: _,
                 held_back_puts: _,
-                #[cfg(not(feature = "threads"))]
-                    units_read: _,
                 #[cfg(feature = "link-history-gate")]
                     gated_once: _,
                 releases: _,
@@ -16708,20 +16729,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Whether a port of the session listens: a peer of zenoh-pico's whose listen came up holds
-    /// the listener as its transport. False once the session is closed, and in a build without
-    /// `listen`.
-    pub fn listens(&self) -> bool {
+    /// What the session's transport is ([`TransportHeld`]): none where it holds none
+    /// ([`Self::has_transport`]), else the listener where a port of it listens, as zenoh-pico's
+    /// peer whose listen came up holds the listener as its transport, else its links.
+    pub fn transport_held(&self) -> TransportHeld {
+        if !self.has_transport() {
+            return TransportHeld::None;
+        }
         #[cfg(feature = "listen")]
+        if self
+            .live()
+            .is_some_and(|core| core.0.engine.transport.links.ports_listening())
         {
-            self.live()
-                .is_some_and(|core| core.0.engine.transport.links.ports_listening())
+            return TransportHeld::Listener;
         }
-        // No port to read the session's state for.
-        #[cfg(not(feature = "listen"))]
-        {
-            false
-        }
+        TransportHeld::Links
     }
 
     /// The endpoints the session listens on, as bound: a port the config named as 0 is the one
@@ -24495,38 +24517,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        self.read_direct(NO_STEP_BOUND_US)
+        self.read_direct(NO_STEP_BOUND_US).map(|_| ())
     }
 
-    /// The session's [`Self::read`], answering what it came to ([`ReadTook`]): where no link of
-    /// the session is up, as the reads of its faces last told it, or a group of it joined, nothing
-    /// is read, as zenoh-pico's read reads nothing with no peer
-    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `if (curr_peer == NULL) {`). A read
-    /// that took a batch a face's walk took or a datagram a group's step read took input; a read
-    /// beside a driven read, or one that found the reader's seat taken, took none.
+    /// The session's [`Self::read`], answering what it came to ([`ReadTook`]), the most any
+    /// step of its faces' pumps and groups came to, as the read returns it: a session with no
+    /// transport ([`Self::has_transport`]), or none of whose links is up, as the reads of its faces
+    /// last told it, and that joined no group, reads nothing, as zenoh-pico's read reads nothing
+    /// with no peer (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `if (curr_peer == NULL) {`). A read that found the reader's seat taken took none.
     #[cfg(not(feature = "threads"))]
-    pub fn read_took(&self, single: bool) -> Result<ReadTook, SessionClosed> {
-        if !self.links_read().0 {
+    pub fn read_took(&self) -> Result<ReadTook, SessionClosed> {
+        if !self.has_transport() {
+            return Ok(ReadTook::NoTransport);
+        }
+        if !self.told_link_up() {
             return Ok(ReadTook::NoLink);
         }
-        let before = self.units_read.load(Ordering::Relaxed);
-        self.read(single)?;
-        Ok(if self.units_read.load(Ordering::Relaxed) != before {
-            ReadTook::Input
-        } else if self.links_read().1 {
-            ReadTook::NoDatagram
-        } else {
-            ReadTook::Nothing
-        })
-    }
-
-    /// Count `units` of input a read took, for [`Self::read_took`].
-    #[cfg(not(feature = "threads"))]
-    #[inline(always)]
-    pub(crate) fn count_units_read(&self, units: usize) {
-        if units != 0 {
-            self.units_read.fetch_add(units, Ordering::Relaxed);
-        }
+        self.read_direct(NO_STEP_BOUND_US).map(direct::Took::read)
     }
 
     /// The session's [`SessionDrive::send_keep_alive`].
@@ -26266,7 +26274,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and `zp_read` read with no bound of their own ([`NO_STEP_BOUND_US`]).
     // The read steps its faces itself (`direct`).
     fn read_within(&self, most_ms: u32) -> Result<(), SessionClosed> {
-        self.read_direct(step_bound_us(most_ms))
+        self.read_direct(step_bound_us(most_ms)).map(|_| ())
     }
 
     /// Sit in the reader's seat for a read that waits at most `most_us` microseconds

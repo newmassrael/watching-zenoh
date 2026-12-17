@@ -1286,10 +1286,6 @@ pub struct ReadFacts {
     pub close_word: u64,
     /// Whether the link's session ended on a Close its peer sent ([`FaceSession::closed_by_peer`]).
     pub peer_closed: bool,
-    /// Whether the link carries datagrams and no stream, as zenoh-pico tells a link's flow: a
-    /// single read of such a link receives one datagram, and fails where none came. Told only by
-    /// a read its program steps, false elsewhere.
-    pub datagrams: bool,
 }
 
 /// The bit of a read's word that is its link's establishment ([`ReadFacts::established`]).
@@ -1305,8 +1301,6 @@ const READ_WAITS_FOR_ROOM: u32 = 1 << 3;
 const READ_STOPPED: u32 = 1 << 4;
 /// The bit of a read's word that is its peer's Close ([`ReadFacts::peer_closed`]).
 const READ_PEER_CLOSED: u32 = 1 << 5;
-/// The bit of a read's word that is its link's flow of datagrams ([`ReadFacts::datagrams`]).
-const READ_DATAGRAMS: u32 = 1 << 6;
 /// Where a read's word holds its link's Close: the session's word of it, in the byte here.
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
@@ -1329,7 +1323,6 @@ impl ReadFacts {
             reads_stopped: false,
             close_word,
             peer_closed: false,
-            datagrams: false,
         }
     }
 
@@ -1371,9 +1364,6 @@ impl ReadFacts {
         if self.peer_closed {
             word |= READ_PEER_CLOSED;
         }
-        if self.datagrams {
-            word |= READ_DATAGRAMS;
-        }
         // The session's words of its reasons fit the byte; one that did not would read as none.
         word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
         word
@@ -1389,7 +1379,6 @@ impl ReadFacts {
             reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
             peer_closed: word & READ_PEER_CLOSED != 0,
-            datagrams: word & READ_DATAGRAMS != 0,
         }
     }
 }
@@ -8822,7 +8811,6 @@ mod tests {
             reads_stopped: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
             peer_closed: true,
-            datagrams: false,
         });
         site.facts().tell_node(&node, false);
         assert!(at.holds_input(), "the input the read told");
@@ -8978,7 +8966,7 @@ mod tests {
         for close_word in 0..=8u64 {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
-            for bits in 0..128u32 {
+            for bits in 0..64u32 {
                 let told = ReadFacts {
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
@@ -8986,7 +8974,6 @@ mod tests {
                     waits_for_room: bits & 8 != 0,
                     reads_stopped: bits & 16 != 0,
                     peer_closed: bits & 32 != 0,
-                    datagrams: bits & 64 != 0,
                     close_word,
                 };
                 facts.tell(told);
@@ -9018,7 +9005,6 @@ mod tests {
             waits_for_room: true,
             reads_stopped: true,
             peer_closed: true,
-            datagrams: true,
             close_word: CloseReason::word_of(Some(CloseReason::Generic)),
         };
         assert_eq!(

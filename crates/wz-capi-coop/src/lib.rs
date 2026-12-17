@@ -519,6 +519,8 @@ pub use engine::RuntimeVariableRefused;
 pub use engine::SessionPhase;
 #[cfg(feature = "task-attributes")]
 pub use engine::TaskAttributesRefused;
+/// What a session's transport is, which the doors a program steps answer by.
+pub use engine::TransportHeld;
 pub use engine::{
     AfterStart, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive,
     CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,

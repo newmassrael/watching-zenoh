@@ -2361,6 +2361,8 @@ struct GroupHand<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, A
 {
     sink: DirectSink<'a, L, C, Abi>,
     clock: super::group::GroupClock<'a, C>,
+    /// What the step's walks came to, which the step returns to its read.
+    took: Took,
 }
 
 #[cfg(feature = "group")]
@@ -2396,11 +2398,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    // A library whose program steps its reads counts what each read took (`Session::read_took`).
+    // A library whose program steps its reads is told what each read took
+    // (`Session::read_took`). A group's walk that read none tells no flow: a single read answers
+    // by the flow of a face's link alone.
     #[cfg(any(test, not(feature = "threads")))]
     fn walked(&mut self, units: usize) {
-        #[cfg(not(feature = "threads"))]
-        self.sink.engine.count_units_read(units);
+        self.took.and(Took::of_step(units, || false));
         #[cfg(test)]
         self.sink
             .engine
@@ -4856,12 +4859,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             actions.close_reason_word(),
         )
         .after_step(took);
-        // Only where the program steps its reads, whose single read answers by the link's flow
-        // (`Session::read_took`).
-        #[cfg(not(feature = "threads"))]
-        {
-            told.datagrams = actions.link_kind().is_some_and(|kind| !kind.is_streamed());
-        }
         // Read only where the build may take a peer's Close as final: elsewhere no life asks it.
         told.peer_closed = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
             && actions.handshake_loss()
@@ -6500,6 +6497,51 @@ enum FaceStep {
     Given,
 }
 
+/// What a read's steps of its links came to, the most any step came to, which the read returns
+/// (`Session::read_took`): empty where the engine's threads read, as no program's read asks it.
+#[derive(Clone, Copy)]
+pub(super) struct Took(#[cfg(not(feature = "threads"))] super::ReadTook);
+
+impl Took {
+    /// A read that took nothing.
+    #[cfg(not(feature = "threads"))]
+    const NONE: Self = Self(super::ReadTook::Nothing);
+    #[cfg(feature = "threads")]
+    const NONE: Self = Self();
+
+    /// A step of a link that took `units` of its input, `datagrams` whether the link carries
+    /// datagrams, asked only of a step that took none (`ReadTook::of_step`).
+    #[inline(always)]
+    fn of_step(units: usize, datagrams: impl FnOnce() -> bool) -> Self {
+        #[cfg(not(feature = "threads"))]
+        {
+            Self(super::ReadTook::of_step(units, datagrams))
+        }
+        #[cfg(feature = "threads")]
+        {
+            let _ = (units, datagrams);
+            Self()
+        }
+    }
+
+    /// These and `other`: the most either came to.
+    #[inline(always)]
+    fn and(&mut self, other: Self) {
+        #[cfg(not(feature = "threads"))]
+        {
+            self.0 = self.0.max(other.0);
+        }
+        #[cfg(feature = "threads")]
+        let _ = other;
+    }
+
+    /// What the read came to.
+    #[cfg(not(feature = "threads"))]
+    pub(super) fn read(self) -> super::ReadTook {
+        self.0
+    }
+}
+
 /// What a read's walk of the rows carries from row to row (`Session::row_turn`).
 struct RowWalk<'w> {
     /// What the read's wait found, until the first look of a face tells it, where no take of the
@@ -6513,6 +6555,8 @@ struct RowWalk<'w> {
     /// where it may go (`Session::gives_group`).
     #[cfg(all(wz_owners, feature = "group"))]
     gives: bool,
+    /// What the rows' steps came to.
+    took: Took,
 }
 
 impl<'w> RowWalk<'w> {
@@ -6528,6 +6572,7 @@ impl<'w> RowWalk<'w> {
             awaited_us,
             #[cfg(all(wz_owners, feature = "group"))]
             gives: false,
+            took: Took::NONE,
         }
     }
 }
@@ -6547,6 +6592,8 @@ struct RowsWalked {
     /// When a periodic job is due by the look of the dial role's face, the only face.
     #[cfg(not(any(feature = "listen", feature = "group")))]
     jobs_due_ms: Option<u64>,
+    /// What the steps of the rows came to.
+    took: Took,
 }
 
 /// What a look at the link's life under the session's lock is for (`Session::look`).
@@ -7685,6 +7732,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None,
                 NO_STEP_BOUND_US,
             )
+            .map(|_| ())
         }
         #[cfg(wz_leaders)]
         {
@@ -7720,7 +7768,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reading the links meanwhile, except where reads lead and follow each other and the
     /// session's `concurrent-reads` policy is on, where it waits for the seat as a follower. A read
     /// from a callback reads nothing either: any delivery marks its thread as delivering.
-    pub(super) fn read_direct(&self, most_us: u64) -> Result<(), SessionClosed> {
+    pub(super) fn read_direct(&self, most_us: u64) -> Result<Took, SessionClosed> {
         let read = self.read_seated(most_us);
         #[cfg(feature = "threads")]
         self.hand_over_close();
@@ -7728,12 +7776,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::read_direct`] up to the reader's stand-up.
-    fn read_seated(&self, most_us: u64) -> Result<(), SessionClosed> {
+    fn read_seated(&self, most_us: u64) -> Result<Took, SessionClosed> {
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
         // another.
         if self.deliveries.delivers_here() {
-            return self.read_nothing();
+            return self.read_nothing().map(|()| Took::NONE);
         }
         // Where reads lead and follow each other, the read leads a pass in the seat and steps
         // what it claimed after it stood up. A session whose `concurrent-reads` policy is off has
@@ -7745,18 +7793,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(sole) = super::seat::SoleRead::program(self) else {
                     #[cfg(all(test, feature = "threads"))]
                     self.takes.seat_refusals.fetch_add(1, Ordering::Relaxed);
-                    return self.read_nothing();
+                    return self.read_nothing().map(|()| Took::NONE);
                 };
                 Some(sole)
             } else {
                 None
             };
-            self.lead_read(most_us, None)
+            self.lead_read(most_us, None).map(|()| Took::NONE)
         }
         #[cfg(not(wz_leaders))]
         {
             let Some(mut seat) = self.sit_to_read(most_us) else {
-                return self.read_nothing();
+                return self.read_nothing().map(|()| Took::NONE);
             };
             self.pump(
                 &mut seat,
@@ -7804,6 +7852,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(run),
             NO_STEP_BOUND_US,
         )
+        .map(|_| ())
     }
 
     /// What a read that reads nothing answers: whether the session is closed.
@@ -9363,7 +9412,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             usize,
         >,
         most_us: u64,
-    ) -> Result<(), SessionClosed> {
+    ) -> Result<Took, SessionClosed> {
         #[cfg(all(test, feature = "threads"))]
         let _inside = ReaderInside::enter(&self.takes);
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -9389,7 +9438,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut ready,
                 NONE_LENT,
             ) {
-                ControlFlow::Break(read) => break read,
+                ControlFlow::Break(read) => break read.map(|()| Took::NONE),
                 ControlFlow::Continue(waited) => waited,
             };
             let (read, again) = self.turn_rows(
@@ -9585,7 +9634,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         waited: Waited<'_>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] task: bool,
         kept_slot: &mut Option<HeldSlot<'_, L, C, Abi>>,
-    ) -> (Result<(), SessionClosed>, bool) {
+    ) -> (Result<Took, SessionClosed>, bool) {
         // The read task goes on to another pass where this one leaves the reader steady; any other
         // read returns once its pass is done, as zenoh-pico's `zp_read` does.
         let Waited {
@@ -9640,6 +9689,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     read: Ok(()),
                     read_us: Some(pass.now_us),
                     told: false,
+                    took: Took::NONE,
                 };
                 (false, walked)
             }
@@ -9674,6 +9724,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             told,
             #[cfg(not(any(feature = "listen", feature = "group")))]
             jobs_due_ms,
+            took,
         } = walked;
         // What the pass served of the timers' entries is read past only where their bound came
         // by the pass's reading.
@@ -9725,7 +9776,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !walks {
             read = read.and_then(|()| self.read_nothing());
         }
-        (read, again)
+        (read.map(|()| took), again)
     }
 
     /// The faces of the pass `pass`, which the kept set `kept` served, stepped by the read in the
@@ -9879,6 +9930,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             told: walk.untold.is_none(),
             #[cfg(not(any(feature = "listen", feature = "group")))]
             jobs_due_ms,
+            took: walk.took,
         }
     }
 
@@ -10257,11 +10309,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// this read's last let-go before its reading of the close, as the close's fence orders its
     /// mark before its tries (`Self::let_go_link`): of a read and a close, one finds the other.
     #[inline(always)]
-    fn read_ends(
+    fn read_ends<T>(
         &self,
         kept: Option<&mut Confined<RowRead<L, C, Abi>>>,
-        read: Result<(), SessionClosed>,
-    ) -> Result<(), SessionClosed> {
+        read: Result<T, SessionClosed>,
+    ) -> Result<T, SessionClosed> {
         #[cfg(wz_leaders)]
         crate::atomic::fence(Ordering::SeqCst);
         if !self.closed.load(Ordering::Acquire) {
@@ -10923,7 +10975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         face: &DirectFace<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
-        awaited_us: &mut Option<u64>,
+        walk: &mut RowWalk<'_>,
         now_us: u64,
     ) -> bool {
         // The group's members are peers of its face: their chains lie in the face's Router, where
@@ -10943,9 +10995,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // run that waits reads one datagram after each wait: the next is waited for in the
         // receive, where the step's own receive would find none and cost a system call that
         // answers nothing.
-        let (most, deadline_us) = match *awaited_us {
+        let (most, deadline_us) = match walk.awaited_us {
             Some(timeout_us) if pump.awaits_input() => {
-                *awaited_us = None;
+                walk.awaited_us = None;
                 // A receive that waits may take the group's input out of a wait over the
                 // session's links, which a read that makes such a wait puts back first.
                 self.groups_rest_owed.store(true, Ordering::Release);
@@ -10964,6 +11016,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             most,
             now_us,
             deadline_us,
+            &mut walk.took,
         );
         pump.note_step(ended);
         // The rest of an answer a member is owed is gone on with before the slot is let go of,
@@ -11139,6 +11192,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         most: core::num::NonZeroUsize,
         now_us: u64,
         deadline_us: u64,
+        took: &mut Took,
     ) -> bool {
         // A group's session is of one thread's types, which it shares with the group's face in
         // the session's state (the stage, the link, the members' rows, the end): with other
@@ -11176,6 +11230,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 notes,
             ),
             clock,
+            took: Took::NONE,
         };
         // SAFETY: in the one-lock form the sink holds the session's lock from its making until the
         // first record the step read is handed out or the first wait in the group's receive, and
@@ -11206,6 +11261,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if hand.sink.group_moved() {
             self.tell_group_members();
         }
+        took.and(hand.took);
         ended
     }
 
@@ -11568,22 +11624,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 pass.now_us >= face.read.due.life_us()
             }
-            None => self.row_step(
-                face,
-                slot,
-                #[cfg(feature = "group")]
-                walk,
-                turn,
-            ),
+            None => self.row_step(face, slot, walk, turn),
         };
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-        let due = self.row_step(
-            face,
-            slot,
-            #[cfg(feature = "group")]
-            walk,
-            turn,
-        );
+        let due = self.row_step(face, slot, walk, turn);
         if due {
             #[cfg(all(test, feature = "group"))]
             if face.read.marks.kind() != RowKind::Group {
@@ -11656,14 +11700,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         face: &DirectFace<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
-        #[cfg(feature = "group")] walk: &mut RowWalk<'_>,
+        walk: &mut RowWalk<'_>,
         turn: &LinkTurn,
     ) -> bool {
         #[cfg(feature = "group")]
         if face.read.marks.kind() == RowKind::Group {
-            return self.group_step(face, slot, &mut walk.awaited_us, turn.now_us);
+            return self.group_step(face, slot, walk, turn.now_us);
         }
-        self.walk(face, slot, turn.now_us, turn.now_ms);
+        walk.took
+            .and(self.walk(face, slot, turn.now_us, turn.now_ms));
         // A step that ended the pump or moved the link's session made the life due at once
         // (`Self::walk`).
         turn.now_us >= face.read.due.life_us()
@@ -12579,26 +12624,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Whether a link of the session is up, as the reads of its faces last told it
-    /// (`SiteFacts::read`), or a group of it is joined, and whether a link up carries datagrams:
-    /// what a read its program steps answers by (`Session::read_took`), read with nothing of the
-    /// session held.
+    /// Whether a group of the session is joined, or a link of it is up, as the reads of its faces
+    /// last told it (`SiteFacts::read`): what a read its program steps reads by
+    /// (`Session::read_took`), read with nothing of the session held.
     #[cfg(not(feature = "threads"))]
-    pub(super) fn links_read(&self) -> (bool, bool) {
-        let read = |face: &DirectFace<L, C, Abi>| {
-            let facts = face.site.facts().read();
-            (facts.established, facts.established && facts.datagrams)
-        };
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let (up, datagrams) = self.direct.walked().map(read).fold(
-            (false, false),
-            |(up, datagrams), (one_up, one_datagrams)| (up || one_up, datagrams || one_datagrams),
-        );
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let (up, datagrams) = read(self.direct.dial());
+    pub(super) fn told_link_up(&self) -> bool {
         #[cfg(feature = "group")]
-        let up = up || (self.joins_groups && self.groups_joined.load(Ordering::Acquire));
-        (up, datagrams)
+        if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
+            return true;
+        }
+        let up = |face: &DirectFace<L, C, Abi>| face.site.facts().read().established;
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            self.direct.walked().any(up)
+        }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        {
+            up(self.direct.dial())
+        }
     }
 
     /// Whether a face's link owes its stack the rest of a frame it was handed, as its writers last
@@ -12640,13 +12683,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: &mut RowRead<L, C, Abi>,
         now_us: u64,
         now_ms: u64,
-    ) {
+    ) -> Took {
         // Read before the step, which writes what the link owes its stack beside the sends.
         let mark = face.site.facts().write_mark();
         #[cfg(feature = "router")]
         let owed_write = face.site.facts().owes_write();
         let Some(pump) = pump_of(slot) else {
-            return;
+            return Took::NONE;
         };
         // A word to be read anew reads as due at once (`wait_due_ms`), which this step reads.
         #[cfg(all(test, any(feature = "listen", feature = "group")))]
@@ -12712,7 +12755,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let input = match (gated, stopped, input) {
             (false, false, input) => ThroughInput::Walk(input),
             (true, _, ReadInput::Due) | (false, true, _) => ThroughInput::Serve,
-            (true, _, _) => return,
+            (true, _, _) => return Took::NONE,
         };
         // The Requests kept while the link owed go before any its input holds, once it owes none.
         #[cfg(wz_owes_answers)]
@@ -12790,7 +12833,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         drop(held);
         let Some(walked) = walked else {
-            return;
+            return Took::NONE;
         };
         // What the step wrote of what its links owed may have freed the room a Final left in its
         // row, or a reply the reader held, lacked, and the step's records may have left some: sent
@@ -12807,8 +12850,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (records.owed_answer.owes(), records.owed_answer.stops())
             });
         let taken = read.taken().wrapping_sub(before);
-        #[cfg(not(feature = "threads"))]
-        self.count_units_read(taken);
+        // What the step came to: the link's flow is read only where it took nothing.
+        let took = Took::of_step(taken, || {
+            records_of(read)
+                .and_then(|records| records.actions.link_kind())
+                .is_some_and(|kind| !kind.is_streamed())
+        });
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
         let chains_ms = read.rx().chains_due_ms();
@@ -12881,6 +12928,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.arm_life(face, now_us);
         }
         self.arm_pump(face, due_us);
+        took
     }
 
     /// Go on with the rest of the answer to a peer's Interest the link `slot` reads had no room
@@ -17708,5 +17756,79 @@ mod row_wake_tests {
             assert!(wake.reader_waits(), "one read still waits");
         }
         assert!(!wake.reader_waits(), "every wait ended");
+    }
+}
+
+// What a read its program steps came to, folded from its steps (`Session::read_took`), against the
+// count of the units the steps took, which is what tells a read that took input from one that took
+// none.
+#[cfg(all(test, not(feature = "threads")))]
+mod took_tests {
+    use super::super::ReadTook;
+    use super::Took;
+    use alloc::vec::Vec;
+
+    /// The read the count of its steps' units answers: input where the count moved, else no
+    /// datagram where a link it stepped carries datagrams, else nothing.
+    fn by_the_count(steps: &[(usize, bool)]) -> ReadTook {
+        if steps.iter().map(|&(units, _)| units).sum::<usize>() != 0 {
+            ReadTook::Input
+        } else if steps.iter().any(|&(_, datagrams)| datagrams) {
+            ReadTook::NoDatagram
+        } else {
+            ReadTook::Nothing
+        }
+    }
+
+    /// Every read of up to three steps, each of a stream or a datagram link and taking 0, 1 or 3
+    /// units, answers as the count of its units does: input exactly where a step took some, a
+    /// read of none answering by the flows of its links. Turned red by a fold that keeps the last
+    /// step's and not the most, or by a step of one unit read as none.
+    #[test]
+    fn a_reads_steps_answer_as_the_count_of_the_units_they_took() {
+        let kinds: Vec<(usize, bool)> = [0, 1, 3]
+            .into_iter()
+            .flat_map(|units| [(units, false), (units, true)])
+            .collect();
+        let mut reads: Vec<Vec<(usize, bool)>> = alloc::vec![Vec::new()];
+        for _ in 0..3 {
+            let longer: Vec<Vec<(usize, bool)>> = reads
+                .iter()
+                .filter(|read| read.len() == reads.last().map_or(0, Vec::len))
+                .flat_map(|read| {
+                    kinds.iter().map(move |&step| {
+                        let mut read = read.clone();
+                        read.push(step);
+                        read
+                    })
+                })
+                .collect();
+            reads.extend(longer);
+        }
+        assert_eq!(
+            reads.len(),
+            1 + 6 + 36 + 216,
+            "every read of up to three steps"
+        );
+        for steps in &reads {
+            let mut took = Took::NONE;
+            for &(units, datagrams) in steps {
+                took.and(Took::of_step(units, || datagrams));
+            }
+            assert_eq!(took.read(), by_the_count(steps), "steps {steps:?}");
+        }
+    }
+
+    /// A step that took input is not asked its link's flow, which only a read that took nothing
+    /// answers by.
+    #[test]
+    fn a_step_that_took_input_reads_no_flow() {
+        assert_eq!(
+            Took::of_step(1, || unreachable!("the flow of a step that took input")).read(),
+            ReadTook::Input
+        );
+        assert_eq!(Took::of_step(0, || true).read(), ReadTook::NoDatagram);
+        assert_eq!(Took::of_step(0, || false).read(), ReadTook::Nothing);
+        assert_eq!(Took::NONE.read(), ReadTook::Nothing, "a read of no step");
     }
 }
