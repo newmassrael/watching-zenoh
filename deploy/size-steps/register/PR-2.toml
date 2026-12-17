@@ -9,4 +9,4 @@ owner = "sz-get-1215"
 # client 1,095 B against zenoh-pico's 672 / 565 / 565; target 1,000 / 800 / 500.
 estimate = [1700, 2000]
 deletes = ["FaceLinks::remove_face", "FaceLinks::lose_link", "FaceTable::release", "TablePlace::clear", "FaceRow::give_back", "faces::close_held", "SiteFacts::clear", "RejoinBuf::clear", "LinkSupervisor::abort_link", "FaceSite::carry_late", "FaceSite::carry_after", "FaceSite::let_go_called", "FaceSite::taken_called", "FaceSite::taken_if_free_called", "FaceSite::look_after_let_go", "FaceSite::hold_send", "faces::wake_reader", "Ending::end_links"]
-after = ["WW-ROW"]
+after = ["WW-ROW", "l3-W1-L5"]

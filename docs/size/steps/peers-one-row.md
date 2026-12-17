@@ -35,7 +35,7 @@ owner and written into its row only once the owner agrees. The bytes are api / p
 | WW-E (link-slots) | `LinkSupervisor::answer_dial`, `LinkSupervisor::end_dial`, `LinkSupervisor::put_dial` | 1,035 / 1,005 / 341 | registered (`docs/size/steps/ww-e-chart.md`) |
 | none: the dial is not a losing job (section 5) | `Dial::answer_on`, `Dial::let_go_in`, `SiteFacts::node`, `SiteFacts::tell_node`, `LinkPlan::goes_on_without`, `LinkPlan::rest_unreached` | 496 / 482 / 70 | - |
 | none: at zenoh-pico's bytes | `FaceWires::has_router_peer` (zenoh-pico's 128) | 140 / 139 / 139 | - |
-| **PR-1** (this lane) | the face table's walk and room, section 6.1 | 1,613 / 1,172 / 571 | this note |
+| **PR-1** (this lane) | the face table's bodies, of which PR-1 deletes the walk's layers, section 6.1 | 1,613 / 1,172 / 571 | this note |
 | WW-ROW (link-slots) | the placing of a link but `place_link_session`: the link's body and the dial's place, section 6.2 | 2,644 / 2,456 / 1,947 | registered (`docs/size/steps/ww-u-row.md`); the bodies past its `deletes` proposed to its owner |
 | **PR-2** (this lane) | the end of a face and of the faces, section 6.3 | 2,957 / 1,999 / 1,095 | this note |
 | l3-W1-L5 (l3-readturn), WW-R2 folded into it | `Session::owe_placing` | 62 / 0 / 0 | registered |
@@ -266,25 +266,35 @@ later WW-E's chart instance), the facts read without its slot, and the send half
 lock as a field. peer-rows section 5.1 states that record; what this note adds is the three bodies over
 it that still have a second form, each deleted whole.
 
-### 6.1 PR-1: one walk of the table, the room and a node's link found by it
+### 6.1 PR-1: one walk of the faces, the filter inside its one step
 
-The table answers its held places by one loop of indices over its rows (the record's kind read in the
-row), with no iterator over an iterator and no out-of-line `next_held`; a node's link is a `find` of
-that loop; the room is a count the table keeps where a place is taken and given back, read by
-`faces_full` with no walk (the departed faces kept for the watchers counted where they are kept, not by
-a second walk); a face's place is taken by one body that writes the row and the record together
-(`push_face` and `FaceTable::take` one body).
+Read by frame in the api image (`frames-pico-api-coop-nostd` of 2026-12-17), the table's bodies of 3.3
+are mostly the job itself, not the table: `FaceTable::take`'s 341 B are the row's columns written
+where the place lies (its maker), `link_to_node`'s 237 B of `find_map` are the one-link-a-node rule's
+match, `push_face`'s 239 B are the face built in its record. What is the table's own is the walk: each
+caller of `placed`, `faces`, `placed_mut` and the rows' walks stacks a filter of its own
+(`FilterMap<Held>`, `Filter<Held>`) on the table's step, and inlines it with the adapters' `try_fold`
+(`any_declares` 212 B, of which the walk's 90; `held` 118, of which 87); and the step itself is three
+out-of-line bodies deep (`Held::next`, `HeldMut::next`, `next_held`).
 
-Deletes: `face_table::Held` and `HeldMut` (their `next`), `face_table::next_held`, `FaceTable::split_mut`
-and its `Beside` (the loop answers the others by index), `AddedFaces::faces_full`'s walk (the
-departed faces' count, `full_for_untold`, stays WS-1f's, whose `deletes` name its neighbours), `AddedFaces::push_face` and `FaceTable::take` as two bodies (one is kept),
-`LinkSupervisor::link_to_node`'s `find_map` over `FilterMap<Held>`, `LinkSupervisor::put_link` as a
-body of its own (the row's link written by the placing, 6.2), `FaceRow::write_face` and
-`write_set_over_zero` (written with the row).
+PR-1 makes each walk one named iterator whose out-of-line step reads the table's step and passes over
+what the walk does not hand out: `Placed`, `PlacedMut` and `BesideFaces` (a place with no face,
+`wz-runtime-coop` `faces`), `Standing` (a place kept for its departed face, `wz-capi-coop`
+`registry`); the table's `Held::next` and `HeldMut::next` are inlined into them, so `next_held` is the
+one call under each. A caller's `find`, `any` or `count` is then a loop over one call.
 
-Smaller by construction: one walk, of one layer, where zenoh-pico's is a list's; the room a word where
-zenoh-pico's is the list's length. Per message: none on the data path; a walk of the faces (a put's
-legs, a declaration's tell) reads one index loop instead of two iterator layers.
+Deletes: `face_table::Held::next` and `face_table::HeldMut::next` as bodies of their own, and each
+caller's `FilterMap` or `Filter` over them.
+
+Not done, each read and left: the room as a count kept by the table (`faces_full`'s walk is 85 B of its
+412, the rest `full_for_untold`, WS-1f's, and a count would be a second record of what the places hold:
+the walk counts faces, not places, and a place holds a row with no face while it is made and after
+`FacePlaces::free`); `push_face` and `FaceTable::take` as one body (the take is the row's writing, which
+stays); `LinkSupervisor::put_link` (WW-ROW's R3 changes its neighbours in the same block);
+`FaceRow::write_face` and `write_set_over_zero` (the row's writes, 23 and 8 B).
+
+Per message: a put's legs and a declaration's tell walk the faces through `Placed::next`, one call a
+face as before (`Held::next` was out of line), with the filter in it.
 
 ### 6.2 WW-ROW (link-slots): a link placed by one write of its face's row
 
@@ -348,9 +358,9 @@ comes after it. Each step lands as it is ready and its measured deltas go in its
 |---|---:|---:|---:|---|
 | a link placed as a face | 1,818 / 863 / 863 | 5,470 / 4,908 / 3,860 | 2,000 / 1,200 / 1,100 | WW-ROW (link-slots) |
 | a face and the faces ended | 672 / 565 / 565 | 2,957 / 1,999 / 1,095 | 1,000 / 800 / 500 | PR-2 |
-| the table | 66 / 66 / 66 | 1,613 / 1,172 / 571 | 600 / 500 / 300 | PR-1 |
+| the table | 66 / 66 / 66 | 1,613 / 1,172 / 571 | 1,250 / 900 / 450 | PR-1 |
 | `owe_placing` | 0 | 62 / 0 / 0 | 0 | l3-W1-L5 |
-| **this lane's steps (PR-1, PR-2)** | 738 / 631 / 631 | 4,570 / 3,171 / 1,666 | **1,600 / 1,300 / 800** | |
+| **this lane's steps (PR-1, PR-2)** | 738 / 631 / 631 | 4,570 / 3,171 / 1,666 | **2,250 / 1,700 / 950** | |
 | the rows of one face, all four steps | 2,556 / 1,494 / 1,494 | 10,102 / 8,079 / 5,526 | 3,600 / 2,500 / 1,900 | |
 
 The targets are estimates: each stands above zenoh-pico's by what wz keeps (section 4: the side-by-side
@@ -366,9 +376,8 @@ the bodies it replaces in the commit that writes the new body.
 ## 8. Held by
 
 - PR-1: the face table's tests (`wz-session-core` `face_table`, `wz-runtime-coop` `faces`) as they stand;
-  added, red first: a table at its room refuses the next face and takes one again once a face is let go
-  of, with the departed faces kept for their watchers counted; a node's link is found among rows of every
-  kind.
+  added: the walks of the faces pass over a held place with no face, to read, to change and beside a
+  split face (`faces`), and a departed face is found by no id (`registry`).
 - WW-ROW (its owner's): the link and read tests of `wz-runtime-coop` and `wz-capi-coop` (a link placed, read, its send
   held from another thread) as they stand; added: a link placed over a row whose last link went reads
   nothing of the last link.
