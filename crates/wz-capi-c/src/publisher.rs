@@ -1505,7 +1505,6 @@ mod engine_tests {
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
     use crate::session::quiet_peer::{close, engine_of, open, open_as};
     use crate::session::{z_close, z_session_loan, z_session_loan_mut};
-    use wz_capi_port::HoldRefused;
     // The engine answers a hold of a key by the trait.
     #[cfg(feature = "os-host")]
     use wz_capi_port::KeyHolds;
@@ -1554,16 +1553,21 @@ mod engine_tests {
                 .as_ref()
                 .expect("an undeclared key is declared by its publisher");
             assert_eq!(state.wire_mapping(), Some(hold.mapping_id()));
-            let (engine, row) = (
+            let (engine, row, id) = (
                 state.engine.clone(),
                 hold.row().expect("a hold of an open session names its row"),
+                hold.mapping_id(),
             );
+            let copy = hold.share(&*engine).expect("room for one more holder");
+            assert_eq!(copy.row(), Some(row), "held while the publisher is");
+            copy.release(&*engine);
             assert_eq!(
-                engine.retain_keyexpr(row),
-                Ok(()),
-                "held while the publisher is"
+                engine
+                    .declared_prefix(row, KEY)
+                    .map(|(declared, _)| declared),
+                Some(id),
+                "the copy's going leaves the publisher's hold"
             );
-            engine.release_keyexpr(row);
             assert_eq!(
                 z_undeclare_publisher(
                     (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
@@ -1571,8 +1575,8 @@ mod engine_tests {
                 Z_OK
             );
             assert_eq!(
-                engine.retain_keyexpr(row),
-                Err(HoldRefused::Gone),
+                engine.declared_prefix(row, KEY),
+                None,
                 "the publisher's hold was the last, and it went with the publisher"
             );
             close(session);
