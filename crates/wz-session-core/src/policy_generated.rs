@@ -5267,13 +5267,14 @@ impl PolicyValue for EntityLinkRestriction {
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
     const NAMES: &'static str = "entity-link-restriction\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_OFF"),
             option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_ON"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-switch-doors"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -5290,6 +5291,20 @@ impl PolicyValue for EntityLinkRestriction {
     }
 }
 
+impl EntityLinkRestriction {
+    /// The domain the build states of `entity-link-restriction`, read as though it carried
+    /// `carries-switch-doors`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     EntityLinkRestriction::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -5300,6 +5315,7 @@ const _: () = assert!(
     "the default of entity-link-restriction is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-switch-doors")]
 impl PolicyField for EntityLinkRestriction {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::EntityLinkRestriction);
 
@@ -14120,7 +14136,8 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 36] = [
+const CARRIED: [bool; 37] = [
+    cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -14186,6 +14203,7 @@ pub enum SnapshotField {
     DatagramFragmentPacing,
     MulticastLinkRequiresIface,
     ReliableGapReconnect,
+    #[cfg(feature = "carries-switch-doors")]
     EntityLinkRestriction,
     TargetedQuery,
     TargetedPublication,
@@ -14320,6 +14338,7 @@ impl SnapshotField {
             Self::DatagramFragmentPacing => DatagramFragmentPacing::NAMES,
             Self::MulticastLinkRequiresIface => MulticastLinkRequiresIface::NAMES,
             Self::ReliableGapReconnect => ReliableGapReconnect::NAMES,
+            #[cfg(feature = "carries-switch-doors")]
             Self::EntityLinkRestriction => EntityLinkRestriction::NAMES,
             Self::TargetedQuery => TargetedQuery::NAMES,
             Self::TargetedPublication => TargetedPublication::NAMES,
@@ -14467,6 +14486,7 @@ impl SnapshotField {
                 field_held!(MulticastLinkRequiresIface, multicast_link_requires_iface)
             }
             Self::ReliableGapReconnect => field_held!(ReliableGapReconnect, reliable_gap_reconnect),
+            #[cfg(feature = "carries-switch-doors")]
             Self::EntityLinkRestriction => {
                 field_held!(EntityLinkRestriction, entity_link_restriction)
             }
@@ -14630,7 +14650,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 56 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 55 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -14644,6 +14664,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DatagramFragmentPacing>(),
     PolicyEntry::of::<MulticastLinkRequiresIface>(),
     PolicyEntry::of::<ReliableGapReconnect>(),
+    #[cfg(feature = "carries-switch-doors")]
     PolicyEntry::of::<EntityLinkRestriction>(),
     PolicyEntry::of::<TargetedQuery>(),
     PolicyEntry::of::<TargetedPublication>(),
@@ -14878,6 +14899,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
+        #[cfg(feature = "carries-switch-doors")]
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
         Statement::new("targeted-publication", "off"),
@@ -14999,7 +15021,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 54 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 53 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -15016,6 +15038,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
+        #[cfg(feature = "carries-switch-doors")]
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
         Statement::new("targeted-publication", "off"),
@@ -15137,7 +15160,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 54 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 53 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];

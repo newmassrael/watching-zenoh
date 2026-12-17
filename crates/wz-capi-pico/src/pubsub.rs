@@ -5355,7 +5355,14 @@ unsafe fn declare_publisher_into(
     };
     // A closed session is met by the declaration.
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let entity = unsafe { crate::write_filter::door_entity(zs, keyexpr, links) }?;
+    let entity = unsafe {
+        crate::write_filter::door_entity(
+            zs,
+            keyexpr,
+            wz_session_core::key_gate::EntityKind::Publisher,
+            links,
+        )
+    }?;
     let session = entity.session;
     let publisher = PlainPublisher::declare(
         session,

@@ -26,18 +26,17 @@ use std::time::{Duration, Instant};
 use wz_runtime_core::{TimeSource, TimeoutElapsed};
 use wz_runtime_tokio::retry_period::RetryPolicy;
 use wz_runtime_tokio::runtime_impl::{timeout_on, TokioTime};
-use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
-};
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal, new_session_actions, new_session_engine, BoxedLinkDriver,
-    DriverOutcome, IterationEvent, LeaseCheckOutcome, SessionActionsBinding, SessionLinkActions,
+    DriverOutcome, IterationEvent, LeaseCheckOutcome, SessionLinkActions,
 };
 use wz_runtime_tokio::session_open::{open_within_on, OpenError};
 use wz_runtime_tokio::startup_phase::{drive_phase_on, PhaseBudget, PhasePolicy};
 use wz_runtime_tokio::time_base::{ProgramTime, TimeBaseHold};
 use wz_runtime_tokio::{LinkDriver, LinkEvent, Reliability, TxFrame};
-use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
+use wz_runtime_tokio_test_support::{
+    drive_to_established, fixture_session_init_params, NoopOutboundDriver,
+};
 use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
@@ -94,14 +93,6 @@ fn session_on(
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     (actions, engine)
-}
-
-fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
-    engine.process_event(E::OutboundStart);
-    engine.process_event(E::LinkOpened);
-    engine.process_event(E::InitAckReceived);
-    engine.process_event(E::OpenAckReceived);
-    assert_eq!(engine.get_current_state(), S::Established);
 }
 
 #[tokio::test(start_paused = true)]

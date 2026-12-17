@@ -142,6 +142,30 @@ pub const MAX_QUERYABLES: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::LINK_TX_BATCHES`] is bound.
+pub const LINK_TX_BATCHES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 64)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::Timing,
+};
+
+/// Where [`super::LINK_RX_BATCHES`] is bound.
+pub const LINK_RX_BATCHES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 64)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_HISTORY_QUERYABLES`] is bound.
 pub const MAX_HISTORY_QUERYABLES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

@@ -166,6 +166,18 @@ const BOUNDARY_TOOLKIT: [(&str, &[&str]); 9] = [
 ];
 const TOOLKIT_MODULES: [&str; 1] = ["prelude"];
 
+/// The owned-value rule of the pico ABI, named beside the C names of `crate::abi` one item at a
+/// time: the facts of an owned type (`TypeFacts`, which `impl_type_facts` writes), the one body
+/// every owned type's drop runs (`obj_drop`) and a door's row in the test build's registry of
+/// owned types (`owned_row`). A block protocol that holds no state of the core: it reads the block
+/// it is handed and the facts of that block's type, which is the shape of the ABI's owned, moved
+/// and dropped values a door's own type follows as the core's do. The gate holds it to that by
+/// reading what each item a door names reaches in the module's text (`RuleModule::reach`).
+const OWNED_VALUE_RULE: (&str, [&str; 4]) = (
+    "abi",
+    ["TypeFacts", "impl_type_facts", "obj_drop", "owned_row"],
+);
+
 const LIBRARY_CRATES: [&str; 2] = ["wz_app_frame", "wz_host_sync"];
 const SESSION_CORE_IDENT: &str = "wz_session_core";
 const SESSION_CORE_LIBRARY: [&str; 9] = [
@@ -796,6 +808,368 @@ fn judge_item(text: &str, name: &str) -> (Option<String>, bool) {
     (reasons.into_iter().next(), false)
 }
 
+/// The modules of the crate the owned-value rule may reach: its own, the codes its bodies answer,
+/// the panic guard every export runs under and the test build's registry of owned types. A module
+/// past these is state of the core, which the rule would carry into a door that follows it.
+const OWNED_VALUE_REACH: [&str; 4] = ["abi", "result", "ffi", "owned_rows"];
+
+/// The words a module's item is declared with.
+const ITEM_KINDS: [&str; 8] = [
+    "fn",
+    "struct",
+    "enum",
+    "union",
+    "const",
+    "static",
+    "type",
+    "macro_rules",
+];
+
+/// Words of the language, which name no item of a module.
+const KEYWORDS: [&str; 38] = [
+    "as", "break", "const", "continue", "crate", "else", "enum", "extern", "fn", "for", "if",
+    "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self",
+    "Self", "static", "struct", "super", "trait", "type", "union", "unsafe", "use", "where",
+    "while", "Some", "None", "Ok", "Err",
+];
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Each identifier of `text` with its start.
+fn idents(text: &str) -> Vec<(usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if (b.is_ascii_alphabetic() || b == b'_') && (i == 0 || !is_ident_byte(bytes[i - 1])) {
+            let start = i;
+            while i < bytes.len() && is_ident_byte(bytes[i]) {
+                i += 1;
+            }
+            out.push((start, &text[start..i]));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The first byte at or after `i` that is no white space.
+fn skip_space(text: &str, mut i: usize) -> usize {
+    let bytes = text.as_bytes();
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// The end of the bracketed group that opens at `open`, past its closing bracket.
+fn group_end(text: &str, open: usize) -> usize {
+    let mut depth = 0usize;
+    for (k, b) in text.bytes().enumerate().skip(open) {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return k + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+/// The end of the declaration read from `i`: past its body's braces, or past its `;`.
+fn item_end(text: &str, mut i: usize) -> usize {
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' => i = group_end(text, i),
+            b'{' => return group_end(text, i),
+            b';' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    text.len()
+}
+
+/// Whether the text before a `{` opens an `impl` block, its attributes read past.
+fn opens_impl(head: &str) -> bool {
+    let mut bare = head.as_bytes().to_vec();
+    let mut i = 0;
+    while i < head.len() {
+        if bare[i] == b'#' {
+            let open = skip_space(head, i + 1 + usize::from(head[i + 1..].starts_with('!')));
+            if head.as_bytes().get(open) == Some(&b'[') {
+                let end = group_end(head, open);
+                bare[i..end].fill(b' ');
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let bare = String::from_utf8_lossy(&bare);
+    let words: Vec<&str> = idents(&bare).into_iter().map(|(_, w)| w).collect();
+    matches!(words.as_slice(), ["impl", ..] | ["unsafe", "impl", ..])
+}
+
+/// Whether each byte of `text` is at the top of its module or in one of its `impl` blocks.
+fn outer_bytes(text: &str) -> Vec<bool> {
+    let mut out = vec![false; text.len()];
+    let mut blocks: Vec<bool> = Vec::new();
+    let mut head = 0;
+    for (k, b) in text.bytes().enumerate() {
+        out[k] = blocks.is_empty() || blocks == [true];
+        match b {
+            b'{' => {
+                blocks.push(opens_impl(&text[head..k]));
+                head = k + 1;
+            }
+            b'}' => {
+                blocks.pop();
+                head = k + 1;
+            }
+            b';' => head = k + 1,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The words of a macro's pattern or call it is matched by: each identifier, `@` and all where it
+/// has one, but a metavariable (`$x`) and its fragment (`:ty`).
+fn literal_words(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    idents(text)
+        .into_iter()
+        .filter(|(at, _)| {
+            let before = text[..*at].trim_end();
+            *at == 0
+                || (bytes[at - 1] != b'$' && !(before.ends_with(':') && !before.ends_with("::")))
+        })
+        .map(|(at, word)| {
+            if at > 0 && bytes[at - 1] == b'@' {
+                format!("@{word}")
+            } else {
+                word.to_string()
+            }
+        })
+        .collect()
+}
+
+/// Whether `words` holds each of `wanted`, in its order.
+fn in_order(wanted: &[String], words: &[String]) -> bool {
+    let mut left = wanted.iter().peekable();
+    for word in words {
+        if left.peek() == Some(&word) {
+            left.next();
+        }
+    }
+    left.peek().is_none()
+}
+
+/// The arms of the macro `macro_rules! name { ... }` as (the words of its pattern, its body).
+fn macro_arms(text: &str) -> Vec<(Vec<String>, &str)> {
+    let (Some(open), Some(close)) = (text.find('{'), text.rfind('}')) else {
+        return Vec::new();
+    };
+    let inner = &text[open + 1..close];
+    let mut arms = Vec::new();
+    let mut k = 0;
+    loop {
+        while k < inner.len()
+            && (inner.as_bytes()[k].is_ascii_whitespace() || inner.as_bytes()[k] == b';')
+        {
+            k += 1;
+        }
+        if k >= inner.len() || !matches!(inner.as_bytes()[k], b'(' | b'[' | b'{') {
+            break;
+        }
+        let pattern_end = group_end(inner, k);
+        let pattern = &inner[k + 1..pattern_end - 1];
+        k = skip_space(inner, pattern_end);
+        if !inner[k..].starts_with("=>") {
+            break;
+        }
+        k = skip_space(inner, k + 2);
+        let body_end = group_end(inner, k);
+        arms.push((literal_words(pattern), &inner[k..body_end]));
+        k = body_end;
+    }
+    arms
+}
+
+/// Whether `segs` names one item of the owned-value rule.
+fn names_owned_rule(segs: &[String]) -> bool {
+    segs.len() == 3
+        && segs[1] == OWNED_VALUE_RULE.0
+        && OWNED_VALUE_RULE.1.contains(&segs[2].as_str())
+}
+
+/// What a door's call of the macro `item` it names at `pos` hands it, or none where the door
+/// names `item` and calls it not there.
+fn macro_call<'c>(code: &'c str, pos: usize, item: &str) -> Option<&'c str> {
+    let (at, word) = idents(&code[pos..])
+        .into_iter()
+        .find(|(_, word)| *word == item)?;
+    let bang = skip_space(code, pos + at + word.len());
+    if !code[bang..].starts_with('!') {
+        return None;
+    }
+    let open = skip_space(code, bang + 1);
+    if !matches!(code.as_bytes().get(open), Some(b'(' | b'[' | b'{')) {
+        return None;
+    }
+    Some(&code[open + 1..group_end(code, open) - 1])
+}
+
+/// `crate::abi`'s text read for the owned-value rule: each item it declares at its top or in an
+/// `impl` block, by name. A declaration in a macro's body is the macro's template, and one in a
+/// test module the tests'; neither is an item of the rule.
+struct RuleModule {
+    text: Rc<str>,
+    /// Each item's declarations, as (start, end, whether it is a macro).
+    items: HashMap<String, Vec<(usize, usize, bool)>>,
+}
+
+impl RuleModule {
+    fn new(text: Rc<str>) -> Self {
+        let outer = outer_bytes(&text);
+        let words = idents(&text);
+        let mut items: HashMap<String, Vec<(usize, usize, bool)>> = HashMap::new();
+        for pair in words.windows(2) {
+            let ((at, kind), (name_at, name)) = (pair[0], pair[1]);
+            if !ITEM_KINDS.contains(&kind) || KEYWORDS.contains(&name) || !outer[at] {
+                continue;
+            }
+            let gap = &text[at + kind.len()..name_at];
+            let joined = if kind == "macro_rules" {
+                gap.trim_start().starts_with('!') && gap.trim_start()[1..].trim().is_empty()
+            } else {
+                !gap.is_empty() && gap.trim().is_empty()
+            };
+            let after = text
+                .as_bytes()
+                .get(skip_space(&text, name_at + name.len()))
+                .copied();
+            let shaped = match kind {
+                "const" | "static" => after == Some(b':'),
+                "fn" => matches!(after, Some(b'(' | b'<')),
+                _ => true,
+            };
+            if joined && shaped {
+                items.entry(name.to_string()).or_default().push((
+                    at,
+                    item_end(&text, name_at + name.len()),
+                    kind == "macro_rules",
+                ));
+            }
+        }
+        RuleModule { text, items }
+    }
+
+    /// What the rule's item `name` reaches past [`OWNED_VALUE_REACH`]: each `crate::m` or
+    /// `$crate::m` its text names, with the item of the module whose text names it, and in turn
+    /// the text of each item of the module it calls, names as a type or invokes; of a macro the arm
+    /// `call` matches first, every arm where the door names the macro and calls it not. None when
+    /// the module declares no item `name`.
+    fn reach(&self, name: &str, call: Option<&str>) -> Option<BTreeSet<(String, String)>> {
+        self.items.get(name)?;
+        let mut found = BTreeSet::new();
+        let mut seen: BTreeSet<(String, Option<String>)> = BTreeSet::new();
+        let mut todo = vec![(name.to_string(), call.map(str::to_string))];
+        while let Some((item, call)) = todo.pop() {
+            if !seen.insert((item.clone(), call.clone())) {
+                continue;
+            }
+            for &(start, end, is_macro) in self.items.get(&item).map_or(&[][..], Vec::as_slice) {
+                let whole = &self.text[start..end];
+                let texts: Vec<&str> = if !is_macro {
+                    vec![whole]
+                } else {
+                    let arms = macro_arms(whole);
+                    match &call {
+                        None => arms.into_iter().map(|(_, body)| body).collect(),
+                        Some(call) => {
+                            let words = literal_words(call);
+                            arms.into_iter()
+                                .find(|(wanted, _)| in_order(wanted, &words))
+                                .map(|(_, body)| body)
+                                .into_iter()
+                                .collect()
+                        }
+                    }
+                };
+                for text in texts {
+                    self.read_reach(&item, text, &mut found, &mut todo);
+                }
+            }
+        }
+        found.retain(|(module, _)| !OWNED_VALUE_REACH.contains(&module.as_str()));
+        Some(found)
+    }
+
+    /// The modules `text`, of the item `item`, names, and the items of this module it reaches.
+    fn read_reach(
+        &self,
+        item: &str,
+        text: &str,
+        found: &mut BTreeSet<(String, String)>,
+        todo: &mut Vec<(String, Option<String>)>,
+    ) {
+        let words = idents(text);
+        for (w, &(at, word)) in words.iter().enumerate() {
+            let end = at + word.len();
+            if word == "crate" && text[end..].starts_with("::") {
+                if let Some(&(_, module)) = words.get(w + 1) {
+                    found.insert((module.to_string(), item.to_string()));
+                }
+                continue;
+            }
+            if !self.items.contains_key(word) {
+                continue;
+            }
+            if text[..at].ends_with("::") {
+                // A path's last name is this module's only under this module or one of its items.
+                let owner = text[..at - 2].trim_end();
+                let named = w > 0 && words[w - 1].0 + words[w - 1].1.len() == owner.len();
+                if !named
+                    || !(self.items.contains_key(words[w - 1].1)
+                        || matches!(words[w - 1].1, "abi" | "Self"))
+                {
+                    continue;
+                }
+            }
+            let mut next = skip_space(text, end);
+            if text[next..].starts_with('!') {
+                let open = skip_space(text, next + 1);
+                if matches!(text.as_bytes().get(open), Some(b'(' | b'[' | b'{')) {
+                    let close = group_end(text, open);
+                    todo.push((
+                        word.to_string(),
+                        Some(text[open + 1..close - 1].to_string()),
+                    ));
+                }
+                continue;
+            }
+            if text[next..].starts_with("::<") {
+                next = text[next..]
+                    .find('>')
+                    .map_or(text.len(), |gt| skip_space(text, next + gt + 1));
+            }
+            if text[next..].starts_with('(') || word.starts_with(|c: char| c.is_ascii_uppercase()) {
+                todo.push((word.to_string(), None));
+            }
+        }
+    }
+}
+
 /// Why a path into another crate of the stack is refused, or none.
 fn judge_external(segs: &[String]) -> Option<&'static str> {
     let root = segs[0].as_str();
@@ -852,6 +1226,8 @@ struct Ext<'a> {
     texts: RefCell<HashMap<String, Option<Rc<str>>>>,
     findings: Vec<String>,
     graded: usize,
+    /// `crate::abi` read for the owned-value rule, once it is asked for (None inside: no file).
+    rule: RefCell<Option<Option<Rc<RuleModule>>>>,
 }
 
 /// One door being graded.
@@ -874,6 +1250,47 @@ impl Ext<'_> {
             .borrow_mut()
             .insert(module.to_string(), text.clone());
         Ok(text)
+    }
+
+    fn rule_module(&self) -> Result<Option<Rc<RuleModule>>, String> {
+        if let Some(rule) = self.rule.borrow().as_ref() {
+            return Ok(rule.clone());
+        }
+        let rule = self
+            .module_text(OWNED_VALUE_RULE.0)?
+            .map(|text| Rc::new(RuleModule::new(text)));
+        *self.rule.borrow_mut() = Some(rule.clone());
+        Ok(rule)
+    }
+
+    /// Why the owned-value rule's item `item`, which a door names at `pos`, is refused, or none:
+    /// what it reaches past the rule's modules, of a macro through the arm the door's call matches.
+    fn owned_rule_why(
+        &self,
+        door: &Door,
+        item: &str,
+        pos: usize,
+    ) -> Result<Option<String>, String> {
+        let module = OWNED_VALUE_RULE.0;
+        let Some(rule) = self.rule_module()? else {
+            return Ok(Some(format!(
+                "which the gate cannot hold to the owned-value rule: `crate::{module}` has no file \
+                 it can find"
+            )));
+        };
+        let Some(reached) = rule.reach(item, macro_call(door.code, pos, item)) else {
+            return Ok(Some(format!(
+                "which `crate::{module}` declares nowhere the gate can read, so the gate cannot \
+                 hold it to the owned-value rule"
+            )));
+        };
+        Ok(reached.into_iter().next().map(|(reached, through)| {
+            format!(
+                "whose owned-value rule reaches `crate::{reached}` through `{through}`, state of the \
+                 core the rule holds none of (it names `crate::{{{}}}` only)",
+                OWNED_VALUE_REACH.join(", ")
+            )
+        }))
     }
 
     fn refuse(&mut self, door: &Door, pos: usize, text: &str, why: &str) {
@@ -930,6 +1347,13 @@ impl Ext<'_> {
                     sorted.join(", ")
                 ));
             }
+            return Ok((None, None));
+        }
+        if module == OWNED_VALUE_RULE.0
+            && !glob
+            && rest.len() == 1
+            && OWNED_VALUE_RULE.1.contains(&rest[0].as_str())
+        {
             return Ok((None, None));
         }
         if module == EXTENSION_INTERFACE {
@@ -1012,6 +1436,12 @@ impl Ext<'_> {
             self.judge_crate(&segs, glob)?
         } else {
             (judge_external(&segs).map(str::to_string), None)
+        };
+        let why = match why {
+            None if root == "crate" && names_owned_rule(&segs) => {
+                self.owned_rule_why(door, &segs[2], pos)?
+            }
+            why => why,
         };
         if let Some(why) = why {
             self.refuse(door, pos, shown, &why);
@@ -1152,6 +1582,7 @@ fn grade_extension(
         texts: RefCell::new(HashMap::new()),
         findings,
         graded: 0,
+        rule: RefCell::new(None),
     };
     for (_, rel, code) in &codes {
         let mut door = Door {
@@ -1800,6 +2231,45 @@ const EXT_CORE: [(&str, &str); 9] = [
             "    };\n",
             "}\n",
             "handle!(z_owned_bytes_t);\n",
+            "pub(crate) struct TypeFacts {\n",
+            "    size: u16,\n",
+            "}\n",
+            "impl TypeFacts {\n",
+            "    pub(crate) const fn of(size: usize) -> Self {\n",
+            "        Self { size: size as u16 }\n",
+            "    }\n",
+            "    pub(crate) const fn of_entity(size: usize) -> Self {\n",
+            "        let _ = crate::session::session_handle;\n",
+            "        Self::of(size)\n",
+            "    }\n",
+            "}\n",
+            "pub(crate) unsafe fn obj_drop(obj: *mut u8, facts: TypeFacts) {\n",
+            "    let _ = obj_retire(obj, facts);\n",
+            "}\n",
+            "pub(crate) unsafe fn obj_retire(obj: *mut u8, facts: TypeFacts) -> crate::result::ZResult {\n",
+            "    crate::result::Z_OK\n",
+            "}\n",
+            "macro_rules! owned_row {\n",
+            "    (drop $Owned:ty, $door:path) => {\n",
+            "        const _: () = { let _ = $crate::owned_rows::Door::Drop; };\n",
+            "    };\n",
+            "}\n",
+            "macro_rules! impl_type_facts {\n",
+            "    ($Owned:ty, entity) => {\n",
+            "        impl $Owned {\n",
+            "            pub(crate) const fn facts() -> $crate::abi::TypeFacts {\n",
+            "                $crate::abi::TypeFacts::of_entity(::core::mem::size_of::<$Owned>())\n",
+            "            }\n",
+            "        }\n",
+            "    };\n",
+            "    ($Owned:ty, $drop:expr) => {\n",
+            "        impl $Owned {\n",
+            "            pub(crate) const fn facts() -> $crate::abi::TypeFacts {\n",
+            "                $crate::abi::TypeFacts::of(::core::mem::size_of::<$Owned>())\n",
+            "            }\n",
+            "        }\n",
+            "    };\n",
+            "}\n",
         ),
     ),
     (
@@ -1886,6 +2356,13 @@ fn own(o: &Own) -> u8 {
     o.handle
 }
 
+unsafe fn drop_own(o: *mut u8) {
+    crate::abi::owned_row!(drop Own, drop_own);
+    crate::abi::obj_drop(o, <Own>::facts());
+}
+
+crate::abi::impl_type_facts!(Own, None);
+
 fn id() -> z_id_t {
     let text = "crate::session::session_handle(s)";
     let facts = zext_session_facts_t { closed: 0 };
@@ -1967,6 +2444,10 @@ type ExtRow = (
 fn extension_rows() -> Vec<ExtRow> {
     let session_names_a_door = format!("{}use crate::e2e_sender::thing;\n", EXT_CORE[1].1);
     let interface_names_a_door = format!("{}// read by crate::e2e\n", EXT_CORE[6].1);
+    let facts_hold_state = EXT_CORE[0].1.replace(
+        "    size: u16,",
+        "    size: crate::session::z_loaned_session_t,",
+    );
     let doors = || EXT_DOORS.to_vec();
     let refused = |name, door, needle| -> ExtRow { (name, door, vec![], doors(), true, needle) };
     vec![
@@ -1997,6 +2478,29 @@ fn extension_rows() -> Vec<ExtRow> {
             "a stateful item beside the boundary helpers",
             "use crate::ffi::InCallback;\n",
             "boundary helpers",
+        ),
+        refused(
+            "a body of the owned-value rule's module that is not the rule",
+            "use crate::abi::obj_retire;\n",
+            "`pub(crate)` to the core",
+        ),
+        refused(
+            "the arm of the owned-value rule that reaches state of the core",
+            "crate::abi::impl_type_facts!(Other, entity);\n",
+            "reaches `crate::session` through `of_entity`",
+        ),
+        refused(
+            "a macro of the owned-value rule named whole, every arm of it read",
+            "use crate::abi::impl_type_facts;\n",
+            "reaches `crate::session` through `of_entity`",
+        ),
+        (
+            "an owned-value rule whose facts hold state of the core",
+            "",
+            vec![("abi.rs", Some(facts_hold_state))],
+            doors(),
+            true,
+            "reaches `crate::session` through `TypeFacts`",
         ),
         refused(
             "a name of the sized reader that is no helper",
@@ -2348,7 +2852,7 @@ mod tests {
     fn layer_direction_gate_extension_rows_hold() {
         let mut report = Report::default();
         assert_eq!(extension_selftest(&mut report), 0, "{}", report.stderr);
-        assert_eq!(report.stdout.lines().count(), 34 + 2 + 2 + 1);
+        assert_eq!(report.stdout.lines().count(), 38 + 2 + 2 + 1);
     }
 
     #[test]

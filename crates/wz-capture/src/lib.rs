@@ -128,6 +128,8 @@ mod e2e_plane;
 #[cfg(feature = "dissect")]
 pub use e2e_plane::{E2eJudgements, E2eMemory, E2eTable};
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod e2e_memory_tests;
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod e2e_selection_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod e2e_selector_tests;
@@ -529,6 +531,9 @@ pub mod payload_decode;
 // [`payload::formats`] where the trait, the map and the dialect are. A caller
 // reads one module.
 mod payload_described;
+// The declared field names of the map in [`payload::formats`], indexed by the key
+// they are declared under.
+mod payload_names;
 // The facts a row's field tree holds that the row also says: a transport
 // header, a declared id, the unnamed extensions and a body's timestamp.
 // Gated on `dissect` because it reads a walked tree.
@@ -612,6 +617,9 @@ mod proto_range_tests;
 // Ungated like the rest of this crate: a writer of text over the schema
 // reader of `wz-app-frame`, with no capture and no codec in it.
 pub mod proto_schema;
+pub mod proto_schema_json;
+#[cfg(test)]
+mod proto_schema_many_tests;
 #[cfg(test)]
 mod proto_schema_tests;
 // Open-debt item 811 — the tracked capture of a publish that sets the three

@@ -138,7 +138,7 @@ fn arrived<T>(
 }
 
 /// A subscriber on `key` of `session`, and how many samples it has heard.
-fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
+pub(super) fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     session
@@ -177,7 +177,7 @@ pub(super) fn world_client(sim: &Sim, endpoint: &str, last: u8, id: u8) -> Hande
 
 /// A connection the test holds from the host `10.0.0.{last}` to the port `endpoint` names, which
 /// never speaks.
-fn raw_dial(endpoint: &str, last: u8) -> SimStream {
+pub(super) fn raw_dial(endpoint: &str, last: u8) -> SimStream {
     let at: SocketAddr = endpoint
         .trim_start_matches("tcp/")
         .parse()
@@ -433,8 +433,7 @@ fn refusing(
 /// past its header, the protocol's version, the byte of its zid's length and its role, the zid,
 /// and, where the header's S flag is set, the resolutions and the batch size. `None` for a stream
 /// that holds no such InitAck, or a cookie whose length takes more than one byte.
-#[cfg(feature = "link-admission")]
-fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
+pub(super) fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
     let unit = stream.get(2..)?;
     let header = *unit.first()?;
     let zid = usize::from(unit.get(2)? >> 4).saturating_add(1);
@@ -450,7 +449,7 @@ fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
 
 /// Read what `stream` holds into `into`: whether the other end has closed it, the end of the
 /// stream read past every byte before it. A stream still open reads nothing more.
-fn read_to_end(stream: &SimStream, into: &mut Vec<u8>) -> bool {
+pub(super) fn read_to_end(stream: &SimStream, into: &mut Vec<u8>) -> bool {
     let mut buf = [0u8; 256];
     loop {
         match stream.try_read(&mut buf) {
@@ -1716,10 +1715,9 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
 /// (`Session::put_on_faces`): a droppable put that finds one face's place held by another
-/// sender is dropped on that face alone, under the pico profile the tests' sessions open with, as
-/// pico's put drops it when its try of that peer's transmit lock finds it held, and the other face
-/// is sent it once; its caller is answered as sent, as pico's put fails only where it wrote the
-/// message to no peer, so a caller that sends again on a failure hands that face no second copy.
+/// sender is dropped on that face alone, the listener opened under
+/// `held-publish-drop = held-faces`, and the other face is sent it once; its caller is answered as
+/// sent, so a caller that sends again on a failure hands that face no second copy.
 /// With the place free, a blocking put takes the session once too and reaches each face once. The
 /// place is held by the test's own thread, as a send holds it, and the put is made inside that hold
 /// barred from a wait on a face (`NoFaceWait`), so a leg that waited for the held place panics
@@ -1733,6 +1731,7 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 ))]
 #[test]
 fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() {
+    use wz_session_core::policy::HeldPublishDrop;
     use wz_session_core::session_init_params::HeldDrop;
 
     assert_eq!(
@@ -1742,7 +1741,7 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     );
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::HeldFaces);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -1802,12 +1801,16 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     });
 }
 
-/// A listener opened under `held-publish-drop = every-face`, with room for two faces, handed to
-/// the world.
-#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole))]
-fn every_face_listener(sim: &Sim) -> (HandedSession, String) {
-    use wz_session_core::policy::HeldPublishDrop;
-
+/// A listener opened under `held-publish-drop = drop`, with room for two faces, handed to the
+/// world.
+#[cfg(all(
+    feature = "push",
+    all(debug_assertions, feature = "std", wz_face_places)
+))]
+fn two_face_listener_dropping(
+    sim: &Sim,
+    drop: wz_session_core::policy::HeldPublishDrop,
+) -> (HandedSession, String) {
     let (engine, endpoint) = world_listener_under(
         sim,
         SESSION_HOST,
@@ -1815,8 +1818,8 @@ fn every_face_listener(sim: &Sim) -> (HandedSession, String) {
         |config| {
             let mut policy = crate::engine::resolve_policy(config);
             policy
-                .select_held_publish_drop(HeldPublishDrop::EveryFace)
-                .expect("the build's domain holds both values");
+                .select_held_publish_drop(drop)
+                .expect("the test build's domain holds every value");
             policy
         },
     );
@@ -1838,9 +1841,11 @@ fn every_face_listener(sim: &Sim) -> (HandedSession, String) {
 ))]
 #[test]
 fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
+    use wz_session_core::policy::HeldPublishDrop;
+
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = every_face_listener(&sim);
+        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -1899,9 +1904,11 @@ fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
 ))]
 #[test]
 fn under_every_face_a_put_takes_the_first_faces_place_once() {
+    use wz_session_core::policy::HeldPublishDrop;
+
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = every_face_listener(&sim);
+        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace);
         let mut heard = Vec::new();
         // What a put takes of the faces' places, and the chains it reads.
         let cost = |congestion| {
@@ -1966,10 +1973,11 @@ fn under_every_face_a_put_takes_the_first_faces_place_once() {
 #[test]
 fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
     use std::sync::mpsc::channel;
+    use wz_session_core::policy::HeldPublishDrop;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = every_face_listener(&sim);
+        let (listener, endpoint) = two_face_listener_dropping(&sim, HeldPublishDrop::EveryFace);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -2036,7 +2044,7 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
 
 /// A droppable put of a listener with two clients that states an admission retry, made while
 /// another sender holds one face's send place, is offered to the other face, which takes it, and
-/// dropped on the held face alone, under the pico profile the tests' sessions open with; its
+/// dropped on the held face alone, the listener opened under `held-publish-drop = held-faces`; its
 /// caller is answered as sent, as a put without the retry is
 /// (`a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone`), since the
 /// face that took it would be handed a second copy by a caller told of a failure. Turned red by a
@@ -2053,7 +2061,7 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
 #[cfg(feature = "push")]
 fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
     use wz_session_core::admission_retry::AdmissionRetry;
-    use wz_session_core::policy::PublisherAdmissionRetry;
+    use wz_session_core::policy::{HeldPublishDrop, PublisherAdmissionRetry};
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -2063,6 +2071,9 @@ fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
             |config| config.max_faces = 2,
             |config| {
                 let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+                    .expect("the test build's domain holds every value");
                 policy
                     .select_publisher_admission_retry(PublisherAdmissionRetry::On)
                     .expect("the test build's domain holds every value");
@@ -4091,7 +4102,9 @@ fn a_put_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
                 Some((LinkOutcome::Sent, vec![])),
                 Some((LinkOutcome::Sent, vec![])),
             ),
-            "CONTROL: seed {seed:#x}: both links up"
+            "CONTROL: seed {seed:#x}: both links up, the put {answered:?}, {} faces up: {:?}",
+            listener.faces_up(),
+            whole.entries()
         );
         sim.end_stream_at(cut);
         for put_of in ["ended within its call", "refused at the closed gate"] {
