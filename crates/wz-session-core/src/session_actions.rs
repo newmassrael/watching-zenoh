@@ -6105,6 +6105,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // each inlined the encode and the hand-over whole.
     #[inline(never)]
     fn hand_close(&self, reason: u8, message: crate::transport_tx::Unframed) {
+        // Closed before the Close is handed over and not once the link goes: between the two the
+        // link drains, and a message sent then would leave behind the Close, to a peer that let
+        // the link go as it read it. An aggregate's sends go over the links that stand.
+        self.link.tx.transport_available.close();
         #[cfg(not(feature = "tx-lend-only"))]
         {
             let bytes = encode_close(reason, self.close_scope_is_session());
@@ -10057,7 +10061,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Everything the OpenAck its step awaits does to the initiator: the session takes the
     /// acceptor's `initial_sn`, its lease and its bound. The mirror of [`Self::admit_open_syn`],
     /// and applied only once the machine's step has taken the message
-    /// (`drive::judge_handshake_step`), since a replay after `Established` applied as it is read
+    /// ([`crate::link_step`]), since a replay after `Established` applied as it is read
     /// resets the RX SN baseline. The initiator's caps come off the InitAck and are held, so its
     /// seed has nothing to wait for but admission.
     ///
@@ -10142,19 +10146,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         facts: &crate::inbound::ControlFacts<'_>,
         receipt: X,
     ) {
-        // Under `handshake-stray-message = ignore` an Init or Open that reaches an established
-        // session belongs to an establishment that is over: it records no handshake fact and is
-        // no sign of the peer's life, so it neither overwrites what the session negotiated nor
-        // keeps a silent peer's lease alive. The dispatch drops it after this.
-        #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
-        if facts.handshake_message().is_some()
-            && crate::handshake_stray::established_drops_silently(
-                self.params.policy.handshake_stray_message(),
-            )
-            && self.is_established()
-        {
-            return;
-        }
         match facts {
             // An Init's facts are the admission's (`Self::admit_init`), recorded once the session's
             // step has taken the message, so an Init the step drops takes nothing.
