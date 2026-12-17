@@ -1329,7 +1329,7 @@ impl BoxedLinkDriver for StreamWriteDriver {
         // The stream is already connected; open is a no-op on this shape.
     }
 
-    fn close_blocking(&self) {
+    fn close(&self, _: wz_session_core::link::CloseWait) {
         // The writer task exits when every sender clone drops (after the
         // owning scope releases the Arc). Explicit per-frame shutdown from the
         // FSM's release_link would race in-flight enqueues; letting the
@@ -1829,7 +1829,7 @@ mod tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
         }
 
         let params = || {
@@ -1860,7 +1860,7 @@ mod tests {
                 self.inner.send_prioritized(bytes, r, p)
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
             fn tx_slot_acquire(&self, want: usize, p: Priority) -> Option<TxSlotGrant> {
                 self.inner.tx_slot_acquire(want, p)
             }
@@ -1941,7 +1941,7 @@ mod tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
         }
         // Which door each frame came through, over the real driver.
         struct Doors {
@@ -1965,7 +1965,7 @@ mod tests {
                 self.inner.send_prioritized(bytes, r, p)
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
             fn tx_slot_acquire(&self, want: usize, p: Priority) -> Option<TxSlotGrant> {
                 self.lends.fetch_add(1, Ordering::SeqCst);
                 self.inner.tx_slot_acquire(want, p)
@@ -2217,7 +2217,7 @@ mod tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: wz_session_core::link::CloseWait) {}
         }
         let params = || {
             let mut p = wz_runtime_tokio_test_support::fixture_session_init_params();

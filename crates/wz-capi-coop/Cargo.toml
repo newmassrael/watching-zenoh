@@ -97,6 +97,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "keyexpr-dollar-star",
     "keyexpr-includes",
 ] }
+# The late commits of a block whose tables commit their rows as they first reach them
+# (`commit-rows`).
+wz-heap = { path = "../wz-heap", default-features = false }
 # `single-context` comes with `std` and `host-sys` below: on a host the engine reaches each
 # session's runtime only under the session's lock, so the runtime's critical sections take no lock
 # and no `critical-section` implementation is linked (wz-runtime-coop's src/cs.rs); an MCU image
@@ -1487,6 +1490,21 @@ key-wire-forms = [
 # before the first message that names a key by it, and a token's declaration, a get and an
 # Interest name their keys whole there. Without it a session opened with `on-use` is refused.
 keyexpr-declare-on-use = ["key-wire-forms", "wz-session-core/keyexpr-declare-on-use"]
+# The `south-on-interest` value of `key-declaration-demand`: a link to a node the session stands
+# north of keeps its peer's Interests in key expressions (`RecordActions::note_peer_key_interest`)
+# and is told a key expression as `on-use` tells one, once such an Interest matches it.
+keyexpr-declare-on-interest = [
+    "keyexpr-declare-on-use",
+    "wz-session-core/keyexpr-declare-on-interest",
+    "wz-session-core/carries-keyexpr-declare-on-interest",
+]
+# The `lose-link` value of `declaration-sync-timeout`: the lease's judgement of each link the
+# engine drives ends one whose peer's first declaration sync outlasts its time, which the session
+# core carries; a link it dialled is dialled again as `redial_ms` says.
+declaration-sync-lose-link = [
+    "wz-session-core/declaration-sync-lose-link",
+    "wz-session-core/carries-declaration-sync-lose-link",
+]
 # The key ids every node of a deployment shares (`Session::open_with_key_ids`): the session holds
 # the dictionary it is opened with, every link of it reads an id only the dictionary names, and a
 # key goes on the wire as the session's key-wire form says. Without it a form that needs the
@@ -1802,7 +1820,7 @@ memory-rows = []
 # it adds a row (`wz_session_core::late_commit`). It needs a memory that reserves addresses apart from
 # pages (`ArenaMemory::reserve_late`, `HostPages`); every other memory's block is committed whole as
 # it is given, and a session whose tables take their memory on use reserves none of them.
-commit-rows = ["wz-session-core/commit-rows", "wz-host-sync/commit-rows"]
+commit-rows = ["wz-session-core/commit-rows", "wz-host-sync/commit-rows", "wz-heap/commit-rows"]
 # A session's links take their buffers of the heap as zenoh's pipeline shapes a link's, whatever the
 # tables' policy (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
 # each priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`

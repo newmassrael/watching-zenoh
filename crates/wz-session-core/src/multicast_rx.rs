@@ -623,9 +623,11 @@ where
                         patch: crate::multicast_join::join_patch(&view),
                         now_ms,
                     };
-                    let met = dispatcher
-                        .exclusive(on_event.hold())
-                        .meet_join(heard, &mut *on_evict);
+                    let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
+                        heard,
+                        &mut *on_evict,
+                        || on_event.room_for_member(),
+                    );
                     if let Some(lost) = met.left {
                         on_event.event(IterationEvent::MulticastPeerLost(lost));
                     }
@@ -2726,7 +2728,7 @@ mod batch_walk_tests {
         fn stands(mut d: MulticastDispatcher<4>) -> (WhatAmI, bool) {
             let member = d.members().next().expect("the member stands");
             d.sweep(2);
-            let lost = d.walk_to(2_010, |_| {}, |_| {}) != 0;
+            let lost = d.sweep_with(2_010, |_| {}, |_| {}) != 0;
             (member.whatami, lost)
         }
         let as_admitted = (WhatAmI::Peer, false);

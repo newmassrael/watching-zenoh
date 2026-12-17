@@ -522,14 +522,14 @@ pub use engine::TaskAttributesRefused;
 /// What a session's transport is, which the doors a program steps answer by.
 pub use engine::TransportHeld;
 pub use engine::{
-    AfterStart, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive,
-    CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,
-    HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead, Life,
-    LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry,
-    OpenUntil, PaceRule, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
-    SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionRegion,
-    SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
-    SessionUsrPwd, StartRefused, StepReport,
+    AfterStart, BatchStepped, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks,
+    CoopConfig, CoopDrive, CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold,
+    GossipAsk, HeldWriteFilter, InitialFinal, InterestTimeout, KeyWireFormRefused, LeaseBesideRead,
+    Life, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence,
+    OpenRetry, OpenUntil, PaceRule, Reconnect, Refusal, ScoutAnswerAsk, Session,
+    SessionCompression, SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey,
+    SessionRegion, SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy,
+    SessionTransport, SessionUsrPwd, StartRefused, StepReport,
 };
 /// A close that keeps its session closing until it is done, under one deadline.
 #[cfg(feature = "held-close")]

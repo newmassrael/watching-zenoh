@@ -759,7 +759,7 @@ mod driver_slot_tests {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     static PLACE: DriverSlot<Probe> = DriverSlot::new();

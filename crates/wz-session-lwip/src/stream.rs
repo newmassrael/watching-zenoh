@@ -77,6 +77,7 @@ where
     L: Deref<Target = LwipLink> + Clone,
 {
     type Error = TcpError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     // This end is the address the stack routes to the peer from, on the port it picked.
     fn ends(&self) -> StreamEnds<'_> {
@@ -1019,7 +1020,10 @@ mod tests {
 
         let mut acceptor = stack.acceptor(LwipTcpListen::new(link, &SLOT_LISTENER));
         let client = stack.bind(Locator::tcp(router)).expect("a tcp/ link");
-        assert!(matches!(client, LinkBody::Stream(_)) && client.batch_length_prefixed());
+        assert!(
+            matches!(&client, LinkBody::Flow(flow) if !flow.is_datagram())
+                && client.batch_length_prefixed()
+        );
         let mut server = None;
         for _ in 0..4_000 {
             if let Some(driver) = acceptor.accept().expect("the listener is sound") {

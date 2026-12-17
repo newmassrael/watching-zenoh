@@ -13,6 +13,8 @@
 //! callers wanting those cases call the plain builder so the wire
 //! shape stays minimal-baseline).
 
+use crate::policy::ConsolidationNumbering;
+
 /// R121j-1a — explicit consolidation mode for the Query body. Mirrors
 /// zenoh-pico's `z_consolidation_mode_t` enum
 /// (vendor/zenoh-pico/include/zenoh-pico/api/constants.h:184-188) for
@@ -39,10 +41,66 @@ pub enum ConsolidationMode {
     Latest,
 }
 
+/// Each consolidation mode a Query names, with the byte `auto-at-zero` writes for it and the byte
+/// `none-at-zero` writes for it: the one table of both numberings. zenoh numbers `Auto` 0 and the
+/// three modes 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs` @ `ConsolidationMode::Latest => 3,`);
+/// zenoh-pico writes its API enum as it is (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+/// `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`), `NONE` 0 to `LATEST` 2
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Z_CONSOLIDATION_MODE_LATEST = 2,`).
+/// Neither writes the field for a mode left to the default: zenoh's `Auto` and pico's `AUTO`,
+/// which pico's get resolves before it writes (`ConsolidationMode::resolve_auto_on`).
+const CONSOLIDATION_BYTES: [(ConsolidationMode, u8, u8); 3] = [
+    (ConsolidationMode::None, 1, 0),
+    (ConsolidationMode::Monotonic, 2, 1),
+    (ConsolidationMode::Latest, 3, 2),
+];
+
+impl ConsolidationNumbering {
+    /// The byte a Query's consolidation field carries for `mode` in this numbering's column of
+    /// the table of both numberings (`CONSOLIDATION_BYTES`).
+    pub const fn byte(self, mode: ConsolidationMode) -> u8 {
+        let mut rest: &[(ConsolidationMode, u8, u8)] = &CONSOLIDATION_BYTES;
+        while let [(named, auto_at_zero, none_at_zero), tail @ ..] = rest {
+            if *named as u8 == mode as u8 {
+                return match self {
+                    Self::AutoAtZero => *auto_at_zero,
+                    Self::NoneAtZero => *none_at_zero,
+                };
+            }
+            rest = tail;
+        }
+        // Every mode has its row: the table names each of them.
+        0
+    }
+
+    /// The mode a consolidation field of `byte` names in this numbering, read off the same table
+    /// as [`Self::byte`]. `None` for a byte the numbering names no mode by: zenoh's `Auto` (0)
+    /// and every value past the table, which zenoh's decoder reads as `Auto`
+    /// (`commons/zenoh-codec/src/zenoh/query.rs` @ `_ => ConsolidationMode::Auto,`), and in
+    /// zenoh-pico's a value past `LATEST`, which its decoder keeps as a mode no consolidation
+    /// branch names (`vendor/zenoh-pico/src/session/query.c` @
+    /// `if ((pen_qry->_consolidation == Z_CONSOLIDATION_MODE_LATEST) ||`). The argument is the whole
+    /// z64 the field carries.
+    pub const fn mode_of(self, byte: u64) -> Option<ConsolidationMode> {
+        let mut rest: &[(ConsolidationMode, u8, u8)] = &CONSOLIDATION_BYTES;
+        while let [(named, auto_at_zero, none_at_zero), tail @ ..] = rest {
+            let written = match self {
+                Self::AutoAtZero => *auto_at_zero,
+                Self::NoneAtZero => *none_at_zero,
+            };
+            if written as u64 == byte {
+                return Some(*named);
+            }
+            rest = tail;
+        }
+        None
+    }
+}
+
 impl ConsolidationMode {
-    /// Wire byte value, in ZENOH'S numbering, `None => 1, Monotonic => 2, Latest => 3`: zenoh's
-    /// column of the one table both numberings are read from
-    /// ([`crate::wire_dialect::WireDialect::consolidation_byte`]). `Auto` has no variant here
+    /// Wire byte value, in ZENOH'S numbering, `None => 1, Monotonic => 2, Latest => 3`: the
+    /// `auto-at-zero` column of the one table both numberings are read from
+    /// ([`ConsolidationNumbering::byte`]). `Auto` has no variant here
     /// (see [`Self::resolve_auto`]), so slot 0 is reachable only by ELIDING the field, which is
     /// what an unset Q_C flag means to both upstreams' decoders.
     ///
@@ -51,15 +109,15 @@ impl ConsolidationMode {
     /// zenoh-pico writes its API enum as it is, `NONE` 0 to `LATEST` 2
     /// (`vendor/zenoh-pico/src/protocol/codec/message.c` @
     /// `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`). A session writes the
-    /// column of the dialect its ABI states: the Rust and zenoh-c presets zenoh's, the pico
-    /// preset pico's, so each is byte-equal to its original (`docs/upstream-parity.md`
-    /// section 7).
+    /// column its `consolidation-numbering` policy states (`crate::policy::QueryForm`), each
+    /// preset its original's, so each is byte-equal to it (`docs/upstream-parity.md` section 7);
+    /// this is the codec's own numbering, which a builder handed no form writes.
     ///
     /// The field itself is a z64 (`commons/zenoh-codec/src/zenoh/query.rs` @
     /// `let v: u64 = match x {`), and the codecs carry it as a `u64`; every value this returns is
     /// below 0x80, so its z64 is this one byte.
     pub const fn wire_byte(self) -> u8 {
-        crate::wire_dialect::WireDialect::Zenoh.consolidation_byte(self)
+        ConsolidationNumbering::AutoAtZero.byte(self)
     }
 
     /// The inverse of [`wire_byte`](Self::wire_byte), mirroring zenoh's decoder
@@ -73,7 +131,7 @@ impl ConsolidationMode {
     /// that rejected a byte the reference implementation accepts would drop
     /// sessions the reference keeps.
     pub const fn from_wire_byte(byte: u64) -> Option<Self> {
-        crate::wire_dialect::WireDialect::Zenoh.consolidation_of(byte)
+        ConsolidationNumbering::AutoAtZero.mode_of(byte)
     }
 
     /// The mode a consolidation byte NAMES, as a word: zenoh's
@@ -254,6 +312,30 @@ impl QueryTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each numbering writes each mode in its own column and reads its own bytes back to the
+    /// mode, and names no mode by a byte its column does not hold. The CONTROL is `auto-at-zero`,
+    /// the enum's own byte. Turned red by a column moved, a `none-at-zero` byte read in the other
+    /// numbering, or a byte outside a column read as a mode.
+    #[test]
+    fn each_numbering_reads_back_the_consolidation_byte_it_writes() {
+        use ConsolidationNumbering::{AutoAtZero, NoneAtZero};
+        for (mode, auto_at_zero, none_at_zero) in [
+            (ConsolidationMode::None, 1u8, 0u8),
+            (ConsolidationMode::Monotonic, 2, 1),
+            (ConsolidationMode::Latest, 3, 2),
+        ] {
+            assert_eq!(mode.wire_byte(), auto_at_zero, "CONTROL: the enum's byte");
+            assert_eq!(AutoAtZero.byte(mode), auto_at_zero);
+            assert_eq!(NoneAtZero.byte(mode), none_at_zero);
+            assert_eq!(AutoAtZero.mode_of(u64::from(auto_at_zero)), Some(mode));
+            assert_eq!(NoneAtZero.mode_of(u64::from(none_at_zero)), Some(mode));
+        }
+        assert_eq!(AutoAtZero.mode_of(0), None, "zenoh's Auto");
+        assert_eq!(AutoAtZero.mode_of(4), None, "past zenoh's Latest");
+        assert_eq!(NoneAtZero.mode_of(3), None, "past pico's LATEST");
+        assert_eq!(NoneAtZero.mode_of(0x80), None, "a z64 of two bytes");
+    }
 
     /// R311y837 — wire byte mapping invariant for `ConsolidationMode`, on
     /// ZENOH's numbering. The three values are anchored to what a stock zenohd

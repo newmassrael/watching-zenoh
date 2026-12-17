@@ -461,9 +461,13 @@ ACCEPT = r"accept_loop::(accept_any|accept_loop_|AcceptEvent|SpawnedFaces|next_s
 RESPONDER = r"scouting_responder|ScoutingResponder"
 SCOUTING = r"scouting_glue|scouting_fanout|ScoutFanOut"
 GOSSIP = r"gossip_plane|GossipPlane"
-# The tokio engine's datagram pipeline and writer, and the cooperative engine's datagram link
-# (`udp_link::DatagramFlow`, `UdpDriver` until 0cd23d17df named it as the flow of a link's body).
-UDP = r"udp_pipeline|udp_writer|udp_link::DatagramFlow"
+# The tokio engine's datagram pipeline and writer, and the cooperative engine's datagram link: the
+# link's flow over a datagram socket, its peer (`stream_link::datagram`) and the methods of the one
+# flow that only a datagram socket's link runs (`DatagramFlow` until the two flows were one).
+UDP = (r"udp_pipeline|udp_writer|stream_link::datagram::"
+       r"|^<wz_runtime_coop::stream_link::StreamFlow\b.*>::(?:with_peer_in|with_peer|admit"
+       r"|send_datagram(?:_frame)?|serve_datagram\w*|receive_lent"
+       r"|wait_for_datagram|next_admitted)\b")
 CLOCK = r"uhlc|NodeClock"
 # The declaration's table of limits names every limit whatever the build has (`limit_binding`'s
 # `held_at` and `select_at` for `MaxAdvancedPublishers`, `SessionLimits::max_advanced_publishers`,
@@ -842,6 +846,12 @@ class Case:
     # library another lane builds from a profile reads the list where that lane does and holds no
     # copy of it.
     features_from: str | None = None
+    # Features a case that reads a profile (`features_from`) turns on over the profile's, and
+    # features of the profile's it turns off: the profile's library with one capability more, or
+    # on another arm, which no profile of its own is registered for. Each turned off must be the
+    # profile's (`feature_list` refuses one that is not), so the arm the case names is the one built.
+    features_over: tuple[str, ...] = ()
+    features_off: tuple[str, ...] = ()
     # What the ceiling holds the case to (docs/upstream-parity.md D9 rule 10): WIN for zenoh-pico's
     # own bundle like for like; a growth-only ratchet for a library that carries work zenoh-pico has
     # no switch of.
@@ -1656,6 +1666,26 @@ CASES: tuple[Case, ...] = (
               "needs) with the features of the library pico_windows_package.py --size-features "
               "builds first, so the two lanes build one feature set, each on its own platform. No "
               "budget and no ceiling row until the first reading: --measure prints both"),
+    # The twin above with the `south-on-interest` value of `key-declaration-demand` carried
+    # (`keyexpr-declare-on-interest`), on zenoh-pico's single-threaded arm: what a link to a node the
+    # session stands north of costs when it keeps its peer's Interests in key expressions and is told
+    # a key expression only as they ask, zenoh's contract (deploy/wz-config.toml,
+    # `key-declaration-demand`). zenoh-pico has no switch of it, so the row only refuses growth.
+    Case("pico-api-coop-nostd-key-interest", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+         forbid=(THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
+                 STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
+                 REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE,
+                 PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
+         require=(UDP, SINGLE_THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN,
+                  TRANSFER, PICO_ADV_ARMS),
+         **release_form(capi_library_build.WINDOWS_IMAGE),
+         features_from=pico_windows_package.LIKE_PROFILE,
+         features_over=("single-thread", "keyexpr-declare-on-interest"),
+         features_off=("multi-thread",),
+         ceiling_target=TARGET_RATCHET,
+         note="pico-api-coop-nostd's form and features, on the single-threaded arm, with "
+              "keyexpr-declare-on-interest. No budget and no ceiling row until the first "
+              "reading: --measure prints both"),
     # 2026-11-03 -- `pico-peer` 2,946,185 on hosted run 41481900203, 185 over its budget of
     # 2,946,000, which the 2026-11-02 move of the coop cases had not reached; moved to that reading
     # plus 3,500, to the hundred. The growth is the day's, as the coop cases' was (the SCE pin
@@ -3157,10 +3187,23 @@ def feature_list(case: Case | StatementCase) -> str | None:
     the declaration's in the place of `PICO_BASE` (`pico_base`), or those of the profile it reads
     them from (`Case.features_from`, `profile_features`)."""
     if isinstance(case, Case) and case.features_from is not None:
-        return profile_features(case.features_from)
+        return over_profile(profile_features(case.features_from), case)
     if case.features is None:
         return None
     return ",".join(pico_base() if f == PICO_BASE else f for f in case.features.split(","))
+
+
+def over_profile(listed: str, case: Case) -> str:
+    """`listed`, a profile's features as a comma list, with the case's `features_off` taken out and
+    its `features_over` the list does not hold put after them. Raises `wz_config.PresetError` for a
+    feature to turn off that the list does not hold: the case would build both arms."""
+    have = [f for f in listed.split(",") if f]
+    missing = [f for f in case.features_off if f not in have]
+    if missing:
+        raise wz_config.PresetError(f"case {case.id}: profile {case.features_from} turns on no "
+                                    f"{', '.join(missing)} to turn off")
+    kept = [f for f in have if f not in case.features_off]
+    return ",".join(kept + [f for f in case.features_over if f not in kept])
 
 
 def case_features(case: Case | StatementCase) -> set[str]:
@@ -4824,7 +4867,8 @@ def cmd_selftest() -> int:
         (SCOUTING, "wz_runtime_tokio::scouting_glue::drive"),
         (GOSSIP, "<wz_runtime_tokio::gossip_plane::GossipPlane>::run"),
         (UDP, "wz_runtime_tokio::udp_pipeline::wire_udp_socket"),
-        (UDP, "<wz_runtime_coop::udp_link::DatagramFlow<P, C>>::with_peer_in"),
+        (UDP, "<wz_runtime_coop::stream_link::StreamFlow<P, C>>::with_peer_in"),
+        (UDP, "<wz_runtime_coop::stream_link::datagram::DatagramPeer>::new"),
         (CLOCK, "<uhlc::HLC>::new_timestamp"),
         (ADVANCED, "wz_runtime_tokio::advanced_publisher::put"),
         (ZENOH_ADV_ARMS, "wz_ext_pubsub::advanced_subscriber::plans::parse_zenoh_adv_key"),
@@ -5075,6 +5119,28 @@ def cmd_selftest() -> int:
     expect("only a pico case reads its features from a profile, and it states none of its own",
            all(c.package == "wz-capi-pico" and c.features is None
                for c in CASES if c.features_from is not None))
+    over = Case("t", "p", "l", None, 1, features_from="x", features_over=("c", "a"),
+                features_off=("b",))
+    refused = False
+    try:
+        over_profile("a,z", over)
+    except wz_config.PresetError:
+        refused = True
+    expect("a case over a profile turns its own features on after the profile's and the ones it "
+           "turns off out of them, and refuses to turn off one the profile does not turn on",
+           over_profile("a,b,z", over) == "a,z,c" and refused
+           and over_profile("a,b", Case("t", "p", "l", None, 1, features_from="x")) == "a,b")
+    expect("only a case that reads a profile turns features on over it or off of it",
+           all(c.features_from is not None for c in CASES if c.features_over or c.features_off))
+    key_interest = by_id["pico-api-coop-nostd-key-interest"]
+    expect("the case of the key declarations a node is asked for is the twin on the "
+           "single-threaded arm with the capability, built in the twin's form",
+           key_interest.features_from == twin.features_from
+           and key_interest.features_over == ("single-thread", "keyexpr-declare-on-interest")
+           and key_interest.features_off == ("multi-thread",)
+           and (key_interest.package, key_interest.lib, key_interest.cargo_configs,
+                key_interest.image) == (twin.package, twin.lib, twin.cargo_configs, twin.image)
+           and key_interest.ceiling_target == TARGET_RATCHET)
     expect("a case of its own features is built with them, one of the crate's default with none",
            feature_list(Case("t", "p", "l", "a,b", 1)) == "a,b"
            and feature_list(Case("t", "p", "l", None, 1)) is None
@@ -5390,9 +5456,11 @@ def cmd_selftest() -> int:
            ))
            and row_findings("t", {**held, "budget": 1}, TARGET_RATCHET) != []
            and row_findings("t", {**ratchet, "budget": 1}, TARGET_WIN) != [])
-    expect("pico-peer-all carries every extension and is held to a growth-only ratchet, the other "
-           "cases of this gate to WIN, the crate's default among them",
-           all(target == (TARGET_RATCHET if case_id == "pico-peer-all" else TARGET_WIN)
+    ratcheted = {"pico-peer-all", "pico-api-coop-nostd-key-interest"}
+    expect("pico-peer-all carries every extension and the twin with the key Interests of zenoh's "
+           "contract carries a capability zenoh-pico has no switch of, so both are held to a "
+           "growth-only ratchet, the other cases of this gate to WIN, the crate's default among them",
+           all(target == (TARGET_RATCHET if case_id in ratcheted else TARGET_WIN)
                for case_id, target in ceiling_cases().items()
                if case_id in {c.id for c in CASES}))
     # A ratio is read only from two libraries that hold no build path.

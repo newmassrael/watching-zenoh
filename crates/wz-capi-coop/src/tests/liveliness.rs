@@ -708,9 +708,14 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
 
         router.send(Command::Close);
         drop(router);
-        sim.reads_until(&engine, "the router's token to go with its link", || {
-            *heard.lock().unwrap() == [put("demo/theirs"), delete("demo/theirs")]
-        });
+        // The client's lost link writes its own Close and stands closing until its timeout before
+        // the router's tokens go, so the clock moves on as the session is stepped.
+        sim.steps_with_time(
+            &engine,
+            10,
+            "the router's token to go with its link",
+            || *heard.lock().unwrap() == [put("demo/theirs"), delete("demo/theirs")],
+        );
 
         let router = sim.stand_in(CatchAll::None);
         sim.steps_with_time(
@@ -797,6 +802,78 @@ fn a_new_link_is_asked_again_for_a_liveliness_subscriber_as_the_dialect_says() {
                 router.seen(|s| s.interests),
                 asked,
                 "{dialect:?} as {whatami:?}: the Interests the new link was sent"
+            );
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A liveliness subscriber's Interest ends over the links whose peer was asked it alone: a link that
+/// came up after the subscriber was declared, where the dialect asks a new link nothing, is told
+/// neither the Interest nor its end. zenoh-pico sends the end to every peer, a preset defect fixed
+/// here: the peer never held the Interest, and zenoh's drops the end. The CONTROL is a subscriber
+/// declared over the new link, whose end it hears in every case. Turned red by an end told past
+/// the link's asks (`Replay::asked` in `replay.rs`), or one held back where the link was asked.
+#[test]
+fn a_liveliness_subscribers_end_goes_where_it_was_asked_alone_a_preset_defect_fixed() {
+    each_seed(|seed| {
+        use wz_capi_port::PeerLists;
+        use wz_session_core::wire_dialect::WireDialect;
+        use wz_session_core::WhatAmI;
+        let cases = [
+            (WireDialect::Zenoh, WhatAmI::Peer, true),
+            (WireDialect::Pico, WhatAmI::Peer, false),
+            (WireDialect::Pico, WhatAmI::Client, true),
+        ];
+        for (dialect, whatami, asked) in cases {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(
+                CoopConfig {
+                    whatami,
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    open_timeout_ms: 300,
+                    ..sim.config()
+                }
+                .spoken_in(dialect),
+            );
+            let (before, _) = subscribe(&engine, "demo/**", false);
+            let before_id = on_wire(&engine, before);
+            sim.reads_until(
+                &engine,
+                "the first router to hear the subscriber's Interest",
+                || router.seen(|s| s.interests == 1),
+            );
+            router.send(Command::Close);
+            drop(router);
+            sim.reads_until(&engine, "the link to be lost", || {
+                engine.peer_identities().is_empty()
+            });
+            let router = sim.stand_in(CatchAll::None);
+            sim.steps_with_time(&engine, 10, "the new link to come up", || {
+                !engine.peer_identities().is_empty()
+            });
+            let (after, _) = subscribe(&engine, "demo/after/**", false);
+            let after_id = on_wire(&engine, after);
+            // An Interest and its end each carry the subscriber's id.
+            let sent =
+                |id: u64| router.seen(|s| s.interest_ids.iter().filter(|&&of| of == id).count());
+            sim.steps_with_time(&engine, 10, "the new router to hear its Interests", || {
+                sent(after_id) == 1 && sent(before_id) == usize::from(asked)
+            });
+            engine.undeclare_entity(before);
+            engine.undeclare_entity(after);
+            sim.steps_with_time(
+                &engine,
+                10,
+                "CONTROL: the new router to hear the later subscriber's end",
+                || sent(after_id) == 2,
+            );
+            sim.rest(&engine);
+            assert_eq!(
+                sent(before_id),
+                if asked { 2 } else { 0 },
+                "{dialect:?} as {whatami:?}: the earlier subscriber's Interest and end over the new link"
             );
             SessionDrive::close(&*engine);
         }

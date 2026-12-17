@@ -117,7 +117,7 @@ impl BoxedLinkDriver for Feed {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 fn params() -> SessionInitParams {
@@ -161,8 +161,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(opened) = owned_link(whole) else {
         return;
     };
-    let Ok((key, link)) = owned_actions::<Clock, Feed, Shared, _>(opened, params(), clock.clone())
-    else {
+    let Ok((key, link)) = owned_actions::<Clock, Feed, Shared, _>(opened, params(), clock) else {
         return;
     };
     let config = SessionDriveConfig {
@@ -173,8 +172,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(entropy) = wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0)) else {
         return;
     };
-    let Some(mut pump) = OwnedPump::try_new(runtime.with_driver(), link, entropy, clock, config)
-    else {
+    let Some(mut pump) = OwnedPump::try_new(runtime.with_driver(), link, entropy, config) else {
         return;
     };
     let mut observer = ApplicationLayerObserver::new();

@@ -431,6 +431,13 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    fn waits_for_room(&self, on: WaitOn) -> bool {
+        match (&self.program, on) {
+            (Some(program), WaitOn::AppLink(_)) => program.waits.waits_for_room(on),
+            _ => self.system.waits_for_room(on),
+        }
+    }
+
     type Wake = JoinedWake<V::Wake>;
 
     // The one wake the program's links wake as well, the session's, so a wait that names it parks
@@ -1097,7 +1104,7 @@ mod tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// A link tagged `tag` as a stack opens it: held by its sink, its one owner, read behind the
