@@ -1514,35 +1514,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The face at `at` holds every liveliness subscriber's ask: what a link whose peer is asked
-    /// nothing of them as it comes up is held to hold, as the session's dialect says
-    /// (`WireDialect::asks_each_new_link`), so no writer asks it what it was never to be asked.
-    pub fn tell_asks(&mut self, at: usize) {
-        if !Self::TOLD_KEPT {
-            return;
-        }
-        type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
-        loop {
-            let untold = self.entity_rows().find(|(handle, row)| {
-                let handle = handle.erase();
-                row.callback().kind() == ListenerKind::Tokens
-                    && !<T<F, P> as ToldState<P::Key>>::has(
-                        &self
-                            .told
-                            .told(ToldTable::Entities, handle.place(), handle.generation()),
-                        at,
-                    )
-            });
-            let Some((handle, _)) = untold else {
-                return;
-            };
-            let handle = handle.erase();
-            let (place, generation) = (handle.place(), handle.generation());
-            let held = self.told.tell(ToldTable::Entities, place, generation, at);
-            self.hold_told_slot(ToldTable::Entities, place, generation, held);
-        }
-    }
-
     /// The row `row` names went: where it was told to a face, its slot, which it kept, holds its
     /// retraction, under `id`, owed to those faces from here on, and counts under `quota`, the
     /// row's bound, until it is let go of. Called as the row goes, before anything else changes

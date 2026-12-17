@@ -424,7 +424,8 @@ enum Command {
     /// held when the link came up.
     #[cfg(any(
         feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+        feature = "declarations-synced-event",
+        feature = "declaration-sync-lose-link"
     ))]
     FinishInitial,
     /// Spend the next number of the reliable channel and send nothing on it: the next reliable
@@ -1305,7 +1306,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             link,
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(entropy)
                 .expect("the heap has room"),
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::spec_defaults(),
                 role: node.role,
@@ -2013,7 +2013,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(any(
                 feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
+                feature = "declarations-synced-event",
+                feature = "declaration-sync-lose-link"
             ))]
             Command::FinishInitial => {
                 use wz_session_core::response_sink::DeclareReplySink;
@@ -5558,6 +5559,7 @@ struct WatchedUdp(host::UdpSocket);
 #[cfg(all(feature = "push", feature = "threads"))]
 impl DatagramSocket for WatchedUdp {
     type Error = host::NetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     type Net = ();
 
@@ -6359,6 +6361,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PlacedCallbacks {
 
 impl wz_capi_port::EngineCallbacks for PlacedCallbacks {
     type Places = TwoPlaces;
+    type FaceListeners = ();
 }
 
 /// A session of the engine over the callbacks `Abi`, opened to `router` by its config's rows.
@@ -6519,6 +6522,7 @@ impl wz_session_core::callbacks::AbiCallbacks for OrderedCallbacks {
 #[cfg(feature = "connectivity")]
 impl wz_capi_port::EngineCallbacks for OrderedCallbacks {
     type Places = OrderedPlaces;
+    type FaceListeners = ();
 }
 
 /// The ABI's places go after every watcher of the session's faces, each copy of its sink let go
@@ -7295,7 +7299,6 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
                         batch_size: 2_048,
                         is_qos: false,
                         compression: false,
-                        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
                     },
                     is_shm: false,
                     declarations: GroupDeclarations::Entities,
@@ -7344,7 +7347,6 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
                 batch_size: 2_048,
                 is_qos: false,
                 compression: false,
-                join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
@@ -7813,6 +7815,13 @@ mod decl_watch;
 // A session whose links declare a key expression only on its first use (`on-use`).
 #[cfg(feature = "keyexpr-declare-on-use")]
 mod declare_on_use;
+// A session whose links to a node it stands north of are told a key expression as the node asks.
+#[cfg(all(
+    feature = "keyexpr-declare-on-interest",
+    feature = "listen",
+    feature = "interest-answer"
+))]
+mod declare_on_interest;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
@@ -8212,6 +8221,14 @@ mod gap_after_sync;
 // The pacing of a UDP link's fragments (`datagram-fragment-pacing`) on the simulated network.
 #[cfg(all(feature = "fragment-pacing", feature = "push"))]
 mod fragment_pacing;
+// A peer that never ends its initial declarations under each value of
+// `declaration-sync-timeout`, over a link the session accepted and one it dialled.
+#[cfg(all(
+    feature = "declaration-sync-lose-link",
+    feature = "listen",
+    feature = "push"
+))]
+mod sync_timeout;
 // A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
 // The driver polls the host's descriptors itself (`poll(2)`), as a POSIX program's executor does.
 #[cfg(all(

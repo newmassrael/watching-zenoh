@@ -51,10 +51,11 @@
 //! and the selftest arm of `wz_config.py` assert the same digest of the same fixture, so the two
 //! writers of this form cannot drift apart unseen.
 //!
-//! The fixture holds the form; `statement_vectors.json` holds the reading. It lists builds over the
+//! The fixture holds the form; the statement vectors hold the reading. They list builds over the
 //! declaration's whole domain: each capability and layout switch alone, each limit off its
 //! default, each policy value, and seeded random mixes. Each comes with the digest `wz_config.py`
-//! states for it (`--emit statement-vectors`, held by `--check`). The test reproduces each through
+//! states for it. The test runs `wz_config.py --emit statement-vectors` on the tree it tests, so
+//! the vectors are never a copy that could lag the declaration, and reproduces each through
 //! [`of_build`], from the same features and environment a build script would see.
 
 use std::env;
@@ -593,91 +594,6 @@ mod tests {
         assert_eq!(router.engine, "coop");
     }
 
-    /// Every build `wz_config.py --emit statement-vectors` states has, read the way a build script
-    /// reads it, the digest the statement gives it. The test also requires that every name a
-    /// vector states is one `of_build` asked for. A name nobody reads would let a vector state
-    /// nothing and pass.
-    #[test]
-    fn every_statement_vector_has_the_digest_wz_config_states_for_it() {
-        use std::cell::RefCell;
-
-        let doc: serde_json::Value =
-            serde_json::from_str(include_str!("../statement_vectors.json"))
-                .expect("statement_vectors.json is JSON");
-        let vectors = doc["vectors"].as_array().expect("the file lists vectors");
-        assert!(!vectors.is_empty(), "the file lists no vector");
-        let mut wrong = Vec::new();
-        for v in vectors {
-            let case = v["case"].as_str().expect("a vector names its case");
-            let abi = ["core", "pico", "c"]
-                .into_iter()
-                .find(|abi| v["abi"] == *abi)
-                .unwrap_or_else(|| panic!("{case}: an ABI the declaration does not name"));
-            let features: Vec<&str> = v["features"]
-                .as_array()
-                .expect("a vector lists its features")
-                .iter()
-                .map(|f| f.as_str().expect("a feature is a word"))
-                .collect();
-            let env = v["env"]
-                .as_object()
-                .expect("a vector states its environment");
-            // A build the declaration refuses has no statement: reading it refuses too.
-            if v["refused"].as_bool() == Some(true) {
-                let read = std::panic::catch_unwind(|| {
-                    of_build(
-                        abi,
-                        |id| features.contains(&id),
-                        |name| {
-                            env.get(name)
-                                .map(|value| value.as_str().expect("a value is text").to_owned())
-                        },
-                    )
-                    .digest()
-                });
-                if read.is_ok() {
-                    wrong.push(format!(
-                        "{abi} {case}: stated, where wz_config.py refuses it"
-                    ));
-                }
-                continue;
-            }
-            let asked = RefCell::new(Vec::new());
-            let statement = of_build(
-                abi,
-                |id| features.contains(&id),
-                |name| {
-                    asked.borrow_mut().push(name.to_owned());
-                    env.get(name)
-                        .map(|value| value.as_str().expect("a value is text").to_owned())
-                },
-            );
-            let unread: Vec<&String> = env
-                .keys()
-                .filter(|name| !asked.borrow().contains(*name))
-                .collect();
-            assert!(
-                unread.is_empty(),
-                "{abi} {case}: the build script reads no {unread:?}"
-            );
-            let want = v["digest"].as_str().expect("a vector has a digest");
-            if statement.digest() != want {
-                wrong.push(format!(
-                    "{abi} {case}: {} where wz_config.py states {want}; read as {}",
-                    statement.digest(),
-                    statement.canonical_json()
-                ));
-            }
-        }
-        assert!(
-            wrong.is_empty(),
-            "{} of {} vectors differ:\n{}",
-            wrong.len(),
-            vectors.len(),
-            wrong.join("\n")
-        );
-    }
-
     #[test]
     fn the_zenoh_c_abi_states_its_layout_arm_and_the_pico_abi_has_none() {
         let c = of_build("c", |_| false, |_| None);
@@ -1046,6 +962,127 @@ mod tests {
         assert_eq!(
             feature_env("multicast-transport"),
             "CARGO_FEATURE_MULTICAST_TRANSPORT"
+        );
+    }
+}
+
+/// The statement vectors against the generator that states them. Its subject is the agreement of
+/// the two writers of one digest: `wz_config.py`, run on the tree under test as a process of its
+/// own, and [`of_build`]. A copy of the vectors kept in the tree would be a generated file every
+/// change of the declaration moves (docs/design/generated-output-at-build.md).
+#[cfg(test)]
+mod generator_agreement {
+    use super::*;
+
+    /// The statement vectors as `wz_config.py --emit statement-vectors` prints them for the
+    /// declaration of the tree under test. Python reads the declaration with the ABI crates' roots
+    /// (their `rides_on_any` cfgs), so those are this test's reads too.
+    fn stated_vectors() -> serde_json::Value {
+        use wz_codegen_build::{data, data_dir};
+
+        let generator = data("scripts/lib/wz_config.py");
+        let _imports = data_dir("scripts/lib");
+        let _declaration = data("deploy/wz-config.toml");
+        let _abi_roots = [
+            data("crates/wz-capi-core/src/lib.rs"),
+            data("crates/wz-capi-pico/src/lib.rs"),
+            data("crates/wz-capi-c/src/lib.rs"),
+        ];
+        let printed = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&generator)
+            .args(["--emit", "statement-vectors"])
+            .output()
+            .expect("python3 runs");
+        assert!(
+            printed.status.success(),
+            "wz_config.py --emit statement-vectors ended {}: {}",
+            printed.status,
+            String::from_utf8_lossy(&printed.stderr)
+        );
+        serde_json::from_slice(&printed.stdout).expect("the printed vectors are JSON")
+    }
+
+    /// Every build `wz_config.py --emit statement-vectors` states has, read the way a build script
+    /// reads it, the digest the statement gives it. The test also requires that every name a
+    /// vector states is one `of_build` asked for. A name nobody reads would let a vector state
+    /// nothing and pass.
+    #[test]
+    fn every_statement_vector_has_the_digest_wz_config_states_for_it() {
+        use std::cell::RefCell;
+
+        let doc = stated_vectors();
+        let vectors = doc["vectors"].as_array().expect("the output lists vectors");
+        assert!(!vectors.is_empty(), "the output lists no vector");
+        let mut wrong = Vec::new();
+        for v in vectors {
+            let case = v["case"].as_str().expect("a vector names its case");
+            let abi = ["core", "pico", "c"]
+                .into_iter()
+                .find(|abi| v["abi"] == *abi)
+                .unwrap_or_else(|| panic!("{case}: an ABI the declaration does not name"));
+            let features: Vec<&str> = v["features"]
+                .as_array()
+                .expect("a vector lists its features")
+                .iter()
+                .map(|f| f.as_str().expect("a feature is a word"))
+                .collect();
+            let env = v["env"]
+                .as_object()
+                .expect("a vector states its environment");
+            // A build the declaration refuses has no statement: reading it refuses too.
+            if v["refused"].as_bool() == Some(true) {
+                let read = std::panic::catch_unwind(|| {
+                    of_build(
+                        abi,
+                        |id| features.contains(&id),
+                        |name| {
+                            env.get(name)
+                                .map(|value| value.as_str().expect("a value is text").to_owned())
+                        },
+                    )
+                    .digest()
+                });
+                if read.is_ok() {
+                    wrong.push(format!(
+                        "{abi} {case}: stated, where wz_config.py refuses it"
+                    ));
+                }
+                continue;
+            }
+            let asked = RefCell::new(Vec::new());
+            let statement = of_build(
+                abi,
+                |id| features.contains(&id),
+                |name| {
+                    asked.borrow_mut().push(name.to_owned());
+                    env.get(name)
+                        .map(|value| value.as_str().expect("a value is text").to_owned())
+                },
+            );
+            let unread: Vec<&String> = env
+                .keys()
+                .filter(|name| !asked.borrow().contains(*name))
+                .collect();
+            assert!(
+                unread.is_empty(),
+                "{abi} {case}: the build script reads no {unread:?}"
+            );
+            let want = v["digest"].as_str().expect("a vector has a digest");
+            if statement.digest() != want {
+                wrong.push(format!(
+                    "{abi} {case}: {} where wz_config.py states {want}; read as {}",
+                    statement.digest(),
+                    statement.canonical_json()
+                ));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of {} vectors differ:\n{}",
+            wrong.len(),
+            vectors.len(),
+            wrong.join("\n")
         );
     }
 }

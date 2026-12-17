@@ -270,7 +270,8 @@ fn a_session_opens_over_ws_between_slot_nodes_and_costs_the_heap_nothing() {
         .with(|accepted| accepted.borrow_mut().take())
         .expect("the acceptor answered the dial's request");
     assert!(
-        matches!(driver, LinkBody::Stream(_)) && !driver.batch_length_prefixed(),
+        matches!(&driver, LinkBody::Flow(flow) if !flow.is_datagram())
+            && !driver.batch_length_prefixed(),
         "the accepted link is a WebSocket's"
     );
     SERVER.with(|server| {
@@ -382,7 +383,10 @@ fn a_full_handshake_table_leaves_the_next_connection_queued_on_the_port() {
             }
         }
         let answered = answered.expect("the acceptor answered the request");
-        assert!(matches!(answered, LinkBody::Stream(_)) && !answered.batch_length_prefixed());
+        assert!(
+            matches!(&answered, LinkBody::Flow(flow) if !flow.is_datagram())
+                && !answered.batch_length_prefixed()
+        );
         assert_eq!(
             QUEUE_LISTENER.waiting(),
             1,

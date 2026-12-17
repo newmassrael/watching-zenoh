@@ -767,6 +767,20 @@ impl QosLevel {
         false,
     );
 
+    /// The QoS a query is asked at when its asker states none: data priority, not express, and
+    /// [`CongestionControl::DEFAULT_REQUEST`](crate::qos::CongestionControl::DEFAULT_REQUEST).
+    /// zenoh's is `QoSType::REQUEST` (`commons/zenoh-protocol/src/network/mod.rs` @
+    /// `Self::new(Priority::DEFAULT, CongestionControl::DEFAULT_REQUEST, false);`); zenoh-pico's
+    /// `z_get_options_default` writes `Z_PRIORITY_DEFAULT` and no express beside it
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `options->priority = Z_PRIORITY_DEFAULT;`). A put's
+    /// default drops ([`Self::DEFAULT`]), which is why a default query carries the QoS extension
+    /// where a default put does not.
+    pub const REQUEST: QosLevel = Self::from_parts(
+        crate::qos::Priority::DEFAULT,
+        crate::qos::CongestionControl::DEFAULT_REQUEST,
+        false,
+    );
+
     /// R311y226 — decode the priority sub-field (low 3 bits) into the
     /// typed [`crate::qos::Priority`]. The unpack twin of
     /// [`Self::from_parts`]; mirrors zenoh-pico `_z_n_qos_get_priority`
@@ -1271,6 +1285,34 @@ mod tests {
     use super::*;
     use alloc::vec;
     use alloc::vec::Vec;
+
+    /// A query asked with no QoS stated blocks, at data priority and not express, so its Request
+    /// carries the QoS extension. The CONTROL is the wire's default QoS, a put's, which drops.
+    /// Turned red by a request default that drops, or one that is the wire's default and so
+    /// leaves the extension off.
+    #[test]
+    fn a_query_asked_with_no_qos_stated_blocks() {
+        assert_eq!(
+            QosLevel::DEFAULT.congestion(),
+            crate::qos::CongestionControl::Drop,
+            "CONTROL: the wire's default drops"
+        );
+        assert_eq!(
+            QosLevel::REQUEST.congestion(),
+            crate::qos::CongestionControl::DEFAULT_REQUEST
+        );
+        assert_eq!(
+            crate::qos::CongestionControl::DEFAULT_REQUEST,
+            crate::qos::CongestionControl::Block
+        );
+        assert_eq!(QosLevel::REQUEST.priority(), crate::qos::Priority::Data);
+        assert!(!QosLevel::REQUEST.is_express());
+        assert_ne!(
+            QosLevel::REQUEST,
+            QosLevel::DEFAULT,
+            "the Request carries it"
+        );
+    }
 
     /// A kept encoding reads as the one it was made from: no schema, an empty one and one that
     /// fills the room each come back as they went in, the packed word with them.

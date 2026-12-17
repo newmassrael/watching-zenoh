@@ -563,6 +563,7 @@ mod place {
 
     impl StreamSocket for WidestPlatformStream {
         type Error = ();
+        type Carried = wz_runtime_coop::erased_socket::Present;
 
         fn ends(&self) -> StreamEnds<'_> {
             let (_, [local, peer], _) = self.0;
@@ -728,6 +729,7 @@ mod over_memory {
 
     impl StreamSocket for End {
         type Error = Stalled;
+        type Carried = wz_runtime_coop::erased_socket::Present;
 
         const WRITES_NOW: bool = true;
 

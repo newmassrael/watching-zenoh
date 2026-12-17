@@ -339,6 +339,8 @@ struct CountingLink {
     closed: AtomicUsize,
     /// How many of those closes waited for the peer's end.
     lingered: AtomicUsize,
+    /// How many times the session told the link its peer is gone.
+    peers_gone: AtomicUsize,
     /// How many writes the session handed the link.
     written: AtomicUsize,
     /// How many times the session asked the link to leave its frames to its writer.
@@ -386,13 +388,16 @@ impl BoxedLinkDriver for CountingLink {
         self.opened.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn close_blocking(&self) {
+    fn close(&self, wait: crate::link::CloseWait) {
         self.closed.fetch_add(1, Ordering::SeqCst);
+        match wait {
+            crate::link::CloseWait::Room => 0,
+            crate::link::CloseWait::PeerEnd => self.lingered.fetch_add(1, Ordering::SeqCst),
+        };
     }
 
-    fn close_lingering(&self) {
-        self.lingered.fetch_add(1, Ordering::SeqCst);
-        self.close_blocking();
+    fn peer_gone(&self) {
+        self.peers_gone.fetch_add(1, Ordering::SeqCst);
     }
 
     fn tx_writer_only(&self) {
@@ -1246,7 +1251,7 @@ impl BoxedLinkDriver for BoundLink {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: crate::link::CloseWait) {}
 
     fn link_rx_capacity(&self) -> usize {
         self.rx.load(Ordering::SeqCst)
@@ -1275,7 +1280,7 @@ impl BoxedLinkDriver for TcpLink {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: crate::link::CloseWait) {}
 
     fn tcp_connection(&self) -> Option<crate::session_init_params::TcpConnection> {
         self.0
@@ -1362,7 +1367,7 @@ impl BoxedLinkDriver for NarrowLink {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: crate::link::CloseWait) {}
 
     fn link_rx_capacity(&self) -> usize {
         256
@@ -1495,7 +1500,7 @@ impl BoxedLinkDriver for AcceptingLink {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: crate::link::CloseWait) {}
 
     fn link_ends(&self) -> Option<crate::link::LinkEnds<'_>> {
         self.bound.load(Ordering::SeqCst).then(|| {
@@ -1920,6 +1925,42 @@ fn only_a_link_ended_alone_waits_for_its_peers_end() {
             ),
             (1, lingered),
             "beside {beside}"
+        );
+    }
+}
+
+/// A link whose peer went quiet past its lease is told so where the lease ends, once, before the
+/// close beside the session's other links that follows, which then waits for no room; its end is
+/// told as the lease's. A link ended beside them for another cause is told nothing of its peer (the
+/// CONTROL). Turned red by a lease's end that does not tell the link
+/// (`SessionLinkActions::lease_lost`), or by a close that lingers.
+#[test]
+fn a_link_its_lease_lost_is_told_its_peer_is_gone() {
+    for lease in [true, false] {
+        let (actions, link) = bundle();
+        actions.enter_established();
+        if lease {
+            actions.lease_lost();
+        } else {
+            actions.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedByPeer,
+                0,
+            ));
+        }
+        actions.end_link_beside_others(crate::close_reason::CloseReason::Generic);
+        assert_eq!(
+            (
+                link.closed.load(Ordering::SeqCst),
+                link.peers_gone.load(Ordering::SeqCst),
+                link.lingered.load(Ordering::SeqCst)
+            ),
+            (1, usize::from(lease), 0),
+            "lease {lease}"
+        );
+        assert_eq!(
+            actions.end_cause().kind == crate::link::LinkCauseKind::Timeout,
+            lease,
+            "lease {lease}: the end told as the lease's"
         );
     }
 }
@@ -3953,7 +3994,7 @@ mod lent_handshake {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             self.asked.lock().expect("the asks").push(want);
@@ -4294,7 +4335,7 @@ mod lent_frame_refusal {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn wait_for_room_for(
             &self,
@@ -4893,7 +4934,7 @@ mod heap_past_the_budget {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     #[test]
@@ -5009,7 +5050,7 @@ mod chain_cut_without_a_stop_fragment {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn wait_for_room_for(
             &self,
@@ -5578,7 +5619,7 @@ mod lent_control_order {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             if self.lent.swap(true, Ordering::SeqCst) {
@@ -5720,7 +5761,7 @@ mod lent_control_order {
 /// A batch a send place keeps because its link could not begin it is offered to the link once more
 /// as the link closes, ahead of the link's Close, as upstream's transmit task drains its pipeline
 /// and writes every batch left before its link closes. Turned red by a link closed with the batch
-/// still kept (the offer before `close_blocking` in `carry_link_intents` taken out), which sends
+/// still kept (the offer before the close in `carry_link_intents` taken out), which sends
 /// the Close alone.
 #[cfg(all(
     wz_link_keeps,
@@ -5769,7 +5810,7 @@ mod kept_at_close {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {
+        fn close(&self, _: crate::link::CloseWait) {
             self.write_last();
         }
 
@@ -5943,7 +5984,7 @@ mod lent_window {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             if self.lent.swap(true, Ordering::SeqCst) {
@@ -6202,7 +6243,7 @@ mod heap_window {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             if self.lent.swap(true, Ordering::SeqCst) {
@@ -6815,7 +6856,9 @@ mod counted_gets {
         });
         let owned = counted_as(StatMessage::Query, space, |actions| {
             prepare(actions);
-            let request = parts.owned_request().expect("the owned request");
+            let request = parts
+                .owned_request(actions.query_form())
+                .expect("the owned request");
             assert_eq!(actions.dispatch_request(request, true), Ok(()), "{parts:?}");
         });
         [lent, owned]
@@ -9212,7 +9255,7 @@ mod link_stamps {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn reports_wire_writes(&self) -> bool {
             true
@@ -10832,7 +10875,7 @@ mod group_tx_tests {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     /// The limits of a group of 1,024-byte frames in the 28-bit ring, with no QoS.
@@ -10872,12 +10915,11 @@ mod group_tx_tests {
             compression: true,
             tx_queue: waits(),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
         };
-        let limits = GroupTxLimits::of_group(&params);
+        let limits = GroupTxLimits::of_group(&params, u16::MAX);
         assert_eq!(
             limits.frame_budget, 511,
             "the batch less the compression header"
@@ -11202,7 +11244,7 @@ mod group_tx_tests {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     /// A message that may not be dropped, sent at once on a link whose queue is full, asks for
@@ -11407,7 +11449,7 @@ mod group_tx_tests {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     /// The group of [`limits`] under the queue profile `held_drop`, over a link that has room.
@@ -11654,7 +11696,7 @@ mod offered_push {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     /// Offer a best-effort put on `demo/offer` to the link of `actions`, made established.
@@ -11785,7 +11827,7 @@ mod room_ask {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn wait_for_room_for(
             &self,
@@ -12691,6 +12733,172 @@ mod room_ask {
             "CONTROL: the retraction was owed, and the link had room for it"
         );
     }
+
+    /// A declaration the reconnect replay sends again is written from its parts, as the live one
+    /// is: byte for byte the owned declaration of its kind, a complete queryable complete. An
+    /// entry that names the zero keyexpr id is refused and sends nothing. Turned red by a replay
+    /// arm that writes another kind, drops the completeness, or sends the zero id.
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    #[test]
+    fn a_replayed_declaration_is_written_from_its_parts() {
+        use crate::declare_build::{
+            build_declare_kexpr, build_declare_queryable, build_declare_subscriber,
+            build_declare_token, set_declare_queryable_info,
+        };
+        use crate::reconnect::{CachedDeclaration, ReplayDeclarationsError};
+        use crate::send_declare_error::SendDeclareError;
+        use crate::transport_profile::owned::DeclareOwned;
+
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        let form = actions.declare_form();
+        let bytes = |declare: DeclareOwned| {
+            declare
+                .try_as_borrowed()
+                .expect("a declaration carries its few extensions")
+                .encode_to_vec()
+        };
+        let mut complete = build_declare_queryable(form, 4, 5, Some("q")).expect("a queryable");
+        set_declare_queryable_info(
+            &mut complete,
+            crate::queryable_info::QueryableInfo::local(true),
+        )
+        .expect("its info");
+        let cases = [
+            (
+                CachedDeclaration::Keyexpr {
+                    mapping_id: 5,
+                    suffix: "home".into(),
+                },
+                bytes(build_declare_kexpr(form, 5, "home").expect("a keyexpr")),
+            ),
+            (
+                CachedDeclaration::Subscriber {
+                    subscriber_id: 3,
+                    mapping_id: 5,
+                    suffix: Some("s".into()),
+                },
+                bytes(build_declare_subscriber(form, 3, 5, Some("s")).expect("a subscriber")),
+            ),
+            (
+                CachedDeclaration::Queryable {
+                    queryable_id: 4,
+                    mapping_id: 5,
+                    suffix: Some("q".into()),
+                    complete: true,
+                },
+                bytes(complete),
+            ),
+            (
+                CachedDeclaration::Token {
+                    token_id: 6,
+                    mapping_id: 0,
+                    suffix: Some("home/t".into()),
+                },
+                bytes(build_declare_token(form, 6, 0, Some("home/t")).expect("a token")),
+            ),
+        ];
+        for (index, (entry, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(actions.replay_one_entry(entry), Ok(()), "{index}");
+            let sent = link.sent();
+            assert_eq!(sent.len(), index + 1, "{index}: one frame");
+            assert!(
+                sent[index]
+                    .windows(expected.len())
+                    .any(|at| at == expected.as_slice()),
+                "{index}: the owned declaration's bytes"
+            );
+        }
+        assert_eq!(
+            actions.replay_one_entry(CachedDeclaration::Keyexpr {
+                mapping_id: 0,
+                suffix: "home".into(),
+            }),
+            Err(ReplayDeclarationsError::Declare(
+                SendDeclareError::ReservedMappingIdZero
+            ))
+        );
+        assert_eq!(link.sent().len(), 4, "CONTROL: the zero id sends nothing");
+    }
+
+    /// An answer to an interest is asked of the gate of replies by the facts of its parts, its arm
+    /// and its literal key (none for the final), and leaves, written from them, only when the gate
+    /// admits it: the owned answer's bytes. Turned red by an answer judged as another arm or key,
+    /// or written when the gate refuses it.
+    #[cfg(all(feature = "reply-egress-gate", feature = "declare-subscriber"))]
+    #[test]
+    fn an_answer_is_judged_by_the_facts_of_its_parts() {
+        use crate::judged::{DeclareArm, JudgedFacts, JudgedKey, JudgedKind};
+        use crate::response_sink::DeclareReplySink;
+
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let admits = Arc::new(AtomicBool::new(false));
+        let (noted, open) = (Arc::clone(&asked), Arc::clone(&admits));
+        let gate: crate::session_actions::ReplyEgressGate =
+            alloc::boxed::Box::new(move |facts: &JudgedFacts<'_>| {
+                let named = facts.key()
+                    == Some(JudgedKey::Wire {
+                        id: 0,
+                        suffix: Some("home/a"),
+                        senders: true,
+                    });
+                noted
+                    .lock()
+                    .expect("the asks")
+                    .push((facts.kind(), named, facts.key().is_none()));
+                open.load(Ordering::SeqCst)
+            });
+        actions.set_egress_reply_gate(Some(gate));
+        let answer = || DeclareReplySink::send_declare_subscriber_reply(&*actions, 7, "home/a", 42);
+        assert_eq!(answer(), Ok(()));
+        assert_eq!(
+            DeclareReplySink::send_declare_final_reply(&*actions, 42),
+            Ok(())
+        );
+        assert!(
+            link.sent().is_empty(),
+            "a refused answer is consumed unsent"
+        );
+        let declared = |arm| JudgedKind::Declare {
+            arm,
+            undeclare: false,
+        };
+        assert_eq!(
+            *asked.lock().expect("the asks"),
+            [
+                (declared(DeclareArm::Subscriber), true, false),
+                (declared(DeclareArm::Final), false, true)
+            ]
+        );
+        admits.store(true, Ordering::SeqCst);
+        assert_eq!(answer(), Ok(()));
+        let expected = crate::declare_build::build_declare_subscriber_reply_with_id(
+            actions.declare_form(),
+            42,
+            7,
+            "home/a",
+        )
+        .expect("an answer")
+        .try_as_borrowed()
+        .expect("an answer carries its few extensions")
+        .encode_to_vec();
+        let sent = link.sent();
+        assert_eq!(sent.len(), 1, "the admitted answer");
+        assert!(
+            sent[0]
+                .windows(expected.len())
+                .any(|at| at == expected.as_slice()),
+            "written as the owned answer"
+        );
+    }
 }
 
 /// A link's own transport messages leave by its own door (`TxRoute::send_unframed`), each on
@@ -12754,7 +12962,7 @@ mod unframed_door {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     #[test]
@@ -13178,12 +13386,15 @@ mod namespace_egress {
 /// `liveliness-interest-keyexprs` = `ask` and for the tokens alone under `omit`, the session's
 /// value read where the Interest is written, from its parts under `tx-lend-only` and from the
 /// owned message otherwise: the two frames differ in the `K` bit of the body header and nowhere
-/// else. Turned red by a send that asks `K` whatever the session's value.
+/// else. The subscriber's carries the QoS extension under `liveliness-interest-qos` = `carry`
+/// alone, the get's under neither, which is the CONTROL. Turned red by a send that asks `K` or
+/// writes the extension whatever the session's value.
 #[cfg(feature = "declare-interest")]
 #[test]
-fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() {
+fn a_liveliness_interest_is_written_as_the_sessions_policies_say() {
     use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
-    use crate::policy::LivelinessInterestKeyexprs;
+    use crate::policy::{LivelinessInterestKeyexprs, LivelinessInterestQos, SessionPolicy};
+    use crate::policy_binding::PolicyValue;
     use crate::qos::Priority;
     use std::sync::Mutex;
 
@@ -13202,7 +13413,7 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             // Wide enough for either Interest, whatever the session asks.
@@ -13234,13 +13445,10 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
         fn tx_slot_abort(&self, _slot: TxSlot) {}
     }
 
-    let frames_for = |value: LivelinessInterestKeyexprs| {
+    let frames_under = |select: &dyn Fn(&mut SessionPolicy)| {
         let link = Arc::new(KeptFrames::default());
         let mut params = params();
-        params
-            .policy
-            .select_liveliness_interest_keyexprs(value)
-            .expect("the policy's domain holds every value");
+        select(&mut params.policy);
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
         let actions =
             SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
@@ -13255,8 +13463,15 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
             Ok(())
         );
         let frames = link.sent.lock().expect("the sends").clone();
-        assert_eq!(frames.len(), 2, "{value:?}: one frame each");
+        assert_eq!(frames.len(), 2, "one frame each");
         frames
+    };
+    let frames_for = |value: LivelinessInterestKeyexprs| {
+        frames_under(&|policy: &mut SessionPolicy| {
+            policy
+                .select_liveliness_interest_keyexprs(value)
+                .expect("the policy's domain holds every value");
+        })
     };
     let asked = frames_for(LivelinessInterestKeyexprs::Ask);
     let omitted = frames_for(LivelinessInterestKeyexprs::Omit);
@@ -13273,6 +13488,26 @@ fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() 
             [(0x79, 0x78)],
             "K | T | R | N | M under ask, K clear under omit"
         );
+    }
+    // The QoS extension's literal entry: id 0x01 as a z64, the declare QoS.
+    const QOS_EXT: [u8; 2] = [0x21, 0x08];
+    let pico = frames_under(&|policy: &mut SessionPolicy| {
+        policy
+            .select_liveliness_interest_qos(LivelinessInterestQos::Omit)
+            .expect("zenoh-pico's value is in every build");
+    });
+    for frame in &pico {
+        assert!(!frame.ends_with(&QOS_EXT), "{frame:02x?}");
+    }
+    if LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Carry) {
+        let zenoh = frames_under(&|policy: &mut SessionPolicy| {
+            policy
+                .select_liveliness_interest_qos(LivelinessInterestQos::Carry)
+                .expect("inside the domain");
+        });
+        assert_eq!(zenoh[0], pico[0], "CONTROL: the get");
+        assert!(zenoh[1].ends_with(&QOS_EXT), "{:02x?}", zenoh[1]);
+        assert_eq!(zenoh[1].len(), pico[1].len() + QOS_EXT.len());
     }
 }
 
@@ -13381,7 +13616,7 @@ mod link_place {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         #[cfg(feature = "transport-tx-lend")]
         fn wait_for_room_lent(
@@ -14940,7 +15175,7 @@ mod sent_whole_lend {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn wait_for_room_lent(
             &self,
@@ -15163,7 +15398,7 @@ mod ring_lend {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn wait_for_room_lent(
             &self,
@@ -15661,7 +15896,7 @@ mod retraction_naming {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             Some(TxSlotGrant {

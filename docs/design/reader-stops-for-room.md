@@ -253,7 +253,7 @@ expiry"). No step waits in between: a stopped face is waited on for its room and
 
 Decided by the coordinator, 2026-12-11. The invariant above is a stream's: the cycle needs a room
 that only the peer's read makes. A datagram link's room is made by its own socket, which takes
-each datagram whole and at once (`DatagramFlow::wait_for_room`), whatever the peer reads. So a
+each datagram whole and at once (`StreamFlow::wait_for_room` over a datagram socket), whatever the peer reads. So a
 session whose links are datagrams alone (`arena::PlanShape::streams` false: it dials and listens
 on `udp/` and learns no locator as it runs, or its build carries no stream link) stops its read at
 the first answer it owes, and its room still comes back. It keeps no Request, so it has no store:

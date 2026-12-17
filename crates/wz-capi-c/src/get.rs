@@ -1849,9 +1849,8 @@ mod tests {
         };
         use crate::querier::{z_querier_options_default, z_querier_options_t};
         use wz_session_core::qos::CongestionControl;
-        use wz_session_core::wire_dialect::WireDialect;
 
-        let contract = WireDialect::Zenoh.request_congestion();
+        let contract = CongestionControl::DEFAULT_REQUEST;
         assert_eq!(
             congestion_from_c(z_internal_congestion_control_default_push()),
             CongestionControl::Drop,

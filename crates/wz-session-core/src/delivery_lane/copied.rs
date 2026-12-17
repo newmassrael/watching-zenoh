@@ -367,6 +367,12 @@ impl<X> CopiedLane<X> {
         self.lane.is_stopped()
     }
 
+    /// Whether the lane broke ([`Next::Broken`]): it admits nothing more and hands nothing out,
+    /// so the host ends what feeds it.
+    pub fn is_broken(&self) -> bool {
+        self.lane.is_broken()
+    }
+
     /// A snapshot of the lane.
     pub fn stats(&self) -> CopiedStats {
         CopiedStats {
@@ -1089,5 +1095,42 @@ mod tests {
             assert!(record.routed);
             assert_eq!(record.ts_stack, Some(&stack));
         }
+    }
+
+    /// Under `block`, a lane whose slots disagree with its counts holds nothing for room behind its
+    /// head: the next sample is refused, so a read that waits for what is held does not wait on a
+    /// lane that hands nothing out. Turned red by a broken head answered as an empty lane.
+    #[test]
+    fn under_block_a_broken_lane_holds_nothing_for_room() {
+        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        for n in 0..events() as u16 {
+            assert_eq!(
+                admit_n(
+                    &mut lane,
+                    n,
+                    Reliability::Reliable,
+                    SubscriberOverload::Block
+                ),
+                Admission::Admitted
+            );
+        }
+        let head = lane.lane.head;
+        lane.lane.entries[head].phase = crate::delivery_lane::Phase::Free;
+        let mut scratch = Vec::new();
+        assert!(lane.take_head(&mut scratch).is_none());
+        assert!(lane.is_broken());
+        assert_eq!(
+            admit_n(
+                &mut lane,
+                0,
+                Reliability::Reliable,
+                SubscriberOverload::Block
+            ),
+            Admission::Refused
+        );
+        assert!(
+            !lane.holds(),
+            "nothing waits for room the lane will not give"
+        );
     }
 }
