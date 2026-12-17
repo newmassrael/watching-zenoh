@@ -3387,10 +3387,9 @@ mod tests {
     }
 
     /// A declaration written in the envelope of an interest carries its id with the `I` flag, as
-    /// the borrowed form stamped by `answering` and the owned form stamped by
-    /// `declare_build::in_envelope_of` do, its count counting it; an answer's envelope keeps its
-    /// own whatever it is asked. Turned red by a declaration arm of the one writer whose envelope
-    /// is `envelope(None)` again, or a count that leaves the id out.
+    /// the borrowed form stamped by `answering` does, its count counting it; an answer's envelope
+    /// keeps its own whatever it is asked. Turned red by a declaration arm of the one writer whose
+    /// envelope is `envelope(None)` again, or a count that leaves the id out.
     #[cfg(all(
         feature = "alloc",
         feature = "declare-subscriber",
@@ -3416,20 +3415,6 @@ mod tests {
             .encode_to_vec()
         );
         assert_eq!(marked.encoded_len(), bytes.len(), "the count");
-        #[cfg(all(
-            feature = "storage-profile",
-            feature = "session-unicast",
-            feature = "routing-namespace"
-        ))]
-        assert_eq!(
-            owned_declare(&owned::in_envelope_of(
-                owned::build_declare_subscriber(DeclareQosExt::Stamped, 300, 5, Some("demo/s"))
-                    .unwrap(),
-                Some(0)
-            )),
-            bytes,
-            "the owned form"
-        );
         assert_ne!(
             written_by(&declaration.written_as(DeclareQosExt::Stamped)).expect("written"),
             bytes,

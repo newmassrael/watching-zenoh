@@ -12563,8 +12563,7 @@ mod room_ask {
             assert_eq!(actions.send_owed_retractions(), Ok(()));
             let form = actions.declare_form();
             let expected =
-                crate::declare_build::build_undeclare_subscriber_on_wire(form, 3, 0, named)
-                    .expect("a short key");
+                build_undeclare_subscriber_on_wire(form, 3, 0, named).expect("a short key");
             let expected = expected
                 .try_as_borrowed()
                 .expect("a retraction carries its few extensions")
@@ -15947,24 +15946,17 @@ mod retraction_naming {
         names: Option<(crate::wire_id::ExprId, &str)>,
     ) -> Vec<u8> {
         let declare = match (kind, names) {
-            (DeclaredKind::Subscriber, None) => {
-                crate::declare_build::build_undeclare_subscriber(form, id)
-            }
+            (DeclaredKind::Subscriber, None) => build_undeclare_subscriber(form, id),
             (DeclaredKind::Subscriber, Some((m, s))) => {
-                crate::declare_build::build_undeclare_subscriber_on_wire(form, id, m, s)
-                    .expect("a key within the bound")
+                build_undeclare_subscriber_on_wire(form, id, m, s).expect("a key within the bound")
             }
-            (DeclaredKind::Queryable, None) => {
-                crate::declare_build::build_undeclare_queryable(form, id)
-            }
+            (DeclaredKind::Queryable, None) => build_undeclare_queryable(form, id),
             (DeclaredKind::Queryable, Some((m, s))) => {
-                crate::declare_build::build_undeclare_queryable_on_wire(form, id, m, s)
-                    .expect("a key within the bound")
+                build_undeclare_queryable_on_wire(form, id, m, s).expect("a key within the bound")
             }
-            (DeclaredKind::Token, None) => crate::declare_build::build_undeclare_token(form, id),
+            (DeclaredKind::Token, None) => build_undeclare_token(form, id),
             (DeclaredKind::Token, Some((m, s))) => {
-                crate::declare_build::build_undeclare_token_on_wire(form, id, m, s)
-                    .expect("a key within the bound")
+                build_undeclare_token_on_wire(form, id, m, s).expect("a key within the bound")
             }
         };
         let bytes = declare
@@ -16182,7 +16174,7 @@ mod retraction_naming {
             let form = actions.declare_form();
             let from = taken(&link);
             assert_eq!(actions.send_undeclare_kexpr(5), Ok(()));
-            let bytes = crate::declare_build::build_undeclare_kexpr(form, 5)
+            let bytes = build_undeclare_kexpr(form, 5)
                 .try_as_borrowed()
                 .expect("a retraction carries its few extensions")
                 .encode_to_vec();

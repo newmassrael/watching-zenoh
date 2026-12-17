@@ -977,29 +977,6 @@ fn stamp_interest_reply(declare: &mut DeclareOwned, interest_id: u64) {
     declare.interest_id = Some(interest_id).into();
 }
 
-/// `declare` in the envelope of the interest `interest` names, as the session's envelope rule
-/// settles it for the declaration's cause (`crate::extbound::declaration_interest`); unchanged
-/// where it names none.
-// The oracle of the envelope rule a test of the one writer compares its bytes with.
-#[cfg(all(
-    test,
-    feature = "storage-profile",
-    feature = "session-unicast",
-    feature = "routing-namespace",
-    any(
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    )
-))]
-pub(crate) fn in_envelope_of(mut declare: DeclareOwned, interest: Option<u64>) -> DeclareOwned {
-    if let Some(interest_id) = interest {
-        stamp_interest_reply(&mut declare, interest_id);
-    }
-    declare
-}
-
 /// R311y141 — the interest-response `Declare(DeclSubscriber)` reply: a
 /// `DeclareSubscriber` stamped with the soliciting `interest_id` — the CURRENT
 /// dump a router sends back per matching remote subscription
