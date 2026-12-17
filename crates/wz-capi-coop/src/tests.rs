@@ -425,7 +425,8 @@ enum Command {
     /// held when the link came up.
     #[cfg(any(
         feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
+        feature = "declarations-synced-event",
+        feature = "declaration-sync-lose-link"
     ))]
     FinishInitial,
     /// Spend the next number of the reliable channel and send nothing on it: the next reliable
@@ -2014,7 +2015,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(any(
                 feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
+                feature = "declarations-synced-event",
+                feature = "declaration-sync-lose-link"
             ))]
             Command::FinishInitial => {
                 use wz_session_core::response_sink::DeclareReplySink;
@@ -7813,6 +7815,13 @@ mod decl_watch;
 // A session whose links declare a key expression only on its first use (`on-use`).
 #[cfg(feature = "keyexpr-declare-on-use")]
 mod declare_on_use;
+// A session whose links to a node it stands north of are told a key expression as the node asks.
+#[cfg(all(
+    feature = "keyexpr-declare-on-interest",
+    feature = "listen",
+    feature = "interest-answer"
+))]
+mod declare_on_interest;
 mod dial_in_flight;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
@@ -8212,6 +8221,14 @@ mod gap_after_sync;
 // The pacing of a UDP link's fragments (`datagram-fragment-pacing`) on the simulated network.
 #[cfg(all(feature = "fragment-pacing", feature = "push"))]
 mod fragment_pacing;
+// A peer that never ends its initial declarations under each value of
+// `declaration-sync-timeout`, over a link the session accepted and one it dialled.
+#[cfg(all(
+    feature = "declaration-sync-lose-link",
+    feature = "listen",
+    feature = "push"
+))]
+mod sync_timeout;
 // A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
 // The driver polls the host's descriptors itself (`poll(2)`), as a POSIX program's executor does.
 #[cfg(all(

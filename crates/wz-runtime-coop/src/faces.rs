@@ -4963,6 +4963,17 @@ impl<
         self.owing(faces).next()
     }
 
+    /// The first face's link that owes its stack the rest of a frame, with what its stack names to
+    /// wait on for it (`None` where it names nothing), or `None` where no link owes: what a wait
+    /// that ends only once every link wrote all it was handed reads, in one walk of the faces.
+    pub fn first_owed<P: FacePlaces<F, N>>(&self, faces: &P) -> Option<Option<WaitOn>> {
+        faces
+            .placed()
+            .filter_map(|(_, place)| place.face.link().wire())
+            .find(|wire| wire.owes_write())
+            .map(|wire| wire.input_wait())
+    }
+
     /// What a publish that waits for an outbound slot waits on: each face's link that owes its
     /// stack the rest of a frame, for its room. A link whose stack gives no wait is not in it.
     pub fn owing_waits<P: FacePlaces<F, N>>(&self, faces: &P) -> OwingWaits {

@@ -944,6 +944,18 @@ key-wire-forms = []
 # engine declares every key expression to every face at once, so its open refuses `on-use`
 # whatever the build (`faces::KeyIdPlan`).
 keyexpr-declare-on-use = []
+# The `south-on-interest` value of `key-declaration-demand` (`wz-capi-pico/keyexpr-declare-on-interest`):
+# the carrier only, so a build of zenoh's preset may state the value it runs. This engine tells
+# every face each declaration as it is made whatever the value, a superset of what the value
+# tells a face.
+keyexpr-declare-on-interest = ["wz-session-core/carries-keyexpr-declare-on-interest"]
+# The `lose-link` value of `declaration-sync-timeout` (`wz-capi-pico/declaration-sync-lose-link`):
+# the session core's lease judgement, which this engine's drive reads too, ends a link whose peer's
+# first declaration sync outlasts DECLARATION_SYNC_FINAL_TIMEOUT_MS.
+declaration-sync-lose-link = [
+    "wz-session-core/declaration-sync-lose-link",
+    "wz-session-core/carries-declaration-sync-lose-link",
+]
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form

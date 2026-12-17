@@ -2555,6 +2555,24 @@ pub(crate) fn resolve_limits<E>(config: &CoopConfig<E>) -> &SessionLimits {
     &config.limits
 }
 
+/// How many of its peer's Interests in key expressions each link of a session under `policy`
+/// keeps (`LinkKeys::on_interest`): its `MAX_INBOUND_KEY_INTERESTS` under the `south-on-interest`
+/// value of `key-declaration-demand`, `None` under `every-link`, which keeps none.
+#[cfg(feature = "keyexpr-declare-on-interest")]
+pub(crate) fn key_interests_kept<E>(
+    policy: &SessionPolicy,
+    config: &CoopConfig<E>,
+) -> Option<usize> {
+    (policy.key_declaration_demand()
+        == wz_session_core::policy::KeyDeclarationDemand::SouthOnInterest)
+        .then(|| {
+            resolve_limits(config)
+                .max_inbound_key_interests()
+                .most()
+                .unwrap_or(usize::MAX)
+        })
+}
+
 /// Why no session was opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenError {
@@ -6038,6 +6056,23 @@ const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
     }
 }
 
+/// Wait, with nothing of the session held, for a link that owes its stack the rest of a frame of a
+/// message that may not be dropped to take it, `left_us` at most: the stack's wait for room on
+/// `on` where it makes one, and a look of the session's clock where the link names nothing to wait
+/// on or its stack's wait ends at once, since a caller that asked again at once would spin. One body
+/// for each such wait: a flush's (`Session::batch_written`), a change told as it is made
+/// (`replay::at_once`), and the looks of a send that waits for its links' room
+/// (`Session::look_for_room`, `Session::passes_until_room`).
+#[cfg(wz_blocking_waits)]
+fn wait_owed<W: LinkWaits + ?Sized>(waits: &W, on: Option<WaitOn>, left_us: u64) {
+    match on.filter(|&on| waits.waits_for_room(on)) {
+        Some(on) => {
+            let _ = waits.wait_room(on, left_us);
+        }
+        None => sleep_idle(wz_runtime_coop::session_drive::LOOK_US.min(left_us)),
+    }
+}
+
 /// The longest a blocking send waits with nothing held between two looks of its own at its links
 /// (`Session::look_for_room`): a millisecond, a tick of the clocks the waits count in.
 #[cfg(wz_behind_waiters)]
@@ -9476,13 +9511,12 @@ fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 }
 
 /// Whether the link of `actions` has room for a change of the declarations, waited for within a
-/// blocking message's wait. One whose wait was spent is settled by the session's expiry policy, as
-/// a message's is.
+/// blocking message's wait. One whose wait was spent is sent to as a send whose wait was spent,
+/// which settles it by the session's expiry policy, as a message's is (`at_once::send`).
 #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
 fn room_waited<C: ClockSource + 'static, D: ?Sized + DynSink>(actions: &LinkActions<C, D>) -> bool {
-    use wz_session_core::session_actions::WireRoom;
     let priority = wz_session_core::declare_ext_qos::QOS_DECLARE.priority();
-    matches!(actions.wait_for_wire_room(priority), Ok(WireRoom::Send))
+    actions.wait_for_wire_room(priority)
 }
 
 /// Whether the hold `tx` says, before any send, that no send through it reaches a link
@@ -9649,6 +9683,16 @@ fn delivers_own(plane: Plane, policy: &SessionPolicy) -> bool {
         Plane::Subscribers => cfg!(feature = "local-subscriber") && policy.local_subscriber(),
         Plane::Queryables { .. } => cfg!(feature = "local-queryable") && policy.local_queryable(),
     }
+}
+
+/// What a step of a session's batch windows came to (`Session::batch_step`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatchStepped {
+    /// How many links and groups took the step.
+    pub took: usize,
+    /// Whether a client's link wrote what the step handed it within the wait of a message that
+    /// may not be dropped: `true` for a start, which hands nothing, and for a peer.
+    pub written: bool,
 }
 
 /// Whether the batch window of the link of `actions` took `step`. Out of line, so the walk over
@@ -11002,9 +11046,28 @@ struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// The name of every send of a session its program drives (`Session::program_sender`),
     /// which each of its links makes its own sends under from its making; `None` in any other.
     program_sender: Option<u64>,
+    /// How many of its peer's Interests in key expressions each link keeps under the
+    /// `south-on-interest` value of `key-declaration-demand` (`key_interests_kept`); `None`
+    /// under `every-link`.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    key_interests: Option<usize>,
 }
 
 impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
+    /// `keys`, under the session's `key-declaration-demand`: keeping its peer's Interests in key
+    /// expressions under `south-on-interest` (`LinkKeys::on_interest`), as they are otherwise.
+    #[cfg(feature = "key-wire-forms")]
+    fn keys_on_interest(
+        &self,
+        keys: wz_session_core::shared_key_ids::LinkKeys,
+    ) -> wz_session_core::shared_key_ids::LinkKeys {
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        if let Some(bound) = self.key_interests {
+            return keys.on_interest(bound);
+        }
+        keys
+    }
+
     /// What the session's tables are told of the link whose actions are `actions`, made with the
     /// key-wire form `key_form` (`LinkCalls::link_made`).
     fn tell_made<C: ClockSource + 'static, D: ?Sized + DynSink>(
@@ -11060,17 +11123,21 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         // so an id of the dictionary the peer sends is read.
         #[cfg(feature = "shared-key-ids")]
         if let Some(key_form) = key_form {
-            actions.install_link_keys(wz_session_core::shared_key_ids::LinkKeys::new(
-                self.key_ids.clone(),
-                key_form,
-                self.limits.link_noted_requests(),
+            actions.install_link_keys(self.keys_on_interest(
+                wz_session_core::shared_key_ids::LinkKeys::new(
+                    self.key_ids.clone(),
+                    key_form,
+                    self.limits.link_noted_requests(),
+                ),
             ));
             self.reads_key_ids = self.key_ids.is_some();
         }
         // A build of the forms alone holds no dictionary: the link takes its form and nothing more.
         #[cfg(all(feature = "key-wire-forms", not(feature = "shared-key-ids")))]
         if let Some(key_form) = key_form {
-            actions.install_link_keys(wz_session_core::shared_key_ids::LinkKeys::of_form(key_form));
+            actions.install_link_keys(
+                self.keys_on_interest(wz_session_core::shared_key_ids::LinkKeys::of_form(key_form)),
+            );
         }
         #[cfg(not(feature = "key-wire-forms"))]
         let _ = key_form;
@@ -17938,8 +18005,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// within a blocking message's wait, the send lock held by the caller and nothing of the
     /// session: so the take that decides the change finds the room, as only a holder of that lock
     /// writes a link, and the wait keeps no reader of another link from the session. A link whose
-    /// wait was spent is settled by the session's expiry policy, as a message's is, and is one of
-    /// the faces answered, which the operation waits for no more. A build without `push` has no
+    /// wait was spent is one of the faces answered, which the operation waits for no more: its
+    /// change is sent as a send whose wait was spent, settled by the session's expiry policy where
+    /// it still finds no room, as a message's is. A build without `push` has no
     /// wait apart from a send's, and waits as it sends.
     #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
     #[inline(never)]
@@ -23976,6 +24044,70 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
     /// another face.
     pub fn batch_all(&self, step: BatchStep) -> usize {
+        self.batch_step(step).took
+    }
+
+    /// [`Self::batch_all`], and whether a client's link wrote what the step handed it: a flush
+    /// and a stop return once it did, or once a message that may not be dropped would have
+    /// given up its wait for room (`Self::batch_written`), as zenoh-pico's client writes its
+    /// batch to its blocking socket before the step returns
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_flush_buffer(ztc, peers);`).
+    pub fn batch_step(&self, step: BatchStep) -> BatchStepped {
+        let took = self.batch_links(step);
+        let written = step == BatchStep::Start || self.batch_written();
+        BatchStepped { took, written }
+    }
+
+    /// Wait, with nothing of the session held, until a client's link owes its stack nothing,
+    /// within the wait of a message that may not be dropped (`blocking_wait_us`): whether it
+    /// wrote all while the session held its transport. A peer's links are not waited on, as
+    /// zenoh-pico's peer writes to sockets that do not block
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`)
+    /// and its step drops what they did not take, which wz writes later whole
+    /// (`docs/upstream-parity.md` section 7). The wait is the stack's wait for room where it makes
+    /// one (`LinkWaits::waits_for_room`), and the session's sleep of a look where it makes none.
+    #[cfg(wz_blocking_waits)]
+    fn batch_written(&self) -> bool {
+        let mut left_us = None;
+        loop {
+            let Some(core) = self.live() else {
+                return false;
+            };
+            let config = &core.0.engine.config;
+            if config.whatami != WhatAmI::Client {
+                return true;
+            }
+            let now_us = core.0.now_us();
+            let until_us = *left_us.get_or_insert_with(|| {
+                now_us.saturating_add(blocking_wait_us(
+                    config.tx_queue.wait_before_close_us,
+                    config.lease_ms,
+                ))
+            });
+            let links = &core.0.engine.transport.links;
+            links.write_owed_now(&core.0.faces);
+            // A client holds one face, so the first link that owes is the one.
+            let owed = links.first_owed(&core.0.faces);
+            drop(core);
+            let Some(on) = owed else {
+                return self.has_transport();
+            };
+            let left_us = until_us.saturating_sub(now_us);
+            if left_us == 0 {
+                return false;
+            }
+            wait_owed(self.rooms.waits(), on, left_us);
+        }
+    }
+
+    /// A build in which no message waits for room waits for no write either.
+    #[cfg(not(wz_blocking_waits))]
+    fn batch_written(&self) -> bool {
+        true
+    }
+
+    /// The step of [`Self::batch_all`] on the links and the groups: how many took it.
+    fn batch_links(&self, step: BatchStep) -> usize {
         // Before the faces that are up are read, so that a link brought up after takes the
         // window (`direct`'s `DirectIo::bring_up`).
         if let Some(open) = window_open(step) {

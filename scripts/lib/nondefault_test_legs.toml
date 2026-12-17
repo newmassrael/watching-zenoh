@@ -1833,6 +1833,15 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
 
+# A listening peer under the `south-on-interest` value of `key-declaration-demand` (the
+# `keyexpr-declare-on-interest` capability) against a client and a router that dialled it: which
+# key expressions each is told, when, and which keys go whole, beside `every-link`; the client's
+# Interest is the stand-in's under `listen` and `interest-answer`. NOT YET MEASURED.
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a" = "wz-capi-coop|hook|tests::declare_on_interest::|"
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a interest-answer" = ""
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a keyexpr-declare-on-interest" = ""
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a listen" = ""
+
 # A session whose link declares a key expression at its first use (`on-use`, the
 # `keyexpr-declare-on-use` capability) against the router's stand-in: what is declared, when, and
 # what is retracted, beside `declared`; a token's key is read with `liveliness`. NOT YET MEASURED.
@@ -3286,6 +3295,12 @@
 "wz-capi-coop:tests::south_bound:::fe17ec2e gossip" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e router" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""
+
+# A peer that never ends its initial declarations under each value of `declaration-sync-timeout`
+# (`declaration-sync-lose-link`), over a link accepted and one dialled. NOT YET MEASURED.
+"wz-capi-coop:tests::sync_timeout:::5576e5dd" = "wz-capi-coop|hook|tests::sync_timeout::|"
+"wz-capi-coop:tests::sync_timeout:::5576e5dd declaration-sync-lose-link" = ""
+"wz-capi-coop:tests::sync_timeout:::5576e5dd listen" = ""
 
 # The session's node clock the open builds from its config's ask and keeps in the engine's place
 # (`node-clock`, which gates `NodeClockAsk` and `Session::node_clock`): an ask stamps over
@@ -7722,6 +7737,14 @@
 "wz-session-core:decl_sink:::30a94b8c" = "wz-session-core|hook|decl_sink::|"
 "wz-session-core:decl_sink:::30a94b8c declarations-synced-event" = ""
 
+# The deadline of a peer's first sync under `lose-link` (`declaration-sync-lose-link`).
+# NOT YET MEASURED.
+"wz-session-core:declaration_sync::tests:::a6e2b0f8" = "wz-session-core|hook|declaration_sync::tests::|"
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 carries-declaration-sync-lose-link" = ""
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 declaration-sync-lose-link" = ""
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 session-unicast" = ""
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 storage-profile" = ""
+
 # A build that drops a retraction of a token it does not hold, as zenoh-pico's session does: the
 # session core without `unheld-token-retraction`, which its defaults turn on.
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758" = "wz-session-core|hook|declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it|"
@@ -9185,6 +9208,13 @@
 "wz-session-core:shared_key_ids:::42d6c4ac codec-response" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac pubsub-put" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac shared-key-ids" = ""
+
+# The key-wire forms where the build carries `south-on-interest` (`shared_key_ids::forms_tests`,
+# `keyexpr-declare-on-interest` and its carrier): a link told a declaration at its first use is
+# told one to a node south of it only as that node asked. NOT YET MEASURED.
+"wz-session-core:shared_key_ids::forms_tests:::3f0f7ec0" = "wz-session-core|hook|shared_key_ids::forms_tests::|"
+"wz-session-core:shared_key_ids::forms_tests:::3f0f7ec0 carries-keyexpr-declare-on-interest" = ""
+"wz-session-core:shared_key_ids::forms_tests:::3f0f7ec0 keyexpr-declare-on-interest" = ""
 
 # The key-wire forms where the build carries `on-use` (`shared_key_ids::forms_tests`,
 # `keyexpr-declare-on-use`): a link told a declaration at its first use retracts only what it was

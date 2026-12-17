@@ -455,6 +455,10 @@ path = "docs/size/steps/stream-read.md"
 about = "the stream carriage's read, read by line, and its steps"
 
 [[document]]
+path = "docs/size/steps/ww-u-row.md"
+about = "WW-U and WW-ROW: the read of a unit and the link's row against zenoh-pico's, by bytes"
+
+[[document]]
 path = "docs/size/win-budget/codec-scale.md"
 about = "Codec scale: why the wire codec grows with each feature, and the structure that does not"
 
