@@ -642,7 +642,7 @@ pub use wz_session_core::declare_build::build_declare_final;
 
 // build_interest_* moved to wz-session-core::interest_build (shared
 // INTEREST builders for the tokio AP + lwIP MCU profiles; the private
-// build_liveliness_token_interest body-header SSOT moved with them).
+// body-header SSOT, now build_interest_asked, moved with them).
 // Re-exported so the action methods + crate::session_glue::* paths keep
 // the bare names.
 pub use wz_session_core::interest_build::{
@@ -5143,7 +5143,8 @@ mod negotiated_mtu_tests {
 /// `RxSnRejected` outcome clears the channel's in-progress chain through
 /// `dispatch_datagram_reassembling` (rx.c dbuf-clear parity).
 /// R311y816 — the Open body's `initial_sn` is DERIVED at the encode seam
-/// (zenoh `compute_sn` at `establishment/open.rs:440` / `accept.rs:646`),
+/// (zenoh's `compute_sn`, `io/zenoh-transport/src/unicast/establishment/mod.rs` @
+/// `pub(super) fn compute_sn(`, at both Open seams),
 /// not carried from `SessionInitParams`. These pin the WIRING that
 /// `wz_session_core::initial_sn`'s own unit tests cannot see: that the
 /// announced origin is the derived one rather than the literal `0` every wz
@@ -5423,49 +5424,62 @@ mod rx_sn_gate_tests {
     fn the_reassembling_receive_in_place_ends_the_chain_of_a_dropped_head() {
         use wz_session_core::drive::{dispatch_datagram_reassembling, DatagramReader};
         use wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent};
+        use wz_session_core::policy::StaleSnChain;
         use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
 
-        let (actions, _driver) =
-            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
-        let mut engine = super::new_session_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        wz_runtime_tokio_test_support::drive_to_established(&mut engine);
-        let mut reasm: ReassemblyDispatcher<4, 4096> =
-            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
-        let mut reader = DatagramReader::new();
-        // A reliable Fragment with more to come (`0x06 | R | M`) of one payload byte, and a
-        // reliable Frame with no record (`0x05 | R`), each at a one-byte SN.
-        let fragment = |sn: u8| vec![0x66, sn, 0x01];
-        let frame = |sn: u8| vec![0x25, sn];
-        let mut rejected = 0usize;
-        let mut chains = Vec::new();
-        for unit in [fragment(10), frame(9), fragment(11), fragment(9)] {
-            let mut sink = |e: IterationEvent<'_, '_>| {
-                if matches!(
-                    e,
-                    IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })
-                ) {
-                    rejected += 1;
-                }
-            };
-            dispatch_datagram_reassembling(
-                &unit,
-                &actions,
-                &mut engine,
-                &mut reader,
-                &mut reasm,
-                0,
-                &mut sink,
-            );
-            chains.push(reasm.active_chains());
+        let mut read = 0;
+        for (value, expected) in [
+            (StaleSnChain::End, [1usize, 0, 1, 0]),
+            (StaleSnChain::Keep, [1, 1, 1, 1]),
+        ] {
+            let mut params = fixture_session_init_params();
+            if params.policy.select_stale_sn_chain(value).is_err() {
+                continue;
+            }
+            read += 1;
+            let (actions, _driver) = crate::test_fixtures::recording_actions_with_params(params);
+            actions.fact_inbound_peer_zid(|slot| *slot = Some([0x0A; 4].into()));
+            let mut engine = super::new_session_engine(&actions);
+            engine.initialize().unwrap_or_else(|never| match never {});
+            wz_runtime_tokio_test_support::drive_to_established(&mut engine);
+            let mut reasm: ReassemblyDispatcher<4, 4096> =
+                ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+            let mut reader = DatagramReader::new();
+            // A reliable Fragment with more to come (`0x06 | R | M`) of one payload byte, and a
+            // reliable Frame with no record (`0x05 | R`), each at a one-byte SN.
+            let fragment = |sn: u8| vec![0x66, sn, 0x01];
+            let frame = |sn: u8| vec![0x25, sn];
+            let mut rejected = 0usize;
+            let mut chains = Vec::new();
+            for unit in [fragment(10), frame(9), fragment(11), fragment(9)] {
+                let mut sink = |e: IterationEvent<'_, '_>| {
+                    if matches!(
+                        e,
+                        IterationEvent::Poll(DriverLoopOutcome::RxSnRejected { .. })
+                    ) {
+                        rejected += 1;
+                    }
+                };
+                dispatch_datagram_reassembling(
+                    &unit,
+                    &actions,
+                    &mut engine,
+                    &mut reader,
+                    &mut reasm,
+                    0,
+                    &mut sink,
+                );
+                chains.push(reasm.active_chains());
+            }
+            // Under `end`: a chain begun, ended by the dropped Frame, begun again, ended by the
+            // dropped Fragment. Under `keep`: one chain, which neither drop ends.
+            assert_eq!(chains, expected, "{value:?}");
+            assert_eq!(rejected, 2, "{value:?}: each drop reported once");
         }
-        assert_eq!(
-            chains,
-            [1, 0, 1, 0],
-            "a chain begun, ended by the dropped Frame, begun again, ended by the dropped Fragment"
+        assert!(
+            read >= 1,
+            "the build's domain holds a value of stale-sn-chain"
         );
-        assert_eq!(rejected, 2, "each drop reported once");
     }
 
     /// The clear a dropped head makes is its own channel's: a best-effort `Frame` the SN gate drops
@@ -8208,7 +8222,7 @@ mod reconnect_tx_tests {
         assert!(
             matches!(
                 cache[0],
-                CachedDeclaration::LivelinessSubscriberInterest {
+                CachedDeclaration::Interest {
                     interest_id: 13,
                     ..
                 }

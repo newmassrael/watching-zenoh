@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: cc4bdfd2e7b7388b21e789d455f5f0810fb5a1d47bee1a9cf93231df921ee424
+// source-hash: 66ca2e628ded678464a5801ac4193176c106ec54a5dbab83c8822a4a8d053452
 // source: clock_quality.scxml
 
 
@@ -39,10 +39,12 @@
 // `use sce_rust_runtime::{Engine, StatePolicy};`; fixtures with no
 // `<send delay=...>` and no engine-borrowing actions never reference
 // `Duration`/`Engine`, leaving the imports unused.
-// Method parameters such as `_engine: &mut ::sce_rust_runtime::EngineState<Self>` and per-state
-// fields (`pending_event_invokeid`, `script_engine_initialized`, ...) are
-// emitted on every fixture for the StatePolicy trait shape but read only
-// by fixtures that actually exercise the corresponding W3C feature.
+// Per-state fields (`pending_event_invokeid`, `script_engine_initialized`,
+// ...) and the helper methods that read them are emitted on every fixture
+// for the StatePolicy trait shape but read only by fixtures that actually
+// exercise the corresponding W3C feature. A parameter a body does not read
+// is named `_name` where the body is written (`named_if_read`), so no
+// allow covers unused variables.
 // Bindings emitted `mut` for the documents that write them: `json_parts` in
 // `<donedata>` evaluation is pushed only by a param that evaluates (test298
 // pushes nothing), and a send's `err_meta` gets a `send_id` only when the
@@ -377,7 +379,7 @@ impl<A: ClockQualityActions + 'static> ClockQualityPolicy<A> {
         };
         // SAFETY: every field was written above, and the check beside the writes
         // makes that a property of the source.
-        unsafe { sce_slot.assume_init_mut() }
+unsafe { sce_slot.assume_init_mut() }
     }
 
     /// docs/adr/0038: the compile-time refusal of a host that only simulates the
@@ -526,8 +528,12 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
     // transition guard reads a typed `_event.data.<field>` (NL→IR C1 Path A).
     type Payload = ();
     // docs/adr/0124: the data of the event being processed, as every guard,
-    // `<sce:arg>` and transition content reads it, queued or lent alike.
-    type EventData<'e> = ();
+    // `<sce:arg>` and transition content reads it, queued or lent alike. The
+    // trait's bound is stated again, which a policy that borrows what its
+    // opener lends needs (docs/adr/0206, D3). Every function handed the data
+    // names the type itself, `()`: the projection
+    // holds only where the policy outlives the data, which no hook states.
+    type EventData<'e> = () where Self: 'e;
     // SCE Protocol-Synthesis RFC §synth-5-J-2: under no_std the std-backed `StdHal`
     // (`std::time::Instant` / `OnceLock`) does not implement `Hal`. The
     // generated machine defaults to `NoOpHal` so the no_std surface compiles
@@ -762,7 +768,7 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
     // W3C SCXML 3.7: Execute <onentry> actions for a state
     #[doc = "SCE-MAP: clock_quality.scxml:51 :: _machine"]
 // SCE-MAP: clock_quality.scxml:51 :: _machine
-    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: (), engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             #[cfg(feature = "clock-source")] ClockQualityState::ID_FreeRunning => self.sce_on_entry_FreeRunning(sce_event_data, engine, is_default_entry),
             #[cfg(feature = "clock-source")] ClockQualityState::ID_Holdover => self.sce_on_entry_Holdover(sce_event_data, engine, is_default_entry),
@@ -777,15 +783,14 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
     // history was taken with nothing recorded. The engine asks for it by the
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
-
     // W3C SCXML 3.8: Execute <onexit> actions for a state
     #[doc = "SCE-MAP: clock_quality.scxml:51 :: _machine"]
 // SCE-MAP: clock_quality.scxml:51 :: _machine
     fn execute_exit_actions(
         &mut self,
-        state: ::sce_rust_runtime::StateId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _state: ::sce_rust_runtime::StateId,
+        _sce_event_data: (),
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // §scxml-D-exitStates orders one state's exit as onexit, then
         // cancelInvoke, then configuration.delete(s), so `In(s)` inside s's
@@ -804,12 +809,11 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
 // SCE-MAP: clock_quality.scxml:51 :: _machine
     fn execute_transition_content(
         &mut self,
-        transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _transition: ::sce_rust_runtime::TransitionId,
+        _sce_event_data: (),
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // W3C SCXML 3.13: no transition in this document has content.
-        let _ = (transition, engine);
     }
 
 
@@ -829,7 +833,7 @@ impl<A: ClockQualityActions + 'static> ClockQualityPolicy<A> {
 
     // W3C SCXML 3.7: what entering `FreeRunning` runs, a function of its own (docs/adr/0175, D8).
     #[cfg(feature = "clock-source")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_FreeRunning(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_FreeRunning(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: clock_quality.scxml:86 :: FreeRunning :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -843,7 +847,7 @@ impl<A: ClockQualityActions + 'static> ClockQualityPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Holdover` runs, a function of its own (docs/adr/0175, D8).
     #[cfg(feature = "clock-source")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Holdover(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Holdover(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: clock_quality.scxml:78 :: Holdover :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -857,7 +861,7 @@ impl<A: ClockQualityActions + 'static> ClockQualityPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Synchronized` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Synchronized(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Synchronized(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: clock_quality.scxml:69 :: Synchronized :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -871,7 +875,7 @@ impl<A: ClockQualityActions + 'static> ClockQualityPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Unsynchronized` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Unsynchronized(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Unsynchronized(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: clock_quality.scxml:62 :: Unsynchronized :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -882,6 +886,9 @@ impl<A: ClockQualityActions + 'static> ClockQualityPolicy<A> {
 
                 }
     }
+
+
+
 
 
 
@@ -1029,7 +1036,7 @@ impl<A: ClockQualityActions + 'static> ClockQualityCompiled<A> {
     /// refuses is answered as the engine answers it, and every guard that
     /// reads `_event.data` reads it in place.
     #[inline(never)]
-    pub fn process_event_with(&mut self, event: ClockQualityEvent, event_data: <ClockQualityPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+    pub fn process_event_with(&mut self, event: ClockQualityEvent, event_data: ()) {
         self.sce_deliver(event, ::core::option::Option::Some(event_data));
     }
 
@@ -1039,7 +1046,7 @@ impl<A: ClockQualityActions + 'static> ClockQualityCompiled<A> {
     /// `error.execution` taken in its place is selected for, and counted as
     /// unhandled where nothing takes it, or, with none to take, the delivery
     /// is counted as discarded, as the engine counts them.
-    fn sce_deliver(&mut self, event: ClockQualityEvent, lent: ::core::option::Option<<ClockQualityPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
+    fn sce_deliver(&mut self, event: ClockQualityEvent, lent: ::core::option::Option<()>) {
         if !self.run.is_running() {
             self.run.refuse(event);
             return;
@@ -1063,7 +1070,7 @@ impl<A: ClockQualityActions + 'static> ClockQualityCompiled<A> {
     /// counted as `untaken` says, the constant its caller states. The null
     /// event a host delivers selects the eventless transitions, as the engine
     /// selects for it.
-    fn sce_select(&mut self, event: ClockQualityEvent, sce_event_data: <ClockQualityPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
+    fn sce_select(&mut self, event: ClockQualityEvent, _sce_event_data: (), untaken: ::sce_rust_runtime::compiled::Untaken) {
         match self.run.get_current_state() {
             ClockQualityState::Unsynchronized => match event {
                 ClockQualityEvent::SyncAcquired => {
@@ -1190,6 +1197,8 @@ compile_error!("feature `codec-push` requires `codec-frame`, which this build le
 compile_error!("feature `codec-request` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-response", not(feature = "codec-frame")))]
 compile_error!("feature `codec-response` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declaration-sync-lose-link", not(feature = "alloc")))]
+compile_error!("feature `declaration-sync-lose-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declaration-sync-watch", not(feature = "alloc")))]
 compile_error!("feature `declaration-sync-watch` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declarations-synced-event", not(feature = "alloc")))]
@@ -1248,6 +1257,8 @@ compile_error!("feature `dissect` requires `codec-request`, which this build lea
 compile_error!("feature `dissect` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "dissect", not(feature = "codec-response-final")))]
 compile_error!("feature `dissect` requires `codec-response-final`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "dissect", not(feature = "request-query")))]
+compile_error!("feature `dissect` requires `request-query`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "dissect-serde", not(feature = "dissect")))]
 compile_error!("feature `dissect-serde` requires `dissect`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "egress-qos-overwrite", not(feature = "codec-push")))]
@@ -1280,6 +1291,8 @@ compile_error!("feature `held-tick` requires `alloc`, which this build leaves ou
 compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "key-wire-forms", not(feature = "alloc")))]
 compile_error!("feature `key-wire-forms` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "keyexpr-declare-on-interest", not(feature = "keyexpr-declare-on-use")))]
+compile_error!("feature `keyexpr-declare-on-interest` requires `keyexpr-declare-on-use`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "keyexpr-declare-on-use", not(feature = "key-wire-forms")))]
 compile_error!("feature `keyexpr-declare-on-use` requires `key-wire-forms`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
@@ -1358,12 +1371,14 @@ compile_error!("feature `pubsub-ts-stack` requires `alloc`, which this build lea
 compile_error!("feature `query-attachment` requires `attachment-bytes`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-consolidation", not(feature = "query-get")))]
 compile_error!("feature `query-consolidation` requires `query-get`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-get", not(feature = "request-query")))]
+compile_error!("feature `query-get` requires `request-query`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-get", not(feature = "rx-response")))]
 compile_error!("feature `query-get` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "query-queryable", not(feature = "codec-request")))]
-compile_error!("feature `query-queryable` requires `codec-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-queryable", not(feature = "codec-response")))]
 compile_error!("feature `query-queryable` requires `codec-response`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "query-queryable", not(feature = "request-query")))]
+compile_error!("feature `query-queryable` requires `request-query`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-queryable", not(feature = "rx-request")))]
 compile_error!("feature `query-queryable` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "query-reply", not(feature = "codec-response")))]
@@ -1378,6 +1393,8 @@ compile_error!("feature `reassembly` requires `codec-frame`, which this build le
 compile_error!("feature `reply-egress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "request-put-del", not(feature = "rx-request")))]
 compile_error!("feature `request-put-del` requires `rx-request`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "request-query", not(feature = "codec-request")))]
+compile_error!("feature `request-query` requires `codec-request`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "retry-schedule", not(feature = "session-unicast")))]
 compile_error!("feature `retry-schedule` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "room-promises", not(feature = "transport-tx-lend")))]

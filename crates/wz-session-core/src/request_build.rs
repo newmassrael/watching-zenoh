@@ -26,8 +26,10 @@
 // The production query-body / request-level ext chains build with
 // `Vec::new()` + `push` (the `vec![..]` macro is used only in the test
 // module, which carries its own `use alloc::vec`).
+#[cfg(feature = "request-query")]
 use alloc::vec::Vec;
 
+#[cfg(feature = "request-query")]
 use wz_codecs::ext_zint::ExtZint;
 
 // R3011 — a Request is built at the wire profile (`crate::wire`), the type a
@@ -35,15 +37,25 @@ use wz_codecs::ext_zint::ExtZint;
 // constructor are the wire-profile ones. The constructor keeps the name the
 // default-profile helper has in `codec_owned`: what it builds is the same
 // kind of field, at the profile the message is on.
+// What only a Query's builders name; a build without `request-query` keeps the re-keying of a
+// Request alone.
+#[cfg(feature = "request-query")]
 use crate::qos::{CongestionControl, Priority};
+#[cfg(feature = "request-query")]
 use crate::query_mode::{ConsolidationMode, QueryTarget, TARGET_EXT_ID};
+#[cfg(feature = "request-query")]
 use crate::request_routing_context::TIMEOUT_EXT_ID;
+use crate::wire::parts::WireexprOwnedVariant;
+#[cfg(feature = "request-query")]
 use crate::wire::parts::{
     ExtEntryOwned, ExtEntryOwnedVariant, ExtZbufOwned, QueryOwned, TimestampOwned,
-    WireexprOwnedVariant,
 };
+#[cfg(feature = "request-query")]
 use crate::wire::wire_bytes as owned_bytes;
-use crate::wire::{RequestOwned, RequestOwnedVariant};
+use crate::wire::RequestOwned;
+#[cfg(feature = "request-query")]
+use crate::wire::RequestOwnedVariant;
+#[cfg(feature = "request-query")]
 use crate::wire_key::{WireKey, WireKeyBuf};
 use sce_forge_runtime::codec::CodecError;
 
@@ -93,7 +105,7 @@ use sce_forge_runtime::codec::CodecError;
 ///
 /// `key` is the queried keyexpr as the wire names it ([`WireKey`]): a literal, the peer's mapping
 /// for an id, or that mapping and a suffix. It has no value for no key.
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 pub fn build_request_query(
     rid: crate::wire_id::RequestId,
     key: WireKey<'_>,
@@ -164,29 +176,18 @@ pub fn reliteralize_request(
 /// [`QueryMetadata`](crate::metadata::QueryMetadata) slot onto the fluent
 /// [`RequestQueryBuilder`]; `build()` emits the Query exts in zenoh-pico
 /// body order (value 0x03 -> source_info 0x01 -> attachment 0x05) regardless
-/// of the setter call order.
-#[cfg(feature = "codec-request")]
+/// of the setter call order. Written in `form`, the asking session's: its consolidation in the
+/// form's numbering, and its target only where the form carries one.
+#[cfg(feature = "request-query")]
 pub fn build_request_query_with_meta(
     rid: crate::wire_id::RequestId,
     key: WireKey<'_>,
     meta: &crate::metadata::QueryMetadata,
-) -> Result<RequestOwned, CodecError> {
-    build_request_query_written_in(rid, key, meta, crate::wire_dialect::WireDialect::Zenoh)
-}
-
-/// [`build_request_query_with_meta`], its consolidation written in `dialect`'s numbering
-/// ([`QueryBuilder::written_in`]) and its target only where `dialect` carries one
-/// ([`crate::wire_dialect::WireDialect::requests_carry_target`]).
-#[cfg(feature = "codec-request")]
-pub fn build_request_query_written_in(
-    rid: crate::wire_id::RequestId,
-    key: WireKey<'_>,
-    meta: &crate::metadata::QueryMetadata,
-    dialect: crate::wire_dialect::WireDialect,
+    form: crate::policy::QueryForm,
 ) -> Result<RequestOwned, CodecError> {
     let mut builder = RequestQueryBuilder::new(rid, key);
-    builder.query = QueryBuilder::from_meta(meta).written_in(dialect);
-    if let Some(target) = meta.target.filter(|_| dialect.requests_carry_target()) {
+    builder.query = QueryBuilder::from_meta(meta).numbered(form.consolidation);
+    if let Some(target) = meta.target.filter(|_| form.carries_target()) {
         builder = builder.request_target(target);
     }
     if meta.timeout_ms != 0 {
@@ -236,7 +237,7 @@ pub fn build_request_query_written_in(
 ///
 /// A Query that already carries a value is refused: two values in one chain are two
 /// extensions at one identifier, and which one a receiver reads is its own business.
-#[cfg(all(feature = "codec-request", feature = "transport-shm"))]
+#[cfg(all(feature = "request-query", feature = "transport-shm"))]
 pub fn attach_query_value_shm(
     query: &mut crate::wire::parts::QueryOwned,
     encoding: &crate::sample::EncodingHint,
@@ -311,7 +312,7 @@ pub fn attach_query_value_shm(
 /// slices. A value that is a run of bytes, or a Query without one, answers `None`. The value is
 /// the last entry of its identity, the one every reader of the chain reads
 /// ([`crate::ext_view::last_by_eid`]), so a forwarder re-expresses the value its peer will read.
-#[cfg(all(feature = "codec-request", feature = "transport-shm"))]
+#[cfg(all(feature = "request-query", feature = "transport-shm"))]
 fn sliced_query_value(
     query: &crate::wire::parts::QueryOwned,
 ) -> Option<(
@@ -336,7 +337,7 @@ fn sliced_query_value(
 
 /// transport-shm -- the serialized descriptor of every shared-memory slice of a Query's value, in
 /// order. Empty for a Query whose value is bytes or absent, which is nearly every Query.
-#[cfg(all(feature = "codec-request", feature = "transport-shm"))]
+#[cfg(all(feature = "request-query", feature = "transport-shm"))]
 pub fn query_value_shm_descriptors(query: &crate::wire::parts::QueryOwned) -> Vec<&[u8]> {
     sliced_query_value(query)
         .map(|(_, slices)| crate::put_payload::shm_descriptors_of(slices))
@@ -348,7 +349,7 @@ pub fn query_value_shm_descriptors(query: &crate::wire::parts::QueryOwned) -> Ve
 /// of the value (a queryable of the session that routed the Query) reads the chunks the
 /// descriptors name and takes the encoding from here. `None` for a Query whose value is bytes, or
 /// that has none, or whose value is slices none of which is a descriptor.
-#[cfg(all(feature = "codec-request", feature = "transport-shm"))]
+#[cfg(all(feature = "request-query", feature = "transport-shm"))]
 pub fn query_value_shm_parts(
     query: &crate::wire::parts::QueryOwned,
 ) -> Option<(crate::sample::EncodingHint, Vec<&[u8]>)> {
@@ -394,7 +395,7 @@ pub fn query_value_shm_parts(
 /// renormalised over what is left, and an empty chain is absent and takes the header's `Z` flag
 /// with it. A peer that cannot read shared memory is never sent the marker, because its reader
 /// would take the first bytes of the value for a count of slices.
-#[cfg(all(feature = "codec-request", feature = "transport-shm"))]
+#[cfg(all(feature = "request-query", feature = "transport-shm"))]
 pub fn relay_query_value_shm(
     query: &mut crate::wire::parts::QueryOwned,
     decide: impl FnMut(&[u8]) -> Option<crate::put_payload::Relayed>,
@@ -480,7 +481,7 @@ pub fn relay_query_value_shm(
 }
 
 /// `entries` as the extension chain of a wire-profile Query.
-#[cfg(all(feature = "codec-request", feature = "transport-shm"))]
+#[cfg(all(feature = "request-query", feature = "transport-shm"))]
 fn query_chain(
     entries: Vec<crate::wire::parts::QueryExtEntryOwned>,
 ) -> Result<
@@ -549,12 +550,13 @@ pub const BUDGET_BITS: u32 = Budget::BITS;
 /// (the value, the source info, the attachment). Built inside [`RequestQueryBuilder`] for a
 /// Request, and on its own where only the body is wanted, as for a query a session answers
 /// itself (`crate::query_options::QueryOptions::loopback_query`).
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 #[derive(Default)]
 pub struct QueryBuilder {
     consolidation: Option<ConsolidationMode>,
-    /// The numbering the consolidation is written in.
-    dialect: crate::wire_dialect::WireDialect,
+    /// The numbering the consolidation is written in; none, the codec's own
+    /// ([`ConsolidationMode::wire_byte`]).
+    numbering: Option<crate::policy::ConsolidationNumbering>,
     parameters: Option<Vec<u8>>,
     #[cfg(feature = "query-source-info")]
     source_info: Option<crate::sample::SourceInfo>,
@@ -564,7 +566,7 @@ pub struct QueryBuilder {
     value: Option<(crate::sample::EncodingHint, Vec<u8>)>,
 }
 
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 impl QueryBuilder {
     /// A Query body with nothing set: the header alone.
     pub fn new() -> Self {
@@ -617,10 +619,10 @@ impl QueryBuilder {
         self
     }
 
-    /// Write the consolidation in `dialect`'s numbering
-    /// ([`crate::wire_dialect::WireDialect::consolidation_byte`]); zenoh's until this is called.
-    pub fn written_in(mut self, dialect: crate::wire_dialect::WireDialect) -> Self {
-        self.dialect = dialect;
+    /// Write the consolidation in `numbering`
+    /// ([`crate::policy::ConsolidationNumbering::byte`]); the codec's own until this is called.
+    pub fn numbered(mut self, numbering: crate::policy::ConsolidationNumbering) -> Self {
+        self.numbering = Some(numbering);
         self
     }
 
@@ -722,7 +724,11 @@ impl QueryBuilder {
         };
         if let Some(mode) = self.consolidation {
             query.header |= 0x20;
-            query.consolidation = Some(u64::from(self.dialect.consolidation_byte(mode))).into();
+            let byte = match self.numbering {
+                Some(numbering) => numbering.byte(mode),
+                None => mode.wire_byte(),
+            };
+            query.consolidation = Some(u64::from(byte)).into();
         }
         if let Some(params) = self.parameters {
             query.header |= 0x40;
@@ -794,7 +800,7 @@ impl QueryBuilder {
     }
 }
 
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 pub struct RequestQueryBuilder {
     rid: crate::wire_id::RequestId,
     key: WireKeyBuf,
@@ -811,7 +817,7 @@ pub struct RequestQueryBuilder {
     request_ts_stack: Option<crate::ts_stack::TsStack>,
 }
 
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 impl RequestQueryBuilder {
     /// Begin a builder rooted in the same baseline contract as
     /// [`build_request_query`]: the minimal Request(Query) envelope naming `key`.
@@ -1140,7 +1146,7 @@ impl RequestQueryBuilder {
 ///
 /// `key` is named as [`build_request_query`] names it. No
 /// params, no exts — those are separate layered helpers.
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 pub fn build_request_query_with_consolidation(
     rid: crate::wire_id::RequestId,
     key: WireKey<'_>,
@@ -1193,7 +1199,7 @@ pub const REQUEST_QUERY_PARAMETERS_MAX_LEN: usize = 256;
 /// `z_get` does not set it. A future helper
 /// (`build_request_query_with_parameters_and_anyke`) can layer the
 /// anyke-prepend on top.
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 pub fn build_request_query_with_parameters(
     rid: crate::wire_id::RequestId,
     key: WireKey<'_>,
@@ -1281,7 +1287,7 @@ pub const QUERY_EXT_ZBUF_MAX_LEN: usize = 32;
 /// the Value codec encoding+payload pair). Future
 /// `build_request_query_with_source_info` /
 /// `_with_body_value` / `_with_full_exts` helpers layer those.
-#[cfg(all(feature = "codec-request", feature = "query-attachment"))]
+#[cfg(all(feature = "request-query", feature = "query-attachment"))]
 pub fn build_request_query_with_attachment(
     rid: crate::wire_id::RequestId,
     key: WireKey<'_>,
@@ -1338,7 +1344,7 @@ pub fn build_request_query_with_attachment(
 /// the appropriate ext_id and enc shape (qos/budget/timeout use
 /// ZINT; tstamp uses ZBUF; target uses ZINT + M=1 since target is
 /// mandatory for cross-router queries per network.c:140).
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 pub fn build_request_query_with_timeout_ms(
     rid: crate::wire_id::RequestId,
     key: WireKey<'_>,
@@ -1385,7 +1391,7 @@ pub fn build_request_query_with_timeout_ms(
 /// the ext on that value; the peer infers BEST_MATCHING from
 /// ext-absence. Callers wanting BEST_MATCHING use plain
 /// [`build_request_query`] and let the peer fall back to default.
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 pub fn build_request_query_with_target(
     rid: crate::wire_id::RequestId,
     key: WireKey<'_>,
@@ -1402,7 +1408,7 @@ pub fn build_request_query_with_target(
 // The builders are re-exported by session_glue, so the runtime crate
 // kept duplicate copies of these tests after the move; this is the
 // dedup. TestWire mirrors the session_glue owned->wire projection.
-#[cfg(all(test, feature = "codec-request"))]
+#[cfg(all(test, feature = "request-query"))]
 mod tests {
     use super::*;
     use alloc::vec;
@@ -1420,7 +1426,7 @@ mod tests {
     /// an alias, an alias and a suffix, a literal, one built with metadata, one set to a literal and
     /// one re-literalized. Turned red by a builder or a setter whose header leaves out a flag its
     /// key's writer writes, the `M` flag of a key in the sender's mapping among them.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn a_built_request_is_the_request_its_bytes_read_back_as() {
         let read_back = |request: &RequestOwned| {
@@ -1455,6 +1461,7 @@ mod tests {
                     42,
                     key(7, Some("tail")),
                     &crate::metadata::QueryMetadata::default(),
+                    crate::policy::QueryForm::DEFAULT,
                 )
                 .unwrap(),
             ),
@@ -1476,7 +1483,7 @@ mod tests {
     /// the DECLARE builders, but using `_Z_MID_N_REQUEST (0x1C)` for
     /// the outer header and `_Z_MID_Z_QUERY (0x03)` for the inner
     /// Query header.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn build_request_query_wraps_query_in_request_envelope() {
         // Case 1 — pure alias.
@@ -1578,7 +1585,7 @@ mod tests {
     ///     — emits `[header | C | P | Z]` then optional consolidation /
     ///     params / exts. In the minimal shape only the header byte
     ///     (0x03) is emitted.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn build_request_query_emits_zenoh_pico_compatible_wire_bytes() {
         // Case 1 — pure alias (rid=42, mapping_id=7, no suffix).
@@ -1666,7 +1673,7 @@ mod tests {
     /// too, and calling them "zenoh-pico compatible" would now be a false
     /// statement in a test name. See [`ConsolidationMode::wire_byte`] for why
     /// the divergence is pico's and what following zenoh costs.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn build_request_query_with_consolidation_emits_zenoh_compatible_wire_bytes() {
         // Baseline shape derived from build_request_query alias case
@@ -1736,7 +1743,7 @@ mod tests {
     /// params, multi-byte VLE boundary, and max-size (256) cases.
     /// The Q_C bit (0x20) stays clear because this helper does not
     /// layer consolidation (separate concern).
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn build_request_query_with_parameters_emits_zenoh_pico_compatible_wire_bytes() {
         // Case 1 — small params (alias case, rid=42, mapping_id=7,
@@ -1831,7 +1838,7 @@ mod tests {
     /// helper. The composition proof for the
     /// QueryOptions.parameters -> QueryMetadata -> wire recovery-GET-selector
     /// path; empty parameters elide Q_P (the "Some(empty) = clear" contract).
-    #[cfg(all(feature = "codec-request", feature = "query-selector-parameters"))]
+    #[cfg(all(feature = "request-query", feature = "query-selector-parameters"))]
     #[test]
     fn build_request_query_with_meta_threads_parameters_to_q_p() {
         let meta = crate::metadata::QueryMetadata {
@@ -1842,6 +1849,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &meta,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -1867,6 +1875,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &empty,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -1899,7 +1908,7 @@ mod tests {
     /// sub-fields moves the bytes ON ITS OWN, so a test that only ever set all
     /// three at once could not tell a working `priority` from a working
     /// `express` that happened to carry it.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn build_request_query_with_meta_threads_qos_to_the_request_ext() {
         use crate::qos::{CongestionControl, Priority};
@@ -1915,6 +1924,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &meta,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -1957,6 +1967,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &default_meta,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -1987,6 +1998,7 @@ mod tests {
                 42,
                 crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
                 &single,
+                crate::policy::QueryForm::DEFAULT,
             )
             .unwrap()
             .wire();
@@ -2005,7 +2017,7 @@ mod tests {
     /// fully-empty value elides the ext (build()'s `.body` predicate, so
     /// `Some((default, empty))` is no-meta parity — the "Some(empty) = clear"
     /// contract the sibling `attachment` / `parameters` slots also honour).
-    #[cfg(all(feature = "codec-request", feature = "query-value", feature = "alloc"))]
+    #[cfg(all(feature = "request-query", feature = "query-value", feature = "alloc"))]
     #[test]
     fn build_request_query_with_meta_threads_value_to_ext_0x03() {
         use crate::sample::EncodingHint;
@@ -2021,6 +2033,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &meta,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -2053,6 +2066,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &empty,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -2068,7 +2082,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     #[should_panic(expected = "QueryBuilder::parameters requires a non-empty params slice")]
     fn build_request_query_with_parameters_rejects_empty_slice() {
@@ -2079,7 +2093,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     #[should_panic(expected = "exceeds the Query codec's max-size (256)")]
     fn build_request_query_with_parameters_rejects_over_max_size() {
@@ -2100,7 +2114,7 @@ mod tests {
     /// max-size 32, but small-vs-byte-256 differs in single-byte
     /// VLE only here), and at-max (32-byte) cases. The Q_C / Q_P
     /// bits stay clear because this helper is attachment-only.
-    #[cfg(all(feature = "codec-request", feature = "query-attachment"))]
+    #[cfg(all(feature = "request-query", feature = "query-attachment"))]
     #[test]
     fn build_request_query_with_attachment_emits_zenoh_pico_compatible_wire_bytes() {
         // Case 1 — small attachment (alias case, rid=42, mapping_id=7,
@@ -2188,7 +2202,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "codec-request", feature = "query-attachment"))]
+    #[cfg(all(feature = "request-query", feature = "query-attachment"))]
     #[test]
     #[should_panic(
         expected = "QueryBuilder::query_attachment requires a non-empty attachment slice"
@@ -2209,7 +2223,7 @@ mod tests {
     /// `no_std`-only; this replaces its `should_panic` test (under `alloc` the
     /// assert is gone, so the build succeeds and carries the full payload).
     #[cfg(all(
-        feature = "codec-request",
+        feature = "request-query",
         feature = "query-attachment",
         feature = "alloc"
     ))]
@@ -2251,7 +2265,7 @@ mod tests {
     /// order (source_info, attachment, value) to prove `build()` re-orders to
     /// pico's canonical chain regardless of call order.
     #[cfg(all(
-        feature = "codec-request",
+        feature = "request-query",
         feature = "query-value",
         feature = "query-source-info",
         feature = "query-attachment",
@@ -2311,7 +2325,7 @@ mod tests {
     /// (`_z_bytes_check(payload) || _z_encoding_check(encoding)` — both false
     /// for an empty payload + default encoding). A spurious `0x43 || VLE(1) ||
     /// 0x00` would diverge from pico byte-for-byte.
-    #[cfg(all(feature = "codec-request", feature = "query-value", feature = "alloc"))]
+    #[cfg(all(feature = "request-query", feature = "query-value", feature = "alloc"))]
     #[test]
     fn query_value_empty_payload_default_encoding_emits_no_ext() {
         use crate::sample::EncodingHint;
@@ -2343,7 +2357,7 @@ mod tests {
     /// R311y248 — an encoding-only value (empty payload but a NON-default
     /// encoding) DOES emit the value ext (pico `_z_encoding_check` true), so a
     /// querier can attach a content-type with no bytes.
-    #[cfg(all(feature = "codec-request", feature = "query-value", feature = "alloc"))]
+    #[cfg(all(feature = "request-query", feature = "query-value", feature = "alloc"))]
     #[test]
     fn query_value_empty_payload_nondefault_encoding_emits_ext() {
         use crate::sample::EncodingHint;
@@ -2387,7 +2401,7 @@ mod tests {
     /// Request-level exts — mirrors the zenoh-pico encoder order
     /// (network.c:122-167: header / rid / wireexpr / exts loop /
     /// body switch).
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn build_request_query_with_timeout_ms_emits_zenoh_pico_compatible_wire_bytes() {
         // Case 1 — single-byte VLE timeout (50ms fits in 7 bits).
@@ -2485,7 +2499,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     #[should_panic(
         expected = "RequestQueryBuilder::request_timeout_ms requires a non-zero timeout"
@@ -2506,7 +2520,7 @@ mod tests {
     /// BEST_MATCHING (0) is not representable in [`QueryTarget`] —
     /// the encoder predicate clears the ext on default, so absence
     /// of this helper's wire bytes is the BEST_MATCHING signal.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn build_request_query_with_target_emits_zenoh_pico_compatible_wire_bytes() {
         // Alias case rid=42, mapping_id=7, no suffix. For both target
@@ -2573,7 +2587,7 @@ mod tests {
     /// wire bytes consistent with both layers. The two-layer shape
     /// is what the old one-shot helpers CANNOT produce because each
     /// resets the Query body's optional fields.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn request_query_builder_composes_consolidation_and_parameters() {
         // rid=42, mapping_id=7, no suffix.
@@ -2619,7 +2633,7 @@ mod tests {
     /// (Q_C / Q_P / Q_Z) set together, (4) the attachment ext sits at
     /// the Query level (after Query.consolidation + parameters), not
     /// at the Request level.
-    #[cfg(all(feature = "codec-request", feature = "query-attachment"))]
+    #[cfg(all(feature = "request-query", feature = "query-attachment"))]
     #[test]
     fn request_query_builder_composes_all_five_layers() {
         // rid=42, mapping_id=7, no suffix.
@@ -2701,7 +2715,7 @@ mod tests {
     /// Request-level ext at the head of the chain (qos → tstamp →
     /// target → budget → timeout) with header ENC_ZINT(0x20) |
     /// id_qos(0x01) and no M flag (qos is informational).
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn request_query_builder_request_qos_emits_first_ext_with_no_m_flag() {
         let request = RequestQueryBuilder::new(
@@ -2741,7 +2755,7 @@ mod tests {
     /// request_timeout_ms in the correct zenoh-pico encode order:
     /// qos comes first (with Z-chain continuation), target next
     /// (with Z-chain continuation), timeout last (no Z).
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn request_query_builder_request_qos_target_timeout_chain_order_matches_zenoh_pico() {
         let request = RequestQueryBuilder::new(
@@ -2781,7 +2795,7 @@ mod tests {
     /// The timestamp stack is the last Request extension (upstream's codec writes it after the
     /// timeout), alone or after the others, with the chain's `Z` bits and the Request's `N_Z` right,
     /// and a stack set through the metadata reaches the Request as the builder sets it.
-    #[cfg(all(feature = "codec-request", feature = "pubsub-ts-stack"))]
+    #[cfg(all(feature = "request-query", feature = "pubsub-ts-stack"))]
     #[test]
     fn the_timestamp_stack_is_the_last_request_extension() {
         use crate::metadata::QueryMetadata;
@@ -2844,6 +2858,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &meta,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap();
         let exts = built.extensions.as_option().expect("the stack");
@@ -2852,6 +2867,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &QueryMetadata::default(),
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap();
         assert!(none.extensions.is_none());
@@ -2861,7 +2877,7 @@ mod tests {
     /// Request-level ext between target and timeout (per zenoh-pico
     /// _z_request_encode order) with header ENC_ZINT(0x20) |
     /// id_budget(0x05) and no M flag.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn request_query_builder_request_budget_emits_ext_between_target_and_timeout() {
         // Solo case: only budget set. Ext at index 0 (chain head), no
@@ -2936,7 +2952,7 @@ mod tests {
     /// R121j-1g — request_budget rejects zero (mirrors zenoh-pico's
     /// ext_budget = budget != 0 encoder predicate at
     /// vendor/zenoh-pico/src/protocol/definitions/network.c:26).
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     #[should_panic(expected = "RequestQueryBuilder::request_budget requires a non-zero budget")]
     fn request_query_builder_budget_rejects_zero() {
@@ -2954,7 +2970,7 @@ mod tests {
     /// budget → timeout) with header ENC_ZBUF(0x40) | id_tstamp(0x02)
     /// and NO M flag. The ext body is an ExtZbuf carrying the
     /// `Timestamp::encode_to_vec()` output verbatim.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn request_query_builder_request_tstamp_solo_emits_ext_with_no_m_flag() {
         // Solo case: only tstamp set. time=42, zid=[0xab, 0xcd] keeps
@@ -3004,7 +3020,7 @@ mod tests {
     /// Z chain-continuation on indices 0..=3 and Z clear on index 4.
     /// The five-ext sequence pins the entire Request-level ext chain
     /// against `_z_request_encode` at network.c:126-155.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn request_query_builder_full_chain_emits_zenoh_pico_encode_order() {
         let request = RequestQueryBuilder::new(
@@ -3057,7 +3073,7 @@ mod tests {
     /// R121j-tstamp — request_tstamp rejects an empty zid (mirrors
     /// zenoh-pico's `_z_id_encode_as_slice` at message.c:58-70 which
     /// returns `_Z_ERR_MESSAGE_ZENOH_UNKNOWN` on len=0).
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     #[should_panic(expected = "RequestQueryBuilder::request_tstamp requires a non-empty zid")]
     fn request_query_builder_tstamp_rejects_empty_zid() {
@@ -3073,7 +3089,7 @@ mod tests {
     /// R121j-tstamp — request_tstamp rejects zid longer than the
     /// zenoh `_z_id_t` 16-byte capacity (`_Z_ID_LENGTH = 16` at
     /// vendor/zenoh-pico/include/zenoh-pico/protocol/core.h).
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     #[should_panic(expected = "exceeds zenoh _Z_ID_LENGTH (16)")]
     fn request_query_builder_tstamp_rejects_zid_over_16_bytes() {
@@ -3093,7 +3109,7 @@ mod tests {
     /// then delegates to the same storage as request_qos so the chain
     /// emit path stays uniform — same Z chain-continuation / index
     /// semantics as the raw setter.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn request_qos_typed_packs_per_zenoh_pico_z_n_qos_create_layout() {
         // Drop + Background priority + no express: priority=7 → low 3
@@ -3164,7 +3180,7 @@ mod tests {
     /// request_timeout_ms identically to the raw request_qos setter
     /// (Z chain-continuation bits, ext order). Pins that the typed
     /// wrapper is purely a packing convenience over the raw setter.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn request_qos_typed_composes_with_chain_identically_to_raw_qos() {
         let typed = RequestQueryBuilder::new(
@@ -3195,7 +3211,7 @@ mod tests {
     /// R121j-2a — Per-setter validation flows through to the builder.
     /// Mirrors the one-shot helper rejection tests; the builder is
     /// where the panic actually fires now.
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     #[should_panic(expected = "QueryBuilder::parameters requires a non-empty params slice")]
     fn request_query_builder_parameters_rejects_empty() {
@@ -3208,7 +3224,7 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     #[should_panic(expected = "RequestQueryBuilder::request_timeout_ms")]
     fn request_query_builder_timeout_rejects_zero() {
@@ -3228,7 +3244,7 @@ mod tests {
 // on the wire for `z_get_shm` (see `query::shm_value_tests`, which reads them).
 #[cfg(all(
     test,
-    feature = "codec-request",
+    feature = "request-query",
     feature = "codec-frame",
     feature = "transport-shm",
     feature = "query-attachment"

@@ -30,7 +30,7 @@ use wz_session_core::link_restriction::{EntityLinks, LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PlainPutParams;
 use wz_session_core::query_parts::QueryAsk;
-use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyOut};
+use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom};
 use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
@@ -153,15 +153,6 @@ pub trait KeyHolds: Send + Sync {
         row: KeyexprHandle,
         key: &str,
     ) -> Option<(wz_session_core::wire_id::ExprId, usize)>;
-
-    /// Told of a hold taken (`1`) or given back (`-1`) at its row's address
-    /// ([`KeyHold::taken`](crate::KeyHold::taken)), or handed to the session's record of
-    /// an entity ([`KeyHold::handed_over`](crate::KeyHold::handed_over), `-1`), which reaches
-    /// the session no other way: for an engine that keeps a tally of the holds it handed out.
-    /// Nothing, the provided answer, for one that keeps none.
-    fn counted_at_row(&self, change: isize) {
-        let _ = change;
-    }
 }
 
 /// The periodic jobs a session runs ([`crate::Ticker`]). Apart from [`SessionApi`] for the
@@ -426,7 +417,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
     /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
     /// filter's record: zero until the ABI writes them, and at one address while the filter
-    /// stands. A loan written there is read back by [`SessionApi::key_of_loan`] as an entity's is.
+    /// stands.
     /// `None` for a filter undeclared and one of a closed session.
     fn filter_key_loan(
         &self,
@@ -973,40 +964,27 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         self.get(ask, token, callback)
     }
 
-    /// Answer the query `row` names with what `write` writes into a responder of it, built as
-    /// its callback's is (the replies its parameters accept, its QoS, and `query_key`, the query's
-    /// own key, which the caller holds), on the route it came in on: inside the query's callback on
-    /// the calling thread, or after a program kept it ([`Self::keep_query`]), which one call
-    /// serves alike. The engine's one way to a query's responder: a program's answer goes by
-    /// [`Self::reply_query`], and a handler that writes several replies writes them here.
-    /// Refused with [`ReplyError::NoQuery`], `write` not called, when no callback of the query
-    /// runs on the calling thread and no keep of it is held, which is the provided answer, of an
-    /// engine that answers no query by its row. A closed session, and a query whose link has since
-    /// been lost, send nothing and refuse nothing.
-    fn answer_query(
-        &self,
-        row: QueryRow,
-        query_key: &str,
-        write: &mut dyn FnMut(&mut dyn ReplyOut),
-    ) -> Result<(), ReplyError> {
-        let _ = (row, query_key, write);
-        Err(ReplyError::NoQuery)
-    }
-
-    /// Answer the query `row` names with `answer`, written by its one body
-    /// ([`QueryAnswer::write_to`]) through [`Self::answer_query`], whose refusal it answers, and
-    /// else the responder's verdict on the reply: a reply keyed outside the query's key is refused
-    /// ([`ReplyError::KeyExprNotMatch`]) unless the query accepts any. Not overridden: every
-    /// engine answers a row through `answer_query` alone.
+    /// Answer the query `row` names with `answer`, naming what `from` names, as a responder of it
+    /// built as its callback's is would stage it (the replies its parameters accept, its QoS, and
+    /// `query_key`, the query's own key, which the caller holds), on the route it came in on:
+    /// inside the query's callback on the calling thread, or after a program kept it
+    /// ([`Self::keep_query`]), which one call serves alike. The engine's one way to a query's
+    /// responder; a handler that writes into a responder answers through it by
+    /// [`crate::answer_query`]. Refused as the responder refuses the answer (a reply keyed outside
+    /// the query's key, [`ReplyError::KeyExprNotMatch`], unless the query accepts any), and with
+    /// [`ReplyError::NoQuery`] when no callback of the query runs on the calling thread and no
+    /// keep of it is held, which is the provided answer, of an engine that answers no query by its
+    /// row. A closed session, and a query whose link has since been lost, send nothing and refuse
+    /// nothing.
     fn reply_query(
         &self,
         row: QueryRow,
         query_key: &str,
         answer: &QueryAnswer<'_>,
+        from: ReplyFrom<'_>,
     ) -> Result<(), ReplyError> {
-        let mut staged = Ok(());
-        self.answer_query(row, query_key, &mut |out| staged = answer.write_to(out))?;
-        staged
+        let _ = (row, query_key, answer, from);
+        Err(ReplyError::NoQuery)
     }
 
     /// Keep the query `row` names past its callback, which runs on the calling thread: one hold
@@ -1343,22 +1321,6 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// (`wz_session_core::key_gate::CLOSED_BUILT`), where an open gate admits every key.
     fn admit_declared(&self, keyexpr: &str, kind: EntityKind) -> Result<(), Refusal>;
 
-    /// The key of the entity whose record keeps the ABI's words at `words`
-    /// ([`SessionApi::entity_key_loan`], [`SessionApi::filter_key_loan`]), as its declaration lent it
-    /// ([`SessionApi::entity_key`]): the record found again from the words' address, so a loan handed
-    /// out apart from the entity's handle reads its key and its declaration where the record holds
-    /// them and names no record itself. [`KeyView::ABSENT`](crate::KeyView::ABSENT) for words of
-    /// no standing record.
-    ///
-    /// # Safety
-    /// `words` are what [`SessionApi::entity_key_loan`] or [`SessionApi::filter_key_loan`] answered of an
-    /// entity of this engine that still stands: an engine that keeps its records apart from a table
-    /// of rows reads whose record they lie beside ([`IdentifiedLoan::owner_of`]).
-    unsafe fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    ) -> crate::KeyView;
-
     /// Hold a declaration of `keyexpr`, declaring it if no one holds it yet: the hold, which
     /// names its mapping id and its row. Refused when the session has no id left to give
     /// ([`Refusal::NoEntityId`]), no row or key room left, or is closed; and with
@@ -1469,77 +1431,22 @@ impl TokenState {
     }
 }
 
-/// The words an engine that keeps its entities' records apart from a table of rows (in lists or
-/// maps of records, which move) keeps for one entity's key loan, beside the entity's id, in a
-/// place of their own that does not move while the record stands: the words first, so their
-/// address is the place's, and the record's owner after them, read back from the words' address
-/// ([`Self::owner_of`]), so the record is found by its id as the engine finds it for every other
-/// question, with no walk of the records by their words.
-#[repr(C)]
-pub struct IdentifiedLoan {
-    loan: wz_session_core::session_tables::KeyLoan,
-    owner: LoanOwner,
-}
-
-/// Whose record a key loan's words lie beside ([`IdentifiedLoan`]): an entity's, by its id, or a
-/// write filter's, the publisher's or the querier's whose key the loan lends, by the filter's id.
-/// Two names, as the engine keeps the two records apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LoanOwner {
-    /// The entity of this id.
-    Entity(EntityId),
-    /// The write filter of this id.
-    Filter(FilterId),
-}
-
-impl IdentifiedLoan {
-    /// The zero words of the entity `id`, which its ABI writes once it is declared.
-    pub const fn new(id: EntityId) -> Self {
-        Self::owned_by(LoanOwner::Entity(id))
-    }
-
-    /// The zero words of the record `owner` names, which its ABI writes once it is declared.
-    pub const fn owned_by(owner: LoanOwner) -> Self {
-        Self {
-            loan: wz_session_core::session_tables::KeyLoan::zero(),
-            owner,
-        }
-    }
-
-    /// The words, where they lie: at this value's own address.
-    pub fn words(
-        &self,
-    ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]> {
-        self.loan.words()
-    }
-
-    /// Whose record the words at `words` lie beside.
-    ///
-    /// # Safety
-    /// `words` are what [`Self::words`] answered of a value that still stands where it was.
-    pub unsafe fn owner_of(
-        words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
-    ) -> LoanOwner {
-        // SAFETY: the caller's: the words lie first in a standing value, at its own address.
-        unsafe { (*words.as_ptr().cast::<Self>()).owner }
-    }
-}
-
 /// The words an engine that keeps its write filters' records apart from a table of rows keeps for
 /// one filter's entity, in a place of their own that does not move while the record stands: the
-/// loan of the entity's key, owned by the filter ([`IdentifiedLoan`]), then the facts its ABI
-/// keeps of the entity ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)).
+/// loan of the entity's key ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), then the
+/// facts its ABI keeps of the entity
+/// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)).
 #[repr(C)]
 pub struct FilterWords {
-    loan: IdentifiedLoan,
+    loan: wz_session_core::session_tables::KeyLoan,
     facts: wz_session_core::session_tables::FilterFacts,
 }
 
 impl FilterWords {
-    /// The zero words of the write filter `id`.
-    pub const fn new(id: FilterId) -> Self {
+    /// The zero words of a write filter, which its ABI writes once the filter is declared.
+    pub const fn new() -> Self {
         Self {
-            loan: IdentifiedLoan::owned_by(LoanOwner::Filter(id)),
+            loan: wz_session_core::session_tables::KeyLoan::zero(),
             facts: wz_session_core::session_tables::FilterFacts::zero(),
         }
     }
@@ -1556,6 +1463,12 @@ impl FilterWords {
         &self,
     ) -> core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]> {
         self.facts.words()
+    }
+}
+
+impl Default for FilterWords {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1628,48 +1541,20 @@ impl<E: SessionApi + ?Sized> EngineHolder for Arc<E> {
 }
 
 #[cfg(test)]
-mod identified_loan_tests {
-    use super::{FilterWords, IdentifiedLoan, LoanOwner};
+mod filter_words_tests {
+    use super::FilterWords;
 
-    /// An entity's words lie at the address of the place that keeps them with its id, and the id
-    /// is read back from that address alone, each place its own. Turned red by words laid after the
-    /// id, or an id read at another offset.
+    /// A filter's words keep its loan first, at the address of the place that keeps them, and its
+    /// facts apart from the loan's words. Turned red by a loan laid after the facts (`first`), or
+    /// facts that overlap the loan (`apart`).
     #[test]
-    fn an_entitys_id_is_read_back_from_its_words_address() {
-        let first = alloc::boxed::Box::new(IdentifiedLoan::new(7));
-        let second = alloc::boxed::Box::new(IdentifiedLoan::new(9));
-        assert_eq!(
-            first.words().as_ptr().cast::<u8>().cast_const(),
-            core::ptr::from_ref(&*first).cast::<u8>(),
-            "the words lie first"
-        );
-        // SAFETY: each box stands for the reads.
-        unsafe {
-            assert_eq!(
-                IdentifiedLoan::owner_of(first.words()),
-                LoanOwner::Entity(7)
-            );
-            assert_eq!(
-                IdentifiedLoan::owner_of(second.words()),
-                LoanOwner::Entity(9)
-            );
-        }
-    }
-
-    /// A filter's words keep its loan first, read back as the filter's and not as an entity's of
-    /// the same number, and its facts apart from the loan's words. Turned red by a filter's loan
-    /// read back as an entity's (`owner`), or facts that overlap the loan (`apart`).
-    #[test]
-    fn a_filters_loan_is_read_back_as_the_filters() {
-        let words = alloc::boxed::Box::new(FilterWords::new(7));
+    fn a_filters_loan_lies_first_and_its_facts_apart() {
+        let words = alloc::boxed::Box::new(FilterWords::new());
         assert_eq!(
             words.loan().as_ptr().cast::<u8>().cast_const(),
             core::ptr::from_ref(&*words).cast::<u8>(),
-            "the loan lies first"
+            "first"
         );
-        // SAFETY: the box stands for the read.
-        let owner = unsafe { IdentifiedLoan::owner_of(words.loan()) };
-        assert_eq!(owner, LoanOwner::Filter(7), "owner");
         let loan_end = words.loan().as_ptr().wrapping_add(1).cast::<u8>();
         assert!(words.facts().as_ptr().cast::<u8>() >= loan_end, "apart");
     }

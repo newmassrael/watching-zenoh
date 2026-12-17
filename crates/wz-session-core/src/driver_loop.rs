@@ -1115,6 +1115,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             )
         ),
         any(
+            // A walk's lent record (`lent_in_place`), under its function's and its arm's gates.
             all(
                 feature = "codec-frame",
                 any(feature = "session-unicast", wz_group_frames),
@@ -1126,21 +1127,15 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                     all(feature = "codec-response-final", feature = "rx-response")
                 )
             ),
+            // A group member's retraction (`multicast_member_scope`), under that module's gate.
             all(
-                feature = "codec-frame",
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "codec-join",
-                feature = "codec-close"
-            ),
-            all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "session-unicast",
                 feature = "codec-frame",
                 feature = "codec-join",
-                feature = "codec-close"
+                feature = "codec-close",
+                feature = "storage-profile"
             ),
             test
         )
@@ -2463,13 +2458,7 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
             return 0;
         }
         let place = self.place;
-        let known = K::take(
-            &mut *self.on_event,
-            rest,
-            place.reliable,
-            place.priority,
-            self.may_stop,
-        );
+        let known = K::take(&mut *self.on_event, rest, place.reliable, place.priority);
         self.dispatched |= known != 0;
         known
     }
@@ -2506,13 +2495,7 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
 ))]
 trait Knows<F: ?Sized> {
     /// [`RepeatSink::take_repeats`].
-    fn take(
-        host: &mut F,
-        rest: &[u8],
-        reliable: bool,
-        priority: crate::qos::Priority,
-        may_stop: bool,
-    ) -> usize;
+    fn take(host: &mut F, rest: &[u8], reliable: bool, priority: crate::qos::Priority) -> usize;
 
     /// [`RepeatSink::asks_repeats`].
     fn asks(host: &mut F) -> bool;
@@ -2561,7 +2544,7 @@ struct KnowsNone;
     )
 ))]
 impl<F: ?Sized> Knows<F> for KnowsNone {
-    fn take(_: &mut F, _: &[u8], _: bool, _: crate::qos::Priority, _: bool) -> usize {
+    fn take(_: &mut F, _: &[u8], _: bool, _: crate::qos::Priority) -> usize {
         0
     }
 
@@ -2612,14 +2595,8 @@ struct KnowsRepeats;
     )
 ))]
 impl<F: RepeatSink> Knows<F> for KnowsRepeats {
-    fn take(
-        host: &mut F,
-        rest: &[u8],
-        reliable: bool,
-        priority: crate::qos::Priority,
-        may_stop: bool,
-    ) -> usize {
-        host.take_repeats(rest, reliable, priority, may_stop)
+    fn take(host: &mut F, rest: &[u8], reliable: bool, priority: crate::qos::Priority) -> usize {
+        host.take_repeats(rest, reliable, priority)
     }
 
     fn asks(host: &mut F) -> bool {
@@ -2792,14 +2769,15 @@ pub trait RepeatSink: EventSink {
     /// Hand the records at the front of `rest`, the records of a frame not read yet, that the host
     /// knows by their bytes: Pushes whose bytes before their payload's length are those of one it
     /// was handed before ([`Self::read_alone`]), each handed as the walk would hand it. `reliable`
-    /// and `priority` are the frame's. With `may_stop` it stops after one past which it takes no
-    /// other ([`EventSink::takes_another`]). How many bytes the records it handed lie in.
+    /// and `priority` are the frame's. A Push asks nothing a host keeps room for, so none of them
+    /// is asked [`EventSink::takes_another`]: the walk asks it before the first of them, where one
+    /// record was handed before it, and before the record after the last. How many bytes the
+    /// records it handed lie in.
     fn take_repeats(
         &mut self,
         rest: &[u8],
         reliable: bool,
         priority: crate::qos::Priority,
-        may_stop: bool,
     ) -> usize;
 
     /// Whether the walk reads the next record alone, tells the host where it lay
@@ -2950,11 +2928,7 @@ impl<'a> LentWalk<'a> {
         if self.place.member.is_some() {
             return false;
         }
-        self.lends
-            && !cfg!(any(
-                feature = "transport-stats",
-                feature = "rx-shared-bytes"
-            ))
+        self.lends && cfg!(wz_walk_repeats)
     }
 
     /// This walk with each record's member alias read in `aliases`, the sending member's table.
@@ -3772,7 +3746,7 @@ mod record_view_tests {
     feature = "rx-push",
     feature = "session-unicast",
     feature = "storage-profile",
-    not(any(feature = "transport-stats", feature = "rx-shared-bytes"))
+    wz_walk_repeats
 ))]
 mod repeats_tests {
     use super::{
@@ -3828,22 +3802,13 @@ mod repeats_tests {
     }
 
     impl RepeatSink for Host {
-        fn take_repeats(
-            &mut self,
-            rest: &[u8],
-            reliable: bool,
-            priority: Priority,
-            may_stop: bool,
-        ) -> usize {
+        fn take_repeats(&mut self, rest: &[u8], reliable: bool, priority: Priority) -> usize {
             assert_eq!((reliable, priority), (true, Priority::DataHigh));
             self.asked += 1;
             let mut read = 0;
             while rest[read..].starts_with(&self.known) {
                 read += self.known.len();
                 self.repeated += 1;
-                if may_stop && !self.takes_another() {
-                    break;
-                }
             }
             read
         }
@@ -3971,23 +3936,25 @@ mod repeats_tests {
         assert_eq!(counts(&payload, &known, &mut ()), (0, 3, 0));
     }
 
-    /// A walk that may stop ends past the record its host takes no other after, whichever handed
-    /// it, and says whether a record is left. Red on a walk that asks a full host what it knows of
-    /// the next record, or answers a frame handed whole as stopped.
+    /// A walk that may stop ends past the record its host takes no other after, and says whether a
+    /// record is left; the records a host hands itself are asked of once, before the first and
+    /// after the last. Red on a walk that asks a full host what it knows of the next record, that
+    /// reads on past the host's own with none asked, or that answers a frame handed whole as
+    /// stopped.
     #[test]
     fn a_walk_stops_after_the_record_its_host_takes_no_other_after() {
         let (known, other) = (push("demo/known"), push("demo/other"));
         let payload = [&other, &known, &known, &other].map(Vec::as_slice).concat();
         let (one, three) = (other.len(), other.len() + 2 * known.len());
-        for (room, read, left) in [
-            (1, one, true),
-            (2, one + known.len(), true),
-            (3, three, true),
-            (4, payload.len(), false),
+        for (room, handed, read, left) in [
+            (1, 1, one, true),
+            (2, 3, three, true),
+            (3, 3, three, true),
+            (4, 4, payload.len(), false),
         ] {
             let (answer, host) = walked(&payload, &known, 8, room, true);
             assert_eq!(answer, (read, left), "room for {room}");
-            assert_eq!(host.handed + host.repeated, room);
+            assert_eq!(host.handed + host.repeated, handed);
             let (answer, _) = walked(&payload, &known, 8, room, false);
             assert_eq!(answer, (payload.len(), false), "a walk that may not stop");
         }

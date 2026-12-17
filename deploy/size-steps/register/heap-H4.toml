@@ -1,0 +1,7 @@
+title = "the lookup's place (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+branch = "mcuram-1210"
+families = []
+cases = ["*"]
+owner = "mcuram"

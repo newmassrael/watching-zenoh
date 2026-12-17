@@ -687,6 +687,150 @@ impl<'a> QueryAnswer<'a> {
             Self::Err(parts) => out.send_err(parts),
         }
     }
+
+    /// Stage the answer into `out` as `from` names it: its responder and its timestamp stack set
+    /// on `out` first, where `from` names them, as a responder object's caller sets them.
+    pub fn write_as(&self, from: ReplyFrom<'_>, out: &mut dyn ReplyOut) -> Result<(), ReplyError> {
+        if let Some((zid, eid)) = from.responder {
+            out.with_responder(zid, eid);
+        }
+        #[cfg(feature = "pubsub-ts-stack")]
+        if let Some(stack) = from.ts_stack {
+            out.with_ts_stack(stack);
+        }
+        self.write_to(out)
+    }
+}
+
+/// What an answer handed by value carries beside its parts ([`QueryAnswer`]): the responder it
+/// names and the timestamp stack it goes out with, which a responder object holds from its
+/// `with_responder` and `with_ts_stack` on. None of either by default.
+#[derive(Clone, Copy, Default)]
+pub struct ReplyFrom<'a> {
+    /// The node and the entity that answer, `(zid, eid)`, as the Response's responder extension
+    /// names them.
+    pub responder: Option<(&'a [u8], u32)>,
+    /// The timestamp stack the Response carries (extension `0x7`).
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub ts_stack: Option<&'a crate::ts_stack::TsStack>,
+}
+
+impl<'a> ReplyFrom<'a> {
+    /// An answer that names `zid` and `eid` its responder, and carries nothing else.
+    pub fn named(zid: &'a [u8], eid: u32) -> Self {
+        Self {
+            responder: Some((zid, eid)),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+        }
+    }
+}
+
+/// The responder identity a responder stamps on each reply it stages from now on
+/// ([`ReplyOut::with_responder`]): a zid of one to sixteen bytes, held inline (a `zid` is at most
+/// 16 bytes on the wire) so naming one allocates nothing, and an entity id; none until one is
+/// named.
+#[derive(Clone, Debug, Default)]
+pub struct HeldResponder(Option<(heapless::Vec<u8, 16>, u32)>);
+
+impl HeldResponder {
+    /// Name `zid` and `eid` the responder from now on, in place of any named before.
+    ///
+    /// Panics on a `zid` whose length is outside `1..=16` (the zenoh-pico ZenohId wire
+    /// constraint at `core.h::_Z_ID_LENGTH = 16`).
+    pub fn set(&mut self, zid: &[u8], eid: u32) {
+        assert!(
+            (1..=16).contains(&zid.len()),
+            "a responder's zid is 1..=16 bytes (zenoh-pico ZenohId wire constraint)"
+        );
+        let mut inline = heapless::Vec::new();
+        // The length was asserted above: at most 16 bytes.
+        let _ = inline.extend_from_slice(zid);
+        self.0 = Some((inline, eid));
+    }
+
+    /// Name no responder from now on.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    /// The responder named, as the borrowed `(zid, eid)` a staged reply carries.
+    pub fn parts(&self) -> Option<(&[u8], u32)> {
+        self.0.as_ref().map(|(zid, eid)| (zid.as_slice(), *eid))
+    }
+}
+
+/// A responder that hands each answer written into it, with what names it ([`ReplyFrom`]), to
+/// `reply`: how a handler that writes into a responder answers a query an engine answers by value,
+/// one answer at a time. It holds the responder and the timestamp stack set on it, as a responder
+/// object does, and the first refusal that says no query answers by this row.
+pub struct ByValue<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> {
+    reply: F,
+    responder: HeldResponder,
+    #[cfg(feature = "pubsub-ts-stack")]
+    ts_stack: Option<crate::ts_stack::TsStack>,
+    no_query: bool,
+}
+
+impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ByValue<F> {
+    /// A responder that hands each answer to `reply`, naming no responder until one is set.
+    pub fn new(reply: F) -> Self {
+        Self {
+            reply,
+            responder: HeldResponder::default(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+            no_query: false,
+        }
+    }
+
+    /// `Err(ReplyError::NoQuery)` when an answer was refused because no query answers by the row,
+    /// and `Ok(())` otherwise: each other refusal was the answer's own, handed to its writer.
+    pub fn answered(&self) -> Result<(), ReplyError> {
+        if self.no_query {
+            Err(ReplyError::NoQuery)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn hand(&mut self, answer: QueryAnswer<'_>) -> Result<(), ReplyError> {
+        let from = ReplyFrom {
+            responder: self.responder.parts(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack.as_ref(),
+        };
+        let handed = (self.reply)(&answer, from);
+        self.no_query |= handed == Err(ReplyError::NoQuery);
+        handed
+    }
+}
+
+impl<F: FnMut(&QueryAnswer<'_>, ReplyFrom<'_>) -> Result<(), ReplyError>> ReplyOut for ByValue<F> {
+    fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+        self.hand(parts.into())
+    }
+
+    fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
+        self.hand(parts.into())
+    }
+
+    fn with_responder(&mut self, zid: &[u8], eid: u32) {
+        self.responder.set(zid, eid);
+    }
+
+    #[cfg(feature = "pubsub-ts-stack")]
+    fn with_ts_stack(&mut self, stack: &crate::ts_stack::TsStack) {
+        self.ts_stack = Some(stack.clone());
+    }
+
+    fn clear_responder(&mut self) {
+        self.responder.clear();
+    }
+
+    fn responder(&self) -> Option<(&[u8], u32)> {
+        self.responder.parts()
+    }
 }
 
 impl<'a> From<AnswerParts<'a>> for QueryAnswer<'a> {
@@ -1275,6 +1419,78 @@ mod tests {
             .expect("staged");
         assert_eq!(err.errs, Some((Some(5), 6)));
         assert!(err.sent.is_none());
+    }
+
+    /// An answer handed by value names its responder on the responder it is written into, and an
+    /// answer that names none leaves the responder named before; its kind reaches its own method.
+    /// Turned red by `QueryAnswer::write_as` dropping or clearing the responder.
+    #[test]
+    fn an_answer_written_as_its_responder_names_it_first() {
+        let mut out = CountingReplyOut::default();
+        QueryAnswer::from(AnswerParts::put(b"v"))
+            .write_as(ReplyFrom::named(&[0x5a, 0x01], 7), &mut out)
+            .expect("staged");
+        assert_eq!(out.responder(), Some((&[0x5a, 0x01][..], 7)));
+        assert_eq!(out.replies, 1);
+        QueryAnswer::from(ErrParts::new(None, None, b"e"))
+            .write_as(ReplyFrom::default(), &mut out)
+            .expect("staged");
+        assert_eq!(out.responder(), Some((&[0x5a, 0x01][..], 7)));
+        assert_eq!(out.errs, 1);
+    }
+
+    /// A responder that hands each answer by value hands it with the responder set on it at that
+    /// time, a Put, a Del and an Err alike; it answers each refusal to its writer and states the
+    /// row unanswered once one answer was refused for it, and not for another refusal. Turned red
+    /// by `ByValue` handing a stale responder, swallowing a refusal or reading a key refusal as no
+    /// query.
+    #[test]
+    fn a_responder_by_value_hands_each_answer_with_its_responder() {
+        // Whether the answer was an Err, and the first byte of its responder's zid and its eid.
+        type Handed = Option<(bool, Option<(u8, u32)>)>;
+        let mut handed: [Handed; 4] = [None; 4];
+        let mut at = 0;
+        let mut out = ByValue::new(|answer: &QueryAnswer<'_>, from: ReplyFrom<'_>| {
+            handed[at] = Some((
+                matches!(answer, QueryAnswer::Err(_)),
+                from.responder.map(|(zid, eid)| (zid[0], eid)),
+            ));
+            at += 1;
+            match at {
+                3 => Err(ReplyError::KeyExprNotMatch),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(out.send(AnswerParts::put(b"v")), Ok(()));
+        out.with_responder(&[0x11], 3);
+        assert_eq!(out.responder(), Some((&[0x11][..], 3)));
+        assert_eq!(out.send(AnswerParts::keyed_del("demo/a")), Ok(()));
+        assert_eq!(
+            out.send_err(ErrParts::new(None, None, b"e")),
+            Err(ReplyError::KeyExprNotMatch)
+        );
+        assert_eq!(
+            out.answered(),
+            Ok(()),
+            "a key's refusal is the answer's own"
+        );
+        out.clear_responder();
+        assert_eq!(out.send(AnswerParts::put(b"w")), Ok(()));
+        drop(out);
+        assert_eq!(
+            handed,
+            [
+                Some((false, None)),
+                Some((false, Some((0x11, 3)))),
+                Some((true, Some((0x11, 3)))),
+                Some((false, None)),
+            ]
+        );
+
+        let mut out =
+            ByValue::new(|_: &QueryAnswer<'_>, _: ReplyFrom<'_>| Err(ReplyError::NoQuery));
+        assert_eq!(out.send(AnswerParts::put(b"v")), Err(ReplyError::NoQuery));
+        assert_eq!(out.answered(), Err(ReplyError::NoQuery));
     }
 }
 

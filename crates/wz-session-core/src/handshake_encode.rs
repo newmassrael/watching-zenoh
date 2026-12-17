@@ -493,6 +493,22 @@ fn with_parts<R>(
     write(project_parts(entries, tail, bodies, parts))
 }
 
+/// The size parameters an Init leaves out, with S clear: 32-bit sequence numbers and request
+/// ids, and a batch of 65535 bytes. Both upstreams write the sizes only where one differs from
+/// these (`commons/zenoh-codec/src/transport/init.rs` @
+/// `if resolution != &Resolution::default() || batch_size != &batch_size::UNICAST {`, and
+/// `vendor/zenoh-pico/src/protocol/definitions/transport.c` @
+/// `if ((msg._body._init._batch_size != _Z_DEFAULT_UNICAST_BATCH_SIZE) ||`), and a reader takes
+/// these where S is clear.
+#[cfg(feature = "codec-init-body")]
+const INIT_S_IMPLIED: InitBodyS = InitBodyS {
+    sn_res: pack_sn_res(
+        crate::policy::SnResolution::Bits32.wire_code(),
+        crate::policy::SnResolution::Bits32.wire_code(),
+    ),
+    batch_size: u16::MAX,
+};
+
 /// An Init message as `transport_init` writes it: the body, and the chain where
 /// it is held. The header presents the message id alone; A and S follow from the
 /// body (a cookie, the size parameters) and Z from the chain.
@@ -518,7 +534,7 @@ impl TransportInitSource for InitMessage<'_, '_> {
             cbyte: self.cbyte,
             zid: Bounded::lent(&self.zid),
             cookie: self.cookie.as_ref().map(Bounded::lent).into(),
-            s: Some(self.s),
+            s: (self.s != INIT_S_IMPLIED).then_some(self.s),
         }
     }
 
@@ -1122,7 +1138,7 @@ fn init_cbyte(whatami: WhatAmI, zid_len: usize) -> u8 {
 /// Pack `sn_res` per transport.c:196-197:
 /// `(seq_num_res & 0x03) | ((req_id_res & 0x03) << 2)`.
 #[cfg(feature = "codec-init-body")]
-fn pack_sn_res(seq_num_res: u8, req_id_res: u8) -> u8 {
+const fn pack_sn_res(seq_num_res: u8, req_id_res: u8) -> u8 {
     (seq_num_res & 0x03) | ((req_id_res & 0x03) << 2)
 }
 
@@ -1131,9 +1147,9 @@ mod tests {
     use super::{init_cbyte, pack_sn_res};
     use wz_codecs::whatami::WhatAmI;
 
-    /// A minimal params bundle for the OPEN lease-unit fixtures. Its signing key is the heap
-    /// profile's, so it is built where `alloc` is.
-    #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
+    /// A minimal params bundle for the OPEN lease-unit fixtures and the Init's sizes. Its signing
+    /// key is the heap profile's, so it is built where `alloc` is.
+    #[cfg(feature = "alloc")]
     fn open_params(lease_ms: u64) -> crate::session_init_params::SessionInitParams {
         use alloc::vec;
         crate::session_init_params::SessionInitParams {
@@ -1739,6 +1755,47 @@ mod tests {
     }
 
     /// pack_sn_res must match transport.c:196-197 packing exactly.
+    /// An Init writes its sizes behind S only where one of them is not the default a reader takes
+    /// without them, as both upstreams' encoders do: the default sizes leave S clear and three
+    /// bytes shorter, and each size apart from its default sets S. Turned red by an encoder that
+    /// sets S whatever the sizes (`s: Some(self.s)` in `InitMessage::body`).
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn an_init_states_its_sizes_only_where_one_is_not_the_default() {
+        use wz_codecs::wire_const::FLAG_T_INIT_S;
+        let params = open_params(10_000);
+        let encoded = |seq_num_res: u8, req_id_res: u8, batch_size: u16, is_ack: bool| {
+            let caps = super::InitCaps {
+                seq_num_res,
+                req_id_res,
+                batch_size,
+            };
+            let none: &[crate::transport_profile::ExtEntryOwned] = &[];
+            super::encode_init_with_caps(&params, caps, is_ack, none.into(), None).expect("encodes")
+        };
+        for is_ack in [false, true] {
+            let implied = encoded(2, 2, u16::MAX, is_ack);
+            assert_eq!(
+                implied[0] & FLAG_T_INIT_S,
+                0,
+                "the default sizes leave S clear"
+            );
+            for (seq, req, batch) in [(2, 2, 2048), (1, 2, u16::MAX), (2, 3, u16::MAX)] {
+                let stated = encoded(seq, req, batch, is_ack);
+                assert_eq!(
+                    stated[0] & FLAG_T_INIT_S,
+                    FLAG_T_INIT_S,
+                    "sizes {seq}/{req}/{batch} other than the default set S"
+                );
+                assert_eq!(
+                    stated.len(),
+                    implied.len() + 3,
+                    "S states the resolution byte and the two-byte batch"
+                );
+            }
+        }
+    }
+
     #[test]
     fn pack_sn_res_layout_matches_transport_h() {
         assert_eq!(pack_sn_res(0, 0), 0x00);

@@ -20,6 +20,17 @@ fn plane<C: PlaneCalls>(
     crate::plane_lock::boxed_at(|at| unsafe { QueryPlane::init_at(at, holds) })
 }
 
+/// The Request `rid` of link `generation` arrives at place `at` of `plane`, as a dispatch's arrival
+/// takes its row: whether it was taken.
+fn arrive<C: PlaneCalls>(
+    plane: &QueryPlane<C>,
+    generation: u64,
+    rid: RequestId,
+    at: usize,
+) -> bool {
+    plane.with_holds(|holds| holds.arrive(generation, rid, at))
+}
+
 /// A call begun on a test's queryable row, which counts its end.
 struct Begun(Arc<AtomicUsize>);
 
@@ -119,39 +130,6 @@ fn a_full_table_refuses_the_row_and_keeps_the_one_held() {
     assert!(next, "the row the first let go of takes the next");
 }
 
-/// A dispatch's caller lets go of the queries of its link whose Finals the dispatch owes, each
-/// Final handed back once nothing else holds it, and leaves a query a walk still hands its
-/// queryables, and one of another link, held. Turned red by a walk of the arrivals that lets go of
-/// a query the dispatch owes nothing for yet, or of another link's.
-#[test]
-fn a_dispatch_lets_go_of_the_queries_it_owes_and_no_other() {
-    let plane = plane::<Linked>(holds(4));
-    let mut arrivals = plane.arrivals(5, 0);
-    assert!(arrivals.arrive(1) && arrivals.arrive(2) && arrivals.arrive(3));
-    assert!(plane.arrivals(6, 0).arrive(4));
-    arrivals.owe_final(1, QosLevel::DEFAULT);
-    arrivals.owe_final(3, QosLevel::DEFAULT);
-    plane.arrivals(6, 0).owe_final(4, QosLevel::DEFAULT);
-    assert!(
-        plane.with_holds(|holds| holds.admit(5, 3)),
-        "a call holds 3"
-    );
-    let mut sent = std::vec::Vec::new();
-    plane.end_arrivals(5, |rid, _| sent.push(rid));
-    assert_eq!(sent, [1], "the one nothing else holds");
-    assert_eq!(
-        plane.with_holds(|holds| holds.release(5, 3)),
-        Some(QosLevel::DEFAULT),
-        "the call's release sends the Final owed"
-    );
-    assert_eq!(
-        plane.with_holds(|holds| holds.end_owing(5, 2, QosLevel::DEFAULT)),
-        Some(QosLevel::DEFAULT),
-        "the walked query is let go of by its walk"
-    );
-    assert_eq!(plane.with_holds(|holds| holds.len()), 1, "link 6's is held");
-}
-
 /// A link's generation is the counter's next value, and where the counter wraps the session's own
 /// queries' generation is stepped over.
 ///
@@ -182,11 +160,10 @@ fn a_links_generation_is_never_the_sessions_own() {
 fn a_query_no_row_holds_is_refused_before_its_call_begins() {
     let plane = plane::<Linked>(holds(1));
     let calls = Calls::default();
-    let mut arrivals = plane.arrivals(5, 0);
-    assert!(arrivals.arrive(7));
+    assert!(arrive(&plane, 5, 7, 0));
     let call = plane.admit_call(5, 7, || calls.begin());
     assert!(call.is_some(), "CONTROL: a call is begun");
-    assert!(!arrivals.arrive(8), "refused as it arrives");
+    assert!(!arrive(&plane, 5, 8, 0), "refused as it arrives");
     assert_eq!(plane.refused(), 1, "the refusal is counted");
     assert!(plane.admit_call(5, 8, || calls.begin()).is_none());
     assert_eq!(calls.begun(), 1, "no call is begun for a refused query");
@@ -199,14 +176,14 @@ fn a_query_no_row_holds_is_refused_before_its_call_begins() {
 #[test]
 fn a_query_no_call_begins_for_gives_its_hold_back() {
     let plane = plane::<Linked>(holds(1));
-    let mut arrivals = plane.arrivals(5, 0);
-    assert!(arrivals.arrive(7));
+    assert!(arrive(&plane, 5, 7, 0));
     assert!(plane.admit_call(5, 7, || None).is_none());
     assert_eq!(plane.refused(), 0, "no refusal");
-    arrivals.owe_final(7, QosLevel::DEFAULT);
-    let mut sent = std::vec::Vec::new();
-    plane.end_arrivals(5, |rid, _| sent.push(rid));
-    assert_eq!(sent, [7], "the hold went back, so the Final goes out");
+    assert_eq!(
+        plane.with_holds(|holds| holds.end_owing(5, 7, QosLevel::DEFAULT)),
+        Some(QosLevel::DEFAULT),
+        "the hold went back, so its dispatch's end sends the Final"
+    );
 }
 
 /// A session whose read takes each query of its links notes only its own get's calls: a query
@@ -262,12 +239,12 @@ fn a_request_the_heap_has_no_row_for_is_refused_and_counted() {
         0,
         "CONTROL: nothing is refused before the heap is full"
     );
-    let refused = crate::test_heap::refused(|| plane.arrivals(5, 0).arrive(7));
+    let refused = crate::test_heap::refused(|| arrive(&plane, 5, 7, 0));
     assert!(!refused, "the heap refused the row");
     assert_eq!(plane.refused(), 1, "the refusal is counted");
     assert!(plane.admit_call(5, 7, || calls.begin()).is_none());
     assert_eq!(calls.begun(), 0, "no call is begun");
-    assert!(plane.arrivals(5, 0).arrive(7), "the heap has room again");
+    assert!(arrive(&plane, 5, 7, 0), "the heap has room again");
 }
 
 /// A query's row keeps the place of the engine it came by, which its replies and Final are sent
@@ -277,8 +254,8 @@ fn a_request_the_heap_has_no_row_for_is_refused_and_counted() {
 #[test]
 fn a_querys_row_keeps_the_place_it_came_by() {
     let plane = plane::<Linked>(holds(2));
-    assert!(plane.arrivals(5, 3).arrive(7));
-    assert!(plane.arrivals(5, 4).arrive(8));
+    assert!(arrive(&plane, 5, 7, 3));
+    assert!(arrive(&plane, 5, 8, 4));
     assert_eq!(plane.with_holds(|holds| holds.place_of(5, 7)), Some(3));
     assert_eq!(plane.with_holds(|holds| holds.place_of(5, 8)), Some(4));
     assert_eq!(
@@ -289,85 +266,4 @@ fn a_querys_row_keeps_the_place_it_came_by() {
     assert_eq!(plane.stale(), 0);
     plane.note_stale();
     assert_eq!(plane.stale(), 1, "a dropped answer is counted");
-}
-
-std::thread_local! {
-    /// The takes of a [`CountedLocks`] lock made on this thread, and whether one is held now.
-    static TAKES: core::cell::Cell<(usize, bool)> = const { core::cell::Cell::new((0, false)) };
-}
-
-/// The host's mutex, each take counted on the thread that makes it ([`TAKES`]).
-enum CountedLocks {}
-
-impl LockFamily for CountedLocks {
-    type Lock<T> = std::sync::Mutex<T>;
-
-    unsafe fn init_at<T>(
-        place: core::ptr::NonNull<std::sync::Mutex<T>>,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<T>) -> &mut T,
-    ) {
-        // SAFETY: the caller's contract is `StdLocks::init_at`'s.
-        unsafe { StdLocks::init_at(place, make) }
-    }
-
-    fn with<T, R>(lock: &std::sync::Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
-        TAKES.with(|takes| takes.set((takes.get().0 + 1, true)));
-        let answer = StdLocks::with(lock, f);
-        TAKES.with(|takes| takes.set((takes.get().0, false)));
-        answer
-    }
-}
-
-/// How many takes of a [`CountedLocks`] lock this thread made, and whether one is held now.
-fn takes() -> (usize, bool) {
-    TAKES.with(core::cell::Cell::get)
-}
-
-/// [`Linked`] whose plane's holds are taken under [`CountedLocks`].
-enum Counted {}
-
-impl RoundCalls for Counted {
-    type Queryable = Begun;
-    type TablePolicy = Lent;
-}
-
-impl PlaneCalls for Counted {
-    type LocalAnswers = Absent;
-    type Queues = CountedLocks;
-    type Keeps = NoKeeps;
-}
-
-/// The Finals a dispatch left unsent are let go of under one take of the plane's holds each and
-/// one more, and noted for the walk that sends them: the note is taken once, and each Final is
-/// owed at its place until it left. The CONTROL is an end with no Final due, which notes nothing.
-/// Turned red by a dispatch's end that takes the holds twice for a Final, by a Final left with no
-/// note of it, or by a note that outlives the walk that took it.
-#[test]
-fn a_dispatchs_finals_are_left_unsent_under_one_take_each_and_noted_once() {
-    let plane = plane::<Counted>(holds(4));
-    assert!(!plane.end_arrivals_unsent(5), "CONTROL: none due");
-    assert!(!plane.unsent_noted(), "CONTROL: nothing noted");
-    let mut arrivals = plane.arrivals(5, 0);
-    for rid in 1..=3 {
-        assert!(arrivals.arrive(rid));
-        arrivals.owe_final(rid, QosLevel::DEFAULT);
-    }
-    let (before, _) = takes();
-    assert!(
-        plane.end_arrivals_unsent(5),
-        "the three Finals are kept unsent"
-    );
-    assert_eq!(takes().0 - before, 4, "three Finals, four takes");
-    assert!(!takes().1, "no hold is held after it");
-    assert!(plane.unsent_noted());
-    assert!(plane.take_unsent_note(), "the walk takes the note");
-    assert!(!plane.take_unsent_note(), "once");
-    let mut walked = std::vec::Vec::new();
-    while let Some(unsent) = plane.with_holds(|holds| holds.owed_at(0)) {
-        walked.push(unsent.rid());
-        assert!(plane.with_holds(|holds| holds.final_left(&unsent)));
-    }
-    walked.sort_unstable();
-    assert_eq!(walked, [1, 2, 3], "each Final is owed until it left");
-    assert_eq!(plane.with_holds(|holds| holds.len()), 0, "its row goes");
 }

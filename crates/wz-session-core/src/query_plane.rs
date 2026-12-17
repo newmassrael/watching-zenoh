@@ -58,50 +58,15 @@ use crate::bounded::{BoundedVec, Static};
 use crate::caps;
 use crate::plane_lock::LockFamily;
 use crate::query_sink::QueryRef;
-use crate::reply_stage::RequestFinals;
 use crate::round::{PlaneCalls, RoundCalls};
 use crate::sample::QosLevel;
 use crate::session_tables::Presence;
 use crate::wire_id::RequestId;
 
 pub use crate::query_rows::{
-    FinalHold, FinalHolds, HeldFinals, Kept, KeptAnswer, KeptAnswers, KeptRow, KeptRows, NoKeeps,
+    FinalHold, FinalHolds, HeldFinals, Kept, KeptAnswers, KeptRow, KeptRows, NoKeeps, RowAnswer,
     UnsentFinal, OWN_PLACE,
 };
-
-/// The queries of link `generation` that come by place `at` of the engine, as a dispatch tells of
-/// their Finals ([`RequestFinals`]): each Request takes its row as it arrives, its place kept in
-/// it, or is refused and counted, and owes its Final, or none, in its row
-/// ([`QueryPlane::arrivals`]).
-pub struct Arrivals<'a, C: PlaneCalls> {
-    plane: &'a QueryPlane<C>,
-    generation: u64,
-    at: usize,
-}
-
-impl<C: PlaneCalls> RequestFinals for Arrivals<'_, C> {
-    fn arrive(&mut self, rid: RequestId) -> bool {
-        let (generation, at) = (self.generation, self.at);
-        self.plane
-            .with_holds(|holds| holds.arrive(generation, rid, at))
-    }
-
-    fn owe_final(&mut self, rid: RequestId, qos: QosLevel) {
-        let generation = self.generation;
-        self.plane
-            .with_holds(|holds| holds.owe(generation, rid, qos));
-    }
-
-    fn close(&mut self, rid: RequestId) {
-        let generation = self.generation;
-        self.plane.with_holds(|holds| holds.close(generation, rid));
-    }
-
-    fn forget(&mut self, rid: RequestId) {
-        let generation = self.generation;
-        self.plane.with_holds(|holds| holds.forget(generation, rid));
-    }
-}
 
 /// The generation a query asked by the session's OWN get is held and answered under: no link ever
 /// has it ([`QueryPlane::next_generation`] steps over it), so a reply or a Final under it goes to
@@ -206,10 +171,6 @@ pub struct QueryPlane<C: PlaneCalls> {
     refused: AtomicU64,
     /// The replies and Finals dropped for a place that no longer holds their query's session.
     stale: AtomicU64,
-    /// Whether a Final may wait in its row to be sent again ([`FinalHolds::owed_at`]): set
-    /// as one is left unsent, and taken by the engine's sender of them, so a session with none
-    /// costs that sender one atomic read.
-    unsent: AtomicBool,
     /// The get of the session's own being asked, where its own queryables answer its gets.
     local: <C::LocalAnswers as Presence>::Table<LocalAsking<C>>,
 }
@@ -232,7 +193,6 @@ impl<C: PlaneCalls> QueryPlane<C> {
             });
             addr_of_mut!((*at).refused).write(AtomicU64::new(0));
             addr_of_mut!((*at).stale).write(AtomicU64::new(0));
-            addr_of_mut!((*at).unsent).write(AtomicBool::new(false));
             <C::LocalAnswers as Presence>::init_at::<LocalAsking<C>>(
                 NonNull::new_unchecked(addr_of_mut!((*at).local)),
                 |local| LocalAsking::init_at(local),
@@ -272,16 +232,6 @@ impl<C: PlaneCalls> QueryPlane<C> {
             .saturating_add(u64::from(arrivals))
     }
 
-    /// The queries of link `generation` that come by place `at` of the engine, as its dispatch
-    /// tells of their Finals.
-    pub fn arrivals(&self, generation: u64, at: usize) -> Arrivals<'_, C> {
-        Arrivals {
-            plane: self,
-            generation,
-            at,
-        }
-    }
-
     /// One reply or Final of a query was dropped: the place it came by now holds a session other
     /// than the one its request id lives in.
     pub fn note_stale(&self) {
@@ -292,57 +242,6 @@ impl<C: PlaneCalls> QueryPlane<C> {
     /// query came on ([`Self::note_stale`]).
     pub fn stale(&self) -> u64 {
         self.stale.load(Ordering::Relaxed)
-    }
-
-    /// Let go of every query of link `generation` whose dispatch owes its Final, each handed to
-    /// `send` with the QoS of its Final when nothing else holds it: what a dispatch's caller does
-    /// once the replies the dispatch staged are sent, so a Final never leaves ahead of them. Each
-    /// row is let go of under a take of its own, and `send` runs with none held.
-    pub fn end_arrivals(&self, generation: u64, mut send: impl FnMut(RequestId, QosLevel)) {
-        while let Some((rid, due)) = self.with_holds(|holds| holds.end_next_arrival(generation)) {
-            if let Some(qos) = due {
-                send(rid, qos);
-            }
-        }
-    }
-
-    /// Let go of every query of link `generation` whose dispatch owes its Final, as
-    /// [`Self::end_arrivals`], each Final that leaves kept in its row unsent
-    /// ([`FinalHolds::keeping_finals`]) for the engine to send once nothing of the session is
-    /// held ([`Self::take_unsent_note`]): what a dispatch made under the session's lock does
-    /// where a link may have no room for the Final, as no send there may wait for room. Whether a
-    /// Final was so left. Not inlined: the engine's several read paths end their dispatches by
-    /// this one body.
-    #[inline(never)]
-    pub fn end_arrivals_unsent(&self, generation: u64) -> bool {
-        let mut left = false;
-        while let Some((_, due)) = self
-            .with_holds(|holds| holds.keeping_finals(|holds| holds.end_next_arrival(generation)))
-        {
-            left |= due.is_some();
-        }
-        if left {
-            self.note_unsent();
-        }
-        left
-    }
-
-    /// Whether a Final may wait in its row to be sent again, the note left as it stands: what a
-    /// read asks before it looks for a Final its place owes ([`FinalHolds::owes_at`]).
-    pub fn unsent_noted(&self) -> bool {
-        self.unsent.load(Ordering::Acquire)
-    }
-
-    /// A Final was left in its row to be sent again ([`FinalHolds::owed_at`]).
-    pub fn note_unsent(&self) {
-        self.unsent.store(true, Ordering::Release);
-    }
-
-    /// Whether a Final may wait in its row to be sent again, the note taken: the caller then walks
-    /// the places owed one ([`FinalHolds::owed_place`]) and notes again what it leaves unsent
-    /// ([`Self::note_unsent`]).
-    pub fn take_unsent_note(&self) -> bool {
-        self.unsent.load(Ordering::Acquire) && self.unsent.swap(false, Ordering::AcqRel)
     }
 
     /// Let go of the rows the held Finals lie in before the arena that lent them is given back:

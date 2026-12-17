@@ -1238,6 +1238,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."pinned_cc.py"]
+mem_mb = 512
+where = "local"
+
+[tool."pinned_cc.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."pinned_library_gate.py"]
 mem_mb = 512
 where = "local"

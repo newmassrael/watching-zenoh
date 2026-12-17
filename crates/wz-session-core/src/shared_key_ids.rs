@@ -1236,6 +1236,54 @@ pub struct LinkKeys {
     /// retraction only where the declaration went.
     #[cfg(feature = "keyexpr-declare-on-use")]
     told: Vec<ExprId>,
+    /// Under the `south-on-interest` value of `key-declaration-demand`, on a link of the
+    /// `declared` form ([`Self::on_interest`]): the Interests in key expressions its peer holds.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    asked: Option<AskedKeys>,
+}
+
+/// The Interests in key expressions a link's peer asked and has not ended, by id, each with the key
+/// it asks for (`None`: every key), at most `bound` of them, as zenoh's face keeps them
+/// (`zenoh/src/net/routing/dispatcher/face.rs` @
+/// `pub(crate) remote_key_interests: HashMap<InterestId, Option<Arc<Resource>>>,`).
+#[cfg(feature = "keyexpr-declare-on-interest")]
+#[derive(Debug, Clone)]
+struct AskedKeys {
+    interests: Vec<(crate::wire_id::InterestId, Option<String>)>,
+    bound: usize,
+}
+
+/// What a peer's Interest says of the key expressions it asks for, as a link that keeps them reads
+/// it ([`LinkKeys::on_interest`]).
+#[cfg(feature = "keyexpr-declare-on-interest")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyInterest<'k> {
+    /// The Interest `id` asks for the key expressions that match `key` (`None`: every key), now
+    /// and later or later only.
+    Asks {
+        /// The Interest's id.
+        id: crate::wire_id::InterestId,
+        /// The key it asks for, resolved; `None` for every key.
+        key: Option<&'k str>,
+    },
+    /// The Interest `id` ended.
+    Ends(crate::wire_id::InterestId),
+}
+
+/// Whether a node that announced itself as `own` stands north of a peer that announced itself as
+/// `peer`, as zenoh splits the two ends of a link into regions
+/// (`zenoh/src/net/runtime/region.rs` @
+/// `(WhatAmI::Router, WhatAmI::Peer | WhatAmI::Client) | (WhatAmI::Peer, WhatAmI::Client) => {`): a
+/// router stands north of a peer and a client, a peer north of a client. A peer that announced
+/// nothing is read as no node south of this one.
+#[cfg(feature = "keyexpr-declare-on-interest")]
+pub fn stands_north_of(own: crate::WhatAmI, peer: Option<crate::WhatAmI>) -> bool {
+    use crate::WhatAmI;
+    matches!(
+        (own, peer),
+        (WhatAmI::Router, Some(WhatAmI::Peer | WhatAmI::Client))
+            | (WhatAmI::Peer, Some(WhatAmI::Client))
+    )
 }
 
 impl LinkKeys {
@@ -1254,6 +1302,8 @@ impl LinkKeys {
             withheld: Vec::new(),
             #[cfg(feature = "keyexpr-declare-on-use")]
             told: Vec::new(),
+            #[cfg(feature = "keyexpr-declare-on-interest")]
+            asked: None,
         }
     }
 
@@ -1271,6 +1321,72 @@ impl LinkKeys {
             withheld: Vec::new(),
             #[cfg(feature = "keyexpr-declare-on-use")]
             told: Vec::new(),
+            #[cfg(feature = "keyexpr-declare-on-interest")]
+            asked: None,
+        }
+    }
+
+    /// The link under the `south-on-interest` value of `key-declaration-demand`, keeping at most
+    /// `bound` of its peer's Interests in key expressions (`MAX_INBOUND_KEY_INTERESTS`). A link of
+    /// the `declared` form is then told a key expression of this node only just before the first
+    /// message that names a key by it, as zenoh tells a face one
+    /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `pub fn decl_key(res: &Arc<Resource>, face: &mut Arc<FaceState>) -> WireExpr<'static> {`),
+    /// and a link to a node this one stands north of only where its peer asked for it
+    /// ([`Self::asked_for`]). A link of another form names its keys as its form does.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    pub fn on_interest(mut self, bound: usize) -> Self {
+        if self.form == KeyWireForm::Declared {
+            self.asked = Some(AskedKeys {
+                interests: Vec::new(),
+                bound,
+            });
+        }
+        self
+    }
+
+    /// Whether the link keeps its peer's Interests in key expressions ([`Self::on_interest`]).
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    pub fn keeps_key_interests(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Read `interest`, an Interest of the peer's in key expressions: one that asks is kept in
+    /// place of one kept under its id, and one past the link's bound is not kept; an end lets go
+    /// of what was kept under its id. What the link was told under an Interest stays told after
+    /// its end, as a zenoh face keeps the key it declared. Whether the link keeps it now. A link
+    /// that keeps none ([`Self::keeps_key_interests`]) reads nothing.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    pub fn note_key_interest(&mut self, interest: KeyInterest<'_>) -> bool {
+        let Some(asked) = self.asked.as_mut() else {
+            return false;
+        };
+        let id = match interest {
+            KeyInterest::Asks { id, .. } | KeyInterest::Ends(id) => id,
+        };
+        asked.interests.retain(|(kept, _)| *kept != id);
+        match interest {
+            KeyInterest::Asks { key, .. } if asked.interests.len() < asked.bound => {
+                asked.interests.push((id, key.map(String::from)));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a key expression this node declared as `declared` may be told to the link, to a
+    /// peer this node stands north of where `peer_is_south` says ([`stands_north_of`]): a link
+    /// that keeps no Interest of its peer's, and one to a node north of this one or beside it,
+    /// always, as zenoh tells a face of the north region; one to a node south of this one only
+    /// where an Interest its peer holds asks for every key or for one that intersects it.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    pub fn asked_for(&self, declared: &str, peer_is_south: bool) -> bool {
+        match &self.asked {
+            Some(asked) if peer_is_south => asked.interests.iter().any(|(_, key)| {
+                key.as_deref()
+                    .is_none_or(|key| crate::keyexpr_match::keyexpr_intersects(key, declared))
+            }),
+            _ => true,
         }
     }
 
@@ -1335,6 +1451,12 @@ impl LinkKeys {
     /// With no dictionary the shared form cannot be the link's (its open refused it), so the
     /// answer is the literal or the declared form.
     pub fn key_wire<'k>(&self, key: &'k str, peer_is_router: bool) -> KeyWire<'k> {
+        // Told its declarations at their first use, the link names a key outside one whole, as
+        // `on-use` does.
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        if self.asked.is_some() {
+            return KeyWire::Literal;
+        }
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.ids.as_deref() {
             return key_wire(self.form, ids, key, peer_is_router);
@@ -1349,9 +1471,14 @@ impl LinkKeys {
     }
 
     /// Whether the link declares a key expression of this node only before the first message
-    /// that names a key by it (`on-use`).
+    /// that names a key by it: `on-use`, and a link of the `declared` form under
+    /// `south-on-interest` ([`Self::on_interest`]).
     #[cfg(feature = "keyexpr-declare-on-use")]
     pub fn declares_on_use(&self) -> bool {
+        #[cfg(feature = "keyexpr-declare-on-interest")]
+        if self.asked.is_some() {
+            return true;
+        }
         self.form == KeyWireForm::OnUse
     }
 
@@ -3160,6 +3287,106 @@ mod forms_tests {
         assert!(declared.was_told(7), "every declaration is told at once");
         declared.note_told(7);
         assert!(declared.retracts(7) && declared.retracts(9));
+    }
+
+    /// A link of the `declared` form under `south-on-interest` is told its declarations at their
+    /// first use and names a key outside one whole; to a node south of this one a declaration may
+    /// go only where an Interest its peer holds asks for every key or for one that meets it, at
+    /// most as many Interests kept as the link's bound, an Interest asked again under its id in
+    /// place of the one kept, and one ended asking for nothing. A link of another form keeps no
+    /// Interest. Turned red by an Interest kept past its end or its bound, a key told south
+    /// unasked, or a link to a node north of this one gated on what it asked.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    #[test]
+    fn a_link_under_south_on_interest_is_told_what_its_south_peer_asked_for() {
+        let mut keys = LinkKeys::of_form(KeyWireForm::Declared).on_interest(2);
+        assert!(keys.keeps_key_interests());
+        assert!(keys.declares_on_use());
+        assert_eq!(keys.key_wire("lab/rig", false), KeyWire::Literal);
+        assert!(
+            keys.asked_for("lab/rig", false),
+            "a peer north of this node or beside it is told every key"
+        );
+        assert!(!keys.asked_for("lab/rig", true), "nothing was asked");
+        assert!(keys.note_key_interest(KeyInterest::Asks {
+            id: 1,
+            key: Some("lab/*"),
+        }));
+        assert!(keys.asked_for("lab/rig", true));
+        assert!(!keys.asked_for("other/rig", true));
+        assert!(keys.note_key_interest(KeyInterest::Asks { id: 2, key: None }));
+        assert!(
+            keys.asked_for("other/rig", true),
+            "an Interest with no key asks for every key"
+        );
+        assert!(
+            !keys.note_key_interest(KeyInterest::Asks {
+                id: 3,
+                key: Some("x/y"),
+            }),
+            "one past the bound is not kept"
+        );
+        assert!(!keys.note_key_interest(KeyInterest::Ends(2)));
+        assert!(
+            !keys.asked_for("other/rig", true),
+            "an ended Interest asks for nothing"
+        );
+        assert!(
+            !keys.asked_for("x/y", true),
+            "the Interest past the bound was not kept"
+        );
+        assert!(
+            keys.note_key_interest(KeyInterest::Asks {
+                id: 1,
+                key: Some("other/**"),
+            }),
+            "asked again under its id"
+        );
+        assert!(
+            !keys.asked_for("lab/rig", true),
+            "the Interest asked again stands in place of the one kept"
+        );
+        assert!(keys.asked_for("other/rig", true));
+        assert!(
+            keys.note_key_interest(KeyInterest::Asks {
+                id: 3,
+                key: Some("x/y"),
+            }),
+            "room again once an Interest ended"
+        );
+
+        let mut on_use = LinkKeys::of_form(KeyWireForm::OnUse).on_interest(2);
+        assert!(
+            !on_use.keeps_key_interests(),
+            "CONTROL: a link of another form keeps no Interest"
+        );
+        assert!(!on_use.note_key_interest(KeyInterest::Asks { id: 1, key: None }));
+        assert!(on_use.asked_for("lab/rig", true));
+        let declared = LinkKeys::of_form(KeyWireForm::Declared);
+        assert!(!declared.declares_on_use(), "CONTROL: every-link");
+        assert!(declared.asked_for("lab/rig", true));
+    }
+
+    /// A router stands north of a peer and a client, a peer north of a client, and no node of a
+    /// node of its own kind, of one above it, or of one that announced nothing. Turned red by a
+    /// region read the other way, which gates the links that are told every key.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    #[test]
+    fn a_router_stands_north_of_peers_and_clients_and_a_peer_of_clients() {
+        use crate::WhatAmI::{Client, Peer, Router};
+        for (own, peer, north) in [
+            (Router, Some(Peer), true),
+            (Router, Some(Client), true),
+            (Peer, Some(Client), true),
+            (Router, Some(Router), false),
+            (Peer, Some(Peer), false),
+            (Peer, Some(Router), false),
+            (Client, Some(Router), false),
+            (Client, Some(Peer), false),
+            (Router, None, false),
+        ] {
+            assert_eq!(stands_north_of(own, peer), north, "{own:?} of {peer:?}");
+        }
     }
 
     /// A build that carries `on-use` opens under it, for the session and for an endpoint, with or

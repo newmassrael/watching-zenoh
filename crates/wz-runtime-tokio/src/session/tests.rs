@@ -5719,6 +5719,7 @@ fn query_options_qos_reaches_the_request_wire() {
         7,
         wz_session_core::wire_key::WireKey::literal("q/qos").expect("a literal key"),
         &meta,
+        wz_session_core::policy::QueryForm::of(&wz_session_core::policy::SessionPolicy::defaults()),
     )
     .expect("request build")
     .wire();
@@ -5729,6 +5730,7 @@ fn query_options_qos_reaches_the_request_wire() {
             qos: Some(qos),
             ..meta.clone()
         },
+        wz_session_core::policy::QueryForm::of(&wz_session_core::policy::SessionPolicy::defaults()),
     )
     .expect("reference build")
     .wire();
@@ -5745,6 +5747,7 @@ fn query_options_qos_reaches_the_request_wire() {
             qos: None,
             ..meta.clone()
         },
+        wz_session_core::policy::QueryForm::of(&wz_session_core::policy::SessionPolicy::defaults()),
     )
     .expect("no-qos build")
     .wire();
@@ -5904,6 +5907,22 @@ fn query_wire_branch_default_carries_the_default_timeout_ext() {
 fn expected_query_request_bytes(
     mapping_id: wz_session_core::wire_id::ExprId,
     keyexpr: Option<&str>,
+    meta: wz_session_core::metadata::QueryMetadata,
+) -> Vec<u8> {
+    expected_query_request_bytes_in(
+        wz_session_core::policy::QueryForm::of(&fixture_session_init_params().policy),
+        mapping_id,
+        keyexpr,
+        meta,
+    )
+}
+
+/// [`expected_query_request_bytes`] written in `form`, the form of the session that asks.
+#[cfg(all(test, feature = "query-get"))]
+fn expected_query_request_bytes_in(
+    form: wz_session_core::policy::QueryForm,
+    mapping_id: wz_session_core::wire_id::ExprId,
+    keyexpr: Option<&str>,
     mut meta: wz_session_core::metadata::QueryMetadata,
 ) -> Vec<u8> {
     #[cfg(feature = "query-timeout")]
@@ -5938,6 +5957,7 @@ fn expected_query_request_bytes(
         0,
         wz_session_core::wire_key::WireKey::from_parts(mapping_id, keyexpr).expect("a key"),
         &meta,
+        form,
     )
     .unwrap()
     .try_as_borrowed()
@@ -5952,40 +5972,56 @@ fn expected_query_request_bytes(
 ))]
 #[test]
 fn query_wire_branch_with_target_threads_target_through_with_meta() {
-    // QueryOptions::with_target lands on the outbound Request via
-    // the with-meta path. Pins the R240 Session-level integration
-    // between QueryOptions.target → QueryMetadata.target →
-    // RequestQueryBuilder::request_target.
-    let (session, driver) = build_session();
-    session
-        .query(
-            "home/temp",
-            QueryOptions::get()
-                .with_allowed_destination(Locality::Remote)
-                .with_target(QueryTarget::AllComplete),
-            |_| {},
-            |_| {},
-        )
-        .expect("query-get feature is ON in this test build");
-
-    // Re-encode an equivalent standalone Request with target=All (plus the
-    // default timeout the query path now resolves) and assert the wire bytes
-    // appear verbatim in the recorded frame.
-    let standalone_bytes = expected_query_request_bytes(
-        0,
-        Some("home/temp"),
-        wz_session_core::metadata::QueryMetadata {
+    // QueryOptions::with_target lands on the outbound Request via the with-meta path, where the
+    // session's `request-target` writes it: carried under `carry`, left out under `omit`.
+    use wz_session_core::policy::{QueryForm, RequestTarget};
+    for value in [RequestTarget::Omit, RequestTarget::Carry] {
+        let mut params = fixture_session_init_params();
+        if params.policy.select_request_target(value).is_err() {
+            continue;
+        }
+        let form = QueryForm::of(&params.policy);
+        let (actions, driver) = recording_actions_with_params(params);
+        let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
+        let session = TokioSession::new(actions, observer, Arc::new(TokioTime::new()));
+        session
+            .query(
+                "home/temp",
+                QueryOptions::get()
+                    .with_allowed_destination(Locality::Remote)
+                    .with_target(QueryTarget::AllComplete),
+                |_| {},
+                |_| {},
+            )
+            .expect("query-get feature is ON in this test build");
+        let meta = wz_session_core::metadata::QueryMetadata {
             target: Some(QueryTarget::AllComplete),
             ..Default::default()
-        },
-    );
-    let frame = driver.frame_bytes(0);
-    assert!(
-        frame
-            .windows(standalone_bytes.len())
-            .any(|w| w == standalone_bytes),
-        "Session::query wire frame must contain with-target Request bytes"
-    );
+        };
+        let written = expected_query_request_bytes_in(form, 0, Some("home/temp"), meta.clone());
+        let other = QueryForm {
+            target: match value {
+                RequestTarget::Omit => RequestTarget::Carry,
+                RequestTarget::Carry => RequestTarget::Omit,
+            },
+            ..form
+        };
+        let not_written = expected_query_request_bytes_in(other, 0, Some("home/temp"), meta);
+        assert_eq!(form.carries_target(), value == RequestTarget::Carry);
+        assert!(
+            written.len() != not_written.len(),
+            "{value:?}: the target is one extension"
+        );
+        let frame = driver.frame_bytes(0);
+        assert!(
+            frame.windows(written.len()).any(|w| w == written),
+            "{value:?}: the frame holds the Request its session's form writes"
+        );
+        assert!(
+            !frame.windows(not_written.len()).any(|w| w == not_written),
+            "{value:?}: and not the one the other form writes"
+        );
+    }
 }
 
 #[cfg(all(feature = "query-get", feature = "query-attachment"))]
@@ -14280,7 +14316,6 @@ fn declare_liveliness_subscriber_aliased_wire_frame_uses_alias_form() {
     // suffix }), matching zenoh-pico's
     // _z_n_interest_encode behaviour when the caller hands a
     // previously-declared keyexpr to z_liveliness_declare_subscriber.
-    use crate::session_glue::build_interest_liveliness_subscriber;
     let (session, driver) = build_session();
     // Install the keyexpr mapping (7 -> "liveliness/dev7"); first
     // wire frame is this Declare(DeclKexpr).
@@ -14305,9 +14340,10 @@ fn declare_liveliness_subscriber_aliased_wire_frame_uses_alias_form() {
         baseline_frames + 1,
         "aliased declare emits exactly one Interest frame",
     );
-    let expected = build_interest_liveliness_subscriber(
+    let expected = wz_session_core::interest_build::build_interest_asked(
         /*interest_id=*/ 0,
-        /*history=*/ false,
+        wz_session_core::session_actions::InterestAsk::tokens(/*current=*/ false, true),
+        session.actions().interest_form(),
         /*mapping_id=*/ 7,
         Some("/sensor"),
     )
@@ -16383,7 +16419,6 @@ fn tapped_qos_group_session_under(
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
         max_sessions: None,
         policy,
         limits: wz_session_core::limits::SessionLimits::BUILD,
@@ -20100,10 +20135,20 @@ async fn waiting_for_stable_declarations_ends_when_nothing_is_owed_and_fails_whe
 ))]
 #[tokio::test]
 async fn a_declaration_made_during_the_wait_restarts_it() {
-    let (session, _driver) = build_session();
-    let interval = std::time::Duration::from_millis(
-        wz_session_core::caps::DECLARATION_SYNC_INTERVAL_MS as u64,
-    );
+    // An interval of its own, long beside the timer's tick, so the declaration lands inside the
+    // wait's first interval whatever the build's default.
+    const INTERVAL_MS: usize = 100;
+    let mut params = fixture_session_init_params();
+    if params
+        .limits
+        .select_declaration_sync_interval_ms(INTERVAL_MS)
+        .is_err()
+    {
+        // A build of one value refuses another: there is no other snapshot to hand.
+        return;
+    }
+    let (session, _driver) = session_over(recording_actions_with_params(params));
+    let interval = std::time::Duration::from_millis(INTERVAL_MS as u64);
     let started = std::time::Instant::now();
     let declare_midway = async {
         tokio::time::sleep(interval / 2).await;

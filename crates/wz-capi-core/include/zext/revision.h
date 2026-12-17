@@ -18,7 +18,7 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 109
+#define ZEXT_ABI_REVISION 113
 
 /* The retired capability ids, each with the revision that retired it:
  *   15  advanced-miss-self-retract, revision 52
@@ -195,5 +195,11 @@
 #define ZEXT_CAP_PEER_CLOSE_FINAL ((zext_capability_t)169)
 #define ZEXT_CAP_LINK_TAKEOVER ((zext_capability_t)170)
 #define ZEXT_CAP_NAMED_LINK_SETS ((zext_capability_t)171)
+#define ZEXT_CAP_LINK_DTLS ((zext_capability_t)172)
+#define ZEXT_CAP_LINK_TLS_PSK ((zext_capability_t)173)
+#define ZEXT_CAP_CONGESTION_CONTROL_CHECK ((zext_capability_t)174)
+#define ZEXT_CAP_GET_LEGS_BY_FACE ((zext_capability_t)175)
+#define ZEXT_CAP_DECLARATION_SYNC_LOSE_LINK ((zext_capability_t)176)
+#define ZEXT_CAP_KEYEXPR_DECLARE_ON_INTEREST ((zext_capability_t)177)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */

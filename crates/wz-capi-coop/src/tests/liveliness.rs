@@ -552,6 +552,52 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
     });
 }
 
+/// The close tells the session's own liveliness subscribers nothing of its tokens' going, on a
+/// session that tells itself its tokens, as zenoh's close takes its liveliness subscribers out
+/// before anything of the session goes (`zenoh/src/api/session.rs` @
+/// `let _liveliness_subscribers = std::mem::take(&mut state.liveliness_subscribers);`): a
+/// subscriber whose row the close's walk reaches after a token's hears no Delete of it. The
+/// CONTROL is the Put the session told the subscriber of the token declared after it. Turned red
+/// by a close that hands the session's own subscribers its tokens' Deletes
+/// (`Session::hand_own_token` in `Session::let_go_of_rows`).
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn the_close_tells_its_own_subscribers_nothing_of_its_tokens() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            liveliness_to_self: Some(crate::LivelinessToSelf),
+            ..sim.config()
+        });
+        let token = |key: &str| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::token(),
+                )
+                .expect("the engine has liveliness")
+                .id
+        };
+        let _first = token("demo/close/first");
+        let (_, live) = subscribe(&engine, "demo/close/**", false);
+        let _second = token("demo/close/second");
+        assert_eq!(
+            *live.lock().unwrap(),
+            vec![put("demo/close/second")],
+            "CONTROL: the session told itself the token declared after the subscriber"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            *live.lock().unwrap(),
+            vec![put("demo/close/second")],
+            "the close told no Delete"
+        );
+    });
+}
+
 /// A history subscriber that undeclares itself from inside its history, in a build whose read
 /// steps its one link itself, is let go of as that call ends, before its declaration returns: no
 /// delivery after the declaration is owed the row. The callback cannot be told its own id before
@@ -751,6 +797,78 @@ fn a_new_link_is_asked_again_for_a_liveliness_subscriber_as_the_dialect_says() {
                 router.seen(|s| s.interests),
                 asked,
                 "{dialect:?} as {whatami:?}: the Interests the new link was sent"
+            );
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A liveliness subscriber's Interest ends over the links whose peer was asked it alone: a link that
+/// came up after the subscriber was declared, where the dialect asks a new link nothing, is told
+/// neither the Interest nor its end. zenoh-pico sends the end to every peer, a preset defect fixed
+/// here: the peer never held the Interest, and zenoh's drops the end. The CONTROL is a subscriber
+/// declared over the new link, whose end it hears in every case. Turned red by an end told past
+/// the link's asks (`Replay::asked` in `replay.rs`), or one held back where the link was asked.
+#[test]
+fn a_liveliness_subscribers_end_goes_where_it_was_asked_alone_a_preset_defect_fixed() {
+    each_seed(|seed| {
+        use wz_capi_port::PeerLists;
+        use wz_session_core::wire_dialect::WireDialect;
+        use wz_session_core::WhatAmI;
+        let cases = [
+            (WireDialect::Zenoh, WhatAmI::Peer, true),
+            (WireDialect::Pico, WhatAmI::Peer, false),
+            (WireDialect::Pico, WhatAmI::Client, true),
+        ];
+        for (dialect, whatami, asked) in cases {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(
+                CoopConfig {
+                    whatami,
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    open_timeout_ms: 300,
+                    ..sim.config()
+                }
+                .spoken_in(dialect),
+            );
+            let (before, _) = subscribe(&engine, "demo/**", false);
+            let before_id = on_wire(&engine, before);
+            sim.reads_until(
+                &engine,
+                "the first router to hear the subscriber's Interest",
+                || router.seen(|s| s.interests == 1),
+            );
+            router.send(Command::Close);
+            drop(router);
+            sim.reads_until(&engine, "the link to be lost", || {
+                engine.peer_identities().is_empty()
+            });
+            let router = sim.stand_in(CatchAll::None);
+            sim.steps_with_time(&engine, 10, "the new link to come up", || {
+                !engine.peer_identities().is_empty()
+            });
+            let (after, _) = subscribe(&engine, "demo/after/**", false);
+            let after_id = on_wire(&engine, after);
+            // An Interest and its end each carry the subscriber's id.
+            let sent =
+                |id: u64| router.seen(|s| s.interest_ids.iter().filter(|&&of| of == id).count());
+            sim.steps_with_time(&engine, 10, "the new router to hear its Interests", || {
+                sent(after_id) == 1 && sent(before_id) == usize::from(asked)
+            });
+            engine.undeclare_entity(before);
+            engine.undeclare_entity(after);
+            sim.steps_with_time(
+                &engine,
+                10,
+                "CONTROL: the new router to hear the later subscriber's end",
+                || sent(after_id) == 2,
+            );
+            sim.rest(&engine);
+            assert_eq!(
+                sent(before_id),
+                if asked { 2 } else { 0 },
+                "{dialect:?} as {whatami:?}: the earlier subscriber's Interest and end over the new link"
             );
             SessionDrive::close(&*engine);
         }

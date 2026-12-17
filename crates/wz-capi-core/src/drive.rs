@@ -7083,7 +7083,6 @@ mod tests {
                 batch_size: 2_048,
                 is_qos: false,
                 compression: false,
-                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Pico,
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
@@ -7216,7 +7215,6 @@ mod tests {
                 batch_size: 2_048,
                 is_qos: false,
                 compression: false,
-                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Pico,
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
@@ -8240,7 +8238,6 @@ mod multicast_face_tests {
                 batch_size: 2_048,
                 is_qos: false,
                 compression: false,
-                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Zenoh,
             },
             is_shm: false,
             declarations: GroupDeclarations::None,
@@ -8295,7 +8292,6 @@ mod multicast_face_tests {
                 batch_size: 2_048,
                 is_qos: false,
                 compression: false,
-                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Zenoh,
             },
             is_shm: false,
             declarations: GroupDeclarations::None,
@@ -8361,7 +8357,6 @@ mod multicast_face_tests {
                 batch_size: 2_048,
                 is_qos: false,
                 compression: false,
-                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Zenoh,
             },
             is_shm: false,
             declarations: GroupDeclarations::None,
@@ -8431,7 +8426,6 @@ mod multicast_face_tests {
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: Default::default(),
-            join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Zenoh,
             max_sessions: None,
             policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             limits: wz_session_core::limits::SessionLimits::BUILD,
@@ -8511,7 +8505,7 @@ mod multicast_face_tests {
                 let session = session
                     .upgrade()
                     .expect("the session outlives the calls of its queryables");
-                wz_capi_port::SessionApi::answer_query(
+                wz_capi_port::answer_query(
                     &*session,
                     row,
                     query.keyexpr,

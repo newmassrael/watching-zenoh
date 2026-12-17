@@ -1,0 +1,11 @@
+title = "the rules of a table of link gates written once for both of its lengths: 8,140 B of the release DLL with cap-F, measured as one"
+design = "docs/size/win-budget/release-dll-capabilities-2026-12-14.md"
+section = "2"
+status = "branch"
+branch = "ship-caps-cf-1217"
+change = "Ica0a2c9c433863cb023071a30ad84361099cccdb"
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+0"]
+after = ["cap-B"]
+families = ["advanced", "peers"]
+cases = ["*"]
+owner = "ship-caps-1216"

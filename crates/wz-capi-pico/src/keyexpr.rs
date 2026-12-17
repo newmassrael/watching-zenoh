@@ -12,7 +12,7 @@
 use core::ffi::{c_char, c_void};
 use core::mem::ManuallyDrop;
 
-use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, KeyView, OwnKey, SessionKeys, WireKey};
+use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, KeyView, SessionKeys, WireKey};
 use wz_session_core::keyexpr_canon::{
     canonize_parts_as, CanonKey, KeyexprCanonError, KeyexprDialect, PartsForm, PartsRefusal,
 };
@@ -125,7 +125,7 @@ const _: () =
 /// key is made, as
 /// zenoh-pico judges its checked view once where it is made, so an operation on the key does not
 /// walk it again. Out of line: the constructors' body ([`key_from`]) and the canonizing store
-/// ([`store_canonized`]) mark through it.
+/// ([`key_make`]) mark through it.
 #[inline(never)]
 fn proof_of_canon(text: &str) -> usize {
     if !fits(text) {
@@ -214,135 +214,58 @@ fn judge_canon(text: &str, bounded: bool) -> Result<CanonKey<'_>, ZResult> {
     }
 }
 
-/// What a loan lends a key made of it, or named on the wire ([`lent_of`]), read the same
-/// whatever lent it: a view lends its text alone; a key this crate keeps lends itself, its session
-/// and its declaration; a key lent from the session's record of an entity lends its session and
-/// the declaration the record holds.
-struct Lent<'a> {
-    /// The key this crate keeps, for a loan of one.
-    kept: Option<&'a DeclaredKeyexpr>,
-    /// The session a key made of the loan keeps its text for, `None` for a copy of its own.
-    engine: Option<&'a crate::session::EngineHold>,
-    /// The loan's text, which the declaration's prefix is read against.
-    named: &'a [u8],
-    /// The declaration the loan's key begins with.
-    covering: Option<Covering<'a>>,
-}
-
-impl Lent<'_> {
-    /// A view of the caller's text: nothing kept, nothing declared.
-    const VIEW: Self = Self {
-        kept: None,
-        engine: None,
-        named: &[],
-        covering: None,
-    };
-}
-
-/// The bits slot 3 of a key lent from an entity's row carries ([`write_row_loan`]): the words of
-/// the row past the loan, where the engine's holder lies, are at the address without them. Slot 2 of such a loan is zero, so the canon marks a view keeps there
-/// ([`PROVEN_CANON`], [`PROVEN_PICO_SAFE`]) are clear: the row's text was a `str` when it was
-/// kept and is read as it is, and a key the row lends is judged where a door names it.
-const ROW_TAG: usize = 2;
-
-const _: () = assert!(
-    core::mem::align_of::<usize>() > ROW_TAG
-        && core::mem::align_of::<DeclaredKeyexpr>() > ROW_TAG
-        && core::mem::size_of::<z_loaned_keyexpr_t>() == 4 * core::mem::size_of::<usize>()
-        && core::mem::size_of::<crate::session::EngineHold>() <= 2 * core::mem::size_of::<usize>()
-        && wz_session_core::session_tables::KEY_LOAN_WORDS * core::mem::size_of::<usize>()
-            >= core::mem::size_of::<z_loaned_keyexpr_t>() + 2 * core::mem::size_of::<usize>()
-);
-
 /// Write the loan of the key `key` of an entity of `engine`'s session into its row's own words,
-/// `words`: the loan first (the key's text where the row keeps it, slot 2 zero, slot 3 the
-/// address of the words past it with [`ROW_TAG`]), then the bits of a holder of the engine, which
-/// name it by its address and hold no count of it (the entity's handle holds that). The row is the
-/// one the words lie in, which the engine finds by their address, and what else the loan names,
-/// the declaration the key is lent with, is read where the row holds it
-/// ([`wz_capi_port::SessionApi::key_of_loan`]), not copied here.
+/// `words`, in the one form of a key this crate keeps ([`DeclaredKeyexpr`]): the key's text where
+/// the row keeps it, the declaration the row holds that the key begins with, and the bits of a
+/// holder of the engine, which name it by its address and hold no count of it (the entity's handle
+/// holds that). A key made of the loan reads all of it where it lies, as it reads a key the
+/// program owns, so no door asks the engine for the row the words lie in. The words are never let
+/// go of as a key: the hold of the declaration and the text are the row's, which go with it.
 ///
 /// # Safety
 /// `words` are the row's own words, standing while the entity does, written by no one else; the
-/// engine stands while the loan is lent, as the entity's handle holds a count of it.
+/// engine stands while the loan is lent, as the entity's handle holds a count of it; `key` is what
+/// the declaration lent, whose text lies in the row, a `str` there while the row stands, and whose
+/// declaration the row holds while it stands.
 pub(crate) unsafe fn write_row_loan(
     words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
     key: KeyView,
     engine: &crate::session::EngineHold,
 ) {
-    let at = words.as_ptr().cast::<usize>();
-    // SAFETY: the caller's: the words are the row's, the loan's four and the tail past them within
-    // them (the assertion above).
+    let own = key.own;
+    // SAFETY: the caller's: the words are the row's, as many as a key's six (the assertion beside
+    // `DeclaredKeyexpr`), and the text is the row's, a `str` that stands while the words do.
     unsafe {
-        let tail = at.add(4);
-        tail.cast::<ManuallyDrop<crate::session::EngineHold>>()
-            .write(ManuallyDrop::new(core::ptr::read(engine)));
-        at.cast::<z_loaned_keyexpr_t>().write(z_loaned_keyexpr_t {
-            _start: key.start,
-            _len: key.len,
-            _handle: 0,
-            _state: tail.cast::<u8>().wrapping_add(ROW_TAG).cast::<c_void>(),
-        });
+        let text = HeldKey::at_row(core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+            key.start, key.len,
+        )));
+        words
+            .as_ptr()
+            .cast::<ManuallyDrop<DeclaredKeyexpr>>()
+            .write(ManuallyDrop::new(DeclaredKeyexpr {
+                text,
+                marks: own.map_or(0, |own| own.row_address()),
+                engine: Some(core::ptr::read(engine)),
+                covers: own.map_or(0, |own| own.prefix_len),
+                row: own.map(|own| own.row),
+            }));
     }
 }
 
-/// What `ke` lends ([`Lent`]): the one reading of slot 3 every door that copies, extends or
-/// names a caller's key goes through.
-///
-/// Out of line: each door that inlined it carried its own copy of both readings, the kept key's
-/// and the row's, with the engine's lookup of the row.
-///
-/// # Safety
-/// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
-#[inline(never)]
-unsafe fn lent_of<'a>(ke: *const z_loaned_keyexpr_t) -> Lent<'a> {
-    if ke.is_null() || (*ke)._state.is_null() {
-        return Lent::VIEW;
-    }
-    let state = (*ke)._state;
-    if state as usize & ROW_TAG == 0 {
-        // SAFETY: an untagged slot 3 is a kept key's engine, and the loan is the key itself, its six
-        // words, live while the loan is (the caller's).
-        return unsafe { &*ke.cast::<DeclaredKeyexpr>() }.lent();
-    }
-    // SAFETY: slot 3 so tagged is the address of the row's words past the loan
-    // ([`write_row_loan`]): a holder's bits of the engine, which stands while the entity does
-    // and so while the loan is lent (the caller's).
-    let session = unsafe {
-        &*state
-            .cast::<u8>()
-            .wrapping_sub(ROW_TAG)
-            .cast::<crate::session::EngineHold>()
-    };
-    // The loan is the start of the row's words, by which the engine finds the row, and the
-    // declaration the key is lent with is the row's, read where the row holds it.
-    let words = core::ptr::NonNull::from(&*ke)
-        .cast::<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>();
-    // SAFETY: the loan is the start of its row's words, which stand while it is lent (the
-    // caller's).
-    let key = unsafe {
-        wz_capi_port::SessionApi::key_of_loan(crate::session::EngineHold::as_ref(session), words)
-    };
-    Lent {
-        kept: None,
-        engine: Some(session),
-        named: view_bytes((*ke)._start, (*ke)._len).unwrap_or_default(),
-        covering: key.own.map(|own| Covering::record(session, own)),
-    }
-}
-
-/// The [`DeclaredKeyexpr`] behind a loaned keyexpr, or `None` for a view, for a key of no session,
-/// which is lent as one and holds no declaration, and for a key lent from the session's record of
-/// a subscription, whose declaration a key declared on it asks of the session again and finds
-/// held.
-///
-/// Only the owned keyexprs this crate builds, and the loans its entities hand
-/// out over their own keys, put anything in slot 3; a view leaves it null.
+/// The key `ke` lends, in the one form of a key this crate keeps ([`DeclaredKeyexpr`]): a key the
+/// program owns, or an entity's, written in its row's words ([`write_row_loan`]). `None` for a
+/// view, whose slot 3 is null, and for a key of no session, which is lent as one and holds no
+/// declaration.
 ///
 /// # Safety
 /// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
 pub(crate) unsafe fn declared_of<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'a DeclaredKeyexpr> {
-    lent_of(ke).kept
+    if ke.is_null() || (*ke)._state.is_null() {
+        return None;
+    }
+    // SAFETY: a loan whose slot 3 names an engine is the first four words of a key's six, live
+    // while the loan is (the caller's).
+    Some(unsafe { &*ke.cast::<DeclaredKeyexpr>() })
 }
 
 /// How `ke` goes on `shared`'s wire: its own declaration's id and the rest of
@@ -382,8 +305,8 @@ pub(crate) unsafe fn wire_key_on(
     shared: &Engine,
     links: RowLinks,
 ) -> WireKey {
-    match lent_of(ke).covering {
-        Some(covering) => covering.wire((*ke)._len, shared, links),
+    match declared_of(ke) {
+        Some(key) => key.wire_on(key.literal().len(), shared, links),
         None => WireKey::literal(),
     }
 }
@@ -391,7 +314,7 @@ pub(crate) unsafe fn wire_key_on(
 /// How `joined`, a key made of the key `ke` lends and a suffix (pico `z_keyexpr_join`), goes on
 /// `shared`'s wire to the links of `links` ([`wire_key_on`]): the declaration `ke`'s key begins
 /// with and the rest of `joined`, while `joined` still begins with the bytes that declaration
-/// covers, as a key made of a loan keeps it (`DeclaredKeyexpr::kept_with`); the literal otherwise.
+/// covers, as a key made of a loan keeps it (`DeclaredKeyexpr::made_of`); the literal otherwise.
 /// It holds nothing, as [`wire_key_of`]'s key holds nothing: the session's record of the entity
 /// announced on it holds the declaration.
 ///
@@ -405,16 +328,8 @@ pub(crate) unsafe fn joined_wire_key_of(
     links: RowLinks,
 ) -> WireKey {
     // SAFETY: the caller's.
-    let lent = unsafe { lent_of(ke) };
-    match lent.covering {
-        Some(covering)
-            if joined
-                .as_bytes()
-                .get(..covering.prefix_len)
-                .is_some_and(|head| Some(head) == lent.named.get(..covering.prefix_len)) =>
-        {
-            covering.wire(joined.len(), shared, links)
-        }
+    match unsafe { declared_of(ke) } {
+        Some(key) if key.begins(joined) => key.wire_on(joined.len(), shared, links),
         _ => WireKey::literal(),
     }
 }
@@ -444,143 +359,23 @@ struct Declaration {
     covers: usize,
 }
 
-/// The declaration a loan's key begins with ([`Lent`]), read the same whatever lent the key:
-/// the engine it was made on, its id, its row and how many bytes it covers, which name the key on
-/// the wire, and the holder a key made of the loan takes one more hold of, when the new key still
-/// begins with the bytes it covers ([`DeclaredKeyexpr::kept_with`]).
-#[derive(Clone, Copy)]
-struct Covering<'a> {
-    /// The engine the declaration was made on.
-    engine: &'a crate::session::EngineHold,
-    /// The declaration's id.
-    mapping: wz_session_core::wire_id::ExprId,
-    /// The row the declaration lies in.
-    row: Option<wz_session_core::session_tables::KeyexprHandle>,
-    /// How many bytes of the key the declaration covers.
-    prefix_len: usize,
-    /// The links the declaration was told to.
-    links: RowLinks,
-    /// The hold a key made of the loan takes one more of: a kept key's, or the session's record's.
-    hold: (
-        Option<wz_session_core::session_tables::KeyexprHandle>,
-        usize,
-    ),
-}
+impl Declaration {
+    /// The hold of a key that names no declaration.
+    const NONE: Self = Self {
+        row: None,
+        head: 0,
+        covers: 0,
+    };
 
-impl<'a> Covering<'a> {
-    /// The declaration `key`, a kept key, holds: `None` for one that holds none, whose hold holds
-    /// nothing (copied after its declaration went), or whose text holds no engine.
-    fn kept(key: &'a DeclaredKeyexpr) -> Option<Self> {
-        let engine = key.engine.as_ref()?;
-        let facts = key.facts()?;
-        Some(Self {
-            engine,
-            mapping: facts.id(),
-            row: key.row,
-            prefix_len: key.covers,
-            links: facts.links(),
-            hold: (key.row, key.row_address()),
-        })
-    }
-
-    /// `own`, the declaration the session's record of an entity on `session` holds: one on no set,
-    /// as an engine lends no declaration it told a set alone.
-    fn record(session: &'a crate::session::EngineHold, own: OwnKey) -> Self {
-        Self {
-            engine: session,
-            mapping: own.mapping,
-            row: Some(own.row),
-            prefix_len: own.prefix_len,
-            links: RowLinks::ANY,
-            hold: (Some(own.row), own.row_address()),
+    /// Give the hold back to `engine`, the engine the key that keeps it holds, once: at the row's
+    /// count, or to the session when it is the last. A hold with no engine went with its session.
+    fn give_back(self, engine: Option<&crate::session::EngineHold>) {
+        if let Some(engine) = engine {
+            // SAFETY: the parts are a hold's that its one holder keeps apart and gives back here,
+            // and the engine it was taken of stands for the call, held by the caller.
+            let hold = unsafe { KeyHold::from_parts(self.row, self.head) };
+            hold.release(crate::session::EngineHold::as_ref(engine));
         }
-    }
-
-    /// pico `_z_declared_keyexpr_alias_to_wire`: the declaration's id and the remainder of a key
-    /// of `len` bytes that begins with it, when the declaration is `shared`'s, by ADDRESS, and was
-    /// told to every link `links`, the links the key goes to, admits; the literal otherwise, as a
-    /// peer the declaration was never told knows no id of it.
-    ///
-    /// It holds nothing, and reads no row, takes no lock of the session and reads the text for no
-    /// boundary: the id and the length are the declaration's own, which no retraction changes, and
-    /// the remainder is named by its length, read against the key's text that goes with it
-    /// ([`WireKey::names_in`]).
-    fn wire(&self, len: usize, shared: &Engine, links: RowLinks) -> WireKey {
-        match len.checked_sub(self.prefix_len).filter(|_| {
-            core::ptr::addr_eq(
-                crate::session::EngineHold::as_ptr(self.engine),
-                shared as *const Engine,
-            ) && self.links.covers(links)
-        }) {
-            Some(rest) => WireKey::aliased_tail(self.mapping, rest).at_row(self.row),
-            None => WireKey::literal(),
-        }
-    }
-
-    /// One more hold of the declaration, for a key made of the loan, taken at its row's count
-    /// ([`KeyHold::share`]) as its parts: refused with pico's code for a count past its bound
-    /// (`vendor/zenoh-pico/src/collections/refcount.c` @ `_Z_ERROR_RETURN(_Z_ERR_OVERFLOW);`) when
-    /// the count holds as many holders as it can, as a copy that held nothing would name a
-    /// declaration its last counted holder's going retracts. The lent hold is its holder's still and
-    /// is given back by no one here.
-    fn take(self) -> Result<Declaration, ZResult> {
-        let (row, head) = self.hold;
-        // SAFETY: the parts are a standing holder's (the kept key's, or the record's, which the
-        // loan's engine keeps), made a hold here for the share alone and kept apart again by it;
-        // the engine stands while the loan is lent.
-        let lent = unsafe { KeyHold::from_parts(row, head) };
-        let shared = lent.share(crate::session::EngineHold::as_ref(self.engine));
-        let _ = lent.into_parts();
-        let (row, head) = shared.ok_or(crate::result::Z_ERR_OVERFLOW)?.into_parts();
-        Ok(Declaration {
-            row,
-            head,
-            covers: self.prefix_len,
-        })
-    }
-}
-
-/// A key's text as an object of this ABI keeps it, and the engine whose key arena holds it: a block
-/// of the arena, which a key of the same text anywhere in the session shares, or a copy of its own
-/// (`None`): a key made with no session, or for a closed session.
-type KeptText = (HeldKey, Option<crate::session::EngineHold>);
-
-/// `text` as a copy of its own; refused as zenoh-pico refuses what its heap cannot hold
-/// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`) when the heap refuses the copy.
-// Out of line: each door that makes a key from text inlined the copy and its refusal.
-#[inline(never)]
-fn owned_text(text: &str) -> Result<KeptText, ZResult> {
-    HeldKey::own(text)
-        .map(|key| (key, None))
-        .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-}
-
-/// `text` kept as `ask` asks of `engine`'s key arena, held or shared: a block of it, refused as
-/// [`refusal_of`] answers why the arena kept none, and a copy of its own when the session is
-/// closed, which keeps nothing more. One body for holding and sharing, which differ only in the
-/// ask.
-#[inline(never)]
-fn kept_text(
-    engine: &crate::session::EngineHold,
-    ask: KeyAsk<'_>,
-    text: &str,
-) -> Result<KeptText, ZResult> {
-    match SessionKeys::key(crate::session::EngineHold::as_ref(engine), ask) {
-        Ok(Some(key)) => Ok((key, Some(engine.clone()))),
-        Err(why) => match refusal_of(why) {
-            Some(code) => Err(code),
-            None => owned_text(text),
-        },
-        Ok(None) => owned_text(text),
-    }
-}
-
-/// `text` kept for an object of `engine`'s session ([`kept_text`]), or a copy of its own for an
-/// object of none ([`owned_text`]); refused as those refuse it.
-fn text_for(engine: Option<&crate::session::EngineHold>, text: &str) -> Result<KeptText, ZResult> {
-    match engine {
-        Some(engine) => kept_text(engine, KeyAsk::Hold(text), text),
-        None => owned_text(text),
     }
 }
 
@@ -610,14 +405,15 @@ fn refusal_of(why: KeyNotHeld) -> Option<ZResult> {
 ///
 /// | word | holds |
 /// |------|-------|
-/// | 0, 1 | the text, start and length ([`HeldKey`]): a block of the session's key arena or a copy of its own |
+/// | 0, 1 | the text, start and length ([`HeldKey`]): the declaration's row's key for a key it covers whole, else a block of the session's key arena or a copy of its own |
 /// | 2    | the address of the declaration's count, `0` for none, the proof marks in its low bits ([`PROVEN`]) once the key lies where a program holds it |
 /// | 3    | the engine the text lies in, null for a copy of its own |
 /// | 4    | how many bytes of the key the declaration covers, `0` for none |
 /// | 5    | the row of the declaration, none for a hold that holds nothing |
 ///
-/// A loan of it is the key itself ([`lent_of`]): slots 0 to 3 are the loan's, and slot 3, the
-/// engine, is what tells a kept key from a view (null) and an entity's loan (tagged).
+/// A loan of it is the key itself ([`declared_of`]): slots 0 to 3 are the loan's, and slot 3, the
+/// engine, is what tells it from a view (null). An entity's key is lent in the same six words, in
+/// its row ([`write_row_loan`]), so every loan that names an engine is read as one form.
 #[repr(C)]
 pub(crate) struct DeclaredKeyexpr {
     text: HeldKey,
@@ -639,102 +435,137 @@ const _: () = assert!(
             == core::mem::offset_of!(z_owned_keyexpr_t, _state)
         && core::mem::size_of::<Option<crate::session::EngineHold>>()
             == core::mem::size_of::<usize>()
+        && core::mem::size_of::<z_loaned_keyexpr_t>() == core::mem::size_of::<[usize; 4]>()
+        && core::mem::size_of::<DeclaredKeyexpr>()
+            <= core::mem::size_of::<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>()
+        && core::mem::align_of::<DeclaredKeyexpr>() <= core::mem::align_of::<usize>()
 );
 
 impl DeclaredKeyexpr {
-    /// The key `text` is, held by the engine beside it, with no declaration.
-    fn of_text((text, engine): KeptText) -> Self {
-        Self {
-            text,
-            marks: 0,
-            engine,
-            covers: 0,
-            row: None,
-        }
-    }
-
-    /// This key, holding `declaration` from here on.
-    fn holding(mut self, declaration: Option<Declaration>) -> Self {
-        if let Some(Declaration { row, head, covers }) = declaration {
-            self.marks = head;
-            self.covers = covers;
-            self.row = row;
-        }
-        self
-    }
-
-    /// A key with no declaration.
-    pub(crate) fn literal_only(literal: &str) -> Result<Self, ZResult> {
-        owned_text(literal).map(Self::of_text)
-    }
-
-    /// `literal` kept for an object of `shared`'s session ([`text_for`]), holding `own`, the
-    /// declaration the session's record of an entity holds for its key `named`, while `literal`
-    /// still begins with the bytes of `named` it covers, as a copy of a key keeps one
-    /// ([`Self::share`]). The hold is one more of the declaration's count, taken at its row
-    /// ([`Covering::take`]). Refused as the text and the hold are.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn of_record(
-        shared: &crate::session::EngineHold,
-        own: Option<OwnKey>,
-        named: &str,
+    /// `literal` as an object of `engine`'s session keeps it, holding `held`, the hold of the
+    /// declaration it begins with, from here on: the declaration's own key, read at its row, for a
+    /// key the declaration covers whole, whose hold keeps the row and with it the text standing;
+    /// the text kept for the key itself otherwise. A refused text gives the hold
+    /// back. The one place a key that can hold a declaration is given its text.
+    #[inline(never)]
+    fn keeping(
+        engine: Option<&crate::session::EngineHold>,
+        held: Declaration,
         literal: &str,
     ) -> Result<Self, ZResult> {
-        Self::kept_with(
-            Lent {
-                kept: None,
-                engine: Some(shared),
-                named: named.as_bytes(),
-                covering: own.map(|own| Covering::record(shared, own)),
-            },
-            literal,
-        )
-    }
-
-    /// What this key lends a key made of it ([`Lent`]).
-    fn lent(&self) -> Lent<'_> {
-        Lent {
-            kept: Some(self),
-            engine: self.engine.as_ref(),
-            named: self.literal().as_bytes(),
-            covering: Covering::kept(self),
-        }
-    }
-
-    /// `literal` kept with what `lent` lends: one more holder of the lent key's text when
-    /// `literal` is that text where this crate keeps it, else the text kept for an object of the
-    /// lent key's session, or as a copy of its own for none ([`text_for`]); and one more hold of
-    /// the declaration the lent key begins with while `literal` still begins with the bytes it
-    /// covers ([`Covering::take`]). Refused as the text and the hold are.
-    ///
-    /// Out of line: the one body of a copy and an extension of every kind of loan, of a share of
-    /// a kept key and of a key a record's declaration covers, so the text's keeping and the hold's
-    /// share are reached from one place.
-    #[inline(never)]
-    fn kept_with(lent: Lent<'_>, literal: &str) -> Result<Self, ZResult> {
-        // The text is kept first, and is the key's from here on: a refused hold then lets it go
-        // with the key.
-        let text = match lent
-            .kept
-            .filter(|kept| core::ptr::eq(kept.literal(), literal))
-        {
-            Some(kept) => match kept.engine.as_ref() {
-                Some(engine) => kept_text(engine, KeyAsk::Share(&kept.text), literal)?,
-                None => owned_text(literal)?,
-            },
-            None => text_for(lent.engine, literal)?,
+        let (text, engine) = match (held.row, engine) {
+            (Some(_), Some(engine)) if held.covers == literal.len() => {
+                // SAFETY: a hold that names its row names the row's count, of a session of this
+                // build's engine type which `engine` keeps; the key made here keeps that hold and
+                // the engine with the text, and never hands the text to an arena or frees it
+                // (`Self::reads_its_row`).
+                let text = unsafe {
+                    let count = held.head as *const wz_session_core::session_tables::KeyexprCount;
+                    HeldKey::at_row(Engine::key_held(&*count))
+                };
+                (text, Some(engine.clone()))
+            }
+            _ => {
+                // A block of the session's key arena, which a key of the same text anywhere in the
+                // session shares, refused as [`refusal_of`] answers why the arena kept none; a copy
+                // of its own for a key of no session, and of a closed session, which keeps nothing
+                // more, refused as zenoh-pico refuses what its heap cannot hold.
+                let arena = match engine.map(|engine| {
+                    SessionKeys::key(
+                        crate::session::EngineHold::as_ref(engine),
+                        KeyAsk::Hold(literal),
+                    )
+                }) {
+                    Some(Ok(Some(key))) => Some(Ok(key)),
+                    Some(Err(why)) => refusal_of(why).map(Err),
+                    _ => None,
+                };
+                let kept = match arena {
+                    Some(key) => key.map(|key| (key, engine.cloned())),
+                    None => HeldKey::own(literal)
+                        .map(|key| (key, None))
+                        .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
+                };
+                match kept {
+                    Ok(text) => text,
+                    Err(code) => {
+                        held.give_back(engine);
+                        return Err(code);
+                    }
+                }
+            }
         };
-        let key = Self::of_text(text);
-        let named = lent.named;
-        let declaration = lent
-            .covering
-            .filter(|covering| {
-                let head = literal.as_bytes().get(..covering.prefix_len);
-                head.is_some() && head == named.get(..covering.prefix_len)
-            })
-            .map(Covering::take)
-            .transpose()?;
-        Ok(key.holding(declaration))
+        Ok(Self {
+            text,
+            marks: held.head,
+            engine,
+            covers: held.covers,
+            row: held.row,
+        })
+    }
+
+    /// Whether the key's text is its declaration's row's key ([`Self::keeping`]), which goes with
+    /// the row and is let go of by no one here: a key its declaration covers whole, whose hold
+    /// names the row.
+    fn reads_its_row(&self) -> bool {
+        self.row.is_some() && self.covers == self.text.as_str().len()
+    }
+
+    /// `literal` kept with what `from` lends ([`Self::keeping`]): its engine, and one more hold of
+    /// the declaration it begins with while `literal` still begins with the bytes it covers
+    /// ([`Self::take`]); a copy of its own, holding nothing, for no key (a view). Refused as the
+    /// hold and the text are.
+    ///
+    /// Out of line: the one body of a copy and an extension of every kind of loan, a key the
+    /// program owns and an entity's alike, so the hold's share is reached from one place.
+    #[inline(never)]
+    pub(crate) fn made_of(from: Option<&Self>, literal: &str) -> Result<Self, ZResult> {
+        let Some(from) = from else {
+            return Self::keeping(None, Declaration::NONE, literal);
+        };
+        let held = if from.begins(literal) {
+            from.take()?
+        } else {
+            Declaration::NONE
+        };
+        Self::keeping(from.engine.as_ref(), held, literal)
+    }
+
+    /// Whether `literal` begins with the bytes of this key its declaration covers, as a key made
+    /// of this one must to be named by the same declaration.
+    fn begins(&self, literal: &str) -> bool {
+        let head = literal.as_bytes().get(..self.covers);
+        head.is_some() && head == self.literal().as_bytes().get(..self.covers)
+    }
+
+    /// One more hold of this key's declaration, for a key made of it, taken at its row's count
+    /// ([`KeyexprCount::retain`](wz_session_core::session_tables::KeyexprCount::retain)):
+    /// refused with pico's code for a count past its bound
+    /// (`vendor/zenoh-pico/src/collections/refcount.c` @ `_Z_ERROR_RETURN(_Z_ERR_OVERFLOW);`) when
+    /// the count holds as many holders as it can, as a copy that held nothing would name a
+    /// declaration its last counted holder's going retracts; a copy of a declaration no longer held
+    /// (the close took it) holds nothing, and so does one of a key that holds no declaration or no
+    /// engine. This key's hold is its own still, an entity's its row's, and is given back by no one
+    /// here.
+    fn take(&self) -> Result<Declaration, ZResult> {
+        use wz_session_core::session_tables::{KeyexprCount, RowHoldRefused};
+
+        let head = self.row_address();
+        let Some(row) = self.row.filter(|_| head != 0 && self.engine.is_some()) else {
+            return Ok(Declaration::NONE);
+        };
+        // SAFETY: a non-zero address is the count of the row this key holds, or its entity's row
+        // holds, where it lies while the key is lent, in tables the key's engine keeps.
+        let count = unsafe { &*(head as *const KeyexprCount) };
+        match count.retain(row) {
+            Ok(()) => Ok(Declaration {
+                row: Some(row),
+                head,
+                covers: self.covers,
+            }),
+            Err(RowHoldRefused::Full) => Err(crate::result::Z_ERR_OVERFLOW),
+            Err(RowHoldRefused::Released) => Ok(Declaration::NONE),
+        }
     }
 
     /// The literal key.
@@ -763,9 +594,9 @@ impl DeclaredKeyexpr {
     /// Another key sharing this one's literal and declaration — pico
     /// `_z_declared_keyexpr_copy`, which clones the refcount; refused, making nothing, as the
     /// literal's share is, or when the declaration's count holds as many holders as it can
-    /// ([`Covering::take`]): this key extended by nothing ([`Self::kept_with`]).
+    /// ([`Self::take`]): this key extended by nothing ([`Self::made_of`]).
     pub(crate) fn share(&self) -> Result<Self, ZResult> {
-        Self::kept_with(self.lent(), self.literal())
+        Self::made_of(Some(self), self.literal())
     }
 
     /// Another key sharing this one's literal and holding none of its declaration: what reads the
@@ -773,13 +604,7 @@ impl DeclaredKeyexpr {
     /// making nothing, as the literal's share is.
     #[cfg(feature = "advanced")]
     pub(crate) fn text_share(&self) -> Result<Self, ZResult> {
-        Self::kept_with(
-            Lent {
-                covering: None,
-                ..self.lent()
-            },
-            self.literal(),
-        )
+        Self::keeping(self.engine.as_ref(), Declaration::NONE, self.literal())
     }
 
     /// The set of links the key's declaration was told to ([`Self::declare_on`]), every link for
@@ -805,20 +630,14 @@ impl DeclaredKeyexpr {
 
     /// This key's declaration on `engine` as a declaring request names the caller's
     /// ([`wz_capi_port::DeclareRequest::held`]): its id, its row and how many bytes of the key it
-    /// covers; `None` when the key holds no declaration on that session, or was told to a set that
-    /// leaves out a link of `links`, the links the entity is told to, whose peer would meet an id
-    /// it was never told. The key holds it through the call, so the engine takes no hold of it for
-    /// the request.
+    /// covers; `None` as [`Self::declared_for`] answers none. The key holds it through the call,
+    /// so the engine takes no hold of it for the request.
     pub(crate) fn held_on(
         &self,
         engine: &crate::session::EngineHold,
         links: RowLinks,
     ) -> Option<wz_capi_port::HeldDeclaration> {
-        if !self.declared_on(crate::session::EngineHold::as_ref(engine)) {
-            return None;
-        }
-        self.facts()
-            .filter(|facts| facts.links().covers(links))
+        self.declared_for(crate::session::EngineHold::as_ref(engine), links)
             .map(|facts| wz_capi_port::HeldDeclaration {
                 declaration: wz_session_core::session_tables::KeyexprRef {
                     id: facts.id(),
@@ -828,13 +647,44 @@ impl DeclaredKeyexpr {
             })
     }
 
-    /// How this key goes on `shared`'s wire ([`Covering::wire`]): what [`wire_key_of`] names
+    /// The facts of the declaration this key names itself by on `shared`, read at its count:
+    /// `None` when the key holds no declaration on that session, by ADDRESS, or was told to a set
+    /// that leaves out a link of `links`, the links the key goes to, whose peer would meet an id it
+    /// was never told.
+    fn declared_for(
+        &self,
+        shared: &Engine,
+        links: RowLinks,
+    ) -> Option<&wz_session_core::session_tables::KeyexprFacts> {
+        if !self.declared_on(shared) {
+            return None;
+        }
+        self.facts().filter(|facts| facts.links().covers(links))
+    }
+
+    /// pico `_z_declared_keyexpr_alias_to_wire`: the declaration's id and the remainder of a key
+    /// of `len` bytes that begins with this one's covered bytes, when the declaration names it on
+    /// `shared` to the links of `links` ([`Self::declared_for`]); the literal otherwise.
+    ///
+    /// It holds nothing, and reads no row, takes no lock of the session and reads the text for no
+    /// boundary: the id and the length are the declaration's own, which no retraction changes, and
+    /// the remainder is named by its length, read against the key's text that goes with it
+    /// ([`WireKey::names_in`]).
+    fn wire_on(&self, len: usize, shared: &Engine, links: RowLinks) -> WireKey {
+        match self
+            .declared_for(shared, links)
+            .zip(len.checked_sub(self.covers))
+        {
+            Some((facts, rest)) => WireKey::aliased_tail(facts.id(), rest).at_row(self.row),
+            None => WireKey::literal(),
+        }
+    }
+
+    /// How this key goes on `shared`'s wire ([`Self::wire_on`]): what [`wire_key_of`] names
     /// for its loan.
     #[cfg(all(test, feature = "peer", feature = "link-tcp"))]
     pub(crate) fn wire(&self, shared: &Engine) -> WireKey {
-        Covering::kept(self).map_or_else(WireKey::literal, |covering| {
-            covering.wire(self.literal().len(), shared, RowLinks::ANY)
-        })
+        self.wire_on(self.literal().len(), shared, RowLinks::ANY)
     }
 
     /// Whether the key's text is a block of its session's key arena.
@@ -864,60 +714,36 @@ impl DeclaredKeyexpr {
         existing: Option<&DeclaredKeyexpr>,
         links: LinkRestriction,
     ) -> Result<Self, ZResult> {
-        Self::declare_up_to(shared, literal, existing, literal, links)
-    }
-
-    /// `literal` declared on `shared` up to `prefix`, a prefix of it (the whole key or its
-    /// non-wild prefix), named as text so that no length is cut out of the key by index, told to
-    /// the links of `links`.
-    fn declare_up_to(
-        shared: &crate::session::EngineHold,
-        literal: &str,
-        existing: Option<&DeclaredKeyexpr>,
-        prefix: &str,
-        links: LinkRestriction,
-    ) -> Result<Self, ZResult> {
-        let prefix_len = prefix.len();
         let kept = RowLinks::keeping(links);
-        // A key the session's tables cannot hold is refused before anything is declared.
-        if !fits(literal) {
-            return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-        }
-        // Already optimized on THIS session to exactly this prefix: share it
-        // (pico's `_z_declared_keyexpr_is_fully_optimized` /
-        // `_is_non_wild_prefix_optimized` arm).
+        // Already declared whole on THIS session: share it (pico's
+        // `_z_declared_keyexpr_is_fully_optimized` arm).
         if let Some(existing) = existing {
             if existing.declared_on(crate::session::EngineHold::as_ref(shared))
-                && existing.covers == prefix_len
+                && existing.covers == literal.len()
                 && existing.facts().is_some_and(|facts| facts.links() == kept)
             {
                 return existing.share();
             }
         }
-        // The key is kept before anything is declared, so one the session's key arena has no room
-        // for is refused having sent nothing; a declaration that covers it whole finds its block
-        // and shares it.
-        let key = Self::of_text(kept_text(shared, KeyAsk::Hold(literal), literal)?);
-        // The declaration of the prefix, its hold kept by this key from here on: none for an empty
-        // prefix (pico's `_z_keyexpr_declare_prefix`); a refused one sent nothing, answers pico's
-        // code for its cause, and the key goes back with its text.
-        let declaration = match prefix_len {
-            0 => None,
-            _ => {
-                let (row, head) = shared
-                    .acquire_keyexpr_on(prefix, links)
-                    .map_err(|refused| {
-                        crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
-                    })?
-                    .into_parts();
-                Some(Declaration {
-                    row,
-                    head,
-                    covers: prefix_len,
-                })
+        // The declaration, its hold kept by the key from here on: none for an empty key (pico's
+        // `_z_keyexpr_declare_prefix`); a refused one sent nothing and answers pico's code for its
+        // cause.
+        let held = if literal.is_empty() {
+            Declaration::NONE
+        } else {
+            let (row, head) = shared
+                .acquire_keyexpr_on(literal, links)
+                .map_err(|refused| {
+                    crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
+                })?
+                .into_parts();
+            Declaration {
+                row,
+                head,
+                covers: literal.len(),
             }
         };
-        Ok(key.holding(declaration))
+        Self::keeping(Some(shared), held, literal)
     }
 }
 
@@ -928,14 +754,15 @@ impl Drop for DeclaredKeyexpr {
     #[inline(never)]
     fn drop(&mut self) {
         let engine = self.engine.as_ref();
-        if self.covers != 0 {
-            // SAFETY: the parts are this key's hold, made a hold again once, here; its engine
-            // stands for the call, held by the key.
-            let hold = unsafe { KeyHold::from_parts(self.row, self.row_address()) };
-            match engine {
-                Some(engine) => hold.release(crate::session::EngineHold::as_ref(engine)),
-                None => hold.outlived_its_session(),
-            }
+        let at_row = self.reads_its_row();
+        Declaration {
+            row: self.row,
+            head: self.row_address(),
+            covers: self.covers,
+        }
+        .give_back(engine);
+        if at_row {
+            return;
         }
         // SAFETY: the text is taken here, once, and the field is not read again.
         let text = unsafe { core::ptr::read(&self.text) };
@@ -946,14 +773,14 @@ impl Drop for DeclaredKeyexpr {
                     KeyAsk::Release(text),
                 );
             }
-            // SAFETY: with no engine the text is a copy of its own (`owned_text`), freed here once.
+            // SAFETY: with no engine the text is a copy of its own (`Self::keeping`), freed here once.
             None => unsafe { text.free_own() },
         }
     }
 }
 
 /// The key a program's owned struct `key` is, read where it lies: the six words of a key are the
-/// key whatever it holds, which a loan names only for a key that holds an engine ([`lent_of`]).
+/// key whatever it holds, which a loan names only for a key that holds an engine ([`declared_of`]).
 #[cfg(test)]
 pub(crate) fn owned_key(key: &z_owned_keyexpr_t) -> &DeclaredKeyexpr {
     // SAFETY: an owned struct is laid out as a key (the assertion beside `DeclaredKeyexpr`), and
@@ -992,7 +819,7 @@ mod how {
 /// constructors, checked, unchecked and canonizing) or judges or canonizes the text where it lies,
 /// as `flags` ([`how`]) says. Each such door is a call of it, so each step of the walk is reached
 /// from one place: the canon judgement ([`judge_canon`]), the in-place canonizer and the
-/// canonizing store ([`store_canonized`]), where each door carried the copy it reached inlined.
+/// canonizing store ([`key_make`]), where each door carried the copy it reached inlined.
 ///
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
 /// key cannot read; `Z_EINVAL` for a text that is not UTF-8, and for a text not in canon
@@ -1044,28 +871,30 @@ unsafe fn key_from(
             Z_EINVAL
         };
     };
-    let form = if !has(how::CANONIZE) {
-        read
-    } else if has(how::OWNED) {
-        // The text is the one part of a join with nothing on its left, so it is canonized, held
-        // to the bound and stored by the body the joins use, as a literal. pico copies the text
-        // and canonizes the copy (`vendor/zenoh-pico/src/api/api.c` @
+    if has(how::OWNED) {
+        // The text is the one part of a key with nothing on its left, so it is judged or
+        // canonized, held to the bound and stored by the body the concatenation and the join use.
+        // pico copies the text and canonizes the copy (`vendor/zenoh-pico/src/api/api.c` @
         // `z_keyexpr_canonize((char *)_z_string_data(&key->_val._inner._keyexpr),`), answering
-        // its canonize status.
-        return match store_canonized(
+        // its canonize status; a text taken as it is answers as a concatenation does, `Z_EINVAL`
+        // for one not in canon form. The form's length is written back where the door asks for
+        // it (`len_at` is null where it does not).
+        let parts = if has(how::CANONIZE) {
+            KeyParts::Whole
+        } else {
+            KeyParts::Taken
+        };
+        return key_make(
             out.cast(),
             core::ptr::null(),
-            &[read.as_bytes()],
-            PartsForm::Canonized,
-        ) {
-            Ok(written) => {
-                if has(how::LEN_AT) {
-                    *len_at = written;
-                }
-                Z_OK
-            }
-            Err(code) => code,
-        };
+            text.cast(),
+            len,
+            parts,
+            len_at,
+        );
+    }
+    let form = if !has(how::CANONIZE) {
+        read
     } else {
         // Over the caller's own bytes, as pico canonizes them, of any length: the form never
         // grows, so it takes no buffer and no bound. `read` is not read again.
@@ -1086,28 +915,19 @@ unsafe fn key_from(
             None => return Z_EINVAL,
         }
     };
-    // An owned key is held to the bound the build stores; a view and a judgement alone are not.
-    // What the judgement admitted is the mark of the key made of the text, and a judgement alone
-    // makes no key to carry one, so it does not walk the pico-safe gate.
+    // A view and a judgement alone are not held to the bound of a stored key. What the judgement
+    // admitted is the mark of the view made of the text, and a judgement alone makes no key to
+    // carry one, so it does not walk the pico-safe gate.
     let proof = if !has(how::CHECK) {
         0
     } else {
-        match judge_canon(form, has(how::OWNED)) {
-            Ok(judged) if has(how::VIEW | how::OWNED) => proof_of_canon(judged.as_str()),
+        match judge_canon(form, false) {
+            Ok(judged) if has(how::VIEW) => proof_of_canon(judged.as_str()),
             Ok(_) => 0,
-            Err(code) if has(how::VIEW | how::OWNED) => return code,
+            Err(code) if has(how::VIEW) => return code,
             Err(_) => return Z_EINVAL,
         }
     };
-    if has(how::OWNED) {
-        return match DeclaredKeyexpr::literal_only(form) {
-            Ok(key) => {
-                owned_keyexpr_at(out.cast(), key, proof);
-                Z_OK
-            }
-            Err(code) => code,
-        };
-    }
     if has(how::VIEW) {
         *out.cast::<z_view_keyexpr_t>() = z_view_keyexpr_t {
             _start: form.as_ptr(),
@@ -1308,8 +1128,17 @@ pub unsafe extern "C" fn z_declare_keyexpr(
     declared: *mut z_owned_keyexpr_t,
     keyexpr: *const z_loaned_keyexpr_t,
 ) -> ZResult {
-    // SAFETY: the caller's.
-    guarded(|| unsafe { declare_keyexpr_on(zs, declared, keyexpr, DoorLinks::NONE) })
+    // With the doors that state a set, this door is theirs stating none: one body for both.
+    #[cfg(feature = "keyexpr-on-links")]
+    {
+        // SAFETY: the caller's; null options state no set.
+        unsafe { crate::link_sets::zext_declare_keyexpr(zs, declared, keyexpr, core::ptr::null()) }
+    }
+    #[cfg(not(feature = "keyexpr-on-links"))]
+    {
+        // SAFETY: the caller's.
+        guarded(|| unsafe { declare_keyexpr_on(zs, declared, keyexpr, DoorLinks::NONE) })
+    }
 }
 
 /// [`z_declare_keyexpr`]'s body, the declaration told to the links of `links`, which a
@@ -1359,13 +1188,17 @@ pub(crate) unsafe fn declare_keyexpr_on(
 /// moved value on every path, including the error paths — pico's `z_move`
 /// contract.
 ///
-/// Upstream's three answers, in its order: `Z_EINVAL` for a key that
-/// carries no declaration, `Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION` for one
-/// another session made, and otherwise the retraction — which happens only when
-/// this key is the LAST holder (`strong_count == 1`), because an entity
-/// declared on the same key shares the declaration and still needs it. Here
-/// that last-holder rule is the refcount's own: dropping the key retracts
-/// exactly when nothing else holds the declaration.
+/// Upstream's three answers, in its order (`vendor/zenoh-pico/src/api/api.c` @
+/// `z_result_t z_undeclare_keyexpr(const z_loaned_session_t *zs, z_moved_keyexpr_t *keyexpr) {`):
+/// `Z_EINVAL` for a key that carries no declaration, before the session is
+/// looked at; `Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION` for one the session
+/// did not make, a loan of no session (a dropped one) included; and otherwise
+/// the retraction — which happens only when this key is the LAST holder
+/// (`strong_count == 1`), because an entity declared on the same key shares
+/// the declaration and still needs it. Here that last-holder rule is the
+/// refcount's own: dropping the key retracts exactly when nothing else holds
+/// the declaration. A null session pointer, which zenoh-pico reads through,
+/// answers `Z_ERR_NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn z_undeclare_keyexpr(
     zs: *const z_loaned_session_t,
@@ -1383,15 +1216,15 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
         let Some(key) = key else {
             return Z_EINVAL;
         };
-        let Some(state) = session_handle(zs) else {
-            return Z_ERR_NULL;
-        };
         if key.covers == 0 {
-            Z_EINVAL
-        } else if !key.declared_on(engine_ref(state)) {
-            Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION
-        } else {
-            Z_OK
+            return Z_EINVAL;
+        }
+        if zs.is_null() {
+            return Z_ERR_NULL;
+        }
+        match session_handle(zs) {
+            Some(state) if key.declared_on(engine_ref(state)) => Z_OK,
+            _ => Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION,
         }
         // `key` drops here, retracting the declaration if it was the last
         // holder.
@@ -1604,7 +1437,7 @@ pub unsafe extern "C" fn z_keyexpr_clone(
         // A copy is the key extended by nothing. One its declaration's count or the heap has no
         // room for is refused, and `dst` stays null.
         // The copy's text is the source's, so it keeps what was proven of it.
-        match extended_from(src, text) {
+        match DeclaredKeyexpr::made_of(declared_of(src), text) {
             Ok(key) => {
                 owned_keyexpr_at(dst, key, proof_of(src));
                 Z_OK
@@ -1665,111 +1498,127 @@ pub unsafe extern "C" fn z_keyexpr_concat(
     right: *const c_char,
     len: usize,
 ) -> ZResult {
-    key_compose(key, left, right.cast(), len, PartsForm::AsGiven)
+    key_make(
+        key,
+        left,
+        right.cast(),
+        len,
+        KeyParts::Appended,
+        core::ptr::null_mut(),
+    )
 }
 
-/// The one body of the doors that make a key of a key and a right part (`z_keyexpr_concat`,
-/// `z_keyexpr_join`), as `form` says: under [`PartsForm::AsGiven`] the right part is `len`
-/// bytes of text appended as given, and a `*` meeting a `*` at the seam is refused with
-/// `Z_EINVAL`; under [`PartsForm::Canonized`] it is a loaned keyexpr joined after a `/` and the
-/// whole canonized. Stored by [`store_canonized`], which keeps `left`'s declaration. `Z_ERR_NULL`
-/// for no object, and for a key on either side that cannot be read; `Z_EINVAL` for appended
-/// bytes that are not UTF-8. `out` is null before anything is read, so a refusal leaves it so.
+/// What an owned key is made of ([`key_make`]), as data, so every door hands its parts in the
+/// registers of one call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyParts {
+    /// A whole text, canonized: the owned canonizing constructors.
+    Whole,
+    /// A whole text taken only as it is: the owned checked constructors.
+    Taken,
+    /// The left key and `len` bytes appended as given: `z_keyexpr_concat`.
+    Appended,
+    /// The left key, a `/` and a loaned key, canonized: `z_keyexpr_join`.
+    Joined,
+}
+
+/// The one body that makes an owned key of text, every door that makes one of more than a copy
+/// reaching it (the canonizing constructors, `z_keyexpr_concat`, `z_keyexpr_join`): the parts are
+/// read, judged and canonized as `parts` says by the session core's walk
+/// ([`canonize_parts_as`]) into a buffer of the bound, and the form is kept with `left`'s
+/// declaration while it still begins with the bytes that declaration covers
+/// ([`DeclaredKeyexpr::made_of`]). Appended bytes are taken only as they are: a `*` meeting a
+/// `*` at the seam is refused with `Z_EINVAL` before the result is judged, and then a result not
+/// in canon form. A whole text is the appended bytes of an empty left, so it meets no seam, and
+/// is canonized or taken as it is as the door says.
+///
+/// The bound is held to the form and not to the text, as pico keeps only the form: a form past the
+/// bound is refused as a key past pico's heap is (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, [`fits`]). A text
+/// no canonizing makes a key of is answered with pico's canonize status for the cause where the
+/// parts are canonized, as its join and its canonizing constructor answer
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `_Z_CLEAN_RETURN_IF_ERR(_z_keyexpr_canonize((char *)key->_keyexpr._slice.start, &key->_keyexpr._slice.len),`),
+/// and every refusal of parts taken as given with pico's `_Z_ERR_INVALID` (`Z_EINVAL`), the one
+/// refusal its concatenation has (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `_Z_ERROR_RETURN(_Z_ERR_INVALID);`). `Z_ERR_NULL` for no object, and for a key on either side
+/// that cannot be read; `Z_EINVAL` for bytes that are not UTF-8. `out` is null before anything is
+/// read, so a refusal leaves it so. The form's length is written at `len_at` on success where it
+/// is not null.
 ///
 /// # Safety
-/// `out` is null or valid and writable; `left` is null or a live loaned keyexpr; `right` is
-/// null or, under [`PartsForm::AsGiven`], points at `len` readable bytes, and under
-/// [`PartsForm::Canonized`] is a live loaned keyexpr.
+/// `out` is null or valid and writable; `left` is null or a live loaned keyexpr, and is not read
+/// for a whole text; for a joined key `right` is null or a live loaned keyexpr, and otherwise null
+/// or pointing at `len` readable bytes; `len_at` is null or valid and writable.
 #[inline(never)]
-unsafe fn key_compose(
+unsafe fn key_make(
     out: *mut z_owned_keyexpr_t,
     left: *const z_loaned_keyexpr_t,
-    right: *const c_void,
+    right: *const u8,
     len: usize,
-    form: PartsForm,
+    parts: KeyParts,
+    len_at: *mut usize,
 ) -> ZResult {
     if out.is_null() {
         return Z_ERR_NULL;
     }
     *out = z_owned_keyexpr_t::null_value();
-    let Some(head) = keyexpr_str(left) else {
-        return Z_ERR_NULL;
-    };
-    let (seam, tail): (&[u8], &str) = if form == PartsForm::Canonized {
-        match keyexpr_str(right.cast()) {
-            Some(tail) => (b"/".as_slice(), tail),
+    let head = if matches!(parts, KeyParts::Whole | KeyParts::Taken) {
+        ""
+    } else {
+        match keyexpr_str(left) {
+            Some(head) => head,
             None => return Z_ERR_NULL,
         }
-    } else if right.is_null() || len == 0 {
-        (b"".as_slice(), "")
-    } else {
-        match crate::abi::text_of(core::slice::from_raw_parts(right.cast::<u8>(), len)) {
-            Some(tail) if head.ends_with('*') && tail.starts_with('*') => return Z_EINVAL,
-            Some(tail) => (b"".as_slice(), tail),
-            None => return Z_EINVAL,
-        }
     };
-    store_canonized(out, left, &[head.as_bytes(), seam, tail.as_bytes()], form)
-        .err()
-        .unwrap_or(Z_OK)
-}
-
-/// The result of extending `left` to `literal`: `left`'s declaration kept when
-/// `left` is a declared key (pico `_z_declared_keyexpr_concat` / `_join`), a
-/// plain literal otherwise. Refused as [`DeclaredKeyexpr::kept_with`] refuses.
-///
-/// Out of line: the clone door and the canonizing store both end here, and each would carry its
-/// own copy of the loan's reading.
-///
-/// # Safety
-/// `left` must be null or a live loaned keyexpr.
-#[inline(never)]
-unsafe fn extended_from(
-    left: *const z_loaned_keyexpr_t,
-    literal: &str,
-) -> Result<DeclaredKeyexpr, ZResult> {
-    DeclaredKeyexpr::kept_with(lent_of(left), literal)
-}
-
-/// The store [`key_compose`] and the owned canonizing constructor share, out of line so no
-/// export holds a copy of it: the key the text `parts` make, taken as `form` says
-/// by [`canonize_parts_as`] into a buffer of the bound, stored in `key` keeping `left`'s
-/// declaration ([`extended_from`]), a literal for a null `left`. The bound is held to the form
-/// and not to the text, as pico keeps only the form: a form past the bound is refused as a key past
-/// pico's heap is (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, [`fits`]). A text no canonizing makes a key of
-/// is answered with pico's canonize status for the cause under [`PartsForm::Canonized`], as its
-/// join and its canonizing constructor answer (`vendor/zenoh-pico/src/session/keyexpr.c` @
-/// `_Z_CLEAN_RETURN_IF_ERR(_z_keyexpr_canonize((char *)key->_keyexpr._slice.start, &key->_keyexpr._slice.len),`),
-/// and every refusal under [`PartsForm::AsGiven`] with pico's `_Z_ERR_INVALID` (`Z_EINVAL`), the
-/// one refusal its concatenation has (`vendor/zenoh-pico/src/session/keyexpr.c` @
-/// `_Z_ERROR_RETURN(_Z_ERR_INVALID);`). The form's length on success; `key` is left as it was on
-/// a refusal.
-///
-/// # Safety
-/// `key` must be valid and writable; `left` must be null or a live loaned keyexpr.
-#[inline(never)]
-unsafe fn store_canonized(
-    key: *mut z_owned_keyexpr_t,
-    left: *const z_loaned_keyexpr_t,
-    parts: &[&[u8]],
-    form: PartsForm,
-) -> Result<usize, ZResult> {
+    let (seam, tail, form): (&[u8], &str, PartsForm) = if parts == KeyParts::Joined {
+        match keyexpr_str(right.cast()) {
+            Some(tail) => (b"/".as_slice(), tail, PartsForm::Canonized),
+            None => return Z_ERR_NULL,
+        }
+    } else {
+        let tail = if right.is_null() || len == 0 {
+            ""
+        } else {
+            match crate::abi::text_of(core::slice::from_raw_parts(right, len)) {
+                Some(tail) if head.ends_with('*') && tail.starts_with('*') => return Z_EINVAL,
+                Some(tail) => tail,
+                None => return Z_EINVAL,
+            }
+        };
+        let form = if parts == KeyParts::Whole {
+            PartsForm::Canonized
+        } else {
+            PartsForm::AsGiven
+        };
+        (b"".as_slice(), tail, form)
+    };
     // Left unfilled: the walk writes the form from the room's first byte and reads no further than
     // it wrote, and a room of the bound filled first is a write of the whole bound at every call.
     let mut room =
         [core::mem::MaybeUninit::<u8>::uninit(); wz_session_core::caps::MAX_KEYEXPR_BYTES];
-    let canon = canonize_parts_as(parts, &mut room, KeyexprDialect::Pico, form).map_err(
-        |refusal| match (refusal, form) {
-            (PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity), _) => {
-                crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
-            }
-            (PartsRefusal::Canon(err), PartsForm::Canonized) => pico_canon_status(&err),
-            (PartsRefusal::NotText, _) => Z_EINVAL,
-            _ => Z_EINVAL,
-        },
-    )?;
-    owned_keyexpr_at(key, extended_from(left, canon)?, proof_of_canon(canon));
-    Ok(canon.len())
+    let canon = match canonize_parts_as(
+        &[head.as_bytes(), seam, tail.as_bytes()],
+        &mut room,
+        KeyexprDialect::Pico,
+        form,
+    ) {
+        Ok(canon) => canon,
+        Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity)) => {
+            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+        }
+        Err(PartsRefusal::Canon(err)) if form == PartsForm::Canonized => {
+            return pico_canon_status(&err)
+        }
+        Err(_) => return Z_EINVAL,
+    };
+    match DeclaredKeyexpr::made_of(declared_of(left), canon) {
+        Ok(key) => owned_keyexpr_at(out, key, proof_of_canon(canon)),
+        Err(code) => return code,
+    }
+    if !len_at.is_null() {
+        *len_at = canon.len();
+    }
+    Z_OK
 }
 
 /// Join two keyexprs with a `/` and canonize (pico `z_keyexpr_join`).
@@ -1783,7 +1632,14 @@ pub unsafe extern "C" fn z_keyexpr_join(
     left: *const z_loaned_keyexpr_t,
     right: *const z_loaned_keyexpr_t,
 ) -> ZResult {
-    key_compose(key, left, right.cast(), 0, PartsForm::Canonized)
+    key_make(
+        key,
+        left,
+        right.cast(),
+        0,
+        KeyParts::Joined,
+        core::ptr::null_mut(),
+    )
 }
 
 /// Whether two keyexprs denote the same set (pico `z_keyexpr_equals`).
@@ -1902,16 +1758,6 @@ pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) ->
     )
 }
 
-// zenoh-pico's key expression canon statuses that a refused key is answered with, by its public
-// names (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
-// `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`). The library's own codes keep out of -8 to -1
-// for them (`zext/errors.h`).
-const Z_KEYEXPR_CANON_EMPTY_CHUNK: ZResult = -4;
-const Z_KEYEXPR_CANON_STARS_IN_CHUNK: ZResult = -5;
-const Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR: ZResult = -6;
-const Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK: ZResult = -7;
-const Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR: ZResult = -8;
-
 /// wz's typed canon error as pico's `zp_keyexpr_canon_status_t`
 /// (`api/constants.h:90-100`).
 ///
@@ -1928,6 +1774,11 @@ const Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR: ZResult = -8;
 /// in `pico_pure_function_oracle.rs`, which compares the two libraries' EXPORTS
 /// rather than wz's Rust function.
 fn pico_canon_status(err: &wz_session_core::keyexpr_canon::KeyexprCanonError) -> ZResult {
+    use crate::result::{
+        Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK, Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR,
+        Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR, Z_KEYEXPR_CANON_EMPTY_CHUNK,
+        Z_KEYEXPR_CANON_STARS_IN_CHUNK,
+    };
     use wz_session_core::keyexpr_canon::KeyexprCanonError as E;
     match err {
         E::EmptyChunk => Z_KEYEXPR_CANON_EMPTY_CHUNK,
@@ -3054,6 +2905,47 @@ mod bound_tests {
         }
     }
 
+    /// The owned checked constructors judge a text as the body that makes every owned key does,
+    /// holding the bound to the key they store: a text in canon form is made with both marks, one
+    /// not in canon form is `Z_EINVAL` even where it is past the bound and its form is not, and a
+    /// canon text past the bound is `_Z_ERR_SYSTEM_OUT_OF_MEMORY`; each refusal leaves the key
+    /// null. zenoh-pico copies the text unjudged and answers only for its heap
+    /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+    /// `return _z_string_check(&dst->_keyexpr) ? _Z_RES_OK : _Z_ERR_SYSTEM_OUT_OF_MEMORY;`), so it
+    /// keeps every text not in canon form refused here. Turned red by the constructors taking a
+    /// text's canonical form for the text (`KeyParts::Taken` read as `KeyParts::Whole`), or judging
+    /// the length of the text before whether it is canon.
+    #[test]
+    fn an_owned_key_taken_as_it_is_is_judged_where_every_owned_key_is_made() {
+        let stem = key_of(MAX_KEYEXPR_BYTES - 10);
+        let long = format!("{stem}/**/**/**/**");
+        assert!(long.len() > MAX_KEYEXPR_BYTES);
+        let past = key_of(MAX_KEYEXPR_BYTES + 1);
+        for (text, code) in [
+            ("demo/a/**", Z_OK),
+            ("demo/**/*", Z_EINVAL),
+            ("demo//a", Z_EINVAL),
+            (long.as_str(), Z_EINVAL),
+            (past.as_str(), Z_ERR_SYSTEM_OUT_OF_MEMORY),
+        ] {
+            let mut key = z_owned_keyexpr_t::null_value();
+            // SAFETY: an owned key of this frame, let go of once, and a text that outlives the call.
+            unsafe {
+                assert_eq!(
+                    z_keyexpr_from_substr(&mut key, text.as_ptr().cast(), text.len()),
+                    code,
+                    "{text}"
+                );
+                assert_eq!(z_internal_keyexpr_check(&key), code == Z_OK, "{text}");
+                if code == Z_OK {
+                    assert_eq!(keyexpr_str(z_keyexpr_loan(&key)), Some(text));
+                    assert_eq!(proof_of(z_keyexpr_loan(&key)), PROVEN);
+                    z_keyexpr_drop(z_keyexpr_move(&mut key));
+                }
+            }
+        }
+    }
+
     /// The canonizing doors read a text of any length and hold only its form to the bound, as
     /// pico keeps only the form: a text past the bound whose form is under it is a key, its
     /// form's length written back, and is canonized over itself; a form past the bound is refused
@@ -3312,7 +3204,7 @@ mod key_text_tests {
     /// A key made with no session is a copy of its own, read and shared as one.
     #[test]
     fn a_key_with_no_session_is_a_copy_of_its_own() {
-        let key = DeclaredKeyexpr::literal_only("demo/own/key").expect("the test's heap");
+        let key = DeclaredKeyexpr::made_of(None, "demo/own/key").expect("the test's heap");
         assert!(!key.is_session());
         let shared = key.share().expect("a share");
         assert!(!shared.is_session());
@@ -3342,7 +3234,7 @@ mod arena_key_tests {
 
     /// A session that listens on a port of the loopback, opened as a program opens one, and the
     /// engine it runs on.
-    fn listening() -> (z_owned_session_t, crate::session::EngineHold) {
+    pub(super) fn listening() -> (z_owned_session_t, crate::session::EngineHold) {
         let session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
         let handle = unsafe { session_handle(z_session_loan(&session)) };
@@ -3350,8 +3242,57 @@ mod arena_key_tests {
         (session, engine)
     }
 
+    /// An undeclare reads the key before the session, as zenoh-pico's does: a key that carries no
+    /// declaration answers `Z_EINVAL` whatever the session, a null session included; a declared
+    /// key undeclared through a loan of no session (the one its session's drop emptied) answers
+    /// that the session did not make it. The CONTROL is the declared key's undeclare on its own
+    /// session. Turned red by an undeclare that resolves the session first (`Z_ERR_NULL` for
+    /// both).
+    #[test]
+    fn an_undeclare_reads_the_key_before_the_session() {
+        // SAFETY: every pointer is to a live value of this frame; each owned key starts zeroed
+        // and is moved into one call that consumes it.
+        unsafe {
+            let (mut session, engine) = listening();
+            let text = c"demo/undeclare/order";
+            let mut view: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
+            let mut plain: z_owned_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_keyexpr_from_str(&mut plain, text.as_ptr()), Z_OK);
+            assert_eq!(
+                z_undeclare_keyexpr(core::ptr::null(), z_keyexpr_move(&mut plain)),
+                Z_EINVAL,
+                "a key with no declaration, on a null session"
+            );
+            let [mut own, mut kept] = [(); 2].map(|()| {
+                let mut declared: z_owned_keyexpr_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_keyexpr(
+                        z_session_loan(&session),
+                        &mut declared,
+                        z_view_keyexpr_loan(&view)
+                    ),
+                    Z_OK
+                );
+                declared
+            });
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&session), z_keyexpr_move(&mut own)),
+                Z_OK,
+                "CONTROL: a declared key on its own session"
+            );
+            z_session_drop(z_session_move(&mut session));
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&session), z_keyexpr_move(&mut kept)),
+                Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION,
+                "a declared key through a loan of no session"
+            );
+            drop(engine);
+        }
+    }
+
     /// Close and let go of a session [`listening`] opened.
-    fn close(mut session: z_owned_session_t) {
+    pub(super) fn close(mut session: z_owned_session_t) {
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
@@ -3385,10 +3326,10 @@ mod arena_key_tests {
     /// table of declared keys. Either way the store is bounded, refuses the one past its bound and
     /// gives a place back with its last holder.
     #[cfg(not(feature = "tables-on-use"))]
-    type Place = HeldKey;
+    pub(super) type Place = HeldKey;
     /// See the form whose tables are laid out at the open.
     #[cfg(feature = "tables-on-use")]
-    type Place = DeclaredKeyexpr;
+    pub(super) type Place = DeclaredKeyexpr;
 
     /// A place of the store for `text`, or `None` where the store is at its bound, which is the one
     /// refusal a fill meets.
@@ -3445,7 +3386,11 @@ mod arena_key_tests {
     /// keys, until no key at all has room; then give back the `room` places of `len` bytes taken
     /// last. The store is left with the room of `room` such keys and none for any other: a key no
     /// longer than `len` takes one of those places or is refused.
-    fn fill_leaving(engine: &crate::session::EngineHold, len: usize, room: usize) -> Vec<Place> {
+    pub(super) fn fill_leaving(
+        engine: &crate::session::EngineHold,
+        len: usize,
+        room: usize,
+    ) -> Vec<Place> {
         let mut held = fill_with(engine, len);
         assert!(
             held.len() >= room,
@@ -3460,14 +3405,14 @@ mod arena_key_tests {
     }
 
     /// Give back every place [`fill_leaving`] took.
-    fn give_back(engine: &crate::session::EngineHold, held: Vec<Place>) {
+    pub(super) fn give_back(engine: &crate::session::EngineHold, held: Vec<Place>) {
         for place in held {
             give(engine, place);
         }
     }
 
     /// Whether the session's key store has room for one more key of `len` bytes, asked and let go.
-    fn room_for(engine: &crate::session::EngineHold, len: usize) -> bool {
+    pub(super) fn room_for(engine: &crate::session::EngineHold, len: usize) -> bool {
         match take(engine, &"k".repeat(len)) {
             Some(place) => {
                 give(engine, place);
@@ -3617,8 +3562,8 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// Every kind of loan is copied through one body: a copy of a kept key's loan keeps its text's
-    /// block and takes one count of its declaration at the one row; a copy of a view holds no
+    /// Every kind of loan is copied through one body: a copy of a kept key's loan reads the text
+    /// its declaration's row keeps and takes one count of the declaration at that row; a copy of a view holds no
     /// declaration. A loan lent from an entity's row is copied by the same body
     /// (`crate::pubsub`'s test of a publisher's lent key). Turned red by a copy that declares again
     /// (another row), by a view's copy that holds a declaration, or by a kept key's copy whose text
@@ -3649,21 +3594,12 @@ mod arena_key_tests {
         let (kept, copied) = (owned_key(&key), owned_key(&copy));
         assert_eq!(copied.row_address(), row, "the copy declared nothing new");
         assert_eq!(count.holds(), held + 1, "and took one count at the row");
-        // Where the tables take their memory on use no arena keeps a block to share: each key is a
-        // copy of its own, the same text in another allocation.
-        #[cfg(not(feature = "tables-on-use"))]
+        // A key its declaration covers whole keeps no text of its own, in every form: the key and
+        // its copy read the text where the declaration's row keeps it.
         assert!(
             core::ptr::eq(kept.literal().as_ptr(), copied.literal().as_ptr()),
-            "the copy keeps the text's block"
+            "the copy reads the row's text"
         );
-        #[cfg(feature = "tables-on-use")]
-        {
-            assert_eq!(kept.literal(), copied.literal(), "the copy keeps the text");
-            assert!(
-                !core::ptr::eq(kept.literal().as_ptr(), copied.literal().as_ptr()),
-                "a copy of its own on use"
-            );
-        }
 
         let mut view = z_view_keyexpr_t {
             _start: core::ptr::null(),
@@ -3694,6 +3630,83 @@ mod arena_key_tests {
             // SAFETY: each is a live owned key, moved out once here.
             unsafe { z_keyexpr_drop(z_keyexpr_move(owned)) };
         }
+        close(session);
+    }
+
+    /// An entity's loan is written in its row's words in the one form of a key: read back as a key
+    /// whose text is the row's and whose slot 2 is its declaration's count, named on the wire by
+    /// that declaration's id, and copied through the same body as a key the program owns, with one
+    /// more hold at that count; an entity lent no declaration is lent a key that names none, read
+    /// as a key and not as a view. Turned red by a row's loan whose slot 2 is not the count (the
+    /// copy takes no hold), whose cover or row are not the declaration's (the wire names no id),
+    /// or whose slot 3 is null (read as a view, a copy of its own).
+    #[test]
+    fn a_rows_loan_is_read_as_a_key_and_copied_through_the_same_body() {
+        use core::ptr::NonNull;
+        use wz_session_core::session_tables::{KeyexprCount, KEY_LOAN_WORDS};
+
+        let (session, engine) = listening();
+        let shared = crate::session::EngineHold::as_ref(&engine);
+        let declared = DeclaredKeyexpr::declare(&engine, "demo/rowloan", None).expect("declared");
+        let id = declared.wire(shared).mapping_id;
+        assert_ne!(id, 0, "CONTROL: the declaration has an id");
+        let count_at = declared.row_address();
+        let row = declared.row.expect("a declared key names its row");
+        // SAFETY: the count lies in the declaration's row, which `declared` holds to the end.
+        let count = unsafe { &*(count_at as *const KeyexprCount) };
+        let text = "demo/rowloan/**";
+        // SAFETY: as above: the count is the row's, standing while `declared` holds it.
+        let lent_key = unsafe { KeyView::holding(text, row, declared.literal(), id, count) };
+        let mut words = [0usize; KEY_LOAN_WORDS];
+        let at = NonNull::from(&mut words);
+        // SAFETY: the words stand to the end of the test and no one else writes them; the text is
+        // static, and the engine stands while `engine` holds it.
+        unsafe { write_row_loan(at, lent_key, &engine) };
+        let lent = at.as_ptr().cast::<z_loaned_keyexpr_t>().cast_const();
+        // SAFETY: the loan is the words written above, live to the end of the block.
+        unsafe {
+            assert_eq!(keyexpr_str(lent), Some(text), "the row's text");
+            assert_eq!(
+                (*lent)._handle,
+                count_at,
+                "slot 2 names the declaration's count"
+            );
+            assert_eq!(
+                wire_key_of(lent, shared).mapping_id,
+                id,
+                "named on the wire by the declaration"
+            );
+            let holds = count.holds();
+            let mut copy = z_owned_keyexpr_t::null_value();
+            assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
+            assert_eq!(count.holds(), holds + 1, "the copy holds the declaration");
+            assert_eq!(owned_key(&copy).row_address(), count_at, "at its row");
+            assert_eq!(owned_key(&copy).literal(), text);
+            z_keyexpr_drop(z_keyexpr_move(&mut copy));
+            assert_eq!(count.holds(), holds, "the copy gave its hold back");
+        }
+
+        let bare = "demo/rowloan-bare";
+        let mut plain = [0usize; KEY_LOAN_WORDS];
+        let at = NonNull::from(&mut plain);
+        // SAFETY: as above.
+        unsafe { write_row_loan(at, KeyView::literal(bare), &engine) };
+        let lent = at.as_ptr().cast::<z_loaned_keyexpr_t>().cast_const();
+        // SAFETY: as above.
+        unsafe {
+            assert!(declared_of(lent).is_some(), "a key's form, not a view");
+            assert_eq!((*lent)._handle, 0, "no declaration named");
+            assert_eq!(wire_key_of(lent, shared).mapping_id, 0, "named whole");
+            let mut copy = z_owned_keyexpr_t::null_value();
+            assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
+            assert_eq!(owned_key(&copy).row_address(), 0, "the copy holds none");
+            assert!(
+                owned_key(&copy).is_session(),
+                "its text is kept by the session"
+            );
+            z_keyexpr_drop(z_keyexpr_move(&mut copy));
+        }
+        drop(declared);
         close(session);
     }
 
@@ -3744,11 +3757,12 @@ mod arena_key_tests {
 
     /// A declared key holds the engine its count lies in once, through its text, and its
     /// declaration is handed that engine, so a copy and a drop reach the count at the row's
-    /// address with no reach of the session; a copy made after the close holds no count, though
-    /// its text keeps the engine standing, and the drops after the close give nothing back and let
-    /// the engine go. Turned red by a declaration that keeps a hold of the engine of its own (two
-    /// holds a key), by a close that leaves the counts (the count still held), or by a drop that
-    /// keeps the engine.
+    /// address with no reach of the session; a copy made after the close holds no count, so it
+    /// reads no row and keeps a text of its own, holding no engine, and the drops after the close
+    /// give nothing back and let the engine go. Turned red by a declaration that keeps a hold of
+    /// the engine of its own (two holds a key), by a close that leaves the counts (the count still
+    /// held), by a copy past the close that names the row's text, or by a drop that keeps the
+    /// engine.
     #[test]
     fn a_declaration_counts_in_its_texts_engine_and_a_copy_after_the_close_holds_no_count() {
         use crate::session::EngineHold;
@@ -3773,11 +3787,12 @@ mod arena_key_tests {
         let copy = key.share().expect("a copy past the close");
         assert_eq!(copy.row_address(), 0, "the copy holds no declaration's row");
         assert_eq!(count.holds(), 0, "and took no count");
-        assert_eq!(
-            EngineHold::holders(&engine),
-            held + 1,
-            "the copy's text keeps the engine standing"
+        assert!(
+            !copy.is_session(),
+            "a copy that holds no count reads no row: its text is a copy of its own"
         );
+        assert_eq!(copy.literal(), key.literal());
+        assert_eq!(EngineHold::holders(&engine), held, "and it holds no engine");
         drop(copy);
         drop(key);
         assert_eq!(count.holds(), 0, "the key's drop gave nothing back");
@@ -3831,10 +3846,9 @@ mod arena_key_tests {
         close(session);
     }
 
-    /// A share of a key is one more holder of its block and of its declaration. Turned red by a
-    /// share that drops the declaration (the count, the row) or keeps the text anywhere but the
-    /// key's block; on use, where each key is a copy of its own, by a share that keeps another
-    /// text or the same allocation.
+    /// A share of a key declared whole is one more holder of its declaration, and reads the text
+    /// where the declaration's row keeps it. Turned red by a share that drops the declaration (the
+    /// count, the row) or keeps a text of its own.
     #[test]
     fn a_share_of_a_key_holds_its_block_and_its_declaration() {
         use wz_session_core::session_tables::KeyexprCount;
@@ -3846,22 +3860,12 @@ mod arena_key_tests {
         let holds = count.holds();
         let copy = key.share().expect("a share");
         assert!(copy.is_session());
-        // On use the share is a copy of its own, the same text in another allocation.
-        #[cfg(not(feature = "tables-on-use"))]
+        // The key is declared whole, so the share, in every form, reads the row's text.
         assert_eq!(
             copy.literal().as_ptr(),
             key.literal().as_ptr(),
-            "the key's block"
+            "the row's text"
         );
-        #[cfg(feature = "tables-on-use")]
-        {
-            assert_eq!(copy.literal(), key.literal(), "the key's text");
-            assert_ne!(
-                copy.literal().as_ptr(),
-                key.literal().as_ptr(),
-                "a copy of its own on use"
-            );
-        }
         assert_eq!(
             copy.row_address(),
             key.row_address(),
@@ -3875,6 +3879,51 @@ mod arena_key_tests {
         drop(copy);
         assert_eq!(count.holds(), holds, "the copy gave its hold back");
         drop(key);
+        close(session);
+    }
+
+    /// A copy of a key its declaration covers whole takes nothing of the heap, in every form: its
+    /// text is the row's, which the copy's hold keeps. Turned red by a copy that keeps a text of
+    /// its own (on use an allocation, refused here as a full heap refuses it).
+    #[test]
+    fn a_copy_of_a_whole_key_takes_nothing_of_the_heap() {
+        let (session, engine) = listening();
+        let key = DeclaredKeyexpr::declare(&engine, "demo/whole/copy", None).expect("declared");
+        let copy = crate::test_heap::refused(|| key.share()).expect("a copy with the heap refused");
+        assert_eq!(copy.literal(), "demo/whole/copy");
+        assert_eq!(
+            copy.row_address(),
+            key.row_address(),
+            "the copy holds the row"
+        );
+        drop((copy, key));
+        close(session);
+    }
+
+    /// A key its declaration covers in part (a key extended from a declared one) keeps
+    /// a text of its own, and its copy holds the declaration and reads the whole key. The control
+    /// of the text a key covered whole does not keep.
+    #[test]
+    fn a_key_covered_in_part_keeps_its_text_and_its_copy_holds_the_row() {
+        use wz_session_core::session_tables::KeyexprCount;
+
+        let (session, engine) = listening();
+        let start = DeclaredKeyexpr::declare(&engine, "demo/part", None).expect("declared");
+        let key = DeclaredKeyexpr::made_of(Some(&start), "demo/part/**").expect("extended");
+        drop(start);
+        assert_eq!(key.covers, "demo/part".len());
+        // SAFETY: the declaration's row stands while `key` holds it, to the end of the test.
+        let count = unsafe { &*(key.row_address() as *const KeyexprCount) };
+        let holds = count.holds();
+        let copy = key.share().expect("a copy");
+        assert_eq!(copy.literal(), "demo/part/**");
+        assert_eq!(copy.row_address(), key.row_address());
+        assert_eq!(
+            Some(count.holds()),
+            holds.checked_add(1),
+            "the copy holds the row"
+        );
+        drop((copy, key));
         close(session);
     }
 
@@ -4038,21 +4087,82 @@ mod arena_key_tests {
         let (mut session, engine) = listening();
         let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES;
         assert_eq!(
-            text_for(Some(&engine), &"k".repeat(longest + 1))
-                .map(DeclaredKeyexpr::of_text)
+            DeclaredKeyexpr::keeping(Some(&engine), Declaration::NONE, &"k".repeat(longest + 1))
                 .err(),
             Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
-        let held =
-            DeclaredKeyexpr::of_text(text_for(Some(&engine), "demo/a").expect("a short key"));
+        let held = DeclaredKeyexpr::keeping(Some(&engine), Declaration::NONE, "demo/a")
+            .expect("a short key");
         assert!(held.is_session());
         // SAFETY: the session is live and owned here.
         let closed = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
         assert_eq!(closed, Z_OK);
-        let copy =
-            DeclaredKeyexpr::of_text(text_for(Some(&engine), "demo/b").expect("a copy of its own"));
+        let copy = DeclaredKeyexpr::keeping(Some(&engine), Declaration::NONE, "demo/b")
+            .expect("a copy of its own");
         assert!(!copy.is_session());
         assert_eq!(held.share().expect("a share").literal(), "demo/a");
+        close(session);
+    }
+}
+
+// The one test of a key's hold across threads, apart from the unit tests above: a thread of the
+// host is its subject (docs/deterministic-tests/system-layer.tsv).
+#[cfg(all(test, feature = "peer", feature = "multi-thread"))]
+#[cfg(feature = "link-tcp")]
+mod arena_key_thread_tests {
+    use super::arena_key_tests::{close, fill_leaving, give_back, listening, room_for};
+    use super::DeclaredKeyexpr;
+
+    /// The invariant a key covered whole reads its text by: a row whose count holds a hold is
+    /// neither removed nor taken again. A copy reads its text while another thread undeclares the
+    /// key it was copied from and declares keys of the same length into the room a removed row
+    /// would give back; the copy's text never changes, no such declaration finds room, and the
+    /// row's count is the copy's alone after. Turned red by a row removed while a copy's hold
+    /// counts it: another key's bytes read through the copy, or a declaration taking the place.
+    #[test]
+    fn a_copys_text_stands_while_another_thread_lets_its_original_go() {
+        use wz_session_core::session_tables::KeyexprCount;
+
+        /// What the other thread is handed: the key it lets go of and the engine it declares on.
+        struct Handed(DeclaredKeyexpr, crate::session::EngineHold);
+        // SAFETY: the key's hold is given back at its row's atomic count or under the session's
+        // lock, and its text under that lock; the engine is shared by its own count.
+        unsafe impl Send for Handed {}
+
+        let (session, engine) = listening();
+        let text = "demo/thr/aa";
+        let held = fill_leaving(&engine, text.len(), 1);
+        let key = DeclaredKeyexpr::declare(&engine, text, None).expect("the last place");
+        let copy = key.share().expect("a copy");
+        // SAFETY: the copy holds the row until it is dropped below, after the last read.
+        let count = unsafe { &*(copy.row_address() as *const KeyexprCount) };
+        let handed = Handed(key, engine.clone());
+        let other = std::thread::spawn(move || {
+            let Handed(key, engine) = handed;
+            drop(key);
+            let mut taken = 0_usize;
+            for round in 0..64 {
+                let next = format!("demo/thr/{round:02}");
+                if let Ok(declared) = DeclaredKeyexpr::declare(&engine, &next, None) {
+                    taken += 1;
+                    drop(declared);
+                }
+            }
+            taken
+        });
+        while !other.is_finished() {
+            assert_eq!(copy.literal(), text, "the copy's text stands");
+        }
+        let taken = other.join().expect("the other thread ends");
+        assert_eq!(copy.literal(), text);
+        assert_eq!(taken, 0, "no place came back while the copy held the row");
+        assert_eq!(count.holds(), 1, "the copy's hold alone counts the row");
+        drop(copy);
+        assert!(
+            room_for(&engine, text.len()),
+            "the last holder gave the place back"
+        );
+        give_back(&engine, held);
         close(session);
     }
 }

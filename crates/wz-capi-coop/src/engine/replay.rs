@@ -101,8 +101,7 @@ use wz_session_core::wire_id::EntityId;
 #[cfg(any(
     feature = "interest-answer",
     feature = "group",
-    all(feature = "push", not(wz_told_at_once)),
-    all(wz_send_lock, wz_send_legs, not(wz_in_place)),
+    feature = "push",
     feature = "query"
 ))]
 use wz_session_core::wire_id::ExprId;
@@ -137,7 +136,7 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
         waits: bool,
     },
     /// Over the link's actions, which the caller holds lent.
-    #[cfg(all(wz_send_waits, any(wz_send_lock, wz_plans)))]
+    #[cfg(all(wz_send_waits, wz_plans))]
     Lent(&'a super::LinkHandle<C, SinkOf<L>>),
 }
 
@@ -160,13 +159,14 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             delta,
             push_id,
             #[cfg(not(wz_plans))]
-            waits: matches!(self, Self::Held { waits: true, .. }),
+            ask: (!matches!(self, Self::Held { waits: true, .. }))
+                .then_some(wz_session_core::session_actions::RoomAsk::Tries),
             no_room: core::cell::Cell::new(false),
             ended: core::cell::Cell::new(false),
         };
         let took = match self {
             Self::Held { tx, .. } => super::send_through(wire, *tx, &send),
-            #[cfg(all(wz_send_waits, any(wz_send_lock, wz_plans)))]
+            #[cfg(all(wz_send_waits, wz_plans))]
             Self::Lent(actions) => Some(SendTo::<C, SinkOf<L>>::send_to(&send, actions)),
         };
         *ended |= send.ended.get();
@@ -337,6 +337,12 @@ pub(super) struct Replay {
     /// the peer was told is every row before it.
     #[cfg(wz_told_at_once)]
     next: usize,
+    /// The first id of a liveliness subscriber the link's peer is asked of: one numbered before it
+    /// was declared before the link came up, where the session's dialect asks a new link nothing
+    /// ([`Self::came_up`]). `0`, which numbers no entity, where every id was handed out as the
+    /// link came up, so none is asked.
+    #[cfg(feature = "liveliness")]
+    asks_from: EntityId,
 }
 
 /// How many of the session's faces have a replay under way (`Replay::finished` is false): what
@@ -385,7 +391,40 @@ impl Replay {
             excluded: false,
             #[cfg(wz_told_at_once)]
             next: 0,
+            #[cfg(feature = "liveliness")]
+            asks_from: 1,
         }
+    }
+
+    /// The link came up as the session had numbered its entities up to `made_from` (`None` where
+    /// it had no id left): where the dialect asks a new link nothing (`asks` false), its peer is
+    /// asked of none of the liveliness subscribers numbered before it, as zenoh-pico's peer tells a
+    /// new peer its declarations alone.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn came_up(&mut self, asks: bool, made_from: Option<EntityId>) {
+        self.asks_from = if asks { 1 } else { made_from.unwrap_or(0) };
+    }
+
+    /// Whether the link's peer is told `change` of the row `row` names: every change but the Interest
+    /// of a liveliness subscriber its peer is asked of none of ([`Self::came_up`]) and that
+    /// Interest's end. zenoh-pico sends the end to every peer, asked or not
+    /// (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `_z_interest_t interest = _z_make_interest_final(_Z_RC_IN_VAL(&s)->_id);`), a preset defect
+    /// fixed here: the peer never held the Interest, and zenoh's drops the end.
+    #[inline(always)]
+    pub(super) fn asked(&self, row: DeclaredRow, change: &Delta<'_>) -> bool {
+        #[cfg(feature = "liveliness")]
+        if row.table == DeclaredTable::LivelinessSubscribers {
+            let id = match change {
+                Change::Ask { id, .. } => u64::from(*id),
+                Change::InterestEnds { id, .. } => *id,
+                _ => return true,
+            };
+            return self.asks_from != 0 && id >= u64::from(self.asks_from);
+        }
+        #[cfg(not(feature = "liveliness"))]
+        let _ = (row, change);
+        true
     }
 
     /// Whether the peer was told the row at place `at`, or is to be told it as it is made: not a
@@ -819,9 +858,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// (`SessionLinkActions::meets_remote_as_peer_hat`, read off the link as it came up): start
     /// its replay at `now_ms` ([`Self::start_replay`]), owing its peer the `DeclareFinal` of the
     /// initial interest once the replay has told it everything when the session's rule tells that
-    /// link so (`CoopConfig::initial_final`, as the open settled it) and the two meet as the peer
-    /// hat's two north-bound peers. A client, a router and a remote whose role never arrived are
-    /// owed none.
+    /// link so (`CoopConfig::initial_final`, as the open settled it) and the session's
+    /// `initial-push-remote` pushes to that remote (`InitialPushRemote::pushes_to`): the peer
+    /// hat's north-bound peer alone under zenoh's value, any remote whose role arrived under
+    /// zenoh-pico's. A client session and a remote whose role never arrived are owed none.
     #[cfg(wz_initial_final)]
     fn start_link_replay(&mut self, at: usize, now_ms: u64, peer_hat: Option<bool>);
 
@@ -872,16 +912,23 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// the message: zenoh-pico pushes a new peer every declaration before anything names one
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
-    /// The one rule every form's leg reads before it names a declaration on a link
-    /// (`Session::declare_first_on`), and a get's request on each face. A session that keeps
+    /// The one rule a message reads before it names a declaration on a link: a get's request on
+    /// each face, and a put on every face at once (`Self::names_everywhere`). A session that keeps
     /// nothing of what its peers were told (`wz_told_at_once`) holds it only while no face's
     /// replay is under way (`Self::told_every_link`).
-    #[cfg(any(
-        all(feature = "push", not(wz_told_at_once)),
-        all(wz_send_lock, wz_send_legs, not(wz_in_place)),
-        feature = "query"
-    ))]
+    #[cfg(any(all(feature = "push", not(wz_told_at_once)), feature = "query"))]
     fn names_on(&self, at: usize, id: ExprId) -> bool;
+
+    /// Whether a message to every face may name the key expression declaration `id`
+    /// (`Self::names_on` of each): what a put reads, whose one leg is encoded once for all its
+    /// faces, so it names its key by `id` only then and whole otherwise, waiting for no replay. A
+    /// face whose link was told nothing yet holds its peer's reading of the put to the whole key,
+    /// as zenoh names a put on each face by the declaration that face holds
+    /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). Its answer for `0`, which
+    /// names no declaration, is not read: such a key goes whole either way.
+    #[cfg(feature = "push")]
+    fn names_everywhere(&self, id: ExprId) -> bool;
 
     /// The faces [`Self::owes_changes`] holds for, found among the faces the tables mark as owed
     /// (`SessionTables::next_owing_face`) alone: a face is marked as the declarations change, as
@@ -1198,19 +1245,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return None;
         }
-        // The peer of a link that comes up holds nothing, and is asked nothing of the session's
-        // liveliness subscribers where the dialect asks a new link nothing.
-        let tables = super::tables_mut(&mut self.app);
-        tables.forget_told(at);
-        #[cfg(feature = "liveliness")]
-        if !self
-            .engine
-            .config
-            .wire_dialect
-            .asks_each_new_link(self.engine.config.whatami == WhatAmI::Client)
-        {
-            tables.tell_asks(at);
-        }
+        // The peer of a link that comes up holds nothing: what it is not asked of the session's
+        // liveliness subscribers its writer leaves out (`Replay::asked`).
+        super::tables_mut(&mut self.app).forget_told(at);
         let face = self.engine.transport.links.face_mut(&mut self.faces, at)?;
         face.up
             .replay
@@ -1238,8 +1275,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_initial_final)]
     fn start_link_replay(&mut self, at: usize, now_ms: u64, peer_hat: Option<bool>) {
-        let owed = self.engine.config.initial_final.owes(at) && peer_hat == Some(true);
-        // The peer hat's face alone is owed the Final, so the push it ends is to that face.
+        let owed = self.engine.config.initial_final.owes(at)
+            && self
+                .engine
+                .policy
+                .initial_push_remote()
+                .pushes_to(self.engine.config.whatami, peer_hat);
+        // The push the Final ends carries the id the peer hat's push does, to whichever remote the
+        // session's `initial-push-remote` pushes: zenoh-pico writes it whatever the remote's role.
         let push_id = PushId::settled(declaration_interest(
             DeclarationCause::InitialPush,
             DeclaredFace::PeerHat,
@@ -1317,6 +1360,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             telling,
             budget,
             &mut |read, owed, change| {
+                let (Owed::Declared(row) | Owed::Retraction(row)) = owed;
+                // What the peer is not asked it holds as told, with nothing written.
+                if !face.up.replay.asked(row, change) {
+                    return Wrote::Took;
+                }
                 #[cfg(feature = "interest-answer")]
                 let took = tell_face_by(
                     &mut |delta| reach.send(&wire, delta, push_id, &mut sends_ended),
@@ -1459,14 +1507,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && (!replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
     }
 
-    #[cfg(all(
-        not(wz_told_at_once),
-        any(
-            feature = "push",
-            all(wz_send_lock, wz_send_legs, not(wz_in_place)),
-            feature = "query"
-        )
-    ))]
+    #[cfg(all(not(wz_told_at_once), any(feature = "push", feature = "query")))]
     fn names_on(&self, at: usize, id: ExprId) -> bool {
         if id == 0 || !self.owes_changes(at) {
             return true;
@@ -1481,6 +1522,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let row = DeclaredRow::of(handle);
         !tables.tells(row, link_sets::face_link(place.row)) || tables.told_to(row).has(at)
+    }
+
+    // A face `names_on` holds against owes changes, so the faces the tables mark as owed are the
+    // only ones asked (`Self::owing_changes`).
+    #[cfg(all(feature = "push", not(wz_told_at_once)))]
+    fn names_everywhere(&self, id: ExprId) -> bool {
+        if id == 0 {
+            return true;
+        }
+        let tables = super::tables(&self.app);
+        let mut from = 0;
+        while let Some(at) = tables.next_owing_face(from) {
+            if at >= self.faces.places() {
+                break;
+            }
+            if !self.names_on(at, id) {
+                return false;
+            }
+            from = at.saturating_add(1);
+        }
+        true
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -1533,6 +1595,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_told_at_once, feature = "query"))]
     fn names_on(&self, _at: usize, id: ExprId) -> bool {
         id == 0 || self.told_every_link()
+    }
+
+    // The id is not asked: a key named by no declaration goes whole either way.
+    #[cfg(all(wz_told_at_once, feature = "push"))]
+    fn names_everywhere(&self, _id: ExprId) -> bool {
+        self.told_every_link()
     }
 
     // Out of line: the dues of a read's wait and the settle of the ledger each read it, one body.
@@ -1612,14 +1680,15 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// A change written to a link asked for room once, with no wait (`RoomAsk::Tries`): how a face is
 /// written what it is owed where the faces share the session's send lock, so no write of a change
 /// waits for room under a take; one the link had no room for stays owed, for the session's reader
-/// or the next operation to write once it has room (`Replays::tell_owed`). One that `waits` is
-/// sent as a message of an operation's own is, waiting for its link's room.
+/// or the next operation to write once it has room (`Replays::tell_owed`). One that names no `ask`
+/// is sent as a message of an operation's own is, waiting for its link's room, and one whose wait
+/// was spent before the operation's take asks as such a send (`RoomAsk::Spent`).
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
     /// The interest id the envelope of a declaration carries (`Replay::push_id`).
     push_id: PushId,
     #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
-    waits: bool,
+    ask: Option<wz_session_core::session_actions::RoomAsk>,
     no_room: core::cell::Cell<bool>,
     ended: core::cell::Cell<bool>,
 }
@@ -1627,14 +1696,14 @@ struct OwedSend<'d, 't> {
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         #[cfg(any(wz_in_place, not(any(wz_plans, wz_told_at_once))))]
-        let waits = self.waits;
+        let ask = self.ask;
         // A change sent as it is made where the reader waits for no room asks once and waits for
         // it itself (`at_once::send`).
         #[cfg(not(any(wz_in_place, not(any(wz_plans, wz_told_at_once)))))]
-        let waits = false;
+        let ask = Some(wz_session_core::session_actions::RoomAsk::Tries);
         let before = actions.room_ask();
-        if !waits {
-            actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
+        if let Some(ask) = ask {
+            actions.set_room_ask(ask);
         }
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();
@@ -1742,7 +1811,7 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
             // Named as the link named the declaration, which may be other than the session's.
             #[cfg(feature = "key-wire-forms")]
             let names = match (names, whole) {
-                (Some(named), Some(whole)) => Some(actions.retraction_on_link(named, whole)),
+                (Some(named), Some(whole)) => Some(actions.retraction_on_link(kind, named, whole)),
                 _ => names,
             };
             actions
@@ -3352,13 +3421,13 @@ mod tests {
     /// its id and the declaration and the rest of the key its retraction names, and a group the
     /// key whole, the form the peers were told it by and the traffic the entity took. The CONTROL
     /// is the kind and the id. Turned red by `retraction_of` dropping the names or the group's
-    /// facts, or by `read_row` reading them after the declaration went.
+    /// facts, or by `end_entity` reading them after the declaration went.
     #[cfg(not(wz_on_use))]
     #[test]
     fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
         use wz_capi_port::{SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
-        use wz_session_core::session_tables::{KeyForm, KeyGoes, Retraction};
+        use wz_session_core::session_tables::{KeyForm, KeyGoes, Retraction, Undone};
 
         with_placed_tables(|tables| {
             let declared = tables
@@ -3391,15 +3460,17 @@ mod tests {
                 None,
                 "the subscriber holds the declaration"
             );
-            let undeclared = tables
-                .undeclare_subscriber(subscriber.handle)
-                .expect("the subscriber stood");
+            let Some(Undone::Gone(undeclared)) =
+                tables.undeclare(DeclaredRow::of(subscriber.handle), true)
+            else {
+                panic!("the subscriber stood");
+            };
             assert_eq!(
-                undeclared.keyexpr.map(|gone| gone.id),
+                undeclared.keys[0].map(|gone| gone.id),
                 Some(declared.id),
                 "the declaration went with the row"
             );
-            let facts = undeclared.retraction.as_ref();
+            let facts = undeclared.facts.as_ref();
             let gone =
                 super::super::retraction_of(DeclaredTable::Subscribers, subscriber.id, facts);
             match gone {
@@ -3760,7 +3831,7 @@ mod tests {
                 &MulticastReplySink::new(
                     &link_written,
                     wz_session_core::policy::DeclareQosExt::Stamped,
-                    wz_session_core::policy::ReplyErrKey::default(),
+                    wz_session_core::policy::ErrForm::default(),
                 ),
             );
             let member_written = Written::default();
@@ -3951,8 +4022,12 @@ mod tests {
             );
 
             // A told row and an untold one go, and two rows come into whatever slots are free.
-            assert!(tables.undeclare_subscriber(rows[0].handle).is_some());
-            assert!(tables.undeclare_subscriber(rows[3].handle).is_some());
+            assert!(tables
+                .undeclare(DeclaredRow::of(rows[0].handle), true)
+                .is_some());
+            assert!(tables
+                .undeclare(DeclaredRow::of(rows[3].handle), true)
+                .is_some());
             let _later = ["demo/e", "demo/f"].map(|key| subscribe(&mut *tables, key));
 
             link.room.set(usize::MAX);
@@ -4500,7 +4575,7 @@ mod tests {
                 declared_value(tables, elsewhere, None).is_none(),
                 "a handle named as another table's row reads that table, which holds none"
             );
-            let undeclared = tables.undeclare_subscriber(declared.handle);
+            let undeclared = tables.undeclare(row, true);
             assert!(undeclared.is_some(), "the subscriber stood");
             drop(undeclared);
             assert!(

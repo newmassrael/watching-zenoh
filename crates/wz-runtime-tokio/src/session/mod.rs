@@ -3793,7 +3793,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             let keyexprs = keyexprs.clone();
             let producer = tx.downgrade();
             let declare_form = policy.declare_qos_ext();
-            let err_key = policy.reply_err_key();
+            let err_form = wz_session_core::policy::ErrForm::of(&policy);
             #[cfg(feature = "access-acl-multicast")]
             let reply_gate = reply_gate.clone();
             tx.set_after_join(Arc::new(move || {
@@ -3811,7 +3811,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 let sink = wz_session_core::multicast_reply_sink::MulticastReplySink::new(
                     backing,
                     declare_form,
-                    err_key,
+                    err_form,
                 );
                 // Written by the dispatch that read the member's Interest, sent with the observer let
                 // go: a push onto the group waits for room on its lane
@@ -3837,7 +3837,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                     feature = "codec-push",
                     feature = "codec-response-final"
                 ))]
-                reply_err_key: policy.reply_err_key(),
+                err_form: wz_session_core::policy::ErrForm::of(&policy),
                 #[cfg(feature = "access-acl-multicast")]
                 link: group_link,
                 #[cfg(all(
@@ -6984,7 +6984,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                         wz_session_core::request_build::build_request_query(rid, key)
                     } else {
                         wz_session_core::request_build::build_request_query_with_meta(
-                            rid, key, &meta,
+                            rid,
+                            key,
+                            &meta,
+                            wz_session_core::policy::QueryForm::of(self.policy()),
                         )
                     }
                 })
@@ -10026,15 +10029,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // A4 — record for post-reconnect replay and send through the seam, as one step: the
             // interest is cached only when it was sent (or is owed to a paced replay), and a
             // rejected one is taken out of the cache again.
-            let emit = self.actions().declare_subscriber_interest_recorded(
+            let emit = self.actions().declare_interest_recorded(
                 interest_id,
-                history,
+                wz_session_core::session_actions::InterestAsk::tokens(history, true),
                 /*keyexpr_mapping_id=*/ 0,
                 Some(&keyexpr_string),
                 || {
-                    wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                    wz_session_core::interest_build::build_interest_asked(
                         interest_id,
-                        history,
+                        wz_session_core::session_actions::InterestAsk::tokens(history, true),
+                        self.actions().interest_form(),
                         /*keyexpr_mapping_id=*/ 0,
                         Some(&keyexpr_string),
                     )
@@ -10219,15 +10223,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // wire frame carries the alias form; the slot register + rollback +
             // reconnect-replay cache stay session-level.
             // A4 — record for post-reconnect replay and send through the seam, as one step.
-            let emit = self.actions().declare_subscriber_interest_recorded(
+            let emit = self.actions().declare_interest_recorded(
                 interest_id,
-                history,
+                wz_session_core::session_actions::InterestAsk::tokens(history, true),
                 mapping_id,
                 inline_suffix,
                 || {
-                    wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                    wz_session_core::interest_build::build_interest_asked(
                         interest_id,
-                        history,
+                        wz_session_core::session_actions::InterestAsk::tokens(history, true),
+                        self.actions().interest_form(),
                         mapping_id,
                         inline_suffix,
                     )
@@ -10364,15 +10369,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             let interest_id = u64::from(row.id());
             let history = row.options().effective_history();
             self.actions()
-                .declare_subscriber_interest_recorded(
+                .declare_interest_recorded(
                     interest_id,
-                    history,
+                    wz_session_core::session_actions::InterestAsk::tokens(history, true),
                     mapping_id,
                     suffix,
                     || {
-                        wz_session_core::interest_build::build_interest_liveliness_subscriber(
+                        wz_session_core::interest_build::build_interest_asked(
                             interest_id,
-                            history,
+                            wz_session_core::session_actions::InterestAsk::tokens(history, true),
+                            self.actions().interest_form(),
                             mapping_id,
                             suffix,
                         )
@@ -10800,8 +10806,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // A4 — record for post-reconnect replay and send through the seam, as one step (reuses
             // the `actions` bound above).
             let (mapping_id, suffix) = aliased.unwrap_or((0, Some(keyexpr_string.as_str())));
-            let emit =
-                actions.declare_get_interest_recorded(interest_id, mapping_id, suffix, || {
+            let emit = actions.declare_interest_recorded(
+                interest_id,
+                wz_session_core::session_actions::InterestAsk::tokens(true, false),
+                mapping_id,
+                suffix,
+                || {
                     wz_session_core::interest_build::build_interest_liveliness_get(
                         interest_id,
                         mapping_id,
@@ -10815,7 +10825,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                             /*express=*/ false,
                         )
                     })
-                });
+                },
+            );
             if let Err(e) = emit {
                 R::with_mutex_mut(&self.observer, |observer| {
                     observer.face().liveliness_gets.unregister(interest_id);

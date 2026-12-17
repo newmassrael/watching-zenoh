@@ -12,10 +12,14 @@
 //! type-equality-compare lease verdicts without dragging in tokio).
 
 /// R311kx — keepalive TX cadence divisor, zenoh-pico
-/// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` (CMakeLists.txt:311, default 3):
-/// the keepalive tasks wake every `lease / factor` and emit a KeepAlive
-/// when nothing was transmitted in the window (unicast/lease.c:191/210,
-/// multicast/lease.c:181), so a peer observes at least factor-1 liveness
+/// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`, default 3
+/// (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+/// `set(Z_TRANSPORT_LEASE_EXPIRE_FACTOR 3`): the keepalive tasks wake every
+/// `lease / factor` and emit a KeepAlive when nothing was transmitted in the
+/// window (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+/// `return _z_fut_fn_result_wake_up_after((unsigned long)ztu->_common._lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR);`,
+/// and its group's twin, `vendor/zenoh-pico/src/transport/multicast/lease.c` @
+/// `return _z_fut_fn_result_wake_up_after(min_lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR);`), so a peer observes at least factor-1 liveness
 /// signals inside any lease window even on an otherwise idle link.
 ///
 /// This is the number a session keeps when it was given none

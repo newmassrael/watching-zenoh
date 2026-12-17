@@ -149,6 +149,10 @@ pub enum Next {
     /// A published sample is at the head. It stays there, holding its charges, until the consumer
     /// calls [`DeliveryLane::complete`].
     Ready(Delivery),
+    /// The lane's slots disagree with its counts: a slot inside it is free, or a reservation named a
+    /// slot it did not hold reserved. Nothing in it can be handed out in order, so it admits
+    /// nothing more ([`DeliveryLane::is_broken`]) and the host ends what feeds it.
+    Broken,
 }
 
 /// How many samples the lane refused, by reason.
@@ -253,6 +257,7 @@ pub struct DeliveryLane<const EVENTS: usize> {
     pending_callbacks: usize,
     reserved: usize,
     stopping: bool,
+    broken: bool,
     refused: Refused,
     evicted: usize,
 }
@@ -324,6 +329,7 @@ impl<const EVENTS: usize> DeliveryLane<EVENTS> {
             pending_callbacks: 0,
             reserved: 0,
             stopping: false,
+            broken: false,
             refused: Refused {
                 total: 0,
                 events_full: 0,
@@ -347,6 +353,20 @@ impl<const EVENTS: usize> DeliveryLane<EVENTS> {
         *by_reason = by_reason.saturating_add(1);
         self.refused.total = self.refused.total.saturating_add(1);
         why
+    }
+
+    /// The slots disagree with the counts: the lane admits nothing more and answers broken at its
+    /// head, in every build, rather than hand out what it can no longer order.
+    #[cold]
+    fn break_down(&mut self) -> Refusal {
+        self.broken = true;
+        self.stopping = true;
+        self.count(Refusal::Stopping)
+    }
+
+    /// Whether the lane found its slots disagreeing with its counts ([`Next::Broken`]).
+    pub const fn is_broken(&self) -> bool {
+        self.broken
     }
 
     /// The host has no consumer for a sample: count it beside the lane's own refusals and return
@@ -416,10 +436,14 @@ impl<const EVENTS: usize> DeliveryLane<EVENTS> {
         let Some((offset, charge)) = self.place(bytes) else {
             return Err(self.count(Refusal::BytesFull));
         };
-        // The quota is at most `EVENTS`, so the slot after the last one is in the ring.
+        // The quota is at most `EVENTS`, so the slot after the last one is in the ring, and free.
         let index = advance(self.head, self.len, EVENTS);
-        let Some(slot) = self.entries.get_mut(index) else {
-            return Err(self.count(Refusal::EventsFull));
+        let Some(slot) = self
+            .entries
+            .get_mut(index)
+            .filter(|slot| slot.phase == Phase::Free)
+        else {
+            return Err(self.break_down());
         };
         *slot = Entry {
             offset,
@@ -447,10 +471,9 @@ impl<const EVENTS: usize> DeliveryLane<EVENTS> {
     /// one in the lane. A budget of `0`, which only a stated quota gives, admits no callback.
     pub fn publish(&mut self, reservation: Reservation, callbacks: usize) -> Result<(), Refusal> {
         let at = reservation.index;
-        debug_assert_eq!(
-            self.entries.get(at).map(|entry| entry.phase),
-            Some(Phase::Reserved)
-        );
+        if !self.holds_reserved(at) {
+            return Err(self.break_down());
+        }
         self.reserved = self.reserved.wrapping_sub(1);
         let outcome = if self.stopping {
             Err(Refusal::Stopping)
@@ -528,14 +551,21 @@ impl<const EVENTS: usize> DeliveryLane<EVENTS> {
     /// The producer could not write the sample after all (its own failure, not the lane's): the
     /// slot is skipped in order and nothing is counted as a refusal.
     pub fn cancel(&mut self, reservation: Reservation) {
-        debug_assert_eq!(
-            self.entries.get(reservation.index).map(|entry| entry.phase),
-            Some(Phase::Reserved)
-        );
+        if !self.holds_reserved(reservation.index) {
+            let _ = self.break_down();
+            return;
+        }
         self.reserved = self.reserved.wrapping_sub(1);
         if let Some(entry) = self.entries.get_mut(reservation.index) {
             entry.phase = Phase::Void;
         }
+    }
+
+    /// Whether the slot `at` is one a producer holds reserved.
+    fn holds_reserved(&self, at: usize) -> bool {
+        self.entries
+            .get(at)
+            .is_some_and(|entry| entry.phase == Phase::Reserved)
     }
 
     /// Take the newest admitted sample out of the lane and give its charges back at once, so that
@@ -603,12 +633,16 @@ impl<const EVENTS: usize> DeliveryLane<EVENTS> {
     /// does not change until the consumer calls [`Self::complete`], the producer publishes the head,
     /// or a skipped slot is passed.
     pub fn front(&mut self) -> Next {
+        if self.broken {
+            return Next::Broken;
+        }
         loop {
             if self.len == 0 {
                 return Next::Empty;
             }
             let Some(&entry) = self.entries.get(self.head) else {
-                return Next::Empty;
+                let _ = self.break_down();
+                return Next::Broken;
             };
             match entry.phase {
                 Phase::Void => self.pop(),
@@ -622,8 +656,8 @@ impl<const EVENTS: usize> DeliveryLane<EVENTS> {
                     })
                 }
                 Phase::Free => {
-                    debug_assert!(false, "a free slot inside the lane");
-                    return Next::Empty;
+                    let _ = self.break_down();
+                    return Next::Broken;
                 }
             }
         }
@@ -1247,5 +1281,37 @@ mod tests {
                 "seed {seed}: two live samples overlap"
             );
         }
+    }
+
+    /// A free slot inside the lane, or a reservation of a slot the lane does not hold reserved, is a
+    /// lane whose slots disagree with its counts: its head answers broken, not empty, and it admits
+    /// nothing more, in every build. Turned red by a check that only a debug build makes, or by a
+    /// broken head answered as an empty lane.
+    #[test]
+    fn a_slot_that_disagrees_with_the_counts_breaks_the_lane() {
+        let mut freed = lane::<4>(64, 8);
+        admit(&mut freed, 4, 1).expect("room");
+        let head = freed.head;
+        freed.entries[head].phase = Phase::Free;
+        assert_eq!(freed.front(), Next::Broken);
+        assert!(freed.is_broken());
+        assert_eq!(
+            freed.stats().queued_events,
+            1,
+            "CONTROL: the count still holds it"
+        );
+        assert_eq!(freed.reserve(4), Err(Refusal::Stopping));
+        assert_eq!(freed.front(), Next::Broken, "it stays broken");
+
+        let mut stale = lane::<4>(64, 8);
+        let unreserved = Reservation {
+            index: 1,
+            offset: 0,
+            bytes: 0,
+        };
+        assert_eq!(stale.publish(unreserved, 1), Err(Refusal::Stopping));
+        assert!(stale.is_broken());
+        assert_eq!(stale.front(), Next::Broken);
+        assert_eq!(stale.stats().reserved_events, 0, "no count moved for it");
     }
 }

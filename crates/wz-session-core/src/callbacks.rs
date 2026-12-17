@@ -21,6 +21,27 @@ pub trait SampleCallback: Send + Sync {
     /// Hand `sample` to the callback, its timestamp shown only when `shows_timestamp`: the
     /// sample is lent as it lies, and a callback not to see its timestamp leaves it out.
     fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool);
+
+    /// Hand the callback a stretch of samples that differ in their payload and the buffer it lies
+    /// in alone: `sample` first, then each sample `next` writes over it, for as long as `next`
+    /// answers that it wrote one. What a callback does once a sample beside the program's own
+    /// call, a sink that can does once a stretch.
+    #[inline]
+    fn hand_each<'s>(
+        &self,
+        sample: &mut SampleRef<'s>,
+        shows_timestamp: bool,
+        mut next: impl FnMut(&mut SampleRef<'s>) -> bool,
+    ) where
+        Self: Sized,
+    {
+        loop {
+            self.hand(sample, shows_timestamp);
+            if !next(sample) {
+                break;
+            }
+        }
+    }
 }
 
 /// A liveliness subscriber's callback as a row of the session holds it: told each token a peer
@@ -134,4 +155,50 @@ pub trait EngineDeliveries {
 pub trait PeriodicJob {
     /// Run the job once: whether it goes on.
     fn call(&self) -> bool;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SampleCallback;
+    use crate::sample_kind::SampleKind;
+    use crate::sink::SampleRef;
+    use std::sync::Mutex;
+    use std::vec::Vec;
+
+    /// A callback that keeps the payload of each sample it is handed.
+    struct Heard(Mutex<Vec<Vec<u8>>>);
+
+    impl SampleCallback for Heard {
+        fn hand(&self, sample: &SampleRef<'_>, _shows_timestamp: bool) {
+            self.0.lock().unwrap().push(sample.payload.to_vec());
+        }
+    }
+
+    /// A callback that hands each sample alone is handed every sample of a stretch by the provided
+    /// body, in order, and the first though the step writes no other. Turned red by a stretch
+    /// whose first sample is not handed, or that stops after it.
+    #[test]
+    fn a_stretch_is_handed_each_sample_by_the_provided_body() {
+        let heard = Heard(Mutex::new(Vec::new()));
+        let payloads: [&[u8]; 3] = [b"a", b"bb", b"ccc"];
+        let mut sample = SampleRef::new(
+            "demo/run",
+            payloads[0],
+            SampleKind::Put,
+            crate::reliability::Reliability::Reliable,
+        );
+        let mut at = 1;
+        heard.hand_each(&mut sample, true, |sample| {
+            let Some(payload) = payloads.get(at) else {
+                return false;
+            };
+            at += 1;
+            sample.payload = payload;
+            true
+        });
+        assert_eq!(*heard.0.lock().unwrap(), payloads);
+        heard.0.lock().unwrap().clear();
+        heard.hand_each(&mut sample, true, |_| false);
+        assert_eq!(*heard.0.lock().unwrap(), [b"ccc"], "the first alone");
+    }
 }

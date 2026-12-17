@@ -66,7 +66,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         // codec, which a group with no reassembly bound does not meet, is lost with the message.
         let (outcome, open) = self
             .with_place(|place, wire| {
-                let placed = PlaceMessage::of(&message.outbound);
+                let placed = PlaceMessage::of(&message.outbound, &self.params.tx_queue);
                 let ride = PlaceRide {
                     in_window: place.windowed()
                         || (coalesce && cfg!(feature = "group-tx-coalesce")),
@@ -92,13 +92,12 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
 
 /// The first, fallible half of a group's join ([`ReadyDriver::over`]): the driver that sends on
 /// the group's transport, the bytes its batch is written into, whether a datagram the socket
-/// refuses is kept, and the group's parameters cut to the transport's datagram where it carries
-/// less than the group's batch.
+/// refuses is kept, and the most bytes the transport's datagram carries.
 pub struct ReadyDriver<T, P> {
     driver: GroupDriver<T, P>,
     bytes: GroupBatch,
     holds: bool,
-    framed: Option<MulticastParams>,
+    datagram: u16,
 }
 
 impl<T: GroupTransport + 'static, P: GroupTxPace + 'static> ReadyDriver<T, P> {
@@ -117,15 +116,14 @@ impl<T: GroupTransport + 'static, P: GroupTxPace + 'static> ReadyDriver<T, P> {
         holds: bool,
         pace: impl FnOnce(GroupSender<T>) -> P,
     ) -> Option<Self> {
-        let framed = params.framed_to(link.frame_budget());
-        let batch = usize::from(framed.as_ref().unwrap_or(params).batch_size);
-        let bytes = try_batch(batch)?;
+        let datagram = link.frame_budget();
+        let bytes = try_batch(usize::from(params.batch_on(datagram)))?;
         let driver = GroupDriver::over(link.sender(), pace(link.sender()));
         Some(Self {
             driver,
             bytes,
             holds,
-            framed,
+            datagram,
         })
     }
 
@@ -150,10 +148,9 @@ impl<T: GroupTransport + 'static, P: GroupTxPace + 'static> ReadyDriver<T, P> {
             driver,
             bytes,
             holds,
-            framed,
+            datagram,
         } = self;
-        let framing = framed.as_ref().unwrap_or(params);
-        GroupTxCore::new(driver, bytes, holds, params, framing, limits)
+        GroupTxCore::new(driver, bytes, holds, params, datagram, limits)
     }
 }
 
@@ -419,7 +416,7 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
         self.cell().transport.borrow().lends_until_next_receive()
     }
 
-    fn frame_budget(&self) -> Option<u16> {
+    fn frame_budget(&self) -> u16 {
         self.cell().transport.borrow().frame_budget()
     }
 
@@ -443,12 +440,12 @@ mod tests {
     use core::cell::RefCell;
     use core::net::SocketAddr;
 
-    use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
+    use wz_runtime_coop::group_transport::{GroupSend, GroupTransport, UDP_GROUP_DATAGRAM};
     use wz_runtime_coop::{ClockSource, CoopRuntime};
     use wz_session_core::join_decode::decode_join;
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
-    use wz_session_core::multicast_params::{GroupJoinRule, MulticastParams};
+    use wz_session_core::multicast_params::MulticastParams;
     use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
     use wz_session_core::multicast_tx::multicast_put_literal;
     use wz_session_core::owned_send::OwnedSend;
@@ -484,7 +481,7 @@ mod tests {
 
     /// What the group's socket took, in order, how many more it takes before it is full, how many
     /// of the stack's group tables its transports hold, and the most a datagram of it carries
-    /// where that is less than the group's batch.
+    /// where that is not a UDP datagram's.
     #[derive(Default)]
     struct Wire {
         seen: Vec<Vec<u8>>,
@@ -568,8 +565,8 @@ mod tests {
             false
         }
 
-        fn frame_budget(&self) -> Option<u16> {
-            self.0.borrow().budget
+        fn frame_budget(&self) -> u16 {
+            self.0.borrow().budget.unwrap_or(UDP_GROUP_DATAGRAM)
         }
     }
 
@@ -672,7 +669,6 @@ mod tests {
             compression: false,
             tx_queue: TxQueueConf::of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD),
             link_rx: LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: SessionPolicy::defaults(),
             limits: SessionLimits::BUILD,
@@ -1037,7 +1033,7 @@ mod tests {
             let wire = wire(8);
             let placed = joined(&wire, &SessionLimits::defaults());
             let stage = &placed.core;
-            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.reply_err_key())
+            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.err_form())
                 .send_reply_parts(parts);
             let seen = wire.borrow().seen.clone();
             (seen, stage.counts().unwritable_replies(), stage.dropped())
@@ -1272,6 +1268,31 @@ mod tests {
         assert_eq!(taken(&wire), ["join", "first", "join", "third"]);
     }
 
+    /// A group over a UDP transport, whose batch is longer than a UDP datagram carries, leaves no
+    /// datagram past that: a put longer than it leaves as a chain, or not at all in a build that
+    /// cuts no message, and one shorter as one frame. The CONTROL is the group's batch, past the
+    /// datagram. Turned red by a transport that names no bound below the batch
+    /// (`GroupTransport::frame_budget`), or a state framed by the batch alone.
+    #[test]
+    fn a_udp_groups_datagrams_carry_no_more_than_a_udp_datagram() {
+        let datagram = usize::from(UDP_GROUP_DATAGRAM);
+        assert!(
+            usize::from(params().batch_size) > datagram,
+            "CONTROL: the batch is past the datagram"
+        );
+        let wire = wire(64);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        assert_eq!(push_put(stage, "first"), PushOutcome::Pushed);
+        assert_eq!(wire.borrow().seen.len(), 2, "the JOIN and one frame");
+        let long = "x".repeat(datagram + 100);
+        let pushed = push_put(stage, &long) == PushOutcome::Pushed;
+        let sent = wire.borrow();
+        let chain = if pushed { 2 } else { 0 };
+        assert_eq!(sent.seen.len(), 2 + chain, "a chain of two, or nothing");
+        assert!(sent.seen.iter().all(|sent| sent.len() <= datagram));
+    }
+
     /// A transport whose datagram carries less than the group's batch has the group's frames cut to
     /// it: no datagram the socket takes is longer than the transport's budget, a message longer
     /// than it included. Turned red by a stage framed by the group's batch where its transport
@@ -1417,9 +1438,11 @@ mod tests {
 
     /// A group's counts keep the width of what they count, a `u32` for each conduit's drops, the
     /// replies dropped and the replies their codec refused, the datagrams the stack lost and the
-    /// messages those held, of every kind and of data, and flags for its JOIN and its kept datagram,
-    /// so the counts take the room they took before they were read by holders that send nothing.
-    /// Turned red by counts held in 64-bit words (`GroupTxCounts`, `SessionRuntime::Count`).
+    /// messages those held, of every kind and of data, flags for its JOIN and its kept datagram,
+    /// and with `fragment-pacing` the microseconds its paced fragment is due at, a `u64`, so the
+    /// counts take the room they took before they were read by holders that send nothing, padded
+    /// to the widest of them. Turned red by counts held in 64-bit words (`GroupTxCounts`,
+    /// `SessionRuntime::Count`).
     #[test]
     fn a_groups_counts_keep_the_width_of_what_they_count() {
         let counts = crate::group_drive::GroupTxCounts::<Rt>::default();
@@ -1429,9 +1452,12 @@ mod tests {
             + usize::from(cfg!(feature = "link-loss-detail"));
         let flags = 1;
         let kept = Priority::NUM + replies + lost + flags;
+        let due = usize::from(cfg!(feature = "fragment-pacing")) * core::mem::size_of::<u64>();
+        let room = (kept * core::mem::size_of::<u32>() + due)
+            .next_multiple_of(core::mem::align_of_val(&counts));
         assert!(
-            core::mem::size_of_val(&counts) <= kept * core::mem::size_of::<u32>(),
-            "a u32 for each count and one for the flags, {} bytes of {kept} words",
+            core::mem::size_of_val(&counts) <= room,
+            "a u32 for each count, one for the flags and the due's u64, {} bytes of {room}",
             core::mem::size_of_val(&counts)
         );
         counts.count_drop(Priority::DEFAULT);

@@ -1,0 +1,9 @@
+title = "the reader the row's only writer: no try and no debt of a face's place"
+design = "docs/size/win-design/win-wire.md"
+section = "5"
+status = "not-started"
+families = ["read-turn", "peers", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [1000, 2000]
+deletes = ["Session::owe_placing", "FaceSite::empty_or_next"]

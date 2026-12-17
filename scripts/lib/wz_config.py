@@ -31,9 +31,9 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
     --emit rust-feature-bits      print crates/wz-session-core/src/feature_bits_generated.rs
     --emit rust-conformance-items print crates/wz-conformance-build/src/items_generated.rs, the
                                   questions a build script answers for its conformance digest
-    --emit statement-vectors      print crates/wz-conformance-build/statement_vectors.json, builds
-                                  and the statement digest of each, which the build script's test
-                                  must reproduce
+    --emit statement-vectors      print the builds and the statement digest of each, which the
+                                  build script's test runs this for and must reproduce; written
+                                  into no file (docs/design/generated-output-at-build.md)
     --emit defconfig:ORIGINAL     print configs/<ORIGINAL>_defconfig, an upstream original's own
                                   default build in wz's switches (zenoh, zenoh-c, zenoh-pico)
     --emit image-kconfig:IMAGE    print the axes of a declared image as Kconfig choices
@@ -372,9 +372,6 @@ RUST_FEATURE_BITS = ROOT / "crates" / "wz-session-core" / "src" / "feature_bits_
 # What a build script reads to state its build (decision C15): the questions of a conformance
 # statement and where each answer is found, for `wz-conformance-build`.
 RUST_CONFORMANCE_ITEMS = ROOT / "crates" / "wz-conformance-build" / "src" / "items_generated.rs"
-# Builds and their statement digests, which the build script's test must reproduce: the two
-# writers of the digest held to each other over the declaration's whole domain.
-STATEMENT_VECTORS = ROOT / "crates" / "wz-conformance-build" / "statement_vectors.json"
 CAPS_RS =ROOT / "crates" / "wz-session-core" / "src" / "caps.rs"
 # The configuration-aware derivation's own spelling of the vocabulary and of `[os] always`
 # (docs/target-build-contract.md T9), held to this declaration by `--check`.
@@ -973,8 +970,10 @@ def validate_policy_capabilities(data: dict) -> list[str]:
     policy whose value in an original's own build is not its `default` (`original_default`).
 
     A carried policy, a bool or a choice, has its first value (`off`, or a choice's first) as the
-    value of a build without the code, and one policy turns on one capability. It is read from the host tree, where its Kconfig depends on the
-    capability's symbol; an image's own `Kconfig.policies` has no capability symbol, so an image
+    value of a build without the code. One bool policy turns on one capability: it is the
+    capability's switch, which a header or a build that selects nothing after it reads from the
+    capability alone. Choices may share one, whose code is then the other values of each. It is
+    read from the host tree, where its Kconfig depends on the capability's symbol; an image's own `Kconfig.policies` has no capability symbol, so an image
     does not name one (`[[policy_image]]`). An original's own value is one of the policy's values
     and not its `default`, which would state it twice; a carried policy is `on` in an original's
     own build only where the capability reaches that original's ABI, so its build can carry it.
@@ -982,7 +981,7 @@ def validate_policy_capabilities(data: dict) -> list[str]:
     out: list[str] = []
     caps = {c.get("id") for c in data.get("capability", [])}
     cap_abis = {c.get("id"): c.get("abis", []) for c in data.get("capability", [])}
-    carried: dict[str, str] = {}
+    carried: dict[str, dict] = {}
     for pol in data.get("policy", []):
         pid = pol.get("id", "?")
         if "capability" in pol:
@@ -990,17 +989,16 @@ def validate_policy_capabilities(data: dict) -> list[str]:
             if cid not in caps:
                 out.append(f"policy `{pid}`: `capability` is {cid!r}, which names no declared "
                            "capability")
-            if cid in carried:
+            first = carried.setdefault(cid, pol)
+            if first is not pol and "bool" in (first.get("kind"), pol.get("kind")):
                 out.append(f"policy `{pid}`: capability {cid!r} is turned on by policy "
-                           f"`{carried[cid]}` already")
-            else:
-                carried[cid] = pid
+                           f"`{first.get('id', '?')}` already, and only choices share one")
         own_problems = original_default_problems(pid, pol, cap_abis)
         out += own_problems
         if not own_problems and pol.get("kind") in POLICY_KINDS:
             out += note_original_value_problems(pid, pol)
         out += brought_by_problems(pid, pol, data)
-    carrying = set(carried.values())
+    carrying = {pol.get("id") for pol in data.get("policy", []) if "capability" in pol}
     for row in data.get("policy_image", []):
         if row.get("policy") in carrying:
             out.append(f"policy {row['policy']!r} of {row.get('image')!r}: it turns on what a "
@@ -3667,8 +3665,9 @@ def package_item_problems(pid: str, pol: dict) -> list[str]:
     """A policy with the value `package` names in `package_item` the item of the package face a
     session of that value takes its answer from, and no other policy names one. The value is no
     `default` and no original's own (`original_default`): a build that links no package has no
-    answer to run. Nor does a capability carry such a policy: the code the value runs is the
-    package's."""
+    answer to run. A capability may carry such a policy: it carries the act wz performs on the
+    package's answer, and a build without it keeps the first value alone, `package` among the
+    values it leaves out (`policy_domain`)."""
     where = f"policy `{pid}`"
     choices = pol.get("choices")
     offered = isinstance(choices, list) and PACKAGE_VALUE in choices
@@ -3686,9 +3685,6 @@ def package_item_problems(pid: str, pol: dict) -> list[str]:
     if pol.get("default") == PACKAGE_VALUE or (isinstance(own, dict) and PACKAGE_VALUE in own.values()):
         out.append(f"{where}: `{PACKAGE_VALUE}` is its default or an original's own value, and a build "
                    "that links no package has no answer to run")
-    if "capability" in pol:
-        out.append(f"{where}: a capability carries it, and the code its value `{PACKAGE_VALUE}` runs is "
-                   "the package's")
     return out
 
 
@@ -7138,12 +7134,11 @@ def statement_vectors(decl: dict) -> list[dict]:
 
 
 def emit_statement_vectors(decl: dict) -> str:
-    """`statement_vectors` as the JSON file the build script's test reads: one vector a line, so
-    a change of the declaration reads as the lines it moves."""
+    """`statement_vectors` as the JSON the build script's test reads from `--emit`: one vector a
+    line, so a difference reads as the lines it moves."""
     head = {
-        "generated": "GENERATED from deploy/wz-config.toml by scripts/lib/wz_config.py --emit "
-                     "statement-vectors. Do not edit: `wz_config.py --check` fails when this file "
-                     "is stale.",
+        "generated": "Printed from deploy/wz-config.toml by scripts/lib/wz_config.py --emit "
+                     "statement-vectors, for the test that runs it; written into no file.",
         "about": "Builds of the C ABI crates and the conformance digest wz_config.py states for "
                  "each, from the configuration each was built with. wz-conformance-build's test "
                  "computes each from the same features and environment and must give the same.",
@@ -7898,12 +7893,22 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
 
     out += arms(lambda name: f"{name}::NAMES")
     out += ["        }", "    }", "",
-            "    /// Where the snapshot holds the policy's value, a row of numbers made when the build is",
-            "    /// compiled, which the one reader and writer of every policy's field reads.",
-            "    pub(crate) const fn held_at(self) -> HeldAt {", "        match self {"]
-    fields = {camel(pol["id"]): snake(pol["id"]) for pol in pols}
-    out += arms(lambda name: f"field_held!({name}, {fields[name]})")
-    return out + ["        }", "    }", "}", ""]
+            "    /// Where the snapshot holds the policy's value: the field's row of `HELD_AT`.",
+            "    pub(crate) fn held_at(self) -> HeldAt {",
+            "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)",
+            "    }", "}", "",
+            "/// Where the snapshot holds each policy's value, in the order of [`SnapshotField`]: a row of",
+            "/// numbers made when the build is compiled, which the one reader and writer of every policy's",
+            "/// field reads. A table, not a match over the fields: the arms of a match are constants the",
+            "/// compiler specializes that reader and writer into, a body of code for each policy."]
+    head = "static HELD_AT: [HeldAt; POLICY_COUNT] ="
+    rows = [(pol, f"field_held!({camel(pol['id'])}, {snake(pol['id'])})") for pol in pols]
+    if not any(carried_cfg(pol) for pol in pols):
+        return out + rust_static_array(head, [row for _, row in rows]) + [""]
+    out.append(f"{head} [")
+    for pol, row in rows:
+        out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {row},"]
+    return out + ["];", ""]
 
 
 def carried_cfg(pol: dict) -> list[str]:
@@ -8353,9 +8358,10 @@ def policy_value_rust(pol: dict) -> list[str]:
         out += ["        ],",
                 f"        {default_index},",
                 f"        {defaults_only},",
-                "    );",
-                "}",
-                ""]
+                "    )"]
+        out += rust_domain_package(pol, index)
+        out[-1] += ";"
+        out += ["}", ""]
     out += policy_of_original_rust(pol)
     return (out + rust_stated_assert(pol) + [""] + rust_default_assert(name, pol["id"], index)
             + rust_package_assert(pol, index)
@@ -8966,7 +8972,14 @@ GENERATED = {
     "config-schema": (CONFIG_SCHEMA, emit_config_schema),
     "rust-feature-bits": (RUST_FEATURE_BITS, emit_rust_feature_bits),
     "rust-conformance-items": (RUST_CONFORMANCE_ITEMS, emit_rust_conformance_items),
-    "statement-vectors": (STATEMENT_VECTORS, emit_statement_vectors),
+}
+
+# What `--emit` prints and nothing writes: an output whose one reader makes it when it runs, so
+# that no tree holds a copy two branches could meet in (docs/design/generated-output-at-build.md).
+# The statement vectors are the test of wz-conformance-build's oracle, a function of the whole
+# declaration that every change of it moves on every line.
+EMITTED = {
+    "statement-vectors": emit_statement_vectors,
 }
 
 
@@ -10735,6 +10748,9 @@ def cmd_write() -> int:
         print(f"  wz-config FAIL: a derived file cannot be derived, so none is written: {exc}", file=sys.stderr)
         return 1
     for path, text in files.values():
+        # The landing runs this in a copy that holds the inputs alone, where a generated file's
+        # directory may hold nothing else and so is not there.
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         print(f"  wz-config: wrote {path.relative_to(ROOT)}")
     try:
@@ -12679,7 +12695,8 @@ def cmd_selftest() -> int:
                                       'kconfig = "WZ_POLICY_WIRE_MODE"\ncapability = "a"\n')
     expect("a choice policy that turns on a declared capability's code validates",
            validate_decl(read_decl_toml(choice_text)) == [])
-    chdecl = decl_of(read_decl_toml(choice_text))
+    chdecl_raw = read_decl_toml(choice_text)
+    chdecl = decl_of(chdecl_raw)
     chpol = next(p for p in chdecl["policies"] if p["id"] == "wire-mode")
     expect("a carried choice allows its first value alone in a build without the code, and every "
            "value in one with it",
@@ -12717,9 +12734,15 @@ help = '''
 Close early.
 '''
 """
-    expect("two policies that turn on one capability are refused",
+    expect("a second policy on a bool's capability is refused, the bool first or last",
            any("policy `eager-close`: capability 'a' is turned on by policy `eager-flush` already" in p
-               for p in validate_decl(read_decl_toml(second_carried))))
+               for p in validate_decl(read_decl_toml(second_carried)))
+           and any("capability 'a' is turned on by policy" in p for p in validate_policy_capabilities(
+               {"capability": chdecl_raw["capability"],
+                "policy": [chpol, {**chpol, "id": "wire-flag", "kind": "bool"}]})))
+    expect("two choices share a capability, each with its first value alone without it",
+           validate_policy_capabilities(
+               {"capability": chdecl_raw["capability"], "policy": [chpol, {**chpol, "id": "wire-turn"}]}) == [])
     expect("the run-time selection symbol is declared once, beside the policies' own",
            any("declared twice" in p for p in validate_decl(read_decl_toml(carried_text.replace(
                'id = "wire-mode"\nkind = "choice"\nkconfig = "WZ_POLICY_WIRE_MODE"',
@@ -13327,8 +13350,10 @@ Close early.
     expect("each row names its field, which reads its names, and where its value is held as numbers",
            "pub enum SnapshotField {\n    WireMode,\n    EagerFlush,\n}\n" in rpolicies
            and "            Self::WireMode => WireMode::NAMES,\n" in rpolicies
-           and "            Self::WireMode => field_held!(WireMode, wire_mode),\n" in rpolicies
-           and "            Self::EagerFlush => field_held!(EagerFlush, eager_flush),\n" in rpolicies
+           and "static HELD_AT: [HeldAt; POLICY_COUNT] = [\n    field_held!(WireMode, wire_mode),\n"
+               "    field_held!(EagerFlush, eager_flush),\n];\n" in rpolicies
+           and "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)\n" in rpolicies
+           and "=> field_held!" not in rpolicies
            and "select_at" not in rpolicies and "held_at::<" not in rpolicies
            and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing
            and "field_held" not in nothing)
@@ -13337,6 +13362,7 @@ Close early.
            and '            #[cfg(feature = "carries-a")]\n            Self::EagerFlush => EagerFlush::NAMES,\n'
                in crust
            and '#[cfg(feature = "carries-a")]\nimpl PolicyField for EagerFlush {\n' in crust
+           and '    #[cfg(feature = "carries-a")]\n    field_held!(EagerFlush, eager_flush),\n' in crust
            and "#[cfg" not in policy_field_rust({"id": "wire-mode"})[1])
     expect("an arm past the line's width puts its body in a block, as the formatter does",
            match_arm_rust("    ", "Self::A", "b") == ["    Self::A => b,"]
@@ -13606,16 +13632,22 @@ Close early.
     def package_refused(old: str, new: str, words: str) -> bool:
         return any(words in p for p in validate_decl(read_decl_toml(ptext.replace(old, new))))
 
-    expect("a choice with the value `package` names its item of the package face, is neither carried "
-           "nor at that value by default, and no other policy names an item",
+    expect("a choice with the value `package` names its item of the package face, is not at that "
+           "value by default, and no other policy names an item",
            validate_decl(read_decl_toml(ptext)) == []
            and package_refused('package_item = "WIRE_MODE"\n', "", "names no item of the package face")
            and package_refused('"WIRE_MODE"\n', '"wire_mode"\n', "names no item of the package face")
            and package_refused('default = "os-default"', 'default = "package"', "has no answer to run")
            and package_refused('upstream = "Flushes', 'package_item = "FLUSH"\nupstream = "Flushes',
                                "is stated only by a choice with the value")
-           and any("the code its value" in p for p in package_item_problems(
-               "wire-mode", dict(pmode, capability="codec"))))
+           and package_item_problems("wire-mode", dict(pmode, capability="codec")) == [])
+    cmode = dict(pmode, capability="codec")
+    expect("a carried policy with the value `package` allows it only where the build carries the "
+           "capability and asks for the value",
+           policy_domain(cmode, {asks: "on"}) == ["os-default", "package"]
+           and policy_domain(cmode, {}) == ["os-default"]
+           and policy_domain(cmode, {}, carried=False) == ["os-default"]
+           and _refuses_uncarried(cmode, {asks: "on"}))
     expect("no build allows `package` unasked, one that states it or its allowance does",
            policy_domain(pmode, {}) == ["os-default"]
            and policy_domain(pmode, {POLICY_DOMAINS_ENV: "full"}) == ["os-default"]
@@ -16074,6 +16106,11 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            [mode()[0], mode("--check", "--write")[0], mode("--engine", "coop")[0], mode("--check", "x")[0],
             mode("--emit", "no-such-file")[0], mode("--build-cargo-args")[0],
             mode("--resolve-build", "no-such-abi")[0]] == [2] * 7)
+    # Red if an output only printed is written into the tree again, or `--emit` no longer prints it.
+    expect("an output `--emit` prints for its reader is written by no `--write`, and is printed",
+           not set(EMITTED) & set(generated_files(decl))
+           and mode("--emit", "statement-vectors") == (0, emit_statement_vectors(decl))
+           and mode("--emit", "statement-vectors", "x")[0] == 2)
     # Red if the check does not see a package fixture that drifted from the declaration, or the
     # write does not make the corpus current.
     import tempfile
@@ -16134,8 +16171,13 @@ def main() -> int:
     elif args.write:
         return usage() if w else cmd_write()
     elif args.emit:
+        if len(w) != 1:
+            return usage()
+        if w[0] in EMITTED:
+            sys.stdout.write(EMITTED[w[0]](load_decl()))
+            return 0
         files = generated_files(load_decl())
-        if len(w) != 1 or w[0] not in files:
+        if w[0] not in files:
             return usage()
         sys.stdout.write(files[w[0]][1])
         return 0

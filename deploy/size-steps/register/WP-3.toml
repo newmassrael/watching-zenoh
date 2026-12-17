@@ -1,0 +1,8 @@
+title = "what a face's peer declared held by the session's relations, keyed by face"
+design = "docs/size/win-design/win-peer.md"
+section = "5.3"
+status = "not-started"
+families = ["declare", "rest"]
+cases = ["pico-peer-coop"]
+owner = "pp-wait"
+estimate = [1500, 4000]

@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::column::{Ask, AskOn, Column, Entry};
-use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, OrderKind, Refusal, ReplyCallback,
@@ -31,7 +30,7 @@ use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
-use wz_session_core::session_tables::KEY_LOAN_WORDS;
+use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
@@ -74,7 +73,7 @@ type Recorded<E = Arc<wz_capi_port::PortEngine>> = (
 );
 
 /// One subscription the engine declared: its id, its keyexpr, its key on the wire and its sink.
-type SubscriptionRecord = (SubId, String, WireKey, Arc<RowSink>, Box<IdentifiedLoan>);
+type SubscriptionRecord = (SubId, String, WireKey, Arc<RowSink>, Box<KeyLoan>);
 
 /// A subscription's sink as the script calls it: while its row stands, as an engine hands a sample
 /// to the rows a key reaches, and never once the row is retracted, whose column, and the
@@ -86,13 +85,7 @@ struct RowSink {
 
 /// One liveliness subscription the engine declared: its id, its keyexpr, whether it asked for the
 /// tokens already alive, and its sink.
-type LivelinessRecord = (
-    SubId,
-    String,
-    bool,
-    Arc<LivelinessSink>,
-    Box<IdentifiedLoan>,
-);
+type LivelinessRecord = (SubId, String, bool, Arc<LivelinessSink>, Box<KeyLoan>);
 
 /// One get the engine was asked: where, with what parameters, and its legs, each holding a share
 /// of the get's one callback, as an engine whose legs are queries of their own counts them; the
@@ -180,41 +173,6 @@ pub(crate) struct Script {
     /// The peers the session holds, which [`SessionApi::next_peer`] lists.
     #[cfg(feature = "link-history-gate")]
     peers: Mutex<Vec<SessionZid>>,
-}
-
-/// A responder that records whom each reply written into it named.
-#[cfg(feature = "publisher-host")]
-#[derive(Default)]
-struct NamedReplies {
-    named: Replier,
-    seen: Vec<Replier>,
-}
-
-#[cfg(feature = "publisher-host")]
-impl wz_session_core::query_sink::ReplyOut for NamedReplies {
-    fn send(
-        &mut self,
-        _: wz_session_core::query_sink::AnswerParts<'_>,
-    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        self.seen.push(self.named.clone());
-        Ok(())
-    }
-    fn send_err(
-        &mut self,
-        _: wz_session_core::query_sink::ErrParts<'_>,
-    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        self.seen.push(self.named.clone());
-        Ok(())
-    }
-    fn with_responder(&mut self, zid: &[u8], eid: u32) {
-        self.named = Some((zid.to_vec(), eid));
-    }
-    fn clear_responder(&mut self) {
-        self.named = None;
-    }
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.named.as_ref().map(|(zid, eid)| (zid.as_slice(), *eid))
-    }
 }
 
 /// A column the script holds: the machine, the lock its walks are made under, its turn, and the
@@ -449,7 +407,7 @@ impl wz_capi_port::SessionApi for Script {
                         sink,
                         stands: core::sync::atomic::AtomicBool::new(true),
                     }),
-                    Box::new(IdentifiedLoan::new(id)),
+                    Box::new(KeyLoan::zero()),
                 ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
@@ -475,7 +433,7 @@ impl wz_capi_port::SessionApi for Script {
                     key,
                     history,
                     Arc::new(sink),
-                    Box::new(IdentifiedLoan::new(id)),
+                    Box::new(KeyLoan::zero()),
                 ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
@@ -506,15 +464,17 @@ impl wz_capi_port::SessionApi for Script {
     }
 
     #[cfg(feature = "publisher-host")]
-    fn answer_query(
+    fn reply_query(
         &self,
         _row: wz_capi_port::QueryRow,
         _query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+        _answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        from: wz_session_core::query_sink::ReplyFrom<'_>,
     ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        let mut out = NamedReplies::default();
-        write(&mut out);
-        self.repliers.lock().unwrap().extend(out.seen);
+        self.repliers
+            .lock()
+            .unwrap()
+            .push(from.responder.map(|(zid, eid)| (zid.to_vec(), eid)));
         Ok(())
     }
 
@@ -965,18 +925,6 @@ impl wz_capi_port::SessionApi for Script {
         _kind: wz_session_core::key_gate::EntityKind,
     ) -> Result<(), Refusal> {
         Ok(())
-    }
-
-    unsafe fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
-    ) -> wz_capi_port::KeyView {
-        // SAFETY: the caller's: the words are a standing record's box's.
-        match unsafe { IdentifiedLoan::owner_of(words) } {
-            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(EntityRow::by_id(id)),
-            // The script keeps no write filter's words.
-            wz_capi_port::LoanOwner::Filter(_) => wz_capi_port::KeyView::ABSENT,
-        }
     }
 
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
@@ -3350,7 +3298,7 @@ fn a_subscribers_get_is_asked_at_the_request_qos() {
         CongestionControl::Drop,
         "CONTROL: the wire's default drops"
     );
-    assert_eq!(parts.qos, parts.dialect.request_qos());
+    assert_eq!(parts.qos, QosLevel::REQUEST);
     assert_eq!(parts.qos.congestion(), CongestionControl::Block);
 }
 

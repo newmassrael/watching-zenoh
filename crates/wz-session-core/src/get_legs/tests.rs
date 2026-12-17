@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-use super::{first_bit_from, LegColumn, LegOwes, OwedLegs};
+use super::{first_bit_from, FinalCount, LegColumn, LegOwes, OwedLegs};
 
 /// Each group's count is kept by its place: a member's Final takes from its own group's, the bit
 /// clearing at the last, a group's loss ends its own count alone, and a group past the column's
@@ -95,6 +95,68 @@ fn the_walk_of_the_owing_places_finds_each_from_where_it_starts() {
         from = at + 1;
     }
     assert_eq!((seen, walked), (3, [3, 64, 127]));
+}
+
+/// A count owes one Final of each link's leg and of each member of a group's, and takes one of a
+/// Final from any face, the last leaving it empty; a face's loss takes nothing, as the count names
+/// no face. The CONTROL is the count before any Final came. Turned red by a Final taken only of a
+/// face asked (`answer` reading the place), by a loss that takes a leg (`take` counting), or by a
+/// group's members counted as one leg.
+#[test]
+fn a_count_takes_a_final_of_any_face_and_a_loss_takes_nothing() {
+    let mut owed = FinalCount::default();
+    assert!(owed.is_empty() && !owed.owes(0), "CONTROL: nothing owed");
+    owed.owe_links(&[0b1010]);
+    assert_eq!(owed.owe(9, LegOwes::Members(3)), Some(3));
+    assert_eq!(
+        owed.owe(9, LegOwes::Members(0)),
+        None,
+        "a group of no member"
+    );
+    assert!(owed.owes(5), "CONTROL: owed, whichever face answers");
+    assert_eq!(owed.take(1), 0, "a loss takes nothing of a count");
+    for at in [5, 1, 9, 9] {
+        assert!(owed.answer(at), "a Final of face {at} takes one");
+    }
+    assert!(!owed.is_empty(), "one Final is still owed");
+    assert!(owed.answer(77), "of any face");
+    assert!(owed.is_empty() && !owed.owes(3));
+    assert!(!owed.answer(3), "one past the count is stray");
+}
+
+/// A count takes back what a leg that went out to nobody owed, a group's members whole and one
+/// of each link of a take-back, and no more than it owes. Turned red by a take-back of a group
+/// that takes one Final (`take_back` ignoring the leg), or by one that wraps below zero.
+#[test]
+fn a_count_takes_back_what_an_unsent_leg_owed_and_no_more() {
+    let mut owed = FinalCount::default();
+    owed.owe_links(&[0b111]);
+    assert_eq!(owed.owe(9, LegOwes::Members(4)), Some(4));
+    assert!(
+        owed.take_back(9, LegOwes::Members(4)),
+        "the group's members whole"
+    );
+    owed.take_links(&[0b011]);
+    assert!(owed.owes(0), "CONTROL: one link's leg is left");
+    assert!(!owed.take_back(9, LegOwes::Members(2)), "more than it owes");
+    assert!(owed.take_back(2, LegOwes::Final));
+    assert!(owed.is_empty());
+    owed.take_links(&[0b1]);
+    assert!(
+        owed.is_empty() && !owed.answer(0),
+        "no take-back below nothing"
+    );
+}
+
+/// A face's column takes back a leg that went out to nobody by the face's own bit, a group's whole
+/// count with it, whatever the leg said. Turned red by a take-back that reads the leg's count.
+#[test]
+fn a_faces_column_takes_back_a_leg_by_its_bit() {
+    let mut owed = OwedLegs::<1, 2>::NONE;
+    assert_eq!(owed.owe(4, LegOwes::Members(3)), Some(3));
+    assert!(owed.take_back(4, LegOwes::Final), "the group's whole count");
+    assert!(owed.is_empty());
+    assert!(!owed.take_back(4, LegOwes::Final), "taken back once");
 }
 
 /// The first bit set at or after a place is found in its own word and in the words after it, from

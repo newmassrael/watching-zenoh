@@ -660,6 +660,15 @@ pub trait LinkWaits: Send + Sync {
     /// still would not when the time is up.
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool;
 
+    /// Whether [`Self::wait_room`] on `on` waits for its room: `false` for a stack whose wait
+    /// for room ends at once whatever the link takes, so a caller that waits until a link drains
+    /// passes the time another way, rather than asking again at once with nothing moved. The
+    /// provided form waits.
+    fn waits_for_room(&self, on: WaitOn) -> bool {
+        let _ = on;
+        true
+    }
+
     /// A wake of this stack's, made once for a session at its open: a handle a wait over the
     /// session's links names beside them ([`WaitOn::Wake`]), and the waker any thread makes it
     /// ready with. `None` for a stack that has none, whose waits a wake beside them bounds at a
@@ -787,6 +796,11 @@ impl LinkWaits for NoWaits {
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         let _ = (on, timeout_us);
         true
+    }
+
+    fn waits_for_room(&self, on: WaitOn) -> bool {
+        let _ = on;
+        false
     }
 }
 
@@ -1198,6 +1212,9 @@ pub enum Locator {
     /// A QUIC connection: `quic/` to an address and a port, with the streams it offers.
     #[cfg(feature = "quic")]
     Quic(QuicLocator),
+    /// A DTLS session over UDP: `dtls/` to an address and a port.
+    #[cfg(feature = "dtls")]
+    Dtls(DtlsLocator),
 }
 
 /// The kind of link a [`Locator`] names, with none of the end it reaches: what a reader that answers
@@ -1219,6 +1236,8 @@ pub enum LocatorKind {
     Vsock,
     /// A QUIC connection over UDP.
     Quic,
+    /// A DTLS session over UDP.
+    Dtls,
 }
 
 /// The locator of a link over IP: a protocol and the end it reaches, an IPv4 or an IPv6 address
@@ -1268,6 +1287,29 @@ impl WsLocator {
     fn write<W: TextOut>(&self, out: &mut W) {
         wz_session_core::link::LinkEnds::ip(wz_session_core::link::LinkKind::Ws, self.at, self.at)
             .write_src(out);
+    }
+}
+
+/// The locator of a DTLS link: `dtls/<address>:<port>`, the socket address its datagrams are sent
+/// to, under its own scheme. The keys a session of it proves are its endpoint's, no part of the
+/// locator, so a locator holds the end alone.
+#[cfg(feature = "dtls")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtlsLocator {
+    /// The end the link reaches.
+    pub at: SocketAddr,
+}
+
+#[cfg(feature = "dtls")]
+impl DtlsLocator {
+    /// Write the text of the locator into `out`: the IP form under the `dtls` scheme.
+    fn write<W: TextOut>(&self, out: &mut W) {
+        wz_session_core::link::LinkEnds::ip(
+            wz_session_core::link::LinkKind::Dtls,
+            self.at,
+            self.at,
+        )
+        .write_src(out);
     }
 }
 
@@ -1670,6 +1712,12 @@ impl Locator {
         Self::Quic(QuicLocator { at, carriage })
     }
 
+    /// A DTLS locator.
+    #[cfg(feature = "dtls")]
+    pub const fn dtls(at: SocketAddr) -> Self {
+        Self::Dtls(DtlsLocator { at })
+    }
+
     /// The kind of link this locator names, with none of the end it reaches.
     pub const fn kind(self) -> LocatorKind {
         match self {
@@ -1686,6 +1734,8 @@ impl Locator {
             Self::Vsock(_) => LocatorKind::Vsock,
             #[cfg(feature = "quic")]
             Self::Quic(_) => LocatorKind::Quic,
+            #[cfg(feature = "dtls")]
+            Self::Dtls(_) => LocatorKind::Dtls,
         }
     }
 
@@ -1706,6 +1756,8 @@ impl Locator {
             Self::Vsock(_) => None,
             #[cfg(feature = "quic")]
             Self::Quic(_) => None,
+            #[cfg(feature = "dtls")]
+            Self::Dtls(_) => None,
         }
     }
 
@@ -1763,6 +1815,15 @@ impl Locator {
         }
     }
 
+    /// The locator of a DTLS link, or `None` for a link of another kind.
+    #[cfg(feature = "dtls")]
+    pub const fn as_dtls(self) -> Option<DtlsLocator> {
+        match self {
+            Self::Dtls(dtls) => Some(dtls),
+            _ => None,
+        }
+    }
+
     /// zenoh's text of the locator, the [`Display`](core::fmt::Display) text, written without
     /// `core::fmt` into text that holds the longest locator of every kind the build carries.
     pub fn text(&self) -> FixedText<LONGEST_LOCATOR_LEN> {
@@ -1781,6 +1842,8 @@ impl Locator {
             Self::Vsock(vsock) => vsock.write(&mut text),
             #[cfg(feature = "quic")]
             Self::Quic(quic) => quic.write(&mut text),
+            #[cfg(feature = "dtls")]
+            Self::Dtls(dtls) => dtls.write(&mut text),
         }
         text
     }
@@ -1853,7 +1916,14 @@ pub const LONGEST_LOCATOR_LEN: usize = longest(&[
     LONGEST_VSOCK_LOCATOR_LEN,
     #[cfg(feature = "quic")]
     LONGEST_QUIC_LOCATOR_LEN,
+    #[cfg(feature = "dtls")]
+    LONGEST_DTLS_LOCATOR_LEN,
 ]);
+
+/// The longest DTLS locator text: the longest IP end under a scheme one letter longer than the
+/// three of [`LONGEST_IP_LOCATOR_LEN`].
+#[cfg(feature = "dtls")]
+pub const LONGEST_DTLS_LOCATOR_LEN: usize = LONGEST_IP_LOCATOR_LEN + 1;
 
 /// The largest of `lens`, for the constants above.
 const fn longest(lens: &[usize]) -> usize {
@@ -3068,8 +3138,8 @@ pub struct SessionPump<
     R = DefaultRouter,
     K: LockKind = crate::sync::Shared,
 > {
-    /// The session of the pump's one link: the runtime, the link, the actions, the clock and the
-    /// machine, which the pump's transport is handed at each step.
+    /// The session of the pump's one link: the runtime, the link, the clock and the machine with
+    /// the link's actions, which the pump's transport is handed at each step.
     session: LinkSession<C, L, D, K>,
     /// The session's transport over the link it was handed made: its receive (the reassembly
     /// Router its fragments are staged in and the record buffer each inbound record is decoded
@@ -3088,7 +3158,8 @@ pub struct SessionPump<
 pub const EXPIRY_LOOK_MAX_MS: u64 = 600_000;
 
 /// The session of one link a pump steps, apart from the transport it is stepped with: the
-/// runtime it was built against, the link it reads, its actions, its clock and its machine. A
+/// runtime it was built against, the link it reads, its clock and its machine, whose binding holds
+/// its actions. A
 /// [`SessionPump`] holds one beside a transport of its own; an owner that keeps the transport
 /// of a face for longer than one link holds the transport itself and hands it to each step
 /// ([`Self::step`], [`Self::service_due`], [`Self::take_input_now`]).
@@ -3100,8 +3171,9 @@ pub struct LinkSession<
 > {
     runtime: CoopRuntime<C, D, K>,
     link: L,
-    actions: SessionHandle<C, D, K>,
     clock: CoopTime<C>,
+    /// The machine, and through its binding the link's actions ([`Self::actions`]): the one
+    /// handle on them the session keeps.
     engine: SessionEngine<CoopRuntime<C, D, K>, CoopTime<C>>,
     /// `session-slot` -- the role this pump is to activate the engine with at its
     /// FIRST step, and has not yet. The profile's pump does not speak when it is
@@ -3468,7 +3540,7 @@ impl<
             let engine = new_session_engine_in(
                 &mut *core::ptr::addr_of_mut!((*at).engine)
                     .cast::<MaybeUninit<SessionEngine<CoopRuntime<C, D, K>, CoopTime<C>>>>(),
-                &actions,
+                actions,
                 entropy,
             );
             // `new_session_engine_in` yields an un-initialized engine (the AP
@@ -3491,7 +3563,6 @@ impl<
             core::ptr::addr_of_mut!((*at).expiry_look_ms).write(link.expiry_left_ms().map(|_| 0));
             core::ptr::addr_of_mut!((*at).runtime).write(runtime);
             core::ptr::addr_of_mut!((*at).link).write(link);
-            core::ptr::addr_of_mut!((*at).actions).write(actions);
             core::ptr::addr_of_mut!((*at).clock).write(clock);
             #[cfg(feature = "session-slot")]
             core::ptr::addr_of_mut!((*at).pending_role).write(Some(role));
@@ -3510,6 +3581,12 @@ impl<
     /// input, what it owes its stack) after a step, with no other handle on it.
     pub fn link(&self) -> &L {
         &self.link
+    }
+
+    /// The link's actions, as the machine's binding holds them.
+    #[inline(always)]
+    fn actions(&self) -> &SessionHandle<C, D, K> {
+        self.engine.actions().actions_handle()
     }
 
     /// Advance the session by one iteration over `transport`. `Some(outcome)` means the
@@ -3544,7 +3621,7 @@ impl<
             Opened::Ready => {}
         }
         self.wait_in_link(transport);
-        self.actions.offer_kept();
+        self.actions().offer_kept();
         // A Router lent to the receive only for its session's step (`RxReassembly::ready`): outside
         // the lend the step walks nothing, and the link keeps its input for a step that can stage
         // it.
@@ -3579,14 +3656,15 @@ impl<
             Opened::Ready => {}
         }
         self.link.service_within(0);
-        self.actions.offer_kept();
+        self.actions().offer_kept();
         // A session told its link is lost is handed no time in the same turn: the next service
         // finds it finished.
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         if self.lose_expired(transport, now_ms, on_event) {
             return None;
         }
-        transport.on_time(&mut self.engine, &self.actions, now_ms, on_event);
+        let actions = self.actions().clone();
+        transport.on_time(&mut self.engine, &actions, now_ms, on_event);
         None
     }
 
@@ -3619,7 +3697,8 @@ impl<
         if self.engine.is_in_final_state() {
             return Some(now_ms);
         }
-        let due_ms = transport.due_ms(&mut self.engine, &self.actions, now_ms);
+        let actions = self.actions().clone();
+        let due_ms = transport.due_ms(&mut self.engine, &actions, now_ms);
         // The link's expiry is the session's deadline too, though no timer of its transport's.
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         if let Some(expiry_ms) = self.expiry_due_ms(now_ms) {
@@ -3682,19 +3761,19 @@ impl<
     /// congestion wait, the transport deleted on another link) that [`Self::service_due`]
     /// raises. Read only: the request stays for the service to take.
     pub fn owes_out_of_band(&self) -> bool {
-        self.actions.out_of_band_owed()
+        self.actions().out_of_band_owed()
     }
 
     /// Whether the session is established, its handshake over and not yet closed: read off its
     /// actions, the one record of it.
     pub fn is_established(&self) -> bool {
-        self.actions.is_established()
+        self.actions().is_established()
     }
 
     /// Whether the session's handshake completed, the session ended since or not: read off its
     /// actions, as [`Self::is_established`] is.
     pub fn handshake_completed(&self) -> bool {
-        self.actions.handshake_completed()
+        self.actions().handshake_completed()
     }
 
     /// The part of an iteration before the clock is read: the role's deferred activation, the end
@@ -3725,7 +3804,8 @@ impl<
         // R2922 — raise what the session was asked from OUTSIDE the loop (a
         // rail close) before servicing the link. This loop polls every
         // iteration, so it needs no wake of its own.
-        if wz_session_core::drive::check_out_of_band(&self.actions, &mut self.engine) {
+        let actions = self.actions().clone();
+        if wz_session_core::drive::check_out_of_band(&actions, &mut self.engine) {
             return Opened::Raised;
         }
         Opened::Ready
@@ -3786,7 +3866,7 @@ impl<
         // The turn's timers come after the lend, once the link has let the datagram go. The
         // datagram is the link's peer's: the link hands over nothing else.
         let link = &self.link;
-        let actions = &self.actions;
+        let actions = &self.actions().clone();
         let engine = &mut self.engine;
         // A unit of a link in its handshake is the last of its walk (`FaceRx::established`).
         let runs = actions.is_established();
@@ -3861,12 +3941,9 @@ impl<
         if self.session.lose_expired(self.transport, now_ms, sink) {
             return true;
         }
-        self.transport.on_time(
-            &mut self.session.engine,
-            &self.session.actions,
-            now_ms,
-            sink,
-        );
+        let actions = self.session.actions().clone();
+        self.transport
+            .on_time(&mut self.session.engine, &actions, now_ms, sink);
         false
     }
 
@@ -5186,9 +5263,10 @@ mod wake_budget_tests {
     /// Hand `pump`'s transport the time `now_ms` with no input, as a step's walk does: its timers
     /// read the link's due and hold it, which a reader of the due is told from then on.
     fn hand_time(pump: &mut SessionPump<Stopped, Rc<Recording>>, now_ms: u64) {
+        let actions = pump.session.actions().clone();
         pump.transport.on_time(
             &mut pump.session.engine,
-            &pump.session.actions,
+            &actions,
             now_ms,
             &mut |_event: IterationEvent<'_, '_>| {},
         );
@@ -5799,7 +5877,7 @@ mod wake_budget_tests {
                 "a failing link owed a Close closes the session"
             );
             assert_eq!(
-                pump.session.actions.close_reason(),
+                pump.session.actions().close_reason(),
                 Some(CloseReason::Expired),
                 "the transition's content ran: the close carries the lease's reason"
             );
@@ -5815,7 +5893,7 @@ mod wake_budget_tests {
                 "a failing link ends the session as a lost link does"
             );
             assert_eq!(
-                pump.session.actions.close_reason(),
+                pump.session.actions().close_reason(),
                 None,
                 "with no reason staged"
             );
@@ -5902,16 +5980,16 @@ mod wake_budget_tests {
     fn the_session_timers_name_the_nearest_deadline() {
         let (_hold, mut pump, now_ms) = acceptor();
         hand_time(&mut pump, now_ms);
-        let unprompted = wz_session_core::transport_timers::due_ms(&pump.session.actions, now_ms);
+        let unprompted = wz_session_core::transport_timers::due_ms(pump.session.actions(), now_ms);
         assert!(
             !unprompted.is_some_and(|due| due <= now_ms + 3),
             "an idle session has nothing due within 3 ms, and named {unprompted:?}"
         );
         pump.session
-            .actions
+            .actions()
             .set_app_wake_deadline_ms(Some(now_ms + 3));
         assert_eq!(
-            wz_session_core::transport_timers::due_ms(&pump.session.actions, now_ms),
+            wz_session_core::transport_timers::due_ms(pump.session.actions(), now_ms),
             Some(now_ms + 3)
         );
     }
@@ -6031,9 +6109,10 @@ mod wake_budget_tests {
             Some(now_ms),
             "not due at once where no turn read the link's due yet: the due is read in place"
         );
+        let actions = session.actions().clone();
         transport.on_time(
             &mut session.engine,
-            &session.actions,
+            &actions,
             now_ms,
             &mut |_event: IterationEvent<'_, '_>| {},
         );
@@ -6042,7 +6121,7 @@ mod wake_budget_tests {
             Some(now_ms + 3),
             "nothing of the session's is due at that instant yet"
         );
-        session.actions.set_app_wake_deadline_ms(Some(now_ms + 3));
+        session.actions().set_app_wake_deadline_ms(Some(now_ms + 3));
         assert_eq!(
             session.due_ms(transport, now_ms),
             Some(now_ms + 3),
@@ -6209,14 +6288,15 @@ mod wake_budget_tests {
         .deadline_ms;
         hand_time(&mut pump, now_ms);
         assert_eq!(
-            wz_session_core::transport_timers::due_ms(&pump.session.actions, now_ms),
+            wz_session_core::transport_timers::due_ms(pump.session.actions(), now_ms),
             Some(now_ms + 1 + window)
         );
+        let actions = pump.session.actions().clone();
         let mut events = 0;
         let mut count = |_event: IterationEvent<'_, '_>| events += 1;
         pump.transport.on_time(
             &mut pump.session.engine,
-            &pump.session.actions,
+            &actions,
             now_ms + window,
             &mut count,
         );
@@ -6226,7 +6306,7 @@ mod wake_budget_tests {
         );
         pump.transport.on_time(
             &mut pump.session.engine,
-            &pump.session.actions,
+            &actions,
             now_ms + 1 + window,
             &mut count,
         );
@@ -6765,6 +6845,33 @@ mod locator_kind_tests {
         assert_eq!(Locator::udp(at).kind(), LocatorKind::Ip(LinkProto::Udp));
         assert_eq!(Locator::tcp(at).kind(), LocatorKind::Ip(LinkProto::Tcp));
         assert_eq!(Locator::tls(at).kind(), LocatorKind::Ip(LinkProto::Tls));
+    }
+
+    /// A DTLS locator is its own kind and no IP locator, written under its own scheme, and its
+    /// widest text, the widest IPv6 end, is the bound it is written in, whole. Turned red by a
+    /// bound one letter short (`LONGEST_DTLS_LOCATOR_LEN`) or by the locator read as `udp/`.
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn a_dtls_locator_is_its_own_kind_and_its_widest_text_is_written_whole() {
+        use super::LONGEST_DTLS_LOCATOR_LEN;
+        use core::net::{Ipv6Addr, SocketAddrV6};
+        let at = SocketAddr::from(([192, 0, 2, 1], 7447));
+        let dtls = Locator::dtls(at);
+        assert_eq!(dtls.kind(), LocatorKind::Dtls);
+        assert_eq!(dtls.as_ip(), None);
+        assert_eq!(dtls.as_dtls().map(|d| d.at), Some(at));
+        assert_eq!(dtls.text().finish(), Ok("dtls/192.0.2.1:7447"));
+        let widest = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(
+                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+            ),
+            65535,
+            0,
+            u32::MAX,
+        ));
+        let text = Locator::dtls(widest).text();
+        assert_eq!(text.demanded(), LONGEST_DTLS_LOCATOR_LEN);
+        assert!(text.finish().is_ok());
     }
 
     #[cfg(feature = "ws")]

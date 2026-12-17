@@ -28,6 +28,7 @@ use crate::link::LostCause;
 use crate::member_row::MemberRow;
 use crate::multicast_dispatch::{
     LapseWalk, MulticastDispatcher, MulticastLinkDuties, TableGrowth, TableRef,
+    MISMATCH_ENDS_TRANSPORT,
 };
 use crate::multicast_params::{MulticastOutcome, MulticastParams};
 use crate::multicast_rx::{dispatch_multicast_inbound_held, GroupDatagram, MulticastRxNext};
@@ -678,25 +679,37 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// Whether the session ended before this step, read under the table's lock, `held` since: its
-    /// link did not open, or its machine runs no more.
-    fn over<const MAX_PEERS: usize, G, W2>(
+    /// link did not open, or its machine runs no more. The link of a session a member's JOIN ended
+    /// in a read is released here, as the read held no link.
+    fn over<L, const MAX_PEERS: usize, G, W2>(
         &mut self,
-        table: &TableRef<'_, MAX_PEERS, G, W2>,
+        table: &mut TableRef<'_, MAX_PEERS, G, W2>,
+        link: &mut L,
         held: Hold<'_>,
     ) -> Option<MulticastOutcome>
     where
+        L: GroupLink + ?Sized,
         G: TableGrowth,
         W2: MemberRow,
     {
         if core::mem::take(&mut self.lost_at_open) {
             return Some(MulticastOutcome::LinkLost(LostCause::OsError(0)));
         }
-        (!table.get(held).is_running()).then_some(MulticastOutcome::Stopped)
+        let dispatcher = table.exclusive(held);
+        if dispatcher.is_running() {
+            return None;
+        }
+        if MISMATCH_ENDS_TRANSPORT {
+            let owed = dispatcher.take_owed_duties();
+            perform_link_duties(dispatcher, link, owed);
+        }
+        Some(MulticastOutcome::Stopped)
     }
 
     /// Stop the session over `parts`' table and link: what its holder holds back leaves, then the
-    /// Close, and its link goes, under the table's lock, `held` since. Nothing is read. What the
-    /// session ended as, which a session that ended before is asked its stop answers as it ended.
+    /// Close where the session `tells_peers` (its queue's `TxQueueConf::tells_its_end`), and its
+    /// link goes, under the table's lock, `held` since. Nothing is read. What the session ended as, which a session
+    /// that ended before is asked its stop answers as it ended.
     // Out of line, apart from the step: a holder that leaves its group makes this one call, and no
     // step of a session that runs on carries it.
     #[inline(never)]
@@ -705,6 +718,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
         stats: &R,
         held: Hold<'_>,
+        tells_peers: bool,
     ) -> MulticastOutcome
     where
         L: GroupLink + ?Sized,
@@ -716,16 +730,20 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         let table = &mut *parts.table;
         let link = &mut *parts.link;
         let host = &mut *parts.host;
-        if let Some(ended) = self.over(table, held) {
+        if let Some(ended) = self.over(table, link, held) {
             return ended;
         }
         // What the holder holds back leaves ahead of the Close, as zenoh-pico sends its batch
         // before a transport message, then the Close, before the machine lets the link go.
         host.flush_before_close(link, stats);
+        // zenoh tells the group it leaves (`io/zenoh-transport/src/multicast/transport.rs` @
+        // `pipeline.push_transport_message(msg, Priority::Background);`); zenoh-pico's close of a
+        // group writes nothing, as nothing calls its `_z_multicast_send_close`.
         let mut dgram = [0u8; 2];
         if let Some(close) = encode_multicast_close_into_slice(&mut dgram)
             .ok()
             .and_then(|len| dgram.get(..len))
+            .filter(|_| tells_peers)
         {
             host.write_close(link, close, stats);
         }
@@ -763,7 +781,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         let table = &mut *parts.table;
         let link = &mut *parts.link;
         let host = &mut *parts.host;
-        if let Some(ended) = self.over(table, held) {
+        if let Some(ended) = self.over(table, link, held) {
             return Err(ended);
         }
         // A carrier that went is the session's link lost; no Close can leave over it.
@@ -908,7 +926,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // What the reads brought, a member's lapse or a chain's deadline, may come before what was
         // held, as may the first of those the walk left. A datagram the socket keeps is read on at
         // once.
-        let due_ms = if self.resume.is_some() {
+        // A session a member's JOIN ended in a read is stepped again at once, which releases its
+        // link (`Self::over`).
+        let due_ms = if self.resume.is_some()
+            || (MISMATCH_ENDS_TRANSPORT && !table.get(events.hold()).is_running())
+        {
             DUE_READ_ANEW
         } else {
             let lapse_ms = table.exclusive(events.hold()).first_lapse_ms();
@@ -941,7 +963,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     {
         let held = Held::of(&mut *events);
         if input.stop {
-            return Some(self.stop(&mut parts, stats, held.hold()));
+            let tells_peers = input.params.tx_queue.tells_its_end;
+            return Some(self.stop(&mut parts, stats, held.hold(), tells_peers));
         }
         let (params, now) = (input.params, input.now_ms);
         let begun = match self.begin(params, now, &mut parts, stats, held.hold()) {
@@ -1215,7 +1238,6 @@ mod tests {
     use super::*;
     use crate::multicast_dispatch::MulticastConfig;
     use crate::multicast_join::encode_join;
-    use crate::multicast_params::GroupJoinRule;
     use crate::sn::{mask_from_res, MulticastTxConduits};
     use alloc::collections::VecDeque;
     use alloc::vec::Vec;
@@ -1238,7 +1260,6 @@ mod tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -1260,13 +1281,16 @@ mod tests {
         waits: Vec<(u64, u64)>,
         sent: Vec<Vec<u8>>,
         lent: Option<(Vec<u8>, SocketAddr)>,
+        closes: usize,
     }
 
     impl GroupLink for Wire {
         fn open(&mut self) -> bool {
             true
         }
-        fn close(&mut self) {}
+        fn close(&mut self) {
+            self.closes += 1;
+        }
         fn service(&self) {}
         fn carrier_up(&self) -> bool {
             true
@@ -1409,6 +1433,54 @@ mod tests {
             events,
             &(),
         )
+    }
+
+    /// A member's JOIN that the group's `end-transport` meets ends the session in the read that
+    /// met it, and the step after answers `Stopped` and closes the link once, as the read held
+    /// none. The JOIN is the member's own of another batch size, which zenoh-pico's rule reads.
+    /// Turned red by a release the step leaves owed, or a session that runs on.
+    #[test]
+    fn known_peer_mismatch_end_closes_the_link_at_the_next_step() {
+        use crate::policy::KnownPeerMismatch;
+        // A build whose domain holds `forget-peer` alone ends no session for a JOIN.
+        if !MISMATCH_ENDS_TRANSPORT {
+            return;
+        }
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig {
+            known_peer_mismatch: crate::policy_binding::Bound::select(
+                KnownPeerMismatch::EndTransport,
+            )
+            .expect("inside the domain"),
+            ..MulticastConfig::new(5_000)
+        });
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let member = [0x11, 0x22, 0x33, 0x44];
+        let mut changed = params(member);
+        changed.batch_size = 1_024;
+        wire.inbound.push_back((join_of(member), at(7447)));
+        wire.inbound.push_back((
+            encode_join(
+                &changed,
+                &MulticastTxConduits::new(mask_from_res(changed.seq_num_res)),
+            ),
+            at(7447),
+        ));
+        let mut events = |_: IterationEvent<'_, '_>| {};
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 0, 2, &mut events).is_none());
+        assert!(!dispatcher.is_running(), "the read ended the session");
+        assert_eq!(wire.closes, 0, "CONTROL: the read holds no link");
+        assert_eq!(
+            step_at(&mut dispatcher, &mut wire, &mut step, 0, 2, &mut events),
+            Some(MulticastOutcome::Stopped)
+        );
+        assert_eq!(wire.closes, 1, "the step released the link");
+        assert_eq!(
+            step_at(&mut dispatcher, &mut wire, &mut step, 0, 2, &mut events),
+            Some(MulticastOutcome::Stopped)
+        );
+        assert_eq!(wire.closes, 1, "once");
     }
 
     /// A step reads up to its bound of the datagrams the socket holds with its fixed part done once,
@@ -1939,46 +2011,60 @@ mod tests {
         assert_eq!(wire.inbound.len(), 1, "CONTROL: room for one, one read");
     }
 
-    /// A session that is stopped sends its Close and no beacon and reads nothing, and one stopped
-    /// again, or begun again, answers that it ended and sends nothing more. Turned red by a stop that
-    /// beacons or reads, or by one that sends a second Close (`GroupStep::over` unread).
+    /// A session that is stopped sends its Close where it tells its peers and nothing where it does
+    /// not, no beacon either way, and reads nothing; one stopped again, or begun again, answers
+    /// that it ended and sends nothing more. Turned red by a stop that beacons or reads, by one that
+    /// sends a second Close (`GroupStep::over` unread), or by one that sends a Close it was told
+    /// not to.
     #[test]
-    fn a_stop_sends_its_close_alone_once_and_reads_nothing() {
+    fn a_stop_sends_its_close_alone_once_where_it_tells_peers_and_reads_nothing() {
         let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut wire = Wire::default();
-        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
-            GroupStep::opened(&mut dispatcher, &mut wire, None);
-        wire.inbound
-            .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
-        let mut table = TableRef::of(&mut dispatcher);
-        let mut parts = StepParts {
-            table: &mut table,
-            link: &mut wire,
-            host: &mut Beacon,
-            chains: &mut NoChains,
-        };
-        let mut unread = crate::driver_loop::Unread;
-        for ask in ["the stop", "a stop of a session that ended"] {
-            assert_eq!(
-                step.stop(&mut parts, &(), Held::of(&mut unread).hold()),
-                MulticastOutcome::Stopped,
-                "{ask}"
+        for tells_peers in [false, true] {
+            let closes = usize::from(tells_peers);
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            wire.inbound
+                .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
+            let mut table = TableRef::of(&mut dispatcher);
+            let mut parts = StepParts {
+                table: &mut table,
+                link: &mut wire,
+                host: &mut Beacon,
+                chains: &mut NoChains,
+            };
+            let mut unread = crate::driver_loop::Unread;
+            for ask in ["the stop", "a stop of a session that ended"] {
+                assert_eq!(
+                    step.stop(&mut parts, &(), Held::of(&mut unread).hold(), tells_peers),
+                    MulticastOutcome::Stopped,
+                    "{ask}"
+                );
+                assert_eq!(
+                    parts.link.sent.len(),
+                    closes,
+                    "the Close where it tells peers, and no beacon: {ask}"
+                );
+            }
+            let begun = step.begin(&mine, 0, &mut parts, &(), Held::of(&mut unread).hold());
+            assert!(
+                matches!(begun, Err(MulticastOutcome::Stopped)),
+                "a step of a session that ended"
             );
-            assert_eq!(parts.link.sent.len(), 1, "the Close, and no beacon: {ask}");
+            assert_eq!(wire.inbound.len(), 1, "nothing read");
+            assert_eq!(wire.sent.len(), closes, "and nothing more sent");
+            if let Some(close) = wire.sent.first() {
+                assert!(close
+                    .first()
+                    .is_some_and(|header| header & 0x1f == crate::wire_const::T_MID_CLOSE));
+            }
         }
-        let begun = step.begin(&mine, 0, &mut parts, &(), Held::of(&mut unread).hold());
-        assert!(
-            matches!(begun, Err(MulticastOutcome::Stopped)),
-            "a step of a session that ended"
-        );
-        assert_eq!(wire.inbound.len(), 1, "nothing read");
-        assert_eq!(wire.sent.len(), 1, "and nothing more sent");
     }
 
     /// A step owes a JOIN of its own at the first step, a beacon's interval after the last, and at
     /// once after one is asked, and a member's JOIN read between two beacons, which brings the due
-    /// down to the member's lapse where the build judges each member by its own, owes none. The
+    /// down to the member's lapse, owes none. The
     /// CONTROL is the due the member's JOIN left, and the beacon each step that owed one sent.
     /// Turned red by a JOIN owed wherever the due came (`GroupStep::owes_sends`), by a member's
     /// lapse not brought to the due, or by a due left to be read anew for it (`GroupStep::settle`).
@@ -2007,12 +2093,7 @@ mod tests {
         wire.inbound.push_back((join, at(7447)));
         assert!(step_at(&mut dispatcher, &mut wire, &mut step, 100, 1, &mut quiet).is_none());
         assert_eq!(dispatcher.active_peers(), 1, "the member admitted");
-        let due_ms = crate::policy::LeaseExpiry::of_the_build(501, interval_ms);
-        assert_eq!(
-            step.held_due_ms(),
-            Some(due_ms),
-            "CONTROL: the member's lapse, or the beacon where the group judges together"
-        );
+        assert_eq!(step.held_due_ms(), Some(501), "CONTROL: the member's lapse");
         assert!(
             !step.owes_sends(100) && !step.owes_sends(501),
             "a member's JOIN and its lapse owe the session's own beacon nothing"
@@ -2169,16 +2250,25 @@ mod tests {
         );
 
         log.borrow_mut().clear();
+        let before = wire.sent.len();
         assert_eq!(
             run(&mut dispatcher, &mut wire, true),
             Some(MulticastOutcome::Stopped)
         );
         assert_eq!(*log.borrow(), ["flush", "sent"]);
+        let tells_peers = mine.tx_queue.tells_its_end;
+        assert_eq!(
+            wire.sent.len() - before,
+            usize::from(tells_peers),
+            "the Close where the session tells its peers"
+        );
         assert!(
-            wire.sent
-                .last()
-                .and_then(|close| close.first())
-                .is_some_and(|header| header & 0x1f == crate::wire_const::T_MID_CLOSE),
+            !tells_peers
+                || wire
+                    .sent
+                    .last()
+                    .and_then(|close| close.first())
+                    .is_some_and(|header| header & 0x1f == crate::wire_const::T_MID_CLOSE),
             "the Close left before the holder was told"
         );
     }
@@ -2259,18 +2349,24 @@ mod tests {
             (outcome, wire)
         }
 
+        let tells_peers = params([0xAA, 0xBB, 0xCC, 0xDD]).tx_queue.tells_its_end;
         let log = RefCell::new(Vec::new());
         let (outcome, wire) = stopped(&mut Keeps(&log));
         assert_eq!(outcome, Some(MulticastOutcome::Stopped));
-        assert_eq!(*log.borrow(), ["flush", "close", "sent"]);
+        let told: &[&str] = if tells_peers {
+            &["flush", "close", "sent"]
+        } else {
+            &["flush", "sent"]
+        };
+        assert_eq!(*log.borrow(), told);
         assert!(wire.sent.is_empty(), "nothing written onto the link");
 
         let (outcome, wire) = stopped(&mut Beacon);
         assert_eq!(outcome, Some(MulticastOutcome::Stopped));
         assert_eq!(
             wire.sent.len(),
-            1,
-            "CONTROL: the provided form writes the Close"
+            usize::from(tells_peers),
+            "CONTROL: the provided form writes the Close where the session tells its peers"
         );
     }
 
@@ -2642,17 +2738,21 @@ mod tests {
     #[cfg(feature = "transport-keepalive")]
     #[test]
     fn a_zenoh_group_keeps_no_tick() {
+        use crate::multicast_params::GroupJoinRule;
         let pico = params([0xAA, 0xBB, 0xCC, 0xDD]);
         assert_eq!(
             pico.keep_alive().map(|conf| conf.per_lease as usize),
             Some(pico.limits.pico_keepalives_per_lease()),
             "CONTROL: a pico group divides by the build's factor"
         );
-        let mine = MulticastParams {
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        let Some(mine) = MulticastParams {
             lease_ms: 3_000,
             join_interval_ms: 60_000,
-            join_rule: GroupJoinRule::Zenoh,
             ..pico
+        }
+        .under_rule(GroupJoinRule::Zenoh) else {
+            return;
         };
         assert_eq!(mine.keep_alive(), None);
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
@@ -2675,13 +2775,10 @@ mod tests {
             (1, 0),
             "the one JOIN"
         );
-        // Judged once a lease, the group's next judgment, its cap after the one made at 30 s, comes
-        // before the JOIN.
-        let due_ms = crate::policy::LeaseExpiry::of_the_build(mine.join_interval_ms, 35_000);
         assert_eq!(
             step.held_due_ms(),
-            Some(due_ms),
-            "the due is the next JOIN, or the judgment before it, and no tick's end"
+            Some(mine.join_interval_ms),
+            "the due is the next JOIN, and no tick's end"
         );
     }
 
@@ -2692,6 +2789,7 @@ mod tests {
     #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
     #[test]
     fn a_group_sends_as_many_keepalives_in_a_lease_as_its_endpoint_states() {
+        use crate::multicast_params::GroupJoinRule;
         let lease_ms = 3_000;
         let pico = u32::try_from(
             params([0xAA, 0xBB, 0xCC, 0xDD])
@@ -2705,11 +2803,13 @@ mod tests {
             (GroupJoinRule::Pico, None, pico),
             (GroupJoinRule::Zenoh, None, 0),
         ] {
-            let mine = MulticastParams {
+            let Some(mine) = MulticastParams {
                 lease_ms,
                 join_interval_ms: 60_000,
-                join_rule,
                 ..params([0xAA, 0xBB, 0xCC, 0xDD])
+            }
+            .under_rule(join_rule) else {
+                continue;
             };
             let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
             let mut wire = Wire::default();

@@ -1,0 +1,6 @@
+title = "a read's entries kept in its record in place"
+design = "docs/design/d7-one-body-helpers.md"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d7"
+measured = ["pico-api-coop-nostd=-1504", "pico-client-coop-nostd=-112"]

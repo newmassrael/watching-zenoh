@@ -28,6 +28,73 @@ called_while_held!(u32);
 #[cfg(feature = "alloc")]
 called_while_held!(FrameEnds);
 
+/// A walk's ender of a test: it picks the gets whose callback is `owner`'s, each one where it names
+/// none, and notes how each it marks stood.
+#[derive(Default)]
+struct Ender {
+    owner: Option<u32>,
+    marks: Vec<GetEnd>,
+}
+
+impl EndsGets<Calls> for Ender {
+    fn picks(&self, callback: &u32) -> bool {
+        self.owner.is_none_or(|owner| *callback == owner)
+    }
+
+    fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetEnd) {
+        self.marks.push(end);
+    }
+}
+
+impl EndsGets<Latched> for Ender {
+    fn picks(&self, _: &CClosure<u32>) -> bool {
+        true
+    }
+
+    fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetEnd) {
+        self.marks.push(end);
+    }
+}
+
+/// The gets of `owner` a walk finds, each with how it stands.
+fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetEnd)> {
+    let ender = Ender {
+        owner: Some(owner),
+        ..Ender::default()
+    };
+    let mut cursor = 0;
+    core::iter::from_fn(|| tables.next_to_end(GetsPicked::Each, &mut cursor, &ender)).collect()
+}
+
+/// The keys and payloads the standing get `get` holds back, in order, read where they lie.
+#[cfg(feature = "storage-profile")]
+fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
+    tables: &mut SessionTables<F, P>,
+    get: PendingGetHandle,
+) -> Vec<(std::string::String, Vec<u8>)> {
+    let Some(chain) = tables.kept_pending_get(get).map(|row| row.held) else {
+        return Vec::new();
+    };
+    let lend = tables.held_lend();
+    let mut held = Vec::new();
+    tables.held.lend(lend).each_of(&chain, |row| {
+        let reply = row.record();
+        held.push((reply.keyexpr.into(), reply.payload.to_vec()));
+    });
+    held
+}
+
+/// The keys of the whole replies `lent` lends, in the order they were held, read where they lie.
+#[cfg(feature = "storage-profile")]
+fn lent_keys<P: crate::bounded::Storage>(
+    lent: &crate::reply_hold::HeldLentChain<P>,
+) -> Vec<std::string::String> {
+    let mut keys = Vec::new();
+    // SAFETY: the tables these tests lend rows of stand and are not moved while they are read.
+    unsafe { lent.each(|row| keys.push(row.record().keyexpr.into())) };
+    keys
+}
+
 /// A C closure whose call is the number `n`, with no context and no drop.
 fn latched(n: u32) -> CClosure<u32> {
     // SAFETY: neither the call, a number, nor the absent drop reads the context.
@@ -753,7 +820,9 @@ fn the_first_entity_names_each_row_by_its_own_kinds_table() {
             "{:?}'s row is found by the name the walk gives it",
             row.table
         );
-        let undeclared = tables.undeclare_row(row).expect("each row is undeclared");
+        let undeclared = tables
+            .undeclare_entity(row)
+            .expect("each row is undeclared");
         walked.push((row, undeclared.taken.is_some()));
     }
     assert_eq!(
@@ -826,7 +895,7 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
     assert!(tables
         .undeclare_matching_listener(listener)
         .unwrap()
-        .row
+        .taken
         .is_none());
     assert!(matches!(
         tables.cancel_get(get.handle, |_| {}),
@@ -963,7 +1032,7 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
 /// a liveliness subscriber's names none, its retraction being its Interest's Final, whatever form
 /// its key was declared in, and its facts are handed all the same: its kind and its key. The
 /// CONTROL is the subscriber of the same form, whose retraction names its key. Turned red by
-/// `RetractedEntity::entity_kind` reading another kind, by `read_row` naming a key it says is
+/// `end_entity` reading another kind, by `end_entity` naming a key it says is
 /// not retracted by one, or by a retraction handed only where it names a key.
 #[test]
 fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
@@ -979,7 +1048,9 @@ fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
     let live = tables
         .declare_liveliness_subscriber("r/l", false, form, 2)
         .unwrap();
-    let sub = tables.undeclare_row(DeclaredRow::of(sub.handle)).unwrap();
+    let sub = tables
+        .undeclare_entity(DeclaredRow::of(sub.handle))
+        .unwrap();
     assert!(
         sub.retraction
             .as_ref()
@@ -987,7 +1058,9 @@ fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
             .is_some(),
         "CONTROL: a subscriber's retraction names its key"
     );
-    let live = tables.undeclare_row(DeclaredRow::of(live.handle)).unwrap();
+    let live = tables
+        .undeclare_entity(DeclaredRow::of(live.handle))
+        .unwrap();
     assert!(matches!(
         live.taken,
         Some(TakenRow::LivelinessSubscriber(2))
@@ -1152,7 +1225,7 @@ fn a_planned_key_reaches_its_rows_with_no_message_matched() {
 
 /// A row written after a key's plan was read is in its plan from the next message on, and a row
 /// undeclared is out of it. Turned red by a write or an undeclaration that leaves the count of
-/// moves as it stood (`write_listener`, `undeclare_row`).
+/// moves as it stood (`write_listener`, `end_entity`).
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_subscriber_declared_after_a_key_was_planned_hears_the_next_message() {
@@ -1247,7 +1320,7 @@ fn a_plan_names_every_link_and_a_message_reaches_the_rows_its_face_hears() {
 /// rows: a row declared and a row undeclared each reach the next message, and a message read where
 /// nothing moved compiles nothing; nor does one after the key gate is replaced, a plan holding
 /// nothing of the gate. Turned red by a move that leaves a plan read as current (the count of moves
-/// not moved by `write_listener` or `undeclare_listener`), or a plan compiled again with nothing
+/// not moved by `write_listener` or `end_entity`), or a plan compiled again with nothing
 /// moved (`KeyPlan::read` comparing no count).
 #[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
@@ -1797,7 +1870,7 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
 /// epoch their match cache is read under, in the one write that moves it: a
 /// subscriber declared is told written, one undeclared withdrawn, a key gate replaced gated, each
 /// with the epoch moved once; a queryable declared moves and tells nothing. Turned red by a row's
-/// write or going that leaves the door out (`write_listener`, `undeclare_listener`), or a gate
+/// write or going that leaves the door out (`write_listener`, `end_entity`), or a gate
 /// replaced past it (`set_key_gate`).
 #[test]
 fn each_move_of_the_rows_is_told_as_it_moves_their_epoch() {
@@ -1847,7 +1920,7 @@ fn a_filter_holds_its_entitys_writes_until_it_is_lifted() {
     let lifted = declare(&mut tables, "lifted");
     let held = declare(&mut tables, "held");
     let gone = declare(&mut tables, "gone");
-    assert!(tables.undeclare_write_filter_quietly(gone).is_some());
+    assert!(tables.undeclare_filter_alone(gone).is_some());
     assert!(tables.lift_write_filter(lifted));
     assert!(!tables.lift_write_filter(gone), "a row let go of");
     let holds = |filter| {
@@ -1956,7 +2029,7 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
     });
     assert_eq!(verdicts.holds_back(held), Some(true));
     assert_eq!(verdicts.holds_back(open), Some(false));
-    assert!(tables.undeclare_write_filter_quietly(held).is_some());
+    assert!(tables.undeclare_filter_alone(held).is_some());
     verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
     assert_eq!(
         verdicts.holds_back(held),
@@ -2016,7 +2089,7 @@ fn a_walk_clears_every_place_no_row_stands_at() {
         );
     }
     for gone in [first, gap, last] {
-        assert!(tables.undeclare_write_filter_quietly(gone).is_some());
+        assert!(tables.undeclare_filter_alone(gone).is_some());
     }
     held(&verdicts, &tables);
     assert_eq!(
@@ -2035,7 +2108,7 @@ fn a_walk_clears_every_place_no_row_stands_at() {
         Some(true),
         "the row that stands keeps its own word"
     );
-    assert!(tables.undeclare_write_filter_quietly(middle).is_some());
+    assert!(tables.undeclare_filter_alone(middle).is_some());
     verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
     assert_eq!(verdicts.holds_back(middle), None, "no row is left");
 }
@@ -2083,7 +2156,7 @@ fn a_walk_clears_the_places_it_wrote_across_the_words_of_its_set() {
         "CONTROL: a row stood at each place let go of"
     );
     for filter in &gone {
-        assert!(tables.undeclare_write_filter_quietly(*filter).is_some());
+        assert!(tables.undeclare_filter_alone(*filter).is_some());
     }
     held(&verdicts, &tables);
     for filter in &gone {
@@ -2103,7 +2176,7 @@ fn a_walk_clears_the_places_it_wrote_across_the_words_of_its_set() {
         );
     }
     for filter in &kept {
-        assert!(tables.undeclare_write_filter_quietly(*filter).is_some());
+        assert!(tables.undeclare_filter_alone(*filter).is_some());
     }
     verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
     assert!(
@@ -2139,7 +2212,7 @@ fn the_tables_one_call_walks_visit_what_their_lends_visit() {
     };
     let first = declare(&mut tables, "first");
     let second = declare(&mut tables, "second");
-    assert!(tables.undeclare_write_filter_quietly(first).is_some());
+    assert!(tables.undeclare_filter_alone(first).is_some());
     let walked: std::vec::Vec<_> = tables
         .kept_write_filter_rows()
         .map(|(handle, row)| (handle, row.key().len()))
@@ -2218,7 +2291,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
         };
         let mut row = first;
         for turn in 1..=2u32 {
-            assert!(tables.undeclare_write_filter_quietly(row).is_some());
+            assert!(tables.undeclare_filter_alone(row).is_some());
             row = tables
                 .declare_write_filter(Plane::Subscribers, "open", false)
                 .unwrap()
@@ -2335,7 +2408,7 @@ fn a_puts_way_is_read_off_its_filters_word() {
             "{brings:?}"
         );
     }
-    assert!(tables.undeclare_write_filter_quietly(bare).is_some());
+    assert!(tables.undeclare_filter_alone(bare).is_some());
     publish(&tables, false, false);
     assert_eq!(
         verdicts.way(bare, PutBrings::Options(Locality::Any)),
@@ -2424,11 +2497,11 @@ fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
     moved(&tables, "a subscriber undeclared", 1);
     assert!(tables.undeclare_queryable(queryable.handle).is_some());
     moved(&tables, "a queryable undeclared", 1);
-    assert!(tables.undeclare_write_filter_quietly(filter).is_some());
+    assert!(tables.undeclare_filter_alone(filter).is_some());
     moved(&tables, "a write filter undeclared", 1);
     filters.moved();
     assert!(tables.undeclare_subscriber(subscriber.handle).is_none());
-    assert!(tables.undeclare_write_filter_quietly(filter).is_none());
+    assert!(tables.undeclare_filter_alone(filter).is_none());
     moved(&tables, "a row already gone moves nothing", 0);
     assert_eq!(
         tables.filter_moves(),
@@ -2636,7 +2709,7 @@ fn each_filter_opens_an_interest_of_its_own_its_listeners_read() {
     );
     assert_eq!(gone.len(), 1);
     assert_eq!(gone[0].0, listener);
-    assert!(matches!(&gone[0].1, Some(row) if *row.callback() == 9));
+    assert_eq!(gone[0].1, Some(9));
     assert!(tables.matching_listeners().get(listener).is_none());
     assert_eq!(
         tables
@@ -3642,30 +3715,33 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     };
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
-    let mut found = Vec::new();
-    let mut cursor = 0;
-    while let Some((handle, _)) = tables.next_get(&mut cursor, &|callback| *callback == 7) {
-        found.push(handle);
-    }
-    assert_eq!(found.len(), 2, "each once");
-    assert!(found.contains(&first));
-    assert!(found.contains(&last), "the ended get too");
-    assert!(!found.contains(&other));
+    assert_eq!(
+        gets_of(&tables, 7),
+        [(first, GetEnd::Standing), (last, GetEnd::Answered)],
+        "each once, the ended get too, and not the other asker's"
+    );
+    assert_eq!(gets_of(&tables, 8), [(other, GetEnd::Standing)]);
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 7),
-        Some((last, GetEnd::Answered)),
+        gets_of(&tables, 7),
+        [(last, GetEnd::Answered)],
         "a retired get is not found again"
     );
+    assert!(tables.holds_a_get());
+    for get in [other, last] {
+        assert!(tables.cancel_get(get, |_| {}).is_some());
+    }
+    assert!(!tables.holds_a_get(), "the last get left");
 }
 
-/// A walk that retires the gets its pick names retires each once, marking each before it leaves,
-/// standing or ended, and ends; a get a call of which runs is retired to leave after the call, not
-/// refused, and the walk does not read it again. Turned red by a walk that reads a get twice (a
-/// cursor not moved past a get it retired), by a get left unmarked, or by a retirement refused
-/// while a call runs.
+/// Takes of the gets a pick names take each once, marking each before it leaves, standing or
+/// ended, its row handed back by value where no call runs, each saying whether another follows;
+/// a get a call of which runs is retired to leave after the call, not refused, and is not taken
+/// again. Turned red by a take that reads a get twice (a cursor not moved past a get it took), by
+/// a get left unmarked, by a `more` that says another follows the last or none follows the first,
+/// or by a retirement refused while a call runs.
 #[test]
-fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
+fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     let mut tables = of_build::<Calls>();
     let mut begin = |callback| {
         tables
@@ -3685,24 +3761,62 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     let claim = tables.take_ended_gets().expect("a get ended");
-    let marked = core::cell::Cell::new(0u32);
+    let mut ender = Ender {
+        owner: Some(7),
+        ..Ender::default()
+    };
     let mut retired = Vec::new();
     let mut cursor = 0;
-    while let Some((handle, removal)) = tables.retire_next_get_of(
+    while let Some(get) = tables.take_get(
+        GetsPicked::Each,
         &mut cursor,
-        |callback| *callback == 7,
-        |_| marked.set(marked.get().saturating_add(1)),
+        crate::policy::HeldRepliesAtDeadline::Deliver,
+        &mut ender,
     ) {
-        assert!(matches!(removal, Removal::Taken(_)), "no call runs");
-        retired.push(handle);
+        assert!(matches!(get.removal, Removal::Taken(_)), "no call runs");
+        assert!(get.timeout.is_none(), "a pick's take hands no timeout");
+        assert!(get.call.is_none(), "and begins no call");
+        #[cfg(feature = "storage-profile")]
+        assert!(get.held.is_empty(), "nor lends what it held");
+        retired.push((get.handle, get.more));
     }
-    assert_eq!(retired, [first, last], "each once, the ended get too");
-    assert_eq!(marked.get(), 2, "each marked before it left");
+    assert_eq!(
+        retired,
+        [(first, true), (last, false)],
+        "each once, the ended get too, the last saying none follows"
+    );
+    assert_eq!(
+        ender.marks,
+        [GetEnd::Standing, GetEnd::Answered],
+        "each marked before it left, with how it stood"
+    );
     assert_eq!(claimed(&tables, claim), [], "the ended get is retired");
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 8),
-        Some((other, GetEnd::Standing)),
+        gets_of(&tables, 8),
+        [(other, GetEnd::Standing)],
         "CONTROL: another asker's get stands"
+    );
+    let mut cursor = 0;
+    let one = tables
+        .take_get(
+            GetsPicked::One(other),
+            &mut cursor,
+            crate::policy::HeldRepliesAtDeadline::Deliver,
+            &mut Ender::default(),
+        )
+        .expect("a cancel of one get takes it with no walk");
+    assert_eq!(one.handle, other);
+    assert!(!one.more, "and finds no other");
+    assert!(
+        tables
+            .take_get(
+                GetsPicked::One(other),
+                &mut cursor,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+                &mut Ender::default()
+            )
+            .is_none(),
+        "nor takes it again"
     );
 
     let mut held = latched_tables();
@@ -3719,15 +3833,18 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
         )
         .unwrap();
     let call = held.begin_reply(get.handle).unwrap();
-    let mut cursor = 0;
-    let (handle, removal) = held
-        .retire_next_get_of(&mut cursor, |_| true, |_| {})
+    let retired = held
+        .take_get(
+            GetsPicked::Each,
+            &mut 0,
+            crate::policy::HeldRepliesAtDeadline::Deliver,
+            &mut Ender::default(),
+        )
         .expect("a get a call of which runs is retired, not refused");
-    assert_eq!(handle, get.handle);
-    assert!(matches!(removal, Removal::AfterCalls));
-    assert!(held
-        .retire_next_get_of(&mut cursor, |_| true, |_| {})
-        .is_none());
+    assert_eq!(retired.handle, get.handle);
+    assert!(matches!(retired.removal, Removal::AfterCalls));
+    assert!(retired.call.is_none(), "a pick's take begins no call");
+    assert!(!retired.more, "no other get stands");
     assert!(ended(call), "the last call of a retired get");
     assert!(held.release_get(get.handle).is_some());
 }
@@ -3780,13 +3897,13 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
         "the stale handle reaches no later get"
     );
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 9),
-        Some((later, GetEnd::Standing)),
+        gets_of(&tables, 9),
+        [(later, GetEnd::Standing)],
         "the later get stands"
     );
     assert_eq!(
-        tables.next_get(&mut 0, &|callback| *callback == 8),
-        Some((other, GetEnd::Standing)),
+        gets_of(&tables, 8),
+        [(other, GetEnd::Standing)],
         "CONTROL: the other get stands"
     );
 }
@@ -3856,21 +3973,15 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         ),
         ReplyAdmitted::Held
     ));
-    let lent = tables
-        .lend_held(first.handle)
-        .expect("the first get holds a reply");
-    // SAFETY: the row is lent out of the tables, which nothing changes while it is read.
-    let taken = unsafe { lent.reply() }.record();
     assert_eq!(
-        (taken.keyexpr, taken.payload),
-        ("a", crate::byte_run::RunRef::from(b"two"))
+        held_by(&mut tables, first.handle),
+        [(std::string::String::from("a"), b"two".to_vec())],
+        "the first get holds the later of its tied replies alone"
     );
-    assert!(tables.lend_held(first.handle).is_none());
+    assert_eq!(tables.held.len(), 2, "CONTROL: each get holds a row");
     assert!(tables.cancel_get(second.handle, |_| {}).is_some());
-    assert!(
-        tables.lend_held(second.handle).is_none(),
-        "what a retired get held went with it"
-    );
+    assert_eq!(tables.held.len(), 1, "what a retired get held went with it");
+    assert_eq!(held_by(&mut tables, first.handle).len(), 1, "and no other");
 }
 
 /// A get retired with replies still held hands back every row it held, in one step at its
@@ -3931,25 +4042,130 @@ fn a_retired_get_hands_back_every_row_it_held() {
         (keys.len(), 0),
         "the later get's keys are held in the rows handed back, none refused"
     );
-    let mut taken = 0;
-    while let Some(lent) = tables.lend_held(second) {
-        // SAFETY: the row is lent out of the tables, which nothing changes while it is read.
-        assert_eq!(unsafe { lent.reply() }.record().payload, b"2");
-        tables.give_held_back(lent);
-        taken += 1;
-    }
-    assert_eq!(taken, keys.len());
+    let held = held_by(&mut tables, second);
+    assert_eq!(held.len(), keys.len());
+    assert!(held.iter().all(|(_, payload)| payload == b"2"));
 }
 
-/// A reply lent out for a get's call stays its walk's until that walk gives it back, though another
-/// walk of the same get lends its next reply, and the get is retired, meanwhile, with a call of it
-/// running or none: a later get's replies fill other rows. The CONTROL is the rows held before the
-/// lends. Turned red by a lend or a retirement that frees a row lent out
-/// (`SessionTables::lend_held`, `SessionTables::retire_marked`), or by a give back that keeps it
-/// (`SessionTables::give_held_back`).
+/// A take of a claim hands each ended get back by value where no call of it runs, with what it
+/// held lent whole and, for a get told by reply, its deadline's reply, each get marked once with
+/// how it stood, the first saying another follows and the last none. The CONTROL is the rows the
+/// get holds before the take. Turned red by a take that retires a get before it lent what it held
+/// (`GetEnd::hands_held` unread in `SessionTables::take_get`), one that hands a timeout to a get
+/// told silently, a lent row freed before it is given back, or a give back that keeps it.
 #[cfg(feature = "storage-profile")]
 #[test]
-fn a_lent_reply_stays_lent_past_its_gets_retirement_until_it_is_given_back() {
+fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    fn held(tables: &mut LatchedTables) -> usize {
+        let lend = tables.held_lend();
+        tables.held.lend(lend).len()
+    }
+    let mut tables = latched_tables();
+    let mut begin = |told, n| {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::Latest,
+                    deadline: 10,
+                    told,
+                },
+                latched(n),
+            )
+            .unwrap()
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+        get
+    };
+    let replied = begin(DeadlineTold::Reply, 1);
+    let silent = begin(DeadlineTold::Silent, 2);
+    for key in ["k/0", "k/1"] {
+        let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
+        assert!(matches!(
+            tables.admit_reply(
+                replied,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                &reply
+            ),
+            ReplyAdmitted::Held
+        ));
+    }
+    assert_eq!(held(&mut tables), 2, "CONTROL: a row a key held");
+    assert!(tables.time_out_get(replied));
+    assert!(tables.time_out_get(silent));
+    let claim = tables.take_ended_gets().expect("both gets ended");
+    let mut ender = Ender::default();
+    let mut cursor = 0;
+    let mut taken = Vec::new();
+    while let Some(get) = tables.take_get(
+        GetsPicked::Claim(claim),
+        &mut cursor,
+        crate::policy::HeldRepliesAtDeadline::Deliver,
+        &mut ender,
+    ) {
+        assert!(
+            matches!(get.removal, Removal::Taken(_)),
+            "no call of it runs, so its row is in hand"
+        );
+        assert!(get.call.is_none(), "and no call is begun");
+        if get.handle == replied {
+            assert_eq!(
+                held(&mut tables),
+                2,
+                "the rows lent are not free until they are given back"
+            );
+        }
+        let keys = lent_keys(&get.held);
+        let timeout = get.timeout.map(|reply| reply.payload == b"Timeout");
+        taken.push((get.handle, get.end, get.told, keys, timeout, get.more));
+        tables.give_held_back(get.held);
+    }
+    assert_eq!(
+        taken,
+        [
+            (
+                replied,
+                GetEnd::TimedOut,
+                DeadlineTold::Reply,
+                std::vec![
+                    std::string::String::from("k/0"),
+                    std::string::String::from("k/1")
+                ],
+                Some(true),
+                true
+            ),
+            (
+                silent,
+                GetEnd::TimedOut,
+                DeadlineTold::Silent,
+                Vec::new(),
+                None,
+                false
+            ),
+        ],
+        "what the get held in order, then the timeout of the get told by reply alone"
+    );
+    assert_eq!(
+        ender.marks,
+        [GetEnd::TimedOut, GetEnd::TimedOut],
+        "each marked once"
+    );
+    assert_eq!(held(&mut tables), 0, "every row the gets held is free");
+}
+
+/// A get of a claim a call of which runs as it is taken is retired to leave after its calls, what
+/// it held lent whole and its timeout handed through a call of its own begun before the
+/// retirement, so its row stays where it lies until that call ends; the lent rows stay out of
+/// every chain past the get's let go, and a later get's replies fill other rows until they are
+/// given back. The CONTROL is the rows held before the take. Turned red by a take that begins no
+/// call where one runs (`SessionTables::take_get`), by a retirement that frees a lent row
+/// (`SessionTables::retire_marked`), or by a give back that keeps it.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     fn held(tables: &mut LatchedTables) -> usize {
         let lend = tables.held_lend();
@@ -3982,50 +4198,51 @@ fn a_lent_reply_stays_lent_past_its_gets_retirement_until_it_is_given_back() {
     let mut tables = latched_tables();
     let get = begin(&mut tables, 1);
     assert_eq!(held(&mut tables), 2, "CONTROL: a row a key held");
-    let first = tables.lend_held(get).expect("the get holds a reply");
-    let call = tables
+    assert!(tables.time_out_get(get));
+    let claim = tables.take_ended_gets().expect("the get ended");
+    let running = tables
         .begin_reply(get)
         .expect("a call begun on the get's row");
-    let second = tables
-        .lend_held(get)
-        .expect("another walk lends the get's next reply");
-    assert!(matches!(
-        tables.cancel_get(get, |_| {}),
-        Some(Removal::AfterCalls)
-    ));
+    let taken = tables
+        .take_get(
+            GetsPicked::Claim(claim),
+            &mut 0,
+            crate::policy::HeldRepliesAtDeadline::Deliver,
+            &mut Ender::default(),
+        )
+        .expect("the claim's get");
     assert!(
-        ended::<CClosure<u32>, _>(call),
-        "the last call of a retired get"
+        matches!(taken.removal, Removal::AfterCalls),
+        "a call runs, so the get leaves after its calls"
     );
+    assert!(taken.timeout.is_some(), "a get told by reply");
+    assert!(!taken.more, "the claim's one get");
+    assert_eq!(lent_keys(&taken.held), ["k/0", "k/1"]);
+    let own = taken
+        .call
+        .expect("what it held is handed through a call of its own");
+    assert!(!ended(running), "the take's own call still runs");
+    assert!(ended(own), "the last call of the retired get");
     assert!(tables.release_get(get).is_some());
     assert_eq!(held(&mut tables), 2, "the rows lent out are not free");
     let other = begin(&mut tables, 2);
-    // SAFETY: the rows lie apart from the tables, which stand, and are lent out.
-    let keys = unsafe {
-        (
-            first.reply().record().keyexpr,
-            second.reply().record().keyexpr,
-        )
-    };
-    assert_eq!(keys, ("k/0", "k/1"), "no later reply fills a lent row");
-    tables.give_held_back(first);
-    tables.give_held_back(second);
+    assert_eq!(
+        held(&mut tables),
+        4,
+        "a later get's replies fill other rows"
+    );
+    assert_eq!(
+        lent_keys(&taken.held),
+        ["k/0", "k/1"],
+        "no later reply fills a lent row"
+    );
+    tables.give_held_back(taken.held);
     assert_eq!(
         held(&mut tables),
         2,
         "given back, the other get's rows stand"
     );
-    let lent = tables
-        .lend_held(other)
-        .expect("the other get holds a reply");
-    assert!(tables.cancel_get(other, |_| {}).is_some());
-    assert_eq!(
-        held(&mut tables),
-        1,
-        "retired with no call, its lent row is not free"
-    );
-    tables.give_held_back(lent);
-    assert_eq!(held(&mut tables), 0, "given back, it is");
+    assert_eq!(held_by(&mut tables, other).len(), 2);
 }
 
 /// What a get ended hands of what it held is `held-replies-at-deadline`'s for a get its deadline
@@ -4076,27 +4293,26 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         assert_eq!(held(&mut tables), 1, "CONTROL: the get holds its reply");
         assert!(tables.time_out_get(get));
         let claim = tables.take_ended_gets().expect("the get ended");
-        let (ended, end) = tables.next_claimed(&mut 0, claim).expect("the get ended");
-        assert_eq!((ended, end), (get, GetEnd::TimedOut));
-        let mut taken = 0;
-        while end.hands_held(at_deadline) {
-            let Some(lent) = tables.lend_held(get) else {
-                break;
-            };
-            // SAFETY: the row is lent out of the tables, which nothing changes while it is read.
-            assert_eq!(unsafe { lent.reply() }.record().payload, b"1");
-            tables.give_held_back(lent);
-            taken += 1;
-        }
+        let taken = tables
+            .take_get(
+                GetsPicked::Claim(claim),
+                &mut 0,
+                at_deadline,
+                &mut Ender::default(),
+            )
+            .expect("the get ended");
+        assert_eq!((taken.handle, taken.end), (get, GetEnd::TimedOut));
         assert_eq!(
-            taken, handed,
+            lent_keys(&taken.held).len(),
+            handed,
             "{at_deadline:?}: what is handed before the timeout"
         );
         assert!(
-            tables.timeout_reply_of(get).is_some(),
+            taken.timeout.is_some(),
             "{at_deadline:?}: the timeout is owed under either value"
         );
-        assert!(tables.cancel_get(get, |_| {}).is_some());
+        assert!(matches!(taken.removal, Removal::Taken(_)));
+        tables.give_held_back(taken.held);
         assert_eq!(
             held(&mut tables),
             0,
@@ -4199,8 +4415,9 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         ),
         "an ended get takes no reply"
     );
-    assert!(
-        tables.lend_held(latest.handle).is_some(),
+    assert_eq!(
+        held_by(&mut tables, latest.handle).len(),
+        1,
         "what it held stays for its end"
     );
     let call = tables
@@ -4737,11 +4954,11 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 
 /// The session's own tokens are rows of the one table of entities, of a kind of their own: each
 /// held to its own bound there, reached by no sample's walk and no peer token's fan, read back as
-/// a token through a word of any of the table's names, and undeclared through such a word as a
-/// token, its retraction read off its row. The CONTROL is the subscriber on the same key, which a
+/// a token by its own name and by no other of the table's names, and undeclared by that name alone,
+/// its retraction read off its row. The CONTROL is the subscriber on the same key, which a
 /// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
 /// `subscriber_kind_room` counting another kind's rows for a token, by a walk of the samples or
-/// of a peer's tokens that does not pass a token's row by, or by `undeclare_row` handing a token
+/// of a peer's tokens that does not pass a token's row by, or by `end_entity` handing a token
 /// back as another kind.
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
@@ -4801,9 +5018,13 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
         None,
         "named as a subscriber, no subscriber"
     );
+    assert!(
+        tables.undeclare_entity(word).is_none(),
+        "undeclared as a subscriber, no subscriber"
+    );
     let undeclared = tables
-        .undeclare_row(word)
-        .expect("a walk of the table's slots undeclares a token");
+        .undeclare_entity(DeclaredRow::of(token.handle))
+        .expect("the token's own name undeclares it");
     assert!(matches!(undeclared.taken, Some(TakenRow::Token)));
     assert_eq!(undeclared.id, token.id);
     assert!(!tables.tokens().holds_slot(token.handle));
@@ -4830,7 +5051,7 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
     let (a, b) = (DeclaredRow::of(first), DeclaredRow::of(second));
     assert_eq!(
         KEY_LOAN_WORDS, 6,
-        "the loan's four words and the engine's two: the rest is the row's own"
+        "a key's six words: the loan's four, the declaration's cover and its row"
     );
     assert!(tables.entity_of(a).is_some(), "CONTROL: the row stands");
     let at = tables
@@ -4857,12 +5078,6 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
         "the words' address names their row"
     );
     assert_eq!(
-        tables.key_of_loan(at),
-        tables.entity_key(a),
-        "the words' address lends their row's key"
-    );
-    assert!(tables.key_of_loan(at).is_some(), "CONTROL: a key is lent");
-    assert_eq!(
         tables.entity_of_key_loan(tables.entity_key_loan(b).expect("the second row's words")),
         Some(b),
         "each row by its own words"
@@ -4886,7 +5101,6 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
         None,
         "words of a row undeclared name nothing"
     );
-    assert_eq!(tables.key_of_loan(at), None, "and lend no key");
     let again = tables
         .declare_subscriber("k/c", Locality::Any, KeyForm::default(), 3)
         .expect("the freed slot takes it")
@@ -4963,7 +5177,7 @@ fn history_caches_take_the_rows_kept_for_them_and_then_a_common_one() {
         Err(RegisterError::TableFull),
         "past the kept rows a cache takes a common row, which the application's holds"
     );
-    assert!(tables.undeclare_row(app).is_some());
+    assert!(tables.undeclare_entity(app).is_some());
     declare_queryable_as(&mut tables, "h/c3", true, 5).expect("the common row, now free");
     assert_eq!(tables.history_queryables().declared, 3);
     assert_eq!(
@@ -5034,12 +5248,12 @@ fn a_share_is_stated_within_the_kept_rows() {
 /// The session's own queryables are rows of the one table of entities, of a kind of their own:
 /// held to their own bound there, reached by no sample's walk and no peer token's fan, asked
 /// through the queryables' view alone, their completeness kept on the row, read back as a
-/// queryable through a word of any of the table's names, and undeclared through such a word as a
-/// queryable. The CONTROL is the subscriber on the same key, which a sample reaches and a query
+/// queryable by its own name and by no other of the table's names, and undeclared by that name
+/// alone. The CONTROL is the subscriber on the same key, which a sample reaches and a query
 /// does not. Turned red by `declare_queryable` writing a row of another kind or none, by
 /// `subscriber_kind_room` counting another kind's rows for a queryable, by a walk of the
 /// samples or of the queryables that does not pass a row of the other kind by, by a row that drops
-/// its completeness, or by `undeclare_row` handing a queryable back as another kind.
+/// its completeness, or by `end_entity` handing a queryable back as another kind.
 #[test]
 fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
@@ -5133,9 +5347,13 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
         None,
         "named as a subscriber, no subscriber"
     );
+    assert!(
+        tables.undeclare_entity(word).is_none(),
+        "undeclared as a subscriber, no subscriber"
+    );
     let undeclared = tables
-        .undeclare_row(word)
-        .expect("a walk of the table's slots undeclares a queryable");
+        .undeclare_entity(DeclaredRow::of(qbl.handle))
+        .expect("the queryable's own name undeclares it");
     assert!(matches!(undeclared.taken, Some(TakenRow::Queryable(2))));
     assert_eq!(undeclared.id, qbl.id);
     assert!(!tables.queryables().holds_slot(qbl.handle));
@@ -5380,7 +5598,7 @@ fn an_undeclared_write_filter_gives_its_key_back_where_its_rows_lay() {
         .undeclare_write_filter(filter.handle, |_, _| unreachable!("no listener on it"))
         .unwrap();
     assert_eq!(gone.interest_final, filter.interest.map(|opened| opened.id));
-    assert_eq!(gone.held, None);
+    assert_eq!(gone.keyexpr, None);
     assert_eq!(
         space.counts().used,
         before,
@@ -5835,7 +6053,7 @@ fn a_retraction_names_what_its_declaration_stated() {
 ///
 /// Holding no declaration for a named retraction (`Declaring::declare` without `hold(named)`)
 /// reds the first `undeclare_keyexpr` (the program's release retracts it); releasing none in
-/// `undeclare_slot` reds `named`.
+/// `end_entity` reds `named`.
 #[test]
 fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     let mut tables = of_build::<Calls>();
@@ -5872,7 +6090,7 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
 ///
 /// # Control
 ///
-/// A declaration another row holds still stands after it. An `undeclare_entity` that skips the
+/// A declaration another row holds still stands after it. An `undeclare` that skips the
 /// kind check reds the refusal.
 #[test]
 fn an_entitys_undeclaration_hands_back_each_declaration_it_held_last() {
@@ -5904,19 +6122,19 @@ fn an_entitys_undeclaration_hands_back_each_declaration_it_held_last() {
         row: DeclaredRow::of(sub.handle).row,
     };
     assert!(
-        tables.undeclare_entity(as_queryable).is_none(),
+        tables.undeclare(as_queryable, true).is_none(),
         "a subscriber's row named as a queryable's"
     );
     assert!(tables.subscriber(sub.handle).is_some(), "it still stands");
 
-    let undeclared = tables
-        .undeclare_entity(DeclaredRow::of(sub.handle))
-        .unwrap();
+    let Some(Undone::Gone(undeclared)) = tables.undeclare(DeclaredRow::of(sub.handle), true) else {
+        panic!("the subscriber goes");
+    };
     assert_eq!(undeclared.id, sub.id);
     assert_eq!(undeclared.links, RowLinks::ANY);
     let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links));
-    assert_eq!(told(undeclared.keyexpr), Some((prefix.id, RowLinks::ANY)));
-    assert_eq!(told(undeclared.named), Some((own.id, RowLinks::ANY)));
+    assert_eq!(told(undeclared.keys[0]), Some((prefix.id, RowLinks::ANY)));
+    assert_eq!(told(undeclared.keys[1]), Some((own.id, RowLinks::ANY)));
     assert!(tables.keyexpr_by_id(other.id).is_some());
 }
 
@@ -5926,7 +6144,7 @@ fn an_entitys_undeclaration_hands_back_each_declaration_it_held_last() {
 ///
 /// # Control
 ///
-/// Releasing only the declaration the key is named by in `undeclare_slot` reds `named`; an
+/// Releasing only the declaration the key is named by in `end_entity` reds `named`; an
 /// `into_parts` of the liveliness subscriber's row that kept its callback reds `taken`.
 #[test]
 fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
@@ -5973,7 +6191,7 @@ fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
 ///
 /// # Control
 ///
-/// Reading the retraction after `undeclare_slot` let the row's holds go names the key
+/// Reading the retraction after `end_entity` let the row's holds go names the key
 /// whole; handing the retraction no key of the row that left names nothing.
 #[test]
 fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
@@ -6060,8 +6278,8 @@ fn a_subscriber_undeclared_while_its_callback_runs_names_its_retraction_past_the
 ///
 /// # Control
 ///
-/// Reading the retraction after `undeclare_slot` let the row's holds go names the key
-/// whole; handing the retraction no key of the row that left (`undeclare_retracted`) names
+/// Reading the retraction after `end_entity` let the row's holds go names the key
+/// whole; handing the retraction no key of the row that left (`end_entity`) names
 /// nothing.
 #[test]
 fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
@@ -6114,7 +6332,7 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
 /// # Control
 ///
 /// Taking no hold of the key of a row a call keeps (`kept` always `None` in
-/// `undeclare_retracted`) leaves the retraction nothing to name.
+/// `end_entity`) leaves the retraction nothing to name.
 #[test]
 fn a_queryable_undeclared_while_its_callback_runs_names_its_retraction_past_the_row() {
     let mut tables = latched_tables();
@@ -6148,9 +6366,9 @@ fn a_queryable_undeclared_while_its_callback_runs_names_its_retraction_past_the_
 ///
 /// # Control
 ///
-/// Reading the retraction after `undeclare_slot` let the row's holds go names the key
+/// Reading the retraction after `end_entity` let the row's holds go names the key
 /// whole, the declaration gone; handing the retraction no key of the row that left
-/// (`undeclare_retracted`) names nothing.
+/// (`end_entity`) names nothing.
 #[test]
 fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
     let mut tables = of_build::<Calls>();
@@ -6193,8 +6411,8 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
 
 /// The facts of an entity retracted by its id alone are handed by value past its row: its kind,
 /// the origin it was declared with, its key whole, and the declaration its key was named by while
-/// the row stood, though that declaration went with the row. Turned red by `read_row` reading
-/// the alias after the row's holds were let go (`0`), by `read_row` keeping the declaration
+/// the row stood, though that declaration went with the row. Turned red by `end_entity` reading
+/// the alias after the row's holds were let go (`0`), by `end_entity` keeping the declaration
 /// without the length of the rest past it, by a retraction handed only where it names
 /// a key, or by `Retracting` reading the origin or kind of another row.
 #[test]
@@ -6263,7 +6481,7 @@ fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
 
 /// A queryable retracted by its id alone, undeclared while a call of its callback runs, hands its
 /// facts with its key held once more: the row stays in its slot until the call ends, and the key
-/// reads after the row went. Turned red by `read_row` keeping the key of a row a call keeps only
+/// reads after the row went. Turned red by `end_entity` keeping the key of a row a call keeps only
 /// where its retraction names it.
 #[test]
 fn a_queryable_retracted_by_its_id_while_its_callback_runs_hands_its_key_past_the_row() {
@@ -8259,10 +8477,10 @@ fn a_filters_key_goes_on_the_wire_by_the_declaration_its_row_holds() {
 }
 
 /// A write filter's row holds the declaration its entity's key is named by from its declaration to
-/// its undeclaration, which hands the row's hold to the caller, whose giving it back retracts the
-/// declaration when the row held it last; a count with no room refuses the filter, keeping nothing
-/// and opening no Interest. Turned red by a row that takes no hold, an undeclaration that hands
-/// none over or lets it go itself, or a filter kept past a full count.
+/// its undeclaration, which lets the row's hold go and answers the declaration gone when the row
+/// held it last; a count with no room refuses the filter, keeping nothing and opening no Interest.
+/// Turned red by a row that takes no hold, an undeclaration that keeps it (`end_filter` answering
+/// no hold), or a filter kept past a full count.
 #[test]
 fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
     let mut tables = of_build::<Calls>();
@@ -8296,17 +8514,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
         .undeclare_write_filter(filter.handle, |_, _| {})
         .unwrap();
     assert_eq!(
-        unwatched.held,
-        Some(declared.handle),
-        "the row's hold goes to the caller"
-    );
-    assert_eq!(
-        holds(&tables),
-        Some(1),
-        "kept until the caller gives it back"
-    );
-    assert_eq!(
-        tables.undeclare_keyexpr(declared.handle),
+        unwatched.keyexpr.map(|gone| gone.id),
         Some(declared.id),
         "the row's was the last hold"
     );
@@ -8369,9 +8577,8 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
     let unwatched = tables
         .undeclare_write_filter(filter.handle, |_, _| {})
         .unwrap();
-    assert_eq!(unwatched.held, Some(own.handle), "the row's hold goes out");
     assert_eq!(
-        tables.undeclare_keyexpr(own.handle),
+        unwatched.keyexpr.map(|gone| gone.id),
         Some(own.id),
         "the row's hold was the last"
     );
@@ -8389,9 +8596,7 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
         )
         .expect("the handed hold is counted already");
     assert_eq!(holds(&tables, full.handle), Some(KeyexprHolds::MAX));
-    assert!(tables
-        .undeclare_write_filter_quietly(filter.handle)
-        .is_some());
+    assert!(tables.undeclare_filter_alone(filter.handle).is_some());
 
     // Refused for want of room: the caller keeps the hold it handed.
     let kept = tables.declare_keyexpr("demo/kept").unwrap();
@@ -8465,7 +8670,7 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
         Some(asked),
         "its own filter and Interest end with it"
     );
-    assert!(first.row.is_some());
+    assert!(first.taken.is_some());
     assert!(tables.write_filters().get(own).is_none());
     assert_eq!(held_interests(&tables), 1, "the entity's filter's stands");
     assert_eq!(
@@ -10181,7 +10386,7 @@ fn pin_told<const N: usize>(
 /// the tables reaches, in its order, for a peer's message and for the session's own; an
 /// undeclared subscriber is withdrawn and reached no more, and an undeclared queryable withdraws
 /// nothing. Turned red by a row's write that tells nothing (`write_listener`), by an undeclaration
-/// that withdraws nothing (`undeclare_listener`), or by `publish_rows_to` telling no row declared
+/// that withdraws nothing (`end_entity`), or by `publish_rows_to` telling no row declared
 /// before it.
 // Its rows' patterns read `*` and `**` as wildcards, which a build without them matches as text.
 #[cfg(all(
@@ -11132,8 +11337,9 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
 
 /// The gets of `claim` as a hand-out walks them.
 fn claimed(tables: &Tables, claim: EndedGets) -> Vec<(PendingGetHandle, GetEnd)> {
-    let mut cursor = 0;
-    core::iter::from_fn(|| tables.next_claimed(&mut cursor, claim)).collect()
+    let (mut cursor, ender) = (0, Ender::default());
+    core::iter::from_fn(|| tables.next_to_end(GetsPicked::Claim(claim), &mut cursor, &ender))
+        .collect()
 }
 
 /// A hold takes the gets that ended under it and no other: a claim names each of its gets once, the
@@ -11182,8 +11388,8 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     assert!(tables.cancel_get(gets[3], |_| {}).is_some());
     assert_eq!(claimed(&tables, second), []);
     assert_eq!(
-        tables.next_get(&mut 0, &|_| true),
-        Some((gets[1], GetEnd::Standing)),
+        gets_of(&tables, 1),
+        [(gets[1], GetEnd::Standing)],
         "CONTROL: the get that stood stands"
     );
 }
@@ -11227,57 +11433,15 @@ fn facts_of(
         .map(|(id, (prefix, named))| (id, prefix.map(Handle::to_bits), named.is_some()))
 }
 
-/// A walk of the subscribers' one table by its slots names each row as a subscriber's, and each is
-/// undeclared as the kind its callback is: the liveliness subscriber's callback is handed back as
-/// its own, its retraction naming no key. The CONTROL is the subscriber's row, the first slot.
-/// Turned red by `undeclare_row` refusing a liveliness subscriber's row named by the subscribers'
-/// table, which leaves such a walk on it for good, or by its callback wrapped as a subscriber's.
-#[test]
-fn a_walk_of_the_subscribers_slots_undeclares_a_row_of_either_kind() {
-    let mut tables = of_build::<Calls>();
-    subscribe(&mut tables, "s", Locality::Any, 1);
-    tables
-        .declare_liveliness_subscriber("l", false, KeyForm::default(), 2)
-        .unwrap();
-    let mut taken = Vec::new();
-    while let Some(row) = tables.slots_of(DeclaredTable::Subscribers).nth_live(0) {
-        let undeclared = tables
-            .undeclare_row(DeclaredRow {
-                table: DeclaredTable::Subscribers,
-                row,
-            })
-            .expect("each row of the table is undeclared");
-        assert!(
-            undeclared
-                .retraction
-                .as_ref()
-                .and_then(Retracting::names)
-                .is_none(),
-            "each is retracted by its id"
-        );
-        taken.push(match undeclared.taken.unwrap() {
-            TakenRow::Subscriber(n) => (0, n),
-            TakenRow::LivelinessSubscriber(n) => (3, n),
-            _ => (9, 0),
-        });
-    }
-    assert_eq!(
-        taken,
-        [(0, 1), (3, 2)],
-        "CONTROL first: the subscriber's row"
-    );
-    assert!(tables.subscribers().is_empty());
-}
-
 /// One undeclaration serves every kind of entity, the kind read off the row's table: each row is
 /// answered with its own id and its own callback, its hold of its prefix let go, and its table no
 /// longer holds it.
 ///
 /// # Control
 ///
-/// A row of a table that keeps no entity (a key expression's, and the write filters' word over a
-/// live subscriber's bits) is answered by nothing, the subscriber left standing. An arm of
-/// `SessionTables::undeclare_row` that undeclared another kind's table, or wrapped the callback
+/// A live subscriber's bits named as a row of any other table are answered by nothing, the
+/// subscriber left standing. An arm of
+/// `SessionTables::end_entity` that undeclared another kind's table, or wrapped the callback
 /// in another kind's variant, reds the `taken` line.
 #[test]
 fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
@@ -11316,21 +11480,26 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
     }
     let keyexpr = DeclaredRow::of(prefix.handle);
     assert!(tables.entity_of(keyexpr).is_none());
-    assert!(tables.undeclare_row(keyexpr).is_none());
-    for table in [DeclaredTable::Keyexprs, DeclaredTable::Interests] {
+    for table in [
+        DeclaredTable::Interests,
+        DeclaredTable::Queryables,
+        DeclaredTable::Tokens,
+        DeclaredTable::LivelinessSubscribers,
+        DeclaredTable::MatchingListeners,
+    ] {
         let other = DeclaredRow {
             table,
             row: rows[0].row,
         };
         assert!(
-            tables.undeclare_row(other).is_none(),
-            "{table:?} over a live subscriber's bits holds no entity"
+            tables.undeclare(other, true).is_none(),
+            "{table:?} over a live subscriber's bits names no row of it"
         );
     }
     let taken: Vec<(EntityId, u8, u32)> = rows
         .iter()
         .map(|row| {
-            let undeclared = tables.undeclare_row(*row).unwrap();
+            let undeclared = tables.undeclare_entity(*row).unwrap();
             let (kind, callback) = match undeclared.taken.unwrap() {
                 TakenRow::Subscriber(n) => (0, n),
                 TakenRow::Queryable(n) => (1, n),
@@ -11357,7 +11526,7 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
         assert!(!tables.holds_row(row), "the row left its slot");
         assert!(tables.entity_of(row).is_none());
         assert!(
-            tables.undeclare_row(row).is_none(),
+            tables.undeclare_entity(row).is_none(),
             "a stale row is undeclared once"
         );
     }
@@ -11545,17 +11714,11 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
         "loan"
     );
     assert_eq!(
-        tables.key_of_loan(with_row.key_loan()),
-        Some(with_row.lent_key()),
-        "loan"
-    );
-    assert_eq!(
         tables.filter_of_key_loan(rows.get(none).unwrap().key_loan()),
         Some(none)
     );
     let facts_at = with_row.facts().cast::<[usize; KEY_LOAN_WORDS]>();
     assert_eq!(tables.filter_of_key_loan(facts_at), None, "loan");
-    assert_eq!(tables.key_of_loan(facts_at), None, "loan");
 }
 
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address
@@ -11608,7 +11771,7 @@ fn a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi() {
     );
     // SAFETY: as above.
     unsafe { assert_eq!(room.as_ref(), [0xa5; 12], "room") };
-    let _ = tables.undeclare_write_filter_quietly(gone);
+    let _ = tables.undeclare_filter_alone(gone);
     assert_eq!(
         tables.keep_filter_room(gone, 1),
         Err(RegisterError::OwnerGone)
@@ -11674,7 +11837,7 @@ fn a_filters_reserved_listeners_are_taken_by_no_other() {
         tables.declare_matching_listener(plain, 5).is_err(),
         "reserved again"
     );
-    let _ = tables.undeclare_write_filter_quietly(kept);
+    let _ = tables.undeclare_filter_alone(kept);
     tables
         .declare_matching_listener(plain, 5)
         .expect("a filter that went reserves nothing");
@@ -11782,7 +11945,7 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
 }
 
 /// A write filter's unwatch takes the filter alone, once no listener is declared on it: it is
-/// refused while one stands, which goes first as an entity's row goes (`undeclare_row`), numbered
+/// refused while one stands, which goes first as an entity's row goes (`end_entity`), numbered
 /// by no id and counted on its filter no more, and the filter's Interest then ends with it.
 ///
 /// # Control
@@ -11799,7 +11962,7 @@ fn a_filters_unwatch_waits_for_its_listeners_to_go_as_entities() {
     let asked = filter.interest.expect("a new Interest").id;
     let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
     assert!(
-        tables.unwatch(filter.handle).is_none(),
+        tables.undeclare_filter_alone(filter.handle).is_none(),
         "refused while a listener stands"
     );
     assert!(
@@ -11807,7 +11970,7 @@ fn a_filters_unwatch_waits_for_its_listeners_to_go_as_entities() {
         "CONTROL: the filter stands"
     );
     assert_eq!(tables.listener_on(filter.handle), Some(listener));
-    let gone = tables.undeclare_row(DeclaredRow::of(listener)).unwrap();
+    let gone = tables.undeclare_entity(DeclaredRow::of(listener)).unwrap();
     assert!(matches!(gone.taken, Some(TakenRow::Matching(7))));
     assert_eq!(gone.id, 0, "a listener is numbered by no id");
     assert_eq!(
@@ -11816,10 +11979,10 @@ fn a_filters_unwatch_waits_for_its_listeners_to_go_as_entities() {
         "counted no more"
     );
     assert_eq!(tables.listener_on(filter.handle), None);
-    let gone = tables.unwatch(filter.handle).unwrap();
+    let gone = tables.undeclare_filter_alone(filter.handle).unwrap();
     assert_eq!(gone.interest_final, Some(asked));
     assert!(tables.write_filters().get(filter.handle).is_none());
-    assert!(tables.unwatch(filter.handle).is_none());
+    assert!(tables.undeclare_filter_alone(filter.handle).is_none());
 }
 
 /// A write filter's undeclaration hands back the id it spent, which the session's groups were
@@ -11849,28 +12012,158 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         )
         .unwrap();
     let handle: WriteFilterHandle = asking.row.handle().unwrap();
-    let gone = tables.unwatch(handle).unwrap();
+    let gone = tables.undeclare_filter_alone(handle).unwrap();
     assert_eq!(
         gone.interest_final,
         Some(asking.id),
         "CONTROL: its Interest ends"
     );
-    assert_eq!(gone.spent, Some(asking.id));
+    assert_eq!(gone.asked_groups, Some(asking.id));
 
     let spending = tables
         .declare_entity("demo/s", KeyForm::default(), filter(None))
         .unwrap();
     let handle: WriteFilterHandle = spending.row.handle().unwrap();
-    let gone = tables.unwatch(handle).unwrap();
+    let gone = tables.undeclare_filter_alone(handle).unwrap();
     assert_eq!(gone.interest_final, None, "no Interest");
-    assert_eq!(gone.spent, Some(spending.id), "spent");
+    assert_eq!(gone.asked_groups, Some(spending.id), "spent");
 
     let quiet = tables
         .declare_write_filter_as(Plane::Subscribers, "demo/q", false, None, None)
         .unwrap();
-    let gone = tables.undeclare_write_filter_quietly(quiet.handle).unwrap();
+    let gone = tables.undeclare_filter_alone(quiet.handle).unwrap();
     assert_eq!(gone.interest_final, None);
-    assert_eq!(gone.spent, None, "quiet");
+    assert_eq!(gone.asked_groups, None, "quiet");
+}
+
+/// The one undeclaration of every table (`SessionTables::undeclare`): a key's row is given back
+/// one hold, the last answering the declaration gone; a write filter a listener stands on answers
+/// that listener and stays; once the listener went, the filter goes with its Interest's end; and a
+/// row that went is no row.
+///
+/// # Control
+///
+/// The key standing after its first hold went is the CONTROL. An undeclaration that let go of
+/// every hold at once reds `one hold stays`; one that took a filter with a listener on it reds
+/// `the listener goes first`; one that dropped the filter's Interest reds `its Interest ends`.
+#[test]
+fn one_undeclaration_takes_a_row_of_every_table() {
+    let mut tables = of_build::<Calls>();
+    let key = tables.declare_keyexpr("demo/k").unwrap();
+    assert_eq!(tables.declare_keyexpr("demo/k").unwrap().handle, key.handle);
+    let row = DeclaredRow::of(key.handle);
+    let Some(Undone::Gone(first)) = tables.undeclare(row, true) else {
+        panic!("a key's row is given back a hold");
+    };
+    assert_eq!(first.keys, [None, None], "one hold stays");
+    assert!(tables.keyexpr(key.handle).is_some(), "CONTROL: it stands");
+    let Some(Undone::Gone(last)) = tables.undeclare(row, true) else {
+        panic!("a key's row is given back a hold");
+    };
+    assert_eq!(
+        last.keys[0].map(|gone| gone.id),
+        Some(key.id),
+        "the last hold"
+    );
+    assert!(tables.keyexpr(key.handle).is_none());
+
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "w", false)
+        .unwrap();
+    let asked = filter.interest.expect("a new Interest").id;
+    let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
+    let row = DeclaredRow::of(filter.handle);
+    assert!(
+        matches!(tables.undeclare(row, true), Some(Undone::Watched(first)) if first == listener),
+        "the listener goes first"
+    );
+    assert!(tables.write_filters().get(filter.handle).is_some());
+    let Some(Undone::Gone(gone)) = tables.undeclare(DeclaredRow::of(listener), true) else {
+        panic!("the listener goes");
+    };
+    assert!(matches!(gone.taken, Some(TakenRow::Matching(7))));
+    assert_eq!(gone.interest, None, "an entity's filter stays");
+    let Some(Undone::Gone(gone)) = tables.undeclare(row, true) else {
+        panic!("the filter goes");
+    };
+    assert_eq!(
+        gone.interest.map(|ended| (ended.filter, ended.interest)),
+        Some((filter.handle, Some(asked))),
+        "its Interest ends"
+    );
+    assert!(gone.taken.is_none() && !gone.tells);
+    assert!(tables.write_filters().get(filter.handle).is_none());
+    assert!(
+        tables.undeclare(row, true).is_none(),
+        "a row that went is no row"
+    );
+}
+
+/// An entity's retraction is told where its undeclaration asks it and the entity took more than
+/// the session's own traffic: one that heard its own session alone, and a declaration taken back
+/// whole, are told to no destination.
+///
+/// # Control
+///
+/// The subscriber of any origin told is the CONTROL. An undeclaration that read no origin reds
+/// `own traffic alone`; one that told a declaration taken back reds `taken back`.
+#[test]
+fn an_undeclaration_tells_a_retraction_only_of_what_was_told() {
+    let mut tables = of_build::<Calls>();
+    let any = subscribe(&mut tables, "demo/any", Locality::Any, 1);
+    let own = subscribe(&mut tables, "demo/own", Locality::SessionLocal, 2);
+    let back = subscribe(&mut tables, "demo/back", Locality::Any, 3);
+    let tells = |tables: &mut Tables, row, tell| match tables.undeclare(row, tell) {
+        Some(Undone::Gone(gone)) => gone.tells,
+        _ => panic!("the row goes"),
+    };
+    assert!(
+        tells(&mut tables, DeclaredRow::of(any.handle), true),
+        "CONTROL: told"
+    );
+    assert!(
+        !tells(&mut tables, DeclaredRow::of(own.handle), true),
+        "own traffic alone"
+    );
+    assert!(
+        !tells(&mut tables, DeclaredRow::of(back.handle), false),
+        "taken back"
+    );
+}
+
+/// A matching listener declared on a key takes the filter it owns with it, whose Interest ends
+/// in the same answer; that filter asked no group of its own.
+///
+/// # Control
+///
+/// The listener's callback handed back is the CONTROL. An undeclaration that left the owned filter
+/// standing reds `its filter went`; one that answered no Interest reds `ends with it`.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_key_listeners_undeclaration_ends_the_filter_it_owns() {
+    let mut tables = of_build::<Calls>();
+    let listener = tables
+        .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
+        .unwrap();
+    let asked = listener.interest.expect("it spent an id for its links").id;
+    let own = tables
+        .matching_listeners()
+        .get(listener.handle)
+        .unwrap()
+        .filter();
+    let Some(Undone::Gone(gone)) = tables.undeclare(DeclaredRow::of(listener.handle), true) else {
+        panic!("the listener goes");
+    };
+    assert!(
+        matches!(gone.taken, Some(TakenRow::Matching(6))),
+        "CONTROL: its callback"
+    );
+    let ended = gone.interest.expect("its filter's Interest ends with it");
+    assert_eq!(
+        (ended.filter, ended.interest, ended.asked_groups),
+        (own, Some(asked), None)
+    );
+    assert!(tables.write_filters().get(own).is_none(), "its filter went");
 }
 
 /// A row of any kind undeclared while a call of it runs keeps its slot, and `holds_row` says so
@@ -11889,7 +12182,7 @@ fn a_row_undeclared_while_called_is_held_until_its_last_call_ends() {
         .unwrap();
     let row = DeclaredRow::of(qbl.handle);
     let call = begun(&tables, qbl.handle).unwrap();
-    let undeclared = tables.undeclare_row(row).unwrap();
+    let undeclared = tables.undeclare_entity(row).unwrap();
     assert!(undeclared.taken.is_none(), "a call of it runs");
     assert!(tables.holds_row(row), "a call keeps it");
     assert!(tables.entity_of(row).is_none(), "it leaves every lookup");
@@ -12620,7 +12913,9 @@ fn begun_get(tables: &mut Tables, kind: GetKind, callback: u32) -> GetBegun {
 
 /// The Finals the row of a get still owes, read off its column: one of each link it owes, a
 /// group's members' count.
-fn owed_finals<L: crate::get_legs::LegColumn>(owed: &L) -> u16 {
+fn owed_finals<const WORDS: usize, const GROUPS: usize>(
+    owed: &crate::get_legs::OwedLegs<WORDS, GROUPS>,
+) -> u16 {
     let mut finals = 0;
     let mut from = 0;
     while let Some(at) = owed.next_owed(from) {
@@ -12647,7 +12942,7 @@ fn a_groups_leg_is_owed_again_the_members_its_write_counts() {
         Some(LegEnded::Owed),
         "the first hold leaves the group's leg owed"
     );
-    assert!(tables.unsent_leg(get.handle, group));
+    assert!(tables.unsent_leg(get.handle, group, LegOwes::Members(3)));
     assert!(tables.owe_leg(get.handle, group, LegOwes::Members(2)));
     assert_eq!(
         tables
@@ -12809,12 +13104,15 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
         "the other group's count is its own"
     );
     assert!(
-        tables.unsent_leg(get.handle, 11),
+        tables.unsent_leg(get.handle, 11, LegOwes::Members(3)),
         "a group's leg is taken back whole"
     );
     assert_eq!(legs(&tables), Some(1), "the link's leg is left");
-    assert!(tables.unsent_leg(get.handle, 4));
-    assert!(!tables.unsent_leg(get.handle, 4), "taken back once");
+    assert!(tables.unsent_leg(get.handle, 4, LegOwes::Final));
+    assert!(
+        !tables.unsent_leg(get.handle, 4, LegOwes::Final),
+        "taken back once"
+    );
     assert_eq!(
         tables.pending_get(get.request).map(|(_, row)| row.end()),
         Some(GetEnd::Standing),
@@ -12826,6 +13124,124 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
         "the get's end, read once it owes nothing"
     );
     assert_eq!(tables.settle_get(get.handle), None, "read once");
+}
+
+/// An issue owes its links' legs in one write and, done with a hold, takes back in one write those
+/// that went to nobody, a group's whole count among them, reading the get's end with it: a hold
+/// that leaves a leg owed ends nothing, the one that leaves none ends the get answered, once, and
+/// a get no longer standing takes neither. A bit past the column owes nothing. Turned red by an
+/// `owe_links` that owes a place its bits do not set, a `take_links` that leaves a group's count,
+/// or a `LegSettle::TakeBack` that reads no end.
+#[test]
+fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
+    use crate::get_legs::LegOwes;
+    let mut tables = of_build::<Calls>();
+    let get = begun_get(&mut tables, GetKind::Query, 1);
+    let legs = |tables: &Tables| {
+        tables
+            .pending_get(get.request)
+            .map(|(_, row)| owed_finals(row.owed()))
+    };
+    // Faces 1, 3 and 5, and a bit past the one word of the column.
+    assert!(tables.owe_legs(get.handle, &[0b10_1010, 1]));
+    assert_eq!(legs(&tables), Some(3), "a Final of each face its bits set");
+    assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2)));
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[(1 << 3) | (1 << 9)]),
+        Some(LegEnded::Owed),
+        "a face and a group taken back, two faces still owed"
+    );
+    assert_eq!(legs(&tables), Some(2), "the group's whole count went");
+    assert_eq!(
+        tables.answer_leg(get.handle, 9),
+        None,
+        "the group owes nothing"
+    );
+    assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Owed));
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[1 << 5]),
+        Some(LegEnded::Over),
+        "the last leg taken back, the end read in the same write"
+    );
+    assert_eq!(
+        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        Some(GetEnd::Answered)
+    );
+    assert_eq!(tables.settle_get_issue(get.handle, &[]), None, "read once");
+    assert!(
+        !tables.owe_legs(get.handle, &[1 << 2]),
+        "an ended get takes none"
+    );
+}
+
+/// Callbacks the tests can tell apart, of tables whose gets count the Finals they are owed
+/// ([`crate::get_legs::FinalCount`]), as zenoh-pico's pending query does.
+enum FinalsCounted {}
+
+impl RowCallbacks for FinalsCounted {
+    type Subscriber = u32;
+    type Queryable = u32;
+    type LivelinessSubscriber = u32;
+    type Matching = u32;
+    type Reply = u32;
+    type Latch = crate::row_callback::NoCalls;
+    type QueryablePresence = Present;
+    type LivelinessPresence = Present;
+    type FilterPresence = Present;
+    type GetPresence = Present;
+    type Told<K> = crate::session_tables::told::Untold<K>;
+    type GetLegs = crate::get_legs::FinalCount;
+    type Published<Row> = Unpublished;
+}
+
+/// A get whose column counts its Finals ends at the last Final whichever face sends it, a face's
+/// loss and its leaving taking nothing from it, and a group's leg that went out to nobody is taken
+/// back by its members' count. The CONTROL is the get before its last Final, standing. Turned red
+/// by `lose_face_legs` or `forget_face_legs` taking from a count, by `unsent_leg` taking one
+/// Final of a group's members, or by a Final of a face never asked found stray.
+#[test]
+fn a_counted_get_ends_at_its_last_final_whichever_face_sends_it() {
+    use crate::get_legs::LegOwes;
+    let mut tables = of_build::<FinalsCounted>();
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
+            1,
+        )
+        .unwrap();
+    assert!(tables.owe_legs(get.handle, &[0b1010]));
+    assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2)));
+    assert!(tables.owe_leg(get.handle, 11, LegOwes::Members(3)));
+    assert!(
+        tables.unsent_leg(get.handle, 11, LegOwes::Members(3)),
+        "the unsent group's members, whole"
+    );
+    assert_eq!(tables.settle_get(get.handle), Some(LegEnded::Owed));
+    tables.lose_face_legs(3);
+    tables.forget_face_legs(1);
+    assert_eq!(
+        tables.answer_leg(get.handle, 5),
+        Some(LegEnded::Owed),
+        "a Final of a face never asked counts"
+    );
+    assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed));
+    assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed));
+    assert_eq!(
+        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        Some(GetEnd::Standing),
+        "CONTROL: one Final is still owed"
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, 3),
+        Some(LegEnded::Over),
+        "the last, of the face that was lost"
+    );
 }
 
 /// A face's loss ends its leg of every standing get, the last ending a get answered, and a

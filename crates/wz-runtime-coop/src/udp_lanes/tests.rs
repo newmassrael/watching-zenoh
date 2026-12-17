@@ -47,6 +47,7 @@ impl Queue {
 
 impl DatagramSocket for Queue {
     type Error = ();
+    type Carried = crate::erased_socket::Present;
 
     type Net = ();
 

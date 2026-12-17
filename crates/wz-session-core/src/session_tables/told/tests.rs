@@ -651,7 +651,7 @@ fn a_filters_slot_kept_for_its_interests_end_counts_under_its_owners_bound() {
     );
     tell_all(&mut tables, 3);
     tables
-        .undeclare_write_filter_quietly(filter.handle)
+        .undeclare_filter_alone(filter.handle)
         .expect("a declared filter");
     assert_eq!(
         tables
@@ -746,7 +746,7 @@ fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
     tell_all(&mut tables, 1);
     assert_gone_index(&tables, "told");
     tables
-        .undeclare_write_filter_quietly(filter.handle)
+        .undeclare_filter_alone(filter.handle)
         .expect("a declared filter");
     let sub_gone = retract(&mut tables, &sub);
     let key_gone = tables
@@ -854,35 +854,6 @@ fn a_row_in_a_slot_taken_again_is_told_to_no_face() {
     assert!(owed_to(&tables, 0).is_some(), "the new row is owed");
 }
 
-/// A face held to hold every liveliness subscriber's ask is owed none of them and still owed every
-/// other declaration; a face not so held is owed the ask. The CONTROL is the ask owed to face 1.
-/// Turned red by `tell_asks` telling a row of another kind, or leaving an ask owed.
-#[test]
-fn a_face_held_to_hold_the_asks_is_owed_none_of_them() {
-    let mut tables = faces_up();
-    let asks = tables
-        .declare_liveliness_subscriber("demo/alive/**", false, KeyForm::default(), 0)
-        .expect("a liveliness subscriber");
-    let sub = subscribe(&mut tables, "demo/plain");
-    let ask = DeclaredRow {
-        table: DeclaredTable::LivelinessSubscribers,
-        row: asks.handle.to_bits(),
-    };
-    owe(&mut tables, ask);
-    tables.tell_asks(0);
-    assert_eq!(
-        tell_all(&mut tables, 0),
-        [Owed::Declared(DeclaredRow {
-            table: DeclaredTable::Subscribers,
-            row: sub.handle.to_bits(),
-        })]
-    );
-    assert!(
-        tell_all(&mut tables, 1).contains(&Owed::Declared(ask)),
-        "CONTROL"
-    );
-}
-
 /// Tables that keep nothing of what the faces were told owe nothing and hold no debt. The
 /// CONTROL is the row declared. Turned red by a state of no bytes that answers a face owed.
 #[test]
@@ -947,7 +918,7 @@ fn what_a_face_is_told_is_read_off_the_rows() {
         Said::EntityGone(DeclaredKind::Subscriber, sub.id),
     );
     let gone = tables
-        .undeclare_write_filter_quietly(filter.handle)
+        .undeclare_filter_alone(filter.handle)
         .expect("a filter");
     assert_eq!(gone.interest_final, Some(interest));
     pay(&mut tables, Said::InterestEnds(interest));

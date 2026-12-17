@@ -33,6 +33,63 @@ pub(crate) fn library() -> MutexGuard<'static, ()> {
     guard
 }
 
+/// A base64 token decodes as zenoh-pico's link decodes a key's base64 value: line breaks inside
+/// it, and spaces before one, are passed over, a token of no bytes is no bytes, and a byte outside
+/// the alphabet or a quad left unfinished refuses. Turned red by a decoder that refuses a line
+/// break inside the token or takes a byte outside the alphabet.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_base64_token_decodes_as_picos_link_reads_it() {
+    use crate::channel::decode_base64;
+    assert_eq!(
+        decode_base64(b"U0VTU0lPTg==").as_deref(),
+        Some(b"SESSION".as_slice())
+    );
+    assert_eq!(
+        decode_base64(b"U0VT\r\nU0lP  \nTg==\n").as_deref(),
+        Some(b"SESSION".as_slice())
+    );
+    assert_eq!(decode_base64(b"").as_deref(), Some(b"".as_slice()));
+    assert_eq!(decode_base64(b"U0VT!0lPTg=="), None);
+    assert_eq!(
+        decode_base64(b"U0VTU0lPTg="),
+        None,
+        "a quad left unfinished"
+    );
+}
+
+/// The library's SHA-256 over two parts is the SHA-256 of the two joined, wherever they are cut,
+/// as FIPS 180-2's examples state it: "abc", the empty input, and the 56-byte message that ends
+/// one block. Turned red by a hash that drops a part, or hashes the parts apart.
+#[test]
+fn sha256_of_two_parts_is_sha256_of_both_joined() {
+    use crate::sha256::sha256_two;
+    let abc: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22,
+        0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00,
+        0x15, 0xad,
+    ];
+    assert_eq!(sha256_two(b"abc", b""), abc);
+    assert_eq!(sha256_two(b"", b"abc"), abc);
+    assert_eq!(sha256_two(b"a", b"bc"), abc);
+    let empty: [u8; 32] = [
+        0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9,
+        0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52,
+        0xb8, 0x55,
+    ];
+    assert_eq!(sha256_two(b"", b""), empty);
+    let message = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    let (head, tail) = message.split_at(20);
+    assert_eq!(
+        sha256_two(head, tail),
+        [
+            0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8, 0xe5, 0xc0, 0x26, 0x93, 0x0c, 0x3e,
+            0x60, 0x39, 0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67, 0xf6, 0xec, 0xed, 0xd4,
+            0x19, 0xdb, 0x06, 0xc1,
+        ]
+    );
+}
+
 /// One direction of the pipe, and the largest single write that crossed it: the session writes a
 /// record at a time, so that is the largest record.
 #[derive(Default)]
@@ -615,5 +672,403 @@ mod quic {
 
         let (packet, header) = fill();
         assert_eq!(packet.len() + header.len(), first, "every slot came back");
+    }
+}
+
+/// Sessions of a pre-shared key (`psk`): TLS 1.2 and the one suite, the key the proof.
+#[cfg(feature = "psk")]
+mod psk {
+    use super::*;
+    use crate::channel::{Psk, PSK_IDENTITY_MAX, PSK_KEY_MAX};
+
+    const KEY: [u8; 16] = *b"0123456789abcdef";
+
+    /// Drive both handshakes until both are done or one fails: the first failure, the client's
+    /// before the server's of one round.
+    fn handshake_outcome<'a>(
+        client: &mut Session<'_, End<'a>>,
+        client_end: &End<'a>,
+        server: &mut Session<'_, End<'a>>,
+        server_end: &End<'a>,
+    ) -> Result<(), TlsError> {
+        let (mut client_done, mut server_done) = (false, false);
+        for _ in 0..64 {
+            if !client_done {
+                client_done = client.handshake(client_end)? == Step::Done(());
+            }
+            if !server_done {
+                server_done = server.handshake(server_end)? == Step::Done(());
+            }
+            if client_done && server_done {
+                return Ok(());
+            }
+        }
+        panic!(
+            "the handshake neither finished nor failed: client {client_done}, server {server_done}"
+        );
+    }
+
+    /// The outcome of a client holding `client` against a server holding `server`.
+    fn meet(client: &Psk, server: &Psk) -> Result<(), TlsError> {
+        let (to_server, to_client) = (Ring::default(), Ring::default());
+        let client_end = End {
+            out: &to_server,
+            inn: &to_client,
+        };
+        let server_end = End {
+            out: &to_client,
+            inn: &to_server,
+        };
+        let mut c = Session::open_psk(Role::Client, client).expect("a client session");
+        let mut s = Session::open_psk(Role::Server, server).expect("a server session");
+        handshake_outcome(&mut c, &client_end, &mut s, &server_end)
+    }
+
+    /// Two ends of one key and identity finish a TLS 1.2 handshake on the one suite, name no key
+    /// of a certificate, and carry data both ways. Turned red by a session left on TLS 1.3 or
+    /// offered another suite (`wz_tls_session_open_psk`), or one that asks for a certificate.
+    #[test]
+    fn two_ends_of_one_key_finish_on_the_psk_suite_and_carry_data() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").expect("a key and its identity");
+        let (to_server, to_client) = (Ring::default(), Ring::default());
+        let client_end = End {
+            out: &to_server,
+            inn: &to_client,
+        };
+        let server_end = End {
+            out: &to_client,
+            inn: &to_server,
+        };
+        let mut client = Session::open_psk(Role::Client, &psk).expect("a client session");
+        let mut server = Session::open_psk(Role::Server, &psk).expect("a server session");
+        handshake(&mut client, &client_end, &mut server, &server_end);
+        for end in [&client, &server] {
+            assert_eq!(
+                end.suite().and_then(|s| s.to_str().ok()),
+                Some("TLS-PSK-WITH-AES-128-GCM-SHA256")
+            );
+            assert_eq!(end.peer_zid(), Err(TlsError::NoPeerCertificate));
+        }
+        let hello = [0xa5u8; 700];
+        assert_eq!(client.write(&client_end, &hello), Ok(Step::Done(700)));
+        let mut buf = [0u8; 1024];
+        assert_eq!(server.read(&server_end, &mut buf), Ok(Step::Done(700)));
+        assert_eq!(&buf[..700], &hello[..]);
+        assert_eq!(server.write(&server_end, b"back"), Ok(Step::Done(4)));
+        assert_eq!(client.read(&client_end, &mut buf), Ok(Step::Done(4)));
+        assert_eq!(&buf[..4], b"back");
+    }
+
+    /// A peer that holds another key fails the handshake, and so does a client that names another
+    /// identity; the same key and identity is the CONTROL. Turned red by a server that takes any
+    /// identity, or a handshake that finishes without proving the key.
+    #[test]
+    fn a_peer_of_another_key_or_identity_fails_the_handshake() {
+        let _library = library();
+        let own = Psk::new(&KEY, b"wz-node").unwrap();
+        assert_eq!(
+            meet(&own, &Psk::new(&KEY, b"wz-node").unwrap()),
+            Ok(()),
+            "CONTROL"
+        );
+        let other_key = Psk::new(b"fedcba9876543210", b"wz-node").unwrap();
+        assert!(meet(&own, &other_key).is_err(), "another key");
+        let other_name = Psk::new(&KEY, b"wz-other").unwrap();
+        assert!(meet(&other_name, &own).is_err(), "another identity");
+    }
+
+    /// A key or an identity of no bytes, or past its buffer, makes no value; one at its buffer's
+    /// length does. Turned red by a bound off by one (`Psk::new`).
+    #[test]
+    fn a_key_or_identity_empty_or_past_its_buffer_makes_no_value() {
+        let at_key = [7u8; PSK_KEY_MAX];
+        let at_identity = [b'i'; PSK_IDENTITY_MAX];
+        assert!(
+            Psk::new(&at_key, &at_identity).is_ok(),
+            "CONTROL: at the bounds"
+        );
+        let past_key = [7u8; PSK_KEY_MAX + 1];
+        let past_identity = [b'i'; PSK_IDENTITY_MAX + 1];
+        for (key, identity) in [
+            (&[][..], &b"id"[..]),
+            (&KEY[..], &[][..]),
+            (&past_key[..], &b"id"[..]),
+            (&KEY[..], &past_identity[..]),
+        ] {
+            assert!(
+                matches!(Psk::new(key, identity), Err(TlsError::NoTrust)),
+                "{} {}",
+                key.len(),
+                identity.len()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "dtls")]
+mod dtls {
+    use super::*;
+    use core::cell::Cell;
+
+    use crate::channel::{Cookies, Datagrams, Psk, DTLS_DATAGRAM_MAX, DTLS_PEER_MAX};
+
+    const KEY: [u8; 16] = *b"0123456789abcdef";
+    /// The transport address a server binds its cookies to: an IPv4 address and a port.
+    const PEER: [u8; 6] = [192, 0, 2, 7, 0x1f, 0x90];
+    /// `MBEDTLS_ERR_SSL_BAD_INPUT_DATA`, which is PSA's `PSA_ERROR_INVALID_ARGUMENT`.
+    const BAD_INPUT: i32 = -135;
+
+    /// One direction of a datagram pipe: the datagrams in flight, the largest that crossed it,
+    /// and how many of the next it loses.
+    #[derive(Default)]
+    struct Wire {
+        datagrams: RefCell<VecDeque<Vec<u8>>>,
+        largest: Cell<usize>,
+        sent: Cell<usize>,
+        lose: Cell<usize>,
+    }
+
+    /// One end of the pipe, on the clock both ends read.
+    struct Port<'a> {
+        out: &'a Wire,
+        inn: &'a Wire,
+        clock: &'a Cell<u64>,
+    }
+
+    impl Transport for Port<'_> {
+        fn send(&self, buf: &[u8]) -> Io {
+            self.out.largest.set(self.out.largest.get().max(buf.len()));
+            self.out.sent.set(self.out.sent.get() + 1);
+            if self.out.lose.get() > 0 {
+                self.out.lose.set(self.out.lose.get() - 1);
+            } else {
+                self.out.datagrams.borrow_mut().push_back(buf.to_vec());
+            }
+            Io::Done(buf.len())
+        }
+
+        fn recv(&self, buf: &mut [u8]) -> Io {
+            let Some(datagram) = self.inn.datagrams.borrow_mut().pop_front() else {
+                return Io::WouldBlock;
+            };
+            let n = buf.len().min(datagram.len());
+            buf[..n].copy_from_slice(&datagram[..n]);
+            Io::Done(n)
+        }
+    }
+
+    impl Datagrams for Port<'_> {
+        fn now_ms(&self) -> u64 {
+            self.clock.get()
+        }
+    }
+
+    /// Both directions and the clock.
+    #[derive(Default)]
+    struct Pipe {
+        to_server: Wire,
+        to_client: Wire,
+        clock: Cell<u64>,
+    }
+
+    impl Pipe {
+        fn client(&self) -> Port<'_> {
+            Port {
+                out: &self.to_server,
+                inn: &self.to_client,
+                clock: &self.clock,
+            }
+        }
+
+        fn server(&self) -> Port<'_> {
+            Port {
+                out: &self.to_client,
+                inn: &self.to_server,
+                clock: &self.clock,
+            }
+        }
+    }
+
+    /// Drive both handshakes until both are done, moving the clock past the client's
+    /// retransmission timer whenever neither end has a datagram to read.
+    fn handshake_dtls<'a>(
+        pipe: &'a Pipe,
+        client: &mut Session<'_, Port<'a>>,
+        server: &mut Session<'_, Port<'a>>,
+    ) {
+        let (client_end, server_end) = (pipe.client(), pipe.server());
+        let (mut client_done, mut server_done) = (false, false);
+        for _ in 0..64 {
+            if !client_done {
+                client_done = client
+                    .handshake(&client_end)
+                    .expect("the client's handshake")
+                    == Step::Done(());
+            }
+            if !server_done {
+                server_done = server
+                    .handshake(&server_end)
+                    .expect("the server's handshake")
+                    == Step::Done(());
+            }
+            if client_done && server_done {
+                return;
+            }
+            let quiet = pipe.to_server.datagrams.borrow().is_empty()
+                && pipe.to_client.datagrams.borrow().is_empty();
+            if quiet {
+                if let Some(left) = client.timer_ms(&client_end) {
+                    pipe.clock.set(pipe.clock.get() + left);
+                }
+            }
+        }
+        panic!("the handshake did not finish: client {client_done}, server {server_done}");
+    }
+
+    /// Two ends of one key finish DTLS 1.2 on the pre-shared key's suite after exactly one
+    /// cookie exchange, and carry a record each way. Turned red by a server that takes a hello
+    /// without its cookie (`dtls_ready`'s `mbedtls_ssl_conf_dtls_cookies` left out) or one that
+    /// never takes the hello that carries it (`hello_verified` not resetting the session).
+    #[test]
+    fn two_ends_of_one_key_finish_after_one_cookie_and_carry_datagrams() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").expect("a key and its identity");
+        let cookies = Cookies::new().expect("a cookie key");
+        let pipe = Pipe::default();
+        let mut client = Session::dial_dtls_psk(&psk).expect("a dialling session");
+        let mut server =
+            Session::accept_dtls_psk(&psk, &cookies, &PEER).expect("an accepting session");
+        handshake_dtls(&pipe, &mut client, &mut server);
+        assert_eq!(server.cookie_requests(), 1);
+        for end in [&client, &server] {
+            assert_eq!(
+                end.suite().and_then(|s| s.to_str().ok()),
+                Some("TLS-PSK-WITH-AES-128-GCM-SHA256")
+            );
+        }
+        let (client_end, server_end) = (pipe.client(), pipe.server());
+        let hello = [0x5au8; 900];
+        assert_eq!(client.write(&client_end, &hello), Ok(Step::Done(900)));
+        let mut buf = [0u8; 2048];
+        assert_eq!(server.read(&server_end, &mut buf), Ok(Step::Done(900)));
+        assert_eq!(&buf[..900], &hello[..]);
+        assert_eq!(server.write(&server_end, b"back"), Ok(Step::Done(4)));
+        assert_eq!(client.read(&client_end, &mut buf), Ok(Step::Done(4)));
+        assert_eq!(&buf[..4], b"back");
+    }
+
+    /// No datagram either end sends, handshake or data, is longer than the link's MTU, a record
+    /// carries the MTU less its 37 bytes of header, explicit nonce and tag, and a write one byte
+    /// longer is refused whole. Turned red by a session that sets no MTU (`mbedtls_ssl_set_mtu`
+    /// in `wz_tls_dtls_open_psk`), whose records then reach the send buffer's 1,500.
+    #[test]
+    fn every_datagram_fits_the_mtu_and_a_longer_write_is_refused_whole() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let cookies = Cookies::new().unwrap();
+        let pipe = Pipe::default();
+        let mut client = Session::dial_dtls_psk(&psk).unwrap();
+        let mut server = Session::accept_dtls_psk(&psk, &cookies, &PEER).unwrap();
+        handshake_dtls(&pipe, &mut client, &mut server);
+        let max = DTLS_DATAGRAM_MAX - 37;
+        assert_eq!((client.payload_max(), server.payload_max()), (max, max));
+        let (client_end, server_end) = (pipe.client(), pipe.server());
+        let full = std::vec![0x33u8; max];
+        assert_eq!(client.write(&client_end, &full), Ok(Step::Done(max)));
+        assert_eq!(pipe.to_server.largest.get(), DTLS_DATAGRAM_MAX);
+        let mut buf = [0u8; 2048];
+        assert_eq!(server.read(&server_end, &mut buf), Ok(Step::Done(max)));
+        let over = std::vec![0x33u8; max + 1];
+        assert_eq!(
+            client.write(&client_end, &over),
+            Err(TlsError::Code(BAD_INPUT))
+        );
+        assert!(pipe.to_client.largest.get() <= DTLS_DATAGRAM_MAX);
+    }
+
+    /// A first hello is answered with one HelloVerifyRequest and nothing else, and the hello that
+    /// carries the cookie made for one address draws another request, not a ServerHello, from a
+    /// server that knows the client by another address. Turned red by a cookie not bound to the
+    /// client's address (`mbedtls_ssl_set_client_transport_id` left out of the open).
+    #[test]
+    fn a_hello_without_a_cookie_for_its_address_draws_a_cookie_request_alone() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let cookies = Cookies::new().unwrap();
+        let pipe = Pipe::default();
+        let (client_end, server_end) = (pipe.client(), pipe.server());
+        let mut client = Session::<Port<'_>>::dial_dtls_psk(&psk).unwrap();
+        let mut server = Session::<Port<'_>>::accept_dtls_psk(&psk, &cookies, &PEER).unwrap();
+        assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
+        assert_eq!(server.handshake(&server_end), Ok(Step::Wait(Want::Read)));
+        assert_eq!(server.cookie_requests(), 1);
+        let answer = pipe.to_client.datagrams.borrow().clone();
+        assert_eq!(answer.len(), 1, "one datagram answers the hello");
+        // A handshake record (22) whose message is a HelloVerifyRequest (3), after the record's
+        // 13 bytes of header.
+        assert_eq!((answer[0][0], answer[0][13]), (22, 3));
+
+        // The client's second hello, with the cookie made for PEER, reaches a server that knows
+        // the client by another address.
+        assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
+        let elsewhere = [198, 51, 100, 9, 0x1f, 0x90];
+        let mut other = Session::<Port<'_>>::accept_dtls_psk(&psk, &cookies, &elsewhere).unwrap();
+        assert_eq!(other.handshake(&server_end), Ok(Step::Wait(Want::Read)));
+        assert_eq!(other.cookie_requests(), 1);
+        let answer = pipe.to_client.datagrams.borrow_mut().pop_front().unwrap();
+        assert_eq!((answer[0], answer[13]), (22, 3));
+    }
+
+    /// A lost first hello is sent again once the retransmission timer runs out, and the handshake
+    /// then finishes. Turned red by a timer that never reports its delay out (`timer_get`).
+    #[test]
+    fn a_lost_flight_is_sent_again_when_its_timer_runs_out() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let cookies = Cookies::new().unwrap();
+        let pipe = Pipe::default();
+        let client_end = pipe.client();
+        let mut client = Session::<Port<'_>>::dial_dtls_psk(&psk).unwrap();
+        let mut server = Session::<Port<'_>>::accept_dtls_psk(&psk, &cookies, &PEER).unwrap();
+        pipe.to_server.lose.set(1);
+        assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
+        assert_eq!(pipe.to_server.sent.get(), 1);
+        let left = client.timer_ms(&client_end).expect("a timer runs");
+        assert!(left > 0);
+        assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
+        assert_eq!(
+            pipe.to_server.sent.get(),
+            1,
+            "nothing is sent before the timer runs out"
+        );
+        pipe.clock.set(pipe.clock.get() + left);
+        assert_eq!(client.timer_ms(&client_end), Some(0));
+        assert_eq!(client.handshake(&client_end), Ok(Step::Wait(Want::Read)));
+        assert_eq!(pipe.to_server.sent.get(), 2, "the hello is sent again");
+        handshake_dtls(&pipe, &mut client, &mut server);
+    }
+
+    /// A server is opened only with an address of 1 to `DTLS_PEER_MAX` bytes to bind its cookies
+    /// to. Turned red by the open's bound (`wz_tls_dtls_open_psk`).
+    #[test]
+    fn a_server_of_no_address_or_one_past_its_bound_is_refused() {
+        let _library = library();
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let cookies = Cookies::new().unwrap();
+        assert!(
+            Session::<Port<'_>>::accept_dtls_psk(&psk, &cookies, &[7u8; DTLS_PEER_MAX]).is_ok(),
+            "CONTROL: at the bound"
+        );
+        for peer in [&[][..], &[7u8; DTLS_PEER_MAX + 1][..]] {
+            assert!(
+                matches!(
+                    Session::<Port<'_>>::accept_dtls_psk(&psk, &cookies, peer),
+                    Err(TlsError::Code(BAD_INPUT))
+                ),
+                "{}",
+                peer.len()
+            );
+        }
     }
 }

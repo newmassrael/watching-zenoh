@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The end of the session's gets, one get a hold ([`SessionTables::take_get`]).
+//!
+//! Every end of gets (the hand-out of the gets a hold ended, the cancel of one get, an owner's
+//! cancel of its gets, the close) takes them out of the gets' table here, one under each hold it
+//! takes, its ender picking the get as a filter of the table: marked as the ender says, retired,
+//! its row handed back by value where no call of it runs, with what it held back lent whole and
+//! the reply its deadline owes. The engine makes the calls once it let the session go, so no
+//! callback runs under the session's lock and no part of a get's end is read outside its row.
+
+use super::{
+    request_of, EndedGets, GetEnd, PendingGet, PendingGetHandle, ReplyCallback, RowCallbacks,
+    SessionTables,
+};
+use crate::bounded::Storage;
+use crate::policy::HeldRepliesAtDeadline;
+use crate::reply_sink::{DeadlineTold, ReplyRef};
+use crate::row_callback::RowCall;
+use crate::slot_map::Removal;
+
+/// Who ends gets: which it ends where its take names none itself ([`GetsPicked::Each`]), and what
+/// it marks each with. One value for every take of one end, so each reads its ender as data and
+/// calls nothing through a pointer.
+pub trait EndsGets<F: RowCallbacks> {
+    /// Whether a get handing its replies to `callback` is one this ender ends.
+    fn picks(&self, callback: &F::Reply) -> bool;
+
+    /// Mark a get that stood as `end` says, under the hold that retires it and before it leaves, so
+    /// that no call of it made after reads it unmarked.
+    fn mark(&mut self, callback: &ReplyCallback<F>, end: GetEnd);
+}
+
+/// The gets an end takes ([`SessionTables::take_get`]).
+#[derive(Clone, Copy)]
+pub enum GetsPicked {
+    /// The gets one hold ended, by the claim it took ([`SessionTables::take_ended_gets`]): each
+    /// handed what it held, then its deadline's reply where its deadline ended it, before its end.
+    Claim(EndedGets),
+    /// The one get a cancel names, standing or ended, read with no walk of the table.
+    One(PendingGetHandle),
+    /// Every get, standing or ended, its ender picks ([`EndsGets::picks`]): one owner's, or each one.
+    Each,
+}
+
+/// A get taken out of the gets' table ([`SessionTables::take_get`]), for its caller to hand out
+/// once it let the tables go.
+// Not stored: returned once a take and matched at once by its caller, on its stack; boxing the row
+// would take the heap once a get, which the engine's tables never do.
+pub struct TakenGet<F: RowCallbacks, P: Storage> {
+    /// The get.
+    pub handle: PendingGetHandle,
+    /// How it stood as the take found it: what its ender's mark was told.
+    pub end: GetEnd,
+    /// How its caller is told of its deadline.
+    pub told: DeadlineTold,
+    /// How its row left: handed back by value where no call of it ran, else let go of by the call
+    /// that ends last ([`SessionTables::release_get`]).
+    pub removal: Removal<PendingGet<F, P>>,
+    /// The reply its deadline owes it, after what it held: only of a get of a claim that its
+    /// deadline ended and that is told by reply.
+    pub timeout: Option<ReplyRef<'static>>,
+    /// What it held back, lent whole to hand before its timeout and given back after
+    /// ([`SessionTables::give_held_back`]): none but of a get of a claim whose end hands what it
+    /// held ([`GetEnd::hands_held`]).
+    #[cfg(feature = "storage-profile")]
+    pub held: crate::reply_hold::HeldLentChain<P>,
+    /// The call what it held and its timeout are handed through where a call of it ran as it was
+    /// taken: begun before its retirement, its row kept where it lies until the last call ends.
+    /// `None` where its row was handed back by value, or nothing is to be handed.
+    pub call: Option<RowCall<ReplyCallback<F>>>,
+    /// Whether the table holds another get the take picks after this one, read under the same hold,
+    /// so an end that finds none left takes no hold of its own to learn it.
+    pub more: bool,
+}
+
+impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// Take out of the table the next get at or after `cursor` that `picked` names, under the hold
+    /// its caller took: `ender`'s mark run on it first, then retired, its row handed back by value
+    /// where no call of it runs; of a get of a claim, the reply its deadline owes and what it held
+    /// back, lent whole where `at_deadline` lets its end hand it, handed through a call of its own
+    /// where one runs. `None` once no get is left to take. The cursor moves past the get, so takes
+    /// from cursor `0` until `None` take each such get once.
+    // Out of line: every end of gets takes them out through this one body.
+    #[inline(never)]
+    pub fn take_get(
+        &mut self,
+        picked: GetsPicked,
+        cursor: &mut usize,
+        at_deadline: HeldRepliesAtDeadline,
+        ender: &mut impl EndsGets<F>,
+    ) -> Option<TakenGet<F, P>> {
+        let (handle, end) = self.next_to_end(picked, cursor, ender)?;
+        let claim = matches!(picked, GetsPicked::Claim(_));
+        let row = self.kept_pending_get_mut(handle)?;
+        let told = row.told;
+        let running = row.callback.running();
+        let timeout = if claim {
+            row.timeout_reply(handle)
+        } else {
+            None
+        };
+        let hands = timeout.is_some();
+        #[cfg(feature = "storage-profile")]
+        let (held, hands) = {
+            let mut chain = if claim && end.hands_held(at_deadline) {
+                core::mem::take(&mut row.held)
+            } else {
+                crate::reply_hold::HeldChain::default()
+            };
+            let lend = self.held_lend();
+            let held = self.held.lend(lend).lend_chain(&mut chain);
+            let hands = hands || !held.is_empty();
+            (held, hands)
+        };
+        #[cfg(not(feature = "storage-profile"))]
+        let _ = at_deadline;
+        // Begun before the retirement, which no call begins after: the row stays where it lies
+        // until the last call of it ends, this one among them.
+        let call = if hands && running {
+            self.begin_reply(handle)
+        } else {
+            None
+        };
+        let removal = self.retire_marked(handle, &mut |callback| ender.mark(callback, end))?;
+        let mut next = *cursor;
+        let more = self.next_to_end(picked, &mut next, ender).is_some();
+        Some(TakenGet {
+            handle,
+            end,
+            told,
+            removal,
+            timeout,
+            #[cfg(feature = "storage-profile")]
+            held,
+            call,
+            more,
+        })
+    }
+
+    /// The next get at or after `cursor` that `picked` names, and how it stands, the cursor moved
+    /// past it: the one get a cancel names, once; else the next ended get of a claim, still to be
+    /// handed out, or the next `ender` picks, standing or ended. Reads from cursor `0` to `None` find
+    /// each such get once, and a get retired on the way is not found again; a read of a claim of one
+    /// get reads no row past it.
+    // Out of line: a take finds its get and the next by this one read of the table.
+    #[inline(never)]
+    pub(super) fn next_to_end(
+        &self,
+        picked: GetsPicked,
+        cursor: &mut usize,
+        ender: &impl EndsGets<F>,
+    ) -> Option<(PendingGetHandle, GetEnd)> {
+        if let GetsPicked::One(get) = picked {
+            return (core::mem::replace(cursor, 1) == 0).then_some((get, GetEnd::Standing));
+        }
+        loop {
+            let (handle, row) = self.next_kept_pending_get(cursor)?;
+            let ends = match picked {
+                GetsPicked::Claim(EndedGets(word)) => {
+                    let claimed =
+                        row.end != GetEnd::Standing && row.until == EndedGets::number(word.get());
+                    if claimed && word.get() & EndedGets::COUNT == 1 {
+                        *cursor = usize::MAX;
+                    }
+                    claimed
+                }
+                GetsPicked::One(_) | GetsPicked::Each => ender.picks(&row.callback),
+            };
+            if ends {
+                return Some((handle, row.end));
+            }
+        }
+    }
+}
+
+impl<Key, Cb, L> super::PendingGetRow<Key, Cb, L> {
+    /// What the get is handed for the deadline that ended it, after what it held and before its
+    /// end, `handle` naming it: zenoh's timeout reply for a get told by reply, none for one told
+    /// silently ([`DeadlineTold`]), nor for a get its deadline did not end.
+    pub fn timeout_reply(&self, handle: PendingGetHandle) -> Option<ReplyRef<'static>> {
+        if self.end != GetEnd::TimedOut {
+            return None;
+        }
+        self.told.reply(request_of(handle))
+    }
+}

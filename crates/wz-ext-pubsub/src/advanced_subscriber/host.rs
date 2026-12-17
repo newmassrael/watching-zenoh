@@ -1790,7 +1790,7 @@ fn asked<'a, E: SubscriberHost>(shared: &Shared<E>, parameters: &'a GetParameter
             timeout_ms: shared.timeout_ms,
             target: Some(QueryTarget::All),
             consolidation: Some(ConsolidationMode::None),
-            qos: QueryParts::PLAIN.dialect.request_qos(),
+            qos: wz_session_core::sample::QosLevel::REQUEST,
             ..QueryParts::PLAIN
         }
         .composed(),

@@ -1,0 +1,7 @@
+title = "the read of a face by one reader where the build has one thread"
+design = "docs/design/receive-one-reader.md"
+section = "8"
+families = ["read-turn", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d1"
+measured = ["pico-api-coop-nostd=-973", "pico-client-coop-nostd=+140"]

@@ -1,0 +1,9 @@
+title = "one decision of an operation: a put's and a get's sends decided by one body"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get-1215"
+estimate = [1500, 3000]
+after = ["F5-2t"]

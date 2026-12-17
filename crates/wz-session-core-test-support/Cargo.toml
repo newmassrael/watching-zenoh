@@ -47,12 +47,12 @@ path = "src/lib.rs"
 
 [dependencies]
 # wz-codecs supplies the DeclSubscriber / DeclQueryable / DeclToken /
-# Undecl* / Declare envelope types the builders construct. The
-# fixture crate runs on host (AP) only — std is implicitly available
-# — so `default-features = false` is unnecessary; the codec-declare
-# feature is required because every builder references types from
-# the declare codec surface.
-wz-codecs = { path = "../wz-codecs", features = ["codec-declare"] }
+# Undecl* / Declare envelope types the builders construct, which the
+# codec-declare feature compiles. Its default features are left off: a
+# dev-dependency turns on, for the test build of the crate that names it,
+# every codec feature it asks, so asking the defaults would compile the
+# arms (a Request's Query among them) that a form of that crate leaves out.
+wz-codecs = { path = "../wz-codecs", default-features = false, features = ["alloc", "codec-declare"] }
 
 [lints]
 workspace = true

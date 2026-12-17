@@ -500,7 +500,7 @@ pub fn multicast_tx_reply_parts<R>(
 /// ([`crate::lent_request::RequestWriter`]), as a message lent for the call: framed as the owned
 /// `Request` is, on the band its own `ext_qos` (`qos`) names, reliable. `None` when its writer
 /// refuses it, with `f` not called.
-#[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-request"))]
+#[cfg(all(feature = "alloc", feature = "codec-push", feature = "request-query"))]
 pub fn multicast_tx_request<R>(
     writer: &crate::lent_request::RequestWriter<'_>,
     qos: crate::sample::QosLevel,
@@ -650,8 +650,8 @@ pub fn multicast_tx_publication<R>(
     )))
 }
 
-/// How many datagrams a push of `send` can take on a group of `params`, never fewer than it
-/// takes: one for a message that fits one frame, its fragment count for one that does not,
+/// How many datagrams a push of `send` can take on a group of `params` over a link whose
+/// datagram carries `datagram` bytes, never fewer than it takes: one for a message that fits one frame, its fragment count for one that does not,
 /// measured over the body the push encodes and the frame budget it cuts by
 /// (`chain_frames`). Without `transport-fragmentation` no
 /// message is cut, so every message counts one. What a sender that reserves the room of a whole
@@ -661,6 +661,7 @@ pub fn multicast_tx_publication<R>(
 pub fn multicast_tx_frames(
     send: &crate::owned_send::OwnedSend,
     params: &crate::multicast_params::MulticastParams,
+    datagram: u16,
 ) -> usize {
     #[cfg(feature = "transport-fragmentation")]
     {
@@ -678,14 +679,14 @@ pub fn multicast_tx_frames(
             };
             // A body the codec cannot write is refused by the push itself; one frame is asked.
             body_len.map_or(1, |len| {
-                crate::frame_encode::chain_frames(len, params.frame_budget())
+                crate::frame_encode::chain_frames(len, params.frame_budget(datagram))
             })
         })
         .unwrap_or(1)
     }
     #[cfg(not(feature = "transport-fragmentation"))]
     {
-        let _ = (send, params);
+        let _ = (send, params, datagram);
         1
     }
 }
@@ -926,7 +927,6 @@ mod qos_framing_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -953,11 +953,11 @@ mod qos_framing_tests {
         .expect("a declaration");
         assert!(message.conduit.reliable);
         assert_eq!(
-            GroupTxLimits::of_group(&params(true)).conduit_of(message.conduit.priority),
+            GroupTxLimits::of_group(&params(true), 1_450).conduit_of(message.conduit.priority),
             Priority::Control
         );
         assert_eq!(
-            GroupTxLimits::of_group(&params(false)).conduit_of(message.conduit.priority),
+            GroupTxLimits::of_group(&params(false), 1_450).conduit_of(message.conduit.priority),
             Priority::DEFAULT
         );
     }
@@ -973,7 +973,7 @@ mod push_tests {
     use crate::session_init_params::TxQueueConf;
     #[cfg(feature = "transport-fragmentation")]
     use crate::sn::{mask_from_res, MulticastTxConduits};
-    use crate::transport_tx::Conduit;
+    use crate::transport_tx::{Conduit, GroupTxLimits};
     use crate::WhatAmI;
     use alloc::vec::Vec;
 
@@ -993,7 +993,6 @@ mod push_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -1049,7 +1048,10 @@ mod push_tests {
                 (framed.conduit, framed.qos),
                 (Conduit::new(Priority::DataHigh, true), qos)
             );
-            assert!(framed.droppable(), "dropped as its congestion control says");
+            assert!(
+                framed.droppable(&crate::session_init_params::TxQueueConf::upstream()),
+                "dropped as its congestion control says"
+            );
             assert!(framed.express(), "an express final leaves at once");
         }
         #[cfg(feature = "codec-declare")]
@@ -1213,11 +1215,15 @@ mod push_tests {
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_message_is_counted_no_fewer_datagrams_than_it_is_sent_as() {
-        assert_eq!(multicast_tx_frames(&put(true, b"x"), &params(2_048)), 1);
+        assert_eq!(
+            multicast_tx_frames(&put(true, b"x"), &params(2_048), 1_450),
+            1
+        );
 
-        let narrow = params(64);
-        let counted = multicast_tx_frames(&put(true, &[0x5a; 400]), &narrow);
-        let mut tx_sn = MulticastTxConduits::new(mask_from_res(narrow.seq_num_res));
+        // Cut by the link's datagram, which carries less than the group's batch.
+        let group = params(2_048);
+        let counted = multicast_tx_frames(&put(true, &[0x5a; 400]), &group, 64);
+        let mut tx_sn = MulticastTxConduits::new(mask_from_res(group.seq_num_res));
         let sn = tx_sn.mint(Priority::DEFAULT, true);
         let frame = crate::frame_encode::encode_frame_with_push_qos(
             crate::sn::to_wire(sn),
@@ -1229,12 +1235,15 @@ mod push_tests {
             frame,
             sn,
             true,
-            narrow.frame_budget(),
+            group.frame_budget(64),
             &mut tx_sn,
             None,
         )
         .len();
-        assert!(sent >= 2, "400 bytes at a batch of 64 is a chain: {sent}");
+        assert!(
+            sent >= 2,
+            "400 bytes at a datagram of 64 is a chain: {sent}"
+        );
         assert!(counted >= sent, "counted {counted}, sent {sent}");
     }
 
@@ -1243,9 +1252,12 @@ mod push_tests {
     #[cfg(not(feature = "transport-fragmentation"))]
     #[test]
     fn without_fragmentation_every_push_is_counted_one_datagram() {
-        assert_eq!(multicast_tx_frames(&put(true, b"x"), &params(2_048)), 1);
         assert_eq!(
-            multicast_tx_frames(&put(true, &[0x5a; 400]), &params(64)),
+            multicast_tx_frames(&put(true, b"x"), &params(2_048), 1_450),
+            1
+        );
+        assert_eq!(
+            multicast_tx_frames(&put(true, &[0x5a; 400]), &params(64), 1_450),
             1
         );
     }
@@ -1291,13 +1303,13 @@ mod push_tests {
     /// counted inside it; a plain group frames to the whole batch.
     #[test]
     fn a_compressing_group_frames_one_byte_under_its_batch() {
-        assert_eq!(params(2_048).frame_budget(), 2_048);
+        assert_eq!(params(2_048).frame_budget(u16::MAX), 2_048);
         let squeezing = |batch_size| MulticastParams {
             compression: true,
             ..params(batch_size)
         };
-        assert_eq!(squeezing(2_048).frame_budget(), 2_047);
-        assert_eq!(squeezing(0).frame_budget(), 0);
+        assert_eq!(squeezing(2_048).frame_budget(u16::MAX), 2_047);
+        assert_eq!(squeezing(0).frame_budget(u16::MAX), 0);
         #[cfg(feature = "transport-compression")]
         assert_eq!(
             MulticastParams::BATCH_HEADER_BYTES,
@@ -1305,24 +1317,26 @@ mod push_tests {
         );
     }
 
-    /// A link that carries less than the group's batch has the group framed to it, and one that
-    /// carries the whole batch, or names no budget, leaves the parameters as they are. Turned red
-    /// by a budget taken when it is the larger.
+    /// A group is framed to the datagram of a link that carries less than its batch, the
+    /// `BatchHeader` of a compressing one inside it, and to its own batch over a link that carries
+    /// as much or more. Turned red by a datagram taken when it is the larger, or a batch taken
+    /// when it is.
     #[test]
-    fn a_group_is_framed_to_the_budget_of_a_link_that_carries_less() {
+    fn a_group_is_framed_to_the_datagram_of_a_link_that_carries_less() {
         let group = params(2_048);
-        assert_eq!(
-            group.framed_to(Some(1_498)).map(|framed| framed.batch_size),
-            Some(1_498)
-        );
-        assert_eq!(
-            group.framed_to(Some(1_498)).map(|framed| framed.lease_ms),
-            Some(group.lease_ms),
-            "the rest of the group's parameters stay"
-        );
-        assert_eq!(group.framed_to(Some(2_048)), None);
-        assert_eq!(group.framed_to(Some(9_000)), None);
-        assert_eq!(group.framed_to(None), None);
+        for (datagram, batch) in [(1_450, 1_450), (2_048, 2_048), (9_000, 2_048)] {
+            assert_eq!(group.batch_on(datagram), batch, "{datagram}");
+            assert_eq!(
+                GroupTxLimits::of_group(&group, datagram).frame_budget,
+                usize::from(batch),
+                "{datagram}"
+            );
+        }
+        let squeezing = MulticastParams {
+            compression: true,
+            ..params(2_048)
+        };
+        assert_eq!(squeezing.frame_budget(1_450), 1_449);
     }
 }
 
@@ -2059,7 +2073,7 @@ mod group_publications_written_from_parts {
     test,
     feature = "transport-stats",
     feature = "codec-push",
-    feature = "codec-request"
+    feature = "request-query"
 ))]
 mod lent_get_tallies {
     use super::*;
@@ -2103,7 +2117,8 @@ mod lent_get_tallies {
             crate::declare_ext_qos::QOS_DECLARE,
         ];
         let tally_of = |parts: GetParts<'_>| {
-            let writer = crate::lent_request::RequestWriter::new(parts);
+            let writer =
+                crate::lent_request::RequestWriter::new(parts, crate::policy::QueryForm::DEFAULT);
             multicast_tx_request(&writer, parts.query.qos, |m| *m.count.class())
                 .expect("written from its parts")
         };
@@ -2125,7 +2140,11 @@ mod lent_get_tallies {
                         let owned = crate::owned_send::with_send(
                             &crate::owned_send::OwnedSend::reliable(
                                 crate::network_message::NetworkMessage::Request(
-                                    alloc::boxed::Box::new(parts.owned_request().expect("built")),
+                                    alloc::boxed::Box::new(
+                                        parts
+                                            .owned_request(crate::policy::QueryForm::DEFAULT)
+                                            .expect("built"),
+                                    ),
                                 ),
                             ),
                             crate::policy::DeclareQosExt::Stamped,

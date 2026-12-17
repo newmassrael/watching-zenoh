@@ -177,14 +177,17 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                             seen.lock().unwrap().push((which, free));
                             if let Some(engine) = engine {
                                 engine
-                                    .answer_query(row, query.keyexpr, &mut |out| {
-                                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                    .reply_query(
+                                        row,
+                                        query.keyexpr,
+                                        &wz_session_core::query_sink::AnswerParts::keyed(
                                             query.keyexpr,
                                             b"r",
-                                        ))
-                                        .expect("a reply on the query's own key");
-                                    })
-                                    .expect("the query has a route");
+                                        )
+                                        .into(),
+                                        wz_session_core::query_sink::ReplyFrom::default(),
+                                    )
+                                    .expect("the query has a route and its own key");
                             }
                         }),
                     ),
@@ -2409,7 +2412,7 @@ fn a_read_turns_every_face_once() {
 /// with nothing owed and with the face's marks set as owing, and a place past the table's rows,
 /// which holds no face, owes nothing. CONTROL: a face marked as owing is read so, so the reads that
 /// agree are not two that answer nothing. Turned red by a read off the face that asks another mark
-/// than the look by its place (`Session::owes_of`, `DirectFace::owes_told`), or one that misses
+/// than the look by its place (`owed::OwesMark::owes`, `DirectFace::owes_told`), or one that misses
 /// the Finals the queries' rows keep.
 #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 #[test]
@@ -2426,6 +2429,29 @@ fn the_walk_reads_what_a_face_owes_as_a_look_by_its_place_does() {
             !past_owes,
             "a place past the rows owes nothing (seed {seed:#x})"
         );
+    });
+}
+
+/// A debt of the declarations noted right after the face's word was taken, as its read takes
+/// it, sets the face's bit again and wakes its read once, and the note after the tables owe the
+/// face nothing clears the bit. CONTROL: the face the tables are made to owe is noted as owing.
+/// Turned red by a note that wakes a read for a bit it finds set (`OwesMark::tell_told`
+/// answering a set bit as new), by one that leaves a debt made past a take unset, or by a note
+/// that never clears the bit of a face owed nothing (`Session::note_owing` setting alone).
+#[cfg(not(wz_told_at_once))]
+#[test]
+fn a_debt_noted_past_the_reads_take_wakes_the_read_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        let (set, woke, cleared) = engine
+            .told_noted_after_a_take()
+            .expect("a face is turned on a live session");
+        assert!(set, "CONTROL: the face is noted as owing (seed {seed:#x})");
+        assert_eq!(woke, 1, "its read is woken once (seed {seed:#x})");
+        assert!(cleared, "a face owed nothing is noted so (seed {seed:#x})");
     });
 }
 

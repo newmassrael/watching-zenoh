@@ -1804,7 +1804,7 @@ const RESIDUE_ROWS: [(&str, usize); 27] = [
     ("auth", 4),
     ("codec", 3),
     ("dispatcher", 44),
-    ("establishment", 32),
+    ("establishment", 31),
     ("ext", 13),
     ("lowlatency", 3),
     ("memory_backend", 11),
@@ -1812,7 +1812,7 @@ const RESIDUE_ROWS: [(&str, usize); 27] = [
     ("routing", 1),
     ("runtime", 1),
     ("storages_mgt", 23),
-    ("unicast", 72),
+    ("unicast", 67),
     ("universal", 5),
     ("zenoh-backend-traits", 8),
     ("zenoh-codec", 40),
@@ -1835,7 +1835,7 @@ impl Budgets {
     /// that moves is a commit that moves its budget here.
     pub fn tree() -> Budgets {
         Budgets {
-            line: 262,
+            line: 248,
             bare: 46,
             rootless_line: 74,
             rootless_bare: 21,
@@ -1844,10 +1844,10 @@ impl Budgets {
                 .iter()
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
-            rootless_total: 442,
+            rootless_total: 436,
             pico_line: 295,
             pico_bare: 117,
-            basename_line: 1000,
+            basename_line: 997,
         }
     }
 
