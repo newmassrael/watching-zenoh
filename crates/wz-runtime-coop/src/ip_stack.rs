@@ -89,11 +89,13 @@ use crate::stream_link::StreamListen;
 use crate::stream_link::StreamSocket;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::stream_link::STREAM_RX_CAPACITY;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::udp_link::bind_refused;
+#[cfg(any(feature = "session-slot", feature = "alloc"))]
+use crate::udp_link::dial_socket;
 use crate::udp_link::DatagramSocket;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::UDP_RX_CAPACITY;
-#[cfg(any(feature = "session-slot", feature = "alloc"))]
-use crate::udp_link::{bind_refused, dial_socket};
 #[cfg(feature = "session-slot")]
 use crate::udp_link::{datagram_ends_fit, SERVICE_WAIT_MS};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
