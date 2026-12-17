@@ -11146,7 +11146,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             _ => (pump.most(), now_us),
         };
-        let ended = self.step_group(
+        let (ended, took) = self.step_group(
             face,
             pump,
             #[cfg(feature = "reassembly-router")]
@@ -11154,8 +11154,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             most,
             now_us,
             deadline_us,
-            &mut walk.took,
         );
+        walk.took.and(took);
         pump.note_step(ended);
         // The rest of an answer a member is owed is gone on with before the slot is let go of,
         // after the step, which sent any JOIN its refusal asked for; then each Final left in its
@@ -11313,7 +11313,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// in the group's row: what it reads handed out as it is read, and the drains its Pushes put
     /// off made after it. Its reads are a run up to `deadline_us`: of waits in the group's
     /// receive, `most` datagrams after each, or, at `now_us`, of no wait
-    /// (`wz_session_core::group_step::StepReads::run`). Whether the session ended at it.
+    /// (`wz_session_core::group_step::StepReads::run`). Whether the session ended at it, and what
+    /// its reads came to (`Took`).
     ///
     /// The step's own sends (its beacon, the group's keep-alive, what the socket refused) leave
     /// through the group's row's send place: at the session's due the place is held, waited for
@@ -11330,8 +11331,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         most: core::num::NonZeroUsize,
         now_us: u64,
         deadline_us: u64,
-        took: &mut Took,
-    ) -> bool {
+    ) -> (bool, Took) {
         // A group's session is of one thread's types, which it shares with the group's face in
         // the session's state (the stage, the link, the members' rows, the end): with other
         // threads (`threads`) it is stepped with the session's lock held, as every reach of
@@ -11399,8 +11399,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if hand.sink.group_moved() {
             self.tell_group_members();
         }
-        took.and(hand.took);
-        ended
+        (ended, hand.took)
     }
 
     /// Name each group's input to the read's wait over the session's links again where a read
@@ -17096,6 +17095,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 notes,
             ),
             clock,
+            took: Took::NONE,
         };
         hand.waiting();
         let came_to = waiting();
