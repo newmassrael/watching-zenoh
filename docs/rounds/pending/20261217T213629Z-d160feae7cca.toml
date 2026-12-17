@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement step TB-PUT-a1 and a2 of T-BYTES: a put's value is a run of pieces, written piece by piece as zenoh-pico writes it, so the door need not join a chain.
+'''
+changes = '''
+- byte_run::RunRef holds its rest in one word or none by PAYLOAD_CHAIN_PIECES; PushParts.value is a RunRef and the put writers write its pieces; frame_run is one body.
+- t-bytes.md 6 with the zenoh-pico put path line by line, the decisions and the step order.
+'''
+verification = '''
+- byte_run 4 and 8, the a2 tests 23 and 31, multicast_tx 9 passed; clippy rc0 in six forms; static gates rc0.
+- Kind: structural replacement step (register TB-PUT); a1 nostd +784, pdef +2,584, api +416; a2 nostd +536, pdef +152.
+'''
+carry = '''
+- TB-PUT-a3 (SampleRef), a4 and b; ship measured.
+'''
