@@ -536,3 +536,49 @@ fn a_router_asks_a_router_nothing_to_come_nor_ends_on_it() {
         },
     );
 }
+
+/// A router's session asks a router beside it for no tokens alive now: upstream's dispatcher
+/// ignores every Interest from a router (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `"Ignoring interest from router (unsupported)"`), so a get sent there would wait out its
+/// deadline for an answer that never comes. With that router alone linked the get is over at
+/// once, with no leg and its callback let go, as upstream's router ends a current Interest from
+/// its own tables (`zenoh/src/net/routing/hat/router/interests.rs` @
+/// `RouteInterestResult::ResolvedCurrentInterest`), which its dispatcher answers with the Final
+/// at once (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `if let RouteInterestResult::ResolvedCurrentInterest = route_interest_res {`). Turned red by
+/// `carries_interest` carrying to a peer what its receiver drops.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_routers_liveliness_get_asks_a_router_nothing_and_ends_at_once() {
+    use std::sync::Arc;
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = a_router_listener(&sim);
+        let router = dials(&sim, &listener, WhatAmI::Router);
+        sim.turns_to_rest();
+        let alive = Arc::new(());
+        let held = alive.clone();
+        let issued = listener.get(
+            wz_capi_port::GetAsk {
+                keyexpr: ASKED_KEY,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Tokens {
+                    timeout_ms: 0,
+                    told: DeadlineTold::Reply,
+                },
+            },
+            None,
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &held;
+            }),
+        );
+        assert_eq!(issued, Ok(0), "no leg: the router is not asked");
+        sim.turns_until("the get to be over", || Arc::strong_count(&alive) == 1);
+        sim.turns_to_rest();
+        let sent = router.seen(|s| s.interest_shapes.clone());
+        assert!(sent.is_empty(), "the router was sent {sent:?}");
+    });
+}
