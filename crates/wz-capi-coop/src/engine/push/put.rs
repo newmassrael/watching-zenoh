@@ -2633,7 +2633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // A put its plan wrote is prepared for the puts after it, which read it with nothing taken
         // and go to the faces this take reached (`Self::prepared_of`): a plan stands only where
-        // every face was told the declaration it names (`Self::decide_put`).
+        // every face was told the declaration it names (`Self::keep_plan`, `Self::leg_of`).
         if let (Some(planned), Some(filter)) = (planned, put.filter().and_then(row_of)) {
             self.prepared
                 .keep(filter, keyexpr, planned.head(), planned.params(), &reached);

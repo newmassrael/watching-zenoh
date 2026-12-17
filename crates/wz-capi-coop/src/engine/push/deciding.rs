@@ -111,10 +111,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // way, is sent from the plan while it stands, and plans the way once it is sent otherwise.
         // A plan sends to every face, so a put whose filter sends it only to the faces whose peers
         // declared a match (`write-filter-scope = link`) is not planned and not sent from a plan.
-        // A plan sends to every face, too, so a publisher limited to a set is not planned either,
-        // and it names the key by its declaration, so while a face was not told that declaration
-        // the put is neither sent from a plan nor plans one (`Replays::names_everywhere`): it goes
-        // the general way, its key whole (`Self::leg_of`).
+        // A plan sends to every face, too, so a publisher limited to a set is not planned either.
+        // A plan names the key by its declaration: it is kept only from a put named so
+        // (`Self::keep_plan`), which every face was told (`Self::leg_of`), and forgotten as the
+        // links move (`Declarations::publish_verdicts_at`), so a face not told it finds none standing.
         // What the record is made from, read in one place, so it is written once whichever way the
         // put goes: its facts, the head it is written from, its plan while that stands, and
         // whether it plans its way.
@@ -123,8 +123,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (PutBy::Plain { given: None, .. }, Some(row))
                     if key.matching.is_none()
                         && link_sets::states_no_set(row.links())
-                        && key.ungated()
-                        && core.names_everywhere(key.wire.get().declared().id) =>
+                        && key.ungated() =>
                 {
                     #[cfg(feature = "group")]
                     let groups_left = !core.engine.groups.joins().next().is_some();
