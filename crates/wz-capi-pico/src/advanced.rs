@@ -1674,7 +1674,9 @@ unsafe fn declare_subscriber_state(
     // The closure keeps no count of its own: the part holds the callback, and the part's hold of
     // the place, taken below, outlives it, so the place stands until the host lets go of it.
     // SAFETY: as above; nothing calls the callback before the part is made, the hold taken with it,
-    // and a C sample closure is called from any thread (`CClosure` is `Sync` for it).
+    // and a C sample closure is called from any thread (`CClosure` is `Sync` for it), and from
+    // inside one of its own calls, as zenoh-pico's subscriber calls it; `hand_adv_sample` reads the
+    // place shared.
     let on_sample = unsafe {
         OnSample::lent(
             hand_adv_sample,
@@ -1992,8 +1994,9 @@ fn miss_listener(
         None => no_miss_call,
     };
     // SAFETY: the C program's contract for a closure it hands the session: the function may be
-    // called with the context from the session's threads, and the drop runs once, after the last
-    // call, which the listener holds to.
+    // called with the context from the session's threads, from inside one of its own calls too, as
+    // zenoh-pico's subscriber calls it, and the drop runs once, after the last call, which the
+    // listener holds to.
     unsafe { MissCallback::raw(function, context, on_drop) }
 }
 
