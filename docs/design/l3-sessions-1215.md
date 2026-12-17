@@ -160,6 +160,11 @@ tables' (`DeclareOrder::refused`), and so is the retraction an entity's kind nam
 asked by the session's peers, a subscriber hosted by the router, a liveliness subscriber's
 history), and `declare_row` itself, which goes when they do.
 
+(b2) takes the engine's two answer forms away: a write filter's order carries the Interest it
+asks and whether it asks only while some peer is a router (`routed`, read under the take), so
+`FilterAsk` goes; the declaration answers the tables' `Made` beside the entity, so `RowMade`
+goes.
+
 The boundary with the declarations' telling (decl-sync, 2026-12-17): the tables' side of rows,
 keys, admission and retraction is this lane's; telling a made row to the links (`replay`,
 `at_once`, `told`, `owed`, `write_retraction`) is decl-sync's, and the seam is one call

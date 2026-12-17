@@ -10,4 +10,5 @@ owner = "l3-decl-1216"
 estimate = [10000, 12749]
 deletes = ["Session::declare_row", "RowOrder", "FilterAsk", "RowMade", "StatedNaming", "Declarations::remove_row"]
 # (b1) b3dc494687: StatedNaming, KeyNaming, OwnKey, refused_at and RowOrder::retraction deleted;
-# its deltas are recorded here once measured.
+# (b2): FilterAsk and RowMade deleted.
+# Its deltas are recorded here once measured.
