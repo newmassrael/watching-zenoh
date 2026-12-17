@@ -5696,6 +5696,59 @@
       "carry_forward_bullets": [
         "replay_room defect fix follows as its own tip."
       ]
+    },
+    "Round 6070": {
+      "decision_summary": "Verification judges the tree the landing will have: a merged tree is derived first, the way the landing derives it, and the lanes run on that commit.",
+      "changes_bullets": [
+        "scripts/verify-once.sh: in run mode, after the dirty check, derive_first runs the [land] derive actions (wz-config-write, regen-codegen) through bx, numbers the ABI register for the verify tree, and commits what changed before planning lanes.",
+        "A bx.toml without those derive actions stops the run (exit 2).",
+        "Deleted old body: the second copy of the bx lookup, now find_bx."
+      ],
+      "verification_bullets": [
+        "shellcheck 0; bash -n rc0; static gates rc0.",
+        "Kind: replacement gen-out step 2 of 5 (build plumbing, no image moves)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3 makes the ABI files, out/** and fixtures landing-only with keep-main merges."
+      ]
+    },
+    "Round 6071": {
+      "decision_summary": "Each multicast group member leaves at its own lease, and a source index that names another member's row is read as no member, in release builds too.",
+      "changes_bullets": [
+        "multicast_dispatch: every member carries its own expiry (last receipt plus its lease, capped by link-lease); the next wake is the earliest expiry; a joining member pulls the wake to its own.",
+        "find_by_src answers a row only when it holds that address; a mismatch reads as UnknownPeer and the next JOIN rewrites the index; the debug_assert is gone.",
+        "Deleted old bodies: MulticastConfig::lease_expiry, the OnceALease sweep arms and group verdict period, hold_lapse rule branch, MulticastDispatcher::walk_to, PeerRx::take_heard and the UNHEARD mark."
+      ],
+      "verification_bullets": [
+        "session-core multicast form: multicast_dispatch:: group_step:: multicast_rx:: peer_rx:: 131 passed, both defect tests included.",
+        "session-mcu the_pump_is_due 1 passed; clippy session-core default, multicast+keepalive form, session-mcu rc0; static gates rc0.",
+        "Kind: defect fix (stronger guarantee: per-member expiry)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Peer stage replacement: design note and register rows land next."
+      ]
+    },
+    "Round 6072": {
+      "decision_summary": "Record the design that makes DTLS one implementation for host and MCU, driven by engine time with no heap.",
+      "changes_bullets": [
+        "docs/design/dtls-one-engine.md: where DTLS still waits on OS time or the heap (file:line), the engine seam it uses (step_due_ms), the six steps, the place for DTLS 1.3 and the RFC 7925 differences."
+      ],
+      "verification_bullets": [
+        "Document only: no code, no image moves.",
+        "Kind: required release feature, design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 1 drives the port timer from the engine and deletes the blocking handshake."
+      ]
     }
   },
   "inventory_entries": {
