@@ -1,0 +1,12 @@
+title = "the group's open one body, read by line against zenoh-pico's open of a group"
+design = "docs/size/steps/group-one-face.md"
+section = "2.2"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "l3-group"
+# The open's bodies of the cell, 12,582 B, to 6,000 or less against zenoh-pico's 4,510; the low end
+# is what half of that reaches.
+estimate = [4000, 6600]
+deletes = ["TransportState::open_group", "Session::settle_groups", "GroupFaces::join_group"]
+after = ["G0-L"]

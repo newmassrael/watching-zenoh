@@ -6,5 +6,5 @@ families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "l3-group"
 estimate = [2000, 3000]
-deletes = ["Session::group_step", "Session::step_group", "GroupStep::stop", "GroupPlace::stop"]
+deletes = ["Session::group_step", "Session::step_group", "GroupStep::stop", "GroupPlace::stop", "perform_link_duties", "GroupFace::due_us"]
 after = ["G0-e"]
