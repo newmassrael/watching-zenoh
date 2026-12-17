@@ -348,14 +348,24 @@ column is gone, the walk under way ends at its next borrow).
 
 ### 4.2 Step ADV-1: one kept sample, one reader
 
-**Deletes.** The record's second forms: `HeldRuns::sample` and `Held::runs` (a record read as a
-walked sample), the cache's `Held` and `HeldSamples::for_each_held` (the same record read as an
-answer's sample), `held_matches` beside the answer's one filter, and the walked forms that stay
-after ADV-2 (`WalkedSample::view_over`, `flat`).
+**Deletes.** The record's second forms: the cache's `Held`, the answer's own sample, which
+`QueuedSamples::for_each_held` laid field by field from a record (the heap's `HeapRecord::held`
+lays its one-slice view as the walked sample now); and `HeldRuns` and `Held::runs`, the
+hold-back's wrapper of the same record. `held_matches` stays, the answer's one filter, reading
+the walked sample.
 
-**Replaces with.** A kept record is read by one reader, `read_record`, whose `RecordRuns` the
-hand-over to the program and the cache's answer both take as it is. zenoh-pico keeps one form,
+**Replaces with.** A kept record is read by one reader, `read_record`, and laid as a sample by
+one body, `RecordRuns::sample`, into the one form a sample over its parts has, `WalkedSample`:
+the hand-over to the program and the cache's answer both take it. zenoh-pico keeps one form,
 `_z_sample_t`, in its ring and in its sorted map, and reads both with the same accessors.
+`WalkedSample` moves out of the subscriber to the crate's root, beside the cache, so a build
+with a cache and no subscriber has it.
+
+**What it does not take.** `WalkedSample::flat`, `view_over` and `copy_whole` stay: wz's C
+sample (`pubsub::marshal_sample`) reads each part in one slice, so a record across several
+chunks is copied whole for the call. zenoh-pico's `z_bytes` holds fragments, and is opaque, so
+wz's C sample bytes taking fragments is a replacement of the ABI's inside, not of its promise:
+step ADV-B, after the ADV steps, deletes those three bodies and the copy.
 
 ### 4.3 Step WS-4: the advanced subscriber a row, its parts rows it owns
 
