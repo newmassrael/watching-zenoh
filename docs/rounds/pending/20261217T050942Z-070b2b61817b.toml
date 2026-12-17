@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The size register keeps each step and each case reading in its own file under deploy/size-steps; deploy/size_register.toml keeps only the family order, accept and document tables, and every reader composes them into the one text it judged before.
+'''
+changes = '''
+deploy/size_register.toml, deploy/size-steps/register/*.toml, deploy/size-steps/readings/*.toml, scripts/lib/size_register_gate.py, perf_landings, bx.toml size-view inputs, docs.
+'''
+verification = '''
+size_register_gate --selftest and --check ok; perf_landings --selftest 116 OK and --check OK; the old file parse equals the composed parse; 16 static gates pass.
+'''
+carry = '''
+S1 (derive at landing) lands after a learn run of wz-config-write; rst1 is rewritten in the new layout.
+'''
