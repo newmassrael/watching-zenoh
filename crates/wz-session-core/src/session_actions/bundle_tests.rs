@@ -501,6 +501,32 @@ fn bundle() -> (
     (actions, link)
 }
 
+/// [`bundle`] whose session states `entities` and `ends` for what it asks the peers beside it
+/// (`peer-asks-peers-entities`, `peer-ends-asks-on-peers`).
+fn bundle_asking_peers(
+    entities: crate::policy::PeerAsksPeersEntities,
+    ends: crate::policy::PeerEndsAsksOnPeers,
+) -> (
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+) {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params
+        .policy
+        .select_peer_asks_peers_entities(entities)
+        .expect("a host build allows every value");
+    params
+        .policy
+        .select_peer_ends_asks_on_peers(ends)
+        .expect("a host build allows every value");
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    (actions, link)
+}
+
 /// A bundle and its link, as [`bundle_gapping`] makes them.
 #[cfg(all(
     feature = "codec-frame",
@@ -6894,7 +6920,7 @@ mod counted_gets {
 /// The session's facts are one row under one lock: what a door writes is what the whole row reads,
 /// and a reopen empties the handshake's part of it and keeps what is not the handshake's.
 mod facts_lock {
-    use super::{bundle, holds_in};
+    use super::{bundle, bundle_asking_peers, holds_in};
 
     #[test]
     fn a_fact_written_through_its_door_is_read_in_the_one_row() {
@@ -6957,27 +6983,64 @@ mod facts_lock {
         assert_eq!(hat, actions.meets_as_peer_hat(&peer), "the same rule");
     }
 
-    /// A peer's session carries its interests to the link of a router and of a peer, and none to
-    /// a client's: read off its own role and the one the handshake told of the link's peer.
-    /// CONTROL: a link whose peer's role has not arrived carries them. Turned red by
-    /// `carries_interest` reading the session's own role as the peer's, or reading no role as a
-    /// client's.
+    /// A peer's session carries a liveliness subscriber's Interest and its end to the link of a
+    /// router and none to a client's, a liveliness get to a peer's and none to a client's, and,
+    /// under zenoh's values of its two policies, a write filter's Interest and an end to no peer
+    /// beside it, though a get still: read off its own role, the one the handshake told of the
+    /// link's peer, the session's policies and what each asks (`InterestAsk::sent`). CONTROL: a
+    /// link whose peer's role has not arrived carries each. Turned red by `carries_interest`
+    /// reading the session's own role as the peer's, no role as a client's or the build's
+    /// policies for the session's, or by `InterestAsk::sent` reading no kind or no end.
     #[test]
     fn a_peers_session_asks_a_clients_link_nothing() {
+        use crate::interest_build::{InterestAsk, InterestKinds};
+        use crate::policy::{PeerAsksPeersEntities, PeerEndsAsksOnPeers};
         use crate::WhatAmI;
+        let subscriber = InterestAsk::tokens(false, true);
+        let get = InterestAsk::tokens(true, false);
+        let filter = InterestAsk {
+            kinds: InterestKinds::SUBSCRIBERS,
+            current: true,
+            future: true,
+            aggregate: false,
+        };
         let (actions, _link) = bundle();
         assert_eq!(actions.params.whatami, WhatAmI::Peer, "a peer's session");
-        assert!(actions.carries_interest(), "CONTROL: no role arrived");
-        for (peer, carried) in [
-            (WhatAmI::Router, true),
-            (WhatAmI::Peer, true),
-            (WhatAmI::Client, false),
+        for ask in [subscriber, get, filter, InterestAsk::FINAL] {
+            assert!(
+                actions.carries_interest(ask.sent()),
+                "CONTROL: no role arrived, {ask:?}"
+            );
+        }
+        for (peer, ask, carried) in [
+            (WhatAmI::Router, subscriber, true),
+            (WhatAmI::Router, InterestAsk::FINAL, true),
+            (WhatAmI::Peer, get, true),
+            (WhatAmI::Peer, filter, true),
+            (WhatAmI::Client, subscriber, false),
+            (WhatAmI::Client, get, false),
+            (WhatAmI::Client, InterestAsk::FINAL, false),
         ] {
             actions.fact_peer_whatami(|slot| *slot = Some(peer.to_wire()));
             assert_eq!(
-                actions.carries_interest(),
+                actions.carries_interest(ask.sent()),
                 carried,
-                "a peer meeting {peer:?}"
+                "a peer meeting {peer:?}, {ask:?}"
+            );
+        }
+        let (zenohs, _link) =
+            bundle_asking_peers(PeerAsksPeersEntities::Never, PeerEndsAsksOnPeers::Never);
+        zenohs.fact_peer_whatami(|slot| *slot = Some(WhatAmI::Peer.to_wire()));
+        for (ask, carried) in [
+            (filter, false),
+            (subscriber, false),
+            (InterestAsk::FINAL, false),
+            (get, true),
+        ] {
+            assert_eq!(
+                zenohs.carries_interest(ask.sent()),
+                carried,
+                "a peer meeting a peer under zenoh's values, {ask:?}"
             );
         }
     }

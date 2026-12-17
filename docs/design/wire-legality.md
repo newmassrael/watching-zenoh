@@ -12,7 +12,7 @@ the node it dials, so the client aborted (`unreachable!`, every build). No test 
    `unreachable!`, and the direction checks of each hat's propagation.
 
 This note does three things. It writes those rules down as one table, read from upstream 1.10.2.
-It lists every place in wz's send paths that decides a direction, and every row where wz departs
+It lists every place in wz's send paths that decides a direction, and every row where wz departed
 from the table, each with the test that holds it. It also designs a role-matrix interop test that
 can see a departure. Upstream paths are relative to the zenoh checkout at the pinned version
 (`upstream_root()` of `scripts/lib/upstream_citation_anchor_gate.py`). `a @ b` cites the line
@@ -130,7 +130,7 @@ A node's own Interest goes only where the table makes it legal and useful:
 - A router answers every Interest from its own tables and asks nobody
   (`zenoh/src/net/routing/hat/router/interests.rs` @ `fn route_interest(`).
 
-## 4. Where wz decides a direction today
+## 4. Where wz decides a direction
 
 The router role (`wz-router-core`'s `FaceRouter`, made for a coop session only with a `node`
 config) follows section 3:
@@ -142,72 +142,70 @@ config) follows section 3:
 - `router_forward/brokered_interest.rs`: a brokered Interest goes north only.
 
 The session-direct engine (`wz-capi-coop` with no router role, which is every coop session
-without a `node` config) tells every face every row of its tables. The places that decide a
-direction there are these:
+without a `node` config) owes every face every row of its tables, and the link decides what of it
+is sent. Every Interest and every Final this session originates leaves by one send,
+`SessionLinkActions::send_interest`, which asks `SessionLinkActions::carries_interest` first.
+Section 6 says what it answers. The other places that read a direction decide something else:
 
 | place | what it decides |
 |---|---|
 | `wz_session_core::extbound::sends_initial_interest_final` | which link is owed the initial interest's DeclareFinal (peer hat pairs only) |
 | `wz_session_core::extbound::declaration_interest` and `DeclaredFace::of` | the interest id the push to a face names |
-| `wz_session_core::wire_dialect::WireDialect::asks_each_new_link` | whether a new link is asked for the liveliness subscribers' tokens: always on the zenoh dialect, **whatever the remote's place** |
-| `wz-capi-coop` `engine/replay.rs` `started_replay` and `replay/at_once.rs` `transfer` | read `asks_each_new_link` for the replay walk |
+| `wz_session_core::wire_dialect::WireDialect::asks_each_new_link` | whether a link that comes up is asked again for the liveliness subscribers' tokens: a question of when, which the link still answers with `carries_interest` |
 | `wz-capi-coop` `engine/replay.rs` `start_link_replay` | the peer-hat push id and the Final owed |
 | `wz-capi-coop` `engine/direct.rs` (`peer_is_client`) | the declared-key form told to a client |
 | `SessionLinkActions` (`to_router`, key wire form) | the key form a router is sent |
-| `wz_session_core::session_tables::told` `tell_asks` | marks the asks of a link as told without sending them |
 
-No place decides whether an Interest, an Interest Final or a liveliness get goes to a face at all.
-`send_interest` (write filters), `engine/liveliness.rs` `ask` (liveliness subscribers), the
-retraction's `send_interest_final` and the get's `send_interest_liveliness_get` are told to every
-face the row's link set admits.
+## 5. The rows wz departed from
 
-## 5. Where wz departs from the table
+Each row was told to every face before `carries_interest`, and each has a test in
+`crates/wz-capi-coop/src/tests/wire_legality.rs` that was red then:
 
-Each departure has a test in `crates/wz-capi-coop/src/tests/wire_legality.rs`, which is red on
-the tip it was written on:
+| row | outcome upstream | test |
+|---|---|---|
+| V1a: a peer's write-filter Interest and its Final, to a client south of it | abort | `a_peers_write_filter_asks_a_client_south_of_it_nothing` |
+| V1b: a peer's liveliness-subscriber Interest and its Final, to a client south of it | abort | `a_peers_liveliness_subscriber_asks_a_client_south_of_it_nothing` |
+| V1c: a peer's liveliness get, to a client south of it | abort | `a_peers_liveliness_get_asks_a_client_south_of_it_nothing` |
+| V2: a peer's write-filter Interest, CurrentFuture for subscribers or queryables, to an eastwest peer | debug-abort | `under_never_a_peers_write_filter_asks_an_eastwest_peer_for_no_entities` |
+| V3: a peer's Interest Final, to an eastwest peer | debug-abort | `under_never_a_peer_ends_and_asks_an_eastwest_peer_nothing_to_come` |
+| V4: a router's Interest for what is declared later and its Final, to a router beside it | debug-abort | `a_router_asks_a_router_nothing_to_come_nor_ends_on_it` |
 
-| row | outcome upstream | wz today | test |
-|---|---|---|---|
-| V1a: a peer's write-filter Interest and its Final, to a client south of it | abort | told | `a_peers_write_filter_asks_a_client_south_of_it_nothing` |
-| V1b: a peer's liveliness-subscriber Interest and its Final, to a client south of it | abort | told | `a_peers_liveliness_subscriber_asks_a_client_south_of_it_nothing` |
-| V1c: a peer's liveliness get, to a client south of it | abort | told | `a_peers_liveliness_get_asks_a_client_south_of_it_nothing` |
-| V2: a peer's write-filter Interest, CurrentFuture for subscribers or queryables, to an eastwest peer | debug-abort | told | `a_peers_write_filter_asks_an_eastwest_peer_no_current_declarations` |
-| V3: a peer's Interest Final, to an eastwest peer | debug-abort | told | `a_peer_ends_no_interest_on_an_eastwest_peer` |
+V1 and V4 hold under every value of every policy. V2 and V3 are what zenoh-pico's own peer sends, so a
+session that stands in for zenoh-pico sends them too: they are gone from a session under zenoh's
+values and stay in one under zenoh-pico's, the core's default. They can be seen from upstream's
+side only by an upstream built with debug assertions, which no oracle is (section 7).
 
-V1 is the bug the client hit. V2 and V3 can be seen only by an upstream built with debug
-assertions, which no oracle is (section 7).
+## 6. One predicate and two policies
 
-## 6. One predicate
+The table's Interest rows are one function beside `DeclaredFace` in `wz-session-core`'s
+`extbound`, `wire_legality`, whose verdicts are section 2's four. `carries_interest` reads it for
+one link:
 
-The table fits one function beside `DeclaredFace` in `wz-session-core`'s `extbound`:
+1. **A node south of this one is asked nothing and told no Final.** No policy changes it: there is
+   nothing to gain, as a client pushes what it declares to its north face unasked.
+2. **A peer beside this one** is asked what the session's policies say. The two originals differ
+   there in two ways, and each difference is one policy:
+   - `peer-asks-peers-entities`: `never` (zenoh, zenoh-c) or `when-a-router` (zenoh-pico),
+     for subscribers and queryables. The link carries the Interest under `when-a-router`; that a
+     zenoh-pico peer's filter asks nobody while no router is linked is its declaration's rule
+     (`wz_capi_port::InterestRule::WhileRouterPeer`), read before any link is.
+   - `peer-ends-asks-on-peers`: `never` (zenoh, zenoh-c) or `always` (zenoh-pico), for the
+     Final.
+3. **An Interest for what is declared later is carried only where its Final is.** One whose end
+   the peer cannot take would stand there for good. This is what `never` of the second policy
+   means for the Interests themselves, and it is written in this one place.
+4. Anything else is carried unless it would abort its receiver. One the receiver drops is carried.
 
-```rust
-pub enum WireVerdict { Legal, Dropped, DebugAbort, Abort }
-pub fn wire_legality(local: WhatAmI, face: DeclaredFace, message: WireShape) -> WireVerdict;
-```
+An Interest or a Final that is not carried answers as one that was sent, so its row counts as told
+and nothing retries it. A liveliness get waits for its answer, so it is told
+(`SendWireError::NotCarried`): the face is then no leg of the get, neither issued nor refused.
 
-`WireShape` names the message kind and the qualifiers of section 2: the Interest's mode and
-options, and the declaration's interest id and node id. Two places consult it:
-
-1. **What a face is owed.** The session tables' told and owed walk (`tell_faces`, `tell_asks`)
-   marks a row as told, without sending it, on a face for which the row's message is not
-   `Legal`. This is the same shape `tell_asks` already has for the pico dialect. A row a face is
-   never owed is never retried, and its retraction is never owed either.
-2. **The send itself.** `SessionLinkActions` refuses an Interest, an Interest Final or a
-   DeclareFinal that the predicate judges illegal for its link, as a defence beneath the tables.
-   A refusal there is a bug in the walk and is counted, not hidden.
-
-`WireDialect::asks_each_new_link` then reads the remote's place instead of the local role. The
-zenoh dialect asks a new link only when the predicate admits the Interest on it, which is
-upstream's `repropagate_interests` rule.
-
-The predicate's own unit test is the table: one case per cell of section 2. Its evidence column
-becomes the anchor citations the gate holds, so a pin move that changes a rule reds the citation
-before it reds a test.
-
-What wz serves beyond upstream (a peer's write filter, which upstream's peer never asks a peer
-for) goes where the table makes it legal: a router face, and the tokens-only Current form toward
-a north peer.
+`carries_interest` is written as the pairs of roles where that reading carries less than every
+Interest, so a send reads no table: a router to a router beside it, and a peer to a peer beside it
+under zenoh's values. `a_link_carries_what_breaks_no_rule_of_its_receiver_nor_would_its_end`
+holds it to the table for every pair of roles, every Interest and Final and every value of the two
+policies. The table's unit test is `each_role_carries_the_interests_its_peer_takes`. The rows of
+2.3 are not in the predicate: wz sends none of them against the table today.
 
 ## 7. A role-matrix interop test that can see it
 

@@ -8455,14 +8455,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.meets_as_peer_hat(&self.peer_facts())
     }
 
-    /// Whether this link carries an interest of this node's, or the end of one, to its peer: not to
-    /// one this node stands north of ([`crate::extbound::stands_north_of`]), read off this node's
-    /// role and the one the handshake told it the peer has. Asked in the one send of both
-    /// (`Self::send_interest`).
-    pub fn carries_interest(&self) -> bool {
-        !crate::extbound::stands_north_of(
+    /// Whether this link carries `sent`, an interest of this node's or the end of one, to its peer
+    /// ([`crate::extbound::carries_interest`]): read off this node's role, the one the handshake
+    /// told it the peer has and the session's policies of what it asks the peers beside it. Asked
+    /// in the one send of both (`Self::send_interest`).
+    pub fn carries_interest(&self, sent: crate::extbound::InterestSent) -> bool {
+        crate::extbound::carries_interest(
             self.params.whatami,
             self.peer_whatami_wire().and_then(crate::WhatAmI::from_wire),
+            sent,
+            crate::extbound::PeerAsks::of(&self.params.policy),
         )
     }
 
@@ -17470,7 +17472,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "declare-interest")]
         {
             let unsent = |why| if ask.is_snapshot() { Err(why) } else { Ok(()) };
-            if !self.carries_interest() {
+            if !self.carries_interest(ask.sent()) {
                 return unsent(SendWireError::NotCarried);
             }
             #[cfg(wz_egress_gate)]
