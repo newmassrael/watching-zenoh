@@ -24,6 +24,13 @@ workspace = true
 name = "wz_capi_dissect"
 crate-type = ["cdylib", "rlib"]
 
+# The shape the analyzer links this library in, built and linked alone by Layer C1bf before a
+# landing (`allfeat_clippy_plan`, `consumer-<name>`): no build of the workspace makes it, as cargo
+# unifies the features each member asks of `wz-session-core` into it.
+[[package.metadata.wz.consumer-shapes]]
+name = "analyzer"
+profile = "release"
+
 # What holding TLS keys costs a live handle per push, against the flows it
 # holds: the pass runs after every push of a keyed handle. `harness = false`
 # because the deliverable is a table of nanoseconds, not a pass/fail.

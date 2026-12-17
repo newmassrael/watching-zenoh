@@ -16252,11 +16252,19 @@ layer_c1bf_cargo_clippy_all_features() {
             [[ -n "$crate" ]] || continue
             read -r -a args <<<"$args_line"
             started=$SECONDS
-            # The plan line carries the targets before the features: `--all-targets`, or the
-            # selectors the set declares (`clippy-targets`).
-            if ! (cd crates && env "${zephyr_values[@]}" cargo clippy -p "$crate" "${args[@]}" \
-                --quiet -- -D warnings); then
-                failed_sets+=("$crate ($label)")
+            if [[ "$label" == consumer-* ]]; then
+                # A shape a consumer builds the crate in is built and linked as it builds it: its
+                # profile and features, alone. A clippy links nothing.
+                if ! (cd crates && cargo build -p "$crate" "${args[@]}" --quiet); then
+                    failed_sets+=("$crate ($label)")
+                fi
+            else
+                # The plan line carries the targets before the features: `--all-targets`, or the
+                # selectors the set declares (`clippy-targets`).
+                if ! (cd crates && env "${zephyr_values[@]}" cargo clippy -p "$crate" "${args[@]}" \
+                    --quiet -- -D warnings); then
+                    failed_sets+=("$crate ($label)")
+                fi
             fi
             echo "  C1bf cost: $crate $label $((SECONDS - started))"
             ran=$((ran + 1))
@@ -16266,7 +16274,7 @@ layer_c1bf_cargo_clippy_all_features() {
             return 1
         fi
         if [[ ${#failed_sets[@]} -gt 0 ]]; then
-            echo "  C1bf FAIL: ${#failed_sets[@]} of $ran configuration(s) do not pass clippy -D warnings:"
+            echo "  C1bf FAIL: ${#failed_sets[@]} of $ran configuration(s) do not pass clippy -D warnings or do not build:"
             printf '    - %s\n' "${failed_sets[@]}"
             return 1
         fi
