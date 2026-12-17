@@ -3064,10 +3064,11 @@ enum PortState {
 // variants that name a path are as large as the bound; a value of this type is a step's, on the
 // stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
 #[allow(clippy::large_enum_variant)]
-pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
-    /// A connection, with the endpoint its port is stated for and the port's row in the list the
-    /// session listens on.
-    Link(OpenedLink<P, N>, Option<DialEndpoint>, usize),
+pub enum Accepted<M> {
+    /// A connection, owned as the holder of the place it was written in owns it
+    /// (`MadeHold::Made`), with the endpoint its port is stated for and the port's row in the list
+    /// the session listens on.
+    Link(M, Option<DialEndpoint>, usize),
     /// No connection waits on the port now, no wait found it ready since it last had none, the
     /// stack had nothing left to take one with, or the ports are held
     /// (`LinkSupervisor::hold_ports`).
@@ -4308,7 +4309,12 @@ impl<
     /// row left free. A port whose open is still under way is asked for no connection; its open
     /// is looked at held or not, so a refusal is answered while the handshakes run.
     #[cfg(feature = "listen")]
-    pub fn accept_at(&mut self, at: usize, found: bool) -> Option<Accepted<L::Pump, N>> {
+    pub fn accept_at<H: MadeHold<L::Body, N>>(
+        &mut self,
+        at: usize,
+        found: bool,
+        hold: &mut H,
+    ) -> Option<Accepted<H::Made>> {
         let mut ports = self.ports.edit();
         let held = ports.held();
         let slot = ports.rows().get_mut(at)?;
@@ -4346,7 +4352,11 @@ impl<
         if (listening.on.is_some() && !found) || listening.asleep() {
             return Some(Accepted::Idle);
         }
-        let accepted = listener.accept();
+        let accepted = hold
+            .open(&listener.link_cells(), |place| {
+                listener.accept_in(place).map(|written| (written, ()))
+            })
+            .map(|(made, ())| made);
         // An accept that set work of the port's own under way (a handshake) leaves no wait the
         // port named to find it: it is asked at every step from this one on, not once a wait
         // gathered anew reads it, which a read on its kept set would not gather. A port whose
@@ -5676,9 +5686,9 @@ mod tests {
         /// Ask the port in row `at` for a connection as the reader does: as found ready while the
         /// last wait found it and it has not answered that it holds none.
         #[cfg(feature = "listen")]
-        fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump>> {
+        fn accept_at(&mut self, at: usize) -> Option<Accepted<OpenedLink<L::Pump>>> {
             let found = self.found.contains(&at);
-            let accepted = self.links.accept_at(at, found);
+            let accepted = self.links.accept_at(at, found, &mut InCell);
             if found && !matches!(accepted, Some(Accepted::Link(..))) {
                 self.found.retain(|row| *row != at);
             }

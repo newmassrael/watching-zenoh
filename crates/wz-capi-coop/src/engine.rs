@@ -171,7 +171,7 @@ use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", feature = "threads"))]
 use wz_runtime_coop::session_drive::SessionWake;
 use wz_runtime_coop::session_drive::{
-    DynLink, DynSink, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
+    DynLink, DynSink, PlacedBody, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
 };
 use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
@@ -3999,6 +3999,14 @@ pub(crate) struct Takes {
     /// off a port, their try having found the place held by a send (`direct`).
     #[cfg(wz_place_waits)]
     pub(crate) placings_left: core::sync::atomic::AtomicUsize,
+    /// The dials a look began again that the life owed, their first begin having found the row's
+    /// place for the link still held with its last link's parts (`direct`).
+    #[cfg(wz_place_waits)]
+    pub(crate) dials_left: core::sync::atomic::AtomicUsize,
+    /// The free places a face beside the dial role's passed over, their rows still holding their
+    /// last link's parts, which a send on another thread held (`direct`).
+    #[cfg(all(wz_place_waits, any(feature = "listen", feature = "group")))]
+    pub(crate) rows_passed_over: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the thread that comes to wait for the session's lock, before the
     /// wait: where a test that holds the lock learns, with no clock, that another thread reached
     /// that wait, and looks at what it holds there (`tests::one_lock`).
@@ -8415,13 +8423,18 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
     /// begun, or one taken off a port whose placing was left to the face's place
     /// (`Session::leave_placing`), with what the record keeps of its endpoint (`MadeLink`). Let go
     /// of with the face's links (`Ending::end_links`) or with the record.
-    opened: Option<(OpenedLink<L::Pump, LinkCount>, MadeLink)>,
+    opened: Option<(PlacedBody<L::Body, LinkCount>, MadeLink)>,
     /// The messages the face's links lost in the lives that ended (`FaceRecord::life_lost`): a
     /// face that dials again holds the link of each life in turn, each counting its own from zero
     /// (`link-facts`).
     #[cfg(feature = "link-facts")]
     lost_earlier: u64,
 }
+
+/// A face row's place for its link's body (`direct::DirectFace::body`), as a dial or an accept
+/// writes the link in it.
+#[cfg(any(feature = "listen", feature = "group"))]
+type BodyRoom<L> = core::ptr::NonNull<core::mem::MaybeUninit<<L as SessionLinks<LinkCount>>::Body>>;
 
 /// What a face's record keeps of the endpoint of a link made for the face and not placed yet
 /// (`Face::opened`), and so which role its session is placed in (`Session::begin_handshake`).
@@ -8778,7 +8791,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         row.life.end_retry();
     }
 
-    type Made = OpenedLink<L::Pump, LinkCount>;
+    /// The link lies in the face's row, where its dial wrote it (`direct::DirectFace::body`).
+    type Made = PlacedBody<L::Body, LinkCount>;
 
     /// The made link waits in the record for its handshake.
     fn hold_made(&mut self, made: Self::Made, named: DialNamed) {
@@ -17564,6 +17578,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .faces
             .get(0)
             .map(|place| place.row.life.phase())
+    }
+
+    /// The endpoint row of the dial the dial role's life owes and its begin left unmade, the row's
+    /// place for the link still holding the last link's parts (`direct`): what a test of a dial
+    /// begun while a send holds them reads. Read under the lock, uncounted as a take.
+    #[cfg(all(
+        test,
+        feature = "std",
+        debug_assertions,
+        wz_place_waits,
+        not(any(feature = "listen", feature = "group", feature = "connectivity"))
+    ))]
+    pub(crate) fn dial_owed(&self) -> Option<usize> {
+        self.lock()
+            .0
+            .faces
+            .get(0)
+            .and_then(|place| place.row.life.owed_dial())
     }
 
     /// Where the link of the face at row `at` stands, as the life of its record says: what a test
