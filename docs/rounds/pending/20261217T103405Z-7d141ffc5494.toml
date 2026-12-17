@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A lane runs the heap tests of a face's loss in the build where faces are watched.
+'''
+changes = '''
+- nondefault_test_legs.toml gains the row wz-capi-coop:tests::redial_heap::, hook, token connectivity; c1bnl_leg_weights.tsv a weight-0 row.
+'''
+verification = '''
+- bx test --features connectivity tests::redial_heap:: 8 passed; row_table --check, nondefault_feature_legs_gate --check, static gates rc0.
+- Kind: defect fix (lane gap); carries the loss-test fix it needs.
+'''
+carry = '''
+- None.
+'''

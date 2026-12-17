@@ -2999,6 +2999,12 @@
 "wz-capi-coop:tests::redial_heap:::277e4e1f" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::277e4e1f host-pages" = ""
 
+# A face's loss told to its watchers with nothing of the heap taken, and a lost link dialled again
+# with nothing taken (`tests::redial_heap::`, `connectivity`): the build that watches its faces,
+# which the host-pages and link-settings rows do not compile those tests in.
+"wz-capi-coop:tests::redial_heap:::53dc657c" = "wz-capi-coop|hook|tests::redial_heap::|"
+"wz-capi-coop:tests::redial_heap:::53dc657c connectivity" = ""
+
 # What a link states apart from the session's (`link-settings`): an origin past the session's
 # ring is refused at the open, before anything is dialled (`tests::redial_heap::`).
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
