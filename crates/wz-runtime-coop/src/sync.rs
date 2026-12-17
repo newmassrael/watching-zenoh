@@ -150,7 +150,7 @@ pub trait LockKind: 'static {
     /// How the handles on the parts of one link of a session of this kind are counted (its pump,
     /// its actions, its sink): each such handle is held by its face alone, so they are counted for
     /// one task even where several threads drive the session's faces, whose parts then move
-    /// between threads only whole (`crate::link_cells::FaceHeld`). Its table flag is
+    /// between threads only whole (`crate::link_cells::FaceParts`). Its table flag is
     /// [`Self::Flag`], and what the links share is counted as [`Self::SharedCount`].
     #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
     type LinkCount: crate::link_cells::CountKind<Flag = Self::Flag, Shared = Self::SharedCount>;
@@ -2174,11 +2174,9 @@ mod held_by_threads_tests {
     #[cfg(not(feature = "session-slot"))]
     #[test]
     fn a_runtime_of_several_threads_shares_a_links_parts_within_its_face() {
-        use crate::link_cells::{Atomic, CellRc, FaceHeld, FaceParts, OneFace};
+        use crate::link_cells::{Atomic, CellRc, OneFace};
         use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
         use wz_session_core::placed::PlacedRef;
-
-        fn crosses_whole<T: Send>(_: T) {}
 
         struct Still;
 
@@ -2191,20 +2189,11 @@ mod held_by_threads_tests {
         /// A link's two parts that share one value.
         struct Halves(CellRc<u32, OneFace>, CellRc<u32, OneFace>);
 
-        // SAFETY: both handles on the cell are the two halves, and nothing is bound to a thread.
-        unsafe impl FaceParts for Halves {}
-
         type Runtime = crate::CoopRuntime<Still, dyn BoxedLinkDriver, Kind>;
-        let mut face = FaceHeld::gather(|| {
-            let shared: CellRc<u32, <Kind as LockKind>::LinkCount> =
-                CellRc::<u32, OneFace>::try_on_heap(7).expect("the heap has room");
-            Halves(shared.clone(), shared)
-        });
-        assert_eq!(
-            face.lend(|halves| (*halves.0, CellRc::handles(&halves.1))),
-            (7, 2)
-        );
-        crosses_whole(face);
+        let shared: CellRc<u32, <Kind as LockKind>::LinkCount> =
+            CellRc::<u32, OneFace>::try_on_heap(7).expect("the heap has room");
+        let halves = Halves(shared.clone(), shared);
+        assert_eq!((*halves.0, CellRc::handles(&halves.1)), (7, 2));
         fn crosses<T: Send + Sync>() {}
         crosses::<<Runtime as SessionRuntime>::EntropyDraw>();
         let _: core::marker::PhantomData<crate::session_runtime::SessionEntropy<Atomic>> =

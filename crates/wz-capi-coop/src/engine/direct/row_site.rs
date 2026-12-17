@@ -99,7 +99,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     pub(super) fn fill_under(
         &self,
         _key: PlaceKey<'_>,
-        make: impl FnOnce() -> FaceHeld<DirectParts<L, C, Abi>>,
+        make: impl FnOnce() -> DirectParts<L, C, Abi>,
     ) {
         self.0.fill(make);
     }
@@ -114,39 +114,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     pub(super) fn try_lend_under<U>(
         &self,
         _key: PlaceKey<'_>,
-        f: impl FnOnce(&mut FaceHeld<DirectParts<L, C, Abi>>) -> U,
+        f: impl FnOnce(&mut DirectParts<L, C, Abi>) -> U,
     ) -> Lend<U> {
         self.0.try_lend(f)
     }
 
     /// [`FaceSite::hold_send`], the send let go of before the hold `_key` names ends.
-    ///
-    /// # Safety
-    ///
-    /// As [`FaceSite::hold_send`].
     #[cfg(any(feature = "group", all(wz_owes_answers, not(wz_place_waits))))]
     #[inline(always)]
-    pub(super) unsafe fn hold_send_under<'h>(
+    pub(super) fn hold_send_under<'h>(
         &'h self,
         _key: PlaceKey<'h>,
     ) -> Option<SiteSend<'h, DirectLock, DirectParts<L, C, Abi>>> {
-        // SAFETY: the caller's contract.
-        unsafe { self.0.hold_send() }
+        self.0.hold_send()
     }
 
     /// [`FaceSite::try_hold_send`], the send let go of before the hold `_key` names ends.
-    ///
-    /// # Safety
-    ///
-    /// As [`FaceSite::try_hold_send`].
     #[cfg(any(feature = "group", all(wz_owes_answers, wz_place_waits)))]
     #[inline(always)]
-    pub(super) unsafe fn try_hold_send_under<'h>(
+    pub(super) fn try_hold_send_under<'h>(
         &'h self,
         _key: PlaceKey<'h>,
     ) -> Lend<SiteSend<'h, DirectLock, DirectParts<L, C, Abi>>> {
-        // SAFETY: the caller's contract.
-        unsafe { self.0.try_hold_send() }
+        self.0.try_hold_send()
     }
 }
 

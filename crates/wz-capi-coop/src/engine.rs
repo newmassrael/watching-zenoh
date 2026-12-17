@@ -6269,19 +6269,16 @@ fn lend_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
 // only for its text, which nothing writes while the key is held.
 unsafe impl<T> Send for Confined<T> {}
 
-/// What a lend of a link's parts or of its session takes in from the thread that lends them: the
-/// engine and the session's own values, which no lend lets out. Made only to be moved into the
-/// closure of such a lend, which runs on the lending thread and returns before the lend does.
+/// What a lend of a link's session takes in from the thread that lends it: the engine and the
+/// session's own values, which no lend lets out. Made only to be moved into the closure of such a
+/// lend, which runs on the lending thread and returns before the lend does.
 struct OnThisThread<T>(T);
 
-// SAFETY: a carrier is moved only into a closure run by the making of a link's parts
-// (`FaceHeld::gather`), a lend of them (`FaceHeld::lend`) or of its session
-// (`LendsSession::try_session`, the lend of `lend_on` among them), each of which runs its closure on
-// the calling thread and returns before it returns: what is carried in or out never reaches
-// another thread. A handle on a cell of the link made in such a lend is kept in the parts, as the
-// parts' contract asks (`direct::DirectParts`), and what is carried in keeps none of the session's
-// handles it is lent: what leaves a lend in a carrier is the session's own values and the link's
-// waits.
+// SAFETY: a carrier is moved only into a closure run by a lend of a link's session
+// (`LendsSession::try_session`, the lend of `lend_on` among them), which runs its closure on the
+// calling thread and returns before it returns: what is carried in or out never reaches another
+// thread. What is carried in keeps none of the session's handles it is lent: what leaves a lend
+// in a carrier is the session's own values and the link's waits.
 unsafe impl<T> Send for OnThisThread<T> {}
 
 impl<T> OnThisThread<T> {
@@ -19066,11 +19063,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
         // Read with the link lent: the place's hold orders a link's placing after its number.
-        let step = OnThisThread(move |actions: &LinkHandle<C, SinkOf<L>>| {
-            face.reached_by(reached, at).then(|| step(actions))
-        });
-        face.lend_actions(move |actions| OnThisThread(step.get()(actions)))
-            .and_then(OnThisThread::get)
+        face.lend_actions(|actions| face.reached_by(reached, at).then(|| step(actions)))
+            .flatten()
     }
 
     /// `leg` sent to each face of `to` once the take that decided it is let go of, where the faces
@@ -19219,7 +19213,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         };
                         // Read with the link lent, as a put reads it (`Self::face_leg`): a link the
                         // place was given since the take is not the one the get was decided for.
-                        let step = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
+                        let step = |actions: &LinkHandle<C, SinkOf<L>>| {
                             if !face.reached_by(to, at) {
                                 return None;
                             }
@@ -19230,17 +19224,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             let fate = leg.send_on(at, actions, how, sender).fate;
                             wait.answered(fate, kept, || actions.kept_chain_sent(sender));
                             Some(fate)
-                        });
+                        };
                         let lent = if waits {
                             #[cfg(test)]
                             self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
-                            face.lend_actions(move |actions| OnThisThread(step.get()(actions)))
-                                .map_or(Lend::Empty, Lend::Lent)
+                            face.lend_actions(step).map_or(Lend::Empty, Lend::Lent)
                         } else {
-                            face.try_lend_actions(move |actions| OnThisThread(step.get()(actions)))
+                            face.try_lend_actions(step)
                         };
                         let fate = match lent {
-                            Lend::Lent(fate) => fate.get(),
+                            Lend::Lent(fate) => fate,
                             Lend::Empty => None,
                             Lend::Held => {
                                 held.insert(at);
@@ -21363,8 +21356,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
         );
         if let Some(face) = self.direct.get(at) {
-            let own = OnThisThread(own);
-            let _ = face.lend_actions(move |actions| own.get().send_to(actions));
+            let _ = face.lend_actions(|actions| own.send_to(actions));
         }
         drop(sending);
         drop(send);
