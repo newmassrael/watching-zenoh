@@ -4800,6 +4800,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6011": {
+      "decision_summary": "A coverage build is one door of the measuring tools: one instrumentation value, an LLVM coverage tree, a refusal of an instrumented image where a size is read, and the runner's records of lost and failed plays. The upstream programs selftest holds the make values to the program profiles alone.",
+      "changes_bullets": [
+        "Scripts under scripts/lib for instrumentation, the upstream programs, the Windows fuzz and package tools, the size verdict and the package tool, with their selftests."
+      ],
+      "verification_bullets": [
+        "Selftests of instrumentation, pico_upstream_programs (444 of 444), pico_windows_fuzz (13 of 13), pico_windows_package, size_verdict and wz_package pass; sixteen static gates rc 0. No crate changes, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A remote coverage build has not been run end to end; its first use is its proof."
+      ]
     }
   },
   "inventory_entries": {
