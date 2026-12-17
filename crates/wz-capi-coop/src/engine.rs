@@ -14550,7 +14550,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The one link's first turn goes through its wire, which the read takes with the link's
         // place once the look that brought it up has let go of the session's lock
         // (`Session::turn_replay`). Where the dialect asks a new link nothing, its peer is asked of
-        // none of the liveliness subscribers numbered before now (`Replay::asked`).
+        // none of the liveliness subscribers numbered before now (`Asks::asked`).
         #[cfg(feature = "liveliness")]
         {
             let config = &self.engine.config;

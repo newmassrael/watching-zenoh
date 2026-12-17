@@ -245,7 +245,7 @@ impl Walk {
 
 /// Tell the peer of the face at `at`, through `legs`, the rows that stand at the places `rows` in
 /// the order of the tables (`SessionTables::next_declared`), `most` of them at most, but none its
-/// peer is not asked of (`Replay::asked`), each told as `walk` says: how the walk ended, the
+/// peer is not asked of (`Asks::asked`), each told as `walk` says: how the walk ended, the
 /// place it goes on from, and how many changes the link took ([`tell_rows`] with the count).
 #[inline(always)]
 fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
@@ -278,7 +278,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
         };
         let change = change
             .as_ref()
-            .filter(|change| place.face.up.replay.asked(row, change));
+            .filter(|change| place.face.up.replay.asks().asked(row, change));
         if let Some(change) = change.filter(|change| !matches!(change, Delta::Unnamed)) {
             if left == 0 {
                 return (from, Walked::Spent, most);
@@ -441,7 +441,7 @@ pub(super) fn retracted<
             place.face.facts(place.row).is_some()
                 && place.face.up.replay.reaches(told_at)
                 && links.admits(link_sets::face_link(place.row))
-                && place.face.up.replay.asked(row, gone)
+                && place.face.up.replay.asks().asked(row, gone)
         });
         if told {
             // The row went: a retraction the link refuses is told by none.

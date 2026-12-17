@@ -813,7 +813,7 @@ fn a_new_link_is_asked_again_for_a_liveliness_subscriber_as_the_dialect_says() {
 /// neither the Interest nor its end. zenoh-pico sends the end to every peer, a preset defect fixed
 /// here: the peer never held the Interest, and zenoh's drops the end. The CONTROL is a subscriber
 /// declared over the new link, whose end it hears in every case. Turned red by an end told past
-/// the link's asks (`Replay::asked` in `replay.rs`), or one held back where the link was asked.
+/// the link's asks (`Asks::asked` in `replay.rs`), or one held back where the link was asked.
 #[test]
 fn a_liveliness_subscribers_end_goes_where_it_was_asked_alone_a_preset_defect_fixed() {
     each_seed(|seed| {

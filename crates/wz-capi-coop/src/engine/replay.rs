@@ -388,8 +388,8 @@ enum Ahead {
     Everything,
 }
 
-/// Which changes of a liveliness subscriber a link's peer is told ([`Replay::asked`]), read off
-/// its replay.
+/// Which changes of a liveliness subscriber a link's peer is told ([`Asks::asked`]), read off
+/// its replay ([`Replay::asks`]).
 #[derive(Clone, Copy)]
 pub(super) struct Asks {
     /// [`Replay::came_up`]'s first id the peer is asked of; `0` where it is asked of none.
@@ -398,7 +398,12 @@ pub(super) struct Asks {
 }
 
 impl Asks {
-    /// [`Replay::asked`].
+    /// Whether the link's peer is told `change` of the row `row` names: every change but the Interest
+    /// of a liveliness subscriber its peer is asked of none of ([`Replay::came_up`]) and that
+    /// Interest's end. zenoh-pico sends the end to every peer, asked or not
+    /// (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `_z_interest_t interest = _z_make_interest_final(_Z_RC_IN_VAL(&s)->_id);`), a preset defect
+    /// fixed here: the peer never held the Interest, and zenoh's drops the end.
     #[inline(always)]
     pub(super) fn asked(self, row: DeclaredRow, change: &Delta<'_>) -> bool {
         #[cfg(feature = "liveliness")]
@@ -478,19 +483,8 @@ impl Replay {
         self.asks_from = if asks { 1 } else { made_from.unwrap_or(0) };
     }
 
-    /// Whether the link's peer is told `change` of the row `row` names: every change but the Interest
-    /// of a liveliness subscriber its peer is asked of none of ([`Self::came_up`]) and that
-    /// Interest's end. zenoh-pico sends the end to every peer, asked or not
-    /// (`vendor/zenoh-pico/src/net/liveliness.c` @
-    /// `_z_interest_t interest = _z_make_interest_final(_Z_RC_IN_VAL(&s)->_id);`), a preset defect
-    /// fixed here: the peer never held the Interest, and zenoh's drops the end.
-    #[inline(always)]
-    pub(super) fn asked(&self, row: DeclaredRow, change: &Delta<'_>) -> bool {
-        self.asks().asked(row, change)
-    }
-
-    /// What [`Self::asked`] reads of the replay, apart from it: a write that holds the replay
-    /// mutably while its sink tells the link reads the copy.
+    /// What its link's peer is asked of ([`Asks::asked`]), apart from the replay: a write that holds
+    /// the replay mutably while its sink tells the link reads the copy.
     #[inline(always)]
     pub(super) fn asks(&self) -> Asks {
         Asks {
@@ -1434,7 +1428,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         // The peer of a link that comes up holds nothing: what it is not asked of the session's
-        // liveliness subscribers its writer leaves out (`Replay::asked`).
+        // liveliness subscribers its writer leaves out (`Asks::asked`).
         super::tables_mut(&mut self.app).forget_told(at);
         let face = self.engine.transport.links.face_mut(&mut self.faces, at)?;
         face.up
