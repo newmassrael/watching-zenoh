@@ -38,8 +38,8 @@ use crate::drop_in::{Handle, PicoLib, Slot, Z_CONFIG_CONNECT_KEY, Z_OK};
 const STALL: Duration = Duration::from_secs(20);
 
 /// The log lines of one row kept, each cut to this many characters.
-const LOG_LINES: usize = 8;
-const LOG_WIDTH: usize = 240;
+const LOG_LINES: usize = 12;
+const LOG_WIDTH: usize = 400;
 
 /// One scenario: the subscriber's key text and the texts put, each made by `z_keyexpr_from_str`
 /// and, where the scenario says, declared with `z_declare_keyexpr` and used through that.
@@ -51,7 +51,7 @@ struct Scenario {
     put_declared: bool,
 }
 
-const SCENARIOS: [Scenario; 6] = [
+const SCENARIOS: [Scenario; 8] = [
     Scenario {
         name: "s1",
         sub: "nc/s1/**/**/b",
@@ -94,6 +94,21 @@ const SCENARIOS: [Scenario; 6] = [
         sub_declared: false,
         puts: &["nc/s6/x/b", "nc/s6/x/y/b"],
         put_declared: false,
+    },
+    // The canon twins of s3 and s5: what a wildcard put the router takes is given.
+    Scenario {
+        name: "s7",
+        sub: "nc/s7/x/b",
+        sub_declared: false,
+        puts: &["nc/s7/**/b"],
+        put_declared: false,
+    },
+    Scenario {
+        name: "s8",
+        sub: "nc/s8/x/b",
+        sub_declared: false,
+        puts: &["nc/s8/**/b"],
+        put_declared: true,
     },
 ];
 
@@ -316,14 +331,23 @@ impl Router {
         matches!(self.guard.child_mut().try_wait(), Ok(None))
     }
 
-    /// The log lines that name a key of `scenario`, escape sequences taken out.
+    /// The router's warnings and errors, and its lines that register a subscriber of
+    /// `scenario` or route a put of it to a client face, escape sequences and the link's span
+    /// taken out.
     fn lines_naming(&self, scenario: &str) -> Vec<String> {
         let needle = format!("nc/{scenario}/");
         let log = std::fs::read_to_string(self.log.path()).unwrap_or_default();
         log.lines()
-            .filter(|line| line.contains(&needle))
+            .map(plain)
+            .filter(|line| {
+                line.contains(" WARN ")
+                    || line.contains(" ERROR ")
+                    || (line.contains(&needle)
+                        && (line.contains("register_subscriber{")
+                            || line.contains("compute_data_route{self=south:0:client")))
+            })
             .take(LOG_LINES)
-            .map(|line| plain(line).chars().take(LOG_WIDTH).collect())
+            .map(|line| without_link_span(&line).chars().take(LOG_WIDTH).collect())
             .collect()
     }
 }
@@ -344,6 +368,17 @@ fn plain(line: &str) -> String {
         }
     }
     out
+}
+
+/// `line` without the `demux{..}:` span that names the link it was read from.
+fn without_link_span(line: &str) -> String {
+    match line.find("demux{") {
+        Some(start) => match line[start..].find("}:") {
+            Some(end) => format!("{}{}", &line[..start], &line[start + end + 2..]),
+            None => line.to_owned(),
+        },
+        None => line.to_owned(),
+    }
 }
 
 /// What one library answered in one scenario.
