@@ -5596,6 +5596,21 @@
       "carry_forward_bullets": [
         "l3-group: member expiry per member (multicast lease), then G0-f."
       ]
+    },
+    "Round 6064": {
+      "decision_summary": "Record the design for producing generated output at build or landing time so that no lane commits it and merges stop meeting it.",
+      "changes_bullets": [
+        "docs/design/generated-output-at-build.md: inventory of committed generated files, the three merge paths M1-M3, classes a/b/c, decisions Q1-Q4 and the files shared with a consumer."
+      ],
+      "verification_bullets": [
+        "Document only: no code, no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Steps 2 and 3 of the design land as their own items."
+      ]
     }
   },
   "inventory_entries": {
