@@ -982,15 +982,6 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         }
     }
 
-    /// [`Self::hold_for_placing`] that waits for nothing: `None` while another thread holds the
-    /// place or the calling thread is inside a hold of it ([`FacePlace::try_with_place`]).
-    pub fn try_hold_for_placing(&self) -> Option<SitePlacing<'_, K, P>> {
-        Some(SitePlacing {
-            site: self,
-            hold: ManuallyDrop::new(self.taken_if_free()?),
-        })
-    }
-
     /// Carry out the change left to the place, which the caller holds as `place`. Only the look
     /// at the word is inline.
     // The read may miss a change another thread leaves as it is made: that change came after this
@@ -8719,29 +8710,25 @@ mod tests {
         assert!(!site.holds_next(), "and nothing left after");
     }
 
-    /// A hold for a placing holds the place, empty or not: its try finds a free place and holds it,
-    /// and finds the place held inside the calling thread's own lend; the parts a placing puts in
-    /// are the ones read once it lets go; a change left before a placing takes the place is made as
-    /// it takes it, and a placing's let go of the parts leaves nothing to tell again. So for a kind
-    /// no other thread reaches and for a kind of a lock of the value's own. Turned red by a try
-    /// that waits for the place or reads a held place as free (`FaceSite::try_hold_for_placing`),
-    /// a hold that leaves the change left to the place unmade (`FaceSite::hold_for_placing`), or a
-    /// fill or a let go under the hold that misses the place (`SitePlacing`).
+    /// A hold for a placing holds the place, empty or not: the parts a placing puts in are the ones
+    /// read once it lets go; a change left before a placing takes the place is made as it takes it,
+    /// and a placing's let go of the parts leaves nothing to tell again. So for a kind no other
+    /// thread reaches and for a kind of a lock of the value's own. Turned red by a hold that leaves
+    /// the place free or the change left to it unmade (`FaceSite::hold_for_placing`), or a fill or
+    /// a let go under the hold that misses the place (`SitePlacing`).
     #[test]
-    fn a_placing_holds_its_place_and_its_try_finds_a_held_place() {
+    fn a_placing_holds_its_place_for_either_kind() {
         a_placing_holds_its_place::<crate::sync::Confined<TestOwner>>();
         #[cfg(any(unix, windows))]
         a_placing_holds_its_place::<crate::sync::Shared>();
     }
 
-    /// [`a_placing_holds_its_place_and_its_try_finds_a_held_place`] on a site of kind `K`.
+    /// [`a_placing_holds_its_place_for_either_kind`] on a site of kind `K`.
     fn a_placing_holds_its_place<K: LockKind>() {
         let (aborted, ended, sent) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
         let site = FaceSite::<K, ApartParts>::empty();
         {
-            let mut placing = site
-                .try_hold_for_placing()
-                .expect("a free empty place is held");
+            let mut placing = site.hold_for_placing();
             assert_eq!(
                 site.try_lend(|_| ()),
                 Lend::Held,
@@ -8753,11 +8740,6 @@ mod tests {
             site.try_lend(|held| held.lend(|parts| parts.0.is_some())),
             Lend::Lent(true),
             "the parts the placing put in"
-        );
-        assert_eq!(
-            site.lend(|_| site.try_hold_for_placing().is_none()),
-            Some(true),
-            "a placing's try inside the place's own lend finds it held"
         );
         // A close left while the place was held, made as a placing takes it.
         site.next.set(NEXT_CLOSE);
@@ -14041,12 +14023,12 @@ mod tests {
         use wz_host_sync::Parker;
 
         /// Two threads: a send holds a face's place on one while the other, as a holder of the
-        /// session's lock would, lets the link go and finds a placing's try refused, waiting for
-        /// neither; the next placing then waits for the send, takes the place once it let go and puts
-        /// the next parts in, which the next send writes on, the last parts written only while the
-        /// send held them. Turned red by a let go that waits for the send or that the send's let go
-        /// does not make (`FaceSite::empty_or_next`), a placing's try that takes a held place, or a
-        /// send after the let go that reaches the last parts.
+        /// session's lock would, lets the link go, waiting for nothing, and finds the place held;
+        /// the next placing then waits for the send, takes the place once it let go and puts the
+        /// next parts in, which the next send writes on, the last parts written only while the send
+        /// held them. Turned red by a let go that waits for the send or that the send's let go does
+        /// not make (`FaceSite::empty_or_next`), or a send after the let go that reaches the last
+        /// parts.
         #[test]
         fn a_link_let_go_while_a_send_holds_it_is_never_written_after_and_the_next_one_is() {
             check(|| {
@@ -14068,9 +14050,10 @@ mod tests {
                     });
                     taken.park();
                     site.empty_or_next();
-                    assert!(
-                        site.try_hold_for_placing().is_none(),
-                        "a placing's try finds the place held and waits for nothing"
+                    assert_eq!(
+                        site.try_lend(|_| ()),
+                        Lend::Held,
+                        "the place held by the send, found so with no wait"
                     );
                     done.unpark();
                     site.hold_for_placing().fill(move || next);

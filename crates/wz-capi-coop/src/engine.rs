@@ -3992,15 +3992,8 @@ pub(crate) struct Takes {
     /// lets go of the session's lock (`direct`).
     #[cfg(feature = "std")]
     pub(crate) after_bring_up: AfterBringUp,
-    /// The handshakes a placement owed its made link, its try having found the face's send place
-    /// held by a send (`direct`).
-    #[cfg(wz_place_waits)]
-    pub(crate) handshakes_owed: core::sync::atomic::AtomicUsize,
-    /// Of the handshakes owed, those a look begun under the place it took first (`direct`).
-    #[cfg(wz_place_waits)]
-    pub(crate) owed_handshakes_begun: core::sync::atomic::AtomicUsize,
-    /// What a test runs once, on the read's thread, before it takes a face's send place for a
-    /// placing (a look's that its last look owed, or a taken link's), a take that waits for a send
+    /// What a test runs once, on the read's thread, before it takes a face's send place ahead of
+    /// the session's lock (a look's, or a taken link's placing), a take that waits for a send
     /// holding the place: where a test that holds the place learns, with no clock, that the read
     /// reached that wait (`direct`).
     #[cfg(all(feature = "std", wz_place_waits))]
@@ -8435,11 +8428,6 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
     /// whose endpoint is the life's row alone. Let go of with the face's links
     /// (`Ending::end_links`) or with the record.
     opened: Option<(OpenedLink<L::Pump, LinkCount>, DialNamed)>,
-    /// Whether the link in `opened` is owed its handshake: its placing found the face's send place
-    /// held by a send, and the read's next look, which takes the place before the session's lock,
-    /// begins it (`Session::look_input`).
-    #[cfg(wz_place_waits)]
-    handshake_owed: bool,
     /// The messages the face's links lost in the lives that ended (`FaceRecord::life_lost`): a
     /// face that dials again holds the link of each life in turn, each counting its own from zero
     /// (`link-facts`).
@@ -8496,8 +8484,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
                 abi: _,
                 up: _,
                 opened: _,
-                #[cfg(wz_place_waits)]
-                    handshake_owed: _,
                 #[cfg(feature = "link-facts")]
                     lost_earlier: _,
             } = face;
@@ -8510,21 +8496,15 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
             core::ptr::addr_of_mut!((*at).abi).write(core::marker::PhantomData);
             core::ptr::addr_of_mut!((*at).up).write(FaceUp::new());
             core::ptr::addr_of_mut!((*at).opened).write(None);
-            #[cfg(wz_place_waits)]
-            core::ptr::addr_of_mut!((*at).handshake_owed).write(false);
             #[cfg(feature = "link-facts")]
             core::ptr::addr_of_mut!((*at).lost_earlier).write(0);
             &mut *at
         }
     }
 
-    /// Let go of the link the face's last dial made, with any handshake owed it.
+    /// Let go of the link the face's last dial made.
     fn let_go_opened(&mut self) {
         self.opened = None;
-        #[cfg(wz_place_waits)]
-        {
-            self.handshake_owed = false;
-        }
     }
 
     /// What the face's link said of its peer when it came up, while the link is up and its
