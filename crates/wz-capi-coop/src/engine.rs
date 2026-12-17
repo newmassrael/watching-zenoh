@@ -13845,6 +13845,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         }
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             face.up.facts.end(&mut self.engine.standing);
+            // A session that ended is told nothing more: what its replay still owed is owed to
+            // the peer of the next link, whose replay tells it all, and a closing session's wait
+            // for its link to go is not a replay under way.
+            face.up.replay.discard(&mut self.engine.replays_under_way);
             // The face's departure tells why: what the session was told its link ended for.
             #[cfg(feature = "connectivity")]
             if let Some(row) = face.up.facts.get_mut().and_then(|facts| facts.row.as_mut()) {

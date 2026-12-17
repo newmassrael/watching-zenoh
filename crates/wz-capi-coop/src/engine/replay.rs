@@ -1744,8 +1744,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let replay = &place.face.up.replay;
+        // A face whose session ended owes its peer nothing more, its link held or not.
         place.row.life.phase() == LinkPhase::Up
             && place.face.link.wire().is_some()
+            && place.face.up.facts.standing().is_some()
             && replay.admits_changes()
             && (!replay.finished() || super::tables(&self.app).owes_face(at) || replay.owes_end())
     }

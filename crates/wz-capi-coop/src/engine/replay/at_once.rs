@@ -339,14 +339,15 @@ fn excluded<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
 }
 
 /// Whether the peer of the face at `at` is told a change of the row at place `row` as it is made:
-/// where its link is up and the link's replay is past that place.
+/// where its link's session stands and the link's replay is past that place. A session that ended
+/// while its link is still held, as a client's closing one, takes no change, and refuses none.
 fn told_now<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     at: usize,
     row: usize,
 ) -> bool {
     core.faces.place(at).is_some_and(|place| {
-        place.face.up(place.row).is_some() && place.face.up.replay.reaches(row)
+        place.face.facts(place.row).is_some() && place.face.up.replay.reaches(row)
     })
 }
 
@@ -437,7 +438,7 @@ pub(super) fn retracted<
     for at in 0..core.faces.places() {
         // `told_now`, the face admitted and its peer asked, read off one look at the face's place.
         let told = core.faces.place(at).is_some_and(|place| {
-            place.face.up(place.row).is_some()
+            place.face.facts(place.row).is_some()
                 && place.face.up.replay.reaches(told_at)
                 && links.admits(link_sets::face_link(place.row))
                 && place.face.up.replay.asked(row, gone)

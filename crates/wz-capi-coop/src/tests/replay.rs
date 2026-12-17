@@ -203,7 +203,9 @@ fn a_retraction_during_the_replay_is_sent_only_if_the_peer_was_told() {
 }
 
 /// A replay is not resumed on another link: one cut short by a lost link begins again from the
-/// first entry on the next, whose peer holds nothing.
+/// first entry on the next, whose peer holds nothing. A session that owes its peer a Close as it
+/// lets the link go is owed nothing more once its session ended. Turned red by a replay that stays
+/// under way on a link whose session ended (`Ending::end_closed_facts`).
 #[test]
 fn a_replay_cut_short_by_a_lost_link_begins_again_on_the_next() {
     // A build that reaches no pace replays in one lap whatever is stated.
@@ -1423,8 +1425,9 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
 /// link's lap tells what stands: the declaration once, and not the retraction, whose peer was never
 /// told what it retracts. The CONTROL is the first router, told the first subscriber while its link
 /// was up, through a hold that says a link is lent. Turned red by a change with nothing to send
-/// that answers a refusal (the declaration then fails whole: `Replays::tell_owed`), or by a hold
-/// that says no link is lent while one is (`FaceTx::lends_no_link`).
+/// that answers a refusal (the declaration then fails whole: `Replays::tell_owed`), by a hold
+/// that says no link is lent while one is (`FaceTx::lends_no_link`), or by a change told to a
+/// link whose session ended while the link is held (`at_once::told_now`).
 #[test]
 fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_stands() {
     let first = Router::start(CatchAll::None);
