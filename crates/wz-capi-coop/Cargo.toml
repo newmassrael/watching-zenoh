@@ -965,6 +965,7 @@ unheld-token-retraction = ["wz-session-core/unheld-token-retraction"]
 multicast-locator-keys = [
     "wz-session-core/multicast-locator-keys",
     "wz-runtime-posix?/interface-by-address",
+    "wz-runtime-posix?/multicast-locator-keys",
 ]
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in the face's open frame
 # and leave with the query's Final in one send, a behaviour of the query plane that zenoh-pico does

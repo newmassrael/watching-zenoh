@@ -161,6 +161,11 @@ group-destinations = ["host-multicast"]
 # interface is named by its name alone, as zenoh-pico compares `iface` with the interfaces' names,
 # and no code looks an address up.
 interface-by-address = []
+# A group link's `#ttl=` and `#bind=` read into its plan (`multicast::SocketConfig`): the hop limit of
+# both sockets and the address the send socket binds. Without it neither is a field of the config,
+# and a link's plan is laid on its interface alone, as zenoh-pico's open binds the interface's
+# address and sets no hop limit.
+multicast-locator-keys = []
 # A group link's joined socket read in bursts: on Linux and Android one `recvmmsg` takes up to the
 # `GROUP_RECEIVE_BURST` limit's datagrams into the slots of the group's buffer, which the half
 # lends one a receive (`group::GROUP_RX_SLOTS`). Without it a link reads a datagram a call into

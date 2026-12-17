@@ -37,7 +37,8 @@ use wz_runtime_posix::multicast::{
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 #[cfg(feature = "multicast-loopback")]
 use wz_session_core::policy::MulticastLoopback;
-use wz_session_core::policy::SessionPolicy;
+use wz_session_core::policy::{MulticastLinkRequiresIface, SessionPolicy};
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::text_out::AddrText;
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -147,6 +148,13 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
     }
 }
 
+/// Whether this build lets a group's link stand on an interface its locator did not choose: a
+/// domain of `multicast-link-requires-iface` that holds `on` alone, as the zenoh-pico preset's
+/// does, refuses every such link, so the host's choice of an interface is never read for one and
+/// none of it is linked. The policy's value says the same, held where the build cannot know it.
+const UNPINNED_LINKS: bool = <MulticastLinkRequiresIface as PolicyValue>::DOMAIN
+    .contains_index(MulticastLinkRequiresIface::Off as usize);
+
 /// Join the group `group` names on `port` (its own port, or the one a first join of a port 0 was
 /// given), as `groups` joins one with its sockets' loopback `loopback`, receiving into `rx`, the
 /// session's or its own, cut into the slots it names, the transport's two halves made apart. What
@@ -165,11 +173,13 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
 ) -> Result<GroupHalves<HostGroupTransport<S, L>>, LinkOpenError> {
     let config = SocketConfig {
         iface: group.iface(),
+        #[cfg(feature = "multicast-locator-keys")]
         ttl: group.ttl(),
         extra_joins: group.joins(),
+        #[cfg(feature = "multicast-locator-keys")]
         bind: group.bind(),
         loopback,
-        link_requires_iface: groups.link_requires_iface,
+        link_requires_iface: groups.link_requires_iface || !UNPINNED_LINKS,
     };
     let link =
         bind_link::<S>(group.group().ip(), port, &config).map_err(|e| refused::<S>(group, e))?;
