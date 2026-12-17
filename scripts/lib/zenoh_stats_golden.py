@@ -196,6 +196,8 @@ def main(argv: list[str]) -> int:
         print("zenoh-stats-golden: FAIL -- the oracle wrote no scenario", file=sys.stderr)
         return 1
     if chosen[0] == "--write":
+        # A landing runs this where only its inputs are laid, and none of them is in this directory.
+        GOLDEN.parent.mkdir(parents=True, exist_ok=True)
         GOLDEN.write_text(text)
         print(f"zenoh-stats-golden: wrote {scenarios} scenario(s) to {GOLDEN.relative_to(REPO)}")
         return 0
