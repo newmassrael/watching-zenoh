@@ -37,9 +37,11 @@
 //! taken alone ([`ChunkPool::take`]) is its holder's whole: the link is written again when it is
 //! given back.
 //!
-//! A pool keeps no mark of which chunks are held: a holder gives back only a chunk it holds,
-//! once. A give-back a pool or a table can tell is wrong (an index of no chunk, a place that is no
-//! chunk's start, a pool that holds none) changes nothing.
+//! A pool keeps no mark of which chunks are held. A chunk given back keeps a mark after its link
+//! (`GIVEN`), so a second give of it is found by one read and refused, the free list judging a
+//! chunk that reads as marked or has no room for the mark. A give-back a pool or a table can tell
+//! is wrong (an index of no chunk, a place that is no chunk's start, a pool that holds none, a
+//! chunk free already) changes nothing.
 //!
 //! # Chunks that wait for their pages
 //!
@@ -72,6 +74,11 @@ pub const LINK_BYTES: usize = core::mem::size_of::<u32>();
 
 /// The link that ends a chain; also the bound of the chunks' indices, none of which is it.
 const END: u32 = u32::MAX;
+
+/// What a chunk given back holds after its link, where it has room: no small count, length or
+/// pointer of a common memory map, so a held chunk seldom reads as one, and one that does costs a
+/// walk of the free list, never a refusal.
+const GIVEN: u32 = 0xF4EE_C4A1;
 
 /// The free chunk a free list's link names from chunk `at`: the link is the distance past the chunk
 /// after it, so a link of zero names the next chunk and a span of zeros is every chunk free in
@@ -352,17 +359,46 @@ impl ChunkPool {
         None
     }
 
-    /// Put chunk `at`, which its holder gives up, at the head of the free list; `false`, changing
-    /// nothing, for a place of no chunk or a pool that holds none. The one body every pool and
-    /// every table gives a chunk back by.
+    /// Put chunk `at`, which its holder gives up, at the head of the free list, marked given back;
+    /// `false`, changing nothing, for a place of no chunk handed out, a pool that holds none or a
+    /// chunk free already. The one body every pool and every table gives a chunk back by.
     #[inline(never)]
     fn give_at(&mut self, at: u32) -> bool {
-        if at >= self.count || self.held == 0 {
+        if at >= self.open() || self.held == 0 {
+            return false;
+        }
+        let mark = (self.size as usize >= 2 * LINK_BYTES).then(|| {
+            // SAFETY: `at` is below the chunks open, so its chunk lies in the span, committed, and
+            // has room for a word after its link.
+            unsafe { self.chunk(at).as_ptr().add(LINK_BYTES).cast::<u32>() }
+        });
+        // SAFETY: the mark's word lies in chunk `at`, at whatever alignment its size leaves it.
+        let marked = mark.is_none_or(|mark| unsafe { mark.read_unaligned() } == GIVEN);
+        if marked && self.on_free_list(at) {
             return false;
         }
         self.set_free_after(at, self.vacant);
+        if let Some(mark) = mark {
+            // SAFETY: as the read; the chunk is free now, its holder gave it up.
+            unsafe { mark.write_unaligned(GIVEN) };
+        }
         self.vacant = at;
         self.held = self.held.wrapping_sub(1);
+        true
+    }
+
+    /// Whether chunk `at`, below the chunks open, is on the free list: a give of a chunk given back
+    /// already. Walks the free chunks committed alone: past them the list is the chunks never
+    /// handed out, in order, none of them below the open count.
+    #[cold]
+    #[inline(never)]
+    fn on_free_list(&self, at: u32) -> bool {
+        let (mut free, mut left) = (self.vacant, self.ready());
+        while free != at {
+            if free >= self.open() || !self.step_along(&mut free, &mut left) {
+                return false;
+            }
+        }
         true
     }
 
@@ -1452,6 +1488,42 @@ mod tests {
         assert!(!table.give(chunk), "given back already, nothing held");
     }
 
+    /// A chunk given back twice while its pool holds others is refused the second time, the free
+    /// list and the count as the first give left them, whether the chunk has room for the mark or
+    /// is a link alone; a held chunk whose bytes read as the mark goes back. Turned red by a give
+    /// that skips the walk of the free list (the second give links the chunk to itself and it is
+    /// handed out twice), or by a refusal on the mark alone.
+    #[test]
+    fn a_chunk_given_back_twice_is_refused_and_one_reading_as_given_goes_back() {
+        let (mut span, mut links) = (Span::zeroed(), Span::zeroed());
+        // SAFETY: each array is aligned, holds its span and is used by nothing else.
+        let (mut pool, mut bare) = unsafe {
+            (
+                ChunkPool::over(span.base(), &plan([class(16, 3)])).expect("aligned"),
+                ChunkPool::over(links.base(), &plan([class(LINK_BYTES, 3)])).expect("aligned"),
+            )
+        };
+        for pool in [&mut pool, &mut bare] {
+            let first = pool.take().expect("a free chunk");
+            let _second = pool.take().expect("a free chunk");
+            assert!(pool.give(first));
+            assert!(!pool.give(first), "given back already");
+            assert_eq!(pool.free(), 2, "the refusal counts nothing");
+            assert_eq!(pool.take(), Some(first), "the chunk given back, once");
+            assert_eq!(pool.take(), Some(chunk_at(2)));
+            assert_eq!(pool.take(), None, "every chunk held");
+        }
+        assert_eq!(pool.take_chain(0), None, "the pool is spent");
+        let mut fresh = Span::zeroed();
+        // SAFETY: the array is aligned, zero, holds the span and is used by nothing else.
+        let mut pool =
+            unsafe { ChunkPool::over(fresh.base(), &plan([class(16, 3)])) }.expect("aligned");
+        let chunk = pool.take().expect("a free chunk");
+        pool.bytes_mut(chunk)[LINK_BYTES..2 * LINK_BYTES].copy_from_slice(&GIVEN.to_ne_bytes());
+        assert!(pool.give(chunk), "held, though it reads as given back");
+        assert_eq!(pool.free(), 3);
+    }
+
     /// The class for a length is the smallest whose chunks hold it, wherever the plan lists it,
     /// past a class of no chunk. Turned red by the first class that holds it, or a class of none.
     #[test]
@@ -1792,6 +1864,24 @@ mod tests {
             }
             assert_eq!(table.take_in(0), None, "the class is full");
             assert_eq!(account.waiting(), 99 * PAGE, "the other class waits still");
+        }
+
+        /// A give of a chunk that waits for its pages, which no take handed out, is refused with
+        /// nothing read or written in it and no page asked: the next take hands out the chunk the
+        /// list names. Turned red by a give bounded by the count rather than the chunks open.
+        #[test]
+        fn a_give_of_a_chunk_that_waits_is_refused() {
+            let block = Block::of(202);
+            let account = LateBlock::new(door);
+            let (mut table, whole) = laid(&block, &account, 2);
+            assert!(whole);
+            taken();
+            assert_eq!(table.take_in(0), Some(chunk_at(0)));
+            let waiting = account.waiting();
+            assert!(!table.give(chunk_at(50)), "never handed out");
+            assert_eq!((table.free_in(0), account.waiting()), (99, waiting));
+            assert_eq!(table.take_in(0), Some(chunk_at(1)));
+            assert_eq!(taken(), [], "no page asked");
         }
 
         /// A take whose page the memory refuses is refused as a full pool's is, with nothing
