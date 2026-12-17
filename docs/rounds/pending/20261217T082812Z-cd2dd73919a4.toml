@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A delivery lane whose slots disagree with its counts ends its session in release builds too, instead of answering Empty and stalling a blocked read.
+'''
+changes = '''
+- delivery_lane: publish, cancel, reserve and front check the slot phase in release; a break marks the lane broken and stopping and front answers Next::Broken; the three debug_asserts are gone.
+- capi-coop dispatch: a broken lane counts held as lost, turns live off, wakes drained and ends the session with its links; calls then answer the closed session (pico SessionClosed -73).
+'''
+verification = '''
+- delivery_lane::tests::a_slot_that_disagrees_with_the_counts_breaks_the_lane and copied::tests::under_block_a_broken_lane_holds_nothing_for_room passed.
+- clippy session-core default and capi-coop link-dispatch+push rc0; static gates rc0.
+- Kind: defect fix (stronger guarantee: end instead of continue).
+'''
+carry = '''
+- No host-level door yet to break a lane inside a sim session; the dispatch end_with_links line is not covered by a test.
+'''
