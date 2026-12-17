@@ -1485,11 +1485,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh", "stateless"),
     (
         "WZ_POLICY_KEY_DECLARATION_DEMAND",
-        "zenoh-c",
-        "south-on-interest",
-    ),
-    (
-        "WZ_POLICY_KEY_DECLARATION_DEMAND",
         "zenoh",
         "south-on-interest",
     ),
