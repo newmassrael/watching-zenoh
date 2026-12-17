@@ -520,9 +520,10 @@ pub trait RowCallbacks {
     /// What the tables keep of each face's peer's view of the declarations, and the retractions
     /// owed ([`told::ToldState`]): of no bytes ([`told::Untold`]) where no writer reads it.
     type Told<K>: told::ToldState<K>;
-    /// The column of a pending get's row naming the faces its legs are owed a Final by
-    /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table): of no
-    /// word for tables that hold no get's legs.
+    /// The column of a pending get's row keeping what its legs still owe: the count of its Finals
+    /// ([`crate::get_legs::FinalCount`]), or the faces that owe them
+    /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table, of no word
+    /// for tables that hold no get's legs).
     type GetLegs: crate::get_legs::LegColumn;
     /// Where the tables tell of each subscriber's row as it is written and before it goes, for a
     /// reader that walks a message's fan while another holds the tables
@@ -1458,13 +1459,11 @@ impl KeyexprCount {
     }
 }
 
-/// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the four of the
-/// loan of the entity's key the ABI hands out a pointer to, and the two of the address of the
-/// session's engine, which no column of the row holds (the row is of the tables, not of an engine,
-/// and an engine reached as a trait object is named by two words). The row the words lie in is
-/// their address's in the one table of entities ([`SessionTables::entity_of_key_loan`]), so they
-/// do not name it; what else the loan names is read from the row's own columns where they lie: the
-/// key's text, and the declaration it is lent with ([`EntityKey`]'s).
+/// How many words of an entity's row the ABI that declared it keeps ([`KeyLoan`]): the six of a
+/// key as that ABI keeps one, the four of the loan of the entity's key it hands out a pointer to
+/// and the two that name the rest of the declaration the key is lent with, so a loan is read where
+/// it lies, as any key of that ABI is, with no lookup of the row. The key's text and the
+/// declaration stay the row's own ([`EntityKey`]'s): the words name them and hold neither.
 pub const KEY_LOAN_WORDS: usize = 6;
 
 /// What the ABI that declared an entity keeps of it in the entity's row, written once by that ABI
@@ -2190,12 +2189,6 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// The key it filters on.
     pub fn key(&self) -> &str {
         self.key.as_str()
-    }
-
-    /// The key it filters on as its row lends it, with the declaration the row holds that the key
-    /// is named by ([`RowKey`]): what a program asking for the entity's key is lent.
-    pub fn lent_key(&self) -> RowKey {
-        self.row_key()
     }
 
     /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]), where
@@ -3888,8 +3881,12 @@ pub enum LegSettle<'m> {
         at: usize,
         leg: crate::get_legs::LegOwes,
     },
-    /// The leg of the face at `at` went out to nobody and is taken back whole; ends nothing.
-    Unsent { at: usize },
+    /// The leg of the face at `at`, owing what `leg` said, went out to nobody and is taken back
+    /// whole; ends nothing.
+    Unsent {
+        at: usize,
+        leg: crate::get_legs::LegOwes,
+    },
     /// A leg asked of each face whose bit `links` sets, one Final each; ends nothing.
     OweLinks { links: &'m [u64] },
     /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
@@ -5337,6 +5334,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(gone)
     }
 
+    /// The key of the declaration `count` counts, read at its row with no lock of the session:
+    /// the head the count leads lies in its row beside the key, which no one writes while the row
+    /// stands, and a counted hold keeps the row standing where it is.
+    ///
+    /// # Safety
+    /// `count` is the count of a row of tables of this policy `P`, and a hold counted there is
+    /// not given back, nor the tables let go of, while the key is read.
+    pub unsafe fn key_held<'c>(count: &KeyexprCount) -> &'c str {
+        let head = core::ptr::from_ref(count).cast::<u8>();
+        // SAFETY: the caller's: the count is the first field of a `repr(C)` head, the `head` of a
+        // row of `P`, read as the facts are read over the head (`KeyexprCount::facts`).
+        let row = unsafe {
+            &*head
+                .sub(core::mem::offset_of!(KeyexprRow<P::Key, P::KeyLen>, head))
+                .cast::<KeyexprRow<P::Key, P::KeyLen>>()
+        };
+        row.key()
+    }
+
     /// Take one more hold of the declaration `handle` names, for a holder of it that is copied,
     /// with nothing on the wire: `false`, changing nothing, when it names no row now or the row
     /// holds as many as its count holds.
@@ -5901,19 +5917,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.entity_rows()
             .next()
             .map(|(handle, found)| entity_named::<F, P>(handle, found))
-    }
-
-    /// The key of the row whose own words ([`KeyLoan`]) lie at `words`, an entity's or a write
-    /// filter's, read where the row keeps it: one lookup of each table, the row found by the
-    /// words' address read for its key as it is found. `None` for words of no standing row.
-    pub fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
-    ) -> Option<RowKey> {
-        match self.entity_over(words) {
-            Some((_, found)) => Some(found.key.lent()),
-            None => self.filter_over(words).map(|(_, found)| found.lent_key()),
-        }
     }
 
     /// The row of the one table of entities whose own words lie at `words`, with its handle.
@@ -7358,8 +7361,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 row.owed.owe(at, leg)?;
                 return Some(LegEnded::Owed);
             }
-            LegSettle::Unsent { at } => {
-                return (row.owed.take(at) > 0).then_some(LegEnded::Owed);
+            LegSettle::Unsent { at, leg } => {
+                return row.owed.take_back(at, leg).then_some(LegEnded::Owed);
             }
             LegSettle::OweLinks { links } => {
                 row.owed.owe_links(links);
@@ -7426,13 +7429,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.settle_leg(handle, LegSettle::TakeBack { links })
     }
 
-    /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names
-    /// went out to nobody: what it owed is taken back, a group's whole count, and nothing is ended
-    /// here: the hold that took it back reads the get's end once ([`Self::settle_get`]). Whether
-    /// a leg was taken: none of a get that no longer stands or holds no leg on that face.
-    /// [`Self::settle_leg`]'s [`LegSettle::Unsent`].
-    pub fn unsent_leg(&mut self, handle: PendingGetHandle, at: usize) -> bool {
-        self.settle_leg(handle, LegSettle::Unsent { at }).is_some()
+    /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names,
+    /// owing what `leg` said, went out to nobody: what it owed is taken back, a group's whole
+    /// count, and nothing is ended here: the hold that took it back reads the get's end once
+    /// ([`Self::settle_get`]). Whether a leg was taken: none of a get that no longer stands or
+    /// owes no such leg. [`Self::settle_leg`]'s [`LegSettle::Unsent`].
+    pub fn unsent_leg(
+        &mut self,
+        handle: PendingGetHandle,
+        at: usize,
+        leg: crate::get_legs::LegOwes,
+    ) -> bool {
+        self.settle_leg(handle, LegSettle::Unsent { at, leg })
+            .is_some()
     }
 
     /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by

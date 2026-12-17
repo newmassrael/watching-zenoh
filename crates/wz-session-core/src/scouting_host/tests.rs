@@ -260,7 +260,7 @@ fn a_table_laid_over_used_bytes_is_an_empty_one() {
     assert_eq!((table.len(), table.refused()), (0, 0));
     assert!(table.is_empty() && table.first().is_none());
     assert_eq!(table.chains(), ScoutingExtRule::Refuse);
-    assert_eq!(table.chain_rules(), crate::ext_admit::ChainRules::Pico);
+    assert_eq!(table.chain_rules(), crate::ext_admit::ChainRules::PICO);
     assert!(table.stage(&hello_with_ext(0x05), false));
     table.commit();
     assert_eq!(table.len(), 1, "a Hello taken is the table's first");
@@ -328,19 +328,19 @@ fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
     let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
     assert_eq!(
         table.chain_rules(),
-        ChainRules::Pico,
+        ChainRules::PICO,
         "zenoh-pico's until asked"
     );
     for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
         assert!(
-            role_read(&reserved, rule, ChainRules::Pico).is_some(),
+            role_read(&reserved, rule, ChainRules::PICO).is_some(),
             "{rule:?}"
         );
         assert!(
-            role_read(&reserved, rule, ChainRules::Body).is_none(),
+            role_read(&reserved, rule, ChainRules::BODY).is_none(),
             "{rule:?}"
         );
-        for (rules, taken) in [(ChainRules::Pico, true), (ChainRules::Body, false)] {
+        for (rules, taken) in [(ChainRules::PICO, true), (ChainRules::BODY, false)] {
             table.read_chains_by(rule, rules);
             table.clear();
             assert_eq!(
@@ -382,7 +382,7 @@ fn a_heap_lists_reads_of_a_hello_follow_the_rules_asked() {
         "the build's until asked"
     );
     for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
-        list.read_chains_by(rule, ChainRules::Pico);
+        list.read_chains_by(rule, ChainRules::PICO);
         assert_eq!(
             list.stage(&mandatory, false),
             rule == ScoutingExtRule::ReadPast,
@@ -392,7 +392,7 @@ fn a_heap_lists_reads_of_a_hello_follow_the_rules_asked() {
     #[cfg(feature = "ext-body-rules")]
     {
         let reserved = hello_with_ext(0x6F);
-        for (rules, taken) in [(ChainRules::Pico, true), (ChainRules::Body, false)] {
+        for (rules, taken) in [(ChainRules::PICO, true), (ChainRules::BODY, false)] {
             list.read_chains_by(ScoutingExtRule::Refuse, rules);
             assert_eq!(list.stage(&reserved, false), taken, "{rules:?}");
         }

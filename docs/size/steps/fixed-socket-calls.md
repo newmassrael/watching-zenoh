@@ -42,7 +42,8 @@ one fact of the place type, read as a constant the way the body's flows are (`Fl
   `StreamSocket::CARRIED`), `T` where it carries no plain stream, none where it carries both.
   `OneStream<S>` and `OneDatagram<U>` name the place of a link over one socket type.
 - **`ErasedSocket<P, F, W>`**: `W` is the side the holder serves (`DatagramSide`, `StreamSide`),
-  which the flow states (`DatagramFlow`, `StreamFlow`). Each call reads `P`'s constant for `W`:
+  which the flow states (`StreamFlow`; a holder of either side, `AnySide`, read as the side its
+  framing names). Each call reads `P`'s constant for `W`:
   a fixed side calls its type's table entry as a constant, so the compiler calls the socket's own
   method directly and inlines it, and the holder keeps no table (`ops` is `None`); a side with no
   fixed type reads the table it holds. The meaning of every call is the same in both forms: the

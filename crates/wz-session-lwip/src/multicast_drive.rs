@@ -49,7 +49,9 @@ pub use wz_session_mcu::group_drive::TransmitPlace;
 pub use wz_session_mcu::group_drive::{
     multicast_pump_task, spawn_multicast_pump, MulticastSpawnRefused,
 };
-pub use wz_session_mcu::group_drive::{GroupTransmit, GroupTransport, MulticastPump};
+pub use wz_session_mcu::group_drive::{
+    GroupTransmit, GroupTransport, MulticastPump, UDP_GROUP_DATAGRAM,
+};
 
 /// The MCU multicast I/O seam: a [`SessionMulticastRxSocket`] (joined to the
 /// group at bind) plus the group `(addr, port)` the loop multicasts to. The
@@ -682,7 +684,6 @@ mod tests {
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy: wz_session_core::policy::SessionPolicy::defaults(),
             limits: wz_session_core::limits::SessionLimits::BUILD,
@@ -1236,7 +1237,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             queue.clone(),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
         let drain = queue.clone();
 
@@ -1372,7 +1373,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             queue.clone(),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
         let drain = queue.clone();
 
@@ -1464,8 +1465,12 @@ mod tests {
         // of the node's parameters cuts the oversize message into more than one datagram behind
         // its first JOIN, so the round trip below exercises the Fragment RX arm, not the
         // whole-Frame arm (a single frame would ride the admitted-Frame path instead).
-        let probe = GroupTransmit::<FrozenClock>::new(&self_params, None, &self_params.limits)
-            .expect("the heap takes the driver");
+        let probe = GroupTransmit::<FrozenClock>::new(
+            &self_params,
+            UDP_GROUP_DATAGRAM,
+            &self_params.limits,
+        )
+        .expect("the heap takes the driver");
         let mut captured = Captured::default();
         let put = multicast_put_literal("demo/mc", &payload).expect("build put");
         probe.send(&mut captured, &put);
@@ -1495,7 +1500,7 @@ mod tests {
         );
         std::assert_eq!(outcome, MulticastOutcome::IterationLimit);
 
-        // The member's batch_size MUST equal the node's (64): judge_join admits a
+        // The member's batch_size MUST equal the node's (64): a node admits a
         // JOIN only when its batch_size matches the receiver's params
         // (multicast_join §3.2), so a member on the default 2_048 would reject the
         // node's beacon and the fragments would hit an UnknownPeer drop. The

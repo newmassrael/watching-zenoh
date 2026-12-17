@@ -816,6 +816,7 @@ const LOSS_ROWS: LossRows<c_int, 3> = socket_rows(
 /// so none of these calls itself).
 impl DatagramSocket for ZephyrUdpSocket {
     type Error = ZephyrNetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     type Net = ();
 

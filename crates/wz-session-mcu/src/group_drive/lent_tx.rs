@@ -14,6 +14,8 @@
 //! next call, as the shared stage keeps it.
 
 use wz_runtime_coop::group_transport::GroupTransport;
+#[cfg(feature = "session-slot")]
+use wz_runtime_coop::group_transport::UDP_GROUP_DATAGRAM;
 use wz_runtime_coop::{ClockSource, CoopRuntime};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::multicast_params::MulticastParams;
@@ -32,8 +34,6 @@ use wz_session_core::stats::TransportStats;
 #[cfg(not(feature = "session-slot"))]
 use super::driver::try_batch;
 use super::driver::GroupBatch;
-#[cfg(feature = "session-slot")]
-use super::FIXED_DATAGRAM_BYTES;
 use super::{GroupLinkDriver, GroupTxCore, GroupTxPace, LentPort};
 
 /// The pace of a driver whose sends wait for nothing: its holder sends from inside its own step,
@@ -76,7 +76,7 @@ const LENT_HOLDS: bool = cfg!(feature = "multicast-send-hold");
 /// `static` of the image, or a field of one, which one transmit state holds at a time.
 #[cfg(feature = "session-slot")]
 pub struct TransmitPlace {
-    bytes: core::cell::UnsafeCell<[u8; FIXED_DATAGRAM_BYTES]>,
+    bytes: core::cell::UnsafeCell<[u8; UDP_GROUP_DATAGRAM as usize]>,
     taken: core::cell::Cell<bool>,
 }
 
@@ -91,7 +91,7 @@ impl TransmitPlace {
     /// A place no transmit state holds.
     pub const fn new() -> Self {
         Self {
-            bytes: core::cell::UnsafeCell::new([0; FIXED_DATAGRAM_BYTES]),
+            bytes: core::cell::UnsafeCell::new([0; UDP_GROUP_DATAGRAM as usize]),
             taken: core::cell::Cell::new(false),
         }
     }
@@ -138,20 +138,6 @@ impl Drop for PlacedBatch {
     }
 }
 
-/// The budget a group is framed by through a lent driver: the transport's, and on a batch of
-/// fixed size no more than one of its datagrams.
-fn store_budget(transport_budget: Option<u16>) -> Option<u16> {
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    {
-        transport_budget
-    }
-    #[cfg(feature = "session-slot")]
-    {
-        let fixed = u16::try_from(FIXED_DATAGRAM_BYTES).unwrap_or(u16::MAX);
-        Some(transport_budget.map_or(fixed, |budget| budget.min(fixed)))
-    }
-}
-
 /// A group's transmit state its holder keeps by value and lends the group's socket to for each
 /// call that sends: the group's send place (its batch, frame numbers and kept datagram), the reply quota and the
 /// JOIN that advertises the numbers, as the shared stage has them.
@@ -160,19 +146,13 @@ pub struct GroupTransmit<C: ClockSource> {
 }
 
 impl<C: ClockSource> GroupTransmit<C> {
-    /// The transmit state of the group `params` describes, framed by the transport's datagram
-    /// `budget` (`GroupTransport::frame_budget`) while its JOIN states the group's batch, its
-    /// replies held to `limits`. `None` where the heap refused the batch.
+    /// The transmit state of the group `params` describes, framed to the transport's `datagram`
+    /// (`GroupTransport::frame_budget`) while its JOIN states the group's batch, its replies held
+    /// to `limits`. `None` where the heap refused the batch.
     #[cfg(not(feature = "session-slot"))]
-    pub fn new(
-        params: &MulticastParams,
-        budget: Option<u16>,
-        limits: &SessionLimits,
-    ) -> Option<Self> {
-        let framed = params.framed_to(store_budget(budget));
-        let framing = framed.as_ref().unwrap_or(params);
-        let batch = try_batch(usize::from(framing.batch_size))?;
-        Some(Self::of(batch, params, framing, limits))
+    pub fn new(params: &MulticastParams, datagram: u16, limits: &SessionLimits) -> Option<Self> {
+        let batch = try_batch(usize::from(params.batch_on(datagram)))?;
+        Some(Self::of(batch, params, datagram, limits))
     }
 
     /// `Self::new` on the fixed-memory profile: the batch in `place`, which the state holds until
@@ -181,25 +161,28 @@ impl<C: ClockSource> GroupTransmit<C> {
     pub fn placed(
         place: &'static TransmitPlace,
         params: &MulticastParams,
-        budget: Option<u16>,
+        datagram: u16,
         limits: &SessionLimits,
     ) -> Option<Self> {
-        let framed = params.framed_to(store_budget(budget));
-        let framing = framed.as_ref().unwrap_or(params);
         let batch = place.claim()?;
-        Some(Self::of(batch, params, framing, limits))
+        Some(Self::of(
+            batch,
+            params,
+            datagram.min(UDP_GROUP_DATAGRAM),
+            limits,
+        ))
     }
 
-    /// The state over `batch`, framed by `framing`.
+    /// The state over `batch`, framed to `datagram`, which the batch holds.
     fn of(
         batch: GroupBatch,
         params: &MulticastParams,
-        framing: &MulticastParams,
+        datagram: u16,
         limits: &SessionLimits,
     ) -> Self {
         let driver = GroupLinkDriver::over(LentPort::new(), AtOnce);
         Self {
-            core: GroupTxCore::new(driver, batch, LENT_HOLDS, params, framing, limits),
+            core: GroupTxCore::new(driver, batch, LENT_HOLDS, params, datagram, limits),
         }
     }
 
@@ -310,13 +293,14 @@ mod tests {
     use wz_runtime_coop::group_transport::GroupTransport;
     use wz_runtime_coop::ClockSource;
     use wz_session_core::limits::SessionLimits;
-    use wz_session_core::multicast_params::{GroupJoinRule, MulticastParams};
+    use wz_session_core::multicast_params::MulticastParams;
     use wz_session_core::multicast_tx::multicast_tx_offer_put_literal;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
     use wz_session_core::session_zid::SessionZid;
     use wz_session_core::sn::{mask_from_res, to_wire, MulticastTxConduits};
 
+    use super::super::UDP_GROUP_DATAGRAM;
     use super::GroupTransmit;
 
     struct Frozen;
@@ -370,7 +354,6 @@ mod tests {
             compression: false,
             tx_queue: TxQueueConf::of_snapshot(&policy, &limits),
             link_rx: LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy,
             limits,
@@ -398,8 +381,9 @@ mod tests {
     /// JOIN.
     #[test]
     fn a_transmit_state_kept_by_value_sends_through_its_send_place() {
-        let transmit = GroupTransmit::<Frozen>::new(&params(), None, &SessionLimits::BUILD)
-            .expect("the heap takes the batch");
+        let transmit =
+            GroupTransmit::<Frozen>::new(&params(), UDP_GROUP_DATAGRAM, &SessionLimits::BUILD)
+                .expect("the heap takes the batch");
         let mut wire = Wire::default();
         assert_eq!(advertised(&transmit, &mut wire), 0, "nothing sent yet");
         let offer = multicast_tx_offer_put_literal("demo/lent", b"v").expect("a put");
@@ -430,8 +414,9 @@ mod tests {
     /// (`TxWire::offer`), or a tick that ends with a KeepAlive whatever left in it.
     #[test]
     fn a_transmit_state_keeps_alive_only_a_tick_nothing_left_in() {
-        let transmit = GroupTransmit::<Frozen>::new(&params(), None, &SessionLimits::BUILD)
-            .expect("the heap takes the batch");
+        let transmit =
+            GroupTransmit::<Frozen>::new(&params(), UDP_GROUP_DATAGRAM, &SessionLimits::BUILD)
+                .expect("the heap takes the batch");
         let mut wire = Wire::default();
         let keep_alive = [wz_codecs::wire_const::T_MID_KEEP_ALIVE];
         let keep_alives = |wire: &Wire| {
@@ -471,7 +456,7 @@ mod tests {
 
 #[cfg(all(test, feature = "session-slot"))]
 mod place_tests {
-    use super::{TransmitPlace, FIXED_DATAGRAM_BYTES};
+    use super::{TransmitPlace, UDP_GROUP_DATAGRAM};
 
     static PLACE: TransmitPlace = TransmitPlace::new();
 
@@ -481,7 +466,7 @@ mod place_tests {
     #[test]
     fn a_transmit_place_holds_one_batch_until_it_is_let_go() {
         let mut held = PLACE.claim().expect("a free place");
-        assert_eq!(held.as_ref().len(), FIXED_DATAGRAM_BYTES);
+        assert_eq!(held.as_ref().len(), usize::from(UDP_GROUP_DATAGRAM));
         if let Some(first) = held.as_mut().first_mut() {
             *first = 7;
         }

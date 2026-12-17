@@ -495,6 +495,24 @@ keyexpr-declare-on-use = [
     "wz-session-core/keyexpr-declare-on-use",
     "wz-capi-coop?/keyexpr-declare-on-use",
 ]
+# `keyexpr-declare-on-interest`: the `south-on-interest` value of `key-declaration-demand`, under
+# which a link to a node this one stands north of is told a key expression only once its peer asked
+# for key expressions matching it, as zenoh and zenoh-c tell one. Off in zenoh-pico's build and in
+# this crate's default, which tell every link every key expression.
+keyexpr-declare-on-interest = [
+    "keyexpr-declare-on-use",
+    "wz-session-core/keyexpr-declare-on-interest",
+    "wz-session-core/carries-keyexpr-declare-on-interest",
+    "wz-capi-coop?/keyexpr-declare-on-interest",
+]
+# `declaration-sync-lose-link`: the `lose-link` value of `declaration-sync-timeout`, under which a
+# link whose peer has not ended its initial declarations in DECLARATION_SYNC_FINAL_TIMEOUT_MS is
+# taken as lost. Off in zenoh-pico's build and in this crate's default, which go on with the link.
+declaration-sync-lose-link = [
+    "wz-session-core/declaration-sync-lose-link",
+    "wz-session-core/carries-declaration-sync-lose-link",
+    "wz-capi-coop?/declaration-sync-lose-link",
+]
 # `shared-key-ids`: the key ids every node of a deployment shares and the door that hands a config
 # its dictionary (`zext_config_set_key_ids`). wz's own, which zenoh-pico has not, so off as the
 # reference build is, and part of the unstable surface: it implies `unstable-api`, and the forms
@@ -564,7 +582,8 @@ link-dispatch = ["link-tasks", "wz-capi-coop?/link-dispatch"]
 # its options (`wz-session-core`'s `publish-statements`). The cooperative engine numbers its
 # links and honours a set only with its `link-sets`, which this selects. The doors a program reads a set back by, a
 # key declared on a set, a write filter answered link by link, a config's table of sets and a
-# publish's retry are capabilities of their own, below.
+# publish's retry are capabilities of their own, below. A set reaches the engine in the
+# declaration's statement, which carries one only where `wz-session-core`'s `link-sets` is on.
 switch-doors = [
     "unstable-api",
     "query",
@@ -572,6 +591,7 @@ switch-doors = [
     "liveliness",
     "wz-session-core/publish-statements",
     "wz-session-core/carries-switch-doors",
+    "wz-session-core/link-sets",
     "wz-capi-coop?/link-sets",
 ]
 # `key-set-closed`: `zext_config_set_key_set`, the closed key set a program states for the sessions a
@@ -1015,8 +1035,8 @@ accept-pending-close = [
     "wz-session-core/carries-accept-pending-close",
 ]
 # `link-takeover`: a link taken off a port from a node the session holds an established link from,
-# taken off a port too, takes that link's place once its handshake is done, for a session whose
-# policy of the same name is `retire-held`. Off, or with the policy `keep-held`, the held link
+# takes that link's place once its handshake is done where the package's crate answers so, for a
+# session whose policy of the same name is `package`. Off, or with the policy `keep-held`, the held link
 # stands until its lease ends it, as zenoh-pico's peer keeps each link.
 link-takeover = [
     "peer",
@@ -1367,6 +1387,12 @@ peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
 ]
+# `get-legs-by-face`: a get's row names the faces that owe it a Final, so a face's loss ends its
+# own legs, the last ending the get, and a reply or a Final is taken only of a face that owes one
+# (`wz-capi-coop`'s feature of the same name). Off in a build that names nothing, as zenoh-pico's
+# pending query counts the Finals it is owed (`_remaining_finals`) and nothing of a lost peer
+# reaches it: a get whose peer went before its Final ends at its deadline.
+get-legs-by-face = ["query", "wz-capi-coop?/get-legs-by-face"]
 # `interface-list-no-heap`: on Linux the host's interface list read from the kernel's routing socket
 # into a buffer of the walk's own (`wz-runtime-posix`'s feature of the same name), so a link made
 # after a session opens takes nothing from any heap. Off, as zenoh-pico's link, the walk reads
@@ -1899,6 +1925,8 @@ pinning-lock = [
     "segment-sender",
     "key-wire-forms",
     "keyexpr-declare-on-use",
+    "keyexpr-declare-on-interest",
+    "declaration-sync-lose-link",
     "shared-key-ids",
     "static-key-ids",
     "switch-doors",
@@ -2002,6 +2030,7 @@ pinning-lock = [
     "config-drive",
     "redeclare",
     "get-to-peer",
+    "get-legs-by-face",
     "callbacks-refused",
     "get-options",
     "link-report",

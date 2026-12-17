@@ -112,6 +112,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A plan sends to every face, so a put whose filter sends it only to the faces whose peers
         // declared a match (`write-filter-scope = link`) is not planned and not sent from a plan.
         // A plan sends to every face, too, so a publisher limited to a set is not planned either.
+        // A plan names the key by its declaration: it is kept only from a put named so
+        // (`Self::keep_plan`), which every face was told (`Self::leg_of`), and forgotten as the
+        // links move (`Declarations::publish_verdicts_at`), so a face not told it finds none standing.
         // What the record is made from, read in one place, so it is written once whichever way the
         // put goes: its facts, the head it is written from, its plan while that stands, and
         // whether it plans its way.
@@ -171,8 +174,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // The caller states how the put rides from the declaration the way was kept
                         // from: a statement that disagrees would have judged its take by another way.
                         debug_assert_eq!(
-                            face_send::droppable(rides.reliable, rides.congestion),
-                            face_send::droppable(
+                            core.engine
+                                .config
+                                .tx_queue
+                                .drops(rides.reliable, rides.congestion),
+                            core.engine.config.tx_queue.drops(
                                 way.params.reliable,
                                 way.params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
                             ),

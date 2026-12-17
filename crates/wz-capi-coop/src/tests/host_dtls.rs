@@ -216,9 +216,9 @@ fn two_sessions_over_dtls_exchange_puts() {
     put_until_heard(&listener, "back/rig", b"reply", &back);
 }
 
-/// A client of another key opens no link to the listener: its open is refused, or its puts are
-/// never heard, while a client of the listener's key, opened after it, is heard. Turned red by a
-/// link made before its peer proved the key.
+/// A client of another key opens no link to the listener: its one link's handshake never proves
+/// the listener's key, so its open is refused for that endpoint, while a client of the listener's
+/// key, opened after it, is heard. Turned red by a link made before its peer proved the key.
 #[test]
 fn a_client_of_another_key_is_heard_by_no_listener() {
     let (listener, endpoint) = listener();
@@ -232,21 +232,11 @@ fn a_client_of_another_key_is_heard_by_no_listener() {
         },
         b"fedcba9876543210fedcba9876543210",
     );
-    if let Ok(other) = other.map(Stepped::new) {
-        let remote = PublishOptions::put().with_locality(Locality::Remote);
-        for _ in 0..20 {
-            let _ = other.publish_on_wire_all("lab/other", &WireKey::literal(), b"x", &remote);
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
     assert!(
-        !holds(&at_lab, "lab/other", b"x"),
-        "a put of another key was heard"
+        matches!(other, Err(crate::OpenError::Unreachable(_))),
+        "a client of another key opens no link: {:?}",
+        other.as_ref().err()
     );
     let own = client_of(&endpoint, KEY, 0xc3);
     put_until_heard(&own, "lab/own", b"own", &at_lab);
-    assert!(
-        !holds(&at_lab, "lab/other", b"x"),
-        "a put of another key was heard"
-    );
 }

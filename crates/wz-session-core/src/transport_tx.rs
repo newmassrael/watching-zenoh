@@ -2000,9 +2000,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// retired under the half. A sender that holds the room (`reserved`, see
     /// `DispatchStage::Reserved`) asks nothing and is answered free: asking would count its own
     /// promise against the lane and find it full when it is exactly full enough. Asked only where
-    /// no frame follows the answer, by a held send waiting for the conduit's lock; a frame's own
-    /// ask is its link's, made by its send place ([`LinkWire`]).
-    #[cfg(all(feature = "alloc", feature = "tx-held-wait", wz_data_send))]
+    /// no frame follows the answer: by a held send waiting for the conduit's lock, and by a
+    /// blocking sender waiting with nothing held before its send
+    /// (`SessionLinkActions::wait_for_wire_room`); a frame's own ask is its link's, made by its
+    /// send place ([`LinkWire`]).
+    #[cfg(all(
+        feature = "alloc",
+        wz_data_send,
+        any(feature = "tx-held-wait", feature = "codec-push")
+    ))]
     pub(crate) fn room_within(
         &self,
         reliability: crate::reliability::Reliability,
@@ -2401,13 +2407,14 @@ pub struct GroupTxLimits {
 }
 
 impl GroupTxLimits {
-    /// The limits of the group `params` describes, which its JOIN states and every member frames
-    /// by: its frames cut to the group's frame budget and numbered on its ring, its conduits and
+    /// The limits of the group `params` describes over a link whose datagram carries `datagram`
+    /// bytes: its frames cut to the group's frame budget on that link
+    /// (`MulticastParams::frame_budget`) and numbered on its ring, its conduits and
     /// compression as it runs them, and no bound on a chain, since a member's reassembly cap is
     /// its own. The waits of its queue are its sender's (`MulticastParams::tx_queue`).
-    pub fn of_group(params: &crate::multicast_params::MulticastParams) -> Self {
+    pub fn of_group(params: &crate::multicast_params::MulticastParams, datagram: u16) -> Self {
         Self {
-            frame_budget: params.frame_budget(),
+            frame_budget: params.frame_budget(datagram),
             sn_mask: crate::sn::mask_from_res(params.seq_num_res),
             max_reassembly_bytes: usize::MAX,
             qos: params.is_qos,
@@ -2547,11 +2554,10 @@ impl Outbound {
         }
     }
 
-    /// Whether the message may be dropped when its conduit's link has no room within its wait:
-    /// zenoh's `is_droppable`, a best-effort message or one whose congestion control drops
-    /// (`commons/zenoh-protocol/src/network/mod.rs` @ `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`).
-    pub fn droppable(&self) -> bool {
-        !self.conduit.reliable || self.qos.congestion() == crate::qos::CongestionControl::Drop
+    /// Whether the message may be dropped when its conduit's link has no room within its wait, by
+    /// the `droppable` policy of the queue it is sent through (`TxQueueConf::drops`).
+    pub fn droppable(&self, queue: &crate::session_init_params::TxQueueConf) -> bool {
+        queue.drops(self.conduit.reliable, self.qos.congestion())
     }
 
     /// Whether the message leaves at once, with what its conduit and the more urgent ones hold.
@@ -2955,7 +2961,10 @@ impl<R: SessionRuntime> GroupTx<R> {
         message: Outbound,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
-        self.send_within(message, body, &self.tx_queue, message.droppable(), false)
+        // A message that may be dropped tries the conduit's lock, as zenoh-pico's dropping send
+        // tries the transmit lock.
+        let try_lock = message.droppable(&self.tx_queue);
+        self.send_within(message, body, &self.tx_queue, try_lock, false)
     }
 
     /// [`Self::send`] of a message that may not wait, whatever its congestion control: its room is
@@ -3079,9 +3088,9 @@ impl<R: SessionRuntime> GroupTx<R> {
             }
         }
         let deadline = if reserved {
-            PushDeadline::covered(message.droppable(), conf)
+            PushDeadline::covered(message.droppable(conf), conf)
         } else {
-            PushDeadline::new(message.droppable(), conf)
+            PushDeadline::new(message.droppable(conf), conf)
         };
         let route = self.route();
         let take = if try_lock {

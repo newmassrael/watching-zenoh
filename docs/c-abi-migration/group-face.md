@@ -329,7 +329,7 @@ no code: each item of its row is in the tree, held by the test named.
 | an operation's hold keeps the group row's place | `Held::Every` over `FacesMark` reaches the group row | `an_operation_tells_the_group_through_the_group_rows_send_place` |
 | a reply or a beacon owed while another thread holds the place leaves once it lets go | `drain_group_replies` and the step's sends wait for the place | `a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go`, `a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go` |
 | one past the quota dropped and counted once | `ReplySlots::keep` | `a_reply_past_the_slots_is_dropped_and_counted_once` |
-| the batch window through each row's place | `batch_group_rows` | `a_batch_step_on_a_group_holds_the_group_rows_send_place` |
+| the batch window through each row's place | `on_group_rows` | `a_batch_step_on_a_group_holds_the_group_rows_send_place` |
 | counters as words of the runtime's kind | `GroupTxCounts<R>` holds `R::Count` and `R::Flag` (`wz-session-mcu/src/group_drive/tx_state.rs`) | the counters' readers in `tests::group_congested` |
 | the `Rc` pace | gone: `PaceRef`, a handle counting nothing on the session's one pace | `a_join_waits_with_the_sessions_one_pace` |
 

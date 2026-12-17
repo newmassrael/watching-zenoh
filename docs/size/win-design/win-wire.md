@@ -318,6 +318,22 @@ socket), and `LinkPlace`'s two makers, which become one that takes the framing. 
 commits: the tests of the datagram link restated over the one flow's makers (they compile on both,
 the old makers kept as wrappers); then the flow and the deletes in one commit.
 
+**As built.** The table above is what was read before the step; the flow differs from it in five parts.
+
+| part | as built | why |
+|---|---|---|
+| the kind's state | `FlowKind`, one variant a flow, in place of a `Datagram` arm of `StreamFraming`. Each variant holds its state through `Carry` (`Present`, `Absent`), which every socket type states of itself and a place composes: a flow the place carries none of is a variant of no value | a field beside the framing would be a byte of every stream link's RAM for a datagram's peer, and a framing that says `Datagram` would hold a stream's close and sieve state for it. A link over one flow lays out that flow alone, with no tag |
+| errors | one `FirstError` for both: `rx_error` and `tx_fault` went. `Lost`, the close and the handshake sieve are a stream's state alone. A datagram socket's first failure, of a receive too, ends its sends | one record of the failure a flow is ended by. A datagram the socket refuses without failing is still counted and the link sends on |
+| the link's making | one record of what a stack opens over (`Opening`: the held socket and its flow) and one `LinkPlace::link`; the datagram's bounds check, its subject and the lent receive are read off the held socket in the flow's one maker | `LinkPlace::datagram` was a body a socket type |
+| the send of a datagram | in the call, in both profiles (`send_datagram`): the base this is built on has no transmit stage, so `DatagramFlow::write_owed_now` above is not in it | the stage is the rtc lane's |
+| the name | `StreamFlow` stays the type's name | a rename deletes nothing |
+
+The RAM of a link does not grow. The two-flow `LinkBody` was 256 bytes on `thumbv7em-none-eabihf` in
+the slot profile, 456 with `link-interfaces` and 720 with `link-interfaces` and
+`transport-lowlatency`; a `size_of` assertion holds the one flow's at or under each, over a place of
+datagrams alone, of streams alone and of both (`link_body::layout_bound`), and a host test holds the
+heap profile's at the two-flow 448 (`link_body::tests`).
+
 ## 6. The codec
 
 | job (api) | wz | reference | over |

@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 98f0bafa6038ef683f82f2fa83c336b419413e5f89740e1f1268a90296ddd0d4
+// source-hash: 66ca2e628ded678464a5801ac4193176c106ec54a5dbab83c8822a4a8d053452
 // source: clock_quality.scxml
 
 
@@ -1197,6 +1197,8 @@ compile_error!("feature `codec-push` requires `codec-frame`, which this build le
 compile_error!("feature `codec-request` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "codec-response", not(feature = "codec-frame")))]
 compile_error!("feature `codec-response` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "declaration-sync-lose-link", not(feature = "alloc")))]
+compile_error!("feature `declaration-sync-lose-link` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declaration-sync-watch", not(feature = "alloc")))]
 compile_error!("feature `declaration-sync-watch` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "declarations-synced-event", not(feature = "alloc")))]
@@ -1289,6 +1291,8 @@ compile_error!("feature `held-tick` requires `alloc`, which this build leaves ou
 compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "key-wire-forms", not(feature = "alloc")))]
 compile_error!("feature `key-wire-forms` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "keyexpr-declare-on-interest", not(feature = "keyexpr-declare-on-use")))]
+compile_error!("feature `keyexpr-declare-on-interest` requires `keyexpr-declare-on-use`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "keyexpr-declare-on-use", not(feature = "key-wire-forms")))]
 compile_error!("feature `keyexpr-declare-on-use` requires `key-wire-forms`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]

@@ -601,6 +601,30 @@ const _: LimitDomain = MaxInboundSubInterests::DOMAIN;
 pub type MaxInboundSubInterestsHeld =
     Limited<MaxInboundSubInterests, { MaxInboundSubInterests::HELD }>;
 
+/// `MAX_INBOUND_KEY_INTERESTS`: The Interests in key expressions that a link to a node this
+/// one stands north of keeps of its peer under the south-on-interest value of
+/// key-declaration-demand: one for each publisher, querier and liveliness subscriber the
+/// peer holds, as a zenoh session asks for key expressions with each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaxInboundKeyInterests;
+
+impl LimitSpec for MaxInboundKeyInterests {
+    type Value = Quota;
+    const LIMIT: &'static str = "MAX_INBOUND_KEY_INTERESTS";
+    const DRIVEN: Option<Driven> = Some(Driven::Remote);
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "keyexpr-declare-on-interest");
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::from_build(caps::MAX_INBOUND_KEY_INTERESTS, false);
+}
+
+const _: LimitDomain = MaxInboundKeyInterests::DOMAIN;
+
+/// How `MAX_INBOUND_KEY_INTERESTS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type MaxInboundKeyInterestsHeld =
+    Limited<MaxInboundKeyInterests, { MaxInboundKeyInterests::HELD }>;
+
 /// `MAX_PEER_KEYEXPR_ALIASES`: The key expressions one peer may have declared to this
 /// session at a time, to name them by a short id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2157,6 +2181,7 @@ impl SessionLimits {
         limits.keep(&MaxDeclaredKeyexprsHeld::build_default());
         limits.keep(&MaxPendingLivelinessGetsHeld::build_default());
         limits.keep(&MaxInboundSubInterestsHeld::build_default());
+        limits.keep(&MaxInboundKeyInterestsHeld::build_default());
         limits.keep(&MaxPeerKeyexprAliasesHeld::build_default());
         limits.keep(&MaxSharedKeyIdsHeld::build_default());
         limits.keep(&MaxRemoteDeclsHeld::build_default());
@@ -2677,6 +2702,26 @@ impl SessionLimits {
         value: Quota,
     ) -> Result<(), OutsideLimitDomain> {
         self.keep(&MaxInboundSubInterestsHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `MAX_INBOUND_KEY_INTERESTS` as this snapshot holds it.
+    pub const fn max_inbound_key_interests(&self) -> Quota {
+        self.max_inbound_key_interests_held().get()
+    }
+
+    /// `MAX_INBOUND_KEY_INTERESTS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn max_inbound_key_interests_held(&self) -> MaxInboundKeyInterestsHeld {
+        self.limit()
+    }
+
+    /// Selects `MAX_INBOUND_KEY_INTERESTS`, when the build's domain holds `value`.
+    pub fn select_max_inbound_key_interests(
+        &mut self,
+        value: Quota,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&MaxInboundKeyInterestsHeld::select(value)?);
         Ok(())
     }
 
@@ -3807,8 +3852,14 @@ unsafe impl LimitField<SessionLimits> for MaxInboundSubInterests {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for MaxPeerKeyexprAliases {
+unsafe impl LimitField<SessionLimits> for MaxInboundKeyInterests {
     const WORD: usize = word_after::<MaxInboundSubInterests, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for MaxPeerKeyexprAliases {
+    const WORD: usize = word_after::<MaxInboundKeyInterests, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -4112,7 +4163,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 76;
+pub const SESSION_LIMIT_COUNT: usize = 77;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4143,6 +4194,7 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "MAX_DECLARED_KEYEXPRS",
     "MAX_PENDING_LIVELINESS_GETS",
     "MAX_INBOUND_SUB_INTERESTS",
+    "MAX_INBOUND_KEY_INTERESTS",
     "MAX_PEER_KEYEXPR_ALIASES",
     "MAX_SHARED_KEY_IDS",
     "MAX_REMOTE_DECLS",
@@ -4224,6 +4276,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<MaxDeclaredKeyexprs>(),
     LimitEntry::of::<MaxPendingLivelinessGets>(),
     LimitEntry::of::<MaxInboundSubInterests>(),
+    LimitEntry::of::<MaxInboundKeyInterests>(),
     LimitEntry::of::<MaxPeerKeyexprAliases>(),
     LimitEntry::of::<MaxSharedKeyIds>(),
     LimitEntry::of::<MaxRemoteDecls>(),

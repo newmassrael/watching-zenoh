@@ -103,6 +103,12 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "name, which only the zenoh preset turns on beside `admin-space`; wz-admin's leg with it "
         "runs the compressed leg's tests",
     ),
+    ("wz-capi-coop", "zenoh-session-rules"): Exemption(
+        "forward",
+        "the rules of zenoh's session, the session core's `carries-zenoh-session-rules`, which "
+        "only the crate of a preset that follows them turns on; the engine's tests carry it as a "
+        "dev-dependency, and the session core's leg with it runs the policy's tests",
+    ),
     ("wz-runtime-coop", "interest-answer"): Exemption(
         "forward",
         "the answering end of a peer's Interest, the session core's feature of the same name, which "
@@ -119,6 +125,18 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "the key ids the build is made with, the cooperative engine's feature of the same name; it "
         "adds no door, the engine's leg with it runs the engine's tests over the agreement each "
         "link stamps, and the session core's legs with it run the table and its negotiation",
+    ),
+    ("wz-capi-pico", "keyexpr-declare-on-interest"): Exemption(
+        "forward",
+        "the `south-on-interest` value of `key-declaration-demand`, the cooperative engine's and "
+        "the session core's feature of the same name; it adds no door, the engine's leg with it "
+        "runs what a link is told of its keys, and the session core's leg with it runs the forms",
+    ),
+    ("wz-capi-pico", "declaration-sync-lose-link"): Exemption(
+        "forward",
+        "the `lose-link` value of `declaration-sync-timeout`, the cooperative engine's and the "
+        "session core's feature of the same name; it adds no door, the engine's leg with it runs "
+        "what a link whose peer never ends its first sync comes to, and the session core's its deadline",
     ),
     ("wz-capi-pico", "interface-list-no-heap"): Exemption(
         "forward",

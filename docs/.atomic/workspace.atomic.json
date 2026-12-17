@@ -5281,6 +5281,563 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6043": {
+      "decision_summary": "A get counts its Finals unless the build carries get-legs-by-face, and get-legs-by-face no longer turns on query in the coop library.",
+      "changes_bullets": [
+        "wz-session-core query get legs, wz-capi-coop features, tests."
+      ],
+      "verification_bullets": [
+        "Size verdict 4b7aff4568 against 7cf5d10a09: nostd 0, pdef -1,488, api -1,056, ship -1,112, RAM 0; merged with origin/main as 62d823dac4, wz_config --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q2 (db35b91240, merged as e51a77b4cf) follows on its verdict."
+      ]
+    },
+    "Round 6044": {
+      "decision_summary": "Every delivery lane charges a sample one callback, on a subscription's lane and on a path dispatch lane alike.",
+      "changes_bullets": [
+        "deploy/wz-config.toml help of WZ_LIMIT_DELIVERY_LANE_CALLBACKS, regenerated deploy/Kconfig.limits, zext/links.h comment."
+      ],
+      "verification_bullets": [
+        "wz_config.py --check rc0, gate_provenance_lint rc0, reason_citation_gate --check rc0; comments and help only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6045": {
+      "decision_summary": "A package decides which held link goes and what a retraction names; the core keeps no takeover policy of its own.",
+      "changes_bullets": [
+        "wz-session-core takeover answer, retraction naming; tests restored under cfg(test)."
+      ],
+      "verification_bullets": [
+        "Size verdict ac3837623e against 4f050a7a30: nostd 0, pdef 0, api 0, ship -160, RAM 0; merged with origin/main f53384c321 as 535fb74627, wz_config/abi_register/nondefault legs/public surface checks rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "kt1 key table (cee437021e) follows on its verdict."
+      ]
+    },
+    "Round 6046": {
+      "decision_summary": "Every rest body of the size register belongs to a family; face_link_at counts under connectivity, not peers.",
+      "changes_bullets": [
+        "deploy/size_register.toml family patterns and connectivity family; register/WS-1.toml and register/S4-rest.toml."
+      ],
+      "verification_bullets": [
+        "Family reassignment compared on the api, client and peer explains of origin/main: one move between families (peers to connectivity, 1,919 B of face_link_at), the rest moves from unassigned to families; wz_config, reason_citation, prose_dep_graph, gate_provenance checks rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6047": {
+      "decision_summary": "The feature gate tables decide carries-switch-doors as a carrier and link-dtls as a feature with no public path.",
+      "changes_bullets": [
+        "scripts/lib/feature_gate_diagnostic.py tables: two rows."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic.py --check rc0 (353 decided), --selftest rc0; repays the red on main from c262bfeff1 and ac6a8fbda5."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The check runs only after landing (C1bn); a preflight gate for it is the next item."
+      ]
+    },
+    "Round 6048": {
+      "decision_summary": "The pre-push hook and the landing preflight read the feature-gate tables (gate 1k), so a commit that adds a feature without its row is refused before it lands.",
+      "changes_bullets": [
+        ".githooks/pre-push gate 1k; scripts/lib/land_preflight.py TIP_GATES 1k; tools/wz-verify hook_default_region_gate Required row; docs lists."
+      ],
+      "verification_bullets": [
+        "land_preflight.py --selftest OK; feature_gate_diagnostic --check rc0; wz-verify hook_default_region 12 passed; bash -n on the hook rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6049": {
+      "decision_summary": "The edge doors refuse what the API cannot hold at the door (D1): a key or payload past its bound is refused with EINVAL rather than an out-of-memory code, and the door rules sit in one body.",
+      "changes_bullets": [
+        "crates/wz-capi-pico, wz-capi-port, wz-capi-coop, wz-capi-core, wz-session-core, wz-ext-pubsub; deploy/size-steps/register/KH-2.toml."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets on the seven crates; pico 25/25 default and arena, coop 2/2, session-core 2/2, port 1/1, core 1/1; size verdicts d1a and d1b2 win on all four images, d1c is a defect fix (OOM to EINVAL)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Non-canonical key matching test against zenohd 1.10.2 decides the canon policy next."
+      ]
+    },
+    "Round 6050": {
+      "decision_summary": "The preset wire items: a group asks its members only for what they hold, an Err reply goes on the band of the QoS it names, a First's chain ends by the continuation's judge, and zenoh's session rules are held to their capability with zenoh-pico's cookie value stated in the release builds.",
+      "changes_bullets": [
+        "wz-capi-coop group ask; reply Err band; reassembly chain end; config session-rule tests and the release cookie value; capi-c missing-policy test."
+      ],
+      "verification_bullets": [
+        "Size verdict against d13cd05990: nostd -240, pdef -208, api -352, ship -280, RAM 0 in all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lane's next tip (af743d5370) follows on this one and is being measured."
+      ]
+    },
+    "Round 6051": {
+      "decision_summary": "The landing derives the generated files from their sources: a merge never resolves a generated file by text, and the integrator writes them with wz-config-write on the merged tree.",
+      "changes_bullets": [
+        "bx.toml wz-config-write action inputs/outputs and [land.merge.derived]; .gitattributes merge=wz-derived; scripts derived_merge and derive_outputs_gate; design note docs/design/merge-conflict-structure.md."
+      ],
+      "verification_bullets": [
+        "bx --action wz-config-write --learn at 572f3df3eb: the action looked at 355 files, its inputs cover all of them, exit 0; derived_merge --selftest/--check, derive_outputs_gate --selftest/--check, wz_config --check PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S1b (sources/features/*.scxml derived at landing) follows on this."
+      ]
+    },
+    "Round 6052": {
+      "decision_summary": "The capture crate builds with dissect on again: the judge transfer-start fields import Vec in the no_std module, and the test helper reading them is gated on dissect (repays the red from b0e5193b13).",
+      "changes_bullets": [
+        "crates/wz-capture/src/e2e_plane.rs"
+      ],
+      "verification_bullets": [
+        "clippy -p wz-capture --features dissect --all-targets -D warnings rc0; default form --all-targets rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6053": {
+      "decision_summary": "The session-core bundle tests build without codec-join again: the JOIN S flag is imported from the codec where it exists and named in the test module where it does not (repays E0432 from 2f6ba7765b and 16ec3e46a7).",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_actions/bundle_tests.rs"
+      ],
+      "verification_bullets": [
+        "wz-session-core --features storage-profile,session-unicast,action-trace,rx-push,codec-push no_unicast_use 5 passed, +codec-join 5 passed; clippy --all-targets -D warnings rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6054": {
+      "decision_summary": "Mbed TLS records go through the stream each call hands, so the DLL carries one record path: ship -2,876 B, nostd, pdef and api 0, RAM 0.",
+      "changes_bullets": [
+        "crates/wz-tls-mbedtls (record send path)"
+      ],
+      "verification_bullets": [
+        "size-verdict 507e3cfd6b vs 10fb67a678: nostd 0, pdef 0, api 0, ship -2876, RAM 0 on all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tls-open-one (1d62f1d54a, tio3) and the TLS 1.3 PSK change (80b856ede8) follow on this branch."
+      ]
+    },
+    "Round 6055": {
+      "decision_summary": "An unjudged counter beside expected cell parts answers OK for repeats under every keying: tests only, held at the judge step.",
+      "changes_bullets": [
+        "crates/wz-app-frame tests (e2e unjudged counter)"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-app-frame an_unjudged_counter_beside_expected_cell_parts ran=1 pass; clippy -p wz-app-frame --all-targets rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6056": {
+      "decision_summary": "The node generator opens a port listener beside a multicast group and states a link SN width and a group keep-alive, through the link-settings door the core already has; the one-listen refusal is gone.",
+      "changes_bullets": [
+        "scripts/lib/wz_node.py and the node header proof"
+      ],
+      "verification_bullets": [
+        "wz_node.py --selftest OK, --check rc0; zext_link_settings_t bytes (128, width code at 8, keep at 124); 14 static gates rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Accept bound 65535 row is stale (package re-checks at its next pin). Slot images refuse the two words with their reason."
+      ]
+    },
+    "Round 6057": {
+      "decision_summary": "A publication outcome is built where its only asker is: publication_outcome takes the alloc cfg its caller owned_publication_outcome has (cfg defect from 68dce74230).",
+      "changes_bullets": [
+        "crates/wz-session-core/src/query.rs"
+      ],
+      "verification_bullets": [
+        "clippy -p wz-session-core --no-default-features --features <kit form>+request-put-del --lib -D warnings rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6058": {
+      "decision_summary": "The key door keeps its attributes on one stack under its cfg and the link-slots area note is a document of the size register: nostd -64, pdef -96, api -352, ship -200, RAM 0.",
+      "changes_bullets": [
+        "crates/wz-capi-pico (key door), deploy/size_register.toml, docs/size/steps/link-slots-area.md"
+      ],
+      "verification_bullets": [
+        "size-verdict 1853963d38 vs 618a8b451a: nostd -64, pdef -96, api -352, ship -200, RAM 0; size_register_gate --check rc0 on the branch and on a merge with origin/main."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "link-slots continues with the paced ring queue on the wl4 line, then section 4."
+      ]
+    },
+    "Round 6059": {
+      "decision_summary": "A declaration or its retraction behind a cut put is answered at once and follows the whole put on the wire: one test over subscriber, queryable and token rows replaces the subscriber-only test.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests.rs (stand-in records entity changes), tests::short_writes"
+      ],
+      "verification_bullets": [
+        "a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put: default form 1 passed, queryable+liveliness 1 passed (six rows); clippy 0 on both forms; test only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "perf-tx pays the T1 one-body size on its own line."
+      ]
+    },
+    "Round 6060": {
+      "decision_summary": "G0-d: the group drive narrows its leg and records its measured step; the group step returns what it took.",
+      "changes_bullets": [
+        "crates/wz-session-mcu, crates/wz-capi-coop, deploy/size-steps/register (G0-d)"
+      ],
+      "verification_bullets": [
+        "size-verdict fda17e273f: nostd -32, pdef -240, api -128, ship -588, RAM 0; merge_keeps_parents rc0; size_register_gate and 16 static gates rc0; clippy capi-coop default and group form rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "l3-group: G0-f."
+      ]
+    },
+    "Round 6061": {
+      "decision_summary": "A udp listener under a read team hears each client at once, not at its idle wait bound: the regression test for the shared port socket waking the owner of the link whose datagram it took, plus the leg that runs it.",
+      "changes_bullets": [
+        "crates/wz-capi-coop tests::listen, nondefault_test_legs.toml (one hook leg)"
+      ],
+      "verification_bullets": [
+        "a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound ran=1 pass on main form udp-listen,read-team,driven-reader,connectivity,transport-multilink,query,queryable; red without the fact_wake_on_input registration (3,333 ms per put); clippy 0; 14 static gates rc0; test only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6062": {
+      "decision_summary": "A put names its key the way a get does, by the one names_on rule: the wait path for a put name is gone.",
+      "changes_bullets": [
+        "crates/wz-capi-coop (put naming), merged with origin/main by auto-merge alone"
+      ],
+      "verification_bullets": [
+        "size-verdict c70eca8b61: nostd 0, pdef 0, api 0, ship -1,232, RAM 0; merge_keeps_parents rc0; put name tests 38/38 on the NT form; clippy -p wz-capi-coop 0; the two tests::replay reds fail the same on origin/main 46bcde3acc (not this branch)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "decl-sync: replay_room fix and the tests::replay reds of main."
+      ]
+    },
+    "Round 6063": {
+      "decision_summary": "A group seated in an open batch window takes the window, and a group lost where the session redials no link is joined again; step_group returns what it took so it keeps seven arguments (main did not build in the group, threads and app-transport form). Remerged onto main by conflict resolution alone.",
+      "changes_bullets": [
+        "crates/wz-session-mcu (group_drive), crates/wz-session-core (multicast_dispatch, multicast_params), crates/wz-capi-coop (group step), nondefault test legs, generated config"
+      ],
+      "verification_bullets": [
+        "size-verdict 943f30bf46: nostd 0, pdef -32, api -168, ship +308 (defect fix, accepted); merge_keeps_parents 4865ea9645..HEAD rc0; the two group tests 2 passed (group,connectivity,app-transport,listen); clippy capi-coop default and group form, session-core, session-mcu rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "l3-group: member expiry per member (multicast lease), then G0-f."
+      ]
+    },
+    "Round 6064": {
+      "decision_summary": "Record the design for producing generated output at build or landing time so that no lane commits it and merges stop meeting it.",
+      "changes_bullets": [
+        "docs/design/generated-output-at-build.md: inventory of committed generated files, the three merge paths M1-M3, classes a/b/c, decisions Q1-Q4 and the files shared with a consumer."
+      ],
+      "verification_bullets": [
+        "Document only: no code, no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Steps 2 and 3 of the design land as their own items."
+      ]
+    },
+    "Round 6065": {
+      "decision_summary": "Repay the main red in wz-capi-c clippy --all-targets: a let binding of a unit value in a publisher test.",
+      "changes_bullets": [
+        "crates/wz-capi-c/src/publisher.rs: the test calls count.retain(row).expect(..) without binding its unit value."
+      ],
+      "verification_bullets": [
+        "bx cargo clippy -p wz-capi-c --all-targets -D warnings rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6066": {
+      "decision_summary": "Repay the multilink red: a stats build compiled the push-run machinery although the core walk never lends repeats there.",
+      "changes_bullets": [
+        "wz-session-core build.rs states walk_repeats and sets cfg wz_walk_repeats; lends_repeats and its tests read that one cfg.",
+        "wz-capi-coop build.rs turns wz_push_runs on only when the core states walk_repeats=1, as interest_answer does.",
+        "dep_statements gains the Nobody row for the new statement."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop (connectivity,listen,transport-multilink,transport-stats) rc0, and with read-team rc0.",
+        "multilink_join:: 16 passed in the leg form and read-team+stats form; session-counts form rc0.",
+        "dep_statements:: 11 passed; clippy wz-session-core --features transport-stats rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "walk red in the listen form: cause not yet found (dial life after an InitAck refusal)."
+      ]
+    },
+    "Round 6067": {
+      "decision_summary": "Replacement WW-L is finished: a link is one StreamFlow that carries the datagram framing as data, opened by one LinkPlace::link.",
+      "changes_bullets": [
+        "Deleted old bodies: DatagramFlow, LinkBody::Datagram, LinkPlace::stream, LinkPlace::datagram, LinkPlace::udp, LinkPlace::peer.",
+        "Main's datagram work is carried onto the one flow."
+      ],
+      "verification_bullets": [
+        "clippy wz-runtime-coop (default, alloc link-interfaces dtls, alloc fragment-pacing), wz-session-core, wz-capi-coop rc0.",
+        "wz-runtime-coop sealing-socket, datagram-sort and dtls_link tests ran=5 passed; capi-coop fragment_pacing:: ran=4 passed.",
+        "Kind: replacement WW-L (finished)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The register row WW-L records its measured bytes and landed status in the next item; WW-U and WW-ROW follow on the link-slots lane."
+      ]
+    },
+    "Round 6068": {
+      "decision_summary": "Session open builds in one body: the region and on-use lend bodies fold into the assembly they alone call.",
+      "changes_bullets": [
+        "region::lend_session and on_use::lend_session are inlined into their one caller; state_parts folds into assemble.",
+        "Deleted old bodies: region::lend_session, on_use::lend_session, the separate state_parts symbol."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop -D warnings rc0; check wz-capi-pico and wz-capi-pico-lib (api features) rc0.",
+        "test wz-capi-coop open: 58+1 passed; static gates rc0.",
+        "Kind: replacement WW-H step (session store one body)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next steps: link width as an associated type, link_cells head into the store, StaticBlocks deleted."
+      ]
+    },
+    "Round 6069": {
+      "decision_summary": "Declaration sync: a session waits a bounded time for its peer declarations to settle (declaration-sync-timeout policy), merged with main by conflict resolution alone, the generated files in their own commit; refuse_awaited takes the wz_frame_admission cfg its callers have.",
+      "changes_bullets": [
+        "crates/wz-session-core (declaration sync, refuse_awaited cfg), crates/wz-capi-coop, deploy/wz-config.toml and generated files"
+      ],
+      "verification_bullets": [
+        "merge_keeps_parents_gate origin/main..a88921145a rc0; tree of a88921145a equals a20d8c5b57; link_stamps declaration watch 1/1 under codec-init-body,session-unicast and +declaration-sync-lose-link; clippy -p wz-session-core 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "replay_room defect fix follows as its own tip."
+      ]
+    },
+    "Round 6070": {
+      "decision_summary": "Verification judges the tree the landing will have: a merged tree is derived first, the way the landing derives it, and the lanes run on that commit.",
+      "changes_bullets": [
+        "scripts/verify-once.sh: in run mode, after the dirty check, derive_first runs the [land] derive actions (wz-config-write, regen-codegen) through bx, numbers the ABI register for the verify tree, and commits what changed before planning lanes.",
+        "A bx.toml without those derive actions stops the run (exit 2).",
+        "Deleted old body: the second copy of the bx lookup, now find_bx."
+      ],
+      "verification_bullets": [
+        "shellcheck 0; bash -n rc0; static gates rc0.",
+        "Kind: replacement gen-out step 2 of 5 (build plumbing, no image moves)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3 makes the ABI files, out/** and fixtures landing-only with keep-main merges."
+      ]
+    },
+    "Round 6071": {
+      "decision_summary": "Each multicast group member leaves at its own lease, and a source index that names another member's row is read as no member, in release builds too.",
+      "changes_bullets": [
+        "multicast_dispatch: every member carries its own expiry (last receipt plus its lease, capped by link-lease); the next wake is the earliest expiry; a joining member pulls the wake to its own.",
+        "find_by_src answers a row only when it holds that address; a mismatch reads as UnknownPeer and the next JOIN rewrites the index; the debug_assert is gone.",
+        "Deleted old bodies: MulticastConfig::lease_expiry, the OnceALease sweep arms and group verdict period, hold_lapse rule branch, MulticastDispatcher::walk_to, PeerRx::take_heard and the UNHEARD mark."
+      ],
+      "verification_bullets": [
+        "session-core multicast form: multicast_dispatch:: group_step:: multicast_rx:: peer_rx:: 131 passed, both defect tests included.",
+        "session-mcu the_pump_is_due 1 passed; clippy session-core default, multicast+keepalive form, session-mcu rc0; static gates rc0.",
+        "Kind: defect fix (stronger guarantee: per-member expiry)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Peer stage replacement: design note and register rows land next."
+      ]
+    },
+    "Round 6072": {
+      "decision_summary": "Record the design that makes DTLS one implementation for host and MCU, driven by engine time with no heap.",
+      "changes_bullets": [
+        "docs/design/dtls-one-engine.md: where DTLS still waits on OS time or the heap (file:line), the engine seam it uses (step_due_ms), the six steps, the place for DTLS 1.3 and the RFC 7925 differences."
+      ],
+      "verification_bullets": [
+        "Document only: no code, no image moves.",
+        "Kind: required release feature, design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 1 drives the port timer from the engine and deletes the blocking handshake."
+      ]
+    },
+    "Round 6073": {
+      "decision_summary": "Record the WW-U and WW-ROW reading from the image: the pulled receive saves little on its own, so WW-U folds into WW-ROW, where a link is one record that is the transport row.",
+      "changes_bullets": [
+        "docs/size/steps/ww-u-row.md: the read path from socket to unit read body by body with DWARF inline splits, against pico, for api, client and peer.",
+        "deploy/size-steps/register WW-U, WW-ROW, WW-RL: owner link-slots, design this note, estimates from the reading; size_register.toml names the document."
+      ],
+      "verification_bullets": [
+        "Document and register only: size_register_gate passes for this commit; no image moves.",
+        "Kind: replacement WW-ROW design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-ROW steps are written after reading the image with WW-L landed."
+      ]
+    },
+    "Round 6074": {
+      "decision_summary": "Fold WW-U into WW-ROW: the pulled receive runs through the layer WW-ROW deletes, so it is built once there.",
+      "changes_bullets": [
+        "WW-U: status folded into WW-ROW; its estimate and deleted bodies move to WW-ROW.",
+        "WW-ROW: estimate 2,150-2,950 B; deletes gain OnUnit, SessionDatagramLink::lend, recv_with; family transport; after WW-L only.",
+        "docs/size/steps/ww-u-row.md sections 4 and 5 follow the fold."
+      ],
+      "verification_bullets": [
+        "Register and document only: size_register_gate passes for this commit; no image moves.",
+        "Kind: replacement WW-ROW design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-ROW is read again on the image with WW-L landed."
+      ]
+    },
+    "Round 6075": {
+      "decision_summary": "Repay the group red: the test opened a silent member in the Zenoh dialect, a config open refuses, so it opens in pico's dialect like close_tells does.",
+      "changes_bullets": [
+        "wz-capi-coop tests::group: both cases open with member_config(..).spoken_in(WireDialect::Pico) and differ only in tx_queue.tells_its_end.",
+        "No product code changes."
+      ],
+      "verification_bullets": [
+        "bx test -p wz-capi-coop --features group,connectivity,app-transport,listen tests::group::a_member_that_tells_its_peers_nothing 1 passed.",
+        "clippy same form --all-targets -D warnings rc0.",
+        "Kind: defect fix (test config)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The owes_told dead-code red follows."
+      ]
+    },
+    "Round 6076": {
+      "decision_summary": "A delivery lane whose slots disagree with its counts ends its session in release builds too, instead of answering Empty and stalling a blocked read.",
+      "changes_bullets": [
+        "delivery_lane: publish, cancel, reserve and front check the slot phase in release; a break marks the lane broken and stopping and front answers Next::Broken; the three debug_asserts are gone.",
+        "capi-coop dispatch: a broken lane counts held as lost, turns live off, wakes drained and ends the session with its links; calls then answer the closed session (pico SessionClosed -73)."
+      ],
+      "verification_bullets": [
+        "delivery_lane::tests::a_slot_that_disagrees_with_the_counts_breaks_the_lane and copied::tests::under_block_a_broken_lane_holds_nothing_for_room passed.",
+        "clippy session-core default and capi-coop link-dispatch+push rc0; static gates rc0.",
+        "Kind: defect fix (stronger guarantee: end instead of continue)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No host-level door yet to break a lane inside a sim session; the dispatch end_with_links line is not covered by a test."
+      ]
+    },
+    "Round 6077": {
+      "decision_summary": "Record the peer-stage replacement G0 against pico line by line: the cell, its jobs, the pico bodies with bytes, the wz bodies each step deletes and the targets per step.",
+      "changes_bullets": [
+        "docs group-one-face.md section 1: the multicast cell read from the 2026-12-17 explain of pico-api-coop-nostd, like-for-like by family; 53 pico bodies and 62 wz bodies with bytes.",
+        "Step targets 33,745 -> 28,335 -> 27,335 -> 25,358 -> at most 17,776 B; section 2.3 follows the landing rule for replacement steps.",
+        "deploy/size-steps/register: new row G0-o; G0-f deletes perform_link_duties and GroupFace::due_us."
+      ],
+      "verification_bullets": [
+        "Document and register only; static gates rc0 including size_register_gate.",
+        "Kind: replacement G0 design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-e lands next as step 1, then G0-f."
+      ]
     }
   },
   "inventory_entries": {

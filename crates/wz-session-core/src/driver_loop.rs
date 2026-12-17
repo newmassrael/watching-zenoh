@@ -2940,11 +2940,7 @@ impl<'a> LentWalk<'a> {
         if self.place.member.is_some() {
             return false;
         }
-        self.lends
-            && !cfg!(any(
-                feature = "transport-stats",
-                feature = "rx-shared-bytes"
-            ))
+        self.lends && cfg!(wz_walk_repeats)
     }
 
     /// This walk with each record's member alias read in `aliases`, the sending member's table.
@@ -3762,7 +3758,7 @@ mod record_view_tests {
     feature = "rx-push",
     feature = "session-unicast",
     feature = "storage-profile",
-    not(any(feature = "transport-stats", feature = "rx-shared-bytes"))
+    wz_walk_repeats
 ))]
 mod repeats_tests {
     use super::{
