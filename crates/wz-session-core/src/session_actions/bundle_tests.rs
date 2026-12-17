@@ -509,6 +509,30 @@ fn bundle() -> Bundle {
     (actions, link)
 }
 
+/// [`bundle`] of a session made in the namespace `myns`, its ingress hashing under fixed keys.
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "codec-frame",
+    feature = "codec-declare",
+    any(feature = "codec-push", feature = "session-reconnect")
+))]
+fn bundle_in_namespace() -> Bundle {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let namespace = crate::namespace::Namespace::with_keys(
+        crate::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
+        crate::table_hasher::TableHasher::from_seeds(1, 2),
+    );
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic_made_in(
+        sink,
+        params(),
+        StillClock,
+        super::MadeIn::new(Some(namespace)),
+    )
+    .expect("the heap has room");
+    (actions, link)
+}
+
 /// [`bundle`] whose session states `entities` and `ends` for what it asks the peers beside it
 /// (`peer-asks-peers-entities`, `peer-ends-asks-on-peers`).
 fn bundle_asking_peers(
@@ -2330,7 +2354,6 @@ mod action_trace {
     ))]
     #[test]
     fn a_push_the_namespace_ingress_drops_is_counted_and_nothing_else() {
-        use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
         use crate::namespace::LentIngress;
         use crate::session_actions::NamespaceAdmit;
         use sce_forge_runtime::codec::{Bounded, FrameText, Maybe};
@@ -2352,17 +2375,14 @@ mod action_trace {
             }
         }
 
-        let (actions, _link) = bundle();
+        let (bare, _link) = bundle();
         assert!(
-            NamespaceAdmit(&actions).push(&mut literal("other/x")),
-            "no namespace drops nothing"
+            NamespaceAdmit(&bare).push(&mut literal("other/x")),
+            "a session made in no namespace drops nothing"
         );
-        assert_eq!(actions.trace_snapshot().namespace_dropped_pushes, 0);
+        assert_eq!(bare.trace_snapshot().namespace_dropped_pushes, 0);
 
-        actions.set_namespace(crate::namespace::Namespace::with_keys(
-            OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            crate::table_hasher::TableHasher::from_seeds(1, 2),
-        ));
+        let (actions, _link) = super::bundle_in_namespace();
         let mut admit = NamespaceAdmit(&actions);
         assert!(
             admit.push(&mut literal("myns/in")),
@@ -12003,7 +12023,6 @@ mod group_tx_tests {
 ))]
 #[test]
 fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
-    use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
     use crate::namespace::LentIngress;
     use crate::session_actions::NamespaceAdmit;
     use sce_forge_runtime::codec::{Bounded, FrameText, Maybe};
@@ -12043,11 +12062,7 @@ fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
         }
     }
 
-    let (actions, _link) = bundle();
-    actions.set_namespace(crate::namespace::Namespace::with_keys(
-        OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-        crate::table_hasher::TableHasher::from_seeds(1, 2),
-    ));
+    let (actions, _link) = bundle_in_namespace();
     let mut admit = NamespaceAdmit(&actions);
     assert!(
         !admit.declare(&mut declared(5, "other/x")),
@@ -12943,7 +12958,6 @@ mod room_ask {
     ))]
     #[test]
     fn a_retraction_owed_for_room_is_rebuilt_as_the_sessions_policy_says() {
-        use crate::declare_build::build_undeclare_subscriber_on_wire;
         use crate::policy::RetractionNaming;
         use crate::policy_binding::PolicyValue;
         for (value, named) in [
@@ -12974,8 +12988,10 @@ mod room_ask {
             link.free();
             assert_eq!(actions.send_owed_retractions(), Ok(()));
             let form = actions.declare_form();
-            let expected =
-                build_undeclare_subscriber_on_wire(form, 3, 0, named).expect("a short key");
+            let expected = fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_subscriber_naming(3, 0, named)),
+            );
             let expected = expected
                 .try_as_borrowed()
                 .expect("a retraction carries its few extensions")
@@ -13159,10 +13175,6 @@ mod room_ask {
     ))]
     #[test]
     fn a_replayed_declaration_is_written_from_its_parts() {
-        use crate::declare_build::{
-            build_declare_kexpr, build_declare_queryable, build_declare_subscriber,
-            build_declare_token, set_declare_queryable_info,
-        };
         use crate::reconnect::{CachedDeclaration, ReplayDeclarationsError};
         use crate::send_declare_error::SendDeclareError;
         use crate::transport_profile::owned::DeclareOwned;
@@ -13176,19 +13188,20 @@ mod room_ask {
                 .expect("a declaration carries its few extensions")
                 .encode_to_vec()
         };
-        let mut complete = build_declare_queryable(form, 4, 5, Some("q")).expect("a queryable");
-        set_declare_queryable_info(
-            &mut complete,
-            crate::queryable_info::QueryableInfo::local(true),
-        )
-        .expect("its info");
+        let complete = fx::stamped_if(
+            form == crate::policy::DeclareQosExt::Stamped,
+            fx::declare(fx::decl_queryable_with_info(4, 5, Some("q"), true, 0)),
+        );
         let cases = [
             (
                 CachedDeclaration::Keyexpr {
                     mapping_id: 5,
                     suffix: "home".into(),
                 },
-                bytes(build_declare_kexpr(form, 5, "home").expect("a keyexpr")),
+                bytes(fx::stamped_if(
+                    form == crate::policy::DeclareQosExt::Stamped,
+                    fx::declare(fx::decl_kexpr(5, "home")),
+                )),
             ),
             (
                 CachedDeclaration::Subscriber {
@@ -13196,7 +13209,10 @@ mod room_ask {
                     mapping_id: 5,
                     suffix: Some("s".into()),
                 },
-                bytes(build_declare_subscriber(form, 3, 5, Some("s")).expect("a subscriber")),
+                bytes(fx::stamped_if(
+                    form == crate::policy::DeclareQosExt::Stamped,
+                    fx::declare(fx::decl_subscriber(3, 5, Some("s"))),
+                )),
             ),
             (
                 CachedDeclaration::Queryable {
@@ -13213,7 +13229,10 @@ mod room_ask {
                     mapping_id: 0,
                     suffix: Some("home/t".into()),
                 },
-                bytes(build_declare_token(form, 6, 0, Some("home/t")).expect("a token")),
+                bytes(fx::stamped_if(
+                    form == crate::policy::DeclareQosExt::Stamped,
+                    fx::declare(fx::decl_token(6, 0, Some("home/t"))),
+                )),
             ),
         ];
         for (index, (entry, expected)) in cases.into_iter().enumerate() {
@@ -13292,13 +13311,10 @@ mod room_ask {
         );
         admits.store(true, Ordering::SeqCst);
         assert_eq!(answer(), Ok(()));
-        let expected = crate::declare_build::build_declare_subscriber_reply_with_id(
-            actions.declare_form(),
-            42,
-            7,
-            "home/a",
+        let expected = fx::stamped_if(
+            actions.declare_form() == crate::policy::DeclareQosExt::Stamped,
+            fx::answering(fx::declare(fx::decl_subscriber(7, 0, Some("home/a"))), 42),
         )
-        .expect("an answer")
         .try_as_borrowed()
         .expect("an answer carries its few extensions")
         .encode_to_vec();
@@ -13727,9 +13743,10 @@ mod namespace_egress {
     /// its routing namespace, a queryable's retraction naming its key under it too, while a
     /// subscriber's retraction names its key as held, as upstream's decorator leaves it; under a
     /// `retraction-naming` of `none`, the one value of a build that allows no other, neither
-    /// retraction names a key. The CONTROL is the same declaration before the namespace is
-    /// installed. Turned red by `send_owned_declaration`, `dispatch_originated_interest` or
-    /// `retract_queryable` dispatching what they send undecorated.
+    /// retraction names a key. The CONTROL is the same declaration of a session made in no
+    /// namespace. A keyexpr's declaration and an answer to an Interest go out under it too.
+    /// Turned red by `dispatch_written` or `dispatch_originated_interest` dispatching what they
+    /// send undecorated.
     #[test]
     fn the_declarations_and_interests_a_namespaced_session_sends_name_their_keys_under_it() {
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
@@ -13749,35 +13766,43 @@ mod namespace_egress {
         let literal = |text| NamedKey::literal(text).expect("a key");
 
         // The retractions name the keys they are handed, where the build allows it.
-        let link = Arc::new(CountingLink::default());
-        let mut params = params();
-        if RetractionNaming::DOMAIN.contains(RetractionNaming::Declared) {
+        let made = || {
+            let mut params = params();
+            if RetractionNaming::DOMAIN.contains(RetractionNaming::Declared) {
+                params
+                    .policy
+                    .select_retraction_naming(RetractionNaming::Declared)
+                    .expect("inside the build's domain");
+            }
             params
-                .policy
-                .select_retraction_naming(RetractionNaming::Declared)
-                .expect("inside the build's domain");
-        }
-        let names_keys = params.policy.retraction_naming() != RetractionNaming::None;
-        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
-            sink_of(&link),
-            params,
+        };
+        let names_keys = made().policy.retraction_naming() != RetractionNaming::None;
+        let bare_link = Arc::new(CountingLink::default());
+        let bare = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+            sink_of(&bare_link),
+            made(),
             StillClock,
         )
         .expect("the heap has room");
-        actions.enter_established();
-        assert_eq!(
-            actions.send_declare_subscriber(1, literal("demo/s0")),
-            Ok(())
-        );
+        bare.enter_established();
+        assert_eq!(bare.send_declare_subscriber(1, literal("demo/s0")), Ok(()));
         assert!(
-            wrote(&link, 0, "demo/s0") && !wrote(&link, 0, "myns/"),
-            "CONTROL: with no namespace the key goes out as named"
+            wrote(&bare_link, 0, "demo/s0") && !wrote(&bare_link, 0, "myns/"),
+            "CONTROL: a session made in no namespace sends the key as named"
         );
 
-        actions.set_namespace(crate::namespace::Namespace::with_keys(
-            OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
-            crate::table_hasher::TableHasher::from_seeds(1, 2),
-        ));
+        let link = Arc::new(CountingLink::default());
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic_made_in(
+            sink_of(&link),
+            made(),
+            StillClock,
+            crate::session_actions::MadeIn::new(Some(crate::namespace::Namespace::with_keys(
+                OwnedNonWildKeyExpr::new("myns").expect("a namespace"),
+                crate::table_hasher::TableHasher::from_seeds(1, 2),
+            ))),
+        )
+        .expect("the heap has room");
+        actions.enter_established();
         let from = taken(&link);
         assert_eq!(
             actions.send_declare_subscriber(2, literal("demo/s")),
@@ -13793,6 +13818,39 @@ mod namespace_egress {
         let from = taken(&link);
         assert_eq!(actions.send_declare_token(4, literal("demo/t")), Ok(()));
         assert!(wrote(&link, from, "myns/demo/t"), "the token");
+        let from = taken(&link);
+        assert_eq!(
+            crate::declare_reply_sink::DeclareReplySink::send_declare_subscriber_reply(
+                &*actions, 8, "demo/r", 9
+            ),
+            Ok(())
+        );
+        assert!(
+            wrote(&link, from, "myns/demo/r"),
+            "the answer to an Interest"
+        );
+        #[cfg(feature = "declare-keyexpr")]
+        {
+            let from = taken(&link);
+            assert_eq!(actions.send_declare_keyexpr(10, "demo/k"), Ok(()));
+            assert!(
+                wrote(&link, from, "myns/demo/k"),
+                "the keyexpr's declaration"
+            );
+        }
+        #[cfg(feature = "session-reconnect")]
+        {
+            let from = taken(&link);
+            assert_eq!(
+                actions.replay_one_entry(crate::reconnect::CachedDeclaration::Token {
+                    token_id: 12,
+                    mapping_id: 0,
+                    suffix: Some("demo/rt".into()),
+                }),
+                Ok(())
+            );
+            assert!(wrote(&link, from, "myns/demo/rt"), "the replayed token");
+        }
         let from = taken(&link);
         assert_eq!(
             actions.send_interest_liveliness_subscriber(5, false, 0, Some("demo/l")),
@@ -16343,11 +16401,6 @@ mod ring_lend {
 ))]
 mod retraction_naming {
     use super::{params, PlainRuntime, StillClock};
-    use crate::declare_build::{
-        build_undeclare_kexpr, build_undeclare_queryable, build_undeclare_queryable_on_wire,
-        build_undeclare_subscriber, build_undeclare_subscriber_on_wire, build_undeclare_token,
-        build_undeclare_token_on_wire,
-    };
     use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
     use crate::policy::{DeclareQosExt, RetractionNaming};
     use crate::policy_binding::PolicyValue;
@@ -16436,18 +16489,30 @@ mod retraction_naming {
         names: Option<(crate::wire_id::ExprId, &str)>,
     ) -> Vec<u8> {
         let declare = match (kind, names) {
-            (DeclaredKind::Subscriber, None) => build_undeclare_subscriber(form, id),
-            (DeclaredKind::Subscriber, Some((m, s))) => {
-                build_undeclare_subscriber_on_wire(form, id, m, s).expect("a key within the bound")
-            }
-            (DeclaredKind::Queryable, None) => build_undeclare_queryable(form, id),
-            (DeclaredKind::Queryable, Some((m, s))) => {
-                build_undeclare_queryable_on_wire(form, id, m, s).expect("a key within the bound")
-            }
-            (DeclaredKind::Token, None) => build_undeclare_token(form, id),
-            (DeclaredKind::Token, Some((m, s))) => {
-                build_undeclare_token_on_wire(form, id, m, s).expect("a key within the bound")
-            }
+            (DeclaredKind::Subscriber, None) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_subscriber(id)),
+            ),
+            (DeclaredKind::Subscriber, Some((m, s))) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_subscriber_naming(id, m, s)),
+            ),
+            (DeclaredKind::Queryable, None) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_queryable(id)),
+            ),
+            (DeclaredKind::Queryable, Some((m, s))) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_queryable_naming(id, m, s)),
+            ),
+            (DeclaredKind::Token, None) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_token(id)),
+            ),
+            (DeclaredKind::Token, Some((m, s))) => fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_token_naming(id, m, s)),
+            ),
         };
         let bytes = declare
             .try_as_borrowed()
@@ -16664,10 +16729,13 @@ mod retraction_naming {
             let form = actions.declare_form();
             let from = taken(&link);
             assert_eq!(actions.send_undeclare_kexpr(5), Ok(()));
-            let bytes = build_undeclare_kexpr(form, 5)
-                .try_as_borrowed()
-                .expect("a retraction carries its few extensions")
-                .encode_to_vec();
+            let bytes = fx::stamped_if(
+                form == crate::policy::DeclareQosExt::Stamped,
+                fx::declare(fx::undecl_kexpr(5)),
+            )
+            .try_as_borrowed()
+            .expect("a retraction carries its few extensions")
+            .encode_to_vec();
             assert!(
                 written_since(&link, from)
                     .windows(bytes.len())

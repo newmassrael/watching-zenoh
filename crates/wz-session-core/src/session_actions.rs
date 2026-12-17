@@ -103,16 +103,6 @@ use crate::entropy::EntropySource;
 use sce_forge_runtime::codec::CodecError;
 use wz_runtime_core::TimeSource;
 
-// R311y536 — the same union as its ONE consumer, `send_declare`'s signature.
-// `dispatch_declare` names the type through its full path, so this import
-// serves exactly one item and must carry exactly that item's gate; carrying a
-// narrower one is what turned a `declare-subscriber`-without-`liveliness-token`
-// build into E0425 the moment the method's own gate was widened.
-#[cfg(all(
-    any(feature = "liveliness-token", feature = "declare-subscriber"),
-    feature = "alloc"
-))]
-use crate::transport_profile::owned::DeclareOwned;
 use crate::transport_profile::ExtEntryOwned;
 #[cfg(all(feature = "codec-response", feature = "alloc"))]
 use crate::wire::ResponseOwned;
@@ -200,66 +190,15 @@ use crate::handshake_encode::encode_open_chain;
 #[cfg(feature = "session-extauth")]
 use crate::auth_dispatch::AuthDispatch;
 
-// single-source borrowed reply builders (liveliness-token ResponseSink leg).
-// R311y530 — `build_final_reply` dropped: the `DeclFinal` terminator now comes
-// from the UNGATED `declare_build` twin so the same seam serves the
-// session-local subscriber chain (which exists without `liveliness-token`).
-#[cfg(all(feature = "liveliness-token", feature = "routing-namespace"))]
-use crate::declare::local_token::build_token_reply;
-
-// Builder + frame-encode modules are imported by glob. The wire-emit action
-// methods are signature-stable (R311j): their signatures are codec-agnostic
-// and only the bodies are gated, so which builders a given subset actually
-// calls varies by the fine declare-* / pubsub-* / query-* feature, not just
-// the module-level codec. A glob import (exempt from the unused-import lint)
-// absorbs that variation; a per-symbol cfg block would have to mirror every
-// body gate and would silently break under the run-ci subset matrix (the
-// documented hazard the move plan warns about). Each glob is gated only on its
-// module's presence feature; the alloc-only `interest_build` / `frame_encode`
-// modules are always present when this (alloc + session-unicast) module is.
-// Each glob is gated on the union of features under which AT LEAST ONE of its
-// symbols is used (a glob that brings in zero used names is itself flagged
-// unused — the individual-name exemption does not cover an empty glob). The
-// unions mirror the consuming method bodies' gates, NOT the module-presence
-// codec, since a codec can be on while every method that calls the module is
-// gated off (e.g. `liveliness-token` pulls `codec-declare` but uses none of
-// the `declare_build` action builders).
-// R311y350 — `declare-final` LEFT this list when R311y346 deleted
-// `send_declare_final` (138f842), which was the only thing in this file that
-// reached `declare_build` under that feature alone. The list names the features under
-// which the glob IS used; a feature that no longer does belongs out of it, or the
-// import is dead in exactly the subset the comment above predicts (C4c's
-// `liveliness-sub-only` = codec-declare + declare-interest + liveliness-subscriber
-// pulls `declare-final` and reaches no builder).
-// R2386 — the SAME claim survived in this file's TWELVE OTHER `any(..)` gates,
-// which R311y350 did not sweep: the send plumbing (`send_wire`, `emit_on_link`,
-// `select_link`, `session_send_available`, `dispatch_network_message_at`,
-// the frame-or-chain writer, `FrameEmit`, the fragment-credit taker and the two
-// outbound `Declare` match arms) each listed `declare-final` as a feature that
-// ORIGINATES an outbound message. None of them did after 138f842 — the deletion
-// left the feature naming a send seam it can no longer reach, which is the same
-// fossil `declare-final` had just been removed from four lines above. All twelve
-// are gone. The consequence is confined to a build where `declare-final` is the
-// SOLE list member (C4c `liveliness-sub-only`, whose only other declare plane is
-// `declare-interest`): there the outbound `Declare` arm now falls to the no-emit
-// catch arm, which is what the arm's own note already says a build with no
-// origination feature does.
-#[cfg(all(
-    any(
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-    ),
-    feature = "alloc"
-))]
-use crate::declare_build::*;
 // What an interest asks, which the one send of every interest (`send_interest`) takes: gated on
 // `alloc` alone, as that send's signature names it in a build with no `declare-interest` too.
 #[cfg(feature = "alloc")]
 pub use crate::interest_build::InterestAsk;
 #[cfg(feature = "alloc")]
 use crate::interest_build::InterestKinds;
+// The push builders are imported by glob: which of them a build calls varies with the fine
+// pubsub-* and query-* features of the bodies, and a glob absorbs that where a per-name import
+// would have to mirror every body's gate.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 use crate::push_build::*;
 // The answers of the counting accessors, gated as each accessor is.
@@ -810,6 +749,14 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// without that feature. C1bz counted one of them.
     pub iteration_work: R::IterationWork,
     pub params: SessionInitParams,
+    /// §5.21 routing-namespace — the prefix the keys this session originates are written under,
+    /// set where the session is made and never after, as upstream's namespace is its runtime's
+    /// config at open
+    /// (`zenoh/src/net/runtime/mod.rs` @ `let namespace = config.namespace().clone();`):
+    /// read by reference with no lock, so a send holds it for as long as it writes
+    /// ([`SessionLinkActions::egress_namespace`]).
+    #[cfg(feature = "routing-namespace")]
+    namespace_egress: Option<OwnedNonWildKeyExpr>,
     /// R311kv — the lease window the peer advertised in its OPEN body
     /// (milliseconds; `parse_inbound` already projected the wire T-flag
     /// seconds form back, R311ku). Captured from BOTH OpenSyn (accepting
@@ -1024,8 +971,8 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// (a deferred handler job, a query a handler kept, the observer's pending replies), none of
     /// which holds the session. An Interest's answer (the subscribers, queryables and tokens the
     /// session holds, then its `DeclareFinal`) is drained by the observer through
-    /// `Self::send_declare` for the same reason. The one door they share is this bundle, so
-    /// the verdict is asked here, the way the namespace's egress decoration is. `None` for a
+    /// the writer of the session's declarations for the same reason. The one door they share is
+    /// this bundle, so the verdict is asked here, the way the namespace's egress decoration is. `None` for a
     /// session with no policy, and then [`Self::set_egress_reply_gate`]'s flag keeps the test to
     /// one atomic read.
     #[cfg(all(
@@ -1625,29 +1572,13 @@ pub struct SessionFacts {
     /// needs no `DeclareKeyExpr` first.
     #[cfg(feature = "key-wire-forms")]
     link_keys: crate::shared_key_ids::LinkKeys,
-    /// §5.21 routing-namespace — the per-participant EGRESS prefix (the wz
-    /// mirror of zenoh's `Namespace` decorator value). `None` until the AP
-    /// layer installs it at session bring-up via `SessionLinkActions::set_namespace` (the
-    /// `is_lowlatency` config-set-at-bringup pattern). A non-`None` value makes
-    /// every LOCAL-ORIGIN send under this link relative to the namespace.
-    /// Applied at the THREE local-origin emit paths: the unicast
-    /// `Tp::send_network_message` arm (Push/Request/Declare/Interest) and the
-    /// `send_response` reply seam — both ABOVE the shared `send_network_message`
-    /// forwarder floor, so a router relay (which calls the floor directly) is
-    /// never re-namespaced — plus the reconnect declaration replay
-    /// (`SessionLinkActions::replay_one`), which re-decorates explicitly because it
-    /// dispatches BELOW the floor (it cannot share the floor's decoration without
-    /// also re-namespacing relays). Set once, but behind the runtime mutex
-    /// because the bundle is shared `Arc` by install time.
-    #[cfg(feature = "routing-namespace")]
-    pub namespace_egress: Option<OwnedNonWildKeyExpr>,
     /// §5.21 routing-namespace — the stateful per-session INGRESS decorator
     /// (the `ENamespace` mirror): strips the namespace from inbound keyexprs,
     /// drops out-of-namespace messages, and correlates id-only undeclares
     /// against the declares it dropped. Its blocked-id / incomplete-alias state
     /// persists ACROSS frames for the session lifetime, so it lives in this
-    /// per-unicast-link bundle (not a per-iteration local). `None` until
-    /// `SessionLinkActions::set_namespace` installs it; asked of each record the receive
+    /// per-unicast-link bundle (not a per-iteration local). `None` for a session
+    /// made in no namespace (`HalvesMaking::made_in`); asked of each record the receive
     /// walks where its frame lies (`NamespaceAdmit`).
     #[cfg(feature = "routing-namespace")]
     pub namespace_ingress: Option<NamespaceIngress>,
@@ -1743,8 +1674,6 @@ fact_doors! {
     #[cfg(feature = "transport-shm")]
     fact_is_shm => is_shm: bool,
     fact_inbound_peer_init_caps => handshake.inbound_peer_init_caps: Option<PeerInitCaps>,
-    #[cfg(feature = "routing-namespace")]
-    fact_namespace_egress => namespace_egress: Option<OwnedNonWildKeyExpr>,
     #[cfg(feature = "routing-namespace")]
     fact_namespace_ingress => namespace_ingress: Option<NamespaceIngress>,
     #[cfg(feature = "transport-multilink")]
@@ -3731,21 +3660,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 }
 
-// R283 / R311hn (Track 2) — drain targets for the declarer-side
-// interest-response borrowed emit seam. The registry/observer pass
-// borrowed args (no owned `DeclareOwned` crosses the seam); this AP
-// sink owns the encode by building a `DeclareOwned` and routing it
-// through the inherent `Self::send_declare` (encode via `VecSink` +
-// enqueue). An MCU sink would instead encode through `SliceSink` over
-// a stack buffer. Inherent-method resolution shadows nothing here
-// (these are distinct names from the inherent `send_declare`).
-// R311ho — the reply wire shape has a single source in
-// `wz-session-core::declare::local_token` (`build_token_reply` /
-// `build_final_reply`, borrowed). The AP sink derives the owned form
-// via `Declare::into_owned` and routes it through the inherent
-// `Self::send_declare` (encode via `VecSink` + enqueue); an MCU sink
-// encodes the same borrowed value through `SliceSink`. No reply-shape
-// duplication across profiles.
+// An Interest's answers, written by the one writer of the link's declarations
+// (`LentDeclaration`); a session whose namespace decorates the key reads the answer back as an
+// owned record and decorates that.
 impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R, T> {
     // An Interest's answer leaves as one frame, in the window a drain's replies take.
     fn begin_answer(&self) -> bool {
@@ -3776,17 +3693,6 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         {
             return Ok(());
         }
-        // A namespace decorates the answer's key, which is done to the owned answer.
-        #[cfg(feature = "routing-namespace")]
-        if self.rewrites_originated_keys() {
-            return match build_token_reply(token_id, keyexpr, interest_id).and_then(|reply| {
-                reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
-            }) {
-                Ok(declare) => self.send_declare(declare),
-                // An answer that cannot be built is consumed unsent, as one past the bound is.
-                Err(_) => Ok(()),
-            };
-        }
         #[cfg(feature = "reply-egress-gate")]
         if self.answer_refused(crate::judged::DeclareArm::Token, Some(keyexpr)) {
             return Ok(());
@@ -3799,13 +3705,6 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     fn send_declare_final_reply(&self, interest_id: u64) -> crate::response_sink::ReplySent {
-        #[cfg(feature = "routing-namespace")]
-        if self.rewrites_originated_keys() {
-            return self.send_declare(crate::declare_build::build_declare_final_reply(
-                self.declare_form(),
-                interest_id,
-            ));
-        }
         #[cfg(feature = "reply-egress-gate")]
         if self.answer_refused(crate::judged::DeclareArm::Final, None) {
             return Ok(());
@@ -3851,18 +3750,6 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         {
             return Ok(());
         }
-        #[cfg(feature = "routing-namespace")]
-        if self.rewrites_originated_keys() {
-            return match crate::declare_build::build_declare_subscriber_reply_with_id(
-                self.declare_form(),
-                interest_id,
-                subscriber_id,
-                keyexpr,
-            ) {
-                Ok(declare) => self.send_declare(declare),
-                Err(_) => Ok(()),
-            };
-        }
         #[cfg(feature = "reply-egress-gate")]
         if self.answer_refused(crate::judged::DeclareArm::Subscriber, Some(keyexpr)) {
             return Ok(());
@@ -3902,23 +3789,6 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         complete: bool,
         interest_id: u64,
     ) -> crate::response_sink::ReplySent {
-        #[cfg(feature = "routing-namespace")]
-        if self.rewrites_originated_keys() {
-            let info = crate::queryable_info::QueryableInfo {
-                complete,
-                distance: 0,
-            };
-            return match crate::declare_build::build_declare_queryable_reply_with_id(
-                self.declare_form(),
-                interest_id,
-                queryable_id,
-                keyexpr,
-                info,
-            ) {
-                Ok(declare) => self.send_declare(declare),
-                Err(_) => Ok(()),
-            };
-        }
         #[cfg(feature = "reply-egress-gate")]
         if self.answer_refused(crate::judged::DeclareArm::Queryable, Some(keyexpr)) {
             return Ok(());
@@ -4029,6 +3899,23 @@ impl LinkSeed {
     }
 }
 
+/// The namespace a session is made in, fixed for its life ([`HalvesMaking::made_in`]). The same
+/// type in every build, so an opener states it whatever the build: `MadeIn::default()` makes a
+/// session in none, and only a build with `routing-namespace` can name one (`MadeIn::new`).
+#[derive(Clone, Debug, Default)]
+pub struct MadeIn {
+    #[cfg(feature = "routing-namespace")]
+    namespace: Option<Namespace>,
+}
+
+#[cfg(feature = "routing-namespace")]
+impl MadeIn {
+    /// Made in `namespace`, `None` for none.
+    pub fn new(namespace: Option<Namespace>) -> Self {
+        Self { namespace }
+    }
+}
+
 /// The two halves of a link's action bundle, not yet made: what
 /// [`SessionLinkActions::build_held`] hands the holder of the halves, which writes them where it
 /// keeps them ([`Self::write`]) or takes them as values ([`Self::into_values`]). Written in place,
@@ -4042,6 +3929,8 @@ pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
     seed: LinkSeed,
     /// The word the link's due is lent, where its holder lends one (`Self::lend_due`).
     due: Option<DueLend<R::Word>>,
+    /// The namespace the session is made in (`Self::made_in`).
+    namespace: MadeIn,
 }
 
 #[cfg(not(feature = "session-slot"))]
@@ -4050,6 +3939,17 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
     /// (`crate::due_word`), rather than in a word of its own.
     pub fn lend_due(mut self, lend: DueLend<R::Word>) -> Self {
         self.due = Some(lend);
+        self
+    }
+
+    /// Make the session in `made_in`: the keys it originates are written under its namespace and
+    /// what it receives is read out of it, from its first byte, as upstream's session takes its
+    /// namespace from its config at open. `None` makes it in none.
+    ///
+    /// The ingress's tables hash the ids the peer chooses under the namespace's keys, which the
+    /// caller drew of the session's source (`Namespace::draw`).
+    pub fn made_in(mut self, made_in: MadeIn) -> Self {
+        self.namespace = made_in;
         self
     }
 
@@ -4067,12 +3967,13 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
             clock,
             seed,
             due,
+            namespace,
         } = self;
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
             SessionLinkActions::<R, T>::init_link(link, place, &seed, DueWord::of(due));
-            SessionLinkActions::<R, T>::init_core(core, params, clock, seed);
+            SessionLinkActions::<R, T>::init_core(core, params, clock, seed, namespace);
         }
     }
 
@@ -4121,7 +4022,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     where
         R: ShareValues + WrapsActions,
     {
-        R::wrap_actions(Self::build(driver, params, clock)?)
+        Self::new_generic_made_in(driver, params, clock, MadeIn::default())
+    }
+
+    /// [`Self::new_generic`] of a session made in `made_in` ([`HalvesMaking::made_in`]).
+    #[cfg(not(feature = "session-slot"))]
+    pub fn new_generic_made_in(
+        driver: R::LinkSink,
+        params: SessionInitParams,
+        clock: T,
+        made_in: MadeIn,
+    ) -> Result<R::ActionsHandle<T>, HeapRefused>
+    where
+        R: ShareValues + WrapsActions,
+    {
+        R::wrap_actions(Self::build_made_in(driver, params, clock, made_in)?)
     }
 
     /// The bundle itself, built from its parts: what [`Self::new_generic`] wraps
@@ -4150,8 +4065,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     where
         R: ShareValues,
     {
+        Self::build_made_in(driver, params, clock, MadeIn::default())
+    }
+
+    /// [`Self::build`] of a session made in `made_in` ([`HalvesMaking::made_in`]).
+    #[cfg(not(feature = "session-slot"))]
+    pub fn build_made_in(
+        driver: R::LinkSink,
+        params: SessionInitParams,
+        clock: T,
+        made_in: MadeIn,
+    ) -> Result<Self, HeapRefused>
+    where
+        R: ShareValues,
+    {
         Self::build_held(driver, params, clock, |halves| {
-            let (link, kernel) = halves.into_values();
+            let (link, kernel) = halves.made_in(made_in).into_values();
             Ok::<_, HeapRefused>((Self::hold_link(link)?, Self::hold_core(kernel)?))
         })
     }
@@ -4192,6 +4121,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             clock,
             seed,
             due: None,
+            namespace: MadeIn::default(),
         })?;
         Ok(Self {
             link,
@@ -4228,7 +4158,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 &seed,
                 crate::due_word::OwnDue::default(),
             );
-            Self::init_core(core::ptr::addr_of_mut!((*at).core), params, clock, seed);
+            Self::init_core(
+                core::ptr::addr_of_mut!((*at).core),
+                params,
+                clock,
+                seed,
+                MadeIn::default(),
+            );
             // R2952 — installed by the runtime's `wrap_actions` when it has one.
             #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
             core::ptr::addr_of_mut!((*at).block_first_handoff).write(R::new_mutex(None));
@@ -4297,7 +4233,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params: SessionInitParams,
         clock: T,
         seed: LinkSeed,
+        made_in: MadeIn,
     ) {
+        // The two halves of the namespace are made of one validated prefix, so they never
+        // disagree on it.
+        #[cfg(feature = "routing-namespace")]
+        let namespace_ingress = made_in.namespace.clone().map(NamespaceIngress::new);
+        #[cfg(feature = "routing-namespace")]
+        let namespace_egress = made_in.namespace.map(Namespace::into_prefix);
+        #[cfg(not(feature = "routing-namespace"))]
+        let MadeIn {} = made_in;
         // R121e — seed the outbound Frame SN with `params.initial_sn`
         // so the first emitted Frame matches the value announced in
         // the OpenSyn/OpenAck body. The peer enforces this start
@@ -4339,6 +4284,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // with the value.
                 iteration_work: R::IterationWork::default(),
                 params: params,
+                #[cfg(feature = "routing-namespace")]
+                namespace_egress: namespace_egress,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
                 // No Open admitted, no rule: the gates' seed writes it.
                 peer: crate::peer_rx::PeerRx::new(own_sn_mask),
@@ -4409,13 +4356,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     egress_keys: crate::declared_keyexprs::DeclaredKeyexprs::default(),
                     #[cfg(feature = "key-wire-forms")]
                     link_keys,
-                    // §5.21 routing-namespace — `None` until the AP layer installs the
-                    // namespace via `set_namespace` at bring-up (the `is_lowlatency`
-                    // config-default pattern). Zero footprint when the feature is off.
+                    // §5.21 routing-namespace — the stateful half of the session's namespace,
+                    // made of the namespace the session is made in. Zero footprint when the
+                    // feature is off.
                     #[cfg(feature = "routing-namespace")]
-                    namespace_egress: None::<OwnedNonWildKeyExpr>,
-                    #[cfg(feature = "routing-namespace")]
-                    namespace_ingress: None::<NamespaceIngress>,
+                    namespace_ingress,
                     #[cfg(feature = "transport-multilink")]
                     multilink: None,
                     #[cfg(feature = "transport-multilink")]
@@ -9046,23 +8991,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Ok(())
     }
 
-    /// §5.21 routing-namespace — install the per-participant namespace on this
-    /// session bundle at AP bring-up, BEFORE the drive loop spins or any send
-    /// fires (the `set_lowlatency_offer` config-at-bringup discipline). Seeds
-    /// the EGRESS prefix and builds the stateful INGRESS [`NamespaceIngress`]
-    /// from the SAME validated [`OwnedNonWildKeyExpr`], so the two decorator
-    /// halves can never disagree on the prefix. zenoh installs the
-    /// `Namespace`/`ENamespace` pair on the session's own face at open
-    /// (`api/session.rs`).
-    ///
-    /// The ingress's tables hash the ids the peer chooses under the namespace's keys, which the
-    /// caller drew of the session's source ([`Namespace::draw`]).
+    /// §5.21 routing-namespace — the prefix the keys this session originates are written under,
+    /// the one it was made in ([`HalvesMaking::made_in`]): `None` for a session made in
+    /// none. Borrowed from the session, which never changes it.
     #[cfg(feature = "routing-namespace")]
-    pub fn set_namespace(&self, namespace: Namespace) {
-        self.fact_namespace_ingress(|s| {
-            *s = Some(NamespaceIngress::new(namespace.clone()));
-        });
-        self.fact_namespace_egress(|s| *s = Some(namespace.into_prefix()));
+    pub fn egress_namespace(&self) -> Option<&OwnedNonWildKeyExpr> {
+        self.namespace_egress.as_ref()
     }
 
     /// §5.21 routing-namespace — run `ingress` on the session's INGRESS decorator, under the facts'
@@ -9090,45 +9024,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
-    /// §5.21 routing-namespace — re-apply the EGRESS decorator to a `Declare`
-    /// that is dispatched DIRECTLY, past the unicast `Tp::send_network_message`
-    /// egress arm (`dispatch_declare` sits BELOW the shared floor, on the
-    /// forwarder's relay path, so it cannot itself decorate without
-    /// re-namespacing relays). Two direct-dispatch paths need it: the LIVE
-    /// `DeclareKeyExpr` alias DEFINITION ([`Self::send_declare_keyexpr`]), where
-    /// the alias must be baked WITH the namespace so a later aliased Push/Request
-    /// (passed through unchanged by the decorator, id != 0) resolves under the
-    /// namespace at the peer instead of leaking to the bare keyexpr; and the
-    /// reconnect declaration replay ([`Self::replay_one`]). The cache and the
-    /// local `own_keyexprs` keep the BARE keyexpr — transparent namespace
-    /// (bare to the app + local loopback, namespaced on the wire, the zenoh
-    /// model). No-op when no namespace is installed. The declarations and
-    /// retractions of the session's own entities are dispatched directly too
-    /// (`Self::send_owned_declaration`, `Self::retract_queryable`).
-    #[cfg(all(
-        feature = "routing-namespace",
-        any(
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "liveliness-token"
-        )
-    ))]
-    fn namespace_egress_declare(
-        &self,
-        mut d: crate::transport_profile::owned::DeclareOwned,
-    ) -> Result<crate::transport_profile::owned::DeclareOwned, sce_forge_runtime::codec::CodecError>
-    {
-        self.fact_namespace_egress(|slot| match slot.as_ref() {
-            Some(ns) => crate::namespace::apply_egress_declare(ns, &mut d),
-            None => Ok(()),
-        })?;
-        Ok(d)
-    }
-
-    /// §5.21 routing-namespace — the interest counterpart of
-    /// [`Self::namespace_egress_declare`]: the interests the session originates
+    /// §5.21 routing-namespace — the EGRESS decorator of an `Interest` dispatched directly, past
+    /// the unicast egress arm, as a declaration is written under the namespace
+    /// (`Self::dispatch_written`): the interests the session originates
     /// through its own sends (`Self::send_interest_kinds` and the liveliness
     /// interests) and the reconnect replay ([`Self::replay_one`]) are dispatched
     /// directly, past the egress arm.
@@ -9138,10 +9036,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         mut i: crate::transport_profile::owned::InterestOwned,
     ) -> Result<crate::transport_profile::owned::InterestOwned, sce_forge_runtime::codec::CodecError>
     {
-        self.fact_namespace_egress(|slot| match slot.as_ref() {
-            Some(ns) => crate::namespace::apply_egress_interest(ns, &mut i),
-            None => Ok(()),
-        })?;
+        if let Some(ns) = self.egress_namespace() {
+            crate::namespace::apply_egress_interest(ns, &mut i)?;
+        }
         Ok(i)
     }
 
@@ -13664,6 +13561,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// [`Self::dispatch_declare_lent`] of a declaration written already, its envelope as the
     /// caller settled it ([`crate::lent_control::WrittenDeclaration::in_interest`]).
+    ///
+    /// Its literal keys are written under the session's namespace, where it has one
+    /// ([`crate::lent_control::WrittenDeclaration::under_namespace`]): every declaration the
+    /// session makes leaves here, below the egress arm, as upstream's `Namespace` decorates every
+    /// declaration its face sends (`zenoh/src/net/routing/namespace.rs` @
+    /// `fn send_declare(&self, msg: &mut zenoh_protocol::network::Declare) {`). The prefix is held
+    /// for the send, not the facts' lock, which the dispatch takes itself.
     #[inline(never)]
     #[cfg(any(
         feature = "declare-keyexpr",
@@ -13676,6 +13580,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         written: crate::lent_control::WrittenDeclaration<'_, '_>,
     ) -> Result<(), SendWireError> {
+        #[cfg(feature = "routing-namespace")]
+        let written =
+            written.under_namespace(self.egress_namespace().map(OwnedNonWildKeyExpr::as_str));
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::declaration(
@@ -15063,25 +14970,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.withholds_declaration(declared.get(), suffix) {
             return Ok(());
         }
-        // §5.21 routing-namespace — bake the namespace into the wire alias DEFINITION, which is
-        // done to the owned declaration (this is a direct `dispatch_declare`, below the egress
-        // arm). The peer registers `id -> <ns>/<suffix>`, so a later aliased Push/Request (which
-        // the decorator passes through unchanged, id != 0) resolves UNDER the namespace at the
-        // peer instead of leaking to the bare keyexpr; the local `own_keyexprs` in the send keeps
-        // the BARE suffix for loopback resolution (transparent namespace, the zenoh model). The
-        // reconnect replay re-applies the same via `replay_one`.
-        #[cfg(feature = "routing-namespace")]
-        if self.rewrites_originated_keys() {
-            let declare = crate::declare_build::in_envelope_of(
-                build_declare_kexpr(self.declare_form(), declared.get(), suffix)?,
-                interest,
-            );
-            let declare = self.namespace_egress_declare(declare)?;
-            let sent = self
-                .dispatch_declare(declare, /*reliable=*/ true)
-                .map_err(SendDeclareError::from);
-            return self.told_if_sent(declared.get(), sent);
-        }
+        // §5.21 routing-namespace — the writer bakes the namespace into the wire alias DEFINITION
+        // (`Self::dispatch_written`). The peer registers `id -> <ns>/<suffix>`, so a later aliased
+        // Push/Request (which the decorator passes through unchanged, id != 0) resolves UNDER the
+        // namespace at the peer instead of leaking to the bare keyexpr; the local `own_keyexprs`
+        // keeps the BARE suffix for loopback resolution (transparent namespace, the zenoh model).
         let sent = self
             .dispatch_written(
                 LentDeclaration::Keyexpr {
@@ -15361,11 +15254,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendDeclareError> {
         #[cfg(not(feature = "declare-queryable"))]
         let _ = complete;
-        // A namespace decorates the key, which is done to the owned declaration.
-        #[cfg(feature = "routing-namespace")]
-        if self.rewrites_originated_keys() {
-            return self.send_owned_declaration(kind, id, key, complete, interest);
-        }
         // A declaration the link's egress gate refuses is consumed, and kept for no replay.
         #[cfg(wz_egress_gate)]
         if self.declaration_refused(kind, key) {
@@ -15421,60 +15309,44 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Declare the entity `id` of `kind` on `key` by its owned declaration, recorded for the
-    /// reconnect replay and sent: the send of a session whose namespace decorates the key. The
-    /// cache keeps the key as the session holds it; the declaration on the wire is decorated
-    /// ([`Self::namespace_egress_declare`]), as upstream's `Namespace` decorates every
-    /// declaration its face sends
-    /// (`zenoh/src/net/routing/namespace.rs` @
-    /// `fn send_declare(&self, msg: &mut zenoh_protocol::network::Declare) {`).
+    /// The declaration of the entity `id` of `kind` on `key`, a queryable's completeness with it.
     #[cfg(all(
-        feature = "routing-namespace",
+        feature = "alloc",
         any(
             feature = "declare-subscriber",
             feature = "declare-queryable",
             feature = "declare-token"
         )
     ))]
-    fn send_owned_declaration(
-        &self,
+    fn entity_declaration(
         kind: DeclaredKind,
         id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
-        interest: Option<u64>,
-    ) -> Result<(), SendDeclareError> {
+    ) -> LentDeclaration<'_> {
         #[cfg(not(feature = "declare-queryable"))]
         let _ = complete;
-        // A declaration the link's egress gate refuses is consumed, and kept for no replay.
-        #[cfg(wz_egress_gate)]
-        if self.declaration_refused(kind, key) {
-            return Ok(());
-        }
-        let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
-        let send = |declare: crate::transport_profile::owned::DeclareOwned| -> Result<(), SendDeclareError> {
-            let declare = crate::declare_build::in_envelope_of(declare, interest);
-            #[cfg(feature = "routing-namespace")]
-            let declare = self.namespace_egress_declare(declare)?;
-            self.dispatch_declare(declare, /*reliable=*/ true)
-                .map_err(SendDeclareError::from)
-        };
+        let (id, mapping_id, suffix) = (u64::from(id), key.wire().id(), key.wire().suffix());
         match kind {
             #[cfg(feature = "declare-subscriber")]
-            DeclaredKind::Subscriber => {
-                let declare = self.prepare_declare_subscriber(id, key)?;
-                self.declare_subscriber_recorded(id, mapping_id, suffix, || send(declare))
-            }
+            DeclaredKind::Subscriber => LentDeclaration::Subscriber {
+                id,
+                mapping_id,
+                suffix,
+            },
             #[cfg(feature = "declare-queryable")]
-            DeclaredKind::Queryable => {
-                let declare = self.prepare_declare_queryable(id, key, complete)?;
-                self.declare_queryable_recorded(id, mapping_id, suffix, complete, || send(declare))
-            }
+            DeclaredKind::Queryable => LentDeclaration::Queryable {
+                id,
+                mapping_id,
+                suffix,
+                info: crate::queryable_info::QueryableInfo::local(complete),
+            },
             #[cfg(feature = "declare-token")]
-            DeclaredKind::Token => {
-                let declare = self.prepare_declare_token(id, key)?;
-                self.declare_token_recorded(id, mapping_id, suffix, || send(declare))
-            }
+            DeclaredKind::Token => LentDeclaration::Token {
+                id,
+                mapping_id,
+                suffix,
+            },
         }
     }
 
@@ -15560,20 +15432,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         id: u64,
         names: Option<(crate::wire_id::ExprId, &str)>,
     ) -> Result<(), SendWireError> {
-        // The key a queryable's retraction names is decorated by a namespace, which is
-        // done to the owned retraction (`namespace::apply_egress_declare`); the
-        // retractions of the other kinds go undecorated, as upstream's do.
-        #[cfg(all(feature = "routing-namespace", feature = "declare-queryable"))]
-        if let (DeclaredKind::Queryable, Some((mapping_id, suffix)), true) =
-            (kind, names, self.rewrites_originated_keys())
-        {
-            // A key that cannot be named goes by the id alone, as the heap form's does.
-            let declare =
-                build_undeclare_queryable_on_wire(self.declare_form(), id, mapping_id, suffix)
-                    .and_then(|declare| self.namespace_egress_declare(declare))
-                    .unwrap_or_else(|_| build_undeclare_queryable(self.declare_form(), id));
-            return self.dispatch_declare(declare, /*reliable=*/ true);
-        }
+        // A key that cannot be named goes by the id alone. The key a queryable's retraction names
+        // is written under the session's namespace (`Self::dispatch_written`); the retractions of
+        // the other kinds go undecorated, as upstream's do.
         let mut body = crate::lent_control::NamedKeyexpr::empty();
         let key = self
             .named_key_body(&mut body, names)
@@ -15721,7 +15582,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::send_declare_token`]: resolve the keyexpr from
     /// `(keyexpr_mapping_id, keyexpr_suffix)`, run the R300 outbound
     /// pico-safety gate, and assemble the `Declare(DeclToken)` envelope.
-    /// Returns the built [`DeclareOwned`] for the caller to hand to the
+    /// Returns the built
+    /// [`DeclareOwned`](crate::transport_profile::owned::DeclareOwned) for the caller to hand to the
     /// transport send seam
     /// ([`Session::send_network_message`](../../wz_runtime_tokio/session/struct.Session.html)),
     /// mirroring how `request_build::build_request_query_with_meta` is the
@@ -15736,24 +15598,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         // R300 — same gate shape as `send_declare_subscriber`, on the key's whole text, which
-        // the caller holds with the form that names it. The full path to `DeclareOwned` mirrors
-        // `dispatch_declare` — the module-level `use` is `liveliness-token`-gated but this
-        // build half is reachable under bare `declare-token` (the `send_declare_token` wrapper
-        // path).
+        // the caller holds with the form that names it.
         key.check_outbound(self.params.key_gate)?;
-        Ok(build_declare_token(
-            self.declare_form(),
-            u64::from(token_id),
-            key.wire().id(),
-            key.wire().suffix(),
-        )?)
+        Ok(
+            Self::entity_declaration(DeclaredKind::Token, token_id, key, false)
+                .written_as(self.declare_form())
+                .read_back()?,
+        )
     }
 
     /// R311ou — the BUILD half of [`Self::send_declare_subscriber`], mirroring
     /// `Self::prepare_declare_token`: resolve the keyexpr from
     /// `(keyexpr_mapping_id, keyexpr_suffix)`, run the R300 outbound
     /// pico-safety gate, and assemble the `Declare(DeclSubscriber)` envelope.
-    /// Returns the built [`DeclareOwned`] for the caller to route through the
+    /// Returns the built
+    /// [`DeclareOwned`](crate::transport_profile::owned::DeclareOwned) for the caller to route through the
     /// transport send seam
     /// ([`Session::send_network_message`](../../wz_runtime_tokio/session/struct.Session.html)).
     ///
@@ -15770,12 +15629,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         key.check_outbound(self.params.key_gate)?;
-        Ok(build_declare_subscriber(
-            self.declare_form(),
-            u64::from(subscriber_id),
-            key.wire().id(),
-            key.wire().suffix(),
-        )?)
+        Ok(
+            Self::entity_declaration(DeclaredKind::Subscriber, subscriber_id, key, false)
+                .written_as(self.declare_form())
+                .read_back()?,
+        )
     }
 
     /// A4 — record a declared key expression for reconnect replay and send its declaration, as one
@@ -15876,7 +15734,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// queryable sibling of [`Self::prepare_declare_subscriber`]: resolve the
     /// keyexpr from `(keyexpr_mapping_id, keyexpr_suffix)`, run the R300
     /// outbound pico-safety gate, and assemble the `Declare(DeclQueryable)`
-    /// envelope. Returns the built [`DeclareOwned`] for the caller to route
+    /// envelope. Returns the built
+    /// [`DeclareOwned`](crate::transport_profile::owned::DeclareOwned) for the caller to route
     /// through the transport send seam
     /// ([`Session::send_network_message`](../../wz_runtime_tokio/session/struct.Session.html)).
     ///
@@ -15894,20 +15753,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         complete: bool,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
         key.check_outbound(self.params.key_gate)?;
-        let mut declare = build_declare_queryable(
-            self.declare_form(),
-            u64::from(queryable_id),
-            key.wire().id(),
-            key.wire().suffix(),
-        )?;
-        // Stamp the local QueryableInfo completeness (the BestMatching producer
-        // input). DEFAULT / incomplete omits the ext, so a plain queryable stays
-        // byte-identical to before.
-        set_declare_queryable_info(
-            &mut declare,
-            crate::queryable_info::QueryableInfo::local(complete),
-        )?;
-        Ok(declare)
+        Ok(
+            Self::entity_declaration(DeclaredKind::Queryable, queryable_id, key, complete)
+                .written_as(self.declare_form())
+                .read_back()?,
+        )
     }
 
     /// R311ow — record a declared queryable for reconnect replay and send its declaration, as one
@@ -15940,76 +15790,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = (queryable_id, keyexpr_mapping_id, keyexpr_suffix, complete);
             emit()
         }
-    }
-
-    /// R283 — encode + dispatch a pre-built `Declare(...)` envelope on
-    /// the reliable outbound link. The declarer-side liveliness-token
-    /// registry (`wz-session-core::declare::local_token`) builds the
-    /// interest-response declarations (`Declare(DeclToken)` per matching
-    /// held token, `Declare(DeclFinal)` terminator — each carrying the
-    /// inbound `interest_id`) and the observer drains them through the
-    /// `ResponseSink::send_declare` trait method, which resolves to this
-    /// inherent method. Unlike `send_declare_token` (which builds the
-    /// envelope from primitives + runs the R300 outbound-keyexpr gate),
-    /// this takes a ready `DeclareOwned`: the registry already resolved
-    /// the keyexpr from wz's own held-token state, which passed the
-    /// outbound gate at `declare_token` time.
-    ///
-    /// R311y536 — the gate is the UNION OF ITS CALLERS, and it used to be
-    /// narrower than them. It read `liveliness-token` alone, described as
-    /// "the only feature that stages outbound `Declare` through the sink",
-    /// and that stopped being true when the routed SUBSCRIBER replies
-    /// arrived: `send_declare_subscriber_reply` is `declare-subscriber`-gated
-    /// and `send_declare_final_reply` is `any(liveliness-token,
-    /// declare-subscriber)`-gated, so a build with `declare-subscriber` ON and
-    /// `liveliness-token` OFF compiled two callers of a method that did not
-    /// exist (E0599). R311y530 fixed the BUILDER half of exactly this — it
-    /// routed the final reply through the ungated `declare_build` twin
-    /// precisely so the arm would compile without `liveliness-token` — and
-    /// left the SINK it calls still gated on the old feature. Fixing the
-    /// producer and not auditing the consumer is the recurring shape; the rule
-    /// this now follows is that a helper's cfg must be the OR of every arm
-    /// that calls it, computed from the call sites rather than from the
-    /// feature that happened to introduce it.
-    ///
-    /// The body needs `codec-declare` for `encode_frame_with_declare`, and
-    /// BOTH gate features supply it (`liveliness-token = ["codec-declare"]`,
-    /// `declare-subscriber = ["codec-declare"]`), so the widened gate keeps
-    /// that dependency satisfied by construction rather than by coincidence.
-    ///
-    /// Heap profile only: the argument is the owned record. A session with no
-    /// allocator sends a declaration through the borrowed writers of
-    /// [`crate::lent_control`] (`send_declare_subscriber`, `send_declare_queryable`).
-    #[cfg(all(
-        any(feature = "liveliness-token", feature = "declare-subscriber"),
-        feature = "alloc"
-    ))]
-    pub fn send_declare(&self, declare: DeclareOwned) -> Result<(), SendWireError> {
-        // §5.16 egress — the answer to an interest is a `Declare`, and upstream's egress
-        // interceptor is asked of every message a face sends, an Interest's answer included.
-        // Left unasked here, a subscriber, queryable or token whose own declaration the policy
-        // denied is announced anyway the first time a peer's Interest reaches it. Asked of the
-        // key as the user wrote it, before the namespace below decorates it, as a query reply
-        // is; a denied answer is consumed, and the chain's `DeclareFinal`, which no policy
-        // governs, still ends the peer's Interest. A build with no egress gate
-        // (`reply-egress-gate`) asks nothing.
-        #[cfg(feature = "reply-egress-gate")]
-        if self.replies_judged()
-            && !self.reply_gate_admits(&crate::judged::JudgedFacts::of_declare(&declare, true))
-        {
-            return Ok(());
-        }
-        // §5.21 routing-namespace — the answer to an interest is a `Declare` like any other
-        // the node makes, and upstream's decorator gives it the prefix whatever the interest id
-        // (`handle_declare_egress` reads none). This dispatch is below the egress arm, so it is
-        // decorated here: left bare, the peer reads the answer as out of its namespace, parks
-        // the declaration's id as blocked and swallows the retraction that follows, and a
-        // peer that holds another namespace rebinds the id to the bare key.
-        #[cfg(feature = "routing-namespace")]
-        let Ok(declare) = self.namespace_egress_declare(declare) else {
-            return Ok(());
-        };
-        self.dispatch_declare(declare, /*reliable=*/ true)
     }
 
     /// R121i-c — encode + dispatch a `Declare(UndeclKexpr)` on the
@@ -17070,20 +16850,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // Interest replies need to close a multi-DECLARE reply batch".
     //
     // R311y346 DELETES it. That future arrived and took the other road:
-    // `build_declare_final_reply` (declare_build.rs) is the interest-response
-    // terminator, live in the router (router_forward.rs),
-    // and it stamps the id the wire requires. The stub had ZERO callers and
-    // could not have acquired a correct one -- it dispatched `build_declare_final`
+    // the final reply (`LentDeclaration::FinalReply`) is the interest-response
+    // terminator, and it stamps the id the wire requires. The stub had ZERO callers
+    // and could not have acquired a correct one -- it dispatched `build_declare_final`
     // NEAT, i.e. `interest_id: None`, and pico HARD-ERRORS on a DeclFinal with no
-    // interest_id (`_Z_ERR_MESSAGE_ZENOH_DECLARATION_UNKNOWN`, declare_build.rs's
-    // own :944-951 note). pico never emits that shape either: every emit runs
-    // through `_z_optional_id_make_some(interest_id)`
+    // interest_id (`_Z_ERR_MESSAGE_ZENOH_DECLARATION_UNKNOWN`). pico never emits that
+    // shape either: every emit runs through `_z_optional_id_make_some(interest_id)`
     // (vendor/zenoh-pico/src/session/interest.c:185), so even the UNSOLICITED
     // peer-push sends `Some(0)`, not None. So this was not dead code awaiting a
     // caller; it was unreachable code that was wrong by construction.
-    //
-    // `build_declare_final` does NOT orphan on this deletion --
-    // `build_declare_final_reply` reuses it and the codec tests name it.
     //
     // What the stub GESTURED at is real and wz does not have it: pico pushes its
     // whole declaration set to a freshly accepted peer and closes it with
@@ -17228,6 +17003,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     );
                 }
                 let form = self.interest_form();
+                // The interest's parts lend the suffix where it is held here.
+                let suffix = keyexpr_suffix.map(sce_forge_runtime::codec::FrameText::new);
                 let mut interest = crate::lent_control::interest_or_final(
                     interest_id,
                     ask.wire_kinds(form.keyexprs),
@@ -17235,7 +17012,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ask.future,
                     ask.aggregate,
                     keyexpr_mapping_id,
-                    keyexpr_suffix,
+                    suffix.as_ref(),
                 )?;
                 let mut qos = crate::sample::QosLevel::DEFAULT;
                 if ask.carries_qos(form.qos) {
@@ -17723,10 +17500,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "routing-namespace")]
             let request = {
                 let mut request = request;
-                self.fact_namespace_egress(|slot| match slot.as_ref() {
-                    Some(ns) => crate::namespace::apply_egress_request(ns, &mut request),
-                    None => Ok(()),
-                })?;
+                if let Some(ns) = self.egress_namespace() {
+                    crate::namespace::apply_egress_request(ns, &mut request)?;
+                }
                 request
             };
             self.dispatch_request(request, /*reliable=*/ true)
@@ -18067,7 +17843,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn rewrites_originated_keys(&self) -> bool {
         #[cfg(feature = "routing-namespace")]
         {
-            self.fact_namespace_egress(|slot| slot.is_some())
+            self.egress_namespace().is_some()
         }
         #[cfg(not(feature = "routing-namespace"))]
         {
@@ -18085,10 +17861,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         msg: &mut crate::network_message::NetworkMessage,
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-        self.fact_namespace_egress(|slot| match slot.as_ref() {
+        match self.egress_namespace() {
             Some(ns) => crate::namespace::apply_egress(ns, msg),
             None => Ok(()),
-        })
+        }
     }
 
     /// Whether the installed [`ReplyEgressGate`] admits `message`: `true` with none installed.
@@ -18355,11 +18131,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "routing-namespace")]
         let mut response = response;
         #[cfg(feature = "routing-namespace")]
-        self.fact_namespace_egress(|slot| {
-            if let Some(ns) = slot.as_ref() {
-                let _ = crate::namespace::apply_egress_response(ns, &mut response);
-            }
-        });
+        if let Some(ns) = self.egress_namespace() {
+            let _ = crate::namespace::apply_egress_response(ns, &mut response);
+        }
         self.dispatch_response(response, /*reliable=*/ true)
     }
 
@@ -19685,23 +19459,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     let declared = core::num::NonZero::new(mapping_id).ok_or(
                         ReplayDeclarationsError::Declare(SendDeclareError::ReservedMappingIdZero),
                     )?;
-                    #[cfg(feature = "routing-namespace")]
-                    if self.rewrites_originated_keys() {
-                        let declare = build_declare_kexpr(self.declare_form(), mapping_id, &suffix)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        let declare = self
-                            .namespace_egress_declare(declare)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        let sent = self
-                            .dispatch_declare(declare, /*reliable=*/ true)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
-                        return self.told_if_sent(mapping_id, sent);
-                    }
+                    let what = LentDeclaration::Keyexpr {
+                        mapping_id: declared,
+                        suffix: &suffix,
+                    };
                     let sent = self
-                        .dispatch_declare_lent(&LentDeclaration::Keyexpr {
-                            mapping_id: declared,
-                            suffix: &suffix,
-                        })
+                        .dispatch_declare_lent(&what)
                         .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
                     self.told_if_sent(mapping_id, sent)?;
                 }
@@ -19715,28 +19478,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-subscriber")]
                 {
-                    #[cfg(feature = "routing-namespace")]
-                    if self.rewrites_originated_keys() {
-                        let declare = build_declare_subscriber(
-                            self.declare_form(),
-                            subscriber_id,
-                            mapping_id,
-                            suffix.as_deref(),
-                        )
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        let declare = self
-                            .namespace_egress_declare(declare)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        return self
-                            .dispatch_declare(declare, /*reliable=*/ true)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
-                    }
-                    self.dispatch_declare_lent(&LentDeclaration::Subscriber {
+                    let what = LentDeclaration::Subscriber {
                         id: subscriber_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
-                    })
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    };
+                    self.dispatch_declare_lent(&what)
+                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-subscriber"))]
                 let _ = (subscriber_id, mapping_id, suffix);
@@ -19749,38 +19497,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-queryable")]
                 {
-                    #[cfg(feature = "routing-namespace")]
-                    if self.rewrites_originated_keys() {
-                        let mut declare = build_declare_queryable(
-                            self.declare_form(),
-                            queryable_id,
-                            mapping_id,
-                            suffix.as_deref(),
-                        )
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        // Re-stamp the completeness so a complete queryable replays
-                        // complete, not silently incomplete (R311up).
-                        set_declare_queryable_info(
-                            &mut declare,
-                            crate::queryable_info::QueryableInfo::local(complete),
-                        )
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        let declare = self
-                            .namespace_egress_declare(declare)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        return self
-                            .dispatch_declare(declare, /*reliable=*/ true)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
-                    }
                     // The completeness is written with it, so a complete queryable replays
                     // complete, not silently incomplete (R311up).
-                    self.dispatch_declare_lent(&LentDeclaration::Queryable {
+                    let what = LentDeclaration::Queryable {
                         id: queryable_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
                         info: crate::queryable_info::QueryableInfo::local(complete),
-                    })
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    };
+                    self.dispatch_declare_lent(&what)
+                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-queryable"))]
                 let _ = (queryable_id, mapping_id, suffix, complete);
@@ -19792,28 +19518,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-token")]
                 {
-                    #[cfg(feature = "routing-namespace")]
-                    if self.rewrites_originated_keys() {
-                        let declare = build_declare_token(
-                            self.declare_form(),
-                            token_id,
-                            mapping_id,
-                            suffix.as_deref(),
-                        )
-                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        let declare = self
-                            .namespace_egress_declare(declare)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
-                        return self
-                            .dispatch_declare(declare, /*reliable=*/ true)
-                            .map_err(|e| ReplayDeclarationsError::Declare(e.into()));
-                    }
-                    self.dispatch_declare_lent(&LentDeclaration::Token {
+                    let what = LentDeclaration::Token {
                         id: token_id,
                         mapping_id,
                         suffix: suffix.as_deref(),
-                    })
-                    .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
+                    };
+                    self.dispatch_declare_lent(&what)
+                        .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                 }
                 #[cfg(not(feature = "declare-token"))]
                 let _ = (token_id, mapping_id, suffix);
@@ -20919,12 +20630,10 @@ mod lent_declaration_tests {
             token_id: 3,
             keyexpr: "lv/a",
         };
-        let declaration = crate::declare::local_token::build_token_reply(3, "lv/a", 7)
-            .expect("a short key is a declaration");
-        let mut want_bytes = [0u8; 64];
-        let mut want = SliceTxBuf::new(&mut want_bytes);
-        wz_codecs::declare::DeclareWire::encode_form(&declaration, &mut TxSink::new(&mut want))
-            .expect("the declaration is written");
+        let want = fx::answering(fx::declare(fx::decl_token(3, 0, Some("lv/a"))), 7)
+            .try_as_borrowed()
+            .expect("a fixture has a borrowed view")
+            .encode_to_vec();
         let mut got_bytes = [0u8; 64];
         let mut got = SliceTxBuf::new(&mut got_bytes);
         let form = crate::policy::DeclareQosExt::Stamped;

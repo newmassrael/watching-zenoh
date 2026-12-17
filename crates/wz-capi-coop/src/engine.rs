@@ -1071,7 +1071,7 @@ impl<E> CoopConfig<E> {
         self.traffic_policy.as_ref()
     }
 
-    /// The namespace a link of the session decorates its keys with (`LinkMaking::tell_made`),
+    /// The namespace a link of the session is made in (`WireMaking::made_in`),
     /// of the session's `namespace` as its open drew its keys (`EngineHalf::namespace`): none on
     /// a node, whose router decorates the keys of the session's own face alone
     /// (`FaceRouter::with_local_namespace`), so that what it forwards for the other nodes goes
@@ -11120,10 +11120,6 @@ struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// The limits the session was opened with: what a link's shared key ids are sized by.
     #[cfg(feature = "shared-key-ids")]
     limits: &'a SessionLimits,
-    /// The session's routing namespace, which each link's actions carry from its making, none
-    /// on a node ([`CoopConfig::link_namespace`]).
-    #[cfg(feature = "routing-namespace")]
-    namespace: Option<&'a wz_session_core::namespace::Namespace>,
     /// The session's traffic policy, whose egress rules each link is given as its gate when it is
     /// made ([`CoopConfig::traffic_policy`]).
     #[cfg(feature = "interceptors")]
@@ -11192,12 +11188,6 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         if let Some(program) = self.program_sender {
             actions.set_chain_sender(program);
             actions.set_drops_for_room(false);
-        }
-        // The namespace decorates the link's sends and filters its receive before the link
-        // carries anything, as upstream installs it on the session's face at its open.
-        #[cfg(feature = "routing-namespace")]
-        if let Some(namespace) = self.namespace {
-            actions.set_namespace(namespace.clone());
         }
         // The keys a payload is counted under are the link's before it sends anything, as
         // upstream's face counts under its node's filters from its making. A build that counts

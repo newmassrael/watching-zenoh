@@ -382,10 +382,6 @@ mod tests {
     use hashbrown::HashMap;
     use wz_access_control::{AclConfig, AclRule, SubjectSelector};
     use wz_routing_graph::Zid;
-    use wz_session_core::declare_build::{
-        build_declare_token, build_undeclare_subscriber, build_undeclare_subscriber_with_keyexpr,
-        build_undeclare_token_with_keyexpr,
-    };
     use wz_session_core::interest_build::{
         build_interest_final, build_interest_liveliness_get, build_interest_liveliness_subscriber,
     };
@@ -508,7 +504,6 @@ mod tests {
         // are not exercised here. R311y458 CORRECTION: they are a wz SUPERSET,
         // not the "faithful zenoh body-dispatch" this comment used to claim --
         // zenoh's RequestBody has only a Query variant.
-        use wz_session_core::declare_build::build_declare_queryable;
         use wz_session_core::request_build::build_request_query;
         use wz_session_core::response_build::build_response_reply;
 
@@ -538,12 +533,14 @@ mod tests {
         );
 
         let decl_qabl = NetworkMessage::Declare(Box::new(
-            build_declare_queryable(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                0,
-                0,
-                Some("demo/q"),
-            )
+            wz_session_core::lent_control::LentDeclaration::Queryable {
+                id: 0,
+                mapping_id: 0,
+                suffix: Some("demo/q"),
+                info: wz_session_core::queryable_info::QueryableInfo::DEFAULT,
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
             .expect("build decl queryable"),
         ));
         assert_eq!(
@@ -935,10 +932,12 @@ mod tests {
         let acl = AclInterceptor::new(deny_admin_liveliness_policy(), AclFlow::Ingress);
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
 
-        let denied = build_undeclare_subscriber_with_keyexpr(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            "admin/secret",
-        )
+        let denied = wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
+            id: 0,
+            key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("admin/secret").ext()),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .read_back()
         .expect("build");
         let denied = NetworkMessage::Declare(Box::new(denied));
         assert_eq!(
@@ -957,10 +956,12 @@ mod tests {
             "admin/** undeclare is denied"
         );
 
-        let allowed = build_undeclare_subscriber_with_keyexpr(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            "demo/data",
-        )
+        let allowed = wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
+            id: 0,
+            key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("demo/data").ext()),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .read_back()
         .expect("build");
         let allowed = NetworkMessage::Declare(Box::new(allowed));
         assert!(
@@ -978,10 +979,15 @@ mod tests {
         // the declaration it retracts was denied.
         let acl = AclInterceptor::new(deny_admin_liveliness_policy(), AclFlow::Ingress);
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
-        let undecl = NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            7,
-        )));
+        let undecl = NetworkMessage::Declare(Box::new(
+            wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
+                id: 7,
+                key: None,
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
+            .expect("a retraction"),
+        ));
         assert_eq!(
             acl_action(&JudgedFacts::of_message(&undecl, true)),
             Some(GovernedAction::undecl(AclMessage::DeclareSubscriber)),
@@ -1007,10 +1013,15 @@ mod tests {
         // flow differs between this test and the one above.
         let acl = AclInterceptor::new(deny_admin_liveliness_policy(), AclFlow::Egress);
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
-        let undecl = NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            7,
-        )));
+        let undecl = NetworkMessage::Declare(Box::new(
+            wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
+                id: 7,
+                key: None,
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
+            .expect("a retraction"),
+        ));
         assert!(
             !acl.intercept(&ctx, &JudgedFacts::of_message(&undecl, true)),
             "an egress undeclare with no ext_wire_expr is denied"
@@ -1025,12 +1036,13 @@ mod tests {
         let ctx = MockCtx::with_subject(Some(Zid::from_slice(&[0x0A])));
 
         let denied = NetworkMessage::Declare(Box::new(
-            build_declare_token(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                1,
-                0,
-                Some("admin/secret"),
-            )
+            wz_session_core::lent_control::LentDeclaration::Token {
+                id: 1,
+                mapping_id: 0,
+                suffix: Some("admin/secret"),
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
             .expect("build decl token"),
         ));
         assert_eq!(
@@ -1043,12 +1055,13 @@ mod tests {
         );
 
         let allowed = NetworkMessage::Declare(Box::new(
-            build_declare_token(
-                wz_session_core::policy::DeclareQosExt::Stamped,
-                1,
-                0,
-                Some("demo/alive"),
-            )
+            wz_session_core::lent_control::LentDeclaration::Token {
+                id: 1,
+                mapping_id: 0,
+                suffix: Some("demo/alive"),
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
             .expect("build decl token"),
         ));
         assert!(
@@ -1056,10 +1069,12 @@ mod tests {
             "demo/alive token is admitted"
         );
 
-        let undecl = build_undeclare_token_with_keyexpr(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            "admin/secret",
-        )
+        let undecl = wz_session_core::lent_control::LentDeclaration::UndeclareToken {
+            id: 0,
+            key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("admin/secret").ext()),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .read_back()
         .expect("build");
         let undecl = NetworkMessage::Declare(Box::new(undecl));
         assert_eq!(
@@ -1218,12 +1233,13 @@ mod tests {
             (
                 "governed token declare",
                 NetworkMessage::Declare(Box::new(
-                    build_declare_token(
-                        wz_session_core::policy::DeclareQosExt::Stamped,
-                        1,
-                        0,
-                        Some("admin/tok"),
-                    )
+                    wz_session_core::lent_control::LentDeclaration::Token {
+                        id: 1,
+                        mapping_id: 0,
+                        suffix: Some("admin/tok"),
+                    }
+                    .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                    .read_back()
                     .expect("build token"),
                 )),
             ),
