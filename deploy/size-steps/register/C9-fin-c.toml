@@ -1,0 +1,10 @@
+title = "the admission in the reader, one judgement keeps and notes an entry"
+design = "docs/size/steps/codec-parity.md"
+section = "11.6"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "tls-ext-1215"
+estimate = [500, 900]
+deletes = ["ChainAdmission::refuse", "ChainAdmission::set", "Noted::judge", "KeepByIdentity::judge"]
+after = ["C9-fin-b"]

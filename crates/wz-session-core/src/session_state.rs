@@ -187,12 +187,6 @@ where
     pub fn note_went<T>(&self, place: &mut Untold<T>, of: T, seat: Seat) {
         self.watchers.went(place, of, seat);
     }
-
-    /// Count a face refused for want of a place that a departure untold held
-    /// ([`crate::face_plane::FacePlane::refused_for_untold`]).
-    pub fn note_refused_for_untold(&self) {
-        self.watchers.refused_for_untold();
-    }
 }
 
 impl<P: SessionParts> SessionState<P> {
@@ -437,10 +431,6 @@ mod tests {
 
         fn room_for(&self, cells: usize) -> bool {
             self.0.room_for(cells)
-        }
-
-        fn refused_for_untold(&self) {
-            self.0.refused_for_untold();
         }
     }
 

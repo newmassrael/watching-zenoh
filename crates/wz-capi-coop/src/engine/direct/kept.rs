@@ -5,79 +5,53 @@
 //! of waits it keeps takes as read.
 //!
 //! A pass waits on the set a steady pass kept, with no walk of the rows, and steps the faces the
-//! set owns alone (`Session::pass_on_kept`). Two facts spare it what a pass gathered whole checks:
-//! the set names the entry of every face it owns and asks for room on none, and what its last wait
-//! found is the entries of those faces alone. Each is a mark beside the held set (`Mark`) that only
-//! this module writes, by the check it names, over the faces this module alone writes
-//! (`KeptWaits::owns`). Every write of the faces voids the mark, so no mark outlives a change of
-//! what it was checked against; a set held anew bears none, a wait on the set voids what the last
-//! one found, and a set held with no mark is waited on by no pass until a pass's end judged it.
-//! The mark is a value beside the set, not a loan of it: the set stays in the reader's seat from
-//! one read to the next, which no borrow spans. A pass on the set borrows the set and the faces
-//! from the seat for as long as it lasts (`OnKept`).
+//! set names alone (`Session::pass_on_kept`). Two facts spare it what a pass gathered whole checks,
+//! and the set's entries say both: each face's entry names its row (`LinkWait::face_row`), and the
+//! set was gathered with an entry of every face and asks for room on none (`IdleWait::steady`). So
+//! what its last wait found is faces' entries alone where every entry found names a row, and the
+//! faces a pass on the set steps are the rows its entries name, with no list of them kept beside
+//! it, as zenoh-pico's wait marks each peer it found ready on the peer itself. A set held anew is
+//! waited on by no pass until a pass's end judged it (`KeptWaits::settle`), and a pass gathered
+//! whole, or a face turned whole, voids that judgement. The set stays in the reader's seat from
+//! one read to the next, which no borrow spans. A pass on the set borrows the set from the seat for
+//! as long as it lasts (`OnKept`).
 
 use super::*;
 
-/// The faces' own entries a pass stepped with no look, each with its face's row.
-type Owns = BoundedVec<(WaitOn, usize), QUIET_RUN, Static>;
-
-/// What a check found of the held set since the faces owned were last written.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Mark {
-    /// Nothing: a set held anew, or one whose faces were written since its check.
-    Unchecked,
-    /// The set names the entry of every face owned and asks for room on none (`names`).
-    Steady,
-    /// As `Steady`, and what its last wait found is the entries of faces owned alone.
-    Served,
-}
-
-/// Whether `set` is a wait on entries that names the entry of every face of `owns` and asks for
-/// room on none. A face whose link waited for a receive buffer as the set was gathered gave it no
-/// entry (`LinkSupervisor::idle_wait`); stepped once the buffer came back, its input is found
-/// only by a wait gathered anew. A wait an entry asks for room in is made once: a stream has room
-/// almost always, so a wait that asked again once its link owes nothing would end at once, its
-/// read step a link that brought nothing, and go on so without a sleep until something else was
-/// due.
-fn names(set: &IdleWait, owns: &[(WaitOn, usize)]) -> bool {
-    let IdleWait::Input { on, .. } = set else {
-        return false;
+/// The faces' entries of `set`, each with its face's row (`LinkWait::face_row`): an entry of a
+/// port, a wake or a dial names none.
+fn faces_of(set: Option<&IdleWait>) -> impl Iterator<Item = (WaitOn, usize)> + '_ {
+    let on: &[LinkWait] = match set {
+        Some(IdleWait::Input { on, .. }) => on,
+        _ => &[],
     };
-    !on.iter().any(|entry| entry.room)
-        && owns
-            .iter()
-            .all(|(own, _)| on.iter().any(|entry| entry.on == *own))
-}
-
-/// Whether every entry of `found` is a face's of `owns`.
-fn owned_alone(found: &[LinkWait], owns: &[(WaitOn, usize)]) -> bool {
-    found
-        .iter()
-        .all(|entry| owns.iter().any(|(on, _)| *on == entry.on))
+    on.iter()
+        .filter_map(|entry| entry.face_row().map(|at| (entry.on, at)))
 }
 
 /// What the session's reader keeps across its passes (`Session::pump`), in its seat
 /// (`ReaderOwn`): the wait the last gathered wait made, its buffer out of the reader's room,
-/// held whole between two passes, the faces' own entries the last pass stepped with no look, the
-/// count of the changes of the rows it stepped them at, and whether that pass turned anything
-/// whole. A pass makes its wait on the buffer, with nothing of the session held, while every face
-/// it turns stays quiet and no row changed. The set outlives the read that kept it, so a read that
-/// follows a steady one, the read task's or a program's, gathers nothing. Where reads lead and
-/// follow each other (`leader_seat`), the faces a pass claimed are turned once its read stood up,
-/// and what their turns came to reaches the set as their rows are given back in the seat
+/// held whole between two passes, whether that pass stepped a face with no look, the count of the
+/// changes of the rows it stepped them at, and whether that pass turned anything whole. A pass
+/// makes its wait on the buffer, with nothing of the session held, while every face it turns stays
+/// quiet and no row changed. The set outlives the read that kept it, so a read that follows a
+/// steady one, the read task's or a program's, gathers nothing. Where reads lead and follow each
+/// other (`leader_seat`), the faces a pass claimed are turned once its read stood up, and what
+/// their turns came to reaches the set as their rows are given back in the seat
 /// (`Session::give_back`); a pass waits on the set only while no row is lent.
 pub(super) struct KeptWaits {
     /// The session's buffer of waits, between two passes that hold it.
     set: Option<IdleWait>,
-    /// The faces' own entries the last pass stepped with no look, each with its face's row.
-    owns: Owns,
-    /// What a check found of the held set, voided by each write of `owns`.
-    mark: Mark,
+    /// Whether a pass's end judged the held set steady (`Self::settle`), which a pass gathered
+    /// whole since voids.
+    judged: bool,
+    /// Whether the last whole pass stepped a face with no look.
+    stepped: bool,
     /// Whether the last pass turned a face or a group's row whole, or stepped a face whose entry
     /// it could not name.
     turned_whole: bool,
     /// The count of the changes of what the rows hold (`PumpRows::moves`) as the last whole pass
-    /// began: a face placed, let go of, come to rest or woken since leaves `owns` naming the
+    /// began: a face placed, let go of, come to rest or woken since leaves the set naming the
     /// wrong faces.
     pub(super) moves: usize,
     /// The reading of the clock of the last pass, which the next wait's bound is counted from.
@@ -105,8 +79,8 @@ impl KeptWaits {
     pub(super) fn new() -> Self {
         Self {
             set: None,
-            owns: BoundedVec::new_static(),
-            mark: Mark::Unchecked,
+            judged: false,
+            stepped: false,
             turned_whole: false,
             moves: 0,
             now_us: 0,
@@ -129,16 +103,11 @@ impl KeptWaits {
         self.resumed = self.set.is_some();
     }
 
-    /// The faces owned were written: no check made before says anything of them now.
-    fn wrote_owns(&mut self) {
-        self.mark = Mark::Unchecked;
-    }
-
     /// A whole pass begins, at the rows' count of changes `moves`: none of its faces stepped or
-    /// turned yet.
+    /// turned yet, and the set it ends with judged anew.
     pub(super) fn begin_pass(&mut self, moves: usize) {
-        self.owns.clear();
-        self.wrote_owns();
+        self.judged = false;
+        self.stepped = false;
         self.turned_whole = false;
         self.moves = moves;
         #[cfg(wz_leaders)]
@@ -147,11 +116,12 @@ impl KeptWaits {
         }
     }
 
-    /// The face of row `at` was stepped with no look, its wait entry `own`.
-    pub(super) fn own(&mut self, own: Option<WaitOn>, at: usize) {
+    /// A face was stepped with no look, its wait entry `own`: one that names none is turned whole
+    /// by the next pass, which gathers its wait.
+    pub(super) fn stepped(&mut self, own: Option<WaitOn>) {
         match own {
-            Some(own) if self.owns.push((own, at)).is_ok() => self.wrote_owns(),
-            _ => self.whole(),
+            Some(_) => self.stepped = true,
+            None => self.whole(),
         }
     }
 
@@ -161,17 +131,22 @@ impl KeptWaits {
         self.turned_whole = true;
     }
 
-    /// The faces' own entries the last whole pass stepped with no look, each with its face's row.
+    /// The faces' entries of the held set, each with its face's row.
     #[cfg(wz_leaders)]
-    pub(super) fn owns(&self) -> &[(WaitOn, usize)] {
-        &self.owns
+    pub(super) fn faces(&self) -> impl Iterator<Item = (WaitOn, usize)> + '_ {
+        faces_of(self.set.as_ref())
     }
 
-    /// The faces owned, for a pass the held set served to step, beside the one write its steps
-    /// make (`Turned`): the faces are read and the flag written as two fields, so a step that
-    /// turns its face whole marks it where it is, with no flag of the pass's own to carry out.
-    pub(super) fn owns_turned(&mut self) -> (&[(WaitOn, usize)], Turned<'_>) {
-        (&self.owns, Turned(&mut self.turned_whole))
+    /// The faces' entries of the held set, for a pass the set served to step, beside the one write
+    /// its steps make (`Turned`): the set is read and the flag written as two fields, so a step
+    /// that turns its face whole marks it where it is, with no flag of the pass's own to carry out.
+    pub(super) fn faces_turned(
+        &mut self,
+    ) -> (impl Iterator<Item = (WaitOn, usize)> + '_, Turned<'_>) {
+        let Self {
+            set, turned_whole, ..
+        } = self;
+        (faces_of(set.as_ref()), Turned(turned_whole))
     }
 
     /// Whether a set is held for the next pass.
@@ -179,8 +154,8 @@ impl KeptWaits {
         self.set.is_some()
     }
 
-    /// The held set, taken out. Its mark stays, and says nothing while no set is held: a set held
-    /// anew clears it (`Self::fresh`).
+    /// The held set, taken out. Its judgement stays, and says nothing while no set is held: a set
+    /// held anew clears it (`Self::fresh`).
     // Out of line: no pass the held set serves takes it, and each pass that does moves the whole
     // wait.
     #[inline(never)]
@@ -201,29 +176,25 @@ impl KeptWaits {
         }
     }
 
-    /// Hold `set` where none is, with no mark: what was known of the set held before is not of it.
+    /// Hold `set` where none is, not judged: what was judged of the set held before is not of it.
     fn fresh(&mut self, set: IdleWait) {
-        self.mark = Mark::Unchecked;
+        self.judged = false;
         self.set = Some(set);
     }
 
-    /// A pass on the held set begins (`Session::pass_on_kept`): `None` where no set is held that
-    /// a mark says names the entry of every face owned and asks for room on none, a mark made only
-    /// by the end of a pass that stepped a face with no look and turned nothing whole, or where a
-    /// face was turned whole since (`Self::whole`). A set held with no mark is judged at a pass's
-    /// end (`Self::settle`), never here: the pass it does not serve gathers its wait whole. The
-    /// pass borrows the set and the faces owned from the reader's seat for as long as it lasts
-    /// (`OnKept`), so nothing writes the faces or takes the set between the mark read here and
-    /// the one its end makes. Until the pass waits on the set, it found nothing: the last pass
-    /// served what the last wait found, and a set handed back unwaited (a pass that ends before
-    /// its wait, or steps input its faces held with no wait) tells no port it was ready
-    /// (`LinkSupervisor::seen`). Told every entry found, it would mark a port ready with no
-    /// connection waiting, whose asking moves the links' count and owes the session a look.
+    /// A pass on the held set begins (`Session::pass_on_kept`): `None` where no set is held that a
+    /// pass's end judged steady, or where a face was turned whole since (`Self::whole`). A set held
+    /// and not judged is judged at a pass's end (`Self::settle`), never here: the pass it does not
+    /// serve gathers its wait whole. The pass borrows the set from the reader's seat for as long as
+    /// it lasts (`OnKept`). Until the pass waits on the set, it found nothing: the last pass served
+    /// what the last wait found, and a set handed back unwaited (a pass that ends before its wait,
+    /// or steps input its faces held with no wait) asks no port as found ready (`FoundPorts`). Read
+    /// as every entry found, it would ask a port with no connection waiting, whose asking moves the
+    /// links' count and owes the session a look.
     pub(super) fn begin_wait(&mut self) -> Option<OnKept<'_>> {
         let Self {
             set,
-            owns,
-            mark,
+            judged,
             turned_whole,
             moves,
             now_us,
@@ -231,7 +202,7 @@ impl KeptWaits {
             ..
         } = self;
         let set = set.as_mut()?;
-        if *mark == Mark::Unchecked || *turned_whole {
+        if !*judged || *turned_whole {
             return None;
         }
         let IdleWait::Input { found, .. } = set else {
@@ -240,23 +211,20 @@ impl KeptWaits {
         *found = 0;
         Some(OnKept {
             set,
-            owns,
-            mark,
             moves: *moves,
             now_us,
             resumed,
         })
     }
 
-    /// The held set where what its last wait found holds an entry no face owned names (a port,
-    /// the session's wake), which the pass's end tells the session (`Session::end_pass`). A set
-    /// marked as having served its pass has none, unread.
+    /// The held set where what its last wait found holds an entry that names no face (a port,
+    /// the session's wake, a dial), which the pass's end tells the session (`Session::end_pass`).
     pub(super) fn found_unowned(&self) -> Option<&IdleWait> {
         let set = self.set.as_ref()?;
-        if self.mark == Mark::Served {
-            return None;
-        }
-        (!owned_alone(set.found(), &self.owns)).then_some(set)
+        set.found()
+            .iter()
+            .any(|entry| entry.face_row().is_none())
+            .then_some(set)
     }
 
     /// The end of a pass: `wait`, the wait it gathered whole, held where no set is, then the held
@@ -277,21 +245,17 @@ impl KeptWaits {
 
     /// Whether the next pass may wait on the held set, which is handed back where it may not:
     /// this pass, made at `now_us`, the pass's reading, stepped a face with no look, turned
-    /// nothing whole, the session stays `open`, and the set names the entry of each face the pass
-    /// stepped and asks for room on none (`names`), which a mark of the set says with no walk of
-    /// its entries.
+    /// nothing whole, the session stays `open`, and the set was gathered with an entry of every
+    /// face by its row and asks for room on none (`IdleWait::steady`).
     pub(super) fn settle(&mut self, now_us: Option<u64>, open: bool) -> Option<IdleWait> {
         if let Some(now_us) = now_us {
             self.now_us = now_us;
             self.resumed = false;
         }
-        let steady = now_us.is_some() && open && !self.turned_whole && !self.owns.is_empty();
+        let steady = now_us.is_some() && open && !self.turned_whole && self.stepped;
         if let Some(set) = self.set.as_ref().filter(|_| steady) {
-            if self.mark != Mark::Unchecked {
-                return None;
-            }
-            if names(set, &self.owns) {
-                self.mark = Mark::Steady;
+            if self.judged || set.steady() {
+                self.judged = true;
                 return None;
             }
         }
@@ -299,8 +263,8 @@ impl KeptWaits {
     }
 }
 
-/// What a step of a face owned writes of the reader's seat (`KeptWaits::owns_turned`): that
-/// it turned its face whole, and nothing else.
+/// What a step of a face the set names writes of the reader's seat (`KeptWaits::faces_turned`):
+/// that it turned its face whole, and nothing else.
 pub(super) struct Turned<'k>(&'k mut bool);
 
 impl Turned<'_> {
@@ -310,15 +274,10 @@ impl Turned<'_> {
     }
 }
 
-/// A pass on the held set (`KeptWaits::begin_wait`), made where a mark says the set names the
-/// entry of every face owned and asks for room on none: the set, the faces owned and the pass's
-/// reading, borrowed from the reader's seat while the pass lasts.
+/// A pass on the held set (`KeptWaits::begin_wait`), made where a pass's end judged the set
+/// steady: the set and the pass's reading, borrowed from the reader's seat while the pass lasts.
 pub(super) struct OnKept<'k> {
     set: &'k mut IdleWait,
-    owns: &'k Owns,
-    /// The set's mark, `Steady` or `Served` as the pass begins, which no write of the faces
-    /// voids while the pass lasts.
-    mark: &'k mut Mark,
     /// The count of the changes of what the rows hold as the last whole pass began
     /// (`KeptWaits::moves`).
     pub(super) moves: usize,
@@ -329,17 +288,16 @@ pub(super) struct OnKept<'k> {
 }
 
 impl OnKept<'_> {
-    /// The faces' own entries the last whole pass stepped with no look, each with its face's row.
-    pub(super) fn owns(&self) -> &[(WaitOn, usize)] {
-        self.owns
+    /// The faces' entries of the set, each with its face's row.
+    pub(super) fn faces(&self) -> impl Iterator<Item = (WaitOn, usize)> + '_ {
+        faces_of(Some(&*self.set))
     }
 
     /// The wait on the set, for at most `us` microseconds, with the stack's `waits`, sleeping
     /// with `sleep` where there is nothing to wait on (`IdleWait::wait`). The wait moves the
     /// entries it found ready to the front, which leaves what the set names as it was; what it
-    /// found is checked by `Self::serve`, and no mark made before says anything of it.
+    /// found is checked by `Self::serve`.
     pub(super) fn wait(&mut self, us: u64, waits: &impl LinkWaits, sleep: impl FnOnce(u64)) {
-        *self.mark = Mark::Steady;
         if let IdleWait::Input { us: bound, .. } = self.set {
             *bound = us;
         }
@@ -358,31 +316,31 @@ impl OnKept<'_> {
         self.set.found()
     }
 
-    /// Whether the set served the pass: what its last wait found is the entries of faces owned
-    /// alone, each handed to `each`, marked so where it is, for the pass's end to read
-    /// (`KeptWaits::found_unowned`). An entry of a port or of the session's wake is served by a
-    /// pass gathered whole, as is every entry found where `each` refuses one (a run of ready
-    /// entries with no room left). The pass ends here, its loan of the seat given back.
+    /// Whether the set served the pass: what its last wait found is faces' entries alone, each
+    /// naming its row, each handed to `each`. An entry of a port, of the session's wake or of a
+    /// dial is served by a pass gathered whole, as is every entry found where `each` refuses one (a
+    /// run of ready entries with no room left). The pass ends here, its loan of the seat given back.
     pub(super) fn serve(self, mut each: impl FnMut(WaitOn) -> bool) -> bool {
-        for entry in self.set.found() {
-            if !self.owns.iter().any(|(on, _)| *on == entry.on) || !each(entry.on) {
-                return false;
-            }
-        }
-        *self.mark = Mark::Served;
-        true
+        self.set
+            .found()
+            .iter()
+            .all(|entry| entry.face_row().is_some() && each(entry.on))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{KeptWaits, Mark};
+    use super::KeptWaits;
     use wz_runtime_coop::faces::IdleWait;
     use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
 
     const FACE: WaitOn = WaitOn::Socket(3);
-    const OTHER: WaitOn = WaitOn::Socket(5);
     const WAKE: WaitOn = WaitOn::Wake(9);
+
+    /// The entry of the face of row 0.
+    const fn face() -> LinkWait {
+        LinkWait::input(FACE).of_face(0)
+    }
 
     /// A wake no wait in these tests names.
     struct NoWake;
@@ -416,88 +374,72 @@ mod tests {
         }
     }
 
-    /// A wait on `on`, which found its first `found` entries ready.
-    fn set(on: &[LinkWait], found: usize) -> IdleWait {
+    /// A wait on `on`, which found its first `found` entries ready, gathered `steady` or not.
+    fn set(on: &[LinkWait], found: usize, steady: bool) -> IdleWait {
         IdleWait::Input {
             on: on.to_vec(),
             us: 0,
             found,
+            steady,
         }
     }
 
-    /// A reader whose whole pass stepped the face of row 0 with no look, its entry `FACE`.
-    fn owning() -> KeptWaits {
+    /// A reader whose whole pass stepped the face of row 0 with no look.
+    fn stepping() -> KeptWaits {
         let mut kept = KeptWaits::new();
         kept.begin_pass(0);
-        kept.own(Some(FACE), 0);
+        kept.stepped(Some(FACE));
         kept
     }
 
-    /// Whether the held set is marked steady, and marked as having served its pass, now.
-    fn marks(kept: &KeptWaits) -> (bool, bool) {
-        (kept.mark != Mark::Unchecked, kept.mark == Mark::Served)
-    }
-
-    /// A pass gathered whole keeps its wait where the wait names its face's entry and asks for no
-    /// room, marked steady; a wait that names another face, asks for room, or a pass that turned a
-    /// face whole, owns no face, found the session closed or read no clock hands it back.
+    /// A pass gathered whole keeps a steady wait, judged so; a wait not steady, none, a pass that
+    /// found the session closed, turned a face whole, stepped no face or read no clock hands it
+    /// back.
     ///
     /// # Control
     ///
-    /// The kept case. A `names` that read no entry reds the second and third refusals; a
-    /// `settle` that kept with no reading reds the last.
+    /// The kept case. A `settle` that read no `IdleWait::steady` reds the first refusal; one that
+    /// kept with no reading reds the last.
     #[test]
-    fn a_whole_pass_keeps_a_wait_that_names_its_faces_and_asks_no_room() {
-        let mut kept = owning();
-        let on = [LinkWait::input(FACE), LinkWait::input(WAKE)];
+    fn a_whole_pass_keeps_a_steady_wait_and_judges_it() {
+        let mut kept = stepping();
+        let on = [face(), LinkWait::input(WAKE)];
         assert!(
-            kept.keep(Some(1), Some(set(&on, 2)), true).is_none(),
+            kept.keep(Some(1), Some(set(&on, 2, true)), true).is_none(),
             "CONTROL: kept"
         );
-        assert!(kept.holds());
-        assert_eq!(marks(&kept), (true, false));
+        assert!(kept.holds() && kept.judged);
         assert_eq!(kept.now_us, 1);
 
         let refused = |kept: &mut KeptWaits, wait: IdleWait, now_us: Option<u64>, open: bool| {
             let back = kept.keep(now_us, Some(wait), open);
-            assert!(back.is_some() && !kept.holds());
+            assert!(back.is_some() && !kept.holds() && !kept.judged);
         };
-        refused(
-            &mut owning(),
-            set(&[LinkWait::input(OTHER)], 1),
-            Some(1),
-            true,
-        );
-        refused(
-            &mut owning(),
-            set(&[LinkWait::input_or_room(FACE)], 1),
-            Some(1),
-            true,
-        );
-        refused(&mut owning(), IdleWait::None, Some(1), true);
-        refused(&mut owning(), set(&on, 2), Some(1), false);
-        let mut whole = owning();
+        refused(&mut stepping(), set(&on, 2, false), Some(1), true);
+        refused(&mut stepping(), IdleWait::None, Some(1), true);
+        refused(&mut stepping(), set(&on, 2, true), Some(1), false);
+        let mut whole = stepping();
         whole.whole();
-        refused(&mut whole, set(&on, 2), Some(1), true);
+        refused(&mut whole, set(&on, 2, true), Some(1), true);
         let mut none = KeptWaits::new();
         none.begin_pass(0);
-        refused(&mut none, set(&on, 2), Some(1), true);
-        refused(&mut owning(), set(&on, 2), None, true);
+        refused(&mut none, set(&on, 2, true), Some(1), true);
+        refused(&mut stepping(), set(&on, 2, true), None, true);
     }
 
-    /// A wait on the held set whose entries found are its faces' alone marks the set as having
-    /// served its pass, which the pass's end reads as nothing found for the session; one that
-    /// found the session's wake does not, its wait voids that mark, and the end finds it.
+    /// A wait on the held set whose entries found all name a face's row serves its pass, each
+    /// face's entry handed on, and the pass's end finds nothing for the session; one that found
+    /// the session's wake does not, and the end finds it.
     ///
     /// # Control
     ///
-    /// The served case. A `serve` that read no entry found reds the refusals; a `wait` that left
-    /// the mark served reds the last two assertions.
+    /// The served case. A `serve` that read no entry's row reds the refusal of the wake; a
+    /// `found_unowned` that read no row reds the last assertion.
     #[test]
     fn a_set_whose_wait_found_its_faces_alone_served_its_pass() {
-        let mut kept = owning();
-        let on = [LinkWait::input(FACE), LinkWait::input(WAKE)];
-        assert!(kept.keep(Some(1), Some(set(&on, 2)), true).is_none());
+        let mut kept = stepping();
+        let on = [face(), LinkWait::input(WAKE)];
+        assert!(kept.keep(Some(1), Some(set(&on, 2, true)), true).is_none());
         let mut pass = kept.begin_wait().expect("steady");
         assert!(
             pass.found().is_empty(),
@@ -513,7 +455,7 @@ mod tests {
             }),
             "a run with no room serves nothing"
         );
-        assert_eq!((refused, marks(&kept)), (1, (true, false)));
+        assert_eq!(refused, 1);
         assert!(matches!(kept.set, Some(IdleWait::Input { us: 5, .. })));
 
         let mut pass = kept.begin_wait().expect("steady");
@@ -527,7 +469,6 @@ mod tests {
             "CONTROL: served"
         );
         assert_eq!(handed, Some(FACE));
-        assert_eq!(marks(&kept), (true, true));
         assert!(kept.found_unowned().is_none());
         assert!(
             kept.settle(Some(2), true).is_none(),
@@ -543,106 +484,87 @@ mod tests {
             !pass.serve(|_| true),
             "the wake found is served by a pass gathered whole"
         );
-        assert_eq!(
-            marks(&kept),
-            (true, false),
-            "the wait voided the mark served"
-        );
         assert!(kept.found_unowned().is_some());
     }
 
-    /// A write of the faces owned voids the marks made before it: a set marked served is read
-    /// again for what its wait found, and a set marked steady is checked again against the faces
-    /// as they are now, and handed back where it no longer names them.
+    /// The faces a pass on the set steps are the rows its entries name, and a face turned whole
+    /// since, or a pass gathered whole, lets no pass wait on the set until a pass's end judges it.
     ///
     /// # Control
     ///
-    /// The marks hold while no face is written. A `begin_wait` that read no face turned whole
-    /// reds the second assertion, a `Turned::whole` that wrote no flag the sixth; a `begin_pass` or `own` that left the mark reds the ones after
-    /// it.
+    /// The set judged and nothing turned since is waited on. A `begin_wait` that read no face
+    /// turned whole reds the first refusal, a `Turned::whole` that wrote no flag the second, a
+    /// `begin_pass` that left the judgement the third.
     #[test]
-    fn a_write_of_the_owned_faces_voids_the_marks() {
-        let mut kept = owning();
-        let on = [LinkWait::input(FACE), LinkWait::input(WAKE)];
-        assert!(kept.keep(Some(1), Some(set(&on, 2)), true).is_none());
-        assert!(
-            kept.begin_wait().is_some_and(|pass| pass.serve(|_| true)),
-            "CONTROL: served"
-        );
-        let mut turned = owning();
-        assert!(turned.keep(Some(1), Some(set(&on, 0)), true).is_none());
+    fn a_face_turned_whole_or_a_pass_begun_lets_no_pass_wait_on_the_set() {
+        let on = [face(), LinkWait::input(WAKE)];
+        let mut turned = stepping();
+        assert!(turned
+            .keep(Some(1), Some(set(&on, 0, true)), true)
+            .is_none());
         turned.whole();
         assert!(
             turned.begin_wait().is_none(),
-            "a face turned whole since voids the mark"
+            "a face turned whole since voids the judgement"
         );
-        let mut stepped = owning();
-        assert!(stepped.keep(Some(1), Some(set(&on, 0)), true).is_none());
-        let (owns, _) = stepped.owns_turned();
-        assert!(
-            owns.len() == 1 && owns[0].0 == FACE && owns[0].1 == 0,
-            "the face owned, by its row"
+        let mut stepped = stepping();
+        assert!(stepped
+            .keep(Some(1), Some(set(&on, 0, true)), true)
+            .is_none());
+        let (faces, _) = stepped.faces_turned();
+        assert_eq!(
+            faces.collect::<Vec<_>>(),
+            [(FACE, 0)],
+            "the face by its row, and no other entry"
         );
         assert!(
             stepped.begin_wait().is_some(),
-            "CONTROL: steps that turned nothing whole leave the mark"
+            "CONTROL: steps that turned nothing whole leave the judgement"
         );
-        stepped.owns_turned().1.whole();
+        stepped.faces_turned().1.whole();
         assert!(
             stepped.begin_wait().is_none(),
-            "a step that turned its face whole voids the mark"
+            "a step that turned its face whole voids the judgement"
         );
-        kept.own(Some(OTHER), 1);
+        let mut begun = stepping();
+        assert!(begun.keep(Some(1), Some(set(&on, 0, true)), true).is_none());
+        begun.begin_pass(0);
         assert!(
-            kept.begin_wait().is_none(),
-            "a write of the faces lets no pass wait on the set"
-        );
-        assert!(kept.settle(Some(2), true).is_some(), "handed back");
-
-        let mut kept = owning();
-        assert!(kept.keep(Some(1), Some(set(&on, 2)), true).is_none());
-        if let Some(IdleWait::Input { found, .. }) = kept.set.as_mut() {
-            *found = 2;
-        }
-        kept.mark = Mark::Served;
-        kept.begin_pass(0);
-        kept.own(Some(FACE), 0);
-        assert!(
-            kept.found_unowned().is_some(),
-            "a write of the faces voids the mark served"
+            begun.begin_wait().is_none(),
+            "a pass gathered whole judges the set anew"
         );
     }
 
     /// A set held with nothing known of it is waited on by no pass until a pass's end judged it,
-    /// and a set held anew bears no mark of the one taken out; a set is held only where none is.
+    /// and a set held anew bears no judgement of the one taken out; a set is held only where none
+    /// is.
     ///
     /// # Control
     ///
-    /// A set judged steady is waited on. A `begin_wait` that took a set with no mark reds the
-    /// first and last refusals; a `fresh` that kept the marks reds the assertion after the set is
+    /// A set judged steady is waited on. A `begin_wait` that took a set not judged reds the first
+    /// and last refusals; a `fresh` that kept the judgement reds the assertion after the set is
     /// taken out; a `hold` that replaced the set held reds the last assertion.
     #[test]
     fn a_loose_set_is_judged_before_a_wait_on_it() {
-        let mut kept = owning();
-        assert!(kept.hold(Some(set(&[LinkWait::input(FACE)], 1))).is_none());
-        assert_eq!(marks(&kept), (false, false));
+        let mut kept = stepping();
+        assert!(kept.hold(Some(set(&[face()], 1, true))).is_none());
+        assert!(!kept.judged);
         assert!(kept.begin_wait().is_none(), "no pass's end judged the set");
         assert!(kept.settle(Some(1), true).is_none());
         assert!(kept.begin_wait().is_some(), "CONTROL: judged steady");
-        assert_eq!(marks(&kept), (true, false));
         assert!(kept.take_set().is_some());
-        assert!(kept.hold(Some(set(&[LinkWait::input(FACE)], 1))).is_none());
-        assert_eq!(
-            marks(&kept),
-            (false, false),
-            "a set held anew bears no mark of the set taken out"
+        assert!(kept.hold(Some(set(&[face()], 1, true))).is_none());
+        assert!(
+            !kept.judged,
+            "a set held anew bears no judgement of the set taken out"
         );
         assert!(
             kept.begin_wait().is_none(),
             "the set held anew is not judged yet"
         );
         assert!(
-            kept.hold(Some(set(&[LinkWait::input(OTHER)], 1))).is_some(),
+            kept.hold(Some(set(&[LinkWait::input(WAKE)], 1, true)))
+                .is_some(),
             "a set is held already"
         );
     }

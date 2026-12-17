@@ -41,7 +41,7 @@
 use core::cell::Cell;
 use core::net::SocketAddr;
 
-use wz_runtime_coop::udp_lanes::{LaneHold, LaneSocket, PortLane, SharedPort};
+use wz_runtime_coop::udp_lanes::{LaneHold, LaneOf, LaneSocket, PortLane, SharedPort};
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::pool_gauge::{HighWater, PoolGauge, PoolList, PoolStat};
@@ -126,17 +126,24 @@ pub struct AcceptPass {
 /// session's peer apart from the others'. The socket goes into the session's link and the lane
 /// into its pump ([`Self::into_link`]); dropping the admission, which is what a refusal does,
 /// gives the lane back.
-pub struct Admission<S: 'static> {
-    socket: LaneSocket<S>,
+pub struct Admission<S: DatagramSocket + 'static> {
+    socket: LaneOf<S>,
     lane: LaneHold<S>,
     peer: SocketAddr,
 }
 
-impl<S: 'static> Admission<S> {
+impl<S: DatagramSocket + 'static> Admission<S> {
     /// The socket the admitted session's link reads and sends through, and the lane the session
     /// holds for as long as it runs.
     pub fn into_link(self) -> (LaneSocket<S>, LaneHold<S>) {
-        (self.socket, self.lane)
+        self.into_link_beside()
+    }
+
+    /// [`Self::into_link`] for a stack whose links of their own hold a socket of another type
+    /// `D` than the listener's: a `dtls/` stack, whose dials hold a sealed socket of their own and
+    /// whose listener a sealed port (`wz_runtime_coop::dtls_slot::DtlsSocketOf`).
+    pub fn into_link_beside<D>(self) -> (LaneSocket<S, D>, LaneHold<S>) {
+        (self.socket.beside(), self.lane)
     }
 
     /// The peer that sent the `InitSyn`.
@@ -264,7 +271,7 @@ impl<S: DatagramSocket + 'static, const LANES: usize> SessionListener<S, LANES> 
                 pass.strays = pass.strays.saturating_add(1);
                 continue;
             }
-            let Some((lane, socket)) = self.port.reserve(peer) else {
+            let Some((lane, socket)) = self.port.reserve_lane(peer) else {
                 if self.port.drop_head().is_err() {
                     return pass;
                 }

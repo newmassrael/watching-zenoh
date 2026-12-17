@@ -223,9 +223,7 @@ fn snapshot_asked_of<Abi: EngineCallbacks>(
     at: usize,
 ) -> Option<PendingGetHandle> {
     use wz_session_core::get_legs::LegColumn;
-    let get = tables
-        .snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
-        .ok()?;
+    let get = tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))?;
     let (_, row) = tables.pending_get(wz_session_core::session_tables::request_of(get))?;
     row.owed().owes(at).then_some(get)
 }
@@ -571,19 +569,19 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
 /// The session's snapshots as the observer's fan of one face reads them: the engine hands every
 /// reply, token and Final its faces read to the gets' rows itself (`Dispatch::dispatch_record`),
 /// so the fan hands them none; it only keeps a token that answers a snapshot from the liveliness
-/// subscribers. Every Interest of the snapshots' range is a snapshot's and no subscriber's
-/// (`wz_session_core::wire_id::SNAPSHOT_INTERESTS`), so the keep reads the id alone, under the
-/// fan's hold of the tables: whether the snapshot is pending and asked of the face is the
-/// admission's to read (`Dispatch::admit_token`), which drops a stale answer and counts it.
+/// subscribers. Which token that is the Declare's own entry found, in the one look at the pending
+/// snapshots it makes (`lend_token`), and tells the fan here: the fan reads no table of gets.
 #[cfg(feature = "liveliness-get")]
-pub(super) struct SnapshotAsks;
+#[derive(Default)]
+pub(super) struct SnapshotAsks {
+    /// The Interest id of a pending snapshot asked of the face that the Declare answers.
+    claimed: Option<u64>,
+}
 
 #[cfg(feature = "liveliness-get")]
 impl wz_session_core::slot_observer::RequesterTables for SnapshotAsks {
     fn claims(&self, interest_id: u64) -> bool {
-        wz_session_core::wire_id::interest_id_as_read(interest_id)
-            & wz_session_core::wire_id::SNAPSHOT_INTERESTS
-            != 0
+        self.claimed == Some(interest_id)
     }
 
     // A snapshot's end stages no prune: the engine declares again from its own entries, and keeps
@@ -1524,7 +1522,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             face,
             SplitWith::new(&mut |set, others| {
                 #[cfg(feature = "liveliness-get")]
-                let mut asks = SnapshotAsks;
+                let mut asks = SnapshotAsks::default();
                 #[cfg(not(feature = "liveliness-get"))]
                 let mut asks = NoRequesters;
                 with(app, delivery, set, &mut asks, others)
@@ -1582,7 +1580,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
                     app,
                     set,
                     #[cfg(feature = "liveliness-get")]
-                    face.at(),
+                    (face.at(), &mut *asks),
                     declare,
                     token,
                 );
@@ -1676,7 +1674,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
     fn end_snapshot_leg(&mut self, face: HeldFace, interest_id: u64) {
         let tables = &mut self.app.tables;
         // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
-        if let Ok(get) =
+        if let Some(get) =
             tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
         {
             // A Final of a face the snapshot was not asked of is stray: nothing to say.
@@ -1719,6 +1717,8 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         let face = self.faces.held(id);
         self.with_face(face, true, |app, _, set, _, others| {
             app.flush_declarations_on_link_loss_among(&mut set.peer, &others_of(others));
+            // The next link's drops are told from its first.
+            set.dropped = Default::default();
         });
     }
 }
@@ -1735,7 +1735,7 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
 fn lend_token<Abi: EngineCallbacks>(
     app: &App<Abi>,
     set: &mut FaceRow,
-    #[cfg(feature = "liveliness-get")] at: usize,
+    #[cfg(feature = "liveliness-get")] (at, asks): (usize, &mut SnapshotAsks),
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
 ) -> TokenLent {
@@ -1774,12 +1774,13 @@ fn lend_token<Abi: EngineCallbacks>(
         if let Some(interest_id) = claimed {
             return TokenLent::Token(interest_id);
         }
-        if declare
+        if let Some(interest_id) = declare
             .interest_id
             .as_option()
             .copied()
-            .is_some_and(pending)
+            .filter(|&id| pending(id))
         {
+            asks.claimed = Some(interest_id);
             return TokenLent::Nothing;
         }
     }
@@ -2969,8 +2970,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             .state
             .app
             .tables
-            .snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
-            .ok()?;
+            .snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))?;
         admit_to(
             &mut self.state.app.tables,
             get,
@@ -3228,7 +3228,7 @@ pub(super) mod test_faces {
             unsafe {
                 super::super::FacePlane::<wz_capi_port::PortCallbacks>::init_at(
                     core::ptr::NonNull::from(&mut *place).cast(),
-                    &SessionLimits::BUILD,
+                    &wz_session_core::limits::SessionLimits::BUILD,
                     wz_session_core::face_plane::SeatCells::none(),
                 )
             };

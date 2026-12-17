@@ -60,8 +60,8 @@ as a chain-verified link does: the key is the proof.
 The scheme `dtls/`: the `udp/` datagram link's body with a DTLS 1.2 record layer between the
 datagrams and the session, unreliable, a link MTU of 1024, and the listener's cookie exchange
 (HelloVerifyRequest, RFC 6347, 4.2.1) always on. It is built only where the library has DTLS and
-its cookies (`MBEDTLS_SSL_PROTO_DTLS`, `MBEDTLS_SSL_DTLS_HELLO_VERIFY`, `MBEDTLS_SSL_COOKIE_C`)
-and only for Linux and QNX; elsewhere the feature is refused in the build.
+its cookie exchange (`MBEDTLS_SSL_PROTO_DTLS`, `MBEDTLS_SSL_DTLS_HELLO_VERIFY`, and the HMAC the
+cookies are made with), on any target (`docs/design/dtls-one-engine.md` section 4).
 
 ### 2.1 Its ground
 

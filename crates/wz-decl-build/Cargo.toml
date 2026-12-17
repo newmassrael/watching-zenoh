@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-decl-build -- the declaration's Rust outputs, made by the build script of the crate that
+# compiles them.
+#
+# A Rust file generated from deploy/wz-config.toml and committed beside the code was written again
+# by every lane that moved the declaration, so two lanes met in it at each landing, and a cargo
+# build cannot run the Python generator to make it where it is used
+# (docs/design/generated-output-at-build.md, step 4). This crate reads the declaration in the
+# build script of the crate that includes an output and writes it into that crate's OUT_DIR, one
+# output a step, each held byte for byte to its Python emitter until that emitter is removed.
+
+[package]
+name = "wz-decl-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Shared build-script helper: the declaration's Rust outputs, read from deploy/wz-config.toml into OUT_DIR."
+
+[lib]
+name = "wz_decl_build"
+path = "src/lib.rs"
+
+[dependencies]
+# The declaration's own reader: TOML is the declaration's form, so a second parser of it written
+# here could read it otherwise than every other reader does. Read as a table of values: its
+# `Table` and `Value` are the serde ones, and nothing is printed back.
+toml = { version = "0.9.6", default-features = false, features = ["parse", "serde", "std"] }
+
+[lints]
+workspace = true

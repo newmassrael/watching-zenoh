@@ -681,7 +681,7 @@ image's head, the engine's place with it (`image::take_block`), so a field whose
 all zero bytes holds it before the open writes anything.
 
 - **Left as the take zeroed it** (`bounded::left_empty`, each type `ZeroEmpty`): `released`,
-  `transport_stood` (`bool`); `peer_table`, `links_lost`, `declared_links_lost`,
+  `link_came_up` (`bool`); `peer_table`, `links_lost`, `declared_links_lost`,
   `group_places_made` (integers); the test counters (`Cell<usize>`); `replays_under_way`
   (`ReplaysUnderWay`, `u16`s), `lives` (`LifeCensus`), `standing` (`FacesStanding`),
   `seat` (`SeatMark`, a flag and counts), `matching` (`MatchingRead`, two counts) and the

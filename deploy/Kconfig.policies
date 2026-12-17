@@ -159,6 +159,46 @@ config WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_SEND_WITHOUT_LINK
+	prompt "send-without-link"
+	default WZ_POLICY_SEND_WITHOUT_LINK_REFUSE
+	help
+	  What a client's write tells its program where its link failed it: a put, a
+	  delete, a publisher's put or a get whose link was gone or failed the write,
+	  and the flush or the stop of a batch window whose link failed what it held,
+	  where no other link or group took it. `refuse`, as zenoh-pico's client does,
+	  answers that the transport did not send it, and hands the session's own
+	  subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
+	  a get so answered reached nobody. A peer writes to each of its peers and
+	  answers by none of their writes under either value.
+	  Upstream: Answers a put or a get its transport did not send as sent: the
+	  session hands the message to its primitives, a call that answers nothing
+	  (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`).
+
+config WZ_POLICY_SEND_WITHOUT_LINK_REFUSE
+	bool "refuse"
+
+config WZ_POLICY_SEND_WITHOUT_LINK_ACCEPT
+	bool "accept"
+
+endchoice
+
+config WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_REFUSE
+	bool "send-without-link allows refuse" if !WZ_POLICY_SEND_WITHOUT_LINK_REFUSE
+	default y
+	help
+	  Whether `refuse` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT
+	bool "send-without-link allows accept" if !WZ_POLICY_SEND_WITHOUT_LINK_ACCEPT
+	default y
+	help
+	  Whether `accept` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_DECLARATION_SYNC_PACING
 	bool "declaration-sync-pacing"
 	default n
@@ -2899,7 +2939,9 @@ choice WZ_POLICY_LOSS_CLOSE
 	  client-sessions: a client writes a Close with the reason EXPIRED before it lets
 	  the link go, as zenoh-pico's client does, so the peer ends the link at once
 	  rather than at its own lease; a peer or a router writes nothing, as
-	  zenoh-pico's peer. never: no session writes anything, as zenoh's. A link the
+	  zenoh-pico's peer. every-session: every session writes that Close, a peer's
+	  and a router's too, so the node at the other end of any link learns at once
+	  that it ended. never: no session writes anything, as zenoh's. A link the
 	  network reset is let go of with nothing written whatever the value. The Close
 	  is code a build with the lease-expiry-close capability carries; a build
 	  without it writes nothing whatever the value.
@@ -2920,6 +2962,9 @@ config WZ_POLICY_LOSS_CLOSE_CLIENT_SESSIONS
 config WZ_POLICY_LOSS_CLOSE_NEVER
 	bool "never"
 
+config WZ_POLICY_LOSS_CLOSE_EVERY_SESSION
+	bool "every-session"
+
 endchoice
 
 config WZ_POLICY_LOSS_CLOSE_ALLOWS_CLIENT_SESSIONS
@@ -2935,6 +2980,14 @@ config WZ_POLICY_LOSS_CLOSE_ALLOWS_NEVER
 	default y
 	help
 	  Whether `never` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LOSS_CLOSE_ALLOWS_EVERY_SESSION
+	bool "loss-close allows every-session" if !WZ_POLICY_LOSS_CLOSE_EVERY_SESSION
+	default y
+	help
+	  Whether `every-session` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -4592,5 +4645,138 @@ config WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_PICO
 	help
 	  Whether `pico` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+choice WZ_POLICY_PEER_ASKS_PEERS_ENTITIES
+	prompt "peer-asks-peers-entities"
+	default WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_WHEN_A_ROUTER
+	help
+	  Whether a peer session asks the other peers it links to, beside a router, for
+	  their subscribers and queryables: the Interest of a write filter, a matching
+	  listener or a querier. `when-a-router`, as zenoh-pico's peer, asks every peer
+	  it links to once it asks at all, which a zenoh-pico peer does only while a
+	  router is among them. `never`, as zenoh's peer, asks a router and no peer,
+	  whose answer comes from the declarations peers push to each other unasked.
+	  A client is asked nothing under either value, and a router asks nothing.
+	  Upstream: A peer asks for subscribers and queryables only the faces whose
+	  remote holds it south (`zenoh/src/net/routing/hat/peer/interests.rs` @
+	  `.filter(|f| f.remote_bound.is_south())`), never a peer beside it, whose peer
+	  hat answers that question only to a face south of it
+	  (`zenoh/src/net/routing/hat/peer/interests.rs` @
+	  `debug_assert!(ctx.src_face.region.bound().is_south());`). zenoh and zenoh-c
+	  ask another peer `never`.
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_NEVER
+	bool "never"
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_WHEN_A_ROUTER
+	bool "when-a-router"
+
+endchoice
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_ALLOWS_NEVER
+	bool "peer-asks-peers-entities allows never" if !WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_NEVER
+	default y
+	help
+	  Whether `never` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_ALLOWS_WHEN_A_ROUTER
+	bool "peer-asks-peers-entities allows when-a-router" if !WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_WHEN_A_ROUTER
+	default y
+	help
+	  Whether `when-a-router` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS
+	prompt "peer-ends-asks-on-peers"
+	default WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALWAYS
+	help
+	  Whether a peer session ends on the other peers it links to the Interests it
+	  asked them: a liveliness subscriber's, which asks for the tokens to come, and
+	  any other that asks for what is declared later. `always`, as zenoh-pico's
+	  peer, asks them and ends each with its Final. `never`, as zenoh's peer, sends
+	  another peer no Final, and so asks it nothing for what is declared later,
+	  which nothing could then end; the tokens it would have heard come in the
+	  declarations peers push to each other unasked. A router and a client are
+	  asked and told as before under either value.
+	  Upstream: A peer beside another holds no Interest of it to end: its
+	  north-bound peer hat asserts it is not north-bound as it ends one
+	  (`zenoh/src/net/routing/hat/peer/interests.rs` @
+	  `debug_assert!(!self.region().bound().is_north());`), so a peer asks another
+	  nothing it would have to end. zenoh and zenoh-c end an Interest on another
+	  peer `never`.
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_NEVER
+	bool "never"
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALWAYS
+	bool "always"
+
+endchoice
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALLOWS_NEVER
+	bool "peer-ends-asks-on-peers allows never" if !WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_NEVER
+	default y
+	help
+	  Whether `never` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALLOWS_ALWAYS
+	bool "peer-ends-asks-on-peers allows always" if !WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALWAYS
+	default y
+	help
+	  Whether `always` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_KEEP_ALIVE_PACE
+	prompt "keep-alive-pace"
+	default WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	depends on WZ_CAP_KEEP_ALIVE_AFTER_SEND
+	help
+	  When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
+	  of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
+	  link that sent just after an interval began is silent for up to two intervals;
+	  that stays within the peer's lease where the lease holds more than two.
+	  after-last-send: one interval after the link last sent anything, as zenoh does,
+	  so the link is never silent for longer than an interval, whatever the lease's
+	  division.
+	  A build without the keep-alive-after-send capability has only tick.
+	  Upstream: zenoh's link writer restarts its keep-alive at each batch it writes
+	  and sends a KeepAlive when it runs out
+	  (`io/zenoh-transport/src/unicast/universal/link.rs` @
+	  `keep_alive_tracker.reset();`), so the line is never silent for longer than an
+	  interval. zenoh-pico's keep-alive task wakes every interval and sends one only
+	  where nothing was sent since its last wake
+	  (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+	  `if (!ztu->_common._transmitted) {`).
+
+config WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	bool "tick"
+
+config WZ_POLICY_KEEP_ALIVE_PACE_AFTER_LAST_SEND
+	bool "after-last-send"
+
+endchoice
+
+config WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_TICK
+	bool "keep-alive-pace allows tick" if !WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	default y
+	help
+	  Whether `tick` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND
+	bool "keep-alive-pace allows after-last-send" if !WZ_POLICY_KEEP_ALIVE_PACE_AFTER_LAST_SEND
+	default y
+	depends on WZ_CAP_KEEP_ALIVE_AFTER_SEND
+	help
+	  Whether `after-last-send` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
 
 endmenu
