@@ -379,6 +379,8 @@ fn main() {
         // The names of the netifs that hold an address, and the room a name takes (`shim.c`).
         .allowlist_function("wz_lwip_netif_name_of")
         .allowlist_var("NETIF_NAMESIZE")
+        // A pcb bound out of the netif a name names (`shim.c`).
+        .allowlist_function("wz_lwip_udp_bind_netif")
         .allowlist_function("wz_lwip_udp_local_port")
         // ARCHITECTURE section 9.1 -- a pbuf over one transmit pool slot.
         .allowlist_function("wz_lwip_tx_slot_capacity")

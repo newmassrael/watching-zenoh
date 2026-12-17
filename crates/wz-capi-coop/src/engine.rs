@@ -3642,16 +3642,16 @@ pub(crate) struct Takes {
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
     /// (`LinkLeg::in_one_step`), which a build that does not name `window-joins` makes none of.
-    #[cfg(wz_prepared_puts)]
+    #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) joined: core::sync::atomic::AtomicUsize,
     /// Of those, the sends written and handed over in one step on a link at rest
     /// (`LinkLeg::in_one_step`), which only the form of each face's own place makes, over links
     /// that lend their one ring record.
-    #[cfg(wz_prepared_puts)]
+    #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) at_rest: core::sync::atomic::AtomicUsize,
     /// Of the sends in one step, those of a prepared put to one face, made before any pass of the
     /// put's faces was (`Session::on_one_face`).
-    #[cfg(wz_prepared_puts)]
+    #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) unpassed: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
     #[cfg(feature = "push")]
@@ -3799,6 +3799,8 @@ pub(crate) struct Takes {
     /// The publishes that began to wait for their links' room with nothing held
     /// (`Session::until_room`): what waits now is these less [`Self::slot_waits_ended`].
     #[cfg(all(
+        test,
+        feature = "std",
         feature = "listen",
         feature = "push",
         any(not(feature = "threads"), wz_send_waits)
@@ -3807,6 +3809,8 @@ pub(crate) struct Takes {
     /// The publishes that stopped waiting for an outbound slot, counted once each has sent or
     /// given up.
     #[cfg(all(
+        test,
+        feature = "std",
         feature = "listen",
         feature = "push",
         any(not(feature = "threads"), wz_send_waits)
@@ -4018,6 +4022,7 @@ pub(crate) struct Takes {
 /// returns ([`Takes::slot_waits_begun`], [`Takes::slot_waits_ended`]).
 #[cfg(all(
     test,
+    feature = "std",
     wz_send_waits,
     not(wz_one_link),
     feature = "listen",
@@ -4027,6 +4032,7 @@ struct SlotWaiting<'a>(&'a Takes);
 
 #[cfg(all(
     test,
+    feature = "std",
     wz_send_waits,
     not(wz_one_link),
     feature = "listen",
@@ -4041,6 +4047,7 @@ impl<'a> SlotWaiting<'a> {
 
 #[cfg(all(
     test,
+    feature = "std",
     wz_send_waits,
     not(wz_one_link),
     feature = "listen",
@@ -4217,12 +4224,16 @@ impl Takes {
     /// The lent Pushes handed with nothing of the session read: those a read team read over what
     /// it kept of the face, and those a link's read knew by their bytes. Built where a test of two
     /// links that churn, or of two links of one face, counts them.
-    #[cfg(any(
-        all(wz_pushes_apart, feature = "query", feature = "queryable"),
-        all(
-            wz_face_joins,
-            feature = "connectivity",
-            any(wz_pushes_apart, wz_push_runs)
+    #[cfg(all(
+        test,
+        feature = "std",
+        any(
+            all(wz_pushes_apart, feature = "query", feature = "queryable"),
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                any(wz_pushes_apart, wz_push_runs)
+            )
         )
     ))]
     pub(crate) fn pushes_without_the_session(&self) -> usize {
