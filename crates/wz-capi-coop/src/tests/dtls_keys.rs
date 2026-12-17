@@ -126,7 +126,7 @@ fn read_from<S: DatagramSocket>(socket: &S, buf: &mut [u8]) -> Received {
 /// A dial and a port of one key meet over the world's sockets, the port holding the dial's
 /// session by its address, and a datagram crosses each way opened. Turned red by a dial that finds
 /// no key for its own row (`HostDtls::dial_key`), a port that finds none for the address it binds
-/// (`HostDtls::listen_key`), or one that binds without the process's cookies.
+/// (`HostDtls::listen_key`), or one that binds without a cookie key of its own.
 #[test]
 fn a_dial_and_a_port_of_one_key_meet_and_carry_datagrams() {
     each_seed(|seed| {

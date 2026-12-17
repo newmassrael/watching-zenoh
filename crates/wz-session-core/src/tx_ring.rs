@@ -110,6 +110,11 @@ pub struct Through {
     pub owes: bool,
 }
 
+/// A published record whose bytes do not lie in the ring: no write can leave it, so its link
+/// ends as one whose wire failed a write, and the record is let go unwritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RingBroken;
+
 /// A bipartite ring of records over bytes lent for `'a`, shared by one writer and one reader.
 /// `F` is the flag its hold is kept in: an atomic where the two sides are two threads, a cell
 /// where they are one or where one lock of their holder already keeps them apart.
@@ -257,7 +262,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// the writer's or the record the reader takes.
     #[allow(clippy::mut_from_ref)]
     unsafe fn part(&self, from: usize, to: usize) -> &mut [u8] {
-        if from > to || to > self.len {
+        if !self.holds(from, to) {
             return &mut [];
         }
         // SAFETY: `from .. to` lies inside the `len` bytes lent for `'a` at `base` (checked
@@ -265,6 +270,11 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         unsafe {
             core::slice::from_raw_parts_mut(self.base.as_ptr().add(from), to.wrapping_sub(from))
         }
+    }
+
+    /// Whether the bytes `from .. to` lie in the ring.
+    fn holds(&self, from: usize, to: usize) -> bool {
+        from <= to && to <= self.len
     }
 
     /// Reserve a record of `want` bytes, contiguous: behind the newest record where the bytes
@@ -350,11 +360,11 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         self.publish(reservation, 0, len)
     }
 
-    /// Publish bytes `from .. end` of `reservation`, cut to what it holds, as the record's wire
-    /// bytes, to leave once the records reserved before it have: the bytes published. The room
-    /// around them comes back. A span of no byte publishes nothing and lets the
-    /// reservation go, as [`Self::abort`] does; one of another ring publishes nothing either.
-    /// Never refused.
+    /// Publish bytes `from .. end` of `reservation` as the record's wire bytes, to leave once the
+    /// records reserved before it have: the bytes published. The room around them comes back. A
+    /// span of no byte publishes nothing and lets the reservation go, as [`Self::abort`] does, and
+    /// so does one that ends past what the reservation holds, refused whole; one of another ring
+    /// publishes nothing either.
     pub fn publish(&self, reservation: Reservation<'_>, from: usize, end: usize) -> usize {
         self.publish_marked(reservation, from, end, 0)
     }
@@ -373,7 +383,11 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         if !self.granted(&reservation) {
             return 0;
         }
-        let end = min(end, reservation.room);
+        // Cut to the reservation, the frame would reach its reader as bytes no reader can read.
+        if end > reservation.room {
+            self.with_book(|book| book.leave(reservation.index, 0, 0));
+            return 0;
+        }
         let from = min(from, end);
         let at = reservation.at;
         self.with_book(|book| {
@@ -501,17 +515,25 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// count as many as it answers it took, no more than it was handed: once they are taken whole,
     /// the record is taken and the next one is first. What a stream link writes its records by, a
     /// short write leaving the rest of one record, the ring's one tail, first. The bytes taken;
-    /// zero where the first record is not published or another reader is taking.
-    pub fn take_record_part(&self, write: impl FnOnce(&[u8]) -> usize) -> usize {
+    /// zero where the first record is not published or another reader is taking; [`RingBroken`],
+    /// the record let go unwritten, where its bytes do not lie in the ring.
+    pub fn take_record_part(
+        &self,
+        write: impl FnOnce(&[u8]) -> usize,
+    ) -> Result<usize, RingBroken> {
         let Some((index, from, to)) = self.begin_take() else {
-            return 0;
+            return Ok(0);
         };
+        if !self.holds(from, to) {
+            self.end_take(index, 0, 0);
+            return Err(RingBroken);
+        }
         // SAFETY: the record is published and the oldest: the writer reaches none of it, and it is
         // marked as taken of, which makes this the one reader until `end_take` leaves it.
         let rest: &[u8] = unsafe { self.part(from, to) };
         let taken = min(write(rest), rest.len());
         self.end_take(index, from.wrapping_add(taken), to);
-        taken
+        Ok(taken)
     }
 
     /// The first record's place and what is left of its wire bytes, this reader the one reader until
@@ -534,13 +556,26 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// go and the next is first, and the one a short write ends in keeps its rest first, as
     /// [`Self::take_record_part`] leaves it. What a stream link writes by where its stack takes
     /// several records in one call, so the records a window published leave in one write. The
-    /// bytes taken; zero where the first record is not published or another reader is taking.
+    /// bytes taken; zero where the first record is not published or another reader is taking;
+    /// [`RingBroken`], nothing taken, where a record of the run does not lie in the ring, which
+    /// [`Self::take_record_part`] then lets go as it reaches it.
     #[cfg_attr(not(wz_ring_of_batches), inline(never))]
-    pub fn take_records_part(&self, write: impl FnOnce(&[&[u8]]) -> usize) -> usize {
+    pub fn take_records_part(
+        &self,
+        write: impl FnOnce(&[&[u8]]) -> usize,
+    ) -> Result<usize, RingBroken> {
         let mut bounds = [(0usize, 0usize); RING_RECORDS];
         let count = self.with_book(|book| book.take_run(&mut bounds));
         if count == 0 {
-            return 0;
+            return Ok(0);
+        }
+        if !bounds
+            .iter()
+            .take(count)
+            .all(|&(from, to)| self.holds(from, to))
+        {
+            self.with_book(|book| book.leave_run(0));
+            return Err(RingBroken);
         }
         let none: &[u8] = &[];
         let mut parts = [none; RING_RECORDS];
@@ -554,7 +589,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         }
         let taken = min(write(parts.get(..count).unwrap_or_default()), handed);
         self.with_book(|book| book.leave_run(taken));
-        taken
+        Ok(taken)
     }
 }
 
@@ -566,7 +601,7 @@ mod tests {
     use core::cell::Cell;
     use std::vec::Vec;
 
-    use super::{Clear, Through, TxRing, RING_RECORDS};
+    use super::{Clear, RingBroken, Through, TxRing, RING_RECORDS};
 
     type Ring<'a> = TxRing<'a, Cell<bool>>;
 
@@ -583,7 +618,8 @@ mod tests {
         ring.take_record_part(|bytes| {
             seen = Some(bytes.to_vec());
             bytes.len()
-        });
+        })
+        .expect("a record in the ring");
         seen
     }
 
@@ -631,10 +667,12 @@ mod tests {
         put(&ring, b"cde");
         let mut held = ring.reserve(4).expect("room behind them");
         let mut handed: Vec<Vec<u8>> = Vec::new();
-        let taken = ring.take_records_part(|parts| {
-            handed = parts.iter().map(|part| part.to_vec()).collect();
-            3
-        });
+        let taken = ring
+            .take_records_part(|parts| {
+                handed = parts.iter().map(|part| part.to_vec()).collect();
+                3
+            })
+            .expect("records in the ring");
         assert_eq!(
             handed,
             [b"ab".to_vec(), b"cde".to_vec()],
@@ -643,10 +681,12 @@ mod tests {
         assert_eq!(taken, 3, "the first whole and one byte of the second");
         ring.bytes_mut(&mut held)[..2].copy_from_slice(b"fg");
         assert_eq!(ring.commit(held, 2), 2);
-        let taken = ring.take_records_part(|parts| {
-            handed = parts.iter().map(|part| part.to_vec()).collect();
-            parts.iter().map(|part| part.len()).sum()
-        });
+        let taken = ring
+            .take_records_part(|parts| {
+                handed = parts.iter().map(|part| part.to_vec()).collect();
+                parts.iter().map(|part| part.len()).sum()
+            })
+            .expect("records in the ring");
         assert_eq!(
             handed,
             [b"de".to_vec(), b"fg".to_vec()],
@@ -656,7 +696,7 @@ mod tests {
         assert!(ring.is_empty(), "every record taken whole is let go");
         assert_eq!(
             ring.take_records_part(|_| unreachable!("nothing is published")),
-            0
+            Ok(0)
         );
     }
 
@@ -674,10 +714,12 @@ mod tests {
         ring.bytes_mut(&mut last).copy_from_slice(b"yz");
         assert_eq!(ring.commit(last, 2), 2);
         let mut handed: Vec<Vec<u8>> = Vec::new();
-        let taken = ring.take_records_part(|parts| {
-            handed = parts.iter().map(|part| part.to_vec()).collect();
-            parts.iter().map(|part| part.len()).sum()
-        });
+        let taken = ring
+            .take_records_part(|parts| {
+                handed = parts.iter().map(|part| part.to_vec()).collect();
+                parts.iter().map(|part| part.len()).sum()
+            })
+            .expect("records in the ring");
         assert_eq!(handed, [b"ab".to_vec(), b"yz".to_vec()]);
         assert_eq!(taken, 4);
         assert!(ring.is_empty());
@@ -693,6 +735,48 @@ mod tests {
         ring.bytes_mut(&mut reserved)[..3].copy_from_slice(b"abc");
         assert_eq!(ring.commit(reserved, 3), 3, "published as written");
         assert_eq!(next_record(&ring).as_deref(), Some(&b"abc"[..]));
+        assert!(ring.is_empty());
+    }
+
+    /// A commit that ends past what its reservation holds publishes nothing and lets the
+    /// reservation go: cut, its frame would reach the reader as bytes no reader can read. Turned
+    /// red by a commit cut to the reservation.
+    #[test]
+    fn a_commit_past_its_reservation_is_refused_whole() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        let reserved = ring.reserve(4).expect("room");
+        assert_eq!(ring.commit(reserved, 5), 0, "refused, not cut to 4");
+        assert_eq!(ring.first_mark(), None, "nothing published");
+        assert!(ring.is_empty(), "the reservation let go");
+        let held = ring.reserve(4).expect("room");
+        assert_eq!(
+            ring.commit(held, 4),
+            4,
+            "CONTROL: a commit of its whole room"
+        );
+    }
+
+    /// A published record whose bytes do not lie in the ring is answered broken to the reader,
+    /// whether it takes the first record or the run, and let go unwritten, the next record first
+    /// after it; no write is handed it. Turned red by a take that hands such a record as no byte,
+    /// which a wire takes whole by taking nothing.
+    #[test]
+    fn a_record_past_the_ring_is_answered_broken_and_let_go() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        let broken = ring.reserve(4).expect("room").index();
+        put(&ring, b"next");
+        ring.with_book(|book| book.hand_back(broken, 0, 17, 0));
+        assert_eq!(
+            ring.take_records_part(|_| unreachable!("no write of a broken run")),
+            Err(RingBroken)
+        );
+        assert_eq!(
+            ring.take_record_part(|_| unreachable!("no write of a broken record")),
+            Err(RingBroken)
+        );
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"next"[..]));
         assert!(ring.is_empty());
     }
 
@@ -899,6 +983,7 @@ mod tests {
                 wire.extend_from_slice(&rest[..n]);
                 n
             })
+            .expect("a record in the ring")
         };
         assert_eq!(write(4), 4);
         assert_eq!(write(0), 0, "a wire that takes nothing moves nothing");
@@ -919,16 +1004,16 @@ mod tests {
         put(&ring, b"ab");
         let behind = ring.reserve(2).expect("room behind it").index();
         let taken = ring.take_record_part(|rest| {
-            assert_eq!(ring.take_record_part(<[u8]>::len), 0, "another reader");
-            assert_eq!(ring.take_records_part(|_| 1), 0, "nor of the run");
+            assert_eq!(ring.take_record_part(<[u8]>::len), Ok(0), "another reader");
+            assert_eq!(ring.take_records_part(|_| 1), Ok(0), "nor of the run");
             assert_eq!(ring.first_mark(), Some(0), "owed still");
             // SAFETY: the reservation is handed back once, by its place, and not used again.
             let through = unsafe { ring.hand_through(behind, 0, |_, _| Some((0, 2)), |_| 2) };
             assert_eq!(through.and_then(|through| through.taken), None, "in turn");
             rest.len()
         });
-        assert_eq!(taken, 2);
-        assert_eq!(ring.take_record_part(<[u8]>::len), 2, "the next");
+        assert_eq!(taken, Ok(2));
+        assert_eq!(ring.take_record_part(<[u8]>::len), Ok(2), "the next");
         assert!(ring.is_empty());
     }
 
@@ -940,7 +1025,7 @@ mod tests {
         let ring = Ring::over(&mut bytes);
         put(&ring, b"abcdefgh");
         assert!(!ring.has_room(1));
-        assert_eq!(ring.take_record_part(|_| 4), 4);
+        assert_eq!(ring.take_record_part(|_| 4), Ok(4));
         assert!(ring.has_room(4) && !ring.has_room(5));
         put(&ring, b"ijkl");
         assert_eq!(next_record(&ring).as_deref(), Some(&b"efgh"[..]));
@@ -954,7 +1039,7 @@ mod tests {
         let mut bytes = [0u8; 16];
         let ring = Ring::over(&mut bytes);
         put(&ring, b"held");
-        assert_eq!(ring.take_record_part(|_| 0), 0);
+        assert_eq!(ring.take_record_part(|_| 0), Ok(0));
         assert_eq!(next_record(&ring).as_deref(), Some(&b"held"[..]));
     }
 
@@ -1247,7 +1332,8 @@ mod tests {
                     let n = rest.len().min(3);
                     wire.extend_from_slice(&rest[..n]);
                     n
-                });
+                })
+                .expect("a record in the ring");
                 while wire.len() >= 4 {
                     let word: [u8; 4] = wire[..4].try_into().expect("four bytes");
                     assert_eq!(u32::from_le_bytes(word), next);

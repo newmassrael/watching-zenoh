@@ -369,10 +369,10 @@ Landed in the session core: a get's legs are a column of its row (`get_legs::Owe
 behind `LegColumn`, `PendingGetRow::owed`): a bit per face-table place, the session's own queryables
 one place more, and for each group asked its own count of member Finals, kept by the group's place.
 The tables answer by place alone (`owe_leg`, `answer_leg`, `unsent_leg`, `lose_face_legs`,
-`forget_face_legs`); a snapshot is asked under `snapshot_interest_of(handle)` (the snapshots' bit, the
-generation's low bits, the slot, bit split const-asserted from `PENDING_GET_ROWS`) and read back by
-`snapshot_get`, a stale answer dropped. The Interest counter
-hands out no id from `SNAPSHOT_INTERESTS` up. The coop engine still sets `GetLegs = OwedLegs<0, 0>`
+`forget_face_legs`); a snapshot is asked under the Interest id its row holds (`snapshot_interest`), an
+id of the session's one count of entities, which its other Interests take theirs from, and read back
+by `snapshot_get`; ids are never handed out twice, so a late answer names no later snapshot. The
+coop engine still sets `GetLegs = OwedLegs<0, 0>`
 and keeps the relation chained by face (`get_legs::Legs`); the switch below moves it onto the column
 and deletes the relation in the same commit, on the region form R1 lays out.
 
@@ -385,7 +385,7 @@ The switch, in this order, one commit:
 2. The hold (`CoopEngine::hold_leg`, engine.rs): `gets.has_room` goes (the tables' room is
    `has_room_for_get`); `add_legs` and `gets.hold` become one `owe_leg(get, at, LegOwes::Final |
    Members(finals), last)`. `LegEntry::finals` becomes a `LegOwes`; `LegRid::Taken` of a snapshot
-   becomes `snapshot_interest_of(get)` at the write, so the snapshot's `lend_through(..)
+   becomes the snapshot's Interest id at the write, so the snapshot's `lend_through(..)
    alloc_next_interest_id` in `get_on` goes; the own leg keeps `LegRid::Taken(rid)` of
    `local_requests`.
 3. An unsent leg (`forget_unsent_leg`, engine.rs): `tables.unsent_leg(get, at)`, at the link's and both
