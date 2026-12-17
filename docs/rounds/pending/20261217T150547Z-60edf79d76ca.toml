@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement declarations D2, step 1, on top of the T1 step it rides on.
+'''
+changes = '''
+- Takes the T1 step (OL-8d) by merge; the decl-D2a register row names the measured images, ship among them.
+'''
+verification = '''
+- static gates rc0; measured nostd +1712 pdef +1856 api +1904 ship +1484 recorded in the row.
+- Kind: structural replacement D2, step 1.
+'''
+carry = '''
+- next D2 steps.
+'''
