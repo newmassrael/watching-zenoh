@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement L3-1 step b3: each door hands the tables their own row order (DeclareOrder and RowAsk) and the engine's RowOrder goes.
+'''
+changes = '''
+- Doors make DeclareOrder by Session::order_of and the tables' RowAsk; an entity's ask sits in the door's place and a refused one is let go outside the lock; the write filter's RowAsk carries routed and named; declare_row takes (DeclareOrder, links, RowAsk).
+- Deleted old bodies: the engine's RowOrder with built, table, entity and wire, and declare_row's RowOrder to RowAsk arm.
+'''
+verification = '''
+- clippy capi-coop default and group,open-plan,liveliness,router, and session-core rc0; session_tables 246, held_keys 28, link-sets key order 1, aggregation publishers 2 passed; static gates, size_register and three wz-verify gates rc0.
+- Kind: structural replacement L3-1, step b3.
+'''
+carry = '''
+- declare_row: router hosting, liveliness history, aggregate and matching answered by the tables' Made.
+'''
