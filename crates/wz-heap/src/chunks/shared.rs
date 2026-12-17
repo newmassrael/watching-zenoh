@@ -581,7 +581,7 @@ mod tests {
         let mut span = Span::zeroed(64);
         // SAFETY: as `laid`'s, one byte off the record's alignment.
         let off = unsafe {
-            SharedChunks::lay(
+            Native::lay(
                 NonNull::new_unchecked(span.base().as_ptr().add(4)),
                 8,
                 2,
