@@ -6040,6 +6040,24 @@
       "carry_forward_bullets": [
         "clippy wz-capi-coop waits on the R1a lint red, owned by link-slots."
       ]
+    },
+    "Round 6089": {
+      "decision_summary": "Repay two main reds: the DTLS socket names its carried flag as a type, and an engine made in place elides its lifetime.",
+      "changes_bullets": [
+        "wz-tls-mbedtls DtlsSocket and DtlsPort carry type Carried = S::Carried; the test Mem socket carries erased_socket::Present (WW-L made CARRIED an associated type; datagram.rs sits behind dtls).",
+        "wz-session-core new_session_engine_in elides its one lifetime (R1a left it named)."
+      ],
+      "verification_bullets": [
+        "bx check -p wz-capi-pico --features link-dtls rc0; wz-tls-mbedtls dtls,fragment-pacing,host-lock,vendored datagram::tests:: ran 8 passed.",
+        "clippy wz-capi-coop and wz-tls-mbedtls -D warnings rc0; static gates and deterministic_test_layer rc0.",
+        "Kind: defect fix; images that leave DTLS off do not move."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
