@@ -8586,6 +8586,23 @@
       "carry_forward_bullets": [
         "The DLL figures of DW-B, DW-N, LO and OL-8d1 filed late."
       ]
+    },
+    "Round 6238": {
+      "decision_summary": "Defect fix: the link_interest tests ask as an outside node does again, and replay's declared_value builds where interest answers read it.",
+      "changes_bullets": [
+        "The stand-in client's Ask sends the Interest as asked, not through the session's own carry rule.",
+        "replay::declared_value is no longer cut out of interest-answer builds without group."
+      ],
+      "verification_bullets": [
+        "clippy rc0 in four forms; link_interest and declare_on_interest 9 passed, the group form 23 passed; static gates rc0.",
+        "Kind: defect fix, image bytes 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
