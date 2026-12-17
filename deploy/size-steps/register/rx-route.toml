@@ -1,0 +1,9 @@
+title = "a peer's sample handed by its key's route, not the walk of every row"
+design = "docs/size/readings/rx-sample-cpu-2026-12-11.md"
+section = "6"
+status = "withdrawn"
+reason = "a route is a second hand beside the walk, which every image keeps: it saved about 67 Ir a received message and grew every image in both designs tried (section 6, closed 2026-12-12)"
+families = ["inbound"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "rxcpu"
+measured = ["pico-client-coop-nostd=+1901", "pico-api-coop-nostd=+2134"]

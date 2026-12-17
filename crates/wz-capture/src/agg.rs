@@ -2501,9 +2501,9 @@ pub(crate) fn payload_content(message: &NetworkMessage) -> Content<'_> {
                     _ => Content::Unavailable,
                 }
             }
-            RequestOwnedVariant::CodecZenohMsgDel(_) | RequestOwnedVariant::Default { .. } => {
-                Content::Unavailable
-            }
+            RequestOwnedVariant::CodecZenohMsgDel(_)
+            | RequestOwnedVariant::Default { .. }
+            | RequestOwnedVariant::Crossed(_) => Content::Unavailable,
         },
         NetworkMessage::Response(r) => match &r.body {
             ResponseOwnedVariant::CodecZenohReply(reply)
@@ -2723,6 +2723,9 @@ fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
                 // were a query — so its chain is not read for a query body
                 // either. It keeps the honest zero it always had.
                 RequestOwnedVariant::Default { .. } => (RecordKind::Query, None),
+                // A body a build reads past by its framing is one of a tag the codec reads as a
+                // Query's, and nothing of it is read to measure.
+                RequestOwnedVariant::Crossed(_) => (RecordKind::Query, None),
             };
             Some(ReadRecord {
                 keyexpr: &r.keyexpr.body,

@@ -66,7 +66,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         // codec, which a group with no reassembly bound does not meet, is lost with the message.
         let (outcome, open) = self
             .with_place(|place, wire| {
-                let placed = PlaceMessage::of(&message.outbound);
+                let placed = PlaceMessage::of(&message.outbound, &self.params.tx_queue);
                 let ride = PlaceRide {
                     in_window: place.windowed()
                         || (coalesce && cfg!(feature = "group-tx-coalesce")),
@@ -1037,7 +1037,7 @@ mod tests {
             let wire = wire(8);
             let placed = joined(&wire, &SessionLimits::defaults());
             let stage = &placed.core;
-            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.reply_err_key())
+            MulticastReplySink::new(Lent(stage), stage.declare_form(), stage.err_form())
                 .send_reply_parts(parts);
             let seen = wire.borrow().seen.clone();
             (seen, stage.counts().unwritable_replies(), stage.dropped())
@@ -1417,9 +1417,11 @@ mod tests {
 
     /// A group's counts keep the width of what they count, a `u32` for each conduit's drops, the
     /// replies dropped and the replies their codec refused, the datagrams the stack lost and the
-    /// messages those held, of every kind and of data, and flags for its JOIN and its kept datagram,
-    /// so the counts take the room they took before they were read by holders that send nothing.
-    /// Turned red by counts held in 64-bit words (`GroupTxCounts`, `SessionRuntime::Count`).
+    /// messages those held, of every kind and of data, flags for its JOIN and its kept datagram,
+    /// and with `fragment-pacing` the microseconds its paced fragment is due at, a `u64`, so the
+    /// counts take the room they took before they were read by holders that send nothing, padded
+    /// to the widest of them. Turned red by counts held in 64-bit words (`GroupTxCounts`,
+    /// `SessionRuntime::Count`).
     #[test]
     fn a_groups_counts_keep_the_width_of_what_they_count() {
         let counts = crate::group_drive::GroupTxCounts::<Rt>::default();
@@ -1429,9 +1431,12 @@ mod tests {
             + usize::from(cfg!(feature = "link-loss-detail"));
         let flags = 1;
         let kept = Priority::NUM + replies + lost + flags;
+        let due = usize::from(cfg!(feature = "fragment-pacing")) * core::mem::size_of::<u64>();
+        let room = (kept * core::mem::size_of::<u32>() + due)
+            .next_multiple_of(core::mem::align_of_val(&counts));
         assert!(
-            core::mem::size_of_val(&counts) <= kept * core::mem::size_of::<u32>(),
-            "a u32 for each count and one for the flags, {} bytes of {kept} words",
+            core::mem::size_of_val(&counts) <= room,
+            "a u32 for each count, one for the flags and the due's u64, {} bytes of {room}",
             core::mem::size_of_val(&counts)
         );
         counts.count_drop(Priority::DEFAULT);

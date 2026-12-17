@@ -1,0 +1,10 @@
+title = "one raw lock and one session monitor: the steps its design's state still leaves"
+design = "docs/design/d6-one-lock.md"
+section = "13"
+status = "withdrawn"
+reason = "every side lock has a reader outside the session's lock, read one by one on 2026-12-13"
+families = ["platform", "tasks", "admin"]
+cases = ["*"]
+owner = "sized-1210"
+estimate = [200, 800]
+after = ["irb-R1"]

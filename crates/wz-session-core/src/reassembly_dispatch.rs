@@ -324,7 +324,8 @@ pub struct ReassemblyConfig {
     /// ([`crate::extfragment`]: `0x2 First` / `0x3 Drop`). zenoh gates the
     /// identical block on the NEGOTIATED protocol patch level
     /// (`patch.has_fragmentation_markers()`,
-    /// `io/zenoh-transport/src/unicast/universal/rx.rs:155`), so this is
+    /// `io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `if self.config.patch.has_fragmentation_markers() {`), so this is
     /// not a deploy preference — it is a per-session wire fact, resolved
     /// from the peer's Init ([`crate::extpatch::negotiate_patch`]) and
     /// pushed in with
@@ -353,6 +354,9 @@ pub struct ReassemblyConfig {
     /// per-peer quota admitted the start: quota refusal takes precedence over
     /// pool pressure (§5.M quota-first).
     pub pool_overflow: PoolOverflow,
+    /// What a `0x2 First` whose SN does not follow the open chain's last does
+    /// ([`FirstAfterGap`]), where the markers are honoured.
+    pub first_after_gap: FirstAfterGap,
     /// Whether a chain of the reliable channel is left open past
     /// [`Self::reassembly_timeout_ms`]: a participant's reliable chain ends at its
     /// last fragment, a gap in its sequence, its sender's stop fragment or its
@@ -374,7 +378,10 @@ impl ReassemblyConfig {
     /// and the dispatcher is built before it (see
     /// [`Self::with_fragmentation_markers`] /
     /// [`ReassemblyDispatcher::set_fragmentation_markers`]). A full pool
-    /// refuses a new chain ([`PoolOverflow::Reject`]).
+    /// refuses a new chain ([`PoolOverflow::Reject`]), and a First after a
+    /// gap restarts the chain ([`FirstAfterGap::Restart`]), the order the
+    /// markers are read in where no session policy names one: a passive
+    /// reader's, which follows whichever sender it watches.
     pub const fn new(per_peer_quota: u16, reassembly_timeout_ms: u64) -> Self {
         Self {
             per_peer_quota,
@@ -382,8 +389,15 @@ impl ReassemblyConfig {
             fragmentation_markers: false,
             max_message_bytes: usize::MAX,
             pool_overflow: PoolOverflow::Reject,
+            first_after_gap: FirstAfterGap::Restart,
             untimed_reliable: false,
         }
+    }
+
+    /// Builder form of [`Self::first_after_gap`].
+    pub const fn with_first_after_gap(mut self, policy: FirstAfterGap) -> Self {
+        self.first_after_gap = policy;
+        self
     }
 
     /// Builder form of [`Self::untimed_reliable`].
@@ -442,7 +456,8 @@ pub enum AbortReason {
     /// SAYING SO on the wire. A passive reader needs the two apart —
     /// the first is a lossy link, the second is a healthy sender whose TX
     /// pipeline could not obtain a batch mid-fragmentation
-    /// (`io/zenoh-transport/src/common/pipeline.rs:400-404`).
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `fragment.ext_drop = Some(fragment::ext::Drop::new());`).
     SenderDropped,
     /// R311y578 — a fragment carrying the `0x2 First` marker arrived while
     /// a chain was already open on the same `(peer, reliable, priority)`
@@ -489,7 +504,8 @@ pub enum RefuseReason {
     /// First` marker, on a session whose negotiated patch level demands
     /// one ([`ReassemblyConfig::fragmentation_markers`]). zenoh drops it
     /// with "First fragment received without start marker"
-    /// (`unicast/universal/rx.rs:158-163`).
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `"Transport: {}. First fragment received without start marker.",`).
     ///
     /// This is the rule that separates a PARTICIPANT from an OBSERVER. A
     /// participant that joined at session start sees every chain from its
@@ -536,6 +552,33 @@ impl PoolOverflow {
             ReassemblyPoolOverflow::Reject => Self::Reject,
             ReassemblyPoolOverflow::DiagnosticEvent => Self::DiagnosticEvent,
             ReassemblyPoolOverflow::OldestWins => Self::OldestWins,
+        }
+    }
+}
+
+/// What a fragment that carries the `0x2 First` marker does to the chain open on its key when its
+/// SN does not follow that chain's last: the `fragment-first-after-gap` policy. Read only where
+/// the markers are honoured ([`ReassemblyConfig::fragmentation_markers`]); a First that follows
+/// the chain's last fragment restarts the chain under either value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstAfterGap {
+    /// End the open chain and drop the fragment with it, as zenoh-pico judges a fragment's SN
+    /// before its markers (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `_Z_INFO("Defragmentation buffer dropped because non-consecutive fragments received");`).
+    Drop,
+    /// End the open chain and start one with the fragment, as zenoh reads the markers first
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`).
+    Restart,
+}
+
+impl FirstAfterGap {
+    /// The value a session's `fragment-first-after-gap` policy
+    /// ([`crate::policy::SessionPolicy::fragment_first_after_gap`]) names.
+    pub const fn of_policy(policy: crate::policy::FragmentFirstAfterGap) -> Self {
+        use crate::policy::FragmentFirstAfterGap;
+        match policy {
+            FragmentFirstAfterGap::Drop => Self::Drop,
+            FragmentFirstAfterGap::Restart => Self::Restart,
         }
     }
 }
@@ -663,9 +706,11 @@ pub struct Fragment<'a> {
     ///
     /// Read ONLY when [`ReassemblyConfig::fragmentation_markers`] is on —
     /// the negotiated patch level decides whether the peer emits them at
-    /// all. [`crate::extfragment::FragmentMarkers::NONE`] is the
-    /// marker-less descriptor a patch-0 peer, a multicast join, or a
-    /// hand-built test fragment carries.
+    /// all, on a unicast link and in a group alike
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `if peer.patch.has_fragmentation_markers() {`).
+    /// [`crate::extfragment::FragmentMarkers::NONE`] is the marker-less
+    /// descriptor a patch-0 peer or a hand-built test fragment carries.
     pub markers: crate::extfragment::FragmentMarkers,
 }
 
@@ -1522,7 +1567,7 @@ where
     ) -> Judged {
         let mut census = census;
         if self.config.fragmentation_markers {
-            census = match self.apply_chain_boundary_markers(&frag, census) {
+            census = match self.apply_chain_boundary_markers(&frag, census, ring) {
                 Ok(census) => census,
                 Err(judged) => return judged,
             };
@@ -1622,7 +1667,8 @@ where
     /// and the eviction frees its slot whichever way the machine answers.
     ///
     /// The order is zenoh's, and the order is load-bearing
-    /// (`io/zenoh-transport/src/unicast/universal/rx.rs:155-170`):
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `if self.config.patch.has_fragmentation_markers() {`):
     ///
     /// ```text
     /// if ext_first.is_some()      { defrag.clear(); }
@@ -1638,6 +1684,7 @@ where
         &mut self,
         frag: &Fragment<'_>,
         census: SlotCensus,
+        ring: SnRing,
     ) -> Result<SlotCensus, Judged> {
         if frag.markers.first {
             // A restart supersedes whatever is staged on this key: the open
@@ -1646,6 +1693,13 @@ where
             let Some(idx) = census.active() else {
                 return Ok(census);
             };
+            // Under `FirstAfterGap::Drop` the SN is judged before the marker, so a First that
+            // does not follow the chain's last is left to the judge of a continuation, which ends
+            // the chain for the gap and the fragment with it.
+            if self.config.first_after_gap == FirstAfterGap::Drop && !self.follows(idx, frag, ring)
+            {
+                return Ok(census);
+            }
             self.evict_duplicate_first(idx);
             return Ok(census.ended());
         }
@@ -1660,6 +1714,14 @@ where
             return Err(Self::abort_peer_drop(idx));
         }
         Ok(census)
+    }
+
+    /// Whether `frag` follows the last fragment of the chain open in `idx` on `ring`.
+    fn follows(&self, idx: usize, frag: &Fragment<'_>, ring: SnRing) -> bool {
+        self.slots
+            .get(idx)
+            .and_then(|slot| slot.open.as_ref())
+            .is_some_and(|open| ring.admits(open.last_sn, frag.sn).is_ok())
     }
 
     /// R311y578 — the SINGLE producer of the slot FSM's `fragment.drop`
@@ -4433,7 +4495,8 @@ mod duty_tests {
 
 // ── R311y578 — the Fragment chain-boundary markers (`0x2 First` /
 //    `0x3 Drop`), the rules zenoh gates on the negotiated patch level
-//    (`unicast/universal/rx.rs:155-170`). Before this round the Router
+//    (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+//    `if self.config.patch.has_fragmentation_markers() {`). Before this round the Router
 //    read neither marker: the statechart had declared a `fragment.drop`
 //    -> Aborted transition since R311im with NO producer anywhere in the
 //    tree, and a fragment that started a chain without the `First` marker
@@ -4793,6 +4856,81 @@ mod chain_boundary_marker_tests {
             None,
             "the next ingest speaks only of itself"
         );
+    }
+
+    /// A First whose SN does not follow the open chain's last, under each
+    /// `fragment-first-after-gap` value. `drop` ends the chain as a gap does
+    /// and the First with it, so the fragment after that First, which no chain
+    /// takes, is refused and its message is lost; `restart` supersedes the chain
+    /// and begins one with the First, which completes its message. Under both
+    /// the next message's First begins the next chain. CONTROL: a First that
+    /// follows the chain's last restarts under both. Turned red by a First
+    /// judged by its marker before its SN under `drop`
+    /// (`apply_chain_boundary_markers`), or by its SN under `restart`.
+    #[test]
+    fn a_first_after_a_gap_is_dropped_or_restarts_as_the_policy_says() {
+        use crate::reassembly_dispatch::FirstAfterGap;
+        for policy in [FirstAfterGap::Drop, FirstAfterGap::Restart] {
+            let mut d: ReassemblyDispatcher<4, 256> = ReassemblyDispatcher::new(
+                ReassemblyConfig::new(2, 5_000)
+                    .with_fragmentation_markers(true)
+                    .with_first_after_gap(policy),
+            );
+            assert_eq!(
+                d.ingest(marked(1, 1, b"AAA", FIRST), MASK, 0, |_| {}),
+                IngestOutcome::Begun
+            );
+            assert_eq!(
+                d.ingest(marked(2, 1, b"BBB", FIRST), MASK, 0, |_| {}),
+                IngestOutcome::Begun,
+                "CONTROL {policy:?}: a First that follows the chain's last restarts it"
+            );
+            assert_eq!(
+                d.displaced_by_last_ingest(),
+                Some(DisplacedChain::Superseded),
+                "CONTROL {policy:?}"
+            );
+            // The fragment numbered 3 is lost: the First numbered 4 does not follow 2.
+            let mut got: Option<Vec<u8>> = None;
+            let first = d.ingest(marked(4, 1, b"CCC", FIRST), MASK, 0, |_| {});
+            let last = d.ingest(marked(5, 0, b"DDD", NONE), MASK, 0, |m| {
+                got = Some(m.to_vec());
+            });
+            match policy {
+                FirstAfterGap::Drop => {
+                    assert_eq!(
+                        first,
+                        IngestOutcome::Aborted(AbortReason::OutOfOrder),
+                        "drop: the First ends the chain as a gap does"
+                    );
+                    assert_eq!(
+                        last,
+                        IngestOutcome::Refused(RefuseReason::MissingStartMarker),
+                        "drop: no chain takes the fragment after the dropped First"
+                    );
+                    assert_eq!(got, None, "drop: the message the First started is lost");
+                }
+                FirstAfterGap::Restart => {
+                    assert_eq!(first, IngestOutcome::Begun, "restart: the First begins");
+                    assert_eq!(last, IngestOutcome::Reassembled);
+                    assert_eq!(got.as_deref(), Some(&b"CCCDDD"[..]));
+                }
+            }
+            let mut next: Option<Vec<u8>> = None;
+            assert_eq!(
+                d.ingest(marked(6, 1, b"EEE", FIRST), MASK, 0, |_| {}),
+                IngestOutcome::Begun,
+                "{policy:?}: the next message's First begins a chain"
+            );
+            assert_eq!(
+                d.ingest(marked(7, 0, b"FFF", NONE), MASK, 0, |m| {
+                    next = Some(m.to_vec());
+                }),
+                IngestOutcome::Reassembled
+            );
+            assert_eq!(next.as_deref(), Some(&b"EEEFFF"[..]), "{policy:?}");
+            assert_eq!(d.active_chains(), 0, "{policy:?}");
+        }
     }
 
     /// The same two fragments with the rules disarmed continue one chain, and

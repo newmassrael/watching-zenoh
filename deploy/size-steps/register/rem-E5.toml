@@ -1,0 +1,9 @@
+title = "a body both looks inlined made once, an address's room zeroed by one body"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e5-1211"
+families = ["read-turn", "open-close", "links"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [150, 250]

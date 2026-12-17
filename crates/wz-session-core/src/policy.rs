@@ -47,6 +47,27 @@ mod generated;
 
 pub use generated::*;
 
+/// How a session writes an Err, read off its policy where its writer is made: the key the Err
+/// names (`reply-err-key`) and the QoS it goes at (`reply-err-qos`). A build of one value of
+/// each holds no byte of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ErrForm {
+    /// The key an Err names.
+    pub key: ReplyErrKey,
+    /// The QoS an Err goes at.
+    pub qos: ReplyErrQos,
+}
+
+impl ErrForm {
+    /// The form `policy` states.
+    pub const fn of(policy: &SessionPolicy) -> Self {
+        Self {
+            key: policy.reply_err_key(),
+            qos: policy.reply_err_qos(),
+        }
+    }
+}
+
 impl SnResolution {
     /// The two-bit code the width has in an InitSyn and a Join (`seq_num_res`): zenoh's
     /// `Resolution` for a frame's sequence number, and zenoh-pico's `Z_SN_RESOLUTION`, which it
@@ -159,6 +180,40 @@ impl LeaseExpiry {
             judged_ms += lease_ms;
         }
         Self::of_the_build(heard_ms + 1 + lease_ms, judged_ms + lease_ms)
+    }
+}
+
+impl Droppable {
+    /// Whether a message sent `reliable` under `congestion` may be dropped for want of room.
+    /// zenoh reads its reliability too, so a best-effort message is dropped whatever its
+    /// congestion control (`commons/zenoh-protocol/src/network/mod.rs` @
+    /// `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`); zenoh-pico
+    /// reads the congestion control alone, a blocking message waiting for the transmit lock
+    /// whatever its reliability (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
+    pub const fn drops(self, reliable: bool, congestion: crate::qos::CongestionControl) -> bool {
+        let by_congestion = matches!(congestion, crate::qos::CongestionControl::Drop);
+        match self {
+            Self::CongestionControl => by_congestion,
+            Self::BestEffortOrDrop => !reliable || by_congestion,
+        }
+    }
+}
+
+impl InitialPushRemote {
+    /// Whether a session of role `mode` pushes what it declares to a remote it meets and ends the
+    /// push with the `DeclareFinal` of the initial interest, where `peer_hat` says whether the two
+    /// meet as the peer hat's two north-bound peers (`crate::extbound::sends_initial_interest_final`),
+    /// `None` while the remote's role has not arrived. zenoh-pico's peer pushes to every peer link
+    /// it adds without reading the remote's role (`vendor/zenoh-pico/src/transport/manager.c` @
+    /// `(void)_z_interest_push_declarations_to_peer(`), a router and a client too, and its client
+    /// adds none; zenoh's peer pushes to the north-bound peer alone
+    /// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`).
+    pub const fn pushes_to(self, mode: crate::WhatAmI, peer_hat: Option<bool>) -> bool {
+        match self {
+            Self::AnyRole => matches!(mode, crate::WhatAmI::Peer) && peer_hat.is_some(),
+            Self::NorthBoundPeer => matches!(peer_hat, Some(true)),
+        }
     }
 }
 
@@ -525,16 +580,15 @@ mod tests {
     #[test]
     fn selecting_one_policy_leaves_the_others_at_their_build_default() {
         let mut policy = SessionPolicy::defaults();
-        let other = if LinkTieOrder::DEFAULT == LinkTieOrder::ZidNumber {
-            LinkTieOrder::ZidBytes
-        } else {
-            LinkTieOrder::ZidNumber
+        let other = match CrossingLinks::DEFAULT {
+            CrossingLinks::TieByZid => CrossingLinks::KeepEach,
+            CrossingLinks::KeepEach => CrossingLinks::TieByZid,
         };
-        if policy.select_link_tie_order(other).is_err() || LinkTieOrder::DOMAIN.is_singleton() {
-            // The build allows one order: there is no other to select.
+        if policy.select_crossing_links(other).is_err() || CrossingLinks::DOMAIN.is_singleton() {
+            // The build allows one value: there is no other to select.
             return;
         }
-        assert_eq!(policy.link_tie_order(), other);
+        assert_eq!(policy.crossing_links(), other);
         assert_ne!(policy, SessionPolicy::defaults());
         assert_eq!(policy.sn_resolution(), SnResolution::DEFAULT);
         assert_eq!(policy.multicast_loopback(), MulticastLoopback::DEFAULT);
@@ -722,27 +776,109 @@ mod tests {
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"
         );
+        carried!(CongestionControlCheck, "carries-congestion-control-check");
         carried!(EntityLinkRestriction, "carries-switch-doors");
-        // A choice whose first value, `keep-held`, runs none of its capability's code.
-        let carried = cfg!(feature = "carries-link-takeover");
-        assert_eq!(
-            LinkTakeover::DOMAIN.contains(LinkTakeover::RetireHeld),
-            carried && LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::RetireHeld),
-            "carries-link-takeover: retire-held is admitted exactly where the build carries it"
-        );
-        assert_eq!(
-            LinkTakeover::DOMAIN.contains(LinkTakeover::KeepHeld),
-            !carried || LinkTakeover::STATED_DOMAIN.contains(LinkTakeover::KeepHeld),
-            "carries-link-takeover: keep-held is the whole domain where the build does not carry it"
-        );
-        assert_eq!(
-            POLICIES
-                .iter()
-                .any(|entry| entry.id() == <LinkTakeover as PolicyValue>::POLICY),
-            carried,
-            "carries-link-takeover: a reader that names the policy by its id finds it exactly \
-             where the build carries it"
-        );
+        // A choice whose first value runs none of its capability's code.
+        macro_rules! carried_choice {
+            ($policy:ident, $feature:literal, $first:ident, $carried:ident) => {{
+                let carried = cfg!(feature = $feature);
+                let id = <$policy as PolicyValue>::POLICY;
+                assert_eq!(
+                    $policy::DOMAIN.contains($policy::$carried),
+                    carried && $policy::STATED_DOMAIN.contains($policy::$carried),
+                    "{}: the value {} carries is admitted exactly where the build carries it",
+                    id,
+                    $feature
+                );
+                assert_eq!(
+                    $policy::DOMAIN.contains($policy::$first),
+                    !carried || $policy::STATED_DOMAIN.contains($policy::$first),
+                    "{}: the first value is the whole domain where the build does not carry {}",
+                    id,
+                    $feature
+                );
+                assert_eq!(
+                    POLICIES.iter().any(|entry| entry.id() == id),
+                    carried,
+                    "{}: a reader that names the policy by its id finds it exactly where the \
+                     build carries {}",
+                    id,
+                    $feature
+                );
+            }};
+        }
+        carried_choice!(LinkTakeover, "carries-link-takeover", KeepHeld, Package);
+        macro_rules! zenoh_rule {
+            ($policy:ident, $first:ident, $carried:ident) => {
+                carried_choice!($policy, "carries-zenoh-session-rules", $first, $carried)
+            };
+        }
+        zenoh_rule!(JoinSnResolution, Own, Default);
+        zenoh_rule!(OpenInitialSn, Zero, ZidHash);
+        zenoh_rule!(LinkLease, DiallerAdopts, Peers);
+        zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
+        zenoh_rule!(FragmentFirstAfterGap, Drop, Restart);
+        zenoh_rule!(StaleSnChain, End, Keep);
+        zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
+        zenoh_rule!(ReplyErrQos, DataBlock, Query);
+        zenoh_rule!(InitialPushRemote, AnyRole, NorthBoundPeer);
+    }
+
+    /// Under `congestion-control` only a message whose congestion control is `Drop` may be
+    /// dropped, whatever its reliability; under `best-effort-or-drop` a best-effort one may be too.
+    /// A reliable message that blocks is dropped under neither. Turned red by a `Droppable::drops`
+    /// that reads the reliability under `congestion-control`, or ignores it under the other.
+    #[test]
+    fn a_message_may_be_dropped_as_the_droppable_policy_reads_it() {
+        use crate::qos::CongestionControl::{Block, BlockFirst, Drop};
+        for (reliable, congestion, by_congestion, by_either) in [
+            (false, Block, false, true),
+            (false, BlockFirst, false, true),
+            (false, Drop, true, true),
+            (true, Block, false, false),
+            (true, BlockFirst, false, false),
+            (true, Drop, true, true),
+        ] {
+            assert_eq!(
+                Droppable::CongestionControl.drops(reliable, congestion),
+                by_congestion,
+                "congestion-control, reliable {reliable}, {congestion:?}"
+            );
+            assert_eq!(
+                Droppable::BestEffortOrDrop.drops(reliable, congestion),
+                by_either,
+                "best-effort-or-drop, reliable {reliable}, {congestion:?}"
+            );
+        }
+    }
+
+    /// Under `any-role` a peer pushes to every remote whose role arrived, a router and a client
+    /// too; under `north-bound-peer` to the peer it meets as the peer hat's alone. A client and a
+    /// router push to none under either, nor does a peer whose remote's role has not arrived.
+    /// Turned red by an `InitialPushRemote::pushes_to` that reads the remote's role under
+    /// `any-role`, or pushes from a session that is no peer.
+    #[test]
+    fn a_push_reaches_the_remotes_the_initial_push_remote_policy_names() {
+        use crate::WhatAmI::{Client, Peer, Router};
+        for (mode, peer_hat, by_any_role, by_north_bound_peer) in [
+            (Peer, Some(true), true, true),
+            (Peer, Some(false), true, false),
+            (Peer, None, false, false),
+            (Client, Some(false), false, false),
+            (Client, None, false, false),
+            (Router, Some(false), false, false),
+        ] {
+            assert_eq!(
+                InitialPushRemote::AnyRole.pushes_to(mode, peer_hat),
+                by_any_role,
+                "any-role, {mode:?} meeting {peer_hat:?}"
+            );
+            assert_eq!(
+                InitialPushRemote::NorthBoundPeer.pushes_to(mode, peer_hat),
+                by_north_bound_peer,
+                "north-bound-peer, {mode:?} meeting {peer_hat:?}"
+            );
+        }
     }
 
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
@@ -882,6 +1018,155 @@ mod tests {
             original_default("reply-err-key", Original::ZenohC),
             Some("query-key")
         );
+        // zenoh-pico's Join states the width it runs at; zenoh's the default whatever its width,
+        // and zenoh-c's group is zenoh's.
+        assert_eq!(
+            original_default("join-sn-resolution", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("join-sn-resolution", Original::Zenoh),
+            Some("default")
+        );
+        assert_eq!(
+            original_default("join-sn-resolution", Original::ZenohC),
+            Some("default")
+        );
+        // zenoh-pico's dialler adopts the smaller lease and its acceptor keeps its own; zenoh holds
+        // each peer for the lease it advertised, and zenoh-c's links are zenoh's.
+        assert_eq!(original_default("link-lease", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("link-lease", Original::Zenoh),
+            Some("peers")
+        );
+        assert_eq!(
+            original_default("link-lease", Original::ZenohC),
+            Some("peers")
+        );
+        // zenoh-pico drops by the congestion control alone; zenoh a best-effort message too, and
+        // zenoh-c sends through zenoh's queue.
+        assert_eq!(original_default("droppable", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("droppable", Original::Zenoh),
+            Some("best-effort-or-drop")
+        );
+        assert_eq!(
+            original_default("droppable", Original::ZenohC),
+            Some("best-effort-or-drop")
+        );
+        // zenoh-pico pushes to every peer link it adds; zenoh's peer to a north-bound peer alone,
+        // and zenoh-c opens zenoh's.
+        assert_eq!(
+            original_default("initial-push-remote", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("initial-push-remote", Original::Zenoh),
+            Some("north-bound-peer")
+        );
+        assert_eq!(
+            original_default("initial-push-remote", Original::ZenohC),
+            Some("north-bound-peer")
+        );
+        // zenoh-pico drops a First after a gap with the open message; zenoh restarts on it, and
+        // zenoh-c opens zenoh's.
+        assert_eq!(
+            original_default("fragment-first-after-gap", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("fragment-first-after-gap", Original::Zenoh),
+            Some("restart")
+        );
+        assert_eq!(
+            original_default("fragment-first-after-gap", Original::ZenohC),
+            Some("restart")
+        );
+        // zenoh-pico ends the message being rejoined on a stale Frame or Fragment; zenoh keeps it,
+        // and zenoh-c opens zenoh's.
+        assert_eq!(
+            original_default("stale-sn-chain", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("stale-sn-chain", Original::Zenoh),
+            Some("keep")
+        );
+        assert_eq!(
+            original_default("stale-sn-chain", Original::ZenohC),
+            Some("keep")
+        );
+        // zenoh-pico refuses a Reply for any extension it carries; zenoh only for a mandatory one,
+        // and zenoh-c opens zenoh's.
+        assert_eq!(
+            original_default("reply-ext-chain", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("reply-ext-chain", Original::Zenoh),
+            Some("read-past")
+        );
+        assert_eq!(
+            original_default("reply-ext-chain", Original::ZenohC),
+            Some("read-past")
+        );
+        // zenoh-pico sets SO_KEEPALIVE on its TCP sockets; zenoh leaves the system's setting, and
+        // zenoh-c opens zenoh's links.
+        assert_eq!(original_default("tcp-keepalive", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("tcp-keepalive", Original::Zenoh),
+            Some("os-default")
+        );
+        assert_eq!(
+            original_default("tcp-keepalive", Original::ZenohC),
+            Some("os-default")
+        );
+        // zenoh-pico's client writes a Close on a link it lets go of; zenoh writes nothing, and
+        // zenoh-c's session is zenoh's.
+        assert_eq!(original_default("loss-close", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("loss-close", Original::Zenoh),
+            Some("never")
+        );
+        assert_eq!(
+            original_default("loss-close", Original::ZenohC),
+            Some("never")
+        );
+        // zenoh-pico paces a lost session's dial by its mode; zenoh dials at once and backs off,
+        // and zenoh-c's session is zenoh's.
+        assert_eq!(original_default("reconnect", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("reconnect", Original::Zenoh),
+            Some("immediate-backoff")
+        );
+        assert_eq!(
+            original_default("reconnect", Original::ZenohC),
+            Some("immediate-backoff")
+        );
+        // zenoh-pico's Open announces 0; zenoh's a hash of the two zids, and zenoh-c opens zenoh's.
+        assert_eq!(
+            original_default("open-initial-sn", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("open-initial-sn", Original::Zenoh),
+            Some("zid-hash")
+        );
+        assert_eq!(
+            original_default("open-initial-sn", Original::ZenohC),
+            Some("zid-hash")
+        );
+        // zenoh-pico sends an Err at a QoS of its own; zenoh at the query's, and zenoh-c's Err is
+        // zenoh's.
+        assert_eq!(original_default("reply-err-qos", Original::ZenohPico), None);
+        assert_eq!(
+            original_default("reply-err-qos", Original::Zenoh),
+            Some("query")
+        );
+        assert_eq!(
+            original_default("reply-err-qos", Original::ZenohC),
+            Some("query")
+        );
         // zenoh-pico's accept task closes a connection it has no room for unread; zenoh writes a
         // Close that says why, and zenoh-c's listener is zenoh's.
         assert_eq!(original_default("link-refusal", Original::ZenohPico), None);
@@ -959,12 +1244,12 @@ mod tests {
         let holds = HandshakeCookie::DOMAIN.contains(HandshakeCookie::Stateless);
         let unstated = !HandshakeCookie::STATED;
         if cfg!(feature = "policy-selection") {
-            assert!(holds, "CONTROL: a build that selects holds both values");
+            assert!(holds, "CONTROL: a build that selects holds every value");
         }
         for (original, own) in [
             (Original::Zenoh, HandshakeCookie::Stateless),
             (Original::ZenohC, HandshakeCookie::Stateless),
-            (Original::ZenohPico, HandshakeCookie::Fixed),
+            (Original::ZenohPico, HandshakeCookie::Unchecked),
         ] {
             let opened = SessionPolicy::of_original(original);
             let value = if unstated && HandshakeCookie::DOMAIN.contains(own) {
@@ -1062,10 +1347,10 @@ mod tests {
                 assert!(SessionPolicy::of_original(pico).tx_expiry_keeps_session());
             }
             if !HandshakeCookie::STATED && !HandshakeCookie::own_allowance_stated(pico) {
-                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed));
+                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Unchecked));
                 assert_eq!(
                     SessionPolicy::of_original(pico).handshake_cookie(),
-                    HandshakeCookie::Fixed
+                    HandshakeCookie::Unchecked
                 );
             }
             if !AggregateFilterMatch::STATED && !AggregateFilterMatch::own_allowance_stated(pico) {
@@ -1090,6 +1375,13 @@ mod tests {
                     ReplyErrKey::Empty
                 );
             }
+            if !ReplyErrQos::STATED && !ReplyErrQos::own_allowance_stated(pico) {
+                assert!(ReplyErrQos::DOMAIN.contains(ReplyErrQos::DataBlock));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).reply_err_qos(),
+                    ReplyErrQos::DataBlock
+                );
+            }
             if !RetractionNaming::STATED && !RetractionNaming::own_allowance_stated(pico) {
                 assert!(RetractionNaming::DOMAIN.contains(RetractionNaming::Declared));
                 assert_eq!(
@@ -1109,6 +1401,77 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).link_refusal(),
                     LinkRefusal::Fin
+                );
+            }
+            if !FragmentFirstAfterGap::STATED && !FragmentFirstAfterGap::own_allowance_stated(pico)
+            {
+                assert!(FragmentFirstAfterGap::DOMAIN.contains(FragmentFirstAfterGap::Drop));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).fragment_first_after_gap(),
+                    FragmentFirstAfterGap::Drop
+                );
+            }
+            if !TcpKeepalive::STATED && !TcpKeepalive::own_allowance_stated(pico) {
+                assert!(TcpKeepalive::DOMAIN.contains(TcpKeepalive::On));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).tcp_keepalive(),
+                    TcpKeepalive::On
+                );
+            }
+            if !LossClose::STATED && !LossClose::own_allowance_stated(pico) {
+                assert!(LossClose::DOMAIN.contains(LossClose::ClientSessions));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).loss_close(),
+                    LossClose::ClientSessions
+                );
+            }
+            if !ReplyExtChain::STATED && !ReplyExtChain::own_allowance_stated(pico) {
+                assert!(ReplyExtChain::DOMAIN.contains(ReplyExtChain::Refuse));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).reply_ext_chain(),
+                    ReplyExtChain::Refuse
+                );
+            }
+            if !StaleSnChain::STATED && !StaleSnChain::own_allowance_stated(pico) {
+                assert!(StaleSnChain::DOMAIN.contains(StaleSnChain::End));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).stale_sn_chain(),
+                    StaleSnChain::End
+                );
+            }
+            if !InitialPushRemote::STATED && !InitialPushRemote::own_allowance_stated(pico) {
+                assert!(InitialPushRemote::DOMAIN.contains(InitialPushRemote::AnyRole));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).initial_push_remote(),
+                    InitialPushRemote::AnyRole
+                );
+            }
+            if !Droppable::STATED && !Droppable::own_allowance_stated(pico) {
+                assert!(Droppable::DOMAIN.contains(Droppable::CongestionControl));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).droppable(),
+                    Droppable::CongestionControl
+                );
+            }
+            if !LinkLease::STATED && !LinkLease::own_allowance_stated(pico) {
+                assert!(LinkLease::DOMAIN.contains(LinkLease::DiallerAdopts));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).link_lease(),
+                    LinkLease::DiallerAdopts
+                );
+            }
+            if !OpenInitialSn::STATED && !OpenInitialSn::own_allowance_stated(pico) {
+                assert!(OpenInitialSn::DOMAIN.contains(OpenInitialSn::Zero));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).open_initial_sn(),
+                    OpenInitialSn::Zero
+                );
+            }
+            if !JoinSnResolution::STATED && !JoinSnResolution::own_allowance_stated(pico) {
+                assert!(JoinSnResolution::DOMAIN.contains(JoinSnResolution::Own));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).join_sn_resolution(),
+                    JoinSnResolution::Own
                 );
             }
             if !LeaseExpiry::STATED && !LeaseExpiry::own_allowance_stated(pico) {
@@ -1329,7 +1692,7 @@ mod tests {
         pico!(TxExpiryKeepsSession, TxExpiryKeepsSession::On);
         pico!(MulticastLinkRequiresIface, MulticastLinkRequiresIface::On);
         pico!(CrossingLinks, CrossingLinks::KeepEach);
-        pico!(HandshakeCookie, HandshakeCookie::Fixed);
+        pico!(HandshakeCookie, HandshakeCookie::Unchecked);
         pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
         pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
         pico!(LookupAfterLoss, LookupAfterLoss::On);
@@ -1337,6 +1700,18 @@ mod tests {
         pico!(RedeclaredKeyAnnounce, RedeclaredKeyAnnounce::Again);
         pico!(InitialPushInterestId, InitialPushInterestId::Zero);
         pico!(ReplyErrKey, ReplyErrKey::Empty);
+        pico!(ReplyErrQos, ReplyErrQos::DataBlock);
+        pico!(JoinSnResolution, JoinSnResolution::Own);
+        pico!(OpenInitialSn, OpenInitialSn::Zero);
+        pico!(LinkLease, LinkLease::DiallerAdopts);
+        pico!(Droppable, Droppable::CongestionControl);
+        pico!(InitialPushRemote, InitialPushRemote::AnyRole);
+        pico!(FragmentFirstAfterGap, FragmentFirstAfterGap::Drop);
+        pico!(StaleSnChain, StaleSnChain::End);
+        pico!(ReplyExtChain, ReplyExtChain::Refuse);
+        pico!(TcpKeepalive, TcpKeepalive::On);
+        pico!(LossClose, LossClose::ClientSessions);
+        pico!(Reconnect, Reconnect::AsMode);
         pico!(LinkRefusal, LinkRefusal::Fin);
         pico!(EstablishmentFailure, EstablishmentFailure::Fin);
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {

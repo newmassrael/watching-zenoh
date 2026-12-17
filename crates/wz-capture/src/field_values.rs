@@ -811,7 +811,7 @@ pub fn field_values_since(
     // frame is no part of this document.
     let judged = if map.has_transfer_rules() {
         judge
-            .advance(dissection, &map, ask.declarations, progress)
+            .advance(dissection, &map, ask.declarations, ids, progress)
             .ok_or(ValuesError::Cancelled)?
     } else {
         E2eTable::default()

@@ -451,6 +451,15 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "gates one variant of the public `Scheme`, its element and its match arms, which "
             "the census re-derives every run"
         ),
+        # `link-dtls` gates the variants `endpoint::Scheme::Dtls`, `link::LinkKind::Dtls` and
+        # `link::InterceptorLink::Dtls` of enums every build has, their elements of the lists of
+        # each and their match arms (`endpoint.rs`, `link.rs`); the row count beside them is a
+        # `cfg!`. A variant is no item with a path of its own, and one that goes is an E0599.
+        "link-dtls": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "gates one variant each of the public `Scheme`, `LinkKind` and `InterceptorLink`, "
+            "their elements and their match arms, which the census re-derives every run"
+        ),
         # `group-role` gates the variant `link_life::LinkRole::Group` of an enum every build has,
         # its match arms, the private `UnicastLink::dropped` and the statements and parameter of
         # `lost` that reach it (`link_life.rs`), and the `link.dropped` transition of the
@@ -537,6 +546,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-dial-in-flight",
             "carries-dial-address-reader",
             "carries-interest-future",
+            "carries-switch-doors",
             # `carries-interest-answer` LEFT this list for `DEFERRED` as `compound-cfg`: what a
             # link's read keeps owed of its peer's Interests while an answer is under way exists
             # only where the policy can turn a link's answer on, and the methods the engine keeps
@@ -559,6 +569,8 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-group-tx-coalesce",
             "carries-close-tells-peers",
             "carries-initial-final-every-peer-link",
+            "carries-zenoh-session-rules",
+            "carries-congestion-control-check",
         )
     } | {
         # The build's original (`original-zenoh-pico`, `original-zenoh-c`, `original-zenoh`): read
@@ -596,6 +608,15 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # and gates nothing in this package: the registry is `wz-node-time`'s, which this
             # package re-exports module by module at the paths it has always had.
             "clock-source",
+            # `local-subscriber`, `local-queryable`, `interest-future`, `interest-answer` and
+            # `zenoh-session-rules` are each forwarded to the session core's carrier of the same
+            # name, which puts zenoh's values in the domain of the policies it carries; they gate
+            # nothing in this package.
+            "local-subscriber",
+            "local-queryable",
+            "interest-future",
+            "interest-answer",
+            "zenoh-session-rules",
             # R2684 — `adminspace-router-linkstate` LEAVES this list, by the same
             # route R2571 records above and R2454 before it: the claim was true
             # when written and THIS round falsified it. Serving `linkstate/peers`

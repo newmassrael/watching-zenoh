@@ -82,7 +82,7 @@ mod at {
     /// reads it.
     pub(super) const READS_PAST: u8 = 1;
     /// Whether a Hello's chain is judged by C33's rules as well as zenoh-pico's reading
-    /// ([`super::ChainRules::Body`]), as the host asked for its window: by zenoh-pico's alone
+    /// ([`super::ChainRules::BODY`]), as the host asked for its window: by zenoh-pico's alone
     /// until it asks.
     #[cfg(feature = "ext-body-rules")]
     pub(super) const BODY_RULES: u8 = 2;
@@ -164,9 +164,9 @@ impl Marks<'_> {
     fn chain_rules(&self) -> ChainRules {
         #[cfg(feature = "ext-body-rules")]
         if self.rules() & at::BODY_RULES != 0 {
-            return ChainRules::Body;
+            return ChainRules::BODY;
         }
-        ChainRules::Pico
+        ChainRules::PICO
     }
 
     fn chains(&self) -> ScoutingExtRule {
@@ -269,7 +269,7 @@ impl<'a> HelloTable<'a> {
             flags |= at::READS_PAST;
         }
         #[cfg(feature = "ext-body-rules")]
-        if rules == ChainRules::Body {
+        if rules.adds_body_rules() {
             flags |= at::BODY_RULES;
         }
         #[cfg(not(feature = "ext-body-rules"))]

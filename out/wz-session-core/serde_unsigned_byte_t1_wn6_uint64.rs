@@ -19,8 +19,8 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x44667f3aab53938e;
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn serde_unsigned_byte_t1_wn6_uint64(value: u64, k: u32) -> u8 {
-    if k < sce_forge_runtime::algorithm::proven::div::<u32>(64u32, 8u32) {
-        let b: u8 = (sce_forge_runtime::algorithm::proven::shr::<u64, _>(value, sce_forge_runtime::algorithm::proven::mul::<u32>(8, k)) & 255) as u8;
+    if k < sce_forge_runtime::algorithm::proven::u32::div(64u32, 8u32) {
+        let b: u8 = (sce_forge_runtime::algorithm::proven::u64::shr(value, sce_forge_runtime::algorithm::proven::u32::mul(8, k)) & 255) as u8;
         return b;
     }
     return 0;

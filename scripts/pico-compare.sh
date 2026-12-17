@@ -257,6 +257,20 @@ set -u
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root" || exit 2
 
+# THE C COMPILER every arm, probe and reference here is built with: the release the tree pins
+# (scripts/lib/pinned_cc.py), first on PATH and named by CC and CXX, so each `cc` below, cmake and
+# cargo's link use it, and a reading states the same compiler on every machine. A machine without it
+# is NOT-MEASURED, never measured with its own cc. Readings and baselines made before the pin were
+# made with the machine's cc and are read again under it. The modes that build nothing do not ask.
+case "${1:-}" in
+    ''|selftest|subprofile-calls) ;;
+    *)
+        pinned_cc="$(python3 -I "$root/scripts/lib/pinned_cc.py" --exports)" \
+            || { echo "pico-compare: NOT-MEASURED, not the pinned C compiler (pinned_cc.py said why above)"; exit 2; }
+        eval "$pinned_cc"
+        ;;
+esac
+
 wz_env="${PICO_CMP_WZ_ENV:-}"
 
 # THE LIMITS A RUN STATES over the preset of the wz library it builds: PICO_CMP_WZ_LIMITS, ID=value words separated

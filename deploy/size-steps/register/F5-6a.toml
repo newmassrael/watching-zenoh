@@ -1,0 +1,15 @@
+title = "a query's answer kept in its row, every reply made by one path from any thread"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "branch"
+branch = "sz-f6"
+change = "I33e2b341a2edf40aed6fb72852cace8167d8ba62"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [600, 1000]
+# F5-3 with it: run_peer_queryable -694, RowCall::keep -319, send_final -186, reply_row -135,
+# take_record_apart -60, stage -27, put_row -19, end_answer +183, five bodies +42; answering's
+# HEADS -200 of RAM.
+measured = ["pico-api-coop-nostd=-1215"]
+after = ["F5-3"]

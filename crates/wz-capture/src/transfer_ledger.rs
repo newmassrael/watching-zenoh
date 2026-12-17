@@ -174,6 +174,9 @@ pub struct TransferMessage {
     /// The number its transfer's message is announced by, as far as this
     /// message and the ones before it say.
     pub target: Option<u64>,
+    /// The transfer it is of ([`Transfer::number`]); `None` for one that is of
+    /// none this ledger met.
+    pub transfer: Option<u64>,
 }
 
 impl TransferMessage {
@@ -211,6 +214,19 @@ impl TransferMessage {
             whole: None,
             offer_seen: None,
             target: None,
+            transfer: None,
+        }
+    }
+
+    /// Whether a transfer begins with such a message: an offer, or, where its
+    /// protocol has none, the piece at the front of its message. One first met
+    /// by any other message had begun before it.
+    pub fn opens(&self) -> bool {
+        match self.offer_seen {
+            Some(_) => self.class == Some(Class::Offer),
+            None => {
+                self.is_piece() && self.role(Role::Index).or(self.role(Role::Offset)) == Some(0)
+            }
         }
     }
 }
@@ -280,6 +296,18 @@ pub struct At {
     pub packet: Option<usize>,
     /// The capture's instant for it, in nanoseconds.
     pub observed_at_ns: Option<u64>,
+}
+
+/// Where a transfer began, as every row of it and the table of transfers say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Begun {
+    /// Its first message; `None` where that came before what the reader of it
+    /// has, and so is not known.
+    pub at: Option<At>,
+    /// The sequence number of that message's row, asked while its list held the
+    /// row, since a row's number is gone with it; `None` from a reader that
+    /// numbers no row, and `Some(None)` for a row it gave none.
+    pub seq: Option<Option<u64>>,
 }
 
 /// Which transfer.
@@ -505,7 +533,10 @@ impl State {
 /// One transfer: what its messages said, and what the ledger makes of them.
 #[derive(Debug, Clone)]
 pub struct Transfer {
-    /// What tells it from every other.
+    /// Its place, from 1, in the order the transfers of its ledger began: no
+    /// other has it, though another may have its key.
+    pub number: u64,
+    /// What its messages name it by.
     pub key: TransferKey,
     /// Its protocol, with the keys its targets are named by.
     pub binding: TransferBinding,
@@ -550,8 +581,15 @@ pub struct Transfer {
 }
 
 impl Transfer {
-    fn new(key: TransferKey, binding: &TransferBinding, id: Option<u64>, at: At) -> Self {
+    fn new(
+        number: u64,
+        key: TransferKey,
+        binding: &TransferBinding,
+        id: Option<u64>,
+        at: At,
+    ) -> Self {
         Self {
+            number,
             key,
             binding: binding.clone(),
             id,
@@ -825,6 +863,8 @@ pub struct TransferLedger {
     begun: u64,
     /// How many were let go of to make room.
     let_go: u64,
+    /// The one the last message made it let go of.
+    displaced: Option<u64>,
     clock: u64,
     now_ns: Option<u64>,
 }
@@ -850,9 +890,19 @@ impl TransferLedger {
         self.kept.values()
     }
 
+    /// The transfer `number`, while it keeps it.
+    pub fn get(&self, number: u64) -> Option<&Transfer> {
+        self.kept.get(&number)
+    }
+
     /// How many transfers it let go of to keep [`MAX_TRANSFERS`].
     pub fn let_go(&self) -> u64 {
         self.let_go
+    }
+
+    /// The transfer it let go of to keep the one the last message began.
+    pub fn displaced(&self) -> Option<u64> {
+        self.displaced
     }
 
     /// The last instant it was told of.
@@ -872,6 +922,7 @@ impl TransferLedger {
         binding: &TransferBinding,
         seen: &Sighting<'_>,
     ) -> Option<TransferMessage> {
+        self.displaced = None;
         let message = match read(binding, seen.payload)? {
             Ok(message) => message,
             Err(why) => return Some(TransferMessage::faulty(None, Fault::NoMessage(why))),
@@ -904,6 +955,7 @@ impl TransferLedger {
                 .class(Class::Offer)
                 .map(|_| class == Class::Offer),
             target: message.role(Role::Target),
+            transfer: None,
         };
         let known = |key: &TransferKey| self.current.contains_key(key);
         // Which transfer it is of. What only its sender or only a receiver says
@@ -936,6 +988,7 @@ impl TransferLedger {
         if let Some(transfer) = self.current.get(&of).and_then(|n| self.kept.get_mut(n)) {
             transfer.settle();
             if heard {
+                told.transfer = Some(transfer.number);
                 told.offer_seen = transfer.offer_seen();
                 told.target = told.target.or(transfer.announced().1);
             }
@@ -965,7 +1018,7 @@ impl TransferLedger {
         let transfer = self
             .kept
             .entry(number)
-            .or_insert_with(|| Transfer::new(key, binding, id, seen.at));
+            .or_insert_with(|| Transfer::new(number, key, binding, id, seen.at));
         let silence = match (transfer.last.observed_at_ns, seen.at.observed_at_ns) {
             (Some(last), Some(now)) => Some(now.saturating_sub(last)),
             _ => None,
@@ -989,6 +1042,7 @@ impl TransferLedger {
         };
         let _ = self.kept.remove(&number);
         self.let_go += 1;
+        self.displaced = Some(number);
         if self.current.get(&key) == Some(&number) {
             let _ = self.current.remove(&key);
             let gone = self.pieces.let_go(&key.stream(), Ending::Evicted);

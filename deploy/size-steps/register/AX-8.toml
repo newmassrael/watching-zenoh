@@ -1,0 +1,9 @@
+title = "a transport message read by its view alone: no second form of its facts"
+design = "docs/size/steps/codec-one-form.md"
+section = "6"
+status = "not-started"
+families = ["codec", "transport"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [1000, 2000]
+after = ["codec-C8", "codec-C6"]

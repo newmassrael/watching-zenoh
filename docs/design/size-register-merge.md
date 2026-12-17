@@ -1,6 +1,9 @@
-# The size register merged by its entries (proposal)
+# The size register merged by its entries
 
-Status: proposal, 2026-12-11. Nothing here is built. It follows the move of the register's view to
+Status: (a) is built for the steps and the readings, 2026-12-17: a step is a file of
+`deploy/size-steps/register/`, a case's reading and rows one of `deploy/size-steps/readings/`,
+and `deploy/size_register.toml` keeps the head (the families, whose order is their meaning, the
+accepts and the documents). The proposal below, written 2026-12-11, chose (b); it was not built. It follows the move of the register's view to
 the landing's derive (`size-view` in bx.toml; scripts/lib/size_register_gate.py, "The view"), which
 took the view out of every lane's commit.
 

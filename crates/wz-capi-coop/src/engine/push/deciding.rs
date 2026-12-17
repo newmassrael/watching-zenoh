@@ -174,8 +174,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // The caller states how the put rides from the declaration the way was kept
                         // from: a statement that disagrees would have judged its take by another way.
                         debug_assert_eq!(
-                            face_send::droppable(rides.reliable, rides.congestion),
-                            face_send::droppable(
+                            core.engine
+                                .config
+                                .tx_queue
+                                .drops(rides.reliable, rides.congestion),
+                            core.engine.config.tx_queue.drops(
                                 way.params.reliable,
                                 way.params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
                             ),

@@ -198,19 +198,10 @@ impl LinkSnapshot {
     /// gives the UDP auth id although it runs over QUIC
     /// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `&LinkAuthId::Udp`).
     pub fn auth_identifier(&self) -> Option<&str> {
-        use crate::link::LinkKind;
-        match self.kind? {
-            LinkKind::Tls | LinkKind::Quic | LinkKind::QuicDatagram => {
-                self.cert_common_name.as_deref()
-            }
-            LinkKind::Tcp
-            | LinkKind::Udp
-            | LinkKind::UdpReliable
-            | LinkKind::Serial
-            | LinkKind::Unixpipe
-            | LinkKind::UnixsockStream
-            | LinkKind::Vsock
-            | LinkKind::Ws => None,
+        if self.kind?.names_peer_by_certificate() {
+            self.cert_common_name.as_deref()
+        } else {
+            None
         }
     }
 

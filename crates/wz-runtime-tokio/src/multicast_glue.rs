@@ -1534,12 +1534,15 @@ where
                 // group peer held it until its lease expired — a stale route for
                 // up to `lease_ms` where both upstreams free it at once.
                 //
-                // Sent BEFORE `stop()`, matching both upstreams' order: zenoh
-                // pushes the Close onto the link pipeline and only then runs
-                // `delete()` (`multicast/transport.rs:204-229`), pico sends then
-                // clears (`multicast/transport.c:164-171`). After `stop()` the
-                // §3.1 session is Stopped and the link is released, so a send
-                // there would be an emission from a torn-down transport.
+                // Sent BEFORE `stop()`, in zenoh's order: zenoh pushes the Close
+                // onto the link pipeline and only then runs `delete()`
+                // (`io/zenoh-transport/src/multicast/transport.rs` @
+                // `pipeline.push_transport_message(msg, Priority::Background);`).
+                // After `stop()` the session is Stopped and the link is released,
+                // so a send there would be an emission from a torn-down transport.
+                // Only where the session tells its peers (`TxQueueConf::tells_its_end`):
+                // zenoh-pico's close of a group writes nothing, as nothing calls
+                // its `_z_multicast_send_close`.
                 //
                 // Best-effort like the JOIN beacon: UDP multicast has no
                 // acknowledgement, and a failed send has no recovery that a node
@@ -1550,11 +1553,13 @@ where
                 // is finished before the outcome is reported, so the Close is
                 // written first. A compressing group's Close leaves in a batch,
                 // as its JOIN does: its members drop a datagram without one.
-                tx.enqueue_control(|_| {
-                    params.unframed_datagram(
-                        wz_session_core::handshake_encode::encode_multicast_close(),
-                    )
-                });
+                if params.tx_queue.tells_its_end {
+                    tx.enqueue_control(|_| {
+                        params.unframed_datagram(
+                            wz_session_core::handshake_encode::encode_multicast_close(),
+                        )
+                    });
+                }
                 // Drive the transition rather than just returning: its
                 // `release_multicast_link` clears the peer table and closes the
                 // link on the way out, exactly as the link-loss arm above does.
@@ -4742,7 +4747,8 @@ mod tests {
             .collect()
     }
 
-    /// A graceful stop puts a Close on the GROUP, byte-exact.
+    /// A graceful stop puts a Close on the GROUP, byte-exact, where the session tells its peers
+    /// (`TxQueueConf::tells_its_end`), and nothing where it does not.
     ///
     /// Asserted as whole bytes rather than "a Close went out" because the two
     /// fields are the whole content of the decision: the reason byte
@@ -4779,6 +4785,14 @@ mod tests {
         );
 
         let closes = closes_sent(&sent);
+        if !params(&[0xAA, 0xBB, 0xCC, 0xDD]).tx_queue.tells_its_end {
+            assert!(
+                closes.is_empty(),
+                "a session that does not tell its peers leaves its group silently; sent = {:?}",
+                sent.sent(),
+            );
+            return;
+        }
         assert_eq!(
             closes.len(),
             1,
@@ -5280,6 +5294,10 @@ mod tests {
     #[cfg(feature = "transport-compression")]
     #[tokio::test]
     async fn a_compressing_groups_member_reads_a_departure_from_its_close() {
+        // A group whose session tells its peers nothing sends no Close to read.
+        if !params(&[0xAA, 0xBB, 0xCC, 0xDD]).tx_queue.tells_its_end {
+            return;
+        }
         for compression in [false, true] {
             let leaving = MulticastParams {
                 compression,
@@ -6031,7 +6049,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
 
         let outcome = drive_multicast_session(
@@ -6149,7 +6167,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
 
         let outcome = drive_multicast_session(
@@ -6265,7 +6283,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
 
         let outcome = drive_multicast_session(

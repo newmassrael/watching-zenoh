@@ -358,6 +358,21 @@ impl<'a> QueryValueParts<'a> {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> QueryValueParts<'a> {
+    /// The least value of `QueryValue`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        encoding: <super::encoding::EncodingParts<'a>>::VACANT,
+        payload: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 4294967295>>::empty(),
+    };
+}
+
 impl<S: QueryValueWrite> ::sce_forge_runtime::__private::Form for QueryValueOwned<S> {}
 
 impl<S: QueryValueWrite> QueryValueForm for QueryValueOwned<S> {
@@ -616,7 +631,6 @@ pub struct QueryValueView<'a> {
     pub encoding: EncodingView<'a>,
     pub payload: ::sce_forge_runtime::codec::Bytes<'a, 4294967295>,
 }
-
 #[allow(dead_code)]
 impl<'a> QueryValueView<'a> {
     /// A view with every field at its own type's [`Default`]: the destination
@@ -634,26 +648,50 @@ impl<'a> QueryValueView<'a> {
         cursor.read_frame(Self::read)
     }
 
-    /// [`Self::decode`] into a destination the caller owns. On `Err`, `_out`
-    /// holds what the reads made of the frame and is not to be read.
+    /// [`Self::decode`] into a destination the caller owns, read where it
+    /// stands ([`Self::read_into`]): no view is built elsewhere and copied in
+    /// (docs/adr/0227). On `Err`, `_out` holds what the reads made of the
+    /// frame and is not to be read.
     pub fn decode_into(cursor: &mut SceCursor<'a>, _out: &mut Self) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read(cursor))
+        cursor.read_frame(|cursor| Self::read_into(cursor, _out))
     }
 
-    /// Read the frame through `cursor`, the frame's reader, as a view built
-    /// once from what its reads return (docs/adr/0128): a view is a value of a
-    /// few words, so no field of it is written first with a default and then
-    /// with what the frame says, and no arm's body is installed before it is
-    /// read. Every read is total, each refusal is recorded in the reader and the
-    /// first of them is the frame's verdict.
+    /// Read the frame through `cursor`, the frame's reader, as a view: the
+    /// view's default read into by [`Self::read_into`], the one body of a view
+    /// that holds a body, an arm of its variant or an embedded body, read where
+    /// it stands (docs/adr/0227, amendment of 2026-12-13). Every read is total,
+    /// each refusal is recorded in the reader and the first of them is the
+    /// frame's verdict.
+    pub fn read(cursor: &mut SceReader<'a>) -> Self {
+        let mut _out = Self::default();
+        Self::read_into(cursor, &mut _out);
+        _out
+    }
+
+    /// [`Self::read`], under the name every view reads with a chain hook
+    /// (docs/adr/0130): no read of this view reaches a chain, so `_hook` is
+    /// shown nothing and the read is one body whatever the hook
+    /// (docs/adr/0195).
+    #[inline(always)]
+    pub fn read_with<H: QueryValueHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+        Self::read(cursor)
+    }
+
+    /// [`Self::read`] into `_out`, the place the caller names
+    /// (docs/adr/0227): each field is written there once and each body the
+    /// view holds, an arm of its variant or an embedded body, is read where it
+    /// stands in `_out`, in place where `_out` holds that arm or a present
+    /// body already, as a destination read into frame after frame does. An arm
+    /// `_out` does not hold, or a gated body it holds none of, is first made
+    /// holding its body's default, so each body is read by one call, and this
+    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// On a refusal `_out` holds what the reads made of the frame and is not
+    /// to be read.
     ///
     /// No read of this view reaches a chain, so no hook is shown an entry: the
-    /// body is read here, one function whatever hook [`Self::read_with`] is
-    /// handed (docs/adr/0195), and a view that embeds, dispatches to or lists
-    /// this one reads it through this one function, out of line where the set
-    /// reads it from two sites or more so that no site holds a copy
-    /// (docs/adr/0136, docs/adr/0137).
-    pub fn read(cursor: &mut SceReader<'a>) -> Self {
+    /// body is read here, one function whatever hook
+    /// [`Self::read_into_with`] is handed (docs/adr/0195).
+    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
         let _hook = &mut ();
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
@@ -667,9 +705,7 @@ impl<'a> QueryValueView<'a> {
         // `is_tlv_chain` / `is_embed` route to their dedicated helpers;
         // every other field flows through `present_if_decode_stmt`, whose
         // non-gated arm covers plain fixed / tail / length-ref / VLE reads.
-        #[allow(clippy::needless_late_init)]
-        let encoding: EncodingView<'a>;
-        encoding = EncodingView::read_with(cursor, _hook);
+        EncodingView::read_into_with(cursor, &mut _out.encoding, _hook);
         let payload = {
             let _n = cursor.remaining();
             if _n > 4294967295 {
@@ -678,32 +714,25 @@ impl<'a> QueryValueView<'a> {
             ::sce_forge_runtime::cold::take_slice(cursor, _n)
         };
         let payload = cursor.settle(::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameBytes::new(payload)).ok_or(CodecError::LengthOutOfRange));
-        Self {
-            encoding,
-            payload,
-        }
+        _out.payload = payload;
 
     }
 
-    /// [`Self::read`], under the name every view reads with a chain hook
-    /// (docs/adr/0130): no read of this view reaches a chain, so `_hook` is
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook: no read of this view reaches a chain, so `_hook` is
     /// shown nothing and the read is one body whatever the hook
-    /// (docs/adr/0195).
+    /// (docs/adr/0195, docs/adr/0227).
     #[inline(always)]
-    pub fn read_with<H: QueryValueHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
-        Self::read(cursor)
+    pub fn read_into_with<H: QueryValueHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
+        Self::read_into(cursor, _out);
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`
-    /// ([`Self::read_with`]); the frame's verdict is the first refusal, the
-    /// hook's among them.
+    /// ([`Self::read_into_with`]), read where `_out` stands
+    /// (docs/adr/0227); the frame's verdict is the first refusal, the hook's
+    /// among them.
     pub fn decode_with<H: QueryValueHook<'a>>(cursor: &mut SceCursor<'a>, _out: &mut Self, hook: &mut H) -> Result<(), CodecError> {
-        cursor.read_frame(|cursor| *_out = Self::read_with(cursor, hook))
-    }
-
-    /// [`Self::read`] into a destination the caller owns.
-    pub fn read_into(cursor: &mut SceReader<'a>, _out: &mut Self) {
-        *_out = Self::read(cursor);
+        cursor.read_frame(|cursor| Self::read_into_with(cursor, _out, hook))
     }
 
     /// Fill `_out`, the builder form [`QueryValueIn`] a sender fills and
