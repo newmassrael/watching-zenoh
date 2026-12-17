@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay a main red: the loop's locator directory is made on the heap, so building a loop's peers needs no large stack; the test's 256 KiB limit is kept.
+'''
+changes = '''
+- session-core LocatorDirectory::boxed (alloc) allocates zeroed and writes only locator_len; rows and refused are checked zero-empty by the compiler.
+- Six callers move to boxed: FaceLoopIo::new, four accept_loop tests and loop_peers directory_with; the by-value new stays for the MCU static owner.
+'''
+verification = '''
+- the_peers_of_a_loop_are_built_without_a_large_stack 1 passed (SIGABRT before); new locator_directory test 1 passed; clippy session-core two forms and runtime-tokio two forms rc0; static gates and merge_keeps_parents rc0.
+- Kind: defect fix (180 KB frames from ca94e28ad6), pico images 0.
+'''
+carry = '''
+- PeerPlanner::face_down<LoopPorts> has a 41,432 B frame outside the open path.
+'''
