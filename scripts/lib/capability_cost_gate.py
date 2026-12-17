@@ -1814,23 +1814,30 @@ CASES: tuple[Case, ...] = (
     # The extensions told apart from the control (`PEER_ALL_APART`, D9 rule 12), each a door over
     # the case before it: the control's library with that extension more. Each is held to the bytes
     # it adds there (`TARGET_BUDGET`), a ratchet at its reading until the owner approves a budget.
-    Case("pico-peer-all-with-link-tls-psk", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+    Case("pico-peer-all-with-link-tls-psk", "wz-capi-pico", "libwz_capi_pico.so", None,
+         # 2026-12-17 -- set from its first reading at `c570dbc75f` (GNU ld), 2,229,635, 25,780
+         # over pico-peer-all's 2,203,855 of the same run, by `budget_for`.
+         2_274_300,
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, DTLS_LINK, *COOP_REMOVED),
          require=(THREADED, COOP_ENGINE, PSK_LINK),
          **NOSTD_FORM, features_from="host-peer-all", features_off=PEER_ALL_APART[1:],
          over="pico-peer-all", ceiling_target=TARGET_BUDGET,
-         note="pico-peer-all's form and features with the tls/ link of a pre-shared key. No budget "
-              "and no ceiling row until the first reading: --measure prints both"),
-    Case("pico-peer-all-with-link-dtls", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+         note="pico-peer-all's form and features with the tls/ link of a pre-shared key. Its first "
+              "reading adds 25,780 bytes of text over pico-peer-all, held as a ratchet until the "
+              "owner approves a budget"),
+    Case("pico-peer-all-with-link-dtls", "wz-capi-pico", "libwz_capi_pico.so", None,
+         # 2026-12-17 -- set from its first reading at `c570dbc75f` (GNU ld), 2,286,452, 56,817
+         # over pico-peer-all-with-link-tls-psk's 2,229,635 of the same run, by `budget_for`.
+         2_332_200,
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, *COOP_REMOVED),
          require=(THREADED, COOP_ENGINE, PSK_LINK, DTLS_LINK),
          **NOSTD_FORM, features_from="host-peer-all",
          over="pico-peer-all-with-link-tls-psk", ceiling_target=TARGET_BUDGET,
          note="pico-peer-all-with-link-tls-psk's form and features with the dtls/ link, which "
-              "rides on it. No budget and no ceiling row until the first reading: --measure "
-              "prints both"),
+              "rides on it. Its first reading adds 56,817 bytes of text over that case, held as a "
+              "ratchet until the owner approves a budget"),
     # The C ABI as a node (`router-node`, which implies `peer` and the query and liveliness
     # planes): the router data plane behind a session handle, which no build without the feature
     # links (the forbid of the cases above and of capic-default). 5,735,886 text and 743 exports

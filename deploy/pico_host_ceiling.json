@@ -181,12 +181,28 @@
     "pico-peer-all-with-link-tls-psk": {
       "target": "budget",
       "budget": null,
-      "ratio_at_most": null
+      "ratio_at_most": 1.4806,
+      "reading": {
+        "date": "2026-12-17",
+        "wz_text": 2229635,
+        "pico_text": 1505972,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; cmake version 4.4.2; Mbed TLS 3.6.4",
+        "door_bytes": 25780
+      }
     },
     "pico-peer-all-with-link-dtls": {
       "target": "budget",
       "budget": null,
-      "ratio_at_most": null
+      "ratio_at_most": 1.5183,
+      "reading": {
+        "date": "2026-12-17",
+        "wz_text": 2286452,
+        "pico_text": 1505972,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; cmake version 4.4.2; Mbed TLS 3.6.4",
+        "door_bytes": 56817
+      }
     },
     "pico-api-coop-nostd": {
       "ratio_at_most": 1.2977,
