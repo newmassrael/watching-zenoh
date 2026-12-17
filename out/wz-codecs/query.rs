@@ -725,6 +725,27 @@ impl QueryWire {
 }
 
 
+/// The admission set `pico` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value read, the
+/// bytes a known body leaves unread read past.
+pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: false,
+    refuse_unread_body: false,
+    bodies: &[],
+};
+
+/// The admission set `strict` of the document (docs/adr/0199, D1): an
+/// unknown mandatory entry refused, the reserved value refused, the
+/// bytes a known body leaves unread refused.
+pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
+    refuse_unknown_mandatory: true,
+    refuse_reserved: true,
+    refuse_unread_body: true,
+    bodies: &[],
+};
+
+
 // ── View (ADR 0049) ──────────────────────────────────────────────────
 /// What a read of `QueryView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
@@ -880,6 +901,12 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for QueryView<'a> {
 /// than spells (docs/adr/0199, D6).
 pub const QUERY_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "query", field: "extensions" };
 
+/// The read of the body of an entry of the identity 0x41 the chain `extensions`
+/// knows, by `codec_zenoh_source_info_ext` (docs/adr/0199, D4).
+fn read_query_extensions_body_0x41(reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
+    let _ = super::source_info_ext::SourceInfoExtView::read(reader);
+}
+
 #[allow(dead_code)]
 pub struct QueryExtensionsWalk;
 
@@ -901,16 +928,36 @@ impl<'f, H: super::query_ext_entry::QueryExtEntryHook<'f>> ::sce_forge_runtime::
     }
 }
 
-// The scan of `extensions` reads this rule as a type and not as data: the chain carries a test of an entry's identifier to the next entry, which is no bit range of a carrier
-// (docs/adr/0173).
-impl<'b> ::sce_forge_runtime::codec::ChainScanRule<super::query_ext_entry::QueryExtEntryView<'b>> for QueryExtensionsChain {
-    const SITE: ::sce_forge_runtime::codec::ChainSite = QUERY_EXTENSIONS_SITE;
+/// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
+/// the value of its entries' carrier it reserves and the read of each body a
+/// codec of its own reads, which its admission is ruled by.
+const QUERY_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x41, read: read_query_extensions_body_0x41 }]);
 
-    fn follows(_e: &super::query_ext_entry::QueryExtEntryView<'b>) -> bool {
-        _e.z()
-    }
-}
+/// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
+/// the identities it knows, ascending, each with what a second entry of it does;
+/// the bits of the entry's carrier an identity is; and the flag that marks an
+/// entry mandatory. A participant's read judges each entry by it before its
+/// hook is shown the entry.
+static QUERY_EXTENSIONS_ADMIT: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
+    &[(0x4, ::sce_forge_runtime::codec::Repeat::Last), (0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x43, ::sce_forge_runtime::codec::Repeat::Last), (0x45, ::sce_forge_runtime::codec::Repeat::Last)],
+    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+    ::sce_forge_runtime::codec::Span::range(4, 1),
+).ruled(QUERY_EXTENSIONS_RULES);
 
+/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
+/// its depth and the bits of its entry's carrier that end it, as data the
+/// runtime's one scan reads, handed beside the site its entries are shown to a
+/// hook at.
+static QUERY_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        1,
+    ),
+    0,
+).admitting(&QUERY_EXTENSIONS_ADMIT);
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -920,6 +967,9 @@ pub struct QueryView<'a> {
     pub parameters_len: ::sce_forge_runtime::codec::Maybe<u64>,
     pub parameters: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bytes<'a, { usize::MAX }>>,
     pub extensions: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Lawful<Bounded<ListView<'a, QueryExtensionsWalk, 1>, { usize::MAX }, 1>, QueryExtensionsLaw>>,
+    pub source_info: ::sce_forge_runtime::codec::Maybe<super::query_ext_entry::QueryExtEntryView<'a>>,
+    pub value: ::sce_forge_runtime::codec::Maybe<super::query_ext_entry::QueryExtEntryView<'a>>,
+    pub attachment: ::sce_forge_runtime::codec::Maybe<super::query_ext_entry::QueryExtEntryView<'a>>,
 }
 
 impl<'a> Default for QueryView<'a> {
@@ -930,6 +980,9 @@ impl<'a> Default for QueryView<'a> {
             parameters_len: Default::default(),
             parameters: Default::default(),
             extensions: Default::default(),
+            source_info: Default::default(),
+            value: Default::default(),
+            attachment: Default::default(),
         }
     }
 }
@@ -1014,28 +1067,35 @@ impl<'a> QueryView<'a> {
         let parameters = cursor.settle(parameters.map(|_v| ::sce_forge_runtime::codec::Bounded::new(::sce_forge_runtime::codec::FrameBytes::new(_v)).ok_or(CodecError::LengthOutOfRange)).transpose());
         #[allow(clippy::needless_late_init)]
         let extensions: Option<::sce_forge_runtime::codec::Lawful<Bounded<ListView<'a, QueryExtensionsWalk, 1>, { usize::MAX }, 1>, QueryExtensionsLaw>>;
+        let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::query_ext_entry::QueryExtEntryView<'a>>; 3] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
-            struct Noted<'n, L> {
+            struct Noted<'n, 'v, L> {
                 law: &'n mut L,
+                keep: ::sce_forge_runtime::codec::KeepByIdentity<'n, super::query_ext_entry::QueryExtEntryView<'v>>,
             }
-            impl<'n, 'v, L: ::sce_forge_runtime::codec::Judge<super::query_ext_entry::QueryExtEntryView<'v>>> ::sce_forge_runtime::codec::Judge<super::query_ext_entry::QueryExtEntryView<'v>> for Noted<'n, L> {
+            impl<'n, 'v, L: ::sce_forge_runtime::codec::Judge<super::query_ext_entry::QueryExtEntryView<'v>>> ::sce_forge_runtime::codec::Judge<super::query_ext_entry::QueryExtEntryView<'v>> for Noted<'n, 'v, L> {
                 fn judge(&mut self, _e: &super::query_ext_entry::QueryExtEntryView<'v>) {
                     ::sce_forge_runtime::codec::Judge::judge(&mut *self.law, _e);
+                    ::sce_forge_runtime::codec::Judge::judge(&mut self.keep, _e);
                 }
             }
             let _rest = cursor.rest();
             let mut _law = ::sce_forge_runtime::codec::Judging::<QueryExtensionsLaw, _>::new(());
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain::<QueryExtensionsWalk, QueryExtensionsChain, _, 1>(cursor, _hook, ::sce_forge_runtime::codec::ChainScan { args: [0] }, Some(&mut Noted { law: &mut _law }));
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<QueryExtensionsWalk, _, _, 1>(cursor, &QUERY_EXTENSIONS_SCAN, QUERY_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [0] }, Some(&mut Noted { law: &mut _law, keep: ::sce_forge_runtime::codec::KeepByIdentity::new(&QUERY_EXTENSIONS_ADMIT, 0, &[(0x41, 0), (0x43, 1), (0x45, 2)], &mut _slots_extensions) }));
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [0])).ok_or(CodecError::TooManyElements).and_then(|_l| _law.lawful(_l).ok_or(CodecError::PresentIfMismatch)).map(Some));
         } else {
             extensions = None;
         }
+        let [_kept_source_info, _kept_value, _kept_attachment] = _slots_extensions;
         Self {
             header,
             consolidation: consolidation.into(),
             parameters_len: parameters_len.into(),
             parameters: parameters.into(),
             extensions: extensions.into(),
+            source_info: _kept_source_info,
+            value: _kept_value,
+            attachment: _kept_attachment,
         }
 
     }

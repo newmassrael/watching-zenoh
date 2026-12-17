@@ -346,9 +346,27 @@ pub trait DatagramSocket: Sized {
     /// handshakes under way, each sending its lost flight again once its timer falls due), `None`
     /// for a socket with none. A read that follows runs what came due; the port over the socket
     /// bounds its owner's wait by it (`LinkListener::step_due_ms`). The provided answer is none.
-    #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
+    #[cfg(feature = "dtls")]
     fn step_due_ms(&self) -> Option<u64> {
         None
+    }
+
+    /// Whether the socket carries the session's datagrams yet: a socket whose own layer makes the
+    /// link first (a DTLS dial, whose handshake comes before the session's first message) steps
+    /// that making here without waiting, `Ok(false)` while it is under way and the failure once
+    /// it failed, so its session opens once it answers `Ok(true)`. A socket bound already is
+    /// made from the start, the provided answer.
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+
+    /// The link over `peer` that this socket's port handed up is gone: a socket that keeps a
+    /// session of each peer (a DTLS port) tells the peer the session's end and frees its place,
+    /// so a peer whose link closed holds none. The provided answer keeps nothing to free.
+    #[cfg(feature = "dtls")]
+    fn forget_peer(&self, peer: SocketAddr) {
+        let _ = peer;
     }
 
     /// Whether a datagram for this socket's link was taken off the stack already, by another
@@ -1513,6 +1531,8 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// `peer`'s link is gone: what was taken for it goes, and its next `InitSyn` opens a link.
     fn forget(&self, peer: SocketAddr) {
         self.try_with_book(|book| book.rows.forget(self.id, peer));
+        #[cfg(feature = "dtls")]
+        self.socket.forget_peer(peer);
     }
 }
 
@@ -4403,15 +4423,15 @@ mod tests {
 
     /// The test's socket, whose datagrams a layer of its own seals: a `dtls/` link's records of
     /// at most [`SEALED_MTU`] bytes of frame each.
-    #[cfg(feature = "dtls")]
+    #[cfg(all(feature = "dtls", feature = "alloc", not(feature = "session-slot")))]
     #[derive(Default)]
     struct Sealing(Loop);
 
     /// The longest frame one of the sealing socket's datagrams carries.
-    #[cfg(feature = "dtls")]
+    #[cfg(all(feature = "dtls", feature = "alloc", not(feature = "session-slot")))]
     const SEALED_MTU: usize = 987;
 
-    #[cfg(feature = "dtls")]
+    #[cfg(all(feature = "dtls", feature = "alloc", not(feature = "session-slot")))]
     impl DatagramSocket for Sealing {
         type Error = Refused;
 
@@ -4465,7 +4485,7 @@ mod tests {
     /// at most, a shorter slot staying the bound; a `udp/` link beside it stays `udp/` (the
     /// control). Turned red by `StreamFlow::datagram_kind` or `link_subject` reading `LinkProto::Udp`
     /// whatever the socket, or by `link_mtu` held to `UDP_LINK_MTU` alone.
-    #[cfg(feature = "dtls")]
+    #[cfg(all(feature = "dtls", feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_link_over_a_sealing_socket_is_its_kind_and_sends_what_a_record_carries() {
         use wz_session_core::link::LinkKind;

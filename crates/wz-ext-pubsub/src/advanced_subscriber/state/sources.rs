@@ -355,6 +355,18 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         SourceTag::at(&self.generations, slot)
     }
 
+    /// The row in `slot`, among the rows that have held a source, with its tag: `None` past them,
+    /// and no source for a row that holds none now. What a walk of the rows that lets the table go
+    /// between two of its steps reads each row by.
+    #[cfg(feature = "advanced-recovery")]
+    pub(super) fn at_slot_mut(&mut self, slot: usize) -> Option<(SourceTag, Option<(&K, &mut V)>)> {
+        if slot >= self.used {
+            return None;
+        }
+        let tag = SourceTag::at(&self.generations, slot);
+        Some((tag, self.rows.get_mut(slot)?.source_mut()))
+    }
+
     /// The row `tag` names, while it holds the source the tag was made for: none once that source
     /// was let go of, when another generation is in the slot, or when the slot holds none.
     #[cfg(feature = "advanced-recovery")]

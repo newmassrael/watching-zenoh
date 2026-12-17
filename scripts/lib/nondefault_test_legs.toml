@@ -3661,6 +3661,7 @@
 "wz-capi-pico:*:24b1f6a5 handshake-sieve" = ""
 "wz-capi-pico:*:24b1f6a5 interest-answer" = ""
 "wz-capi-pico:*:24b1f6a5 interest-future" = ""
+"wz-capi-pico:*:24b1f6a5 keep-alive-after-send" = ""
 "wz-capi-pico:*:24b1f6a5 link-admission" = ""
 "wz-capi-pico:*:24b1f6a5 link-takeover" = ""
 "wz-capi-pico:*:24b1f6a5 listen-in-background" = ""
@@ -8024,6 +8025,12 @@
 "wz-session-core:key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length:9b365678" = "wz-session-core|hook|key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length|"
 "wz-session-core:key_arena::tests::a_block_is_room_of_zero_bytes_past_any_keys_length:9b365678 filter-room" = ""
 
+# The declarations a node relays, written by the one writer, in a build of `declare-relay` and no
+# declaration plane.
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813" = "wz-session-core|hook|lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes|"
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 codec-response-final" = ""
+"wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 declare-relay" = ""
+
 # A reply whose key a deployment's shared ids name (`lent_response`'s mirrored key): written by
 # the direct writer as the codec's owned reply names it. Its test is built with
 # `shared-key-ids`; the filter is the module path.
@@ -8754,6 +8761,20 @@
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 keyexpr-declare-on-use" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 storage-profile" = ""
+
+# A link's keep-alive paced after its last send (`keep-alive-pace`'s `after-last-send`, which
+# `carries-keep-alive-after-send` puts in the domain): the judge that reads the last send and
+# the send that stamps it, and the tick's judge beside it in the same build.
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb" = "wz-session-core|hook|session_actions::bundle_tests::keep_alive_pace::|"
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb carries-keep-alive-after-send" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb session-unicast" = ""
+
+# The keep-alive's after-last-send refused by a build without `carries-keep-alive-after-send`,
+# whose domain holds tick alone.
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a" = "wz-session-core|hook|session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability|"
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a" = "wz-session-core|hook|session_actions::bundle_tests::lease_expiry::|"
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a codec-close" = ""
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a session-unicast" = ""
@@ -9710,6 +9731,12 @@
 # once per session over the in-memory network, and a query on a registered key is answered.
 "wz-session-mcu:client_node:::0b24a11c" = "wz-session-mcu|hook|client_node::|"
 "wz-session-mcu:client_node:::0b24a11c client-node" = ""
+
+# The dialer alone (`dial`), the build of a firmware that dials a router it was built to know and
+# takes no admin space: its own module (`dial::`), a dial held to its node under each value of
+# the session's `establishment-failure`.
+"wz-session-mcu:dial:::35b2f97e" = "wz-session-mcu|hook|dial::|"
+"wz-session-mcu:dial:::35b2f97e dial" = ""
 
 # And with `transport-batching`: the group's batch window holds the session's messages in one
 # frame until it is flushed (`group_drive::stage::tests`), and the rest of the group's suite

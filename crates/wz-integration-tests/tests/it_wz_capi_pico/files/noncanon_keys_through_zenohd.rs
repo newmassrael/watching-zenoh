@@ -727,7 +727,7 @@ fn a_router_answers_what_each_pico_library_sends_of_a_key_not_in_canon_form() {
         for scenario in &SCENARIOS {
             // SAFETY: every value the exports are handed is one this file made with them, let go
             // of once, before its session closes.
-            rows.push(unsafe { play(lib, *library, scenario) });
+            rows.push(unsafe { play(lib, library, scenario) });
         }
     }
     for row in &rows {

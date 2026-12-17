@@ -22,7 +22,9 @@ use sce_forge_runtime::codec::{CodecError, Maybe};
 use wz_codecs::interest::InterestHeaderCOrF;
 use wz_codecs::wire_const;
 
-use crate::policy::{InterestForm, LivelinessInterestKeyexprs, LivelinessInterestQos};
+#[cfg(feature = "alloc")]
+use crate::policy::InterestForm;
+use crate::policy::{LivelinessInterestKeyexprs, LivelinessInterestQos};
 
 #[cfg(feature = "alloc")]
 use crate::transport_profile::owned::InterestOwned;
@@ -420,6 +422,22 @@ impl InterestAsk {
         !self.ends() && self.kinds.bits() & InterestKinds::TOKENS.bits() != 0
     }
 
+    /// What it sends, as its receiver's rules read it ([`crate::extbound::carries_interest`]): the
+    /// Final where it ends one, else what it asks for, subscribers and queryables being the
+    /// entities.
+    pub const fn sent(self) -> crate::extbound::InterestSent {
+        if self.ends() {
+            return crate::extbound::InterestSent::Final;
+        }
+        let entities = InterestKinds::SUBSCRIBERS.bits() | InterestKinds::QUERYABLES.bits();
+        crate::extbound::InterestSent::Ask {
+            current: self.current,
+            future: self.future,
+            entities: self.kinds.bits() & entities != 0,
+            tokens: self.kinds.bits() & InterestKinds::TOKENS.bits() != 0,
+        }
+    }
+
     /// Whether it is a liveliness get's, the tokens that stand now and no more: the one interest
     /// whose sender waits for the peer's answer, and so is told of one not sent.
     pub const fn is_snapshot(self) -> bool {
@@ -614,6 +632,19 @@ pub(crate) const fn interest_header(current: bool, future: bool) -> u8 {
     let c_flag = if current { 0x20u8 } else { 0x00u8 };
     let f_flag = if future { 0x40u8 } else { 0x00u8 };
     wire_const::N_MID_INTEREST | c_flag | f_flag
+}
+
+/// Whether an Interest of outer `header` asks once: for what is declared now (CURRENT) and for
+/// nothing declared later. Compiled with the owned send (`owned_send`), the set within which
+/// every framing of an Interest is.
+#[cfg(all(
+    wz_data_send,
+    feature = "alloc",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
+pub(crate) const fn asked_once(header: u8) -> bool {
+    header & (interest_header(true, true) ^ interest_header(false, false))
+        == (interest_header(true, false) ^ interest_header(false, false))
 }
 
 /// The `InterestBody` header of every builder in this module and of the lent
