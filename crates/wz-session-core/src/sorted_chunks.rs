@@ -212,6 +212,44 @@ impl<K: Ord, V> SortedChunks<K, V> {
         Some(value)
     }
 
+    /// Take out every entry at or past `range.start` and below `range.end`, and
+    /// return how many there were. A chunk that is left empty is given back.
+    ///
+    /// The ends are found by bisection and only the chunks between them are
+    /// touched, so it costs what it takes out and not what the map holds.
+    pub fn remove_range(&mut self, range: core::ops::Range<&K>) -> usize {
+        let (start, end) = (range.start, range.end);
+        let first = self.chunk_for(start);
+        let past = self
+            .chunks
+            .partition_point(|chunk| chunk.first().is_some_and(|(held, _)| held < end));
+        let mut removed: usize = 0;
+        // One run of chunks: only the first and the last the range reaches can
+        // hold an entry outside it.
+        let mut emptied: Option<core::ops::Range<usize>> = None;
+        for at in first..past {
+            let Some(chunk) = self.chunks.get_mut(at) else {
+                break;
+            };
+            let low = chunk.partition_point(|(held, _)| held < start);
+            let high = chunk.partition_point(|(held, _)| held < end);
+            if low >= high {
+                continue;
+            }
+            chunk.drain(low..high);
+            removed = removed.saturating_add(high.saturating_sub(low));
+            if chunk.is_empty() {
+                let from = emptied.map_or(at, |run| run.start);
+                emptied = Some(from..at.saturating_add(1));
+            }
+        }
+        if let Some(run) = emptied {
+            self.chunks.drain(run);
+        }
+        self.len = self.len.saturating_sub(removed);
+        removed
+    }
+
     /// Move every entry of `other` in, which is left empty. A key held in both is
     /// `other`'s.
     pub fn append(&mut self, other: &mut Self) {
@@ -357,6 +395,102 @@ mod tests {
             .iter()
             .map(|(k, v)| (*k, *v))
             .eq(reference.iter().map(|(k, v)| (*k, *v))));
+    }
+
+    /// `remove_range` takes out what a `BTreeMap` holds in the range, whatever the
+    /// range reaches: nothing, part of one chunk, whole chunks, the ends of the
+    /// map, the whole of it, and a range that ends before it starts. What is left
+    /// is sorted with no empty chunk, and later inserts and removals answer right.
+    #[test]
+    fn remove_range_takes_what_the_btree_map_holds_there() {
+        let mut map: SortedChunks<u64, u64> = SortedChunks::new();
+        let mut reference: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut rng = Lcg(29);
+        assert_eq!(map.remove_range(&0..&9), 0, "an empty map");
+        for step in 0..600u64 {
+            for _ in 0..40 {
+                let key = rng.next() % 20_000;
+                assert_eq!(map.insert(key, step), reference.insert(key, step));
+            }
+            let start = rng.next() % 20_500;
+            let (start, end) = match step % 6 {
+                0 => (start, start + rng.next() % 30),
+                1 => (start, start + rng.next() % 4_000),
+                2 => (0, rng.next() % 2_000),
+                3 => (start, 30_000),
+                4 => (start, start.saturating_sub(rng.next() % 3)),
+                _ if step % 60 == 5 => (0, 30_000),
+                _ => (start, start + 1),
+            };
+            let gone: Vec<u64> = reference
+                .keys()
+                .copied()
+                .filter(|key| (start..end).contains(key))
+                .collect();
+            for key in &gone {
+                reference.remove(key);
+            }
+            assert_eq!(
+                map.remove_range(&start..&end),
+                gone.len(),
+                "step {step}: {start}..{end}"
+            );
+            assert_eq!(map.len(), reference.len(), "step {step}");
+            assert!(map.chunks.iter().all(|chunk| !chunk.is_empty()));
+            assert!(
+                map.iter()
+                    .map(|(k, v)| (*k, *v))
+                    .eq(reference.iter().map(|(k, v)| (*k, *v))),
+                "step {step}: {start}..{end}"
+            );
+        }
+    }
+
+    /// Taking a few entries out of the middle of a map sixteen times as large looks
+    /// at as many entries, but for the bisection's few more: counted on the keys,
+    /// which count each comparison made of them.
+    #[test]
+    fn remove_range_looks_at_what_it_takes_and_not_at_what_is_held() {
+        use core::cell::Cell;
+        use core::cmp::Ordering;
+
+        struct Counted<'c>(u64, &'c Cell<u64>);
+        impl Ord for Counted<'_> {
+            fn cmp(&self, other: &Self) -> Ordering {
+                self.1.set(self.1.get() + 1);
+                self.0.cmp(&other.0)
+            }
+        }
+        impl PartialOrd for Counted<'_> {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+        impl PartialEq for Counted<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                self.cmp(other) == Ordering::Equal
+            }
+        }
+        impl Eq for Counted<'_> {}
+
+        let compared = Cell::new(0);
+        let looked = |held: u64| {
+            let mut map: SortedChunks<Counted<'_>, u64> = SortedChunks::new();
+            for key in 0..held {
+                map.insert(Counted(key, &compared), key);
+            }
+            compared.set(0);
+            let (start, end) = (
+                Counted(held / 2, &compared),
+                Counted(held / 2 + 9, &compared),
+            );
+            assert_eq!(map.remove_range(&start..&end), 9);
+            compared.get()
+        };
+        let (small, large) = (looked(4_096), looked(65_536));
+        // Two bisections of sixteen times the chunks: four more steps each.
+        assert!(large <= small + 8, "{small} then {large}");
+        assert!(small < 64, "{small}");
     }
 
     /// `append` moves a younger map in whole, merges an overlapping one, and a key

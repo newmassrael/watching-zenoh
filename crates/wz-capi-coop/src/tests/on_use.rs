@@ -340,7 +340,7 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
 #[cfg(not(wz_link_pipeline))]
 #[test]
 fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
-    use crate::arena::{link_buffers, links_of, ArenaPlan, LINK_TX_SLOTS};
+    use crate::arena::{link_buffers, links_of, ArenaPlan, LINK_RX_BATCHES, LINK_TX_SLOTS};
     use wz_runtime_coop::link_storage::HeapBuffers;
 
     let config = crate::CoopConfig {
@@ -355,16 +355,16 @@ fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
         .expect("the allocator has the count");
     assert_eq!(
         transport.links,
-        HeapBuffers::sized(batch, LINK_TX_SLOTS),
-        "each link takes a buffer and its slots of the session's batch"
+        HeapBuffers::slotted(batch * LINK_RX_BATCHES, LINK_TX_SLOTS, batch),
+        "each link takes a receive buffer of its batches and its slots of the session's batch"
     );
     let links = links_of(&config).expect("within the address space");
     let streams = crate::arena::PlanShape::of(&config).streams;
     let report =
         link_buffers(links, config.batch_size, streams, &config.limits).expect("the plan's batch");
     assert_eq!(
-        (report.receive, report.transmit, report.bytes),
-        (links, links, batch),
+        (report.receive, report.transmit, report.bytes, report.ring),
+        (links, links, batch * LINK_RX_BATCHES, batch * LINK_TX_SLOTS),
         "a buffer of the batch and a transmit ring for each link"
     );
 }
