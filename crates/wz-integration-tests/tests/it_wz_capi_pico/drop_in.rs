@@ -109,6 +109,27 @@ pub(crate) struct PicoLib {
     pub(crate) z_view_string_loan: unsafe extern "C" fn(*const c_void) -> Handle,
     pub(crate) z_string_data: unsafe extern "C" fn(Handle) -> *const c_char,
     pub(crate) z_string_len: unsafe extern "C" fn(Handle) -> usize,
+    pub(crate) z_closure_query: unsafe extern "C" fn(
+        Handle,
+        Option<unsafe extern "C" fn(Handle, *mut c_void)>,
+        Option<unsafe extern "C" fn(*mut c_void)>,
+        *mut c_void,
+    ) -> i8,
+    pub(crate) z_closure_query_move: unsafe extern "C" fn(Handle) -> Handle,
+    pub(crate) z_declare_queryable:
+        unsafe extern "C" fn(Handle, Handle, Handle, Handle, *const c_void) -> i8,
+    pub(crate) z_queryable_move: unsafe extern "C" fn(Handle) -> Handle,
+    pub(crate) z_undeclare_queryable: unsafe extern "C" fn(Handle) -> i8,
+    pub(crate) z_query_keyexpr: unsafe extern "C" fn(Handle) -> Handle,
+    pub(crate) z_closure_reply: unsafe extern "C" fn(
+        Handle,
+        Option<unsafe extern "C" fn(Handle, *mut c_void)>,
+        Option<unsafe extern "C" fn(*mut c_void)>,
+        *mut c_void,
+    ) -> i8,
+    pub(crate) z_closure_reply_move: unsafe extern "C" fn(Handle) -> Handle,
+    pub(crate) z_get:
+        unsafe extern "C" fn(Handle, Handle, *const c_char, Handle, *mut c_void) -> i8,
 }
 
 /// The export `name` of `lib`, as the function type the caller states.
@@ -178,6 +199,15 @@ impl PicoLib {
                 z_view_string_loan: export(&lib, "z_view_string_loan"),
                 z_string_data: export(&lib, "z_string_data"),
                 z_string_len: export(&lib, "z_string_len"),
+                z_closure_query: export(&lib, "z_closure_query"),
+                z_closure_query_move: export(&lib, "z_closure_query_move"),
+                z_declare_queryable: export(&lib, "z_declare_queryable"),
+                z_queryable_move: export(&lib, "z_queryable_move"),
+                z_undeclare_queryable: export(&lib, "z_undeclare_queryable"),
+                z_query_keyexpr: export(&lib, "z_query_keyexpr"),
+                z_closure_reply: export(&lib, "z_closure_reply"),
+                z_closure_reply_move: export(&lib, "z_closure_reply_move"),
+                z_get: export(&lib, "z_get"),
                 _lib: lib,
             }
         }

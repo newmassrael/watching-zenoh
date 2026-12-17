@@ -42,22 +42,27 @@ const LOG_LINES: usize = 12;
 const LOG_WIDTH: usize = 400;
 
 /// One scenario: the subscriber's key text and the texts put, each made by `z_keyexpr_from_str`
-/// and, where the scenario says, declared with `z_declare_keyexpr` and used through that.
+/// and, where the scenario says, declared with `z_declare_keyexpr` and used through that; and,
+/// where it names one, a queryable's key and the texts asked by `z_get`.
 struct Scenario {
     name: &'static str,
     sub: &'static str,
     sub_declared: bool,
     puts: &'static [&'static str],
     put_declared: bool,
+    queryable: Option<&'static str>,
+    gets: &'static [&'static str],
 }
 
-const SCENARIOS: [Scenario; 8] = [
+const SCENARIOS: [Scenario; 10] = [
     Scenario {
         name: "s1",
         sub: "nc/s1/**/**/b",
         sub_declared: false,
         puts: &["nc/s1/x/b", "nc/s1/x/y/b"],
         put_declared: false,
+        queryable: None,
+        gets: &[],
     },
     Scenario {
         name: "s2",
@@ -65,6 +70,8 @@ const SCENARIOS: [Scenario; 8] = [
         sub_declared: false,
         puts: &["nc/s2/x", "nc/s2/x/y"],
         put_declared: false,
+        queryable: None,
+        gets: &[],
     },
     Scenario {
         name: "s3",
@@ -72,6 +79,8 @@ const SCENARIOS: [Scenario; 8] = [
         sub_declared: false,
         puts: &["nc/s3/**/**/b"],
         put_declared: false,
+        queryable: None,
+        gets: &[],
     },
     Scenario {
         name: "s4",
@@ -79,6 +88,8 @@ const SCENARIOS: [Scenario; 8] = [
         sub_declared: true,
         puts: &["nc/s4/x/b"],
         put_declared: false,
+        queryable: None,
+        gets: &[],
     },
     Scenario {
         name: "s5",
@@ -86,6 +97,8 @@ const SCENARIOS: [Scenario; 8] = [
         sub_declared: false,
         puts: &["nc/s5/**/**/b"],
         put_declared: true,
+        queryable: None,
+        gets: &[],
     },
     // The control: canon texts at every door, which every library and the router take.
     Scenario {
@@ -94,6 +107,8 @@ const SCENARIOS: [Scenario; 8] = [
         sub_declared: false,
         puts: &["nc/s6/x/b", "nc/s6/x/y/b"],
         put_declared: false,
+        queryable: Some("nc/s6/**"),
+        gets: &["nc/s6/x/b"],
     },
     // The canon twins of s3 and s5: what a wildcard put the router takes is given.
     Scenario {
@@ -102,6 +117,8 @@ const SCENARIOS: [Scenario; 8] = [
         sub_declared: false,
         puts: &["nc/s7/**/b"],
         put_declared: false,
+        queryable: None,
+        gets: &[],
     },
     Scenario {
         name: "s8",
@@ -109,12 +126,34 @@ const SCENARIOS: [Scenario; 8] = [
         sub_declared: false,
         puts: &["nc/s8/**/b"],
         put_declared: true,
+        queryable: None,
+        gets: &[],
+    },
+    // Texts with no canon form: an empty chunk, and a trailing `/`.
+    Scenario {
+        name: "s9",
+        sub: "nc/s9/**",
+        sub_declared: false,
+        puts: &["nc/s9/a//b"],
+        put_declared: false,
+        queryable: Some("nc/s9/**"),
+        gets: &["nc/s9/a//b"],
+    },
+    Scenario {
+        name: "s10",
+        sub: "nc/s10/**",
+        sub_declared: false,
+        puts: &["nc/s10/a/"],
+        put_declared: false,
+        queryable: Some("nc/s10/**"),
+        gets: &["nc/s10/a/"],
     },
 ];
 
-/// The keys a subscriber was given, read through the exports of the library that gave them.
+/// The keys a subscriber was given, or a queryable asked, read through the exports of the library
+/// that gave them.
 struct Given {
-    sample_keyexpr: unsafe extern "C" fn(Handle) -> Handle,
+    keyexpr_of: unsafe extern "C" fn(Handle) -> Handle,
     as_view_string: unsafe extern "C" fn(Handle, Handle) -> i8,
     view_string_loan: unsafe extern "C" fn(*const c_void) -> Handle,
     string_data: unsafe extern "C" fn(Handle) -> *const std::ffi::c_char,
@@ -123,9 +162,17 @@ struct Given {
 }
 
 impl Given {
-    fn new(lib: &PicoLib) -> Arc<Self> {
+    fn of_samples(lib: &PicoLib) -> Arc<Self> {
+        Self::new(lib, lib.z_sample_keyexpr)
+    }
+
+    fn of_queries(lib: &PicoLib) -> Arc<Self> {
+        Self::new(lib, lib.z_query_keyexpr)
+    }
+
+    fn new(lib: &PicoLib, keyexpr_of: unsafe extern "C" fn(Handle) -> Handle) -> Arc<Self> {
         Arc::new(Self {
-            sample_keyexpr: lib.z_sample_keyexpr,
+            keyexpr_of,
             as_view_string: lib.z_keyexpr_as_view_string,
             view_string_loan: lib.z_view_string_loan,
             string_data: lib.z_string_data,
@@ -143,10 +190,10 @@ impl Given {
     }
 }
 
-unsafe extern "C" fn on_sample(sample: Handle, ctx: *mut c_void) {
+unsafe extern "C" fn on_given(given_to: Handle, ctx: *mut c_void) {
     let given = &*(ctx as *const Given);
     let mut view = Slot::zeroed();
-    let key = if (given.as_view_string)((given.sample_keyexpr)(sample), view.ptr()) == Z_OK {
+    let key = if (given.as_view_string)((given.keyexpr_of)(given_to), view.ptr()) == Z_OK {
         let text = (given.view_string_loan)(view.as_const());
         let bytes = std::slice::from_raw_parts(
             (given.string_data)(text).cast::<u8>(),
@@ -237,7 +284,7 @@ unsafe fn subscribe(
     assert_eq!(
         (lib.z_closure_sample)(
             closure.ptr(),
-            Some(on_sample),
+            Some(on_given),
             Some(on_given_drop),
             Arc::into_raw(Arc::clone(given)) as *mut c_void,
         ),
@@ -256,6 +303,56 @@ unsafe fn subscribe(
     } else {
         Err(rc)
     }
+}
+
+/// A queryable on `key` that writes the keys it is asked to `asked`, or the refusal's code.
+unsafe fn answer(
+    lib: &PicoLib,
+    session: &Slot,
+    key: Handle,
+    asked: &Arc<Given>,
+) -> Result<Box<Slot>, i8> {
+    let mut closure = Slot::zeroed();
+    assert_eq!(
+        (lib.z_closure_query)(
+            closure.ptr(),
+            Some(on_given),
+            Some(on_given_drop),
+            Arc::into_raw(Arc::clone(asked)) as *mut c_void,
+        ),
+        Z_OK
+    );
+    let mut queryable = Box::new(Slot::zeroed());
+    let rc = (lib.z_declare_queryable)(
+        (lib.z_session_loan)(session.as_const()),
+        queryable.ptr(),
+        key,
+        (lib.z_closure_query_move)(closure.ptr()),
+        std::ptr::null(),
+    );
+    if rc == Z_OK {
+        Ok(queryable)
+    } else {
+        Err(rc)
+    }
+}
+
+unsafe extern "C" fn on_reply(_reply: Handle, _ctx: *mut c_void) {}
+
+/// A get of `key`, whose replies, of which the queryables here send none, are let go of.
+unsafe fn get(lib: &PicoLib, session: &Slot, key: Handle) -> i8 {
+    let mut closure = Slot::zeroed();
+    assert_eq!(
+        (lib.z_closure_reply)(closure.ptr(), Some(on_reply), None, std::ptr::null_mut()),
+        Z_OK
+    );
+    (lib.z_get)(
+        (lib.z_session_loan)(session.as_const()),
+        key,
+        c"".as_ptr(),
+        (lib.z_closure_reply_move)(closure.ptr()),
+        std::ptr::null_mut(),
+    )
 }
 
 unsafe fn put(lib: &PicoLib, session: &Slot, key: Handle) -> i8 {
@@ -344,7 +441,9 @@ impl Router {
                     || line.contains(" ERROR ")
                     || (line.contains(&needle)
                         && (line.contains("register_subscriber{")
-                            || line.contains("compute_data_route{self=south:0:client")))
+                            || line.contains("register_queryable{")
+                            || line.contains("compute_data_route{self=south:0:client")
+                            || line.contains("compute_query_route{self=south:0:client")))
             })
             .take(LOG_LINES)
             .map(|line| without_link_span(&line).chars().take(LOG_WIDTH).collect())
@@ -390,6 +489,7 @@ struct Row {
     warm: bool,
     marker: bool,
     given: Vec<String>,
+    asked: Vec<String>,
     router_alive: bool,
     log: Vec<String>,
 }
@@ -397,7 +497,7 @@ struct Row {
 impl Row {
     fn print(&self) {
         println!(
-            "row {} {}: sub [{}] puts [{}] warm={} marker={} given {:?} router_alive={}",
+            "row {} {}: sub [{}] sends [{}] warm={} marker={} given {:?} asked {:?} router_alive={}",
             self.library,
             self.scenario,
             self.sub_doors.join(" "),
@@ -409,6 +509,7 @@ impl Row {
             self.warm,
             self.marker,
             self.given,
+            self.asked,
             self.router_alive,
         );
         for line in &self.log {
@@ -443,11 +544,12 @@ unsafe fn play(lib: &PicoLib, library: &'static str, scenario: &Scenario) -> Row
         warm: false,
         marker: false,
         given: Vec::new(),
+        asked: Vec::new(),
         router_alive: false,
         log: Vec::new(),
     };
 
-    let given = Given::new(lib);
+    let given = Given::of_samples(lib);
     let sub_key = make_key(
         lib,
         &subscribing,
@@ -466,8 +568,24 @@ unsafe fn play(lib: &PicoLib, library: &'static str, scenario: &Scenario) -> Row
         }
     }
 
-    // The marker's subscriber is declared after the one under test, on the same session.
-    let marks = Given::new(lib);
+    let asked = Given::of_queries(lib);
+    let mut queryable = None;
+    if let Some(text) = scenario.queryable {
+        let text = CString::new(text).unwrap();
+        let view = lib.keyexpr(&text);
+        match answer(
+            lib,
+            &subscribing,
+            (lib.z_view_keyexpr_loan)(view.as_const()),
+            &asked,
+        ) {
+            Ok(held) => queryable = Some(held),
+            Err(rc) => panic!("{library}: the canon queryable was refused: {rc}"),
+        }
+    }
+
+    // The marker's subscriber is declared after the ones under test, on the same session.
+    let marks = Given::of_samples(lib);
     let mark_all = CString::new(format!("ncm/{}/*", scenario.name)).unwrap();
     let mark_view = lib.keyexpr(&mark_all);
     let mut mark_sub = subscribe(
@@ -509,6 +627,15 @@ unsafe fn play(lib: &PicoLib, library: &'static str, scenario: &Scenario) -> Row
             }
             row.puts.push((text, doors));
         }
+        for text in scenario.gets {
+            let mut doors = Vec::new();
+            if let Some(key) = make_key(lib, &publishing, text, false, &mut doors) {
+                let rc = get(lib, &publishing, key.loan(lib));
+                doors.push(format!("get={rc}"));
+                put_keys.push(key);
+            }
+            row.puts.push((text, doors));
+        }
         put(
             lib,
             &publishing,
@@ -517,10 +644,14 @@ unsafe fn play(lib: &PicoLib, library: &'static str, scenario: &Scenario) -> Row
         row.marker = arrived(&marks, &after_text);
     }
     row.given = given.keys();
+    row.asked = asked.keys();
     row.router_alive = router.alive();
 
     if let Some(mut held) = subscriber {
         (lib.z_undeclare_subscriber)((lib.z_subscriber_move)(held.ptr()));
+    }
+    if let Some(mut held) = queryable {
+        (lib.z_undeclare_queryable)((lib.z_queryable_move)(held.ptr()));
     }
     (lib.z_undeclare_subscriber)((lib.z_subscriber_move)(mark_sub.ptr()));
     for key in put_keys {
