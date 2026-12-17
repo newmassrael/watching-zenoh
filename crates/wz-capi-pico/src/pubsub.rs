@@ -2417,26 +2417,26 @@ impl PlainPublisher {
     }
 
     /// The publisher's key, where the filter's row on `engine` keeps it: valid while the
-    /// publisher stands, which outlives the borrow its owner lends it by.
+    /// publisher stands, which outlives the borrow its owner lends it by; empty once its session
+    /// closed.
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
     pub(crate) fn keyexpr<'a>(&'a self, engine: &crate::session::EngineHold) -> &'a str {
-        // SAFETY: the row keeps the text, which was a `str` there, at one address until the
-        // filter is undeclared, which is when the publisher goes.
-        unsafe { text_of(&self.key(engine)) }
+        self.key(engine).map_or("", DeclaredKeyexpr::literal)
     }
 
-    /// The publisher's key as the filter's row on `engine` lends it, read through its loan;
-    /// absent once the filter is gone.
+    /// The publisher's key in the words of the filter's row on `engine`, read as a key this crate
+    /// keeps is ([`crate::keyexpr::declared_of`]); `None` once its session closed.
     #[cfg(any(feature = "advanced", feature = "config-e2e"))]
-    fn key(&self, engine: &crate::session::EngineHold) -> wz_capi_port::KeyView {
-        // SAFETY: the words are the standing filter's own, as the engine answered them at the
-        // declaration (`Self::loan`).
-        unsafe { engine.key_of_loan(self.loan) }
+    fn key<'a>(&'a self, engine: &crate::session::EngineHold) -> Option<&'a DeclaredKeyexpr> {
+        // SAFETY: a loan `Self::lend` answers lies in the standing filter's row, written whole at
+        // the declaration (`crate::keyexpr::write_row_loan`); null once the session closed.
+        unsafe { crate::keyexpr::declared_of(self.lend(engine)) }
     }
 
     /// A key of its own made of the publisher's, holding the declaration the filter's row holds on
     /// `engine`, the publisher's session, as a copy of the publisher's loan is
-    /// ([`DeclaredKeyexpr::of_record`]), or with `text_alone` the text and no declaration.
+    /// ([`DeclaredKeyexpr::share`]), or with `text_alone` the text and no declaration
+    /// ([`DeclaredKeyexpr::text_share`]); an empty key of its own once the session closed.
     // Out of line: an advanced publisher's cache asks for both.
     #[cfg(feature = "advanced")]
     #[inline(never)]
@@ -2445,11 +2445,11 @@ impl PlainPublisher {
         engine: &crate::session::EngineHold,
         text_alone: bool,
     ) -> Result<DeclaredKeyexpr, ZResult> {
-        let key = self.key(engine);
-        // SAFETY: as `Self::keyexpr`'s.
-        let text = unsafe { text_of(&key) };
-        let own = key.own.filter(|_| !text_alone);
-        DeclaredKeyexpr::of_record(engine, own, text, text)
+        match self.key(engine) {
+            Some(key) if text_alone => key.text_share(),
+            Some(key) => key.share(),
+            None => DeclaredKeyexpr::literal_only(""),
+        }
     }
 
     /// The loan of the publisher's key, in the words of the filter's row, written as it was
@@ -2764,19 +2764,6 @@ impl PlainPublisher {
         });
         Ok(())
     }
-}
-
-/// The text `key` lends, empty for an absent key.
-///
-/// # Safety
-/// The text `key` names stands, a `str`, for `'a`.
-#[cfg(any(feature = "advanced", feature = "config-e2e"))]
-unsafe fn text_of<'a>(key: &wz_capi_port::KeyView) -> &'a str {
-    if key.is_absent() {
-        return "";
-    }
-    // SAFETY: the caller's.
-    unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(key.start, key.len)) }
 }
 
 /// What a publisher's owned C block holds: a count of its session's engine, first, so the block's
@@ -6477,7 +6464,11 @@ mod tests {
             );
             assert_eq!((*lent)._start, record.start, "the bytes the record keeps");
             assert_eq!(crate::keyexpr::keyexpr_str(lent), Some(key));
-            assert_eq!((*lent)._handle, 0, "slot 2 holds no mark of a view's");
+            assert_eq!(
+                (*lent)._handle,
+                own.row_address(),
+                "slot 2 names the declaration's count, with no mark of a view's"
+            );
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_eq!(
                 wire.mapping_id, own.mapping,
@@ -6587,9 +6578,8 @@ mod tests {
                 words.as_ptr().cast::<usize>().cast_const(),
                 "the loan lies in the filter's row"
             );
-            let own = wz_capi_port::SessionApi::key_of_loan(shared, words)
-                .own
-                .expect("the loan names the declaration's row");
+            let at = (*lent)._handle;
+            assert_ne!(at, 0, "the loan names the declaration's count");
             let wire = crate::keyexpr::wire_key_of(lent, shared);
             assert_ne!(wire.mapping_id, 0, "named on the wire by the declaration");
             assert_eq!(
@@ -6598,16 +6588,17 @@ mod tests {
                 "the declaration covers the whole key"
             );
 
-            let count = &*(own.row_address() as *const KeyexprCount);
+            let count = &*(at as *const KeyexprCount);
+            assert_eq!(
+                count.facts().id(),
+                wire.mapping_id,
+                "the declaration the wire names"
+            );
             assert_eq!(count.holds(), 1, "the record alone holds it");
             let mut copy = z_owned_keyexpr_t::null_value();
             assert_eq!(z_keyexpr_clone(&mut copy, lent), Z_OK);
             assert_eq!(count.holds(), 2, "the copy holds it");
-            assert_eq!(
-                (*z_keyexpr_loan(&copy))._handle,
-                own.row_address(),
-                "at its row"
-            );
+            assert_eq!((*z_keyexpr_loan(&copy))._handle, at, "at its row");
             z_keyexpr_drop(z_keyexpr_move(&mut copy));
             assert_eq!(count.holds(), 1, "the copy gave its hold back");
         }

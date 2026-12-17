@@ -587,6 +587,27 @@ it away: one form for each value, the engine's, laid out as the C object, and no
   `ROW_TAG` and `write_row_loan`'s tag, `SessionApi::key_of_loan`, `kept_with`, `extended_from`,
   `key_compose`'s and `store_canonized`'s own bodies (one `key_make` with the join's parts),
   `kept_text`, `owned_text`. Target: zenoh-pico's 2,329 B in at most 37 bodies.
+
+  The rules a move of D1 keeps, and the tests that hold them, which every commit of D1 runs by
+  name:
+  1. Every door that makes, declares or sends a key refuses a key not in canon form (owner ruling
+     2026-11-25). `key_make` calls the session core's judgement and the preset's canonizer and
+     keeps no copy of either in a door: `the_owned_constructors_refuse_a_text_not_in_canon_form`,
+     `the_outbound_gate_reads_a_canon_key_and_refuses_the_rest`,
+     `every_canon_refusal_answers_picos_code`.
+  2. A concatenation refuses a seam (`*` meeting `*`) first, then a result not in canon form;
+     folding `key_compose` into `key_make` keeps that order:
+     `a_concatenation_is_taken_only_as_it_is`.
+  3. Whether a copy or an extension still holds the declaration is one condition,
+     `wz_capi_port::still_covered`, which the zenoh-c ABI calls too. Deleting `Covering` moves the
+     call into `key_make`'s choice of the hold (`DeclaredKeyexpr::begins` until that function is
+     on main); the function stays in the port and its judgement does not change:
+     `a_key_covered_in_part_keeps_its_text_and_its_copy_holds_the_row`,
+     `every_kind_of_loan_is_copied_through_one_body`,
+     `a_rows_loan_is_read_as_a_key_and_copied_through_the_same_body`.
+  4. The last holder's drop retracts the declaration, which D1's drop keeps:
+     `a_declaration_lasts_as_long_as_its_last_holder`,
+     `a_keys_loan_names_its_row_and_a_copy_holds_it_past_the_original`.
 - **D2, one write form.** The engine's write takes the door's options struct where it lies,
   through one `#[repr(C)]` description of the fields a put, a delete and a publisher's put share
   (the encoding, the levels, the express flag, the timestamp, the attachment), as `_z_write`

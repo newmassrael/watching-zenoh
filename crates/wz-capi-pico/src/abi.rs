@@ -261,13 +261,14 @@ impl z_owned_slice_t {
 /// |------|-------------------------|--------------------|
 /// | 0/1  | `{ start, len }` into the caller's storage | `{ start, len }` into the OWNED copy |
 /// | 2    | 0                       | the address of the declaration's count in the session's tables (`KeyexprCount`), 0 for none |
-/// | 3    | null                    | for an owned key, the engine its text lies in, null for a key of no session, which is lent as a view; for an entity's, the words of its row past the loan, tagged (`crate::keyexpr::write_row_loan`) |
+/// | 3    | null                    | the engine its text lies in, null for a key of no session, which is lent as a view |
 ///
 /// Slot 2 is where the declaration's count and id lie: a copy of the key takes its hold of the
 /// declaration there, and a publish reads the id there, neither with a lock of the session. Slot 3
 /// names the session that keeps the key's text, by which the session is known to stand before the
 /// row is read. An owned key's loan is the owned key itself, whose two words past the loan hold
-/// the rest of its declaration (`crate::keyexpr::DeclaredKeyexpr`).
+/// the rest of its declaration (`crate::keyexpr::DeclaredKeyexpr`); an entity's is the same six
+/// words, written in its row (`crate::keyexpr::write_row_loan`).
 ///
 /// Keeping `{ start, len }` at slots 0/1 for BOTH is what lets
 /// `crate::keyexpr::keyexpr_str` stay a single branchless read: the literal
