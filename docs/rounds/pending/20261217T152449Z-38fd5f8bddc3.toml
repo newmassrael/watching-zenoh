@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the nightly Miri red: the Query qos test is compiled only where Query bodies build.
+'''
+changes = '''
+- declare_ext_qos.rs overwrite_tests: the build_request_query import and its test carry cfg(feature = "request-query"), the cfg 2e1587ec44 put on that function.
+'''
+verification = '''
+- with item 2635 beside it, the arena-cells form clippy rc0 and overwrite_tests 2 passed.
+- Kind: defect fix.
+'''
+carry = '''
+- none.
+'''
