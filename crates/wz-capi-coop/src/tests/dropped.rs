@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What the log says of a message of the link's peer the session drops with the link kept: a
-//! network message of a kind the build does not read, and a reply or the end of the replies to a
-//! request no get waits for. Each is told once with the link it came by, a repeat at each doubling,
-//! and the link goes on: the CONTROL of each test is a get the peer answers after it, whose own
+//! network message whose id names no kind, as an error, and a reply or the end of the replies to a
+//! request no get waits for, as a warning. Each is told once with the link it came by, a repeat at
+//! each doubling, and the link goes on: the CONTROL of each test is a get the peer answers after it, whose own
 //! reply and Final are told of nowhere.
 //!
 //! No build sends a kind it does not know, so the world rewrites one on its way
@@ -34,6 +34,11 @@ fn opened(sim: &Sim) -> (StandIn, EngineHold<SimEngine>) {
         Command::Answer("demo/dropped/**", b"r"),
     );
     assert_eq!(warnings::take(), [""; 0], "CONTROL: nothing dropped yet");
+    assert_eq!(
+        warnings::take_errors(),
+        [""; 0],
+        "CONTROL: nothing dropped yet"
+    );
     (router, engine)
 }
 
@@ -46,11 +51,22 @@ fn answers_on(sim: &Sim, engine: &EngineHold<SimEngine>) {
     });
     assert_eq!(leg.lock().unwrap().replies.len(), 1, "CONTROL: its reply");
     assert_eq!(warnings::take(), [""; 0], "CONTROL: an answer waited for");
+    assert_eq!(
+        warnings::take_errors(),
+        [""; 0],
+        "CONTROL: an answer waited for"
+    );
 }
 
-/// The one warning written since the last look: it names a link, and `what` it dropped.
-fn told(what: &str) {
-    let warned = warnings::take();
+/// The one line written since the last look, an error where `error` and a warning elsewhere, and
+/// none at the other level: it names a link, and `what` it dropped.
+fn told(error: bool, what: &str) {
+    let (warned, other) = if error {
+        (warnings::take_errors(), warnings::take())
+    } else {
+        (warnings::take(), warnings::take_errors())
+    };
+    assert_eq!(other, [""; 0], "{what}: not at the other level");
     assert_eq!(warned.len(), 1, "{what}: {warned:?}");
     assert!(
         warned[0].starts_with("link to ") && warned[0].contains(what),
@@ -58,36 +74,39 @@ fn told(what: &str) {
     );
 }
 
-/// A message of each of two kinds the build does not read is told with its kind and its bytes, and
-/// the link reads on. Turned red by a walk that passes over the message and tells nothing
-/// (`EachRecord::leave_undecoded`), or by an engine that hands the event to its planes
-/// (`DirectSink::event`).
+/// A message of each of two ids that name no kind is told as an error with its id and its bytes,
+/// and the link reads on. Turned red by a walk that passes over the message and tells nothing
+/// (`EachRecord::leave_undecoded`), by an engine that hands the event to its planes
+/// (`DirectSink::event`), or by one that tells it as a warning (`dropped::tell`).
 #[test]
-fn a_kind_not_read_is_told_with_the_link_it_came_by() {
+fn an_id_that_names_no_kind_is_told_as_an_error_with_the_link_it_came_by() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim);
         for kind in [0x17, 0x18] {
             sim.rewrite_next(&FINAL, &[kind, FINAL[1], FINAL[2]]);
             settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
-            told(&format!("a network message of kind {kind:#04x}"));
+            told(
+                true,
+                &format!("a network message of id {kind:#04x}, which names no kind"),
+            );
         }
         answers_on(&sim, &engine);
     });
 }
 
 /// A reply and the end of the replies to a request no get carries are each told with the request,
-/// and the link reads on. Turned red by a session that drops them with no word
-/// (`dropped::tell_unasked`).
+/// as a warning, and the link reads on. Turned red by a session that drops them with no word
+/// (`dropped::tell_unasked`), or tells them as errors.
 #[test]
 fn an_answer_nobody_waits_for_is_told_with_its_request() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim);
         settle(&sim, &router, &engine, Command::TellTimeout(UNASKED));
-        told("a reply to request 999,");
+        told(false, "a reply to request 999,");
         settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
-        told("the end of the replies to request 999,");
+        told(false, "the end of the replies to request 999,");
         answers_on(&sim, &engine);
     });
 }
