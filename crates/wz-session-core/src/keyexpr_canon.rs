@@ -269,6 +269,56 @@ pub fn canonize_into(
     canonize_parts_into(core::slice::from_ref(&input.as_bytes()), out, dialect)
 }
 
+/// Whether every key `subset` names is one `superset` names, read on `superset`'s canon form: the
+/// inclusion the matcher answers for keys in canon form
+/// ([`crate::keyexpr_match::keyexpr_includes`]), which it does not answer alike for a superset
+/// that is not (`**/*` over `a/**`, a lone `$*` chunk over `*`). A key a program declared as it
+/// was given is held so, and asked here where the inclusion of it decides; one with no canon
+/// form, or whose form is past [`caps::MAX_KEYEXPR_BYTES`], includes nothing. The subset is read
+/// as it is, which the matcher answers alike for a text and its canon form.
+#[cfg(feature = "keyexpr-includes")]
+pub fn keyexpr_includes_as_canon(superset: &str, subset: &str) -> bool {
+    if is_canon(superset, KeyexprDialect::Pico) {
+        return crate::keyexpr_match::keyexpr_includes(superset, subset);
+    }
+    includes_by_form(superset, subset)
+}
+
+/// [`keyexpr_includes_as_canon`] of a superset not in canon form: its form, in a room of the bound
+/// on this frame alone, so the frame of an inclusion of a canon key holds no room.
+#[cfg(feature = "keyexpr-includes")]
+#[cold]
+#[inline(never)]
+fn includes_by_form(superset: &str, subset: &str) -> bool {
+    let mut room = [MaybeUninit::<u8>::uninit(); caps::MAX_KEYEXPR_BYTES];
+    match canonize_parts_as(
+        &[superset.as_bytes()],
+        &mut room,
+        KeyexprDialect::Pico,
+        PartsForm::Canonized,
+    ) {
+        Ok(form) => crate::keyexpr_match::keyexpr_includes(form, subset),
+        Err(_) => false,
+    }
+}
+
+/// The text a router holds a key it received under: `text` itself where it is in canon form, its
+/// canon form otherwise, written over it, and `None` where it has none (an empty chunk), as zenoh
+/// routes such a key nowhere. The matcher's relations are read on keys in canon form
+/// ([`keyexpr_includes_as_canon`]), so a key is held in one form from where it is received, and
+/// passed on in it.
+#[cfg(feature = "alloc")]
+pub fn into_canon_form(text: alloc::string::String) -> Option<alloc::string::String> {
+    if is_canon(&text, KeyexprDialect::Pico) {
+        return Some(text);
+    }
+    let mut bytes = text.into_bytes();
+    let len = canonize_in_place(&mut bytes, KeyexprDialect::Pico).ok()?;
+    bytes.truncate(len);
+    // Every cut the pass makes is at an ASCII byte, so a form of a text is a text.
+    alloc::string::String::from_utf8(bytes).ok()
+}
+
 /// The canonical form of `text` written over `text` from its first byte, and its length: the
 /// form [`canonize_keyexpr_in`] gives, refused with its refusals, for a text of any length,
 /// with no capacity bound on any profile and nothing allocated. The bytes past the length are
@@ -1487,12 +1537,13 @@ mod tests {
         );
     }
 
-    /// The matcher relates a key not in canon form as its canon form: every key of a set of
-    /// probes, literal and wild, is matched, met and covered by the one exactly as by the other,
-    /// so a declaration or a write that names a key as given reaches the set its canon form
-    /// names. A text with no canon form (an empty chunk) meets nothing. Turned red by a relation
-    /// that reads a repeated `**`, a `*` after `**` or a lone `$*` chunk otherwise than the
-    /// chunk the canonizer writes for it.
+    /// The matcher relates a key not in canon form as its canon form in every relation but one: of
+    /// a set of probes, literal and wild, each is matched and met by the one exactly as by the
+    /// other, and covered alike where the text is the covered side; as the covering side, three
+    /// inclusions differ, which an inclusion asked of a key held as given reads on its form
+    /// ([`keyexpr_includes_as_canon`]). A text with no canon form (an empty chunk) meets nothing.
+    /// Turned red by any further relation the matcher answers otherwise for a repeated `**`, a
+    /// `*` after `**` or a lone `$*` chunk than for the chunk the canonizer writes for it.
     #[cfg(all(
         feature = "keyexpr-wildcard-single",
         feature = "keyexpr-wildcard-double",
@@ -1549,7 +1600,18 @@ mod tests {
                 }
             }
         }
-        assert!(differ.is_empty(), "{differ:#?}");
+        // The matcher reads a superset as it is, and these alone it answers otherwise than for the
+        // canon form: an inclusion asked of a key held as given reads its form
+        // ([`keyexpr_includes_as_canon`]).
+        assert_eq!(
+            differ,
+            [
+                "**/* covers a/**: false",
+                "a/$* covers a/*: false",
+                "a/$*/b covers a/*/b: false",
+            ],
+            "{differ:#?}"
+        );
         for given in ["a//b", "a/b/", "/a/b"] {
             let mut text = [0u8; 16];
             text[..given.len()].copy_from_slice(given.as_bytes());
@@ -1560,6 +1622,65 @@ mod tests {
             for probe in PROBES {
                 assert!(!keyexpr_intersects(given, probe), "{given} meets {probe}");
             }
+        }
+    }
+
+    /// The inclusion read on a superset's canon form answers for a superset not in canon form what
+    /// it answers for its form, where the matcher alone answers otherwise, and a superset with no
+    /// form includes nothing. Turned red by `keyexpr_includes_as_canon` asking the matcher of the
+    /// text as given.
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double",
+        feature = "keyexpr-dollar-star",
+        feature = "keyexpr-includes"
+    ))]
+    #[test]
+    fn an_inclusion_is_read_on_the_supersets_canon_form() {
+        use crate::keyexpr_match::keyexpr_includes;
+        for (given, canon, subset) in [
+            ("**/*", "*/**", "a/**"),
+            ("a/$*", "a/*", "a/*"),
+            ("a/$*/b", "a/*/b", "a/*/b"),
+        ] {
+            assert!(
+                !keyexpr_includes(given, subset),
+                "the matcher alone: {given}"
+            );
+            assert!(keyexpr_includes(canon, subset), "{canon}");
+            assert!(
+                keyexpr_includes_as_canon(given, subset),
+                "{given} over {subset}"
+            );
+            assert!(keyexpr_includes_as_canon(canon, subset), "CONTROL {canon}");
+        }
+        assert!(!keyexpr_includes_as_canon("a//b", "a//b"));
+        assert!(
+            !keyexpr_includes_as_canon("a/*", "b/*"),
+            "CONTROL: no inclusion"
+        );
+    }
+
+    /// A received key is held as its canon form: a key in canon form as it came, one that is not
+    /// rewritten, one with no form refused. Turned red by `into_canon_form` passing a text on
+    /// unjudged or keeping one with an empty chunk.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_received_key_is_held_as_its_canon_form() {
+        use alloc::string::ToString;
+        for (given, held) in [
+            ("a/b", Some("a/b")),
+            ("a/**/**/b", Some("a/**/b")),
+            ("**/*", Some("*/**")),
+            ("a/$*", Some("a/*")),
+            ("a//b", None),
+            ("a/b/", None),
+        ] {
+            assert_eq!(
+                into_canon_form(given.to_string()).as_deref(),
+                held,
+                "{given}"
+            );
         }
     }
 

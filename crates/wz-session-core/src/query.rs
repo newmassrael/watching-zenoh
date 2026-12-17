@@ -784,7 +784,7 @@ pub(crate) fn any_local_queryable<R: QueryableRows>(
         if require_complete {
             #[cfg(feature = "keyexpr-includes")]
             {
-                crate::keyexpr_match::keyexpr_includes(queryable.pattern, query_keyexpr)
+                crate::keyexpr_canon::keyexpr_includes_as_canon(queryable.pattern, query_keyexpr)
             }
             // Unreachable in any build that can ask: `session-matching`
             // forwards `keyexpr-includes`, and only a matching poll
@@ -814,7 +814,10 @@ pub(crate) fn any_local_queryable_any_origin<R: QueryableRows>(
             #[cfg(feature = "keyexpr-includes")]
             {
                 queryable.complete
-                    && crate::keyexpr_match::keyexpr_includes(queryable.pattern, query_keyexpr)
+                    && crate::keyexpr_canon::keyexpr_includes_as_canon(
+                        queryable.pattern,
+                        query_keyexpr,
+                    )
             }
             #[cfg(not(feature = "keyexpr-includes"))]
             {
