@@ -4830,6 +4830,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6013": {
+      "decision_summary": "Whether a publish's legs can fill a write report is one build fact, wz_publish_statements, that build.rs states; the four hand-written feature lists that left link-report out are gone. The held-face listener put tests pick the held-faces form they test instead of riding the build default.",
+      "changes_bullets": [
+        "The push statements and their fallback tests, build.rs and the listener tests of wz-capi-coop."
+      ],
+      "verification_bullets": [
+        "Defect fix: a_publishs_report_passes_in_exactly_the_builds_whose_legs_fill_one and a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone were red and pass; 16 and 67 named tests pass in the two forms; clippy of wz-capi-coop in the default and link-report forms is clean. Code size does not move: one cfg fact replaces four lists."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
