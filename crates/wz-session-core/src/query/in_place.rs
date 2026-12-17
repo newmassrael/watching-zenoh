@@ -51,8 +51,6 @@ use super::{DispatchOutcome, LocalQueryables, QueryDelivered, QueryEnvelope, Que
 use crate::driver_loop::InPlaceRecord;
 #[cfg(feature = "request-query")]
 use crate::driver_loop::OwedToProjection;
-#[cfg(feature = "request-query")]
-use crate::network_message::RequestExts;
 use crate::network_message::RequestRead;
 use crate::reply_stage::{Arrival, RequestFinals, StagesReplies};
 #[cfg(feature = "request-query")]
@@ -110,12 +108,12 @@ pub fn request_final(
     Some((read.view.rid, record.effective_qos().unwrap_or(carried)))
 }
 
-/// Whether the Query of the Request whose kept entries are `exts` carries its value as a list of
-/// slices: the shape the owned path un-swaps before routing (`QueryPeer::unswap_query_value`
-/// reads the value, the last entry of its identity, when it has slices).
+/// Whether `query` carries its value as a list of slices, read off the value entry its view keeps:
+/// the shape the owned path un-swaps before routing (`QueryPeer::unswap_query_value` reads the
+/// value, the last entry of its identity, when it has slices).
 #[cfg(feature = "request-query")]
-fn has_sliced_value(exts: &RequestExts<'_>) -> bool {
-    exts.value.as_ref().is_some_and(|ext| {
+fn has_sliced_value(query: &QueryView<'_>) -> bool {
+    query.value.as_option().is_some_and(|ext| {
         matches!(
             &ext.body,
             QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(z)
@@ -148,27 +146,25 @@ fn arrives_owing(body: &RequestViewVariant<'_>) -> bool {
 /// the bytes are the link's, lent for the call, and a queryable that keeps them
 /// copies them.
 ///
-/// The attachment, the source info and the value are read off the entries the reader kept of the
-/// Query's chain (`exts`), each by the reader the held chain is read by, and the bytes they hand
-/// out stay in the frame.
+/// The attachment, the source info and the value are read off the entries the Query's view keeps of
+/// its chain, each the last of its identity, by the reader the held chain is read by, and the bytes
+/// they hand out stay in the frame.
 ///
 /// The timestamp stack is the Request's, read off its chain by the caller as the owned path reads
 /// it, so an instrumented query is dispatched where it lies in every build.
 #[cfg(feature = "request-query")]
 fn lent_projection<'q, 'f: 'q>(
     query: &'q QueryView<'f>,
-    exts: &'q RequestExts<'f>,
     #[cfg(feature = "rx-shared-bytes")] frame: Option<&crate::link::RxBytes>,
     #[cfg(feature = "pubsub-ts-stack")] ts_stack: Option<&'q crate::ts_stack::TsStack>,
 ) -> QueryProjection<'q> {
-    #[cfg(not(feature = "query-selector-parameters"))]
-    let _ = query;
     #[cfg(not(any(
+        feature = "query-selector-parameters",
         feature = "query-attachment",
         feature = "query-source-info",
         all(feature = "alloc", feature = "query-value")
     )))]
-    let _ = exts;
+    let _ = query;
     // In a frame the link lent, the value and the attachment are handed on as the ranges of it
     // they are, as the owned projection of the same Request hands them (`project_owned_query`).
     in_frame(
@@ -182,20 +178,20 @@ fn lent_projection<'q, 'f: 'q>(
             parameters: None,
             #[cfg(feature = "query-attachment")]
             attachment: crate::attachment::decode_attachment_ext_in(
-                exts.attachment.as_ref(),
+                query.attachment.as_option(),
                 crate::attachment::ATTACHMENT_EXT_ID_QUERY,
             ),
             #[cfg(not(feature = "query-attachment"))]
             attachment: None,
             #[cfg(feature = "query-source-info")]
-            source_info: crate::sample::extract_source_info_in(exts.source_info.as_ref()),
+            source_info: crate::sample::extract_source_info_in(query.source_info.as_option()),
             #[cfg(not(feature = "query-source-info"))]
             source_info: None,
             // A build with no heap does not project a query's value (its encoding is an
             // owned hint), nor a value or attachment held as shareable bytes.
             #[cfg(all(feature = "alloc", feature = "query-value"))]
             plain_value: crate::query_value_ext::decode_query_value_ext_parts_in(
-                exts.value.as_ref(),
+                query.value.as_option(),
             ),
             #[cfg(all(feature = "alloc", not(feature = "query-value")))]
             plain_value: None,
@@ -378,7 +374,7 @@ impl QueryPeer {
         let Some(read) = record.request_read() else {
             return Ok(None);
         };
-        let (request, exts) = (&read.view, &read.exts);
+        let request = &read.view;
         // A Query and a publication arrive owing a Final, by one arrival and one reading of the
         // key; any other body owes nothing and is pinned to none.
         if !arrives_owing(&request.body) {
@@ -391,7 +387,7 @@ impl QueryPeer {
         };
         let query = match &request.body {
             RequestViewVariant::CodecZenohQuery(query) => {
-                if has_sliced_value(exts) {
+                if has_sliced_value(query) {
                     return lent_form_refused(qos, arrival);
                 }
                 Some(query)
@@ -425,7 +421,6 @@ impl QueryPeer {
         // A pinned query is handed its value and attachment borrowed, never as ranges.
         let projection = lent_projection(
             query,
-            exts,
             #[cfg(feature = "rx-shared-bytes")]
             None,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -514,7 +509,7 @@ impl QueryPeer {
             let query: Option<LentQuery<'_, '_>> = match &request.body {
                 #[cfg(feature = "request-query")]
                 RequestViewVariant::CodecZenohQuery(query) => {
-                    if has_sliced_value(&lent.read.exts) {
+                    if has_sliced_value(query) {
                         return Err(Fallback::SlicedValue);
                     }
                     Some(query)
@@ -561,7 +556,9 @@ impl QueryPeer {
     where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
-        let exts = &lent.read.exts;
+        // The Query's view holds what is shown of it; the Request lends its stack and its frame.
+        #[cfg(not(any(feature = "pubsub-ts-stack", feature = "rx-shared-bytes")))]
+        let _ = lent;
         // The stack the nodes recorded on the Request, decoded off the entry its reader kept into a
         // value of its own, as the owned path decodes it (`dispatch_request`): a queryable is shown
         // it and its replies carry it back, and nothing else of the Request leaves the frame.
@@ -569,7 +566,6 @@ impl QueryPeer {
         let ts_stack = crate::ts_stack::read_ts_stack(lent.read.view.ts_stack.as_option());
         let projection = lent_projection(
             query,
-            exts,
             #[cfg(feature = "rx-shared-bytes")]
             lent.frame,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -725,12 +721,10 @@ mod tests {
     type Registry = crate::query::QueryableRegistry<crate::query_sink::BoxedQuerySink>;
 
     /// The Request `wire` holds, decoded by the codec, whose view keeps the entries its dispatch
-    /// reads of the Request's own chain, with those of its Query's found by walks of that chain, as
-    /// the reader keeps them (`RequestExts::walked`, held to the reader by its own tests).
+    /// reads of the Request's own chain and of its Query's.
     fn read_of(wire: &[u8]) -> RequestRead<'_> {
         let view = RequestView::decode(&mut SceCursor::new(wire)).expect("the record decodes");
-        let exts = RequestExts::walked(&view);
-        RequestRead { view, wire, exts }
+        RequestRead { view, wire }
     }
 
     /// A registry with a recording queryable for each key the cases resolve to, and the log they
@@ -1119,7 +1113,7 @@ mod tests {
     /// A Query whose chain carries its source info, its value and its attachment twice each is
     /// shown each by its LAST entry, as the owned path shows it, from the one walk of the chain the
     /// lent dispatch makes. Turned red by a walk that keeps the first entry of an identity, or by
-    /// an identity `RequestExts::keep_query_entry` keeps that names another extension.
+    /// an identity the Query's document keeps that names another extension.
     #[cfg(all(
         feature = "query-attachment",
         feature = "query-source-info",
