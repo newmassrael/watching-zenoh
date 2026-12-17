@@ -154,13 +154,15 @@ pub(crate) trait DeclareOptions: SizedIn + Default {
 /// `ruled` options are the head whole, `plain` ones its base, each with the head's base.
 macro_rules! declare_options {
     ($options:ty, ruled, hears: $hears:expr) => {
-        const _: () = assert!(
-            core::mem::size_of::<$options>() == core::mem::size_of::<StatedHead>()
-                && core::mem::offset_of!($options, link_rule)
-                    == core::mem::offset_of!(StatedHead, link_rule)
-                && core::mem::offset_of!($options, reserved_rule)
-                    == core::mem::offset_of!(StatedHead, reserved_rule)
-        );
+        const _: () = {
+            let rule = core::mem::offset_of!($options, link_rule);
+            let reserved = core::mem::offset_of!($options, reserved_rule);
+            assert!(
+                core::mem::size_of::<$options>() == core::mem::size_of::<StatedHead>()
+                    && rule == core::mem::offset_of!(StatedHead, link_rule)
+                    && reserved == core::mem::offset_of!(StatedHead, reserved_rule)
+            );
+        };
         declare_options!(@shape $options, $hears);
     };
     ($options:ty, plain) => {
@@ -168,10 +170,13 @@ macro_rules! declare_options {
         declare_options!(@shape $options, false);
     };
     (@shape $options:ty, $hears:expr) => {
-        const _: () = assert!(
-            core::mem::offset_of!($options, links) == core::mem::offset_of!(StatedHead, links)
-                && <$options as SizedIn>::BASE == STATED_BASE
-        );
+        const _: () = {
+            let links = core::mem::offset_of!($options, links);
+            assert!(
+                links == core::mem::offset_of!(StatedHead, links)
+                    && <$options as SizedIn>::BASE == STATED_BASE
+            );
+        };
         impl DeclareOptions for $options {
             const SHAPE: Shape = Shape {
                 own: core::mem::size_of::<$options>(),
