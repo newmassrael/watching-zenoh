@@ -3797,8 +3797,7 @@ impl<
 }
 
 /// What a group's pump lends for one step ([`GroupPump::lend`]), each part apart: the step, and
-/// what the read's sink holds while the step runs, the notes its events are noted against and the
-/// records they are handed out with.
+/// what the read's sink holds while the step runs, the notes its events are noted against.
 pub(super) struct GroupLent<
     'a,
     K: ?Sized + DynSink,
@@ -3808,7 +3807,6 @@ pub(super) struct GroupLent<
 > {
     pub(super) step: GroupStep<'a, K, C, G, Abi>,
     pub(super) notes: GroupNotes<'a, K, C, G, Abi>,
-    pub(super) records: &'a mut GroupRecords<K, C, G, Abi>,
 }
 
 /// The session's clock as the read of a group's step reads it between two of its datagrams
@@ -3949,9 +3947,6 @@ pub(super) struct GroupPump<
 > {
     /// What the row holds for the group's life, whatever join it is at.
     row: GroupRowPart<K, C, G, Abi>,
-    /// What the read hands the current join's records out with, made anew from the join the
-    /// group's row holds as each join is seated (`Self::seat`): its caches are the join's own.
-    records: GroupRecords<K, C, G, Abi>,
     /// What the last step of the session came to while no look at the row read it yet
     /// (`Self::stepped`): whether the session ended at it. The look after the step reads it, as a
     /// face's look reads the end its pump left in the read slot.
@@ -4055,12 +4050,7 @@ impl<
     /// each join's session lies in the row's place, the one place the group's joins take, and the
     /// slot opens it there once the stack said whether it joined (`Self::seat`).
     fn new(row: GroupRowPart<K, C, G, Abi>) -> Self {
-        let records = row.records();
-        Self {
-            row,
-            records,
-            stepped: None,
-        }
+        Self { row, stepped: None }
     }
 
     /// Where the stack's join stands for the join whose session the place holds unopened
@@ -4071,14 +4061,15 @@ impl<
     }
 
     /// Open the session of the join the place holds unopened, where the join wrote it, once the
-    /// stack said whether it joined the group, its due held in the row's due word, and make the
-    /// read's records anew for that join: a join the stack refused is opened all the same, and its
-    /// session ends at its open (`GroupStep::opened`). Whether it was opened: not while the stack
-    /// has not answered, nor where the place holds no join unopened.
+    /// stack said whether it joined the group, its due held in the row's due word, and hand
+    /// `beside` the read's records made anew for that join, which the row's read holds beside its
+    /// receive: a join the stack refused is opened all the same, and its session ends at its open
+    /// (`GroupStep::opened`). Whether it was opened: not while the stack has not answered, nor
+    /// where the place holds no join unopened.
     // Out of line: the look at the group's row is its one caller, which would otherwise carry the
     // records made here in its frame on every turn.
     #[inline(never)]
-    pub(super) fn seat(&mut self) -> bool {
+    pub(super) fn seat(&mut self, beside: impl FnOnce(GroupRecords<K, C, G, Abi>)) -> bool {
         if self
             .waiting()
             .is_none_or(|waiting| waiting == GroupOpen::UnderWay)
@@ -4089,7 +4080,7 @@ impl<
         let mut place = self.row.place;
         // SAFETY: as `Self::place_mut`; the run reads the slot's row, apart from the place.
         unsafe { place.as_mut() }.open(Some(due), self.row.slot.run());
-        self.records = self.row.records();
+        beside(self.row.records());
         self.lend_to_face();
         true
     }
@@ -4231,9 +4222,8 @@ impl<
         self.notes().owes_answer()
     }
 
-    /// The step of the group's session, the notes its events are noted against, and the records
-    /// they are handed out with, lent apart for one step: the read's sink holds the notes and the
-    /// records while the step runs (`Session::step_group`).
+    /// The step of the group's session and the notes its events are noted against, lent apart for
+    /// one step: the read's sink holds the notes while the step runs (`Session::step_group`).
     pub(super) fn lend(&mut self) -> GroupLent<'_, K, C, G, Abi> {
         let Self {
             row:
@@ -4244,7 +4234,6 @@ impl<
                     slot,
                     ..
                 },
-            records,
             stepped: _,
         } = self;
         let slot = &*slot;
@@ -4259,7 +4248,6 @@ impl<
                 slot,
             },
             notes: GroupNotes { slot },
-            records,
         }
     }
 

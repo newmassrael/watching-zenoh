@@ -3345,21 +3345,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         self.column.group_column(NonNull::from(&face.due_word.0))
     }
 
-    /// End the group's session the row holds, which tells the group it leaves, and let its place
-    /// go: the session's close. Under the session's lock, or with the engine owned whole, its
-    /// stop's own sends through `held`, the hold of the row's send place
-    /// (`Session::leave_group_row`).
-    #[cfg(feature = "group")]
-    fn leave_group(&mut self, held: Option<GroupRowHold<'_, L, C, Abi>>) {
-        if let Some(pump) = self.column.take_group() {
-            pump.leave(
-                #[cfg(feature = "reassembly-router")]
-                self.router.as_mut(),
-                held,
-            );
-        }
-    }
-
     /// Whether the input the link keeps waits for a chain buffer: its pump's last step stopped at a
     /// reliable fragment the session's pool had no buffer for, and the face's Router still finds
     /// none. Such input is not for reading at once: the face is looked at again at each pass, as a
@@ -3525,7 +3510,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
 /// written in its place here and kept there until it is dropped, the face's Router and, in a
 /// group's row, the group's session), and beside it what each step of the pump is handed, held
 /// exactly while the pump is written. The row drops it with itself (`drop_receive`).
-type RowRead<L, C, Abi> = FaceRead<LinkRx<L, C, Abi>, Option<LinkRecords<C, SinkOf<L>, Abi>>>;
+type RowRead<L, C, Abi> = FaceRead<LinkRx<L, C, Abi>, RowRecords<L, C, Abi>>;
+
+/// What each step of a row's read hands its records out with, beside the row's receive: a link's,
+/// from its pump's placing to its drop, or, in a group's row, the group's current join's, from its
+/// seat (`group::GroupPump::seat`) to the group's leave.
+enum RowRecords<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+    Empty,
+    Link(LinkRecords<C, SinkOf<L>, Abi>),
+    #[cfg(feature = "group")]
+    Group(super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>),
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RowRecords<L, C, Abi> {
+    /// A link's records, where the row holds them.
+    #[inline(always)]
+    fn link(&self) -> Option<&LinkRecords<C, SinkOf<L>, Abi>> {
+        match self {
+            Self::Link(records) => Some(records),
+            _ => None,
+        }
+    }
+
+    /// [`Self::link`], to change.
+    #[inline(always)]
+    fn link_mut(&mut self) -> Option<&mut LinkRecords<C, SinkOf<L>, Abi>> {
+        match self {
+            Self::Link(records) => Some(records),
+            _ => None,
+        }
+    }
+
+    /// Take a link's records out, where the row holds them, leaving none.
+    #[inline(always)]
+    fn take_link(&mut self) -> Option<LinkRecords<C, SinkOf<L>, Abi>> {
+        match core::mem::replace(self, Self::Empty) {
+            Self::Link(records) => Some(records),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+}
 
 /// What a departed face's place holds of the link it lost (`Session::departed_places`).
 #[cfg(all(
@@ -4755,7 +4782,7 @@ fn settled_without_link(life: &wz_session_core::link_life::UnicastLink) -> bool 
 fn records_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     read: &RowRead<L, C, Abi>,
 ) -> Option<&LinkRecords<C, SinkOf<L>, Abi>> {
-    read.beside().as_ref()
+    read.beside().link()
 }
 
 /// The pump of the row `read`, `None` while none is written.
@@ -4827,7 +4854,7 @@ fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     if let Some(placed) = rx.placed.take() {
         placed.retire();
     }
-    if records.take().is_some() {
+    if records.take_link().is_some() {
         // SAFETY: the records are held exactly while the pump is written in its place
         // (`Session::place_link_session`), and no step of it is under way: a step holds
         // the slot borrowed, as this does.
@@ -4836,6 +4863,26 @@ fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     {
         rx.input_on = None;
+    }
+}
+
+/// End the group's session the row `read` holds, which tells the group it leaves, and let its
+/// place go, with the records its join's walks handed out: the session's close. Under the
+/// session's lock, or with the engine owned whole, its stop's own sends through `held`, the hold
+/// of the row's send place (`Session::leave_group_row`).
+#[cfg(feature = "group")]
+fn leave_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    read: &mut RowRead<L, C, Abi>,
+    held: Option<GroupRowHold<'_, L, C, Abi>>,
+) {
+    let (rx, records) = read.parts_mut();
+    if let Some(pump) = rx.column.take_group() {
+        pump.leave(
+            #[cfg(feature = "reassembly-router")]
+            rx.router.as_mut(),
+            held,
+        );
+        *records = RowRecords::Empty;
     }
 }
 
@@ -6202,7 +6249,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(feature = "reassembly-router")]
                             router,
                         ),
-                        None,
+                        RowRecords::Empty,
                     )))
                 },
             );
@@ -6389,7 +6436,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             // SAFETY: the face owned whole, so is the session: no other thread reaches it.
             let key = unsafe { PlaceKey::held() };
-            slot.rx_mut().leave_group(face.group_place(key));
+            leave_group(slot, face.group_place(key));
         }
     }
 }
@@ -7470,7 +7517,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             state.link_joined(at, row, names);
         }
         // What the link carries lands in the face's tables.
-        if let (Some(held), Some(records)) = (joined, self.slot.beside_mut().as_mut()) {
+        if let (Some(held), Some(records)) = (joined, self.slot.beside_mut().link_mut()) {
             records.face = held;
         }
         true
@@ -11148,11 +11195,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the caller to place where the place holds none yet.
         let mut joined = None;
         if let Some(group) = group_at_mut(&state.faces, &mut state.engine.groups, place) {
-            if slot
-                .rx_mut()
+            let (rx, beside) = slot.parts_mut();
+            if rx
                 .column
                 .group_mut()
-                .is_some_and(super::group::GroupPump::seat)
+                .is_some_and(|pump| pump.seat(|records| *beside = RowRecords::Group(records)))
             {
                 group.note_waiting(None);
                 group.seat_row(face);
@@ -11274,13 +11321,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         // The group's members are peers of its face: their chains lie in the face's Router, where
         // a link's fragments rejoin there (`reassembly-router`), else in the group's row.
+        let (rx, records) = slot.parts_mut();
         #[cfg(feature = "reassembly-router")]
-        let LinkRx { column, router, .. } = slot.rx_mut();
+        let LinkRx { column, router, .. } = rx;
         #[cfg(feature = "reassembly-router")]
         let router = router.as_mut();
         #[cfg(not(feature = "reassembly-router"))]
-        let LinkRx { column, .. } = slot.rx_mut();
-        let Some(pump) = column.group_mut().filter(|pump| pump.holds_session()) else {
+        let LinkRx { column, .. } = rx;
+        // A session the row holds was seated, which wrote its join's records beside the receive.
+        let (Some(pump), RowRecords::Group(records)) = (
+            column.group_mut().filter(|pump| pump.holds_session()),
+            records,
+        ) else {
             return false;
         };
         // A burst read to its bound leaves the group's mark of input for the next read's
@@ -11305,6 +11357,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (ended, took) = self.step_group(
             face,
             pump,
+            records,
             #[cfg(feature = "reassembly-router")]
             router,
             most,
@@ -11359,7 +11412,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _core = self.lock();
         #[cfg(wz_one_lock)]
         let held = face.group_place(PlaceKey::under(&_core.0));
-        slot.rx_mut().leave_group(held);
+        leave_group(slot, held);
     }
 
     /// Leave each group whose session a row holds at the session's close, before the close takes
@@ -11464,6 +11517,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         face: &DirectFace<L, C, Abi>,
         pump: &mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>, Abi>,
+        records: &mut super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>,
         #[cfg(feature = "reassembly-router")] router: Option<&mut SessionReassembly>,
         most: core::num::NonZeroUsize,
         now_us: u64,
@@ -11490,11 +11544,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_one_lock))]
         let held = owes.then(|| self.group_row_place(face)).flatten();
-        let super::group::GroupLent {
-            step,
-            notes,
-            records,
-        } = pump.lend();
+        let super::group::GroupLent { step, notes } = pump.lend();
         let mut sink = DirectSink::group(
             self,
             #[cfg(wz_owes_answers)]
@@ -12872,7 +12922,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The Requests kept while the link owed go before any its input holds, once it owes none.
         #[cfg(wz_owes_answers)]
         if !owes && debts.keeps_requests() {
-            if let Some(records) = slot.beside_mut().as_mut() {
+            if let Some(records) = slot.beside_mut().link_mut() {
                 DirectSink::link(
                     self,
                     #[cfg(wz_owes_answers)]
@@ -12906,7 +12956,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the receive's bookkeeping is one body for both.
         #[cfg(not(feature = "router"))]
         let walked = read.walk_beside(input, now_ms, |records| {
-            records.as_mut().map(|records| {
+            records.link_mut().map(|records| {
                 DirectSink::link(
                     self,
                     #[cfg(wz_owes_answers)]
@@ -12928,7 +12978,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             input,
             now_ms,
             |records| {
-                records.as_mut().map(|records| {
+                records.link_mut().map(|records| {
                     DirectSink::link(
                         self,
                         #[cfg(wz_owes_answers)]
@@ -12965,12 +13015,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // An Interest the step read may have left the rest of its answer owed, and the Interests
         // read after it may fill the rows they are kept owed in.
         #[cfg(feature = "interest-answer")]
-        let (answer_owed, answer_stops) = read
-            .beside_mut()
-            .as_ref()
-            .map_or((false, false), |records| {
-                (records.owed_answer.owes(), records.owed_answer.stops())
-            });
+        let (answer_owed, answer_stops) = read.beside().link().map_or((false, false), |records| {
+            (records.owed_answer.owes(), records.owed_answer.stops())
+        });
         let taken = read.taken().wrapping_sub(before);
         // What the step came to: the link's flow is read only where it took nothing.
         took.and(Took::of_step(taken, || {
@@ -13060,7 +13107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         let Some(records) = slot
             .beside_mut()
-            .as_mut()
+            .link_mut()
             .filter(|records| records.owed_answer.owes())
         else {
             return false;
@@ -13074,8 +13121,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None,
         )
         .resume_answer();
-        slot.beside_mut()
-            .as_ref()
+        slot.beside()
+            .link()
             .is_some_and(|records| records.owed_answer.stops())
     }
 
@@ -13998,7 +14045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reads_key_ids = false;
         // What the face's set is told of its link, before the link carries anything.
         state.link_tables(held_face, TablesOf::Link { reads_key_ids });
-        *slot.beside_mut() = Some(dispatch);
+        *slot.beside_mut() = RowRecords::Link(dispatch);
         #[cfg(any(feature = "listen", feature = "group"))]
         self.direct.set_rests(face, false);
         // No publish whose take came before is sent on the link the place is given now: the
@@ -17030,17 +17077,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn waiting_in_a_group_run<U>(&self, waiting: impl FnOnce() -> U) -> Option<U> {
         let (_, row) = self.direct.group_rows().next()?;
         let mut held = row.try_slot()?;
-        let pump = held
-            .0
-            .rx_mut()
-            .column
-            .group_mut()
-            .filter(|pump| pump.holds_session())?;
-        let super::group::GroupLent {
-            step: _,
-            notes,
+        let (rx, records) = held.0.parts_mut();
+        let (Some(pump), RowRecords::Group(records)) = (
+            rx.column.group_mut().filter(|pump| pump.holds_session()),
             records,
-        } = pump.lend();
+        ) else {
+            return None;
+        };
+        let super::group::GroupLent { step: _, notes } = pump.lend();
         let mut sink = DirectSink::group(
             self,
             #[cfg(wz_owes_answers)]
@@ -17069,16 +17113,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn reading_a_group_run(&self, wait: impl FnMut() -> bool + 'static) -> Option<()> {
         let (_, row) = self.direct.group_rows().next()?;
         let mut held = row.try_slot()?;
+        let (rx, records) = held.0.parts_mut();
         #[cfg(feature = "reassembly-router")]
-        let LinkRx { column, router, .. } = held.0.rx_mut();
+        let LinkRx { column, router, .. } = rx;
         #[cfg(not(feature = "reassembly-router"))]
-        let LinkRx { column, .. } = held.0.rx_mut();
-        let pump = column.group_mut().filter(|pump| pump.holds_session())?;
+        let LinkRx { column, .. } = rx;
+        let (Some(pump), RowRecords::Group(records)) = (
+            column.group_mut().filter(|pump| pump.holds_session()),
+            records,
+        ) else {
+            return None;
+        };
         let now_us = wz_session_core::group_step::StepClock::now_us(&pump.clock());
         super::group::GROUP_WAIT.set(Some(alloc::boxed::Box::new(wait)));
         self.step_group(
             row,
             pump,
+            records,
             #[cfg(feature = "reassembly-router")]
             router.as_mut(),
             core::num::NonZeroUsize::MIN,
