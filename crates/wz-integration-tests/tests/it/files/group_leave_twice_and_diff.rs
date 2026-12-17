@@ -218,7 +218,7 @@ fn run_arm(member: &Path, port: u16, arm: &str) -> Arm {
 
 /// Each wz arm leaves its group as its original does: with no Close under the pico interface,
 /// with one under zenoh-c's. Turned red by a group's stop that writes a Close whatever its
-/// session's queue says (`GroupStep::stop`), or one that writes none.
+/// session's queue says (`GroupStep::begin`), or one that writes none.
 // wz-proves: none -- grades a group's leave of both wz interfaces against both originals
 #[test]
 #[ignore = "cc-compiles a group member against both pico and both zenoh-c libraries and records \

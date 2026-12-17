@@ -1,6 +1,7 @@
 # A group is a face, not a second session beside the faces (group-one-face)
 
-Status: design, 2026-12-17, lane `l3-group`, on main `02113e1a2d`. A structural size lane (owner
+Status: design, 2026-12-17, lane `l3-group`, on main `02113e1a2d`; carried and read whole again
+2026-12-18 by lane `group-one` (section 0). A structural size lane (owner
 ruling 2026-11-29; the L3 ruling of 2026-12-15, sessions first): this note fixes, before any code,
 the steps that take the group's own session plumbing out of the engine and what each deletes. It
 continues `group-face-kind.md` (GK and GKN steps) and `docs/c-abi-migration/group-face.md`, and
@@ -8,6 +9,125 @@ applies `docs/c-abi-architecture.md` P1 (one fact, one owner) and P5 (static com
 Nothing here was built or measured by this lane: section 1's figures are the size ledger's explain
 report of `pico-api-coop-nostd` (2026-12-17), section 2's whole symbols of the size verdict's
 receipts of `80538a862c` (images `pdef`, `api`, `ship`), and every estimate states its basis.
+
+## 0. The replacement read whole again (2026-12-18)
+
+Read again by lane `group-one`, which carries this lane's chain from `group-g0f5-1217`
+(G0-d to G0-f5, walk 2 of G0-o and the three switches of section 5), on main `f007cdd60b`.
+The figures are the size ledger's `--explain --lines` of `pico-api-coop-nostd` at that commit
+(zenoh-pico `6a881c21dad1`), each body's bytes the job `multicast` places
+(`deploy/size_ledger.json`, `jobs`: the wz owners `multicast|group|::join|member|...`, the
+zenoh-pico files `transport/multicast`, `link/multicast`, `udp_multicast`). The job reads wz
+31,227 B against zenoh-pico 9,470 (3.30); the bodies below hold 27,755 and 9,170 of it. The
+other cases hold no group: `pico-client-coop-nostd` 0 B and `pico-peer-coop` 271 B of the job on
+the wz side, zenoh-pico's builds of them 45 B each, so the cell is `api`'s (and `pdef`'s and
+`ship`'s, read by the verdict).
+
+### 0.1 zenoh-pico, by job, file and lines
+
+| job | body | B | file:lines |
+|---|---|---:|---|
+| receive | `_z_multicast_handle_transport_message` | 2,580 | `src/transport/multicast/rx.c`:122-546 |
+| receive | `_zp_multicast_lease_task_fn` | 303 | `src/transport/multicast/lease.c`:88-160 |
+| receive | `_z_read_udp_multicast` | 297 | `src/link/transport/udp/udp_multicast_posix.c`:328-374 |
+| receive | `_zp_multicast_process_messages` | 227 | `src/transport/multicast/read.c`:31-65 |
+| receive | `_z_multicast_recv_zbuf` | 205 | `src/transport/multicast/rx.c`:38-85 |
+| receive | the read task, its failure, the buffer and the rest (11 bodies) | 815 | `read.c`, `lease.c`, `rx.c`, `udp.c` |
+| open | `_z_listen_udp_multicast` | 1,386 | `udp_multicast_posix.c`:163-288 |
+| open | `_z_multicast_transport_create` | 540 | `src/transport/multicast/transport.c`:32-114 |
+| open | `_z_open_udp_multicast` | 538 | `udp_multicast_posix.c`:74-160 |
+| open | `_z_multicast_open_peer` | 409 | `transport.c`:117-151 |
+| open | `_z_new_link_udp_multicast` | 333 | `src/link/multicast/udp.c`:109-133 |
+| open | `_z_close_udp_multicast` | 239 | `udp_multicast_posix.c`:291-325 |
+| open | the endpoint's keys, info, zid and wrappers (16 bodies) | 554 | `udp.c`, `multicast.c`, `transport.c` |
+| tx | `_zp_multicast_send_join`, the keep-alive and JOIN tasks, the close and the writes (9 bodies) | 744 | `lease.c`:31-199, `transport.c`:164-171, `udp.c` |
+| | the job | 9,170 | |
+
+What makes it small is one structure: the group is a transport kind (`_z_transport_t` holds a
+unicast or a multicast transport over one `_common`) under the one session. Its members are a
+list in the transport (`_peers`), each a peer the session's one handler reads
+(`_z_handle_network_message(&ztm->_common, msg, &entry->common)`, `rx.c`:225), so a member's
+frames, declarations and queries go through what a unicast peer's go through. What the session
+sends on the group is written by the session's one sender of each message
+(`_z_send_n_msg` over the transport's `_send_f`), so the group is told nothing of its own. Its
+duties are three task functions of the transport (read, lease with the keep-alive, JOIN).
+
+### 0.2 wz, by the same jobs
+
+| job | wz | zenoh-pico | the largest bodies (B of the job) |
+|---|---:|---:|---|
+| open | 8,276 | 3,999 | `TransportState::open_group` 4,113, `GroupFaces::join_group` 1,477, `parse_group_locator` 1,105, `MulticastSocket::drop_sent_by` 605, `leaving_by` 229, `settle_groups` 225, `keep_in` 169 |
+| receive | 6,606 | 4,427 | `StepReads::take` 3,307, `meet_join_seated` 618, `StepReads as FaceRx::begin` 540, `find_by_src` 412, `HostGroupReceive::read_socket` 344, `StepReads as FaceRx::serve` 301, `JoinIn::read_into` 205, `perform_link_duties` 200, `depart` 180 |
+| choreography | 7,027 | 0 | `Session::group_step` 1,427, `GroupRow::place` 846, `Session::group_life` 786, `GroupPump::seat` 776, `Telling::read_row` 774, the group arms of `link_wait` 289, `look` 230 and `look_input` 141, `leave_group` 244, `GroupTable::over` 230, `GroupStep::stop` 222, `GroupFace::due_us` 168 |
+| told | 4,744 | 0 | `tell_group` 1,109, `DirectSink::retract_member` 534, `StageReplies::offer` 522, `MulticastReplySink::send_reply_parts` 386, the group arm of `get_on` 345, `GroupTx::publish` 292, `GroupDeclare::parts` 248, `next_group_member` 228, `multicast_tx_declaration` 226, `tell_member` 211 |
+| tx | 1,102 | 744 | `GroupTxCore::join_at_once` 489, `push_riding` 200, `TxWire::offer` 194 |
+| | 27,755 | 9,170 | |
+
+The bodies' lines: `open_group` is `wz-runtime-posix/src/multicast.rs`:212-2076 (3,114) and
+`wz-capi-coop/src/host_group.rs`:74-164 (372); `StepReads::take` is
+`wz-session-core/src/multicast_rx.rs`:107-1585 (1,536) and `multicast_dispatch.rs`:1729-3661
+(774); `join_group` and the choreography are `wz-capi-coop/src/engine/group.rs`; `tell_group`
+is `group.rs` (642) and `multicast_tx.rs`:67-526 (271).
+
+### 0.3 Why wz does the same work in more bytes
+
+Four causes, each a second copy of something the session has once, and one of generality:
+
+1. A second session's life (choreography, 7,027 B, none in zenoh-pico). The group's row keeps a
+   driver of its own beside the row's: its pump is seated, placed, stepped, stopped and left by
+   bodies of its own (`GroupPump::seat`, `GroupRow::place`, `Session::group_step`,
+   `group_life`, `GroupStep::stop`, `leave_group`), its due is its own word
+   (`GroupFace::due_us`), and every walk of the faces (`look`, `link_wait`, `get_on`,
+   `put_on_faces`) carries an arm for it. zenoh-pico has three task functions of the transport.
+2. A second receive walk (receive, +2,179 over zenoh-pico). A member's frames are walked by the
+   group's own walker (`multicast_rx`: `member_frame_in_place`, `lend_member_records`, the
+   step's `StepReads`), beside the unicast walk of a link's frames, and a member is found and
+   left by a table of its own (`MulticastDispatcher`'s `PeerSlot`s, `find_by_src`,
+   `depart`, `session_duties`) beside the face table. zenoh-pico finds the member by a loop
+   over `_peers` (`rx.c`:161-176) and hands its frames to the one handler.
+3. A second writer (told, 4,744 B, none in zenoh-pico). What the session tells the group is
+   written by the group's own writer of each message (`tell_group`, `GroupDeclare`,
+   `multicast_tx_*`, `StageReplies`, `MulticastReplySink`) around the encoder the link's
+   writers share. zenoh-pico writes it with `_z_send_n_msg`.
+4. A general open where zenoh-pico's is one path (open, +4,277). The open resolves a plan of
+   the link's keys for every kind of socket (`LinkPlan`), keeps a table of ports, filters the
+   member's own datagrams in the kernel and sets the loopback policy, reads the group's endpoint
+   with a key walk of its own (`parse_group_locator`), and makes the group's parameters again at
+   each join (`join_group`). zenoh-pico opens two sockets in two bodies and makes the transport
+   once. The three bodies with no counterpart are switched off in the zenoh-pico preset (section
+   5) and walk 2 lays the two sockets from one plan; both are on this lane's chain.
+
+### 0.4 The target: a group is a transport kind of the face row
+
+One shape, zenoh-pico's, written in wz's terms: the face row's link is a stream link or a group;
+everything above the link is the row's.
+
+| job | what it becomes | goes | target (B) |
+|---|---|---|---:|
+| choreography | the group's duties (its JOIN beacon, the members' lease, its stop) are the row's tick duties, as a link's keep-alive and lease are; its step is the row's receive turn; the faces' walks hold no group arm | every body of the choreography row of 0.2 (G0-e, G0-f, finished) | 0 |
+| receive | one handler of a transport message read from a datagram with its source, as `_z_multicast_handle_transport_message`: the member found by a loop over the group's member array, the JOIN, KeepAlive, Close, Frame and Fragment arms, a member's frames handed to the row's one record walk with the member as the peer | `StepReads` (`take`, `begin`, `serve`), the group's record walk (`member_frame_in_place`, `lend_member_records`), `MulticastDispatcher`'s named bodies and `PeerSlot::leave` (G0-g, widened to the walk), `perform_link_duties`' group copy | 4,900 |
+| told | the link's writers of each kind over the face's push (G0-L); a member's replies written by the face's `ResponseSink`; the group's policy a face fact | `tell_group`, `GroupDeclare::parts`, `multicast_tx_declaration`, `GroupTx::publish`, `StageReplies::offer`, `MulticastReplySink`, `retract_member`, the group arm of `get_on` | 600 |
+| open | G0-o, its three walks (section 2.4) | as section 2.4 | 4,500 |
+| tx | the group's transmit state, its JOIN and keep-alive (`GroupTxCore`) | nothing | 900 |
+| | | about 16,900 | 10,900 |
+
+The replacement is complete at 10,900 B or less of the job (zenoh-pico 9,470, 1.15), every body of
+0.2's "goes" deleted and none standing beside what replaced it, and no image's RAM grown. Against
+section 1.3's target (17,776 of the cell) it adds the receive's walk and the told job's replies:
+section 1.2 kept `StepReads::take` and the member's replies as the group's own work, and 0.3
+cause 2 and 3 read them as second copies of the row's.
+
+### 0.5 The proof before the steps
+
+The steps since G0-d measured -128, +0 and +368 in `api` (G0-d, G0-e, G0-f1), each adding
+the group as an arm to the row's paths while the group's own path still stood. Before G0-g and
+G0-L are written, the target shape of the receive (0.4, its largest unknown) is measured on its
+own: one monomorphic body of the api build's types, the transport-message handler of 0.4 over the
+row's one record walk, compiled into the `api` image beside today's and kept by its caller, on a
+probe branch that does not land. Its bytes, less the bodies 0.4 has it delete (read by the same
+explain), must be 0 or less, and its record walk must add no second monomorph of the row's. The
+probe's figures are written here when it is read; the steps G0-g and G0-L follow only if it
+passes.
 
 ## 1. The cell this replacement is judged by
 
@@ -264,7 +384,7 @@ part estimated from the bodies it is folded into.
 | G0-L the link's writers of each kind lifted above the face's push (GKN-4 reopened at the writer; G0-a to G0-c folded into it) | `group::tell_group`, `Replays::tell_groups`, `Replays::tell_groups_declared`, `Legs::tell_group` | 1,425 + 101 + 265 in `api` at `9965c630f0` | one writer of each kind over an enum of the link's and the group's sends, the group's policy a face fact | -500 to -1,000 |
 | G0-d a group's face made by the one face maker | the row's making and the tables' telling copied in `Groups::make_group_face` (inlined in `Session::settle_groups`, 2,844 / 2,953 / 3,608 in all) | a part of `settle_groups` | the group's row taken by `FaceLinks::take_row`, as an added face's; its tables told by `FaceLinks::link_tables`, its link a group | 0 to -800 |
 | G0-e a group's join placed as a link's | `GroupPump::seat`, `GroupRow::place`, the `LendTx` call of `group_last`, the group arms of `Session::look` (`group_after`, `group_last`) | 2,561 / 1,526 / 3,217, and the arms inlined in the look | the join's send part placed by the look's one placing of a link (`owe_placing`, `begin_handshake`) | -1,500 to -2,500 |
-| G0-f a group's step the walk's | `Session::group_step` (`step_group`, `answer_owed` inlined), `GroupStep::stop`, `GroupPlace::stop`, `perform_link_duties`'s group copy | 4,806 / 4,626 / 6,375 (`ship`'s `GroupStep::read_one` apart, which stays) | the group's pump stepped by `Session::walk` as a face's receive (`face_read::walk::FaceRx` over `GroupStep`), its wait in the receive a face's wait; a `FaceRx`, not a `HandedRx`, as its read stops inside a datagram the socket keeps (`ReadOne::Kept`), which `take_held` states | -2,000 to -3,000 |
+| G0-f a group's step the walk's | `Session::group_step` (`step_group`, `answer_owed` inlined), `GroupStep::stop`, `GroupPlace::stop`, `perform_link_duties`'s group copy | 4,806 / 4,626 / 6,375 (`ship`'s `GroupStep::read_one` apart, which stays) | the group's pump stepped by `Session::walk` as a mode of the row's one receive (`LinkRx`'s `face_read::walk::FaceRx` over `GroupStep`, section 2.5), its wait in the receive that mode's take; a `FaceRx`, not a `HandedRx`, as its read stops inside a datagram the socket keeps (`ReadOne::Kept`), which `take_held` states | -2,000 to -3,000 |
 | G0-g the member table as the face's peers (GKN-5 (a)) | `MulticastDispatcher`'s `find_by_src`, `depart`, `session_duties`, `peer_zid`, `PeerSlot::leave` as named bodies | 1,087 / 1,316 / 1,070 | one body of the member's peer row | -600 to -1,100 |
 | G0-o the group's open one body, read by line against zenoh-pico's `_z_listen_udp_multicast`, `_z_open_udp_multicast`, `_z_multicast_transport_create` and `_z_multicast_open_peer` (4,510 B with their small bodies, section 1.1; read by line in section 2.4) | the open's bodies of section 1.2 (`TransportState::open_group`, `Session::settle_groups`, `GroupFaces::join_group`, `parse_group_locator`, the socket's `drop_sent_by` and `leaving_by`, ...) | 12,582 in the cell | one open of the group's transport and socket, its endpoint read as a link's | -5,200 to -6,950 |
 
@@ -372,6 +492,52 @@ The MCU images open their group in `wz-session-mcu` over their own stacks and pa
 with `parse_group_locator`: walk 1 is read on them and must not grow them; walks 2 and 3 do not
 reach them.
 
+### 2.5 G0-f, the group read as a mode of the row's one receive
+
+Decided 2026-12-17: a group's step is walked by the same `Session::walk` and the same
+`FaceRead::walk_beside` as a link's, with the group as a mode of the row's receive (`LinkRx`'s
+`FaceRx`). Inlining the group's choreography at the head of `walk` was refused: it would leave a
+body that this shape then has to delete again. The wait in the group's receive stays. It keeps one
+system call per datagram, as zenoh-pico's receive with its socket timeout does, and that was
+measured against zenoh-pico (`WAKE_LEFT_MOST_MS`, `awaited_alone`). In the new shape the wait is
+the group mode's `take_held`, not a loop of its own.
+
+What it ends: two monomorphs of the walk (`walk_rx` over `LinkRx` and over `StepReads`) become
+one. Two hands become one: `GroupHand` goes, and the row's one hand is `DirectSink`. The walk
+of every row is one body (`Session::walk_read`): `Session::group_step` and `step_group` keep
+only what a group's step does around it (the bound and the deadline, the hold and the lock, the
+walk's begin), and the engine's `GroupStep::run` with `GroupPlace::step`'s part-making go.
+
+The walk's state lives with the step. `StepReads` carries a step's walk on the stack between
+`begin` and `settle`: `Begun` (the reading, whether the due came, whether a read may stop
+inside a datagram, the stop), the bound, the reads made, the datagram kept, and the end. A receive
+walked call by call keeps that state where the calls find it. So it moves into `GroupStep`, and
+the parts (table handle, socket, holder's sends, chains, counters) are lent again at each call as a
+view over the group's place. The parts are references, built where `GroupPlace::step` built them
+once. RAM grows by the walk's state in each group's step: about 40 B (a u64 reading, four flags, a
+bound, a count, and an end of 16 B), in the engine's group row and in the MCU's `MulticastPump`.
+The stack peak does not grow, since the view is the parts a step already held. Both are measured
+at the step that makes them, and the RAM is weighed at the completion verdict (section 2.3).
+
+The hold of the row's send place, which the step's own sends leave through, is taken by the walk
+before the walk's hand as `step_group` takes it (waited for where the step owes sends, tried
+otherwise). It is lent to the group's receive for that walk and taken back before the walk
+returns. The group's records lie where a link's lie, beside the receive (`RowRead`'s `beside`),
+so the walk's one hand-making makes the group's `DirectSink` there too.
+
+| step | does | goes | adds |
+|---|---|---|---|
+| G0-f1 | the stop made by a step's begin | `GroupStep::stop`, `GroupPlace::stop` | a stop flag in `Begun` |
+| G0-f2 | the walk's state kept by the step (session-core) | `Begun`, `StepReads`'s fields | `GroupStep`'s walk state, the view lent each call |
+| G0-f3a | the group's run of waits walked by the face's walk: the wait the receive's `take_held`, the lock let go and the turn owed through the hand (`EventSink::waits`, `EventSink::owes_turn`), the step settled by the walk's end (`FaceRx::end`) | `StepReads::run`, `RunReader`, `GroupHand`, `Leaving`, `FaceRead::walk_on` | `StepClock`; the run's state in the step's walk |
+| G0-f3 | the group a mode of the row's receive: each `FaceRx` call on a group's row made on the step's reads, made anew for the call (`GroupPump::reads`); the group's records beside the receive (`RowRecords`); the hold lent to the walk's begin (`HeldLend`); a leave the begin of a step whose stop is asked | `GroupStep::run` (engine), `GroupLent`, `GroupPump::lend`, `GroupPlace::step` (kept for the place's tests), the second `walk_rx` | a group arm in each of `LinkRx`'s `FaceRx` methods, `RxCall` |
+| G0-f4 | a leave a walk whose stop is asked: the stop asked in the row's cells, the row's one step made (`Session::step_group`), its sends owed so the place waited for (`GroupPump::owes_sends`), the group let go of after it; a session dropped unclosed leaves its groups as its close does | `leave_group`, `GroupPump::leave`, the drop's leave with the place's hold taken unlocked (`DirectFace::let_go_owned`) | `GroupPump::ask_stop` |
+| G0-f5 | the group's due armed by the walk's tail as a link's (`Session::group_step`), from the row's word and its tick (`GroupPump::due_us`); a look arms only a pump that holds no session, for an end left unread | `GroupFace::due_us`, `session_due_us`, `drive_owed`, `join_under_way`, `RowCells::row_due`, `RowDue`, `GroupPump::lend_to_face`, `withdraw_from_face`, `group_after`'s arm after a step | `GroupPump::due_us`, `GroupFace::end_unread` |
+
+G0-f2 changes no image's code path: it moves state and keeps `StepReads` as a view, so the MCU's
+step (`GroupStep::step`) and the engine's run read as before. Its RAM is the 40 B above. G0-f3
+is the one that deletes. The MCU images keep `GroupStep::step` over the view and lose nothing.
+
 ## 3. The withdrawn steps, judged again under G0
 
 - GKN-4 (the group's transmit state a `TxRoute` over a `LinkBody`): its five reasons (the
@@ -398,9 +564,14 @@ reach them.
 - Whether a link's record of its declarations for the replay (`declare_*_recorded`, the heap form)
   is a face fact a group states as "keeps none" or stays above the push in the link's hand: read at
   G0-L's design; it moves no byte of the `api` image, which keeps no record.
-- Whether three bodies of the group's open that zenoh-pico has no counterpart of are carried by
-  switches the zenoh-pico preset leaves off (section 2.4): the kernel's filter of the member's own
-  datagrams (`drop_sent_by`, a saving of the receive's work on Linux hosts, where the receive
-  drops them all the same), the table of ports a group of port 0 was given (`keep_in`), and the
-  setting of the `multicast-loopback` policy where it is the system's default. G0-o's target
-  counts all three at 0 in that preset; each is the coordinator's to rule before walk 2.
+- Ruled by the coordinator (2026-12-17), so no longer open: the three bodies of the group's open
+  that zenoh-pico has no counterpart of (section 2.4) are each carried by a Kconfig switch of its
+  own, off in the zenoh-pico preset, which is the core's default, so that image holds 0 B of them;
+  a named profile turns each on. The switches are the kernel's filter of the member's own
+  datagrams (`drop_sent_by`), the table of ports a group of port 0 was given (`keep_in`), and
+  the setting of the `multicast-loopback` policy. The promise stays one: with the filter off a
+  member's own datagram is still never the group's traffic, dropped by its source address as
+  zenoh-pico's read drops it (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
+  `if (!((a->sin_port == b->sin_port) && (a->sin_addr.s_addr == b->sin_addr.s_addr))) {`) and
+  as wz's receive does (`group_locator::sent_by_own`), which a test of the build without the
+  switch asserts. Built in walk 2.

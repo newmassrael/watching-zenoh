@@ -554,6 +554,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # are behind an `all(..)` with it.
             "carries-query-replies-with-final",
             "carries-multicast-send-hold",
+            "carries-multicast-loopback",
             "carries-link-admission",
             "carries-handshake-regions",
             "carries-handshake-sieve",
