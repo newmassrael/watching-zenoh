@@ -215,8 +215,8 @@ pub struct z_view_slice_t {
     pub(crate) _pad: [usize; 2],
 }
 
-/// Owned slice (32 B): our handle → a heap `HeldRun`. Its loan derives a
-/// `z_loaned_slice_t` from the state's cached self-view.
+/// Owned slice (32 B): a payload of one piece in its own words (`crate::bytes`), its start and
+/// size the `z_loaned_slice_t` its loan hands out, its block the third word.
 #[repr(C)]
 pub struct z_owned_slice_t {
     pub(crate) handle: Handle,
@@ -368,8 +368,8 @@ pub struct z_view_string_t {
     pub(crate) _pad: [usize; 2],
 }
 
-/// Owned string (32 B): our handle → a heap `HeldRun`. Its loan derives a
-/// `z_loaned_string_t` from the state's cached self-view.
+/// Owned string (32 B): laid out as an owned slice, its bytes followed by a terminator the
+/// `z_loaned_string_t` its loan hands out does not count.
 #[repr(C)]
 pub struct z_owned_string_t {
     pub(crate) handle: Handle,
