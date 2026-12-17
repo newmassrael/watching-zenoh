@@ -10303,7 +10303,7 @@ impl<
                         id: qabl_id,
                         mapping_id: 0,
                         suffix: Some(ke),
-                        info: info,
+                        info,
                     }
                     .written_as(form)
                     .in_interest(Some(id))
@@ -10313,7 +10313,7 @@ impl<
                         id: 0,
                         mapping_id: 0,
                         suffix: Some(ke),
-                        info: info,
+                        info,
                     }
                     .written_as(form)
                     .in_interest(Some(id))
@@ -11692,7 +11692,7 @@ impl<
         );
         for (face, reply_ke, id, ()) in pushes {
             match (LentDeclaration::Subscriber {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(&reply_ke),
             })
@@ -11762,7 +11762,7 @@ impl<
         );
         for (face, reply_ke, id, ()) in pushes {
             match (LentDeclaration::Token {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(&reply_ke),
             })
@@ -11810,10 +11810,10 @@ impl<
         );
         for (face, reply_ke, id, info) in pushes {
             match (LentDeclaration::Queryable {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(&reply_ke),
-                info: info,
+                info,
             })
             .written_as(form)
             .read_back()
@@ -11922,10 +11922,10 @@ impl<
         }
         for (face, reply_ke, id, info) in re_pushes {
             match (LentDeclaration::Queryable {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(&reply_ke),
-                info: info,
+                info,
             })
             .written_as(form)
             .read_back()
@@ -12273,7 +12273,7 @@ impl<
         );
         for (face, reply_ke, id, ()) in pushes {
             match (LentDeclaration::Subscriber {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(&reply_ke),
             })
@@ -12317,10 +12317,10 @@ impl<
         );
         for (face, reply_ke, id, info) in pushes {
             match (LentDeclaration::Queryable {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(&reply_ke),
-                info: info,
+                info,
             })
             .written_as(form)
             .read_back()
@@ -12405,7 +12405,7 @@ impl<
         );
         for (face, reply_ke, id, ()) in pushes {
             match (LentDeclaration::Token {
-                id: id,
+                id,
                 mapping_id: 0,
                 suffix: Some(&reply_ke),
             })
