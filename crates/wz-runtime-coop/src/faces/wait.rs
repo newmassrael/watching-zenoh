@@ -277,10 +277,7 @@ impl<
         let mut own_loop = false;
         // A stack's own timer is the one time the wait reads off a link or port: no row holds it.
         #[cfg(all(
-            any(
-                feature = "quic",
-                all(feature = "dtls", feature = "udp-listen", feature = "listen")
-            ),
+            any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
             not(feature = "session-slot")
         ))]
         let mut stack_left_us: Option<u64> = None;
@@ -343,6 +340,24 @@ impl<
                 // paced look: the word ends the wait, and the face's life is looked at once the
                 // wait is told (`Self::dials_answered`).
                 look_again |= !put_wait(&mut waits, LinkWait::room(on));
+            }
+            // A dial that wakes its owner itself is waited on for the input its handshake reads,
+            // and bounds the wait at its timer: its face's life looks at it at neither on its own
+            // (`LinkInput::DialAwaiting`), so the wait is told which dial woke it
+            // (`Self::dials_answered`).
+            #[cfg(all(
+                feature = "dtls",
+                feature = "udp-listen",
+                not(feature = "session-slot")
+            ))]
+            if let Some(dial) = place.dials.as_ref().filter(|_| self.dials_name_answers()) {
+                if let Some(left_ms) = dial.pending.step_due_ms() {
+                    let left_us = left_ms.saturating_mul(1_000);
+                    stack_left_us = Some(stack_left_us.map_or(left_us, |held| held.min(left_us)));
+                }
+                if let Some(on) = dial.pending.input_wait() {
+                    look_again |= !put_wait(&mut waits, LinkWait::input(on));
+                }
             }
         }
         if holds {
@@ -437,10 +452,7 @@ impl<
             look_again |= !put_wait(&mut waits, other);
         }
         #[cfg(all(
-            any(
-                feature = "quic",
-                all(feature = "dtls", feature = "udp-listen", feature = "listen")
-            ),
+            any(feature = "quic", all(feature = "dtls", feature = "udp-listen")),
             not(feature = "session-slot")
         ))]
         let most_us = stack_left_us.map_or(most_us, |left| left.min(most_us));
@@ -517,8 +529,10 @@ impl<
     }
 
     /// The places of `faces` whose dial under way named an answer `wait` found ready
-    /// ([`PendingDial::answer_wait`]): the faces whose life the reader looks at now, not at its
-    /// dial's pace, which a clock the program moves need not reach while the dial's word waits.
+    /// ([`PendingDial::answer_wait`]), or, for a dial that wakes its owner itself, the input of
+    /// its handshake `wait` found ready or its timer fallen due: the faces whose life the reader
+    /// looks at now, not at its dial's pace, which a clock the program moves need not reach while
+    /// the dial's word waits.
     pub fn dials_answered<'a, P: FacePlaces<F, N, Dial = L::Dial>>(
         &self,
         faces: &'a P,
@@ -530,6 +544,21 @@ impl<
     {
         let found = wait.found();
         faces.placed().filter_map(move |(at, place)| {
+            // A dial that wakes its owner itself, by its handshake's input or its timer fallen due.
+            #[cfg(all(
+                feature = "dtls",
+                feature = "udp-listen",
+                not(feature = "session-slot")
+            ))]
+            if place.dials.as_ref().is_some_and(|dial| {
+                dial.pending.step_due_ms() == Some(0)
+                    || dial
+                        .pending
+                        .input_wait()
+                        .is_some_and(|on| found.iter().any(|ready| ready.on == on))
+            }) {
+                return Some(at);
+            }
             let on = place
                 .dials
                 .as_ref()

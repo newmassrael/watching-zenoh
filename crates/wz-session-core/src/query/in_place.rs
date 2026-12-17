@@ -41,7 +41,7 @@ use alloc::boxed::Box;
 use wz_codecs::query::QueryView;
 #[cfg(feature = "request-query")]
 use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
-use wz_codecs::request::RequestViewVariant;
+use wz_codecs::request::{RequestView, RequestViewVariant};
 
 #[cfg(feature = "request-query")]
 use super::pinned::PinnedQuery;
@@ -51,7 +51,9 @@ use super::{DispatchOutcome, LocalQueryables, QueryDelivered, QueryEnvelope, Que
 use crate::driver_loop::InPlaceRecord;
 #[cfg(feature = "request-query")]
 use crate::driver_loop::OwedToProjection;
-use crate::network_message::{RequestExts, RequestRead};
+#[cfg(feature = "request-query")]
+use crate::network_message::RequestExts;
+use crate::network_message::RequestRead;
 use crate::reply_stage::{Arrival, RequestFinals, StagesReplies};
 #[cfg(feature = "request-query")]
 use crate::wireexpr_resolve::KeyexprPastBound;
@@ -79,17 +81,18 @@ type LentQuery<'r, 'f> = &'r QueryView<'f>;
 type LentQuery<'r, 'f> = core::convert::Infallible;
 
 /// The target and the QoS a Request's extension chain carries, each by the rule the owned path
-/// reads it by (`read_target_of`, `read_qos_of`), off the entries its reader kept as it decoded
-/// the chain: no chain is walked again for the target, the QoS of the replies or that of the Final.
+/// reads it by (`read_target_of`, `read_qos_of`), off the entries its view kept as its read
+/// decoded the chain: no chain is walked again for the target, the QoS of the replies or that of
+/// the Final.
 fn read_envelope_extensions(
-    exts: &RequestExts<'_>,
+    request: &RequestView<'_>,
 ) -> (
     Option<crate::query_mode::QueryTarget>,
     crate::sample::QosLevel,
 ) {
     use crate::ext_view::ExtEntryView;
-    let target = exts.target.as_ref().and_then(|ext| ext.zint());
-    let qos = exts.qos.as_ref().and_then(|ext| ext.zint());
+    let target = request.target.as_option().and_then(|ext| ext.zint());
+    let qos = request.qos.as_option().and_then(|ext| ext.zint());
     (
         crate::request_routing_context::target_of_raw(target),
         crate::declare_ext_qos::qos_of_raw(qos),
@@ -103,7 +106,7 @@ pub fn request_final(
     record: &InPlaceRecord<'_, '_>,
 ) -> Option<(crate::wire_id::RequestId, crate::sample::QosLevel)> {
     let read = record.request_read()?;
-    let (_, carried) = read_envelope_extensions(&read.exts);
+    let (_, carried) = read_envelope_extensions(&read.view);
     Some((read.view.rid, record.effective_qos().unwrap_or(carried)))
 }
 
@@ -301,10 +304,10 @@ impl QueryPeer {
         } else {
             Arrival::untaken(&mut *pending_final_rids, request.rid)
         };
-        // The target and the QoS come off the entries the reader kept of the Request's chain, and
+        // The target and the QoS come off the entries the view kept of the Request's chain, and
         // the QoS the terminator carries is the one the replies inherit: the one the host's
         // ingress gave the record, where it gave one.
-        let (target, carried) = read_envelope_extensions(&lent.read.exts);
+        let (target, carried) = read_envelope_extensions(&lent.read.view);
         #[cfg(feature = "alloc")]
         let qos = lent.effective_qos.unwrap_or(carried);
         #[cfg(not(feature = "alloc"))]
@@ -381,7 +384,7 @@ impl QueryPeer {
         if !arrives_owing(&request.body) {
             return Ok(None);
         }
-        let (target, carried) = read_envelope_extensions(exts);
+        let (target, carried) = read_envelope_extensions(request);
         let qos = record.effective_qos().unwrap_or(carried);
         let Some(arrival) = Arrival::answering(&mut *pending_final_rids, request.rid, qos) else {
             return Ok(None);
@@ -418,7 +421,7 @@ impl QueryPeer {
             }
         };
         #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
-        let ts_stack = crate::ts_stack::read_ts_stack(exts.ts_stack.as_ref());
+        let ts_stack = crate::ts_stack::read_ts_stack(request.ts_stack.as_option());
         // A pinned query is handed its value and attachment borrowed, never as ranges.
         let projection = lent_projection(
             query,
@@ -563,7 +566,7 @@ impl QueryPeer {
         // value of its own, as the owned path decodes it (`dispatch_request`): a queryable is shown
         // it and its replies carry it back, and nothing else of the Request leaves the frame.
         #[cfg(feature = "pubsub-ts-stack")]
-        let ts_stack = crate::ts_stack::read_ts_stack(exts.ts_stack.as_ref());
+        let ts_stack = crate::ts_stack::read_ts_stack(lent.read.view.ts_stack.as_option());
         let projection = lent_projection(
             query,
             exts,
@@ -691,7 +694,7 @@ mod tests {
         rows: &mut crate::query_rows::FinalHolds<P>,
     ) -> Vec<(crate::wire_id::RequestId, crate::sample::QosLevel)> {
         let mut owed = Vec::new();
-        rows.end_owed(1, |rid, qos| owed.push((rid, qos)));
+        rows.take_owed(1, |rid, qos| owed.push((rid, qos)));
         owed
     }
 
@@ -721,9 +724,9 @@ mod tests {
 
     type Registry = crate::query::QueryableRegistry<crate::query_sink::BoxedQuerySink>;
 
-    /// The Request `wire` holds, decoded by the codec with the entries its dispatch reads found by
-    /// walks of its chains, as the reader keeps them (`RequestExts::walked`, held to the reader by
-    /// its own tests).
+    /// The Request `wire` holds, decoded by the codec, whose view keeps the entries its dispatch
+    /// reads of the Request's own chain, with those of its Query's found by walks of that chain, as
+    /// the reader keeps them (`RequestExts::walked`, held to the reader by its own tests).
     fn read_of(wire: &[u8]) -> RequestRead<'_> {
         let view = RequestView::decode(&mut SceCursor::new(wire)).expect("the record decodes");
         let exts = RequestExts::walked(&view);

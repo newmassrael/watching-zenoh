@@ -30,10 +30,10 @@ pub struct FinalHold {
     /// the place of the face or of the group it came by ([`FinalHolds::place_of`]). The
     /// generation names the session of that place the Request came on, which its answer is for.
     at: u16,
-    /// The calls of queryables and the keeps of programs that hold the query.
+    /// What holds the query: the dispatch it arrived by, each call of a queryable and each keep
+    /// of a program, one each.
     holds: u16,
-    /// Where the query stands: held by the dispatch it arrived by, by its calls and keeps alone,
-    /// or past them with its Final owed to its link.
+    /// Where the query stands: held, or past its holds with its Final owed to its link.
     stage: Stage,
     /// The query's QoS, which each reply to it takes, written as its queryables are about to be
     /// asked ([`FinalHolds::answering`]).
@@ -111,9 +111,7 @@ pub struct RowAnswer {
 /// the engine sends and then lets go of ([`FinalHolds::final_left`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
-    /// The dispatch the Request arrived by still holds the query.
-    Arriving,
-    /// Only the calls of queryables and the keeps of programs hold the query, if anything.
+    /// Its dispatch, the calls of queryables or the keeps of programs hold the query, if anything.
     Held,
     /// Nothing holds the query and its Final is owed to its link: the row is kept until the link
     /// took it ([`FinalHolds::keeping_finals`]).
@@ -123,7 +121,7 @@ enum Stage {
 impl Stage {
     /// Whether the query still answers to its id: its Final has not begun to leave.
     const fn is_live(self) -> bool {
-        matches!(self, Self::Arriving | Self::Held)
+        matches!(self, Self::Held)
     }
 }
 
@@ -458,8 +456,8 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
 
     /// The queries of link `generation` that come by place `at` of the engine, as a dispatch that
     /// holds the table tells of their Finals ([`RequestFinals`]): what a dispatch whose queries
-    /// all end in it is handed, its Finals let go of once its replies are sent
-    /// ([`Self::end_next_arrival`]).
+    /// all end in it is handed: each query it leaves owing ends there, its Final kept in its row
+    /// until the dispatch's caller, its replies sent, takes it ([`Self::take_owed`]).
     pub fn of_link(&mut self, generation: u64, at: usize) -> LinkRows<'_, P, K> {
         LinkRows {
             rows: self,
@@ -528,8 +526,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// projection dispatched after its lent form was refused) holds the row it holds already, and
     /// nothing more.
     pub fn arrive(&mut self, generation: u64, rid: RequestId, at: usize) -> bool {
-        if let Some(row) = self.row(generation, rid) {
-            row.stage = Stage::Arriving;
+        if self.at(generation, rid).is_some() {
             return true;
         }
         // Where the policy's tables hold no values (the region policy's, whose tables keep no
@@ -541,8 +538,8 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
                 generation: generation_key(generation),
                 rid,
                 at: u16::try_from(at).unwrap_or(u16::MAX),
-                holds: 0,
-                stage: Stage::Arriving,
+                holds: 1,
+                stage: Stage::Held,
                 qos: QosLevel::DEFAULT,
                 due: QosLevel::DEFAULT,
                 marks: Marks::default(),
@@ -607,7 +604,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     fn in_call(&self, at: usize) -> bool {
         self.holds
             .get(at)
-            .is_some_and(|row| row.stage == Stage::Arriving || row.holds > self.kept.keeps(at))
+            .is_some_and(|row| row.holds > self.kept.keeps(at))
     }
 
     /// A call of a queryable begins on the query of `rid` on link `generation`, which its
@@ -662,10 +659,9 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             return;
         };
         if let Some(row) = self.holds.get_mut(at) {
-            row.stage = Stage::Held;
             row.owe(None);
         }
-        let _ = self.settle(at);
+        let _ = self.release_at(at);
     }
 
     /// One hold more on the query of `rid` on link `generation`, which a queryable's call or a
@@ -772,15 +768,6 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         self.settle(at)
     }
 
-    /// The dispatch of the query of `rid` on link `generation` lets go of it: the Final it owes
-    /// when nothing else holds it.
-    pub fn end_arrival(&mut self, generation: u64, rid: RequestId) -> Option<QosLevel> {
-        let at = self.at(generation, rid)?;
-        let hold = self.holds.get_mut(at)?;
-        hold.stage = Stage::Held;
-        self.settle(at)
-    }
-
     /// The dispatch that walked the query of `rid` on link `generation` to its queryables owes its
     /// Final, of `qos`, and lets go of it: the Final when nothing else holds it, at once for a
     /// query that holds no row.
@@ -794,33 +781,23 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             return Some(self.dialect.final_qos(qos));
         }
         self.owe(generation, rid, qos);
-        self.end_arrival(generation, rid)
+        self.release(generation, rid)
     }
 
-    /// The next query of link `generation` whose dispatch owes its Final and still holds it,
-    /// which that dispatch now lets go of: its request id and the Final it owes when nothing else
-    /// holds it. What a dispatch's caller walks once the replies the dispatch staged are sent, so a
-    /// Final never leaves ahead of them; a query a walk still hands to its queryables, which owes
-    /// nothing yet, is not one of them. `None` when no such query is left.
-    pub fn end_next_arrival(&mut self, generation: u64) -> Option<(RequestId, Option<QosLevel>)> {
-        let at = self.holds.iter().position(|h| {
-            h.generation == generation_key(generation)
-                && h.stage == Stage::Arriving
-                && h.owed().is_some()
-        })?;
-        let hold = self.holds.get_mut(at)?;
-        hold.stage = Stage::Held;
-        let rid = hold.rid;
-        Some((rid, self.settle(at)))
-    }
-
-    /// Let go of every query of link `generation` whose dispatch owes its Final and still holds
-    /// it ([`Self::end_next_arrival`]), each Final that leaves handed to `send` in the order the
-    /// rows lie: what a dispatch whose queries all end in it does once its replies are sent.
-    pub fn end_owed(&mut self, generation: u64, mut send: impl FnMut(RequestId, QosLevel)) {
-        while let Some((rid, due)) = self.end_next_arrival(generation) {
-            if let Some(qos) = due {
-                send(rid, qos);
+    /// Hand each Final owed to link `generation` and kept in its row ([`Self::keeping_finals`]) to
+    /// `send`, in the order the rows lie, each row let go of: what a dispatch whose queries all end
+    /// in it does once the replies it staged are sent, so a Final never leaves ahead of them.
+    pub fn take_owed(&mut self, generation: u64, mut send: impl FnMut(RequestId, QosLevel)) {
+        while let Some(at) = self
+            .holds
+            .iter()
+            .position(|h| h.stage == Stage::Owed && h.generation == generation_key(generation))
+        {
+            if let Some(row) = self.holds.get(at) {
+                send(row.rid, row.owed().unwrap_or(QosLevel::DEFAULT));
+            }
+            if !self.take_row(at) {
+                break;
             }
         }
     }
@@ -944,7 +921,10 @@ impl<P: Storage, K: KeptAnswers> RequestFinals for LinkRows<'_, P, K> {
     }
 
     fn owe_final(&mut self, rid: RequestId, qos: QosLevel) {
-        self.rows.owe(self.generation, rid, qos);
+        let generation = self.generation;
+        let _ = self
+            .rows
+            .keeping_finals(|rows| rows.end_owing(generation, rid, qos));
     }
 
     fn close(&mut self, rid: RequestId) {
@@ -952,7 +932,11 @@ impl<P: Storage, K: KeptAnswers> RequestFinals for LinkRows<'_, P, K> {
     }
 
     fn forget(&mut self, rid: RequestId) {
-        self.rows.forget(self.generation, rid);
+        let generation = self.generation;
+        self.rows.forget(generation, rid);
+        let _ = self
+            .rows
+            .keeping_finals(|rows| rows.release(generation, rid));
     }
 }
 
