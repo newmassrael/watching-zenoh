@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement step TB-PUT-a3 of T-BYTES: a sample hands its payload as its run of pieces, lent to C as a chain where zenoh-pico lends one.
+'''
+changes = '''
+- SampleRef.payload is a RunRef; ByteBuf::lent_sample lends one piece in place and several as a lent run chain; readers that need one slice read across the pieces.
+- Register row TB-PUT-a3 with its measure and the running sum since a1.
+'''
+verification = '''
+- clippy rc0 in the touched crates' forms; session-core 147, 73 and 73, admin 18, mcu 3, coop 7, ext-pubsub 3, capi-c 10, pico 5 passed; static gates 18 rc0.
+- Kind: structural replacement step (register TB-PUT); a3 nostd +224, pdef +160, api +432, RAM 0.
+'''
+carry = '''
+- TB-PUT-a4 and b; zenoh-c ABI chain; ship measured.
+'''
