@@ -73,10 +73,10 @@ unsafe fn client_open_code(endpoint: &CStr) -> ZResult {
 }
 
 /// A client that connects to a group under `connect-joins-group` off, zenoh-pico's own value,
-/// dials it as a unicast UDP endpoint and joins nothing: its handshake goes unanswered, and its open
-/// fails with the code of an open whose unicast UDP endpoint takes the handshake and never answers.
-/// The CONTROL is that endpoint, a socket of this test that reads and sends nothing. Turned red by
-/// a connect locator joined as a group under the policy off, whose open succeeds.
+/// dials it as a unicast UDP endpoint of its interface and joins nothing: its open fails with the
+/// code of an open whose unicast UDP endpoint on that interface takes the handshake and never
+/// answers. The CONTROL is that endpoint, a socket of this test that reads and sends nothing.
+/// Turned red by a connect locator joined as a group under the policy off, whose open succeeds.
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn a_client_connecting_to_a_group_dials_it_and_fails_as_an_unanswered_dial() {
@@ -91,7 +91,7 @@ fn a_client_connecting_to_a_group_dials_it_and_fails_as_an_unanswered_dial() {
     }
     let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket of the loopback");
     let unanswered = CString::new(format!(
-        "udp/127.0.0.1:{}",
+        "udp/127.0.0.1:{}#iface=lo",
         silent.local_addr().expect("its address").port()
     ))
     .unwrap();

@@ -517,26 +517,23 @@ mod tests {
     }
 
     /// A client whose connect locator names a group dials it, as pico's client opens a link of
-    /// `_z_open_link`, which has no multicast or raweth link: the door asks for a UDP socket and
-    /// no membership, and a `reth/` locator is a scheme no link to dial opens. Turned red by a
-    /// connect locator joined as a group under the policy off.
+    /// `_z_open_link`, which has no multicast or raweth link: the door reads it as it reads a
+    /// unicast UDP endpoint of the same interface, asking for no membership, and a `reth/`
+    /// locator is a scheme no link to dial opens. Turned red by a connect locator joined as a group
+    /// under the policy off.
     #[cfg(feature = "link-udp")]
     #[test]
     fn a_client_connecting_to_a_group_dials_it_as_a_unicast_endpoint() {
-        let got = requirement_of(&config(&[(
-            Z_CONFIG_CONNECT_KEY,
-            "udp/224.0.0.224:7447#iface=lo",
-        )]))
-        .unwrap();
-        assert!(!got.contains("\"multicast\""), "{got}");
-        assert!(got.contains("\"sockets-udp\""), "{got}");
+        let dialling =
+            |endpoint: &str| requirement_of(&config(&[(Z_CONFIG_CONNECT_KEY, endpoint)]));
+        let group = dialling("udp/224.0.0.224:7447#iface=lo");
+        assert_eq!(group, dialling("udp/127.0.0.1:7447#iface=lo"));
+        assert!(
+            !matches!(&group, Ok(got) if got.contains("\"multicast\"")),
+            "{group:?}"
+        );
         assert_eq!(
-            requirement_of(&config(&[(
-                Z_CONFIG_CONNECT_KEY,
-                "reth/30:03:8c:c8:00:a2#iface=lo",
-            )]))
-            .unwrap_err()
-            .0,
+            dialling("reth/30:03:8c:c8:00:a2#iface=lo").unwrap_err().0,
             crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
         );
     }
