@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement DW sub-step B5b-1: router-core tests build the records they hand the router through the writer, so router-core names no builder.
+'''
+changes = '''
+- 175 declare_build calls in 14 router-core test files become LentDeclaration written_as(form) and read_back; retractions with a key use LiteralKeyexpr; field shorthand for clippy.
+'''
+verification = '''
+- router-core tests (router, routing-token-tables, routing-interest-pending-gc; router_forward, interceptor, linkstate_routes) 482 passed; clippy the same form rc0.
+- Kind: structural replacement DW, sub-step B5b-1; tests only.
+'''
+carry = '''
+- B5b-2 session-core tests, B5b-3 capi tests and session-mcu, B5c builder deletion, DW-N.
+'''
