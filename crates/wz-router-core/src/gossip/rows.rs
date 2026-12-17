@@ -29,7 +29,9 @@
 use core::fmt::Write as _;
 use core::ops::DerefMut;
 
-use sce_forge_runtime::codec::{Bounded, FrameBytes, FrameRun, FrameSlice, FrameText, SliceSink};
+use sce_forge_runtime::codec::{
+    Bounded, FrameBytes, FrameRun, FrameSlice, FrameText, FrameTextRun, SliceSink,
+};
 use wz_codecs::linkstate::{LinkstateOptionsH, LinkstateParts, LinkstateView};
 use wz_codecs::linkstate_link::LinkstateLinkParts;
 use wz_codecs::linkstate_list::LinkstateListView;
@@ -305,10 +307,15 @@ impl<const N: usize> KeptLocators for FixedLocators<N> {
     }
 
     fn with_parts<R>(&self, f: impl FnOnce(&[LocatorParts<'_>]) -> R) -> R {
+        let texts: [FrameText<'_>; N] =
+            core::array::from_fn(|at| FrameText::new(self.get(at).unwrap_or("")));
         let parts: [LocatorParts<'_>; N] = core::array::from_fn(|at| LocatorParts {
             // A kept locator is no longer than a receiver decodes (`keep`), which is within the
-            // codec's bound, so the text is never the default.
-            locator: Bounded::new(FrameText::new(self.get(at).unwrap_or(""))).unwrap_or_default(),
+            // codec's bound, so the text is never the empty one.
+            locator: texts
+                .get(at)
+                .and_then(|text| Bounded::new(FrameTextRun::one(text)))
+                .unwrap_or_else(Bounded::empty),
         });
         f(parts.get(..self.len).unwrap_or(&[]))
     }
@@ -566,13 +573,17 @@ impl KeptLocators for GrownLocators {
     }
 
     fn with_parts<R>(&self, f: impl FnOnce(&[LocatorParts<'_>]) -> R) -> R {
-        let parts: Vec<LocatorParts<'_>> = self
+        let texts: Vec<FrameText<'_>> = self
             .kept
+            .iter()
+            .map(|kept| FrameText::new(kept.as_str()))
+            .collect();
+        let parts: Vec<LocatorParts<'_>> = texts
             .iter()
             .map(|locator| LocatorParts {
                 // A kept locator is no longer than a receiver decodes (`keep`), which is within
-                // the codec's bound, so the text is never the default.
-                locator: Bounded::new(FrameText::new(locator)).unwrap_or_default(),
+                // the codec's bound, so the text is never the empty one.
+                locator: Bounded::new(FrameTextRun::one(locator)).unwrap_or_else(Bounded::empty),
             })
             .collect();
         f(&parts)
@@ -3250,9 +3261,10 @@ mod tests {
             let text = "x".repeat(LOCATOR_BYTES);
             let zid = [0xab; ZID_BYTES];
             let zid_bytes = FrameBytes::new(&zid);
+            let piece = FrameText::new(&text);
             let locators: Vec<LocatorParts<'_>> = (0..LOCATORS)
                 .map(|_| LocatorParts {
-                    locator: Bounded::new(FrameText::new(&text)).expect("a row's text"),
+                    locator: Bounded::new(FrameTextRun::one(&piece)).expect("a row's text"),
                 })
                 .collect();
             let links: Vec<LinkstateLinkParts> = (0..NODES)

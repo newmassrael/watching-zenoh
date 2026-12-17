@@ -1,7 +1,8 @@
 title = "the leases' and dues' rows no step reaches, read again and counted by body"
 design = "docs/size/steps/step-choice.md"
 section = "3"
-status = "not-started"
+status = "folded"
+into = ["LO-1", "LO-2", "LO-3", "LO-4"]
 families = ["lease"]
 cases = ["*"]
-owner = "unowned"
+owner = "lease-one"

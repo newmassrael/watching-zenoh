@@ -835,12 +835,6 @@ impl<'a> ::sce_forge_runtime::codec::EntryCarriers for ErrView<'a> {
 /// than spells (docs/adr/0199, D6).
 pub const ERR_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_forge_runtime::codec::ChainSite { codec: "err", field: "extensions" };
 
-/// The read of the body of an entry of the identity 0x41 the chain `extensions`
-/// knows, by `codec_zenoh_source_info_ext` (docs/adr/0199, D4).
-fn read_err_extensions_body_0x41(reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) {
-    let _ = super::source_info_ext::SourceInfoExtView::read(reader);
-}
-
 /// How `extensions` reads its entries: the walk of every list of `ExtEntryView` that
 /// carries nothing from one entry to the next.
 #[allow(dead_code)]
@@ -849,7 +843,7 @@ pub type ErrExtensionsWalk = super::ext_entry::ExtEntryWalk;
 /// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
 /// the value of its entries' carrier it reserves and the read of each body a
 /// codec of its own reads, which its admission is ruled by.
-const ERR_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x41, read: read_err_extensions_body_0x41 }]);
+const ERR_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x41, read: ::sce_forge_runtime::codec::read_body::<super::source_info_ext::SourceInfoExtWalk> }]);
 
 /// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
 /// the identities it knows, ascending, each with what a second entry of it does;
@@ -987,7 +981,7 @@ impl<'a> ErrView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &ERR_EXTENSIONS_SCAN, ERR_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &ERR_EXTENSIONS_SCAN, ERR_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::nothing(), None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

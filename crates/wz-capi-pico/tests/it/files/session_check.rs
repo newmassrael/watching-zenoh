@@ -54,7 +54,7 @@ use wz_host_test_support::free_port;
 /// pico `_Z_ERR_SESSION_CLOSED` (`utils/result.h`).
 const SESSION_CLOSED: i8 = -73;
 /// pico `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`utils/result.h`).
-#[cfg(feature = "link-tcp")]
+#[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]
 const TRANSPORT_NOT_AVAILABLE: i8 = -103;
 /// pico `_Z_ERR_TRANSPORT_RX_FAILED` (`utils/result.h`).
 #[cfg(all(feature = "link-tcp", not(feature = "multi-thread")))]

@@ -4,8 +4,8 @@
 //! An RSA private key opens an identity in either PEM form it is written in. OpenSSL 3 writes
 //! `BEGIN PRIVATE KEY` (PKCS#8) by default and the stock zenoh-pico examples carry
 //! `BEGIN RSA PRIVATE KEY` (PKCS#1); the pinned Mbed TLS leaves the public half of a PKCS#8 RSA
-//! key unset, so without the channel's completion the zid could not be derived and the open
-//! failed with PSA's invalid-argument code (-135). The key is made here by the `openssl` tool, as
+//! key unset, so without the channel's completion the key could not be checked against its
+//! certificate and the open failed with PSA's invalid-argument code (-135). The key is made here by the `openssl` tool, as
 //! the host that runs the test has it, so no private key is kept in the repository.
 #![cfg(all(feature = "rsa", unix))]
 

@@ -83,12 +83,13 @@ fn subscriber_ids(sink: &RecordingLinkDriver) -> Vec<u64> {
 
 fn declare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
-        build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            0,
-            0,
-            Some(keyexpr),
-        )
+        wz_session_core::lent_control::LentDeclaration::Subscriber {
+            id: 0,
+            mapping_id: 0,
+            suffix: Some(keyexpr),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .read_back()
         .expect("build declare"),
     ))
 }
@@ -410,12 +411,13 @@ fn a_client_node_resolves_the_routers_withdrawal_by_its_id() {
             .subs
             .source_count("demo/w")
     };
-    let declared = build_declare_subscriber(
-        wz_session_core::policy::DeclareQosExt::Stamped,
-        3,
-        0,
-        Some("demo/w"),
-    )
+    let declared = wz_session_core::lent_control::LentDeclaration::Subscriber {
+        id: 3,
+        mapping_id: 0,
+        suffix: Some("demo/w"),
+    }
+    .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+    .read_back()
     .expect("build declare");
     bring(
         &node,
@@ -426,10 +428,15 @@ fn a_client_node_resolves_the_routers_withdrawal_by_its_id() {
     bring(
         &node,
         FaceId(0),
-        NetworkMessage::Declare(Box::new(build_undeclare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            3,
-        ))),
+        NetworkMessage::Declare(Box::new(
+            wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
+                id: 3,
+                key: None,
+            }
+            .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+            .read_back()
+            .expect("a retraction"),
+        )),
     );
     assert_eq!(held(&node), 0, "and withdrawn by the id alone");
 }

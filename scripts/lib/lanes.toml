@@ -1754,6 +1754,8 @@ tier = "postsubmit"
 cadence = "change"
 reason = "it runs rustup's pinned nightly, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
+# Each of its parts of one unit reads its own crate instead (runci_plan.VERIFY_PARTED); the units
+# are the modules of unsafe code scripts/lib/miri_inventory.py reads and those verify_plan.py writes.
 packages = [".:wz-capi-pico-lib", ".:zenoh-pico-sys"]
 
 [[lane]]

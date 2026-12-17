@@ -139,13 +139,13 @@ impl<'a> RequestWriter<'a> {
     #[inline(never)]
     fn write_layout(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
         let GetParts { rid, key, query } = self.parts;
+        let suffix = key
+            .suffix()
+            .map(crate::codec_owned::sent_suffix)
+            .transpose()?;
         let local = WireexprLocalParts {
             id: key.id(),
-            suffix: key
-                .suffix()
-                .map(crate::codec_owned::sent_suffix)
-                .transpose()?
-                .into(),
+            suffix: suffix.as_ref().map(Bounded::lent).into(),
         };
         let keyexpr = WireexprParts {
             body: WireexprPartsBody::WireexprLocal(local),

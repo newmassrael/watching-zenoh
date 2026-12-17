@@ -224,27 +224,27 @@ pub const STREAM_ACTIVATION_TABLES: ::sce_rust_runtime::DocumentTables<'static> 
     };
     DocumentTables {
         states: &[
-            // 0: Unclocked
+            // Unclocked
             StateRow::new(None, StateKind::Atomic, StateId(0), None),
-            // 1: Delaying
+            // Delaying
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
-            // 2: Inactive
+            // Inactive
             StateRow::new(None, StateKind::Atomic, StateId(2), None),
-            // 3: Active
+            // Active
             StateRow::new(None, StateKind::Atomic, StateId(3), None),
         ],
         histories: &[
         ],
         transitions: &[
-            // 0: Unclocked, transition 0
+            // Unclocked, transition at 58:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // 1: Delaying, transition 0
+            // Delaying, transition at 65:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 2: Inactive, transition 0
+            // Inactive, transition at 69:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // 3: Active, transition 0
+            // Active, transition at 78:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(2)), false, false),
-            // 4: the document's initial transition
+            // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
@@ -253,15 +253,15 @@ pub const STREAM_ACTIVATION_TABLES: ::sce_rust_runtime::DocumentTables<'static> 
         null_event: ::sce_rust_runtime::EventId(4),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(2), EntryRow::at(6)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(0), false)],
+        entry_rows: &[/* Unclocked, transition at 58:5 */ EntryRow::at(0), /* Delaying, transition at 65:5 */ EntryRow::at(2), /* Inactive, transition at 69:5 */ EntryRow::at(4), /* Active, transition at 78:5 */ EntryRow::at(2), /* the document's initial transition */ EntryRow::at(6)],
+        entry_paths: &[/* entering Delaying */ EntryStep::count(1), /* Delaying */ EntryStep::new(StateId(1), false), /* entering Inactive */ EntryStep::count(1), /* Inactive */ EntryStep::new(StateId(2), false), /* entering Active */ EntryStep::count(1), /* Active */ EntryStep::new(StateId(3), false), /* entering Unclocked */ EntryStep::count(1), /* Unclocked */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 1, 2, 3, 4],
-            cells: &[CandidateCell::new(EventId(0), 0), CandidateCell::new(EventId(3), 2), CandidateCell::new(EventId(2), 4), CandidateCell::new(EventId(1), 6)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3))],
+            first_cell: &[/* Unclocked */ 0, /* Delaying */ 1, /* Inactive */ 2, /* Active */ 3, /* end */ 4],
+            cells: &[/* Unclocked on clock.seen */ CandidateCell::new(EventId(0), 0), /* Delaying on delay.over */ CandidateCell::new(EventId(3), 2), /* Inactive on condition.holds */ CandidateCell::new(EventId(2), 4), /* Active on condition.fails */ CandidateCell::new(EventId(1), 6)],
+            candidates: &[/* Unclocked, transition at 58:5 */ Candidate::count(1), /* Unclocked, transition at 58:5 */ Candidate::new(TransitionId(0)), /* Delaying, transition at 65:5 */ Candidate::count(1), /* Delaying, transition at 65:5 */ Candidate::new(TransitionId(1)), /* Inactive, transition at 69:5 */ Candidate::count(1), /* Inactive, transition at 69:5 */ Candidate::new(TransitionId(2)), /* Active, transition at 78:5 */ Candidate::count(1), /* Active, transition at 78:5 */ Candidate::new(TransitionId(3))],
         }),
     }
 };
@@ -619,13 +619,15 @@ impl<A: StreamActivationActions + 'static> StatePolicy for StreamActivationPolic
     // written with, so the way back is a match of each number to its variant,
     // which the compiler reads as the identity with one bound and not as a
     // read of `STATES`: a comparison of the value against a variant is a
-    // comparison of the number.
+    // comparison of the number. Each number is matched as the constant that
+    // names it (`ID_<variant>`), which is the same pattern to the compiler and
+    // the same text in every build of a product line (docs/adr/0234).
     fn state_of(id: ::sce_rust_runtime::StateId) -> Self::State {
-        match id.0 {
-            0 => StreamActivationState::Unclocked,
-            1 => StreamActivationState::Delaying,
-            2 => StreamActivationState::Inactive,
-            3 => StreamActivationState::Active,
+        match id {
+            StreamActivationState::ID_Unclocked => StreamActivationState::Unclocked,
+            StreamActivationState::ID_Delaying => StreamActivationState::Delaying,
+            StreamActivationState::ID_Inactive => StreamActivationState::Inactive,
+            StreamActivationState::ID_Active => StreamActivationState::Active,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -637,12 +639,12 @@ impl<A: StreamActivationActions + 'static> StatePolicy for StreamActivationPolic
     }
 
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
-        match id.0 {
-            0 => StreamActivationEvent::ClockSeen,
-            1 => StreamActivationEvent::ConditionFails,
-            2 => StreamActivationEvent::ConditionHolds,
-            3 => StreamActivationEvent::DelayOver,
-            4 => StreamActivationEvent::Null,
+        match id {
+            StreamActivationEvent::ID_ClockSeen => StreamActivationEvent::ClockSeen,
+            StreamActivationEvent::ID_ConditionFails => StreamActivationEvent::ConditionFails,
+            StreamActivationEvent::ID_ConditionHolds => StreamActivationEvent::ConditionHolds,
+            StreamActivationEvent::ID_DelayOver => StreamActivationEvent::DelayOver,
+            StreamActivationEvent::ID_Null => StreamActivationEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -958,7 +960,7 @@ impl<A: StreamActivationActions + 'static> StreamActivationCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_3();
+        self.sce_effect_5442e7a03914e44d();
         Ok(())
     }
 
@@ -1016,7 +1018,7 @@ impl<A: StreamActivationActions + 'static> StreamActivationCompiled<A> {
             StreamActivationState::Unclocked => match event {
                 StreamActivationEvent::ClockSeen => {
                     self.run.observe(StreamActivationState::Unclocked, 0);
-                    self.sce_effect_0();
+                    self.sce_effect_58772903f50fedfe();
                     return;
                 }
                 _ => {}
@@ -1024,7 +1026,7 @@ impl<A: StreamActivationActions + 'static> StreamActivationCompiled<A> {
             StreamActivationState::Delaying => match event {
                 StreamActivationEvent::DelayOver => {
                     self.run.observe(StreamActivationState::Delaying, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_be488c569033c7c5();
                     return;
                 }
                 _ => {}
@@ -1032,7 +1034,7 @@ impl<A: StreamActivationActions + 'static> StreamActivationCompiled<A> {
             StreamActivationState::Inactive => match event {
                 StreamActivationEvent::ConditionHolds => {
                     self.run.observe(StreamActivationState::Inactive, 0);
-                    self.sce_effect_2();
+                    self.sce_effect_76799d2116443fcb();
                     return;
                 }
                 _ => {}
@@ -1040,7 +1042,7 @@ impl<A: StreamActivationActions + 'static> StreamActivationCompiled<A> {
             StreamActivationState::Active => match event {
                 StreamActivationEvent::ConditionFails => {
                     self.run.observe(StreamActivationState::Active, 0);
-                    self.sce_effect_1();
+                    self.sce_effect_be488c569033c7c5();
                     return;
                 }
                 _ => {}
@@ -1062,29 +1064,33 @@ impl<A: StreamActivationActions + 'static> StreamActivationCompiled<A> {
         self.run.exit();
     }
 
-    fn sce_effect_0(&mut self) {
-        self.sce_entries_0();
-        self.run.enter(StreamActivationState::Delaying);
-    }
-
-    fn sce_effect_1(&mut self) {
-        self.run.enter(StreamActivationState::Inactive);
-    }
-
-    fn sce_effect_2(&mut self) {
-        self.sce_entries_1();
-        self.run.enter(StreamActivationState::Active);
-    }
-
-    fn sce_effect_3(&mut self) {
+    // exits [], runs [], enters [], is in Unclocked
+    fn sce_effect_5442e7a03914e44d(&mut self) {
         self.run.enter(StreamActivationState::Unclocked);
     }
 
-    fn sce_entries_0(&mut self) {
+    // exits [], runs [], enters [Delaying (enter true, initial false, invokes false)], is in Delaying
+    fn sce_effect_58772903f50fedfe(&mut self) {
+        self.sce_entries_995502d59946c5ca();
+        self.run.enter(StreamActivationState::Delaying);
+    }
+
+    // exits [], runs [], enters [Active (enter true, initial false, invokes false)], is in Active
+    fn sce_effect_76799d2116443fcb(&mut self) {
+        self.sce_entries_cb6211d747a1f6a5();
+        self.run.enter(StreamActivationState::Active);
+    }
+
+    // exits [], runs [], enters [], is in Inactive
+    fn sce_effect_be488c569033c7c5(&mut self) {
+        self.run.enter(StreamActivationState::Inactive);
+    }
+
+    fn sce_entries_995502d59946c5ca(&mut self) {
         self.policy.sce_enter_1();
     }
 
-    fn sce_entries_1(&mut self) {
+    fn sce_entries_cb6211d747a1f6a5(&mut self) {
         self.policy.sce_enter_3();
     }
 }

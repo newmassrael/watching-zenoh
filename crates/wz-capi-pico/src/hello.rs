@@ -86,15 +86,20 @@ unsafe fn copy_hello(dst: *mut z_owned_hello_t, src: *const z_loaned_hello_t) ->
 }
 
 /// The copy of a loaned hello in a build that does not scout: `dst` nulled and no copy
-/// (`crate::abi::element_copy_none`), as of a loaned hello that names none, since nothing there
-/// makes one.
+/// (`crate::abi::element_copy_none`), an empty hello copied as `keep_hello` copies one, since
+/// nothing there makes another.
 ///
 /// # Safety
 /// `dst` is null or writable storage.
 #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
 #[inline]
 unsafe fn copy_hello(dst: *mut z_owned_hello_t, src: *const z_loaned_hello_t) -> ZResult {
-    crate::abi::element_copy_none(dst.cast(), src.cast(), <z_owned_hello_t>::facts())
+    crate::abi::element_copy_none(
+        dst.cast(),
+        src.cast(),
+        <z_owned_hello_t>::facts(),
+        crate::result::Z_OK,
+    )
 }
 
 /// Null an owned hello (pico `z_internal_hello_null`).
@@ -166,7 +171,7 @@ pub unsafe extern "C" fn z_hello_take(dst: *mut z_owned_hello_t, src: *mut z_mov
 
 /// Clone a loaned hello into owned storage (pico `z_hello_clone`), as `copy_hello` copies it.
 /// `Z_ERR_NULL` for a null `dst`, or for a null `hello` with `dst`
-/// left null; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when the pool of kept hellos has no free
+/// left null; `Z_OK` and an empty hello for an empty one, as pico copies a hello of no locators; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when the pool of kept hellos has no free
 /// slot, or the hello has more locators, or longer ones together, than a kept hello holds
 /// (`KeptHello`).
 ///
@@ -292,12 +297,12 @@ pub unsafe extern "C" fn z_closure_hello_take(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::result::{Z_EINVAL, Z_ERR_NULL, Z_OK};
+    use crate::result::{Z_ERR_NULL, Z_OK};
 
     /// A program that owns a hello and scouts nothing has its whole family, in a build that scouts
-    /// and in one that does not: a null hello is none, names nothing to copy, and is moved, taken
-    /// and dropped. Turned red by a door of the family that a build without `scout` leaves out,
-    /// which then does not compile here, or by a copy of nothing that answers `Z_OK`.
+    /// and in one that does not: a null hello is none, is copied as an empty one, and is moved,
+    /// taken and dropped. Turned red by a door of the family that a build without `scout` leaves
+    /// out, which then does not compile here.
     #[test]
     fn a_null_hello_has_its_family_in_every_build() {
         let mut hello = core::mem::MaybeUninit::<z_owned_hello_t>::uninit();
@@ -308,14 +313,62 @@ mod tests {
             let mut hello = hello.assume_init();
             assert!(!z_internal_hello_check(&hello));
             let mut copy = z_owned_hello_t::null_value();
-            assert_eq!(z_hello_clone(&mut copy, z_hello_loan(&hello)), Z_EINVAL);
+            assert_eq!(z_hello_clone(&mut copy, z_hello_loan(&hello)), Z_OK);
             assert_eq!(z_hello_clone(&mut copy, core::ptr::null()), Z_ERR_NULL);
             let loaned = z_hello_loan_mut(&mut hello);
-            assert_eq!(z_hello_take_from_loaned(&mut copy, loaned), Z_EINVAL);
+            assert_eq!(z_hello_take_from_loaned(&mut copy, loaned), Z_OK);
             assert!(!z_internal_hello_check(&copy));
             z_hello_take(&mut copy, z_hello_move(&mut hello));
             z_hello_drop(z_hello_move(&mut copy));
             assert!(!z_internal_hello_check(&copy));
+        }
+    }
+
+    /// A clone of an empty hello is `Z_OK` and an empty hello, as zenoh-pico copies a hello of no
+    /// locators, and a null argument is still `Z_ERR_NULL`. Turned red by a copy that refuses an
+    /// empty hello (`keep_hello`, `copy_hello`).
+    #[test]
+    fn a_clone_of_an_empty_hello_is_an_empty_hello() {
+        let mut empty = z_owned_hello_t::null_value();
+        let mut copy = z_owned_hello_t::null_value();
+        // SAFETY: `empty` and `copy` are live blocks of this frame.
+        unsafe {
+            z_internal_hello_null(&mut empty);
+            assert_eq!(z_hello_clone(&mut copy, z_hello_loan(&empty)), Z_OK);
+            assert!(!z_internal_hello_check(&copy), "the copy is empty");
+            assert_eq!(
+                z_hello_clone(core::ptr::null_mut(), z_hello_loan(&empty)),
+                Z_ERR_NULL
+            );
+            assert_eq!(z_hello_clone(&mut copy, core::ptr::null()), Z_ERR_NULL);
+            z_hello_drop(z_hello_move(&mut copy));
+        }
+    }
+
+    /// A take of an empty loaned hello is `Z_OK` and an empty hello, the source left empty, as
+    /// zenoh-pico's move of one is; a null argument is still `Z_ERR_NULL`. Turned red by a take
+    /// that refuses an empty hello.
+    #[test]
+    fn a_take_of_an_empty_hello_is_an_empty_hello() {
+        let mut empty = z_owned_hello_t::null_value();
+        let mut taken = z_owned_hello_t::null_value();
+        // SAFETY: `empty` and `taken` are live blocks of this frame.
+        unsafe {
+            z_internal_hello_null(&mut empty);
+            let loaned = z_hello_loan_mut(&mut empty);
+            assert_eq!(z_hello_take_from_loaned(&mut taken, loaned), Z_OK);
+            assert!(!z_internal_hello_check(&taken), "the hello taken is empty");
+            assert!(!z_internal_hello_check(&empty), "and so is its source");
+            let loaned = z_hello_loan_mut(&mut empty);
+            assert_eq!(
+                z_hello_take_from_loaned(core::ptr::null_mut(), loaned),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                z_hello_take_from_loaned(&mut taken, core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            z_hello_drop(z_hello_move(&mut taken));
         }
     }
 

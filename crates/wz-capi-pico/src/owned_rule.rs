@@ -36,9 +36,8 @@ pub(crate) enum Live {
     /// Its first word, the handle, is not null.
     Handle,
     /// Any of its bytes is set: a value the program's own storage holds as the host lays it out
-    /// (a mutex, a task, a link), which has no handle word of its own. Only the families that
-    /// hold such a value build it (`sync`, `connectivity`).
-    #[cfg(any(feature = "multi-thread", feature = "connectivity"))]
+    /// (a mutex, a task, a link), which has no handle word of its own, and a slice's or a
+    /// string's payload, whose view a take from a loan empties while its block is still held.
     Bytes,
 }
 
@@ -118,9 +117,9 @@ impl TypeFacts {
 
     /// The facts of an owned block of `size` bytes that is the value itself, with no handle: live
     /// while any byte is set, let go of by `release`, given the whole block, or by nothing when
-    /// the value holds nothing to let go of. A value type's own family builds its facts (`sync`);
-    /// the value types of `connectivity` read theirs in one body of their own, and the test's.
-    #[cfg(any(feature = "multi-thread", all(test, feature = "connectivity")))]
+    /// the value holds nothing to let go of. A value type's own family builds its facts (`sync`,
+    /// the slices and strings of `bytes`); the value types of `connectivity` read theirs in one
+    /// body of their own, and the test's.
     pub(crate) const fn of_bytes(
         size: usize,
         release: Option<unsafe fn(*mut u8) -> crate::result::ZResult>,
@@ -297,7 +296,6 @@ pub(crate) unsafe fn retire_with(
         }
         let holds = match live {
             Live::Handle => !obj.cast::<Handle>().read().is_null(),
-            #[cfg(any(feature = "multi-thread", feature = "connectivity"))]
             Live::Bytes => core::slice::from_raw_parts(obj, size)
                 .iter()
                 .any(|&byte| byte != 0),
@@ -336,6 +334,21 @@ pub(crate) unsafe fn take_block(dst: *mut u8, src: *mut u8, size: usize) {
 /// emits it, and a family written out by hand (a loan that is not a reinterpretation, a drop of its
 /// own) names it so that its null, take and drop are the shared bodies too.
 macro_rules! impl_type_facts {
+    ($Owned:ty, bytes $release:path) => {
+        impl $Owned {
+            /// The facts of this type the families' shared bodies read: a value in the block's own
+            /// bytes, live while any of them is set.
+            #[inline(always)]
+            pub(crate) const fn facts() -> $crate::abi::TypeFacts {
+                const FACTS: $crate::abi::TypeFacts = $crate::abi::TypeFacts::of_bytes(
+                    ::core::mem::size_of::<$Owned>(),
+                    ::core::option::Option::Some($release),
+                );
+                FACTS
+            }
+        }
+        $crate::abi::owned_row!(facts $Owned);
+    };
     ($Owned:ty, block $release:path) => {
         impl $Owned {
             /// The facts of this type the families' shared bodies read: a handle the whole block

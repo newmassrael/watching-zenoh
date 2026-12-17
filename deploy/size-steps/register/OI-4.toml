@@ -1,0 +1,10 @@
+title = "the zid made once, in its wire form, at the door"
+design = "docs/size/steps/open-close-one-image.md"
+section = "6"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# Section 6.4 reads why session_zid, lowercase_hex and zid_from_wire stay.
+estimate = [50, 150]
+deletes = ["wire_form", "wire_zid", "the pico door's own trim of its zid"]

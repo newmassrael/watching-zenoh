@@ -3058,6 +3058,21 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Self::LINK_CELL_BYTES
     }
 
+    /// Whether each link these links open, dialled or taken off a port, claims a cell of the
+    /// session's table ([`Self::lend_cells`]) beside the place its holder writes it in: a driver
+    /// behind the link's handle, or a dial's handshake kept apart until it makes the link. A stack
+    /// that writes each link whole in its holder's place (a face's row) claims none for its links,
+    /// only for its ports, so a session's arena lays a cell out for each link it may hold only where
+    /// this says so. A constant of the type, read where no stack is at hand, as
+    /// [`Self::LINK_CELL_BYTES`] is.
+    const LINKS_TAKE_CELLS: bool = true;
+
+    /// [`Self::LINKS_TAKE_CELLS`], and for a stack that chooses one of two at run time
+    /// (`crate::either_links::EitherLinks`) the chosen one's.
+    fn links_take_cells(&self) -> bool {
+        Self::LINKS_TAKE_CELLS
+    }
+
     /// Where every link a holder of these links places in a cell of its own from now on is placed
     /// ([`Self::link_cells`]), and every port the stack opens that takes a cell, for the session the
     /// links serve

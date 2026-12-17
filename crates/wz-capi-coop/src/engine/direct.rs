@@ -7872,12 +7872,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.keep_peer_interests();
             // When the program's declarations go on the wire, and whether they leave it before the
             // close, is the session's, stated before anything is declared.
-            tables_mut(&mut core.app).rule_keyexprs(
-                core.engine.policy.declared_key_announce(),
-                core.engine.policy.declared_key_retire(),
-                core.engine.policy.redeclared_key_announce(),
-            );
-            core.rule_declarations();
+            tables_mut(&mut core.app).rule(&core.engine.policy);
             core.open_ports()?;
             #[cfg(not(feature = "group"))]
             core.join_groups()?;
@@ -14210,6 +14205,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link's session is made under the session's lock, its pump in the row's receive
         // column, which the read that makes it holds.
         let (place, stage) = slot.rx_mut().placing(&state.engine.face_chains);
+        // The link's session is made in the session's namespace and keeps it for its life, as
+        // upstream's face takes it from its session's config at open.
+        #[cfg(feature = "routing-namespace")]
+        let made_in = wz_session_core::session_actions::MadeIn::new(
+            state
+                .engine
+                .config
+                .link_namespace(&state.engine.namespace)
+                .cloned(),
+        );
+        #[cfg(not(feature = "routing-namespace"))]
+        let made_in = wz_session_core::session_actions::MadeIn::default();
         let mut calls = LinkMaking::<Abi> {
             #[cfg(feature = "queryable")]
             plane: &state.plane,
@@ -14224,8 +14231,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             limits: resolve_limits(&state.engine.config),
             #[cfg(feature = "keyexpr-declare-on-interest")]
             key_interests: key_interests_kept(&state.engine.policy, &state.engine.config),
-            #[cfg(feature = "routing-namespace")]
-            namespace: state.engine.config.link_namespace(&state.engine.namespace),
             #[cfg(feature = "interceptors")]
             traffic_policy: state.engine.config.link_traffic_policy(),
             #[cfg(feature = "transport-stats")]
@@ -14250,6 +14255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             WireMaking {
                 params,
+                made_in,
                 local: &state.engine.local,
                 entropy: &mut state.engine.entropy,
                 clock: &state.engine.session_time,
@@ -14452,7 +14458,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it (`faces_added::RowFor`): made (`Self::make_row`), with its place for a link free where
     /// the parts of the row's last link went or a try lets them go (`Self::room_takes_link`); else
     /// not a free place yet, a send on another thread holding those parts.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(feature = "listen")]
     pub(super) fn row_for(
         &self,
         core: &EngineState<L, C, Abi>,

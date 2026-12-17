@@ -24,7 +24,7 @@ use core::mem::{ManuallyDrop, MaybeUninit};
 use wz_session_core::bounded::Static;
 use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Storage};
 #[cfg(feature = "listen")]
-use wz_session_core::bounded::{Arena, LendRefused, TableLender};
+use wz_session_core::bounded::{Arena, Placer};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, FaceUp};
@@ -737,7 +737,7 @@ type NextOf<K> = <<K as LockKind>::PlaceLock as PlaceNext>::Next;
 /// carried out by that holder through what the place keeps ([`FaceSite::tell_reader_or_next`]).
 /// The value names its own empty state, so it takes the one niche of the parts that an `Option`
 /// of them took, and no more room ([`FaceSite::KEEPS_READER_IN_PLACE`]).
-enum Placed<P: WireParts> {
+enum InPlace<P: WireParts> {
     /// The parts of the face's link.
     Parts(FaceHeld<P>),
     /// No parts: the reader of the row's links, where the row was told it or its last parts gave
@@ -747,10 +747,10 @@ enum Placed<P: WireParts> {
 
 /// The parts the place `place` holds, if it holds any.
 #[inline(always)]
-fn parts_in<P: WireParts>(place: &mut Placed<P>) -> Option<&mut FaceHeld<P>> {
+fn parts_in<P: WireParts>(place: &mut InPlace<P>) -> Option<&mut FaceHeld<P>> {
     match place {
-        Placed::Parts(held) => Some(held),
-        Placed::Gone(_) => None,
+        InPlace::Parts(held) => Some(held),
+        InPlace::Gone(_) => None,
     }
 }
 
@@ -764,7 +764,7 @@ fn parts_in<P: WireParts>(place: &mut Placed<P>) -> Option<&mut FaceHeld<P>> {
 /// Beside the place lie the facts of its link that are read with no lend of it ([`SiteFacts`]),
 /// cleared whenever the place is given a link or emptied of one, by whoever holds the face's read.
 pub struct FaceSite<K: LockKind, P: WireParts> {
-    place: PlaceLock<K, Placed<P>>,
+    place: PlaceLock<K, InPlace<P>>,
     /// The place's next change: [`NEXT_CLOSE`], [`NEXT_EMPTY`] and [`NEXT_TELL`].
     next: NextOf<K>,
     /// What the link the place holds is read to be, apart from the place.
@@ -774,19 +774,19 @@ pub struct FaceSite<K: LockKind, P: WireParts> {
 impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Whether a place of this kind is told to wake its reader (`Self::tell_reader_or_next`):
     /// another thread's send may hold it, and its parts' reader asks it.
-    const TELLS: bool = PlaceLock::<K, Placed<P>>::WAITS && P::TELLS_READER;
+    const TELLS: bool = PlaceLock::<K, InPlace<P>>::WAITS && P::TELLS_READER;
 
     /// Whether the place keeps its reader in no more room than an `Option` of its parts takes:
     /// what a build asserts of the parts it ships, so a place that keeps its reader grows no
     /// face's row.
-    pub const KEEPS_READER_IN_PLACE: bool = core::mem::size_of::<Placed<P>>()
+    pub const KEEPS_READER_IN_PLACE: bool = core::mem::size_of::<InPlace<P>>()
         == core::mem::size_of::<Option<FaceHeld<P>>>()
-        && core::mem::align_of::<Placed<P>>() == core::mem::align_of::<Option<FaceHeld<P>>>();
+        && core::mem::align_of::<InPlace<P>>() == core::mem::align_of::<Option<FaceHeld<P>>>();
 
     /// A place that holds no parts yet, with no change left to it.
     pub fn empty() -> Self {
         Self {
-            place: PlaceLock::new(Placed::Gone(None)),
+            place: PlaceLock::new(InPlace::Gone(None)),
             next: NextWord::new(),
             facts: SiteFacts::new(),
         }
@@ -803,9 +803,9 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         self.place.with_place(|place| {
             self.next.clear(NEXT_CARRIED);
             self.facts.clear();
-            match core::mem::replace(place, Placed::Parts(parts)) {
-                Placed::Parts(last) => Some(last),
-                Placed::Gone(_) => None,
+            match core::mem::replace(place, InPlace::Parts(parts)) {
+                InPlace::Parts(last) => Some(last),
+                InPlace::Gone(_) => None,
             }
         })
     }
@@ -819,7 +819,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             return;
         }
         let told = self.place.try_with_place(|place| {
-            if let Placed::Gone(kept) = place {
+            if let InPlace::Gone(kept) = place {
                 *kept = reader;
             }
         });
@@ -836,10 +836,10 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// Put the parts `make` makes in `place`, the place the caller holds ([`Self::fill`]).
     #[inline(always)]
-    fn fill_held(&self, place: &mut Placed<P>, make: impl FnOnce() -> FaceHeld<P>) {
+    fn fill_held(&self, place: &mut InPlace<P>, make: impl FnOnce() -> FaceHeld<P>) {
         self.next.clear(NEXT_CARRIED);
         self.facts.clear();
-        *place = Placed::Parts(make());
+        *place = InPlace::Parts(make());
     }
 
     /// Take the parts out of the place, as the face goes; `None` when it held none. The facts of
@@ -856,8 +856,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// they gave where the place is told to wake one (`Self::TELLS`); `None` when it held none,
     /// the reader it kept left as it was.
     #[inline(always)]
-    fn parts_go(place: &mut Placed<P>) -> Option<FaceHeld<P>> {
-        let Placed::Parts(held) = place else {
+    fn parts_go(place: &mut InPlace<P>) -> Option<FaceHeld<P>> {
+        let InPlace::Parts(held) = place else {
             return None;
         };
         let reader = if Self::TELLS {
@@ -865,9 +865,9 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         } else {
             None
         };
-        match core::mem::replace(place, Placed::Gone(reader)) {
-            Placed::Parts(held) => Some(held),
-            Placed::Gone(_) => None,
+        match core::mem::replace(place, InPlace::Gone(reader)) {
+            InPlace::Parts(held) => Some(held),
+            InPlace::Gone(_) => None,
         }
     }
 
@@ -910,8 +910,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     // Each hold of a place another thread may hold takes it through one body, its lock's take and
     // its look at the word; a flag's take is as short as the call, so it stays where it is made.
     #[inline(always)]
-    fn taken(&self) -> PlaceHold<'_, K, Placed<P>> {
-        if PlaceLock::<K, Placed<P>>::WAITS {
+    fn taken(&self) -> PlaceHold<'_, K, InPlace<P>> {
+        if PlaceLock::<K, InPlace<P>>::WAITS {
             self.taken_called()
         } else {
             self.taken_here()
@@ -920,13 +920,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// [`Self::taken`] as a call.
     #[inline(never)]
-    fn taken_called(&self) -> PlaceHold<'_, K, Placed<P>> {
+    fn taken_called(&self) -> PlaceHold<'_, K, InPlace<P>> {
         self.taken_here()
     }
 
     /// [`Self::taken`] where it is made.
     #[inline(always)]
-    fn taken_here(&self) -> PlaceHold<'_, K, Placed<P>> {
+    fn taken_here(&self) -> PlaceHold<'_, K, InPlace<P>> {
         let mut held = self.place.hold_place();
         self.carry_next(&mut held);
         held
@@ -935,8 +935,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::taken`] that waits for nothing ([`PlaceLock::try_hold_place`]): `None` while
     /// another thread holds the place or the calling thread is inside a hold of it.
     #[inline(always)]
-    fn taken_if_free(&self) -> Option<PlaceHold<'_, K, Placed<P>>> {
-        if PlaceLock::<K, Placed<P>>::WAITS {
+    fn taken_if_free(&self) -> Option<PlaceHold<'_, K, InPlace<P>>> {
+        if PlaceLock::<K, InPlace<P>>::WAITS {
             self.taken_if_free_called()
         } else {
             self.taken_if_free_here()
@@ -945,13 +945,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// [`Self::taken_if_free`] as a call.
     #[inline(never)]
-    fn taken_if_free_called(&self) -> Option<PlaceHold<'_, K, Placed<P>>> {
+    fn taken_if_free_called(&self) -> Option<PlaceHold<'_, K, InPlace<P>>> {
         self.taken_if_free_here()
     }
 
     /// [`Self::taken_if_free`] where it is made.
     #[inline(always)]
-    fn taken_if_free_here(&self) -> Option<PlaceHold<'_, K, Placed<P>>> {
+    fn taken_if_free_here(&self) -> Option<PlaceHold<'_, K, InPlace<P>>> {
         let mut held = self.place.try_hold_place()?;
         self.carry_next(&mut held);
         Some(held)
@@ -969,8 +969,8 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Let the place go that `held` holds, the change left while it was held carried out first,
     /// and one left in the window after that look made ([`Self::after_let_go`]).
     #[inline(always)]
-    fn let_go(&self, held: PlaceHold<'_, K, Placed<P>>) {
-        if PlaceLock::<K, Placed<P>>::WAITS {
+    fn let_go(&self, held: PlaceHold<'_, K, InPlace<P>>) {
+        if PlaceLock::<K, InPlace<P>>::WAITS {
             self.let_go_called(held);
         } else {
             self.let_go_here(held);
@@ -979,13 +979,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// [`Self::let_go`] as a call.
     #[inline(never)]
-    fn let_go_called(&self, held: PlaceHold<'_, K, Placed<P>>) {
+    fn let_go_called(&self, held: PlaceHold<'_, K, InPlace<P>>) {
         self.let_go_here(held);
     }
 
     /// [`Self::let_go`] where it is made.
     #[inline(always)]
-    fn let_go_here(&self, mut held: PlaceHold<'_, K, Placed<P>>) {
+    fn let_go_here(&self, mut held: PlaceHold<'_, K, InPlace<P>>) {
         self.carry_next(&mut held);
         drop(held);
         self.after_let_go();
@@ -1049,7 +1049,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// reaches.
     #[inline(always)]
     fn fence_waits() {
-        if PlaceLock::<K, Placed<P>>::WAITS {
+        if PlaceLock::<K, InPlace<P>>::WAITS {
             fence(Ordering::SeqCst);
         }
     }
@@ -1087,7 +1087,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     // (`Self::after_let_go`) is what makes either, its fence ordering it against the leaver's try
     // whatever this read saw.
     #[inline(always)]
-    fn carry_next(&self, place: &mut Placed<P>) {
+    fn carry_next(&self, place: &mut InPlace<P>) {
         if self.next.get() & NEXT_CARRIED != 0 {
             self.carry_late(place);
         }
@@ -1099,19 +1099,19 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// session's lock found the place held.
     #[cold]
     #[inline(never)]
-    fn carry_late(&self, place: &mut Placed<P>) {
+    fn carry_late(&self, place: &mut InPlace<P>) {
         let next = self.next.clear(NEXT_CARRIED);
         self.carry_out(place, next);
     }
 
     /// Carry out the change `next` on the parts `place` holds, if any.
     #[inline(always)]
-    fn carry_out(&self, place: &mut Placed<P>, next: u8) {
+    fn carry_out(&self, place: &mut InPlace<P>, next: u8) {
         let Some(held) = parts_in(place) else {
             // A tell left while the place held no parts wakes the reader the place keeps: the
             // reader of its row's links, which a placing that found the place held waits on.
             if Self::TELLS && next & NEXT_TELL != 0 {
-                if let Placed::Gone(Some(reader)) = place {
+                if let InPlace::Gone(Some(reader)) = place {
                     reader.wake_by_ref();
                 }
             }
@@ -1138,7 +1138,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         // A kind whose values no other thread reaches has no such window: the holder's own last
         // look runs after everything its thread did under the hold, and the let go after it, so
         // a change its thread left while it held the place was made by that look.
-        if !PlaceLock::<K, Placed<P>>::WAITS {
+        if !PlaceLock::<K, InPlace<P>>::WAITS {
             return;
         }
         self.look_after_let_go();
@@ -1173,7 +1173,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 pub struct SitePlacing<'a, K: LockKind, P: WireParts> {
     site: &'a FaceSite<K, P>,
     /// Let go of in the placing's drop, once the change left meanwhile is made.
-    hold: ManuallyDrop<PlaceHold<'a, K, Placed<P>>>,
+    hold: ManuallyDrop<PlaceHold<'a, K, InPlace<P>>>,
 }
 
 impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
@@ -1183,7 +1183,7 @@ impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
     pub fn empty(&mut self) {
         self.site.next.clear(NEXT_CARRIED);
         self.site.facts.clear();
-        let place: &mut Placed<P> = &mut self.hold;
+        let place: &mut InPlace<P> = &mut self.hold;
         drop(FaceSite::<K, P>::parts_go(place));
     }
 
@@ -1191,7 +1191,7 @@ impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
     /// where they lie, and what was left to the place goes, as does what the last link was read to
     /// be.
     pub fn fill(&mut self, make: impl FnOnce() -> FaceHeld<P>) {
-        let place: &mut Placed<P> = &mut self.hold;
+        let place: &mut InPlace<P> = &mut self.hold;
         self.site.fill_held(place, make);
     }
 }
@@ -1267,7 +1267,7 @@ impl<K: LockKind, P: SendParts> FaceSite<K, P> {
 pub struct SiteSend<'a, K: LockKind, P: SendParts> {
     site: &'a FaceSite<K, P>,
     /// Let go of in the send's drop, once the change left meanwhile is made.
-    held: ManuallyDrop<PlaceHold<'a, K, Placed<P>>>,
+    held: ManuallyDrop<PlaceHold<'a, K, InPlace<P>>>,
     /// The count of the link's writes as the send took the place ([`FaceSite::tell_written`]).
     mark: WriteMark,
 }
@@ -1275,7 +1275,7 @@ pub struct SiteSend<'a, K: LockKind, P: SendParts> {
 impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
     /// The send part; `None` only for parts the place no longer holds, which a hold never finds.
     pub fn tx(&mut self) -> Option<&mut P::Tx> {
-        let place: &mut Placed<P> = &mut self.held;
+        let place: &mut InPlace<P> = &mut self.held;
         // SAFETY: what a lend's `Send` bounds keep is the holder's to keep while it holds the send
         // (`FaceSite::hold_send`'s contract).
         parts_in(place).map(|parts| unsafe { parts.parts_mut() }.tx())
@@ -1286,7 +1286,7 @@ impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
     // Out of line: every send held as a value lets the place go through this one body.
     #[inline(never)]
     fn drop(&mut self) {
-        let place: &mut Placed<P> = &mut self.held;
+        let place: &mut InPlace<P> = &mut self.held;
         if let Some(parts) = parts_in(place) {
             self.site.tell_written(self.mark, parts);
         }
@@ -3066,7 +3066,7 @@ impl<T> ListenRows<T, OnUse> {
 }
 
 /// The bytes the rows of `rows` ports, each of `row_bytes`, take in an arena, as
-/// [`ListenRows::lent`] lends them: what a plan that knows a row's bytes and not its type lays
+/// [`ListenRows::placed`] places them: what a plan that knows a row's bytes and not its type lays
 /// out. `None` past the address space.
 #[cfg(feature = "listen")]
 pub const fn lent_port_bytes(rows: usize, row_bytes: usize) -> Option<usize> {
@@ -3084,12 +3084,11 @@ impl<T> ListenRows<T, Lent> {
         lent_port_bytes(rows, Self::ROW_BYTES)
     }
 
-    /// The rows of `rows` ports, lent by `arena` as [`Self::lent_bytes`] counts them: refused
-    /// past what the arena has left.
-    pub fn lent(arena: &mut Arena, rows: usize) -> Result<Self, LendRefused> {
-        let mut lend = TableLender::new(arena);
-        let ports = lend.table(rows);
-        lend.finish().map(|()| Self(ports))
+    /// The rows of `rows` ports, placed by `lend` with the other tables of its set as
+    /// [`Self::lent_bytes`] counts them: rows of none once a table of the set was short, which the
+    /// set's one refusal answers ([`Placer::whole`]).
+    pub fn placed(lend: &mut Placer<'_>, rows: usize) -> Self {
+        Self(lend.table(rows))
     }
 }
 
@@ -3448,11 +3447,77 @@ type CorePlace<F, D, N> =
     CoreFacePlace<<F as FaceRecord<N>>::Row, <F as FaceRecord<N>>::Told, TablePlace<F, D>>;
 
 /// The faces the session core's table holds beside one of its places, each read off its record
-/// column.
-pub type BesideFaces<'a, F, D, N, S> = core::iter::FilterMap<
-    face_table::Beside<'a, CorePlace<F, D, N>, S>,
-    fn(&'a CorePlace<F, D, N>) -> Option<&'a F>,
->;
+/// column ([`FacePlaces::split_face`]).
+pub struct BesideFaces<'a, F: FaceRecord<N>, D, N: CountKind, S> {
+    beside: face_table::Beside<'a, CorePlace<F, D, N>, S>,
+}
+
+impl<F: FaceRecord<N>, D, N: CountKind, S> Clone for BesideFaces<'_, F, D, N, S> {
+    fn clone(&self) -> Self {
+        Self {
+            beside: self.beside.clone(),
+        }
+    }
+}
+
+impl<'a, F, D, N, S> Iterator for BesideFaces<'a, F, D, N, S>
+where
+    F: FaceRecord<N>,
+    N: CountKind,
+    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+{
+    type Item = &'a F;
+
+    // Out of line, as `Placed::next` is.
+    #[inline(never)]
+    fn next(&mut self) -> Option<&'a F> {
+        self.beside.find_map(face_of)
+    }
+}
+
+/// The held places of the session core's table that hold a face, each read with the rest of its
+/// place ([`FacePlaces::placed`]).
+struct Placed<'a, F: FaceRecord<N>, D, N: CountKind, S> {
+    held: face_table::Held<'a, CorePlace<F, D, N>, S>,
+}
+
+impl<'a, F, D, N, S> Iterator for Placed<'a, F, D, N, S>
+where
+    F: FaceRecord<N>,
+    N: CountKind,
+    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+{
+    type Item = (usize, PlaceRef<'a, F, D, N>);
+
+    // Out of line: every walk of the faces steps through this one body, which passes over a place
+    // that holds no face, so no caller carries a filter of its own over the table's walk.
+    #[inline(never)]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.held
+            .find_map(|(at, place)| Some((at, place_ref(place)?)))
+    }
+}
+
+/// [`Placed`], to change each face and the rest of its place ([`FacePlaces::placed_mut`]).
+struct PlacedMut<'a, F: FaceRecord<N>, D, N: CountKind, S> {
+    held: face_table::HeldMut<'a, CorePlace<F, D, N>, S>,
+}
+
+impl<'a, F, D, N, S> Iterator for PlacedMut<'a, F, D, N, S>
+where
+    F: FaceRecord<N>,
+    N: CountKind,
+    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+{
+    type Item = (usize, PlaceMut<'a, F, D, N>);
+
+    // Out of line, as `Placed::next` is.
+    #[inline(never)]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.held
+            .find_map(|(at, place)| Some((at, place_mut(place)?)))
+    }
+}
 
 /// A held face of a place of the session core's table, read: `None` while the place holds a row
 /// and no face.
@@ -3533,8 +3598,9 @@ where
         F: 'a,
         D: 'a,
     {
-        self.held_places()
-            .filter_map(|(at, place)| Some((at, place_ref(place)?)))
+        Placed {
+            held: self.held_places(),
+        }
     }
 
     fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, PlaceMut<'a, F, D, N>)>
@@ -3542,8 +3608,9 @@ where
         F: 'a,
         D: 'a,
     {
-        self.held_places_mut()
-            .filter_map(|(at, place)| Some((at, place_mut(place)?)))
+        PlacedMut {
+            held: self.held_places_mut(),
+        }
     }
 
     fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>> {
@@ -3579,8 +3646,7 @@ where
     fn split_face<'a>(&'a mut self, at: usize) -> Option<(&'a mut F, Self::Beside<'a>)> {
         let (place, beside) = FaceTable::split_mut(self, at)?;
         let face = place.record.get_mut()?;
-        let read: fn(&'a CorePlace<F, D, N>) -> Option<&'a F> = face_of;
-        Some((face, beside.filter_map(read)))
+        Some((face, BesideFaces { beside }))
     }
 }
 
@@ -13780,8 +13846,8 @@ mod tests {
     /// The ports' rows a session's open lends are the arena's, as many as it lent and of the bytes
     /// its plan lays out for them (`ListenRows::lent_bytes`): a port past them is refused, the
     /// stack not asked, and the ports listened on stay; an arena short of those bytes refuses the
-    /// lend. CONTROL: each port the rows hold is listened on. Turned red by tables lent other than
-    /// as the plan counts them (`ListenRows::lent`, `lent_port_bytes`), or a supervisor of lent
+    /// set they are placed in. CONTROL: each port the rows hold is listened on. Turned red by tables lent other than
+    /// as the plan counts them (`ListenRows::placed`, `lent_port_bytes`), or a supervisor of lent
     /// rows that keeps a port past them.
     #[cfg(feature = "listen")]
     #[test]
@@ -13802,8 +13868,9 @@ mod tests {
             // SAFETY: the memory is aligned as an arena's spans start, 1024 bytes long, used by
             // nothing else, and outlives the arena and the supervisor, dropped at this block's end.
             let mut arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 1024) };
-            let ports =
-                ListenRows::<Empty, Lent>::lent(&mut arena, 2).expect("the memory holds them");
+            let mut lend = Placer::over(&mut arena);
+            let ports = ListenRows::<Empty, Lent>::placed(&mut lend, 2);
+            assert_eq!(lend.whole(), Ok(()), "the memory holds them");
             assert_eq!(
                 arena.high_water(),
                 bytes,
@@ -13831,8 +13898,10 @@ mod tests {
         // SAFETY: as above, the supervisor of the first lend dropped; the arena is one byte short
         // of the rows.
         let mut short = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), bytes - 1) };
+        let mut lend = Placer::over(&mut short);
+        let _ = ListenRows::<Empty, Lent>::placed(&mut lend, 2);
         assert!(
-            ListenRows::<Empty, Lent>::lent(&mut short, 2).is_err(),
+            lend.whole().is_err(),
             "an arena short of the rows refuses them"
         );
     }
@@ -14586,6 +14655,51 @@ mod tests {
         assert!(
             FacePlaces::vacant(&mut table, 1).is_some(),
             "CONTROL: a taken face's free place is lent"
+        );
+    }
+
+    /// The walks of the faces hand out each place that holds a face, in place order, and pass over
+    /// a place the session holds with no face in it: to read, to change and beside a split face.
+    ///
+    /// # Control
+    ///
+    /// Place 2 is held and holds no face; a walk that handed out a place by its kind alone
+    /// (`Placed::next`, `PlacedMut::next`, `BesideFaces::next`) reds each list.
+    #[test]
+    fn the_walks_of_the_faces_pass_over_a_place_with_no_face() {
+        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 4);
+        for (at, id) in [(1, 11), (3, 13)] {
+            let put = FacePlaces::vacant(&mut table, at).map(|place| place.put(face_numbered(id)));
+            assert!(put.is_some(), "place {at} is free");
+        }
+        assert_eq!(
+            FacePlaces::kind(&table, 2),
+            Some(face_table::FaceKind::Taken),
+            "CONTROL: place 2 is held"
+        );
+        let read: Vec<(usize, FaceId)> = FacePlaces::placed(&table)
+            .map(|(at, place)| (at, place.face.id))
+            .collect();
+        assert_eq!(read, [(0, 10), (1, 11), (3, 13)], "to read");
+        let changed: Vec<usize> = FacePlaces::placed_mut(&mut table)
+            .map(|(at, place)| {
+                place.face.id += 100;
+                at
+            })
+            .collect();
+        assert_eq!(changed, [0, 1, 3], "to change");
+        assert_eq!(
+            FacePlaces::faces(&table)
+                .map(|face| face.id)
+                .collect::<Vec<_>>(),
+            [110, 111, 113],
+            "each changed once"
+        );
+        let (_, beside) = FacePlaces::split_face(&mut table, 3).expect("place 3 holds a face");
+        assert_eq!(
+            beside.map(|other| other.id).collect::<Vec<_>>(),
+            [110, 111],
+            "beside a split face"
         );
     }
 

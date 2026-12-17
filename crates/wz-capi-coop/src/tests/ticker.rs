@@ -369,6 +369,51 @@ fn a_closed_session_starts_no_job() {
     );
 }
 
+/// A close lets go of each job waiting for its run, once, with the session's lock free, before it
+/// returns: a job's drop, which a C program's `drop` is, may take the lock. The CONTROL is the
+/// open session, which let go of none. Turned red by a close that lets a job go under the lock, or
+/// leaves it held past the close.
+#[test]
+fn a_close_lets_go_of_each_waiting_job_once_with_the_lock_free() {
+    /// Runs its body as it goes.
+    struct OnDrop<F: FnMut()>(F);
+    impl<F: FnMut()> Drop for OnDrop<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let told: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+    // Periods the script's clock never reaches: no job runs, each waits at the close.
+    for period_ms in [10_000, 20_000] {
+        // Held, not reached through the session's rows, which the close vacates first: the job
+        // goes before the session does, so the hold it keeps ends with it.
+        let (session, told) = (EngineHold::clone(&engine), told.clone());
+        let gone = OnDrop(move || told.lock().unwrap().push(session.lock_is_free()));
+        engine
+            .start_ticker(
+                period_ms,
+                Tick::shared(move || {
+                    let _ = &gone;
+                    true
+                }),
+            )
+            .expect("the engine runs periodic jobs");
+    }
+    assert!(
+        told.lock().unwrap().is_empty(),
+        "CONTROL: the open session let go of no job"
+    );
+    SessionDrive::close(&*engine);
+    assert_eq!(
+        *told.lock().unwrap(),
+        [true, true],
+        "each job went once at the close, the session's lock free"
+    );
+}
+
 /// A job that stops itself from inside its run runs no more and is let go of once the run is over:
 /// the stop frees its row while its runner holds it, and the run's end hands it back to the runner,
 /// which lets it go with no lock held. Turned red by a run's end that puts the job back into the

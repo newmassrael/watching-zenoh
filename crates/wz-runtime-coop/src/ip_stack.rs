@@ -949,6 +949,10 @@ where
         CellRc::<UdpPort<U, N::Shared, N::Ports>, N::Shared>::cell_bytes_of(),
     );
 
+    // Each link is written whole in its holder's place (`PlacesStream::place`): only a `udp/`
+    // port claims a cell of the table.
+    const LINKS_TAKE_CELLS: bool = false;
+
     /// Every link these links open from now on, dialled or taken off a port that is listened on
     /// after this, is placed through `cells`.
     fn lend_cells(&mut self, cells: N::Cells) {
@@ -4278,6 +4282,19 @@ mod tests {
 
     /// Links over [`Hosts`] and [`Connects`], lent one cell their links are placed in: the
     /// links, their cell, the datagram sockets bound and the streams connected.
+    /// The stack writes each link whole in its holder's place and claims no cell of the session's
+    /// table beside it, so a session's arena lays out none for its links. Turned red by a stack
+    /// said to claim a cell for each link.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_lies_in_its_holders_place_and_takes_no_cell() {
+        const {
+            assert!(
+                !<IpLinks<Hosts, Connects> as crate::session_drive::SessionLinks>::LINKS_TAKE_CELLS
+            );
+        }
+    }
+
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[allow(clippy::type_complexity)]
     fn hosts_links() -> (

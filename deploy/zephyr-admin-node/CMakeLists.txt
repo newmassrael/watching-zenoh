@@ -74,7 +74,7 @@ endmacro()
 macro(wz_datagram_channel)
   wz_channel_library()
   target_compile_definitions(app PRIVATE WZ_TLS_PSK=1 WZ_TLS_DTLS=1)
-  list(APPEND backend_undefined wz_tls_dtls_open_psk wz_tls_dtls_timer_ms wz_tls_dtls_payload_max)
+  list(APPEND backend_undefined wz_tls_session_open wz_tls_dtls_timer_ms wz_tls_dtls_payload_max)
 endmacro()
 
 if(CONFIG_WZ_NET_BACKEND_ZEPHYR_SOCKETS)

@@ -17,8 +17,8 @@ use std::task::{Context, Poll, Waker};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+use crate::owned_declare::build_declare_subscriber;
 use tokio::io::AsyncWrite;
-use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::LinkSubject;
 use wz_session_core::metadata::PushMetadata;

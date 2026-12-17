@@ -216,7 +216,7 @@ impl TryFrom<AnyLocator> for ReconnectLocator {
 /// replay is a harmless re-snapshot whose replies find no pending query).
 ///
 /// Interest-response declarations (`Declare(DeclToken)` answers to a peer
-/// interest, routed through `send_declare(DeclareOwned)`) are NOT cached —
+/// interest, written by `SessionLinkActions::dispatch_declare_lent`) are NOT cached —
 /// pico's responder side rebuilds them from its live token registry per
 /// inbound interest, and so does wz.
 #[derive(Debug, Clone, PartialEq, Eq)]
