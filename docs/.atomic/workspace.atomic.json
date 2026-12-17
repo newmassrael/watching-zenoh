@@ -4815,6 +4815,21 @@
       "carry_forward_bullets": [
         "A remote coverage build has not been run end to end; its first use is its proof."
       ]
+    },
+    "Round 6012": {
+      "decision_summary": "A udp link that shares its socket with other links learns its input is sorted from the site's own fact, taken when its reading turn starts, so a read made by another link's turn no longer leaves it asleep with input held. The single-thread pump arm and the udp reader arm are gone.",
+      "changes_bullets": [
+        "The direct reader and its wakes in wz-capi-coop and the site facts of the faces in wz-runtime-coop."
+      ],
+      "verification_bullets": [
+        "Defect fix: a_udp_listeners_peers_are_each_heard_as_their_puts_arrive was red before and passes after; input_sorted_for_a_link_reads_as_held passes; clippy of wz-capi-coop and wz-runtime-coop with the udp listen features is clean; the threadless udp listen build checks."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
