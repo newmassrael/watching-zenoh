@@ -972,7 +972,6 @@ mod tests {
             batch_size: 2048,
             is_qos: false,
             compression: false,
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
         };
         let key = GroupJoin {
             endpoint: String::from(KEY_GROUP),

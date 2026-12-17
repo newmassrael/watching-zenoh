@@ -686,7 +686,6 @@ fn group_params(
         tx_queue: wz::runtime_tokio::session_glue::TxQueueConf::of_snapshot(policy, &limits),
         link_rx: Default::default(),
         // The demo's group is zenoh-pico's, as its batch is.
-        join_rule: wz::runtime_tokio::multicast_glue::GroupJoinRule::Pico,
         // A sessions document states no cap on a group's members, as pico has none: the table's
         // rows are the bound.
         max_sessions: None,

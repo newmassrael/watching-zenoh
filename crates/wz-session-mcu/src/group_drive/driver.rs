@@ -40,11 +40,6 @@ use wz_session_core::send_place::{PlaceOffer, PlaceWire, Waited};
 use super::GroupSender;
 use super::GroupTxPace;
 
-/// The bytes of one datagram of a batch of fixed size: the most a UDP datagram carries over a
-/// 1500-byte Ethernet MTU (the IPv4 and UDP headers take 28). A group whose batch is held to it
-/// sends a larger message as a fragment chain.
-pub const FIXED_DATAGRAM_BYTES: usize = 1500 - 20 - 8;
-
 /// The bytes a group's send place writes its batch into: on the heap, allocated once at the
 /// group's join, where the build has one beside no session slot. A build with neither has no
 /// task pool, which `wz-runtime-coop` refuses, so it needs no form here.

@@ -12500,6 +12500,74 @@ zenoh-pico = "once-a-lease"
 zenoh-c = "after-last-receipt"
 zenoh = "after-last-receipt"
 
+[[policy]]
+id = "known-peer-mismatch"
+kind = "choice"
+kconfig = "WZ_POLICY_KNOWN_PEER_MISMATCH"
+choices = ["end-transport", "forget-peer"]
+default = "forget-peer"
+upstream = "Ends the whole group transport when a member's JOIN states another version, zid, role, resolution, lease or offer of conduits than the one that admitted it: the JOIN's read fails (`io/zenoh-transport/src/multicast/rx.rs` @ `bail!(\"{}\", e);`), and the link's reader that sees the failure deletes its transport (`io/zenoh-transport/src/multicast/link.rs` @ `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`)."
+scope = "link"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: the other members stop hearing the node, or hear it go on without the member.
+wire = "visible"
+since = 2
+help = '''
+What a group does when a member it admitted sends a JOIN whose terms it can no
+longer read it by: which terms those are is the group's JOIN rule. `end-transport`
+is zenoh's: the group's session ends, its members are released and its link is
+closed, and nothing joins the group again. `forget-peer` is zenoh-pico's: the
+member is let go, its departure told, and the group runs on; the member's next
+JOIN admits it again under the terms it then states. Under zenoh's rule a
+member's JOIN of another batch size is heard either way, as zenoh reads a
+member's batch size only at its admission.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico drops a member whose resolutions or batch size changed and keeps its transport
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+# `_z_transport_peer_multicast_slist_drop_first_filter(ztm->_peers, _z_transport_peer_multicast_eq, entry);`).
+zenoh-pico = "forget-peer"
+zenoh-c = "end-transport"
+zenoh = "end-transport"
+
+[[policy]]
+id = "group-join-rule"
+kind = "choice"
+kconfig = "WZ_POLICY_GROUP_JOIN_RULE"
+choices = ["zenoh", "pico"]
+default = "pico"
+upstream = "Reads a member's JOIN against the JOIN that admitted it, and another id, role, lease or offer of conduits than the admission's fails the read (`io/zenoh-transport/src/multicast/rx.rs` @ `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); a node that offers no per-priority conduits ignores a JOIN that does (`io/zenoh-transport/src/multicast/rx.rs` @ `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); the group sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @ `_ = join(last_join, config.join_interval) => {`)."
+scope = "link"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: the members hear KeepAlives from a group of one rule and none from the other.
+wire = "visible"
+since = 2
+help = '''
+Whose rule a group judges its members' JOINs by. `pico` is zenoh-pico's: a
+member's JOIN gives the member its next sequence numbers and its lease, a member
+whose resolutions or batch size changed is one the group can no longer read, and
+the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh`
+is zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of
+conduits than its admission's is one the group can no longer read, another
+node's JOIN at a member's address replaces the member, a full table turns a new
+node away before its terms are read, a node that offers no per-priority
+conduits ignores a JOIN that does, and the group sends only its JOINs. What
+becomes of a member the group can no longer read is `known-peer-mismatch`.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico takes a member's next sequence numbers from its JOIN
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+# `_z_conduit_sn_list_copy(&entry->_sn_rx_sns, &msg->_next_sn);`).
+zenoh-pico = "pico"
+zenoh-c = "zenoh"
+zenoh = "zenoh"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and

@@ -1202,6 +1202,92 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// A group seated while the program's batch window is open takes the window, as a link brought
+    /// up then does: two small puts made after it is joined leave as one datagram, at the flush. So
+    /// does a join again after the group was lost, and after the window is stopped a join leaves
+    /// each put as a datagram of its own (the CONTROL). Turned red by a join seated with the window
+    /// not read (`Session::open_group_window`), where each put leaves as it is made, and by a stop
+    /// a group not seated yet takes nothing of and opens all the same.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_seated_in_an_open_batch_window_takes_the_window() {
+        use wz_capi_port::{BatchStep, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let engine = open_joining(&sim, &transport, OpenPersistence::default(), Vec::new());
+        let put_two = || {
+            for payload in [b"first".as_slice(), b"second"] {
+                engine
+                    .publish_on_wire_all(
+                        "demo/group/a",
+                        &WireKey::literal(),
+                        payload,
+                        &PublishOptions::put().with_locality(Locality::Remote),
+                    )
+                    .expect("a put the group carries");
+            }
+        };
+        // The group the program was last asked to join, reported joined and stepped to rest.
+        let seat = || {
+            let group = asked.port(group_at);
+            transport.event(group, ProgramEvent::Connected).unwrap();
+            for _ in 0..3 {
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            }
+            assert!(asked.sent_on(group), "the join's first JOIN");
+            group
+        };
+        let lose = |group| {
+            let opens = asked.opens(group_at);
+            transport.event(group, ProgramEvent::Closed).unwrap();
+            for _ in 0..4 {
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                if asked.opens(group_at) > opens {
+                    break;
+                }
+                sim.advance_ms(1_000);
+            }
+            assert_eq!(asked.opens(group_at), opens + 1, "joined again");
+        };
+        assert_eq!(
+            engine.batch_all(BatchStep::Start),
+            0,
+            "no group is seated to open a window on"
+        );
+        for join in ["the first join", "a join again"] {
+            let group = seat();
+            let before = asked.sends_on(group);
+            put_two();
+            assert_eq!(
+                asked.sends_on(group),
+                before,
+                "{join}: the window holds both"
+            );
+            assert_eq!(engine.batch_all(BatchStep::Flush), 1, "{join}");
+            assert_eq!(asked.sends_on(group), before + 1, "{join}: one datagram");
+            lose(group);
+        }
+        assert_eq!(
+            engine.batch_all(BatchStep::Stop),
+            0,
+            "the group is not seated yet"
+        );
+        let group = seat();
+        let before = asked.sends_on(group);
+        put_two();
+        assert_eq!(
+            asked.sends_on(group),
+            before + 2,
+            "CONTROL: each put leaves by itself"
+        );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
     /// A group whose first join the program reports failed after the open returned is joined
     /// again at the pace of the open's persistence (`OpenPersistence::listen`), as a port
     /// refused after the open is listened on again: not before the first wait, again after it,
@@ -1378,44 +1464,39 @@ mod under_way {
         transport.release_drive(word);
     }
 
-    /// A group lost once joined, where the session joins nothing again (no redial), rests and is
-    /// passed over: it is never joined again, and no longer counts as joined, so the session holds
-    /// no transport on it. The CONTROL is the group before its loss, which the session holds as a
-    /// transport. Turned red by a rest passed over only for a group never joined
-    /// (`Groups::group_rested` reading `GroupFace::was_joined`), which counts the group as
-    /// joined for good.
+    /// A group lost once joined is joined again after its own wait, whatever the session's links
+    /// are dialled again by: a session that redials no link joins the group again, and holds the
+    /// transport of it meanwhile, as one that redials does. The CONTROL is the moment before the
+    /// wait has passed, when nothing is joined. Turned red by a join again paced by the reconnect
+    /// policy (`CoopConfig::redial_ms`), under which the group is never joined again.
     #[cfg(feature = "group")]
     #[test]
-    fn a_group_lost_where_the_session_joins_nothing_again_is_passed_over() {
+    fn a_group_lost_where_the_session_redials_no_link_is_joined_again() {
         let group_at = crate::tests::group_stack::GROUP;
         let sim = Sim::new(SEED);
         let (transport, asked, word) = bound_transport();
-        asked.answer_joins([Join::Up]);
+        asked.answer_joins([Join::Up, Join::Up]);
         let config = CoopConfig {
             redial_ms: None,
+            limits: crate::tests::rejoined_after(1_000),
             ..crate::tests::group_stack::member_config(1, group_at)
         };
         let engine = match open_with(&sim, &transport, config) {
             Ok(engine) => engine,
             Err(refused) => panic!("the group's join refused the open: {refused:?}"),
         };
-        assert!(
-            engine.has_transport(),
-            "CONTROL: the group joined is a transport"
-        );
+        assert!(engine.has_transport(), "the group joined is a transport");
         transport
             .event(asked.port(group_at), ProgramEvent::Closed)
             .unwrap();
         for _ in 0..2 {
             assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         }
-        assert!(
-            !engine.has_transport(),
-            "a group lost for good is no transport"
-        );
+        assert!(engine.has_transport(), "a group to be joined again is held");
+        assert_eq!(asked.opens(group_at), 1, "CONTROL: not before its wait");
         sim.advance_ms(60_000);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        assert_eq!(asked.opens(group_at), 1, "never joined again");
+        assert_eq!(asked.opens(group_at), 2, "joined again");
         drop(engine);
         transport.release_drive(word);
     }

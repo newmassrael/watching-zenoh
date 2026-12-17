@@ -85,7 +85,6 @@ fn profile() -> GroupProfile {
         batch_size: 2_048,
         is_qos: false,
         compression: false,
-        join_rule: GroupJoinRule::Pico,
     }
 }
 
@@ -136,7 +135,7 @@ fn open_member_with(
 #[cfg(target_os = "linux")]
 #[test]
 fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
-    let open = |profile: GroupProfile, declarations| {
+    let open = |profile: GroupProfile, declarations, policy: SessionPolicy| {
         let config = CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(1),
@@ -150,7 +149,6 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
             }],
             ..client_config()
         };
-        let policy = SessionPolicy::defaults();
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
@@ -159,16 +157,18 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
             .map(|member| wz_capi_port::SessionDrive::close(&*member))
     };
     let pico = profile();
+    let defaults = SessionPolicy::defaults();
+    // zenoh's rule of the JOIN is the snapshot's, in a build whose domain holds it.
+    let mut zenohs = defaults;
+    if zenohs.select_group_join_rule(GroupJoinRule::Zenoh).is_ok() {
+        assert_eq!(
+            open(pico, GroupDeclarations::Entities, zenohs),
+            Ok(()),
+            "zenoh's JOIN"
+        );
+    }
     let terms = [
         ("CONTROL: zenoh-pico's", pico, GroupDeclarations::Entities),
-        (
-            "zenoh's JOIN",
-            GroupProfile {
-                join_rule: GroupJoinRule::Zenoh,
-                ..pico
-            },
-            GroupDeclarations::Entities,
-        ),
         (
             "QoS lanes",
             GroupProfile {
@@ -194,7 +194,7 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
     let refused: Vec<_> = terms
         .into_iter()
         .filter_map(|(named, profile, declarations)| {
-            open(profile, declarations)
+            open(profile, declarations, defaults)
                 .err()
                 .map(|why| format!("{named}: {why:?}"))
         })
@@ -209,7 +209,7 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
         crate::Refusal::GroupCapBeyondTable,
     ));
     assert_eq!(
-        open(capped, GroupDeclarations::Entities),
+        open(capped, GroupDeclarations::Entities, defaults),
         if cfg!(feature = "grow-with-peers") {
             Ok(())
         } else {

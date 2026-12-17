@@ -3541,7 +3541,8 @@ pub(crate) struct Takes {
     /// a write of what every link owes (`Session::retry_on_faces`).
     #[cfg(all(feature = "admission-retry", feature = "listen"))]
     pub(crate) retry_pauses: core::sync::atomic::AtomicUsize,
-    /// The groups' rows whose send place a publish's leg to the group held as it sent (`direct`).
+    /// The groups' rows whose send place a publish's leg to the group, or a send of
+    /// `Session::on_group_rows`, held as it sent (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_places_held: core::sync::atomic::AtomicUsize,
     /// Set by a test: a get's issue hands out what it ended after each hold that may end the get
@@ -3607,8 +3608,8 @@ pub(crate) struct Takes {
     /// its stop's own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_leave_waits: core::sync::atomic::AtomicUsize,
-    /// The JOINs asked of a group, each of which waited for the group's row's send place, and took
-    /// nothing of the session (`direct`).
+    /// The waits of `Session::on_group_rows` for a group's row's send place, a JOIN asked of the
+    /// group's among them, with nothing of the session taken (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_join_waits: core::sync::atomic::AtomicUsize,
     /// The ends of a group's session a read took the group's row's send place for, before the
@@ -6150,11 +6151,6 @@ trait LegAfterTake<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The face at place `at`, which the take found up, holds no link by now. Nothing by default:
     /// a put passes over a link that is down.
     fn on_no_link(&self, _at: usize) {}
-
-    /// The key expression declaration it names, `0` for none: a face whose link does not hold it
-    /// yet is not sent it (`Session::declared_first_lent`).
-    #[cfg(all(wz_send_lock, not(wz_in_place)))]
-    fn names(&self) -> wz_session_core::wire_id::ExprId;
 
     /// Append it to the frame the link of `actions` holds open in the program's batch window,
     /// with nothing asked of the link (`Session::joined_window`), as a send of it to the face at
@@ -10174,13 +10170,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
 
     fn on_no_link(&self, at: usize) {
         <GetSend<'_> as SendTo<C, D>>::told_no_link(self.send, at);
-    }
-
-    /// None: a get names its key on each face by what that face's link was told
-    /// (`GetSend::to_face`), whole where it was not told the declaration, so no face holds it back.
-    #[cfg(all(wz_send_lock, not(wz_in_place)))]
-    fn names(&self) -> wz_session_core::wire_id::ExprId {
-        0
     }
 }
 
@@ -18648,10 +18637,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// counted once. One body for every send made after its take, a put's and a get's request
     /// (`Self::own_after_take`). While the program's batch window is open a leg is first offered
     /// to the frame its face's link holds open (`Self::joined_window`), but on a face still owed
-    /// changes of the declarations, which go before it. A face whose link does not hold the
-    /// declaration the leg names yet is written what it is owed first and has no room for the leg
-    /// until it does (`Self::declared_first_lent`), as every form's leg reads it; a put that may
-    /// be dropped is not taken on it.
+    /// changes of the declarations, which go before it. A leg names only what its face's link was
+    /// told (`Replays::names_everywhere`, `GetSend::to_face`), so it waits for none of them.
     #[cfg(all(wz_send_legs, wz_send_lock, not(wz_in_place)))]
     fn legs_after_take(
         &self,
@@ -18664,8 +18651,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_behind_waiters)]
         let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
         let (how, sender, again, wait) = (fan.how, fan.sender, fan.again, fan.wait);
-        #[cfg(feature = "push")]
-        let droppable = fan.droppable;
         let asks_room = fan.no_room.is_some();
         #[cfg(wz_window_joins)]
         let windowed = self.batching.load(Ordering::Relaxed);
@@ -18710,15 +18695,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         actions.keeps_chain_for(sender)
                     })
                 {
-                    return LegFate::NoRoom;
-                }
-                // A face owed changes of the declarations is written them first, and has no room
-                // for a leg that names a declaration its link does not hold yet.
-                if face.owes_told() && !self.declared_first_lent(at, leg.names(), actions) {
-                    #[cfg(feature = "push")]
-                    if droppable {
-                        return LegFate::TookNothing;
-                    }
                     return LegFate::NoRoom;
                 }
                 let _sending = SendingOn::enter(
@@ -24035,7 +24011,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
             }
             #[cfg(feature = "group")]
-            let groups = self.batch_group_rows(step);
+            let groups = self.on_group_rows(&mut |tx| tx.batch(step));
             #[cfg(not(feature = "group"))]
             let groups = 0;
             links.saturating_add(groups)
@@ -24069,7 +24045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .flatten()
                 .unwrap_or(0);
             #[cfg(feature = "group")]
-            let groups = self.batch_group_rows(step);
+            let groups = self.on_group_rows(&mut |tx| tx.batch(step));
             #[cfg(not(feature = "group"))]
             let groups = 0;
             links.saturating_add(groups)
@@ -24972,7 +24948,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Send each group the session joined its JOIN now, as the tokio engine's group sends one when
     /// it is asked and zenoh-pico's `zp_send_join` does: by the walk of the face table's group rows,
     /// each through its row's send place, with the session's lock not taken
-    /// (`Session::join_group_rows`). How many groups the transport took a JOIN for, as a put is
+    /// (`Session::on_group_rows`). How many groups the transport took a JOIN for, as a put is
     /// accepted: one sent now, or one the socket had no room for, owed to the group's row and sent
     /// on the row's next turn, which the row is marked due for at once. A group whose link is not
     /// open is not counted. A session that has ended is refused, whichever way it ended: its close
@@ -24985,7 +24961,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if ended() {
             return Err(Declined::Closed);
         }
-        let asked = self.join_group_rows();
+        let asked = self.on_group_rows(&mut |tx| tx.join_now());
         if ended() {
             return Err(Declined::Closed);
         }

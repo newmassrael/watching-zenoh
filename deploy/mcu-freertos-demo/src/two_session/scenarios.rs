@@ -41,7 +41,7 @@ use wz::runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRunti
 use wz::runtime_freertos::{FreertosClock, FreertosEntropy};
 use wz::session_lwip::multicast_drive::{
     spawn_multicast_session_seeded, GroupTransmit, GroupTransport, LwipMulticastDriver,
-    MulticastSeed,
+    MulticastSeed, UDP_GROUP_DATAGRAM,
 };
 use wz::session_lwip::{lwip_ip_links, session_actions, spawn_session, LwipLinks};
 use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
@@ -51,7 +51,7 @@ use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::multicast_dispatch::MulticastConfig;
-use wz_session_core::multicast_params::{GroupJoinRule, MulticastOutcome, MulticastParams};
+use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
 use wz_session_core::multicast_tx::multicast_put_literal;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::SessionInitParams;
@@ -146,9 +146,7 @@ fn group_params(
         compression: false,
         tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(policy, limits),
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-        // An MCU session judges a Join by zenoh-pico's rule, and its table's rows bound its
-        // members.
-        join_rule: GroupJoinRule::Pico,
+        // An MCU session's table's rows bound its members.
         max_sessions: None,
         policy: *policy,
         limits: *limits,
@@ -225,7 +223,7 @@ impl Member {
         let params = group_params(MEMBER_ZID, lease_ms, &resolve_policy(), &resolve_limits());
         Ok(Self {
             socket: bind_session_rx(link, own_port).map_err(|e| format!("bind member: {:?}", e))?,
-            transmit: GroupTransmit::new(&params, None, &params.limits)
+            transmit: GroupTransmit::new(&params, UDP_GROUP_DATAGRAM, &params.limits)
                 .ok_or_else(|| String::from("member transmit state: the heap refused its batch"))?,
             port: group_port,
         })

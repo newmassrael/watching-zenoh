@@ -4212,4 +4212,93 @@ config WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE
 	  Whether `once-a-lease` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
 
+choice WZ_POLICY_KNOWN_PEER_MISMATCH
+	prompt "known-peer-mismatch"
+	default WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	help
+	  What a group does when a member it admitted sends a JOIN whose terms it can no
+	  longer read it by: which terms those are is the group's JOIN rule. `end-transport`
+	  is zenoh's: the group's session ends, its members are released and its link is
+	  closed, and nothing joins the group again. `forget-peer` is zenoh-pico's: the
+	  member is let go, its departure told, and the group runs on; the member's next
+	  JOIN admits it again under the terms it then states. Under zenoh's rule a
+	  member's JOIN of another batch size is heard either way, as zenoh reads a
+	  member's batch size only at its admission.
+	  The library is built with one value, which no session or document chooses.
+	  Upstream: Ends the whole group transport when a member's JOIN states another
+	  version, zid, role, resolution, lease or offer of conduits than the one that
+	  admitted it: the JOIN's read fails (`io/zenoh-transport/src/multicast/rx.rs` @
+	  `bail!("{}", e);`), and the link's reader that sees the failure deletes its
+	  transport (`io/zenoh-transport/src/multicast/link.rs` @
+	  `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_END_TRANSPORT
+	bool "end-transport"
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	bool "forget-peer"
+
+endchoice
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT
+	bool "known-peer-mismatch allows end-transport" if !WZ_POLICY_KNOWN_PEER_MISMATCH_END_TRANSPORT
+	default y if WZ_POLICY_KNOWN_PEER_MISMATCH_END_TRANSPORT
+	help
+	  Whether `end-transport` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_FORGET_PEER
+	bool "known-peer-mismatch allows forget-peer" if !WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	default y if WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	help
+	  Whether `forget-peer` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+choice WZ_POLICY_GROUP_JOIN_RULE
+	prompt "group-join-rule"
+	default WZ_POLICY_GROUP_JOIN_RULE_PICO
+	help
+	  Whose rule a group judges its members' JOINs by. `pico` is zenoh-pico's: a
+	  member's JOIN gives the member its next sequence numbers and its lease, a member
+	  whose resolutions or batch size changed is one the group can no longer read, and
+	  the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh`
+	  is zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of
+	  conduits than its admission's is one the group can no longer read, another
+	  node's JOIN at a member's address replaces the member, a full table turns a new
+	  node away before its terms are read, a node that offers no per-priority
+	  conduits ignores a JOIN that does, and the group sends only its JOINs. What
+	  becomes of a member the group can no longer read is `known-peer-mismatch`.
+	  The library is built with one value, which no session or document chooses.
+	  Upstream: Reads a member's JOIN against the JOIN that admitted it, and another
+	  id, role, lease or offer of conduits than the admission's fails the read
+	  (`io/zenoh-transport/src/multicast/rx.rs` @
+	  `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); a
+	  node that offers no per-priority conduits ignores a JOIN that does
+	  (`io/zenoh-transport/src/multicast/rx.rs` @
+	  `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); the
+	  group sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @
+	  `_ = join(last_join, config.join_interval) => {`).
+
+config WZ_POLICY_GROUP_JOIN_RULE_ZENOH
+	bool "zenoh"
+
+config WZ_POLICY_GROUP_JOIN_RULE_PICO
+	bool "pico"
+
+endchoice
+
+config WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH
+	bool "group-join-rule allows zenoh" if !WZ_POLICY_GROUP_JOIN_RULE_ZENOH
+	default y if WZ_POLICY_GROUP_JOIN_RULE_ZENOH
+	help
+	  Whether `zenoh` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_PICO
+	bool "group-join-rule allows pico" if !WZ_POLICY_GROUP_JOIN_RULE_PICO
+	default y if WZ_POLICY_GROUP_JOIN_RULE_PICO
+	help
+	  Whether `pico` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
 endmenu
