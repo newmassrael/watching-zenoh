@@ -135,17 +135,6 @@ pub(super) enum Beside<'a> {
     },
 }
 
-/// Why a link taken off a port was given no face ([`AddedFaces::take_face`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Untaken {
-    /// As many handshakes are under way as `accept_pending` admits: the session refuses the
-    /// connection before reading it, as upstream refuses one past its pending handshakes.
-    Handshaking,
-    /// The session holds as many links as it may: `max_faces`, the places of its faces, or the
-    /// memory of a face's row. What the peer is told is the session's `link-refusal` policy.
-    Full,
-}
-
 /// A face taken beside the dial role's: its place in the table of faces, its link dialled or
 /// accepted, and the room the session keeps for it.
 pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
@@ -190,19 +179,22 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
         hold: impl FnOnce(usize),
     ) -> Result<FaceId, Refusal>;
 
-    /// Give a link taken off a port a face of its own whose link the read that took it makes in
-    /// the face's place itself (`Session::accept_links`): the face's tables and its record,
-    /// with no link yet, at a free row of the face table, whose place is handed back. Refused
-    /// with [`Untaken::Full`] when the session holds as many faces as `max_faces` admits, or no
-    /// set of tables or place left, and with [`Untaken::Handshaking`] while as many handshakes
-    /// are under way as `accept_pending` admits (`Self::hold_ports_while_handshaking`). `make_row` makes the read's row of the place the
-    /// face is given, and answers whether it did (`Session::make_row`). The face is numbered by `port`, the row of
-    /// the port that took the link in the list the session listens on (`link_sets::taken`).
+    /// Give `opened`, a link taken off a port, a face of its own at `at`, a free place of the face
+    /// table whose read's row is made, whose link the read that took it makes in the face's place
+    /// under the same hold (`Session::take_link`): the face's tables and its record, with no link
+    /// yet. Whether the face was taken. Refused while as many handshakes are under way as
+    /// `accept_pending` admits (`Self::hold_ports_while_handshaking`), as upstream refuses a
+    /// connection past its pending handshakes before reading it; and for want of room where `at`
+    /// is none, the session holds as many faces as `max_faces` admits, or no set of tables is
+    /// left, `opened`'s peer then told why first under the session's `link-refusal` policy
+    /// (`direct::refuse_with_reason`). The face is numbered by `port`, the row of the port that
+    /// took the link in the list the session listens on (`link_sets::taken`).
     fn take_face(
         &mut self,
+        at: Option<usize>,
         port: usize,
-        make_row: impl FnOnce(&Self, usize) -> bool,
-    ) -> Result<usize, Untaken>;
+        opened: &OpenedLink<L::Pump, LinkCount>,
+    ) -> bool;
 
     /// Whether as many links taken off a port are in their handshake as `accept_pending` admits.
     fn handshakes_full(&self) -> bool;
@@ -437,45 +429,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(id)
     }
 
+    // Out of line: a take with no place and one in its place each refuse by this one body.
+    #[inline(never)]
     fn take_face(
         &mut self,
+        at: Option<usize>,
         port: usize,
-        make_row: impl FnOnce(&Self, usize) -> bool,
-    ) -> Result<usize, Untaken> {
+        opened: &OpenedLink<L::Pump, LinkCount>,
+    ) -> bool {
         if self.handshakes_full() {
-            return Err(Untaken::Handshaking);
+            return false;
         }
-        if self.faces_full() {
-            return Err(Untaken::Full);
-        }
-        let id = self.engine.transport.links.next_face_id();
-        let held = self.place_for(id).ok_or(Untaken::Full)?;
-        // The read's row of the place is made before the place takes a face: one the allocator has
-        // no room for refuses the link.
-        if !make_row(self, held.at()) {
-            return Err(Untaken::Full);
-        }
-        self.engine.transport.links.advance_face_id();
-        let at = held.at();
-        let times = self.link_times();
-        // A link taken on a port whose endpoint states its own handshake bound is held to it.
-        #[cfg(feature = "link-settings")]
-        let times = {
-            let transport = &self.engine.transport;
-            LinkTimes {
-                accept_timeout_ms: transport
-                    .life_times(transport.endpoints.listen_text(port), None)
-                    .handshake_ms
-                    .unwrap_or(times.accept_timeout_ms),
-                ..times
+        // Counted as a refusal before the place is read, as every refusal for room is.
+        let full = self.faces_full();
+        let taken = match at {
+            Some(at) if !full => {
+                let held = HeldFace::new(at, self.engine.transport.links.next_face_id());
+                self.engine.transport.links.advance_face_id();
+                let times = self.link_times();
+                // A link taken on a port whose endpoint states its own handshake bound is held to
+                // it.
+                #[cfg(feature = "link-settings")]
+                let times = {
+                    let transport = &self.engine.transport;
+                    LinkTimes {
+                        accept_timeout_ms: transport
+                            .life_times(transport.endpoints.listen_text(port), None)
+                            .handshake_ms
+                            .unwrap_or(times.accept_timeout_ms),
+                        ..times
+                    }
+                };
+                let life = (times, LinkRole::Taken, 0);
+                self.push_face(held, life, super::link_sets::taken(port))
             }
+            _ => false,
         };
-        let life = (times, LinkRole::Taken, 0);
-        if self.push_face(held, life, super::link_sets::taken(port)) {
-            Ok(at)
-        } else {
-            Err(Untaken::Full)
+        if !taken
+            && self.engine.policy.link_refusal()
+                == wz_session_core::policy::LinkRefusal::CloseWithReason
+        {
+            super::direct::refuse_with_reason(opened);
         }
+        taken
     }
 
     fn handshakes_full(&self) -> bool {

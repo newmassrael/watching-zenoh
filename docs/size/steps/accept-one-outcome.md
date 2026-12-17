@@ -150,7 +150,11 @@ could read. Deletes the per-step reads of `PortState`, `ready`, `on`, `asleep` a
 face's slot first (the lock order), then the session's hold once: the row made, the face pushed,
 the session placed and the life armed under that one hold; a refusal removes the face under it.
 Deletes `DirectFace::take_link`, `DirectFace::drop_taken` and `faces_added::Untaken` (a refusal
-is `Full` or the handshakes' room, read where it is decided). Estimate 150 to 300 B.
+is `Full` or the handshakes' room, read where it is decided). Written: the slot is the place's
+read row, which exists only once made, so the walk's hold picks the first free place and makes its
+row (`Session::place_to_take`); `take_link` then holds the slot, the send place and the session
+once, and `take_face` takes the face there and tells a refused peer why itself. A place another
+face took between the two holds is passed for the next free one. Estimate 150 to 300 B.
 
 **AC-4, the accepted socket's options as one row.** The options a connection takes (close-on-exec,
 non-blocking, `TCP_NODELAY`, keep-alive) are one table walked by the call that sets the dialled
