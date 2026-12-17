@@ -747,7 +747,7 @@ mod tests {
             .find(|(of, _, _, _)| *of == id)
             .map(|(_, _, _, default)| *default)
             .expect("declared");
-        assert_eq!(declared, "fixed");
+        assert_eq!(declared, "unchecked");
         let selecting = |name: &str| name == "os-host" || name == "config-policy";
         assert_eq!(policy_of(&of_build("c", |_| false, |_| None), id), own);
         assert_eq!(

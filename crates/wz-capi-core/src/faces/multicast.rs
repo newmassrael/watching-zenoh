@@ -997,9 +997,9 @@ impl SharedSession {
     /// ([`group_key`] of `wire`), with interest id `interest_id`: the current
     /// ones, and the kind alone, as a zenoh-pico peer with no router among its peers puts its
     /// filter's Interest (`vendor/zenoh-pico/src/net/filtering.c` @
-    /// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`),
-    /// which is every peer on a multicast transport, its router check reading unicast peers
-    /// alone. Each group keeps the id, for [`Self::end_filter_on_groups`].
+    /// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`).
+    /// A router among the members changes nothing of it here
+    /// (docs/design/behaviour-capabilities-as-policies.md, section 7). Each group keeps the id, for [`Self::end_filter_on_groups`].
     pub(super) fn ask_filter_on_groups(
         guard: &mut Inner,
         filter: FilterId,

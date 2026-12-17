@@ -261,6 +261,54 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "negotiated"
             },
+            "join-sn-resolution": {
+              "description": "Which sequence-number width the Join of a multicast group states.",
+              "enum": [
+                "own",
+                "default"
+              ],
+              "default": "own",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "open-initial-sn": {
+              "description": "The first sequence number a unicast session announces in its Open, from which its peer reads the frames it sends.",
+              "enum": [
+                "zero",
+                "zid-hash"
+              ],
+              "default": "zero",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "link-lease": {
+              "description": "The lease a quiet peer is let go for.",
+              "enum": [
+                "dialler-adopts",
+                "peers"
+              ],
+              "default": "dialler-adopts",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "droppable": {
+              "description": "Which messages a session may drop when the link they would be sent on has no room within their wait.",
+              "enum": [
+                "congestion-control",
+                "best-effort-or-drop"
+              ],
+              "default": "congestion-control",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "supervision-after-expiry": {
               "description": "What a checkpoint does when it is fed after its deadline was missed.",
               "enum": [
@@ -383,6 +431,30 @@
               "x-zext-mutability": "hot",
               "x-zext-wire": "none"
             },
+            "fragment-first-after-gap": {
+              "description": "What a node does with a fragment that carries the First marker when a message is still open on the fragment's channel and the fragment's sequence number does not follow the last fragment of that message: the message after a lost final fragment, say.",
+              "enum": [
+                "drop",
+                "restart"
+              ],
+              "default": "drop",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
+            "stale-sn-chain": {
+              "description": "What a node does with the message it is rejoining from fragments on a channel when a Frame or a Fragment arrives on that channel whose sequence number does not follow the channel's last: a duplicate, or one older than the last.",
+              "enum": [
+                "end",
+                "keep"
+              ],
+              "default": "end",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "link-tie-order": {
               "description": "How a node orders two zids when it and a peer dialled each other at the same moment and both ends must keep the same one of the two links: the link the node with the lower zid dialled is kept, and this says which zid is lower.",
               "enum": [
@@ -448,9 +520,10 @@
               "description": "What cookie a node puts in the InitAck of a link it accepts, and what it takes back.",
               "enum": [
                 "stateless",
-                "fixed"
+                "fixed",
+                "unchecked"
               ],
-              "default": "fixed",
+              "default": "unchecked",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -764,7 +837,7 @@
               "x-zext-wire": "timing"
             },
             "loss-close": {
-              "description": "What a session writes on a link it lets go of while it can still write to it: its own lease ran out, a send failed, or the peer ended the stream.",
+              "description": "What a session writes on a link it lets go of while it can still write to it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a Close.",
               "enum": [
                 "client-sessions",
                 "never"
@@ -919,6 +992,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "reply-ext-chain": {
+              "description": "What a node does with a Reply whose own extension chain carries an extension.",
+              "enum": [
+                "refuse",
+                "read-past"
+              ],
+              "default": "refuse",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "outbound-key-canon": {
               "description": "Whether a key a session declares, asks or sends is held to canon form before it leaves.",
               "enum": [
@@ -986,6 +1071,18 @@
                 "empty"
               ],
               "default": "empty",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "reply-err-qos": {
+              "description": "The QoS a session sends an Err at, in the Response that carries it and on the link.",
+              "enum": [
+                "data-block",
+                "query"
+              ],
+              "default": "data-block",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1095,6 +1192,18 @@
                 "zero"
               ],
               "default": "zero",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "initial-push-remote": {
+              "description": "Which remotes a peer session pushes its declarations to as it meets them, the push the DeclareFinal of the initial interest ends.",
+              "enum": [
+                "any-role",
+                "north-bound-peer"
+              ],
+              "default": "any-role",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

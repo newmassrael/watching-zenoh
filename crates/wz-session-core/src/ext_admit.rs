@@ -45,7 +45,10 @@
 //! declare (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_skip_non_mandatory(_z_msg_ext_t *extension, void *ctx) {`),
 //! and reads each declared extension whose reader can refuse a body from the bytes the
 //! extension's length covers, refusing a body whose fields run past them or whose values that
-//! reader refuses (`BodyRule`).
+//! reader refuses (`BodyRule`). Its reader of a Reply's own chain reads no entry at all and
+//! refuses the first, mandatory or not, where zenoh's reads past one that is not mandatory: the
+//! two presets differ there, and a session reads that chain as its `reply-ext-chain` policy
+//! says (`ChainRules::refuses_every_entry`).
 //!
 //! The rules of a chain zenoh-pico's reader does not have are contract switch C33: the module
 //! `ext_body_rules`, behind the session core's `ext-body-rules`, which the zenoh-pico preset
@@ -118,6 +121,8 @@
 //! [`ExtAdmission::MalformedExt`]: crate::ext_admit::ExtAdmission::MalformedExt
 
 use crate::ext_header::{ext_eid, EXT_FLAG_M};
+use crate::policy::ReplyExtChain;
+use crate::policy_binding::{Bound, PolicyValue};
 use wz_codecs::wire_const;
 
 /// What a conforming PARTICIPANT must do with a decoded extension chain.
@@ -235,103 +240,170 @@ impl ScoutingExtRule {
 /// The rules a reader of a chain judges it by beyond the reading zenoh-pico's reader also does,
 /// which this module is: none, as zenoh-pico reads, or those of contract switch C33 (the module
 /// `ext_body_rules`), which refuse as well what zenoh 1.10.2 refuses of the same chains and the
-/// bytes a body's fields leave over. One value every judge of a chain and every chain hook takes,
-/// so two sessions of one build read their chains each by its own rules; a reader with no session
-/// (a tool, a parity test) takes the build's ([`Self::BUILD`]). A build without the session core's
-/// `ext-body-rules` has one value, of no size.
+/// bytes a body's fields leave over; and what is done with an extension on a Reply, which no
+/// reader declares ([`ReplyExtChain`]). One value every judge of a chain and every chain hook
+/// takes, so two sessions of one build read their chains each by its own rules; a reader with no
+/// session (a tool, a parity test) takes the build's ([`Self::BUILD`]). A build without the
+/// session core's `ext-body-rules` and with one value of `reply-ext-chain` has one value, of no
+/// size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChainRules {
-    /// zenoh-pico's reading, which adds nothing to this module's (`PicoReader`).
+pub struct ChainRules {
+    /// The rules added to zenoh-pico's reading.
+    added: Added,
+    /// What a Reply's own chain is read by.
+    reply: Bound<ReplyExtChain, { ReplyExtChain::HELD }>,
+}
+
+/// The rules a [`ChainRules`] adds to zenoh-pico's reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Added {
+    /// None (`PicoReader`).
     Pico,
-    /// zenoh-pico's reading and the rules of C33 (`ext_body_rules::BodyRules`).
+    /// The rules of C33 (`ext_body_rules::BodyRules`).
     #[cfg(feature = "ext-body-rules")]
     Body,
 }
 
 impl ChainRules {
-    /// The rules of a reader with no session: C33's with the session core's `ext-body-rules`,
-    /// zenoh-pico's without it.
+    /// zenoh-pico's reading: no rule added, and a Reply refused for any extension it carries.
+    pub const PICO: Self = Self {
+        added: Added::Pico,
+        reply: Bound::inside(ReplyExtChain::Refuse),
+    };
+
+    /// zenoh-pico's reading and the rules of C33, a Reply's chain read as [`Self::PICO`] reads it.
     #[cfg(feature = "ext-body-rules")]
-    pub const BUILD: Self = Self::Body;
+    pub const BODY: Self = Self {
+        added: Added::Body,
+        reply: Bound::inside(ReplyExtChain::Refuse),
+    };
+
     /// The rules of a reader with no session: C33's with the session core's `ext-body-rules`,
-    /// zenoh-pico's without it.
-    #[cfg(not(feature = "ext-body-rules"))]
-    pub const BUILD: Self = Self::Pico;
+    /// zenoh-pico's without it, and the build's default of `reply-ext-chain`.
+    pub const BUILD: Self = Self {
+        #[cfg(feature = "ext-body-rules")]
+        added: Added::Body,
+        #[cfg(not(feature = "ext-body-rules"))]
+        added: Added::Pico,
+        reply: Bound::build_default(),
+    };
 
     /// The rules a session judges its chains by: C33's only where its `ext-body-rules` policy is
-    /// on, which a build without the rules cannot turn on; zenoh-pico's, by default.
+    /// on, which a build without the rules cannot turn on, zenoh-pico's by default; and a Reply's
+    /// chain read as its `reply-ext-chain` policy says.
     pub fn under(policy: &crate::policy::SessionPolicy) -> Self {
         #[cfg(feature = "ext-body-rules")]
-        if policy.ext_body_rules() {
-            return Self::Body;
-        }
+        let added = if policy.ext_body_rules() {
+            Added::Body
+        } else {
+            Added::Pico
+        };
         #[cfg(not(feature = "ext-body-rules"))]
-        let _ = policy;
-        Self::Pico
+        let added = Added::Pico;
+        Self {
+            added,
+            reply: Bound::inside(policy.reply_ext_chain()),
+        }
+    }
+
+    /// These rules with a Reply's chain read by `rule`, where the build's domain of
+    /// `reply-ext-chain` holds more than one value; the build's one value where it holds one.
+    pub const fn reading_replies_by(self, rule: ReplyExtChain) -> Self {
+        Self {
+            added: self.added,
+            reply: Bound::inside(rule),
+        }
+    }
+
+    /// What a Reply's own chain is read by.
+    pub const fn reply(self) -> ReplyExtChain {
+        self.reply.get()
+    }
+
+    /// Whether these rules add C33's to zenoh-pico's reading.
+    pub const fn adds_body_rules(self) -> bool {
+        match self.added {
+            Added::Pico => false,
+            #[cfg(feature = "ext-body-rules")]
+            Added::Body => true,
+        }
+    }
+
+    /// Whether every entry of a chain of the message `carrier` names is refused, whatever its
+    /// header says: a Reply's under [`ReplyExtChain::Refuse`], as zenoh-pico's reader of a Reply
+    /// has no arm but the refusal (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+    /// `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {`), where zenoh
+    /// reads past one that is not mandatory (`commons/zenoh-codec/src/zenoh/reply.rs` @
+    /// `let (u, ext) = extension::read(reader, "Reply", ext)?;`). Inlined, so a build of one value
+    /// asks only the carrier.
+    #[inline(always)]
+    const fn refuses_every_entry(self, carrier: ExtCarrier) -> bool {
+        matches!(carrier, ExtCarrier::Zenoh(ZenohBody::Reply))
+            && matches!(self.reply.get(), ReplyExtChain::Refuse)
     }
 
     /// The identities a rule these rules add may refuse an entry of where zenoh-pico's reader
     /// reads past it ([`AddedRules::SCREENED`]).
     #[inline(always)]
     const fn added_screened(self) -> u128 {
-        match self {
-            Self::Pico => <PicoReader as AddedRules>::SCREENED,
+        match self.added {
+            Added::Pico => <PicoReader as AddedRules>::SCREENED,
             #[cfg(feature = "ext-body-rules")]
-            Self::Body => <crate::ext_body_rules::BodyRules as AddedRules>::SCREENED,
+            Added::Body => <crate::ext_body_rules::BodyRules as AddedRules>::SCREENED,
         }
     }
 
     /// [`AddedRules::header`] of these rules.
     fn header(self, eid: u8) -> Option<ExtAdmission> {
-        match self {
-            Self::Pico => PicoReader::header(eid),
+        match self.added {
+            Added::Pico => PicoReader::header(eid),
             #[cfg(feature = "ext-body-rules")]
-            Self::Body => crate::ext_body_rules::BodyRules::header(eid),
+            Added::Body => crate::ext_body_rules::BodyRules::header(eid),
         }
     }
 
     /// [`AddedRules::body`] of these rules.
     fn body(self, carrier: ExtCarrier, eid: u8, body: JudgedBody<'_>) -> Option<bool> {
-        match self {
-            Self::Pico => PicoReader::body(carrier, eid, body),
+        match self.added {
+            Added::Pico => PicoReader::body(carrier, eid, body),
             #[cfg(feature = "ext-body-rules")]
-            Self::Body => crate::ext_body_rules::BodyRules::body(carrier, eid, body),
+            Added::Body => crate::ext_body_rules::BodyRules::body(carrier, eid, body),
         }
     }
 
     /// [`AddedRules::id`] of these rules.
     fn id(self, zid: &[u8]) -> bool {
-        match self {
-            Self::Pico => PicoReader::id(zid),
+        match self.added {
+            Added::Pico => PicoReader::id(zid),
             #[cfg(feature = "ext-body-rules")]
-            Self::Body => crate::ext_body_rules::BodyRules::id(zid),
+            Added::Body => crate::ext_body_rules::BodyRules::id(zid),
         }
     }
 
     /// [`AddedRules::suffix`] of these rules.
     fn suffix(self, suffix: &[u8]) -> bool {
-        match self {
-            Self::Pico => PicoReader::suffix(suffix),
+        match self.added {
+            Added::Pico => PicoReader::suffix(suffix),
             #[cfg(feature = "ext-body-rules")]
-            Self::Body => crate::ext_body_rules::BodyRules::suffix(suffix),
+            Added::Body => crate::ext_body_rules::BodyRules::suffix(suffix),
         }
     }
 
     /// [`AddedRules::schema`] of these rules.
     fn schema(self, schema: &[u8]) -> bool {
-        match self {
-            Self::Pico => PicoReader::schema(schema),
+        match self.added {
+            Added::Pico => PicoReader::schema(schema),
             #[cfg(feature = "ext-body-rules")]
-            Self::Body => crate::ext_body_rules::BodyRules::schema(schema),
+            Added::Body => crate::ext_body_rules::BodyRules::schema(schema),
         }
     }
 
     /// [`AddedRules::rest`] of these rules.
     fn rest(self, rule: BodyRule, left: usize) -> bool {
-        match self {
-            Self::Pico => PicoReader::rest(rule, left),
+        match self.added {
+            Added::Pico => PicoReader::rest(rule, left),
             #[cfg(feature = "ext-body-rules")]
-            Self::Body => crate::ext_body_rules::BodyRules::rest(rule, left),
+            Added::Body => crate::ext_body_rules::BodyRules::rest(rule, left),
         }
     }
 }
@@ -633,7 +705,11 @@ fn judge_header(
     if let Some(refusal) = rules.header(eid) {
         return Some(refusal);
     }
-    if (eid & EXT_FLAG_M) != 0 && !reads_mandatory(carrier, declared, eid) {
+    // zenoh-pico's refusal of an entry on a Reply is the one of an unknown mandatory extension
+    // (`_z_msg_ext_unknown_error`), whatever the entry's own bit says.
+    if rules.refuses_every_entry(carrier)
+        || ((eid & EXT_FLAG_M) != 0 && !reads_mandatory(carrier, declared, eid))
+    {
         return Some(ExtAdmission::UnknownMandatory { eid });
     }
     None
@@ -728,7 +804,7 @@ pub(crate) fn judge_one<E: crate::ext_view::ExtEntryView>(
     carrier: ExtCarrier,
     entry: &E,
 ) -> Option<ExtAdmission> {
-    if may_refuse(rules, entry.header()) {
+    if may_refuse(rules, carrier, entry.header()) {
         judge_entry(rules, carrier, JudgedEntry::of(entry))
     } else {
         None
@@ -742,20 +818,29 @@ pub(crate) fn judge_one_header(
     carrier: ExtCarrier,
     header: u8,
 ) -> Option<ExtAdmission> {
-    if may_refuse(rules, header) {
+    if may_refuse(rules, carrier, header) {
         judge_entry(rules, carrier, JudgedEntry::header(header))
     } else {
         None
     }
 }
 
-/// The rule's screen: whether ANY carrier's rule can refuse the entry whose header is `header`.
-/// The header rule refuses a mandatory extension, a body rule exists only for the identities of
-/// [`BODY_RULED`], and the rules `rules` add only for those of [`AddedRules::SCREENED`], so an
-/// entry that is none of these is read past on every message this build names, and on one it
-/// cannot name the chain's verdict is unjudged whatever its entries are (`judge_end`).
+/// The rule's screen: whether a rule can refuse the entry whose header is `header` on the message
+/// `carrier` names. The header rule refuses a mandatory extension, a body rule exists only for
+/// the identities of [`BODY_RULED`], the rules `rules` add only for those of
+/// [`AddedRules::SCREENED`], and only a Reply's chain may be refused whole
+/// ([`ChainRules::refuses_every_entry`]), so an entry that is none of these is read past on
+/// every message this build names, and on one it cannot name the chain's verdict is unjudged
+/// whatever its entries are (`judge_end`).
 #[inline(always)]
-const fn may_refuse(rules: ChainRules, header: u8) -> bool {
+const fn may_refuse(rules: ChainRules, carrier: ExtCarrier, header: u8) -> bool {
+    screens_in(rules, header) || rules.refuses_every_entry(carrier)
+}
+
+/// The part of the screen ([`may_refuse`]) a header decides on any carrier: a mandatory entry,
+/// or one of an identity a body rule or an added rule reads.
+#[inline(always)]
+const fn screens_in(rules: ChainRules, header: u8) -> bool {
     let eid = ext_eid(header);
     (eid & EXT_FLAG_M) != 0 || (screened(rules) & eid_bit(eid)) != 0
 }
@@ -1768,7 +1853,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         }
         self.answer = if let Some(named) = marker {
             judge_one_header(self.rules, carrier, named)
-        } else if may_refuse(self.rules, header) {
+        } else if may_refuse(self.rules, carrier, header) {
             self.judge(carrier, header, judged)
         } else {
             None
@@ -1927,7 +2012,8 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     ))]
     #[inline(never)]
     fn show_declaration(&mut self, mark: u32, entry: &wz_codecs::ext_entry::ExtEntryView<'a>) {
-        if !may_refuse(self.rules, entry.header) {
+        // A declaration's chain is never a Reply's, so the screen of an entry's header decides.
+        if !screens_in(self.rules, entry.header) {
             return;
         }
         let carrier = declaration_at(mark);
@@ -2766,7 +2852,7 @@ pub(crate) trait AddedRules {
 }
 
 /// The rules of zenoh-pico's reader, which add nothing to this module's reading: the set of
-/// [`ChainRules::Pico`].
+/// [`ChainRules::PICO`].
 enum PicoReader {}
 
 impl AddedRules for PicoReader {
@@ -3725,24 +3811,24 @@ mod tests {
     #[cfg(feature = "ext-body-rules")]
     #[test]
     fn a_chain_is_judged_by_the_rules_its_reader_is_handed() {
-        assert_eq!(ChainRules::BUILD, ChainRules::Body);
+        assert!(ChainRules::BUILD.adds_body_rules());
         let push = ExtCarrier::Network(NetworkEnvelope::Push);
-        assert!(!may_refuse(ChainRules::Pico, 0x6F));
-        assert!(may_refuse(ChainRules::Body, 0x6F));
+        assert!(!screens_in(ChainRules::PICO, 0x6F));
+        assert!(screens_in(ChainRules::BODY, 0x6F));
         assert_eq!(
-            judge_ext_chain(ChainRules::Pico, push, [0x6F]),
+            judge_ext_chain(ChainRules::PICO, push, [0x6F]),
             ExtAdmission::Admissible
         );
         assert_eq!(
-            judge_ext_chain(ChainRules::Body, push, [0x6F]),
+            judge_ext_chain(ChainRules::BODY, push, [0x6F]),
             ExtAdmission::ReservedEncoding { eid: 0x6F }
         );
         assert_eq!(
-            judge_ext_entries(ChainRules::Pico, push, [test_entries::zbuf(0x6F, &[])]),
+            judge_ext_entries(ChainRules::PICO, push, [test_entries::zbuf(0x6F, &[])]),
             ExtAdmission::Admissible
         );
         assert_eq!(
-            judge_ext_entries(ChainRules::Body, push, [test_entries::zbuf(0x6F, &[])]),
+            judge_ext_entries(ChainRules::BODY, push, [test_entries::zbuf(0x6F, &[])]),
             ExtAdmission::ReservedEncoding { eid: 0x6F }
         );
     }
@@ -3755,12 +3841,8 @@ mod tests {
         use crate::policy::{ExtBodyRules, SessionPolicy};
         let defaults = SessionPolicy::defaults();
         assert_eq!(
-            ChainRules::under(&defaults),
-            if cfg!(feature = "ext-body-rules") && defaults.ext_body_rules() {
-                ChainRules::BUILD
-            } else {
-                ChainRules::Pico
-            }
+            ChainRules::under(&defaults).adds_body_rules(),
+            cfg!(feature = "ext-body-rules") && defaults.ext_body_rules()
         );
         for value in [ExtBodyRules::Off, ExtBodyRules::On] {
             let mut policy = SessionPolicy::defaults();
@@ -3769,21 +3851,25 @@ mod tests {
             }
             let on = value == ExtBodyRules::On;
             assert_eq!(
-                ChainRules::under(&policy) == ChainRules::Pico,
-                !(on && cfg!(feature = "ext-body-rules")),
+                ChainRules::under(&policy).adds_body_rules(),
+                on && cfg!(feature = "ext-body-rules"),
                 "{value:?}"
             );
         }
     }
 
     /// A build without the session core's `ext-body-rules` has zenoh-pico's rules alone, held in
-    /// no byte, and its readers take them. Turned red by a `ChainRules` that carries a value such a
-    /// build cannot judge by.
+    /// no byte, and its readers take them: the rules take no byte beyond what a Reply's rule holds,
+    /// none where the build's domain of `reply-ext-chain` is one value. Turned red by a
+    /// `ChainRules` that carries a value such a build cannot judge by.
     #[cfg(not(feature = "ext-body-rules"))]
     #[test]
     fn a_build_without_the_switch_has_one_set_of_rules_of_no_size() {
-        assert_eq!(ChainRules::BUILD, ChainRules::Pico);
-        assert_eq!(core::mem::size_of::<ChainRules>(), 0);
+        assert!(!ChainRules::BUILD.adds_body_rules());
+        assert_eq!(
+            core::mem::size_of::<ChainRules>(),
+            core::mem::size_of::<Bound<ReplyExtChain, { ReplyExtChain::HELD }>>()
+        );
     }
 
     /// The rule's whole job, on the message space that has NO mandatory
@@ -4548,6 +4634,85 @@ mod tests {
         }
     }
 
+    /// A Reply's own chain is refused for any entry under `reply-ext-chain` = `refuse`, as
+    /// zenoh-pico's reader of a Reply refuses it, and read past for one that is not mandatory under
+    /// `read-past`, as zenoh's; a mandatory one is refused under both, an empty chain admitted
+    /// under both, and no other carrier's chain is touched by the rule. The screen hands the rule a
+    /// Reply's entry under `refuse` and passes it under `read-past`. Turned red by a
+    /// `refuses_every_entry` that does not ask the carrier or the rule, or by a screen that passes
+    /// a Reply's entry the rule refuses.
+    #[test]
+    fn a_replys_chain_is_refused_or_read_past_as_its_rule_says() {
+        use ZenohBody as Z;
+        let reply = ExtCarrier::Zenoh(Z::Reply);
+        let refuse = ChainRules::BUILD.reading_replies_by(ReplyExtChain::Refuse);
+        let read_past = ChainRules::BUILD.reading_replies_by(ReplyExtChain::ReadPast);
+        let mut judged = 0;
+        for (rules, rule) in [
+            (refuse, ReplyExtChain::Refuse),
+            (read_past, ReplyExtChain::ReadPast),
+        ] {
+            if !ReplyExtChain::DOMAIN.contains(rule) {
+                continue;
+            }
+            judged += 1;
+            assert_eq!(rules.reply(), rule);
+            let refuses = rule == ReplyExtChain::Refuse;
+            for header in [0x0Eu8, 0x2E, 0x4E] {
+                let eid = ext_eid(header);
+                let want = if refuses {
+                    ExtAdmission::UnknownMandatory { eid }
+                } else {
+                    ExtAdmission::Admissible
+                };
+                assert_eq!(may_refuse(rules, reply, header), refuses, "{header:#04x}");
+                assert_eq!(
+                    judge_ext_chain(rules, reply, [header]),
+                    want,
+                    "{header:#04x}"
+                );
+                let entry = match header & crate::ext_header::EXT_ENC_MASK {
+                    0x00 => unit(header),
+                    0x20 => zint(header, 7),
+                    _ => zbuf(header, &[0xAA]),
+                };
+                assert_eq!(
+                    judge_ext_entries(rules, reply, [entry]),
+                    want,
+                    "{header:#04x}"
+                );
+                // An earlier entry is the one refused, as zenoh-pico's walk stops at it.
+                if refuses {
+                    assert_eq!(
+                        judge_ext_chain(rules, reply, [header | 0x80, 0x0D]),
+                        want,
+                        "{header:#04x}"
+                    );
+                }
+                for other in [Z::Put, Z::Del, Z::Query, Z::Err] {
+                    assert_eq!(
+                        judge_ext_chain(rules, ExtCarrier::Zenoh(other), [0x0E]),
+                        ExtAdmission::Admissible,
+                        "{other:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                judge_ext_chain(rules, reply, [0x1F]),
+                ExtAdmission::UnknownMandatory { eid: 0x1F }
+            );
+            assert_eq!(judge_ext_chain(rules, reply, []), ExtAdmission::Admissible);
+        }
+        assert!(judged >= 1, "the build's domain holds a value");
+        // A session reads a Reply's chain as its policy says.
+        let mut policy = crate::policy::SessionPolicy::from_build();
+        for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
+            if policy.select_reply_ext_chain(rule).is_ok() {
+                assert_eq!(ChainRules::under(&policy).reply(), rule);
+            }
+        }
+    }
+
     /// The screen passes only entries the rule's body reads past on every carrier: an entry it
     /// passes is never refused, and every identity a body rule names is screened in. Turned red by
     /// dropping an identity from `BODY_RULED` (a Del's source info whose body is cut would be
@@ -4563,11 +4728,11 @@ mod tests {
                 let eid = ext_eid(header);
                 if body_rule(carrier, eid).is_some() {
                     assert!(
-                        may_refuse(ChainRules::BUILD, header),
+                        may_refuse(ChainRules::BUILD, carrier, header),
                         "{carrier:?}: {header:#04x}"
                     );
                 }
-                if may_refuse(ChainRules::BUILD, header) {
+                if may_refuse(ChainRules::BUILD, carrier, header) {
                     continue;
                 }
                 for entry in [unit(header), zint(header, 3), zbuf(header, &[])] {
@@ -4580,9 +4745,9 @@ mod tests {
             }
         }
         // A Push's QoS is read past with no call; its timestamp and node id are not.
-        assert!(!may_refuse(ChainRules::BUILD, 0x21));
-        assert!(may_refuse(ChainRules::BUILD, 0x42));
-        assert!(may_refuse(ChainRules::BUILD, 0x33));
+        assert!(!screens_in(ChainRules::BUILD, 0x21));
+        assert!(screens_in(ChainRules::BUILD, 0x42));
+        assert!(screens_in(ChainRules::BUILD, 0x33));
     }
 
     /// A message's chains are read in upstream's order, the envelope's before its body's, and the
@@ -4681,18 +4846,19 @@ mod tests {
         fn the_screen_holds_the_body_rules_alone() {
             assert_eq!(screened(ChainRules::BUILD), BODY_RULED);
             assert!(
-                !may_refuse(ChainRules::BUILD, 0x6F),
+                !screens_in(ChainRules::BUILD, 0x6F),
                 "the reserved encoding, not mandatory"
             );
-            assert!(!may_refuse(ChainRules::BUILD, 0x47), "a timestamp stack");
+            assert!(!screens_in(ChainRules::BUILD, 0x47), "a timestamp stack");
             assert!(
-                may_refuse(ChainRules::BUILD, 0x7F),
+                screens_in(ChainRules::BUILD, 0x7F),
                 "the reserved encoding, mandatory"
             );
         }
 
         /// Each body zenoh-pico's reader reads, and zenoh's would refuse, is admitted: an entry of
-        /// the reserved encoding that is not mandatory, a timestamp whose id is zero or has no
+        /// the reserved encoding that is not mandatory on any chain but a Reply's, whose reader
+        /// refuses every entry (`a_replys_chain_is_refused_or_read_past_as_its_rule_says`), a timestamp whose id is zero or has no
         /// byte, a malformed timestamp stack, a responder whose zid is zero, a suffix that is not
         /// UTF-8, a schema of 256 bytes and a byte a timestamp's fields leave over. One of the
         /// reserved encoding that is mandatory is refused as an unknown mandatory extension, as
@@ -4710,7 +4876,7 @@ mod tests {
                 ExtCarrier::Scouting(wire_const::S_MID_SCOUT),
                 ExtCarrier::Network(N::Push),
                 ExtCarrier::Declaration(K::Final),
-                ExtCarrier::Zenoh(Z::Reply),
+                ExtCarrier::Zenoh(Z::Put),
             ] {
                 assert_eq!(
                     judge_ext_chain(ChainRules::BUILD, carrier, [0x6F]),
