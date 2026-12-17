@@ -14345,13 +14345,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The face is named by its peer's slot before anything is told or sent over it, so no row
         // meets it under the slot of its making alone first.
+        // A face that walks the connect list is named by the row its link reached, which a lost
+        // link's next walk may change.
         #[cfg(feature = "link-sets")]
         if let Some(place) = self.faces.get_mut(at) {
-            let named = link_sets::named_by_peer(
-                link_sets::face_link(&place.row),
-                self.engine.peer_slots,
-                peer.as_deref(),
-            );
+            let own = match place.row.life.role() {
+                LinkRole::Dial | LinkRole::Added { .. } => {
+                    link_sets::dialled(place.row.life.endpoint_row())
+                }
+                _ => link_sets::face_link(&place.row),
+            };
+            let named = link_sets::named_by_peer(own, self.engine.peer_slots, peer.as_deref());
             link_sets::set_face_link(&mut place.row, named);
         }
         // The link is now one the session's sends go through: what was planned over the links
@@ -15468,7 +15472,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         place,
                         DIAL_FACE,
                         dial_life,
-                        link_sets::dialled(),
+                        // Named by the connect row its link reaches, as the link comes up.
+                        wz_session_core::link_restriction::FaceLink::UNNAMED,
                         |row| sets.make_set(0, row),
                         // The dial role's record, built where its place lies: no link yet.
                         |record| {
@@ -26271,10 +26276,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut core) = self.live() else {
             return Ok(false);
         };
+        // A walk that looks its node up names the rows its look writes, which no row holds yet.
+        let dials = dial_rows(&core.0.engine.config);
         let ports = core.0.engine.config.listen.count;
         let groups = core.0.engine.config.groups.len();
         judge_peer_slots(rows, |slot| {
-            link_sets::numbered_by_session(slot, ports, groups)
+            link_sets::numbered_by_session(slot, dials, ports, groups)
         })?;
         core.0.engine.peer_slots = rows;
         Ok(true)

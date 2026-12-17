@@ -4477,14 +4477,26 @@ impl<
         // A face that holds no link reads the departure of the one it lost, which the dial role's
         // face waits for before it dials again where its departures are held for watchers.
         let mut closed_by_peer = false;
+        // Whether the read ends a handshake this end closed for a reason no second dial answers
+        // (`Refusal::retries`), of a link the open waits on: a session that goes on without the
+        // link dials its endpoint on, as zenoh's peer does whatever a connection ended with.
+        let mut refused = false;
         let read = face.link().wire().map(|wire| {
             let read = life.read_link(now_us, || wire.established(), || wire.over());
+            refused = read.over
+                && !life.rests_when_unreached()
+                && wire
+                    .close_reason()
+                    .is_some_and(|reason| !Refusal::HandshakeClosed(reason).retries());
             // Asked only where the build may take a peer's Close as final.
             closed_by_peer = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
                 && read.input == LinkInput::Ended
                 && wire.closed_by_peer();
             read
         });
+        if refused {
+            face.end_retry(face_row);
+        }
         // A place's row holds a dial only while its face's link is that dial, which has no wire
         // (`Self::put_dial`).
         if read.is_none() {

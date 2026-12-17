@@ -4729,18 +4729,19 @@ fn pump_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallback
     Some(unsafe { read.rx().column.link() })
 }
 
-/// Whether the handshake of the link the row `read` holds completed, read off the read's own
+/// Whether the session of the link the row `read` holds stands: its handshake completed and no
+/// Close, of either end, left it since, whatever the link still drains. Read off the read's own
 /// handle on its actions, so a look lends nothing of the face's send place. `false` while no pump
 /// is written.
 #[inline(always)]
-fn established_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+fn stands_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     read: &RowRead<L, C, Abi>,
 ) -> bool {
-    records_of(read).is_some_and(|records| records.actions.handshake_completed())
+    records_of(read).is_some_and(|records| records.actions.is_established())
 }
 
 /// Why the link's session ended, read off the read's own handle on its actions as
-/// [`established_of`] reads the handshake; unstated while no pump is written or nothing was told.
+/// [`stands_of`] reads the session; unstated while no pump is written or nothing was told.
 #[inline(always)]
 fn end_cause_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     read: &RowRead<L, C, Abi>,
@@ -5609,6 +5610,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         self.carried.store(true, Ordering::Release);
         self.end.ended.store(false, Ordering::Release);
         true
+    }
+
+    /// Whether this row's face goes on over the links that joined it, its own link ended
+    /// ([`Self::carry_over`]) or closing: a face whose transport was closed whole does not.
+    fn goes_on_joined(&self, slot: &RowRead<L, C, Abi>) -> bool {
+        self.carried.load(Ordering::Acquire)
+            || (self.joined_links.load(Ordering::Acquire) != 0
+                && records_of(slot).is_some_and(|records| !records.actions.transport_deleted()))
     }
 
     /// Let go of one hold of the kernel in this row: the last drops it.
@@ -11874,9 +11883,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let of_link = true;
         if of_link {
             // The read's last step of the link, made with nothing of the session held, may have
-            // ended its session: the face no longer stands from here on. Read off the read's own
-            // handle on the link's actions, so the look lends nothing of the face's send place.
-            // A face whose link ended while links of other rows joined it goes on over them.
+            // ended its session: the face no longer stands from here on, though its link has its
+            // Close still to write. Read off the read's own handle on the link's actions, so the
+            // look lends nothing of the face's send place. A face whose link ends while links of
+            // other rows joined it goes on over them.
             #[cfg(wz_face_joins)]
             let carried = face.carry_over(slot);
             let cause = end_cause_of(slot);
@@ -11887,9 +11897,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_face_joins, not(feature = "connectivity")))]
             let _ = carried;
             #[cfg(wz_face_joins)]
-            let established = established_of(slot) || face.carried.load(Ordering::Acquire);
+            let established = stands_of(slot) || face.goes_on_joined(slot);
             #[cfg(not(wz_face_joins))]
-            let established = established_of(slot);
+            let established = stands_of(slot);
             core.end_closed_facts(face.at(), established, cause, closed_whole_of(slot));
         }
         if let LookOf::Read(Some(wait)) = of {

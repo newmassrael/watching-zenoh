@@ -212,6 +212,7 @@ carries-ext-body-rules = []
 carries-outbound-key-canon = []
 carries-tls-material-at-link = []
 carries-tls-empty-roots-refused = []
+carries-switch-doors = []
 
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
@@ -585,6 +586,12 @@ egress-qos-overwrite = ["reply-egress-gate", "storage-profile", "codec-push", "p
 # a mode it does not use. Additive (it adds modules and removes nothing), and it implies nothing: a
 # build with it and an open policy starts with an open gate and may be given a closed one.
 key-set-closed = []
+
+# `row-name-lists`: a member of a row of a configuration document that holds a list of strings, each
+# once (`json5_rows::RowValue::Names`), as the pico ABI's `named-link-sets` reads the group rows a
+# set of links names by their ids. Without it a row's members hold a string, a whole number or a set
+# of numbers, and a document reader that names none of the lists pays no code for them.
+row-name-lists = []
 
 # `rx-key-plans` keeps a delivery plan in the row of each key a peer declared
 # (`session_tables::KeyPlan`): a message that names the key by its alias reaches the rows the plan

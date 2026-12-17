@@ -313,12 +313,22 @@ impl SchemaSet {
     /// diagnostic the writer gives for the same file.
     #[cfg(feature = "proto-text")]
     pub fn read(files: &[ProtoFile<'_>]) -> Result<Self, ProtoDiagnostic> {
-        let (msgs, enums, file_options) = Linker::read_all(files)?.into_types();
-        Ok(Self {
+        Ok(Self::from_linked(Linker::read_all(files)?))
+    }
+
+    /// The set of the files `linker` has read, so a caller that linked them for
+    /// a question of its own does not read them a second time to keep them.
+    ///
+    /// It holds the messages of the files read and of no other: a linker that
+    /// read one root file holds what that file reaches.
+    #[cfg(feature = "proto-text")]
+    pub fn from_linked(linker: Linker<'_, '_>) -> Self {
+        let (msgs, enums, file_options) = linker.into_types();
+        Self {
             msgs,
             enums,
             file_options,
-        })
+        }
     }
 
     /// Read a `FileDescriptorSet`, the bytes `protoc --include_imports -o` writes,

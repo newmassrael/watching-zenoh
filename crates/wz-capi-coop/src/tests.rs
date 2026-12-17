@@ -8065,6 +8065,19 @@ mod put_targets;
     feature = "threads"
 ))]
 mod listen;
+// What a session does with a message its link's step does not take, read on the wire of its
+// streams.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    debug_assertions,
+    wz_face_places
+))]
+mod receive_table;
 // A session's ports end at its close, not with its engine.
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
