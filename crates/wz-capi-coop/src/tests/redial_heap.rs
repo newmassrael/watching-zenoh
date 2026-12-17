@@ -480,7 +480,10 @@ enum Watching {
 
 /// The allocations of the reads that take a session's face as lost and tell it, with `watching`
 /// watching the faces, and how many departures the watcher was told, in a world of `seed`. Every
-/// dial after the loss is refused at once, so what is counted is the loss and its telling.
+/// dial after the loss is refused at once, so what is counted is the loss and its telling. The
+/// reads run until the face's life walks its endpoints again, which it does only once the loss
+/// is told: a client's lost link first writes its Close and stands closing until its timeout,
+/// which the reads' waits spend.
 #[cfg(feature = "connectivity")]
 fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
     use wz_session_core::face::{
@@ -528,12 +531,20 @@ fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
         "the session stands on a face"
     );
 
+    sim.spend_idle_waits();
     lose(router, &dials);
     let allocations = counted(|| {
-        sim.reads_until(&engine, "the face to be lost", || {
-            wz_capi_port::SessionApi::face_link_at(&*engine, 0).is_none()
+        sim.reads_until(&engine, "the face to be lost and told", || {
+            matches!(
+                engine.dial_phase(),
+                Some(LinkPhase::Backoff { .. } | LinkPhase::Dialing { .. })
+            )
         });
     });
+    assert!(
+        wz_capi_port::SessionApi::face_link_at(&*engine, 0).is_none(),
+        "the lost face holds no link"
+    );
     (allocations, downs.load(Ordering::SeqCst))
 }
 
