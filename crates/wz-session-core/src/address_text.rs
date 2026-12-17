@@ -82,13 +82,14 @@ pub fn socket_addr_v4_at(host: &[u8], port: u16) -> Option<SocketAddrV4> {
 /// IPv6 address (as [`read_ipv6_addr`] reads one) and a scope after a `%` ([`scope_of`]).
 pub fn socket_addr_v6_at(inside: &[u8], port: u16) -> Option<SocketAddrV6> {
     let (address, scope) = match inside.iter().position(|&byte| byte == b'%') {
-        Some(percent) => (
-            inside.get(..percent)?,
-            scope_of(inside.get(percent.wrapping_add(1)..)?)?,
-        ),
-        None => (inside, 0),
+        Some(percent) => {
+            let address = ipv6_of(inside.get(..percent)?)?;
+            let scope = scope_of(&address, inside.get(percent.wrapping_add(1)..)?)?;
+            (address, scope)
+        }
+        None => (ipv6_of(inside)?, 0),
     };
-    Some(SocketAddrV6::new(ipv6_of(address)?, port, 0, scope))
+    Some(SocketAddrV6::new(address, port, 0, scope))
 }
 
 /// The whole of `text` as a port, as a socket address's reader reads one: decimal digits only,
