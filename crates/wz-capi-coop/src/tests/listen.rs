@@ -2362,6 +2362,97 @@ fn a_taken_links_placing_that_finds_its_place_held_is_left_to_it_and_made_once_i
     });
 }
 
+/// A link taken off a port whose session is not made, its cookie key not drawn for want of
+/// randomness, takes its face out again with the link closed unread (`Session::begin_handshake`):
+/// no face is left of it, and the row it was given takes the next link. The listener has room for
+/// one face, so a face left of the refused link would refuse the next.
+///
+/// # Control
+///
+/// With randomness to draw a first client's link is taken at that row and its face comes up.
+///
+/// Turned red by a refused taking that leaves its face in the table (the next client never comes
+/// up) or keeps its link (the refused connection is never closed). Run under each seed of
+/// `SEEDS`, the listener read on the test's own thread.
+#[cfg(feature = "accept-cookie")]
+#[test]
+fn a_taken_link_whose_session_is_not_made_leaves_no_face_and_its_row_takes_the_next() {
+    use std::sync::atomic::AtomicBool;
+    use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+
+    /// The seed's randomness until the test runs it dry.
+    struct RunsDry {
+        dry: Arc<AtomicBool>,
+        words: super::sim::SeededEntropy,
+    }
+
+    impl EntropySource for RunsDry {
+        fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            if self.dry.load(Ordering::SeqCst) {
+                return Err(EntropyUnavailable);
+            }
+            self.words.try_fill_bytes(buf)
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let dry = Arc::new(AtomicBool::new(false));
+        let config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            listen: vec![format!("tcp/{SESSION_HOST}:0")],
+            max_faces: 1,
+            ..client_config()
+        };
+        let policy = crate::engine::resolve_policy(&config);
+        let listener = IpEngine::open_with_key_ids(
+            sim.ip_links(SESSION_HOST),
+            sim.clock(),
+            RunsDry {
+                dry: dry.clone(),
+                words: sim.entropy_on(SESSION_HOST),
+            },
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the session opens");
+        super::sim::opened_on(&listener, SESSION_HOST);
+        let endpoint = listener.listening().pop().expect("one port is bound");
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+
+        let first = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+        sim.reads_until(&listener, "CONTROL: the first client's face", || {
+            listener.faces_up() == 1
+        });
+        first.send(super::Command::Close);
+        sim.reads_until(&listener, "the first client's face to go", || {
+            listener.faces_up() == 0
+        });
+        drop(first);
+
+        dry.store(true, Ordering::SeqCst);
+        let refused = raw_dial(&endpoint, 4);
+        sim.reads_until(
+            &listener,
+            "the link whose session is not made to be closed",
+            || closed_by_peer(&refused),
+        );
+        assert_eq!(listener.faces_up(), 0, "no face came up of it");
+
+        dry.store(false, Ordering::SeqCst);
+        let next = sim.tcp_stand_in_dialling(host(5), at, 0xc2, WhatAmI::Client);
+        sim.reads_until(&listener, "the next client's face at the row", || {
+            listener.faces_up() == 1
+        });
+        drop(next);
+    });
+}
+
 /// A droppable put of a listener with two clients that states an admission retry, made while
 /// another sender holds one face's send place, is offered to the other face, which takes it, and
 /// dropped on the held face alone, the listener opened under `held-publish-drop = held-faces`; its
