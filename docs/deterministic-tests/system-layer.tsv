@@ -826,7 +826,6 @@ crates/wz-storage-host/src/garbage_collector.rs::tests	pending	clock	owed a move
 crates/wz-storage-host/src/periodic.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-tls-mbedtls/benches/record_cost.rs	system	clock	the cost of a record of the channel, timed: the time the host takes is its subject; waits on or reads the wall clock
 crates/wz-tls-mbedtls/src/stream.rs::over_memory	pending	clock,thread	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves); interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
-crates/wz-tls-mbedtls/src/stream.rs::threads	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
 crates/wz-tls-mbedtls/src/tests.rs	system	thread	two threads filling one identity slot at once, started together at a barrier: one fill made across threads is its subject; the other tests run on the test's thread over an in-memory pipe
 crates/wz-tls-mbedtls/tests/arena_exhaustion.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-tls-mbedtls/tests/chain_trust.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
