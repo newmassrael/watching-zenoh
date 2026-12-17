@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A size explanation and its frames name the source they measured: the commit, its tree and whether tracked files differed.
+'''
+changes = '''
+- size_ledger_gate.measured_source() returns HEAD commit, tree and changed (submodules included), each None where git does not answer.
+- explain-<case>.json gains a measured key (EXPLAIN_SCHEMA stays 6); frames-<case>.json.gz carries it (FRAMES_SCHEMA 3; older records read as FramesUnread and are rewritten).
+- The DLL explain is left as it is.
+'''
+verification = '''
+- size_ledger_gate --selftest 254/254 (new arms: round trip, refusal of a record without the key or of a wrong type, HEAD and tree, None outside git); static gates 0.
+- Kind: defect fix (measurement provenance).
+'''
+carry = '''
+- size_ledger_gate --check exit 1 on a lane machine is read on the landing lane.
+'''
