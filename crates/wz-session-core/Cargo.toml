@@ -194,6 +194,9 @@ carries-handshake-sieve = []
 carries-reconnect-pace = []
 # A peer's Close taken as the end of the dials of its endpoint (`link_life::Reconnect`).
 carries-peer-close-final = []
+# A link's keep-alive an interval after its last send (`keep-alive-pace`'s `after-last-send`): the
+# stamp every send writes of the clock, and the judge that reads it (`drive::keepalive_deadlines`).
+carries-keep-alive-after-send = ["transport-keepalive"]
 carries-listen-in-background = []
 carries-accept-pending-close = []
 carries-concurrent-reads = []
@@ -1663,6 +1666,11 @@ declare-final = ["codec-declare"]
 # session that has the heap, so a build without the heap has no form of one to send.
 declare-interest = ["codec-declare", "alloc"]
 declare-undeclare = ["codec-declare"]
+# `declare-relay`: the declarations a node sends for entities that are not its session's own (a
+# router's propagated, answered and retracted ones), written by the session's one writer
+# (`lent_control::LentDeclaration`) and read back as the owned record the node's egress carries,
+# so a node builds none of its own. A session's own planes need none of it.
+declare-relay = ["codec-declare", "declare-final", "alloc"]
 # R2386 — `liveliness-token` gains `declare-final` for the same reason
 # `declare-subscriber` does: the TOKEN interest response is a chain of
 # `Declare(DeclToken)` closed by one `Declare(DeclFinal)`, and pico's requester

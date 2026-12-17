@@ -1383,6 +1383,13 @@ reconnect-pace = [
     "wz-capi-coop?/reconnect-pace",
     "wz-session-core/carries-reconnect-pace",
 ]
+# `keep-alive-after-send`: each link's keep-alive an interval after its last send, the session's
+# `keep-alive-pace` policy's `after-last-send`. Off, as zenoh-pico's keep-alive task sends one at
+# the end of each interval the link was silent in, and no send reads the clock.
+keep-alive-after-send = [
+    "wz-capi-coop?/keep-alive-after-send",
+    "wz-session-core/carries-keep-alive-after-send",
+]
 peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
@@ -1868,9 +1875,9 @@ link-tls-psk = ["tls-mbedtls", "wz-capi-coop/link-tls-psk", "wz-platform/tls-psk
 # by the address each datagram came from as a `udp/` listener's peers are (`udp-listen`, which it
 # turns on). A `dtls/` endpoint that states no key, half of one,
 # or one beside mutual TLS or a certificate or key is refused at `z_open` with
-# `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`), built
-# on Linux and QNX alone (`wz-tls-mbedtls` refuses any other target by name): without it a
-# `dtls/` endpoint is a scheme the build has no link for.
+# `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`), built on
+# every host the library is (over the host's UDP sockets): without it a `dtls/` endpoint is a
+# scheme the build has no link for.
 link-dtls = ["link-tls-psk", "udp-listen", "wz-capi-coop/link-dtls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
@@ -2009,6 +2016,7 @@ pinning-lock = [
     "handshake-sieve",
     "reconnect-pace",
     "peer-close-final",
+    "keep-alive-after-send",
     "interface-list-no-heap",
     "transport-qos",
     "face-send-places",

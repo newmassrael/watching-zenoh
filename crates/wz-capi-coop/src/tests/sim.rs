@@ -484,6 +484,10 @@ struct NetState {
     room_waits_at_once: bool,
     /// How many waits for room were asked while they ended at once.
     room_asked_at_once: usize,
+    /// The bytes the next datagram that carries them is to carry others in the place of, beside
+    /// those (`Sim::rewrite_next`).
+    #[cfg(feature = "query")]
+    rewrites: Vec<(Vec<u8>, Vec<u8>)>,
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
@@ -860,6 +864,20 @@ impl NetState {
         Ok((dialled, local))
     }
 
+    /// `bytes` as the first rewrite whose bytes they carry makes them, which is then done
+    /// ([`Sim::rewrite_next`]); `None` where they carry none's.
+    #[cfg(feature = "query")]
+    fn rewritten(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let (rewrite, at) = self.rewrites.iter().enumerate().find_map(|(i, (of, _))| {
+            let at = bytes.windows(of.len()).position(|run| run == &of[..])?;
+            Some((i, at))
+        })?;
+        let (of, into) = self.rewrites.remove(rewrite);
+        let mut bytes = bytes.to_vec();
+        bytes[at..at + of.len()].copy_from_slice(&into);
+        Some(bytes)
+    }
+
     /// The connection first in line at the listener `listener`: its end's handle and its two
     /// addresses. `None` when none waits.
     fn accept(&mut self, listener: usize) -> Option<(usize, SocketAddr, SocketAddr)> {
@@ -1133,6 +1151,10 @@ impl Net {
         if lost {
             return;
         }
+        #[cfg(feature = "query")]
+        let rewritten = state.rewritten(bytes);
+        #[cfg(feature = "query")]
+        let bytes = rewritten.as_deref().unwrap_or(bytes);
         if let Some(queue) = state.queues.get_mut(&to) {
             let at = queue
                 .len()
@@ -4026,6 +4048,14 @@ impl Sim {
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
     pub(super) fn give_room(&self, peer: SocketAddr) {
         self.net.state().withheld.remove(&peer);
+    }
+
+    /// The next datagram that carries the bytes `of` carries `into`, as many, in the place of the
+    /// first of them: how a test has a peer send what no build of it writes.
+    #[cfg(feature = "query")]
+    pub(super) fn rewrite_next(&self, of: &[u8], into: &[u8]) {
+        assert_eq!(of.len(), into.len(), "a message's length is kept");
+        self.net.state().rewrites.push((of.to_vec(), into.to_vec()));
     }
 
     /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone

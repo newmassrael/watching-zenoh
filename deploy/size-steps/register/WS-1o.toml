@@ -1,8 +1,9 @@
 title = "the faces' order: its ring flat and its marks in one word"
 design = "docs/size/win-design/win-sessions.md"
 section = "4.1"
-status = "not-started"
+change = "I7418893f3d25328cd9fd9995c98690d9a197e251"
 families = ["connectivity"]
-cases = ["pico-api-coop-nostd"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "ws-conn-1216"
+measured = ["pico-api-coop-nostd=+376", "pico-client-coop-nostd=+0"]
 deletes = ["SeatQueue", "Order::owed", "Order::telling", "Order::seats_of_heap", "Order::histories"]
