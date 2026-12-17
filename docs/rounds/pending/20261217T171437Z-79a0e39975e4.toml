@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold that a taken link whose session is not made leaves no face, and its row takes the next link.
+'''
+changes = '''
+- one deterministic listen test with the entropy cut so the cookie key draw fails in begin_handshake's acceptor branch.
+'''
+verification = '''
+- the test 1/1; red if begin_handshake's acceptor Err branch stops removing the face; static gates ok.
+- Kind: defect fix (test only).
+'''
+carry = '''
+- a check that catches a missing hold_face(false).
+'''
