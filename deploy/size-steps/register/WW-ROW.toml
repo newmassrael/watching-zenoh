@@ -1,0 +1,10 @@
+title = "the transport is the row: one record a link, written once, its layers' views gone"
+design = "docs/size/steps/ww-u-row.md"
+section = "5"
+status = "not-started"
+families = ["peers", "read-turn", "links", "transport"]
+cases = ["pico-api-coop-nostd"]
+owner = "link-slots"
+estimate = [2150, 2950]
+deletes = ["LinkSession", "SessionPump", "LinkRx", "ReadColumn", "DirectPlaced", "OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with"]
+after = ["WW-L"]

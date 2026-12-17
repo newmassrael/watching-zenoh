@@ -12,8 +12,8 @@ back, with the state of each.
                                                     --branches, in the clone that holds the lanes'
                                                     branches, a branch a step names is judged
     size_register_gate.py --refresh DIR --commit SHA
-                                                    print the register with its readings and rows
-                                                    taken from DIR's explain reports of SHA
+                                                    write the readings and rows of the cases DIR's
+                                                    explain reports of SHA hold (READINGS)
     size_register_gate.py --render                  print the view (docs/size/README.md)
     size_register_gate.py --write-view              write the view: the landing's derive (below)
     size_register_gate.py --file-landed             file the steps the landing lands: the landing's
@@ -28,8 +28,16 @@ back, with the state of each.
 
 ## What is where
 
-`deploy/size_register.toml` holds the size work as data. `deploy/size_ledger.json` stays what it
-is, the cases, the areas, the owner rules and the ceilings the size lanes grade; the register
+The register holds the size work as data, in files: `deploy/size_register.toml` the families,
+the accepted cells and the documents; `deploy/size-steps/register/<id>.toml` one step each, its
+keys but the id, which is the file's name; `deploy/size-steps/readings/<case>.toml` the reading of
+one case and its rows, as `--refresh` writes them. A lane that adds a step, or changes one, writes
+that step's file and no line another lane's step stands on, so two lanes meet only in a step both
+change; a step that must follow another says so in its own file (`after`). Every reader takes the
+register as the one text the files compose (`compose`), the text it was before it was files.
+
+`deploy/size_ledger.json` stays what it is, the cases, the areas, the owner rules and the ceilings
+the size lanes grade; the register
 names its cases and areas by the ledger's keys and repeats none of its numbers. A row of the
 register is one cell, (case, area, family): the wz and zenoh-pico bytes of the bodies of one family
 of work inside one area of one case, read from the explain report the size ledger writes
@@ -54,7 +62,8 @@ of work inside one area of one case, read from the explain report the size ledge
   why it was withdrawn (`reason`).
 - `[[accept]]`: a losing cell no step is to take back, with the reason (an owner's ruling).
 - `[[document]]`: every document under `docs/size/`, with what it is and what it replaces.
-- `[[reading]]` and `[[row]]`: below the mark, written by `--refresh`.
+- `[[reading]]` and `[[row]]`: a case's file under the readings, written by `--refresh`; below the
+  mark in the composed text.
 
 ## Landing
 
@@ -129,12 +138,20 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402  the floor interpreter's TOML reader
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 REGISTER = pathlib.Path("deploy/size_register.toml")
+#: The steps, a file each: `<id>.toml` holds one step's keys but its id, which is the file's name.
+STEPS = pathlib.Path("deploy/size-steps/register")
+#: The readings, a file a case: `<case>.toml` holds the case's reading and rows, as --refresh writes it.
+READINGS = pathlib.Path("deploy/size-steps/readings")
+READING_HEAD = "# The reading of {case} and its rows: written by size_register_gate.py --refresh, never by hand."
+#: A header of an array of tables, as the register's text writes one.
+HEADER = re.compile(r"^\[\[([A-Za-z_]+)\]\]\s*$")
 LEDGER = pathlib.Path("deploy/size_ledger.json")
 DOCS = pathlib.Path("docs/size")
 DESIGNS = pathlib.Path("docs")
@@ -299,6 +316,203 @@ def parse(text: str) -> tuple[Register | None, list[str]]:
     return (Register(tables) if not found else None), found
 
 
+# The register as files: the head (families, accepts, documents), a file a step and a file a case's
+# reading. Every reader takes the register as one text, composed of them (`compose`), the text the
+# register was before it was files, so its rules read one shape wherever the files come from.
+
+@dataclass(frozen=True)
+class Tree:
+    """Where the register's files are read: `read` gives a file's text (None where there is none)
+    and `names` the names of the files right under a directory."""
+    read: Callable[[pathlib.Path], str | None]
+    names: Callable[[pathlib.Path], list[str]]
+
+
+def disk(root: pathlib.Path) -> Tree:
+    """The register's files in the checkout at 'root'."""
+    def read(path: pathlib.Path) -> str | None:
+        target = root / path
+        return target.read_text(encoding="utf-8") if target.is_file() else None
+
+    def names(directory: pathlib.Path) -> list[str]:
+        place = root / directory
+        return sorted(p.name for p in place.iterdir() if p.is_file()) if place.is_dir() else []
+    return Tree(read, names)
+
+
+def at_commit(git: Git, rev: str) -> Tree:
+    """The register's files in the commit 'rev' of a clone, read off its objects."""
+    return Tree(lambda path: git.text_at(rev, path),
+                lambda directory: sorted(p.name for p in git.files_at(rev, directory)))
+
+
+def render_reading(reading: dict, rows: list[dict]) -> str:
+    """A case's file under READINGS: its reading and its rows by area and family."""
+    out = [READING_HEAD.format(case=reading["case"]), ""]
+    out += [f"{key} = {toml_string(reading[key])}" for key in REQUIRED["reading"] if key != "case"]
+    for row in sorted(rows, key=lambda r: (r["area"], r["family"])):
+        out += ["", "[[row]]", f"area = {toml_string(row['area'])}", f"family = {toml_string(row['family'])}",
+                f"wz = {row['wz']}", f"pico = {row['pico']}"]
+    return "\n".join(out) + "\n"
+
+
+def compose(tree: Tree) -> tuple[str | None, list[str]]:
+    """The register's text from its files, and every way the files break their layout: the head
+    holds a step, a reading, a row or the mark; a step file does not read, is not named by a step
+    id, states an `id` or holds a table; a reading's file does not read or is not as --refresh
+    writes it. A file that breaks it is left out of the text. None where the head is not there or
+    does not read."""
+    head = tree.read(REGISTER)
+    if head is None:
+        return None, [f"{REGISTER.as_posix()} is not there"]
+    try:
+        tables = read_decl_toml(head)
+    except ValueError as err:
+        return None, [f"{REGISTER.as_posix()} does not read: {err}"]
+    found = [f"{REGISTER.as_posix()}: a {kind} stands here; it is a file under "
+             f"{(STEPS if kind == 'step' else READINGS).as_posix()}"
+             for kind in ("step", "reading", "row") if kind in tables]
+    if MARK in head:
+        found.append(f"{REGISTER.as_posix()}: holds the mark; the readings are files under {READINGS.as_posix()}")
+    parts = [head.rstrip("\n")]
+    for name in tree.names(STEPS):
+        label = (STEPS / name).as_posix()
+        step = name.removesuffix(".toml")
+        if step == name or not STEP_ID.fullmatch(step):
+            found.append(f"{label}: a step's file is <id>.toml, its id letters, digits, `.`, `_` and `-`")
+            continue
+        text = tree.read(STEPS / name) or ""
+        try:
+            keys = read_decl_toml(text)
+        except ValueError as err:
+            found.append(f"{label}: does not read: {err}")
+            continue
+        if "id" in keys:
+            found.append(f"{label}: states an `id`; a step's id is its file's name")
+            continue
+        tabled = sorted(k for k, v in keys.items()
+                        if isinstance(v, dict) or (isinstance(v, list) and any(isinstance(x, dict) for x in v)))
+        if tabled:
+            found.append(f"{label}: holds the table {', '.join(tabled)}; a step's file is its keys alone")
+            continue
+        parts.append(f"[[step]]\nid = {toml_string(step)}\n{text.strip()}")
+    readings: list[dict] = []
+    rows: list[dict] = []
+    for name in tree.names(READINGS):
+        label = (READINGS / name).as_posix()
+        case = name.removesuffix(".toml")
+        if case == name:
+            found.append(f"{label}: a reading's file is <case>.toml")
+            continue
+        text = tree.read(READINGS / name) or ""
+        try:
+            keys = read_decl_toml(text)
+        except ValueError as err:
+            found.append(f"{label}: does not read: {err}")
+            continue
+        own = keys.pop("row", [])
+        reading = {"case": case, **keys}
+        mine = [{"case": case, **row} for row in own if isinstance(row, dict)]
+        try:
+            again = render_reading(reading, mine)
+        except (KeyError, TypeError):
+            again = None
+        if text != again:
+            found.append(f"{label}: is not as --refresh writes it: written by hand?")
+            continue
+        readings.append(reading)
+        rows += mine
+    return "\n\n".join(parts) + "\n\n" + render_records(readings, rows), found
+
+
+def split(text: str) -> tuple[str, dict[str, str], dict[str, str]]:
+    """A register's text as its files: the head's text, each step's file by its id and each case's
+    file by its case. A comment right above a table goes with that table, one among a step's keys
+    with the step, and one that stands alone (a blank line after it) in the head. ValueError where a
+    step states no id."""
+    above, records = split_text(text)
+    head: list[str] = []
+    steps: dict[str, str] = {}
+    current: list[str] = head
+    step: list[str] | None = None
+    step_id: str | None = None
+    pending: list[str] = []
+
+    def close() -> None:
+        if step is not None:
+            if step_id is None:
+                raise ValueError(f"a step states no id: {' '.join(step)[:80]}")
+            steps[step_id] = "\n".join(step).strip("\n") + "\n"
+
+    for line in above.splitlines():
+        match = HEADER.match(line)
+        if match:
+            close()
+            if match.group(1) == "step":
+                step, step_id = list(pending), None
+                current = step
+            else:
+                step, step_id = None, None
+                head.extend(pending + [line])
+                current = head
+            pending = []
+        elif line.startswith("#"):
+            pending.append(line)
+        elif not line.strip():
+            head.extend(pending)
+            pending = []
+            current.append(line)
+        elif step is not None and step_id is None and re.match(r"id\s*=", line):
+            current.extend(pending)
+            pending = []
+            step_id = read_decl_toml(line)["id"]
+        else:
+            current.extend(pending)
+            pending = []
+            current.append(line)
+    close()
+    head.extend(pending)
+    readings = read_records(records, "reading") if MARK in records else []
+    rows = read_records(records, "row") if MARK in records else []
+    stray = sorted({row["case"] for row in rows} - {reading["case"] for reading in readings})
+    if stray:
+        raise ValueError(f"rows of a case with no reading: {', '.join(stray)}")
+    cases = {r["case"]: render_reading(r, [row for row in rows if row["case"] == r["case"]]) for r in readings}
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(head)).strip("\n") + "\n", steps, cases
+
+
+def write_files(root: pathlib.Path, directory: pathlib.Path, files: dict[str, str]) -> None:
+    """The files of 'directory' under 'root' made exactly 'files' (name without .toml to text)."""
+    place = root / directory
+    place.mkdir(parents=True, exist_ok=True)
+    for old in place.glob("*.toml"):
+        if old.stem not in files:
+            old.unlink()
+    for name, text in files.items():
+        with open(place / f"{name}.toml", "w", encoding="utf-8", newline="\n") as out:
+            out.write(text)
+
+
+def write_register(root: pathlib.Path, text: str) -> None:
+    """The register's text written as its files under 'root': the head, the steps and the readings."""
+    head, steps, cases = split(text)
+    (root / REGISTER).parent.mkdir(parents=True, exist_ok=True)
+    with open(root / REGISTER, "w", encoding="utf-8", newline="\n") as out:
+        out.write(head)
+    write_files(root, STEPS, steps)
+    write_files(root, READINGS, cases)
+
+
+def check_tree(root: pathlib.Path, git: Git, reports: dict[str, dict] | None = None,
+               branches_held: bool = False) -> tuple[list[str], list[str]]:
+    """`check` of the register the checkout at 'root' holds, with what its files' layout breaks."""
+    text, found = compose(disk(root))
+    if text is None:
+        return found, []
+    more, notes = check(text, root, git, reports, branches_held)
+    return found + more, notes
+
+
 LANDED_KEYS = {"step": str, "change": str, "commit": str, "unmeasured": str}
 PENDING_KEYS = LANDED_KEYS
 #: What a record must hold; the other keys are of a step filed late ("Landing" of the module doc).
@@ -376,7 +590,9 @@ def file_landed(root: pathlib.Path) -> list[str]:
     records, found = read_pending(root)
     if not records and not found:
         return []
-    register, problems = parse((root / REGISTER).read_text(encoding="utf-8"))
+    text, problems = compose(disk(root))
+    found += problems
+    register, problems = parse(text) if text is not None else (None, [])
     found += problems
     rows, problems = read_landed(root)
     found += problems
@@ -821,12 +1037,12 @@ def unfiled(root: pathlib.Path, span: str) -> list[str] | None:
     git = Git(root)
     base, dots, head = span.partition("..")
     held = git.changes(span) if base and dots and head else None
-    text = git.text_at(head, REGISTER) if held is not None else None
-    if text is None:
+    if held is None or git.text_at(head, REGISTER) is None:
         return None
-    register, found = parse(text)
-    if register is None:
-        return found
+    text, found = compose(at_commit(git, head))
+    register, problems = parse(text) if text is not None else (None, [])
+    if register is None or found:
+        return found + problems
     landed = git.text_at(head, LANDED) or ""
     records = [git.text_at(head, path) for path in git.files_at(head, PENDING) if path.suffix == ".toml"]
     try:
@@ -861,7 +1077,8 @@ def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str
     out = [
         "# Size work: the register's view",
         "",
-        f"Written from `{REGISTER.as_posix()}` on every landing by the landing's derive",
+        f"Written from `{REGISTER.as_posix()}`, the steps under `{STEPS.as_posix()}` and the readings under",
+        f"`{READINGS.as_posix()}` on every landing by the landing's derive",
         "(`size_register_gate.py --write-view`, the action `size-view` of bx.toml): edit the register,",
         "never this file, and do not commit it. The rows are the explain reports' bytes of each family of",
         "work in each area of",
@@ -933,7 +1150,9 @@ def write_view(root: pathlib.Path) -> list[str]:
     """Write the view of the register under 'root', as the landing's derive does (`--write-view`):
     what the register's shape refuses, and nothing written then; else nothing. The view is a
     function of the register and the landed rows alone, whatever the file held before."""
-    register, found = parse((root / REGISTER).read_text(encoding="utf-8"))
+    text, found = compose(disk(root))
+    register, problems = parse(text) if text is not None else (None, [])
+    found += problems
     rows, problems = read_landed(root)
     found += problems
     if register is None or found:
@@ -1087,8 +1306,67 @@ def selftest() -> int:
             expect(name, any(needle in f for f in found_now), found_now)
 
         def tree_found(at: pathlib.Path) -> list[str]:
-            found_at, _ = check((at / REGISTER).read_text(encoding="utf-8"), at, git)
+            found_at, _ = check_tree(at, git)
             return found_at
+
+        def unwritten(at: pathlib.Path) -> None:
+            (at / REGISTER).unlink()
+            for directory in (STEPS, READINGS):
+                for path in (at / directory).glob("*.toml"):
+                    path.unlink()
+
+        # The register as files: the text composes again from them, and every reader reads it.
+        write_register(root, text)
+        composed, layout = compose(disk(root))
+        expect("the register written as files composes the text it was written from",
+               layout == [] and composed is not None and parse(composed)[0] is not None
+               and parse(composed)[0].tables == register.tables, layout)
+        expect("each step is a file named by its id that states no id, the head holds none",
+               sorted(p.name for p in (root / STEPS).iterdir()) == ["S1.toml"]
+               and "id =" not in (root / STEPS / "S1.toml").read_text(encoding="utf-8")
+               and "[[step]]" not in (root / REGISTER).read_text(encoding="utf-8")
+               and MARK not in (root / REGISTER).read_text(encoding="utf-8"),
+               sorted(p.name for p in (root / STEPS).iterdir()))
+        expect("each case's reading is a file as --refresh writes it",
+               sorted(p.name for p in (root / READINGS).iterdir()) == ["peer.toml"]
+               and (root / READINGS / "peer.toml").read_text(encoding="utf-8").startswith(
+                   READING_HEAD.format(case="peer")), sorted(p.name for p in (root / READINGS).iterdir()))
+        expect("a register written as files passes --check", tree_found(root) == [], tree_found(root))
+        commented = text.replace('[[step]]\nid = "S1"', '# why the step\n[[step]]\nid = "S1"\n# among its keys', 1)
+        head_now, steps_now, _ = split(commented)
+        expect("a comment above a step and among its keys goes with the step",
+               steps_now["S1"].startswith("# why the step\n") and "# among its keys" in steps_now["S1"]
+               and "why the step" not in head_now, steps_now)
+        step_file = root / STEPS / "S1.toml"
+        held_step = step_file.read_text(encoding="utf-8")
+
+        def layout_refused(name: str, needle: str) -> None:
+            _, said = compose(disk(root))
+            expect(name, any(needle in f for f in said) and any(needle in f for f in tree_found(root)), said)
+
+        step_file.write_text('id = "S1"\n' + held_step, encoding="utf-8")
+        layout_refused("a step's file that states an id is refused", "states an `id`")
+        step_file.write_text(held_step + '\n[[row]]\narea = "a"\n', encoding="utf-8")
+        layout_refused("a step's file that holds a table is refused", "holds the table row")
+        step_file.write_text(held_step, encoding="utf-8")
+        (root / STEPS / "S2.txt").write_text(held_step, encoding="utf-8")
+        layout_refused("a step's file not named <id>.toml is refused", "a step's file is <id>.toml")
+        (root / STEPS / "S2.txt").unlink()
+        held_head = (root / REGISTER).read_text(encoding="utf-8")
+        (root / REGISTER).write_text(held_head + '\n[[step]]\nid = "S2"\ntitle = "x"\n', encoding="utf-8")
+        layout_refused("a step in the head is refused", "a step stands here")
+        (root / REGISTER).write_text(held_head + "\n" + MARK + "\n", encoding="utf-8")
+        layout_refused("the mark in the head is refused", "holds the mark")
+        (root / REGISTER).write_text(held_head, encoding="utf-8")
+        reading_file = root / READINGS / "peer.toml"
+        held_reading = reading_file.read_text(encoding="utf-8")
+        reading_file.write_text(held_reading + "\n", encoding="utf-8")
+        layout_refused("a reading's file not as --refresh writes it is refused", "not as --refresh writes it")
+        reading_file.write_text(held_reading, encoding="utf-8")
+        (root / REGISTER).unlink()
+        expect("a tree with no head is refused", compose(disk(root)) == (None, [f"{REGISTER.as_posix()} is not there"]))
+        (root / REGISTER).write_text(held_head, encoding="utf-8")
+        unwritten(root)
 
         # (a) a losing row with no step to land.
         refused("a losing row no step reaches is refused",
@@ -1293,13 +1571,13 @@ def selftest() -> int:
         pending_file(late_text.replace('commit = "aaa111"\n', ''))
         judged("a record that says why nothing was measured and names no commit is refused", text,
                over(main={}), "names no `commit`")
-        (root / REGISTER).write_text(text, encoding="utf-8")
+        write_register(root, text)
         pending_file(late_text)
         expect("the filing writes a late record's commit and reason into its row",
                file_landed(root) == [] and not record.exists() and read_landed(root) == ([late], []),
                read_landed(root))
         (root / LANDED).unlink()
-        (root / REGISTER).unlink()
+        unwritten(root)
         pending_file(f'step = "S9"\nchange = "{change}"\n')
         refused("a record of no step is refused", text, "is no step of the register")
         pending_file(f'step = "S1"\nchange = "{change}"\nwhen = "now"\n')
@@ -1310,7 +1588,7 @@ def selftest() -> int:
         landed_file([{"step": "S1", "change": change}])
         refused("a record of a step landed already is refused", filed, "is landed already")
         # The filing: each record a row, the record deleted; nothing written where it refuses.
-        (root / REGISTER).write_text(text, encoding="utf-8")
+        write_register(root, text)
         expect("the filing refuses a record of a step landed already and writes nothing",
                any("is landed already" in f for f in file_landed(root)) and record.is_file()
                and read_landed(root)[0] == [{"step": "S1", "change": change}])
@@ -1322,7 +1600,7 @@ def selftest() -> int:
         expect("a filing with no record writes nothing",
                file_landed(root) == [] and (root / LANDED).read_text(encoding="utf-8") == before_now)
         (root / LANDED).unlink()
-        (root / REGISTER).unlink()
+        unwritten(root)
         # (d) the rows are the report's and written by --refresh.
         refused("rows another report gives are refused", text, "are not its explain report's",
                 {"peer": fixture_report(401)})
@@ -1365,7 +1643,7 @@ def selftest() -> int:
                            'families = ["declare"]\ncases = ["peer"]\nowner = "other"\n\n[[document]]', 1)
         row_a = ("estimate = [100, 300]", "estimate = [150, 300]")
         row_b = ('owner = "other"', 'owner = "lane-b"')
-        (lanes / REGISTER).write_text(two, encoding="utf-8")
+        write_register(lanes, two)
         write_view(lanes)
         git_in("init", "-q", "-b", "main")
         git_in("add", "-A")
@@ -1373,7 +1651,7 @@ def selftest() -> int:
 
         def lane(name: str, row: tuple[str, str], with_view: bool) -> list[str]:
             git_in("switch", "-q", "-c", name, "main")
-            (lanes / REGISTER).write_text(two.replace(*row), encoding="utf-8")
+            write_register(lanes, two.replace(*row))
             if with_view:
                 write_view(lanes)
             git_in("commit", "-q", "-am", name)
@@ -1442,9 +1720,8 @@ def selftest() -> int:
                real.main_changes() == {change: third}, real.main_changes())
         # --unfiled reads the item's commits alone, and the register and records its tip holds.
         (repo / "deploy").mkdir()
-        (repo / REGISTER).write_text(text.replace(
-            'status = "not-started"', f'status = "branch"\nbranch = "side"\nchange = "{other}"'),
-            encoding="utf-8")
+        write_register(repo, text.replace(
+            'status = "not-started"', f'status = "branch"\nbranch = "side"\nchange = "{other}"'))
         run("add", "-A")
         run("commit", "-q", "-m", "the register")
         before_item = run("rev-parse", "HEAD").stdout.strip()
@@ -1476,17 +1753,19 @@ def selftest() -> int:
     expect("the landing derives the view", VIEW_ACTION in derive, derive)
     expect("the view's action runs --write-view and writes the view alone",
            action.get("run") == WRITE_VIEW_RUN and action.get("outputs") == [VIEW.as_posix()], action)
-    expect("the view's action names each file it reads and reads the register",
-           REGISTER.as_posix() in inputs and not any(c in p for p in inputs for c in "*?"), inputs)
+    expect("the view's action reads the register's head, its steps and its readings",
+           REGISTER.as_posix() in inputs and f"{STEPS.as_posix()}/*.toml" in inputs
+           and f"{READINGS.as_posix()}/*.toml" in inputs, inputs)
     with tempfile.TemporaryDirectory() as tmp:
         copy = pathlib.Path(tmp)
-        for path in inputs:
-            if (ROOT / path).is_file():
-                (copy / path).parent.mkdir(parents=True, exist_ok=True)
-                (copy / path).write_bytes((ROOT / path).read_bytes())
+        for pattern in inputs:
+            for path in ROOT.glob(pattern):
+                if path.is_file() and "__pycache__" not in path.relative_to(ROOT).parts:
+                    target = copy / path.relative_to(ROOT)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(path.read_bytes())
         fixture = refresh(FIXTURE_HEAD + "\n" + MARK + "\n", {"peer": fixture_report(400)}, "abc123")
-        (copy / REGISTER).parent.mkdir(parents=True, exist_ok=True)
-        (copy / REGISTER).write_text(fixture, encoding="utf-8")
+        write_register(copy, fixture)
 
         def files() -> dict[str, bytes]:
             held = {}
@@ -1537,9 +1816,7 @@ def selftest() -> int:
                     target.write_bytes(path.read_bytes())
         for path in list((copy / PENDING).glob("*.toml")) if (copy / PENDING).is_dir() else []:
             path.unlink()
-        (copy / REGISTER).parent.mkdir(parents=True, exist_ok=True)
-        (copy / REGISTER).write_text(refresh(FIXTURE_HEAD + "\n" + MARK + "\n", {"peer": fixture_report(400)},
-                                             "abc123"), encoding="utf-8")
+        write_register(copy, refresh(FIXTURE_HEAD + "\n" + MARK + "\n", {"peer": fixture_report(400)}, "abc123"))
         (copy / LANDED).unlink(missing_ok=True)
         (copy / PENDING).mkdir(parents=True, exist_ok=True)
         (copy / PENDING / "s1.toml").write_text(f'step = "S1"\nchange = "{"I" + "1" * 40}"\n', encoding="utf-8")
@@ -1585,7 +1862,9 @@ def main(argv: list[str]) -> int:
             print(f"  size-register FAIL: {finding}", file=sys.stderr)
         return 1 if found else 0
     if argv == ["--render"]:
-        register, found = parse((ROOT / REGISTER).read_text(encoding="utf-8"))
+        text, found = compose(disk(ROOT))
+        register, problems = parse(text) if text is not None and not found else (None, [])
+        found += problems
         rows, problems = read_landed(ROOT)
         if register is None or problems:
             print("\n".join(found + problems), file=sys.stderr)
@@ -1597,7 +1876,13 @@ def main(argv: list[str]) -> int:
         if not reports:
             print(f"  size-register: no explain report in {argv[1]}", file=sys.stderr)
             return 1
-        sys.stdout.write(refresh((ROOT / REGISTER).read_text(encoding="utf-8"), reports, argv[3]))
+        text, found = compose(disk(ROOT))
+        if text is None or found:
+            print("\n".join(found), file=sys.stderr)
+            return 1
+        _head, _steps, cases = split(refresh(text, reports, argv[3]))
+        write_files(ROOT, READINGS, cases)
+        print(f"  size-register: wrote the readings of {', '.join(sorted(reports))} under {READINGS.as_posix()}")
         return 0
     if len(argv) == 2 and argv[0] == "--unfiled":
         found = unfiled(ROOT, argv[1])
@@ -1611,13 +1896,13 @@ def main(argv: list[str]) -> int:
     rest = argv[2:] if held else argv[1:]
     if argv[:1] == ["--check"] and (rest == [] or (len(rest) == 2 and rest[0] == "--explain")):
         reports = load_reports(pathlib.Path(rest[1])) if rest else None
-        found, notes = check((ROOT / REGISTER).read_text(encoding="utf-8"), ROOT, Git(ROOT), reports,
-                             branches_held=held)
+        found, notes = check_tree(ROOT, Git(ROOT), reports, branches_held=held)
         for note in notes:
             print(f"  size-register: not asked: {note}")
         for finding in found:
             print(f"  size-register FAIL: {finding}", file=sys.stderr)
-        print(f"  size-register: {'FAIL' if found else 'ok'} ({REGISTER.as_posix()})")
+        print(f"  size-register: {'FAIL' if found else 'ok'} ({REGISTER.as_posix()}, {STEPS.as_posix()}, "
+              f"{READINGS.as_posix()})")
         return 1 if found else 0
     print(__doc__.split("## What is where")[0], file=sys.stderr)
     return 2

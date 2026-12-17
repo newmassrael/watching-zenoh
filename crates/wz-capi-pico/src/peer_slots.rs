@@ -6,7 +6,7 @@
 //! `zext.h`: a set of links naming that slot reaches that node's face alone, so an entity, a get
 //! or a put is limited to chosen peers by the `links` member each declaring door already takes.
 //!
-//! The rows stay the program's, as `zext_config_set_entity_links` keeps its rows: the config keeps
+//! The rows stay the program's, as `zext_config_set_link_sets` keeps its sets: the config keeps
 //! the pointer and the count, and every session opened from it hands them to its engine at its
 //! open, which reads them as each face comes up, so a table of any size costs no copy, no heap and
 //! no limit. Each row is judged when the door is handed it, and the open judges the table against

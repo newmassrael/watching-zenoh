@@ -236,6 +236,8 @@ impl From<crate::send_wire_error::SendWireError> for SendDeclareError {
             // Answered of a request or a liveliness get's Interest alone, never of a declaration:
             // a link's gate that refuses one consumes it as sent.
             W::EgressRefused => Self::TransportUnavailable,
+            // Answered of a liveliness get alone.
+            W::NotCarried => Self::TransportUnavailable,
         }
     }
 }

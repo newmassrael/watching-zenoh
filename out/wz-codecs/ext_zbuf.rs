@@ -329,6 +329,14 @@ impl<S: ExtZbufStorage> ExtZbufIn<S> {
         Self::read_inline(cursor)
     }
 
+    /// [`Self::read_into`], under the name every view reads into its place
+    /// with a chain hook (docs/adr/0227): `ExtZbuf` is its own view
+    /// and holds no chain, so `_hook` is shown nothing and may be any hook.
+    #[inline(always)]
+    pub fn read_into_with<'f, H>(cursor: &mut SceReader<'f>, _out: &mut Self, _hook: &mut H) where S: ExtZbufFrom<'f> {
+        Self::read_into(cursor, _out);
+    }
+
 
     /// Encode `self` into the caller-owned sink. Every value has a frame
     /// (docs/adr/0065), so the only error is the sink's own:
@@ -458,6 +466,20 @@ impl<'a> ExtZbufParts<'a> {
     }
 }
 
+#[allow(dead_code)]
+impl<'a> ExtZbufParts<'a> {
+    /// The least value of `ExtZbuf`'s parts: every number zero, every
+    /// element a gate decides absent, every list, byte string and text
+    /// empty, each body its own least value and the arm of the variant
+    /// whose body has one (docs/adr/0180, amendment of 2026-12-13). A
+    /// constant, which a writer fills a place no read reads with, as a
+    /// slot of a list it stages: the build decided each fact a
+    /// constructor of it would check.
+    pub const VACANT: Self = Self {
+        value: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 4294967295>>::empty(),
+    };
+}
+
 impl<S: ExtZbufWrite> ::sce_forge_runtime::__private::Form for ExtZbufOwned<S> {}
 
 impl<S: ExtZbufWrite> ExtZbufForm for ExtZbufOwned<S> {
@@ -503,6 +525,7 @@ impl ExtZbufWire {
 
     /// The wire of `src`, the one form every form of this codec is read
     /// into: one writer for each sink, however many forms are written.
+    #[inline(never)]
     fn write_parts<K: SceSink>(src: &ExtZbufParts<'_>, w: &mut K) -> Result<(), K::Error> {
         let _n_d_value_len_0: usize = src.value().len();
         let _d_value_len: u64 = ::sce_forge_runtime::codec::widen_usize(_n_d_value_len_0);

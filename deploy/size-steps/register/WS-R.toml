@@ -1,0 +1,8 @@
+title = "one relation of the session's rows, the kind a column of static facts"
+design = "docs/size/win-design/win-sessions.md"
+section = "5"
+status = "not-started"
+families = ["declare", "query", "matching", "publish-tx"]
+cases = ["*"]
+owner = "unowned"
+after = ["WS-F"]

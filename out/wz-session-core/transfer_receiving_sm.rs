@@ -39,10 +39,12 @@
 // `use sce_rust_runtime::{Engine, StatePolicy};`; fixtures with no
 // `<send delay=...>` and no engine-borrowing actions never reference
 // `Duration`/`Engine`, leaving the imports unused.
-// Method parameters such as `_engine: &mut ::sce_rust_runtime::EngineState<Self>` and per-state
-// fields (`pending_event_invokeid`, `script_engine_initialized`, ...) are
-// emitted on every fixture for the StatePolicy trait shape but read only
-// by fixtures that actually exercise the corresponding W3C feature.
+// Per-state fields (`pending_event_invokeid`, `script_engine_initialized`,
+// ...) and the helper methods that read them are emitted on every fixture
+// for the StatePolicy trait shape but read only by fixtures that actually
+// exercise the corresponding W3C feature. A parameter a body does not read
+// is named `_name` where the body is written (`named_if_read`), so no
+// allow covers unused variables.
 // Bindings emitted `mut` for the documents that write them: `json_parts` in
 // `<donedata>` evaluation is pushed only by a param that evaluates (test298
 // pushes nothing), and a send's `err_meta` gets a `send_id` only when the
@@ -522,7 +524,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
         };
         // SAFETY: every field was written above, and the check beside the writes
         // makes that a property of the source.
-        unsafe { sce_slot.assume_init_mut() }
+unsafe { sce_slot.assume_init_mut() }
     }
 
     /// docs/adr/0038: the compile-time refusal of a host that only simulates the
@@ -671,8 +673,12 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
     // transition guard reads a typed `_event.data.<field>` (NL→IR C1 Path A).
     type Payload = ();
     // docs/adr/0124: the data of the event being processed, as every guard,
-    // `<sce:arg>` and transition content reads it, queued or lent alike.
-    type EventData<'e> = ();
+    // `<sce:arg>` and transition content reads it, queued or lent alike. The
+    // trait's bound is stated again, which a policy that borrows what its
+    // opener lends needs (docs/adr/0206, D3). Every function handed the data
+    // names the type itself, `()`: the projection
+    // holds only where the policy outlives the data, which no hook states.
+    type EventData<'e> = () where Self: 'e;
     // SCE Protocol-Synthesis RFC §synth-5-J-2: under no_std the std-backed `StdHal`
     // (`std::time::Instant` / `OnceLock`) does not implement `Hal`. The
     // generated machine defaults to `NoOpHal` so the no_std surface compiles
@@ -999,7 +1005,7 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
     // W3C SCXML 3.7: Execute <onentry> actions for a state
     #[doc = "SCE-MAP: transfer_receiving.scxml:89 :: _machine"]
 // SCE-MAP: transfer_receiving.scxml:89 :: _machine
-    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: (), engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             TransferReceivingState::ID_Deciding => self.sce_on_entry_Deciding(sce_event_data, engine, is_default_entry),
             TransferReceivingState::ID_Failed => self.sce_on_entry_Failed(sce_event_data, engine, is_default_entry),
@@ -1016,15 +1022,14 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
     // history was taken with nothing recorded. The engine asks for it by the
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
-
     // W3C SCXML 3.8: Execute <onexit> actions for a state
     #[doc = "SCE-MAP: transfer_receiving.scxml:89 :: _machine"]
 // SCE-MAP: transfer_receiving.scxml:89 :: _machine
     fn execute_exit_actions(
         &mut self,
-        state: ::sce_rust_runtime::StateId,
-        sce_event_data: Self::EventData<'_>,
-        engine: &mut sce_rust_runtime::EngineState<Self>,
+        _state: ::sce_rust_runtime::StateId,
+        _sce_event_data: (),
+        _engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         // §scxml-D-exitStates orders one state's exit as onexit, then
         // cancelInvoke, then configuration.delete(s), so `In(s)` inside s's
@@ -1044,7 +1049,7 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
-        sce_event_data: Self::EventData<'_>,
+        sce_event_data: (),
         engine: &mut sce_rust_runtime::EngineState<Self>,
     ) {
         match transition.0 {
@@ -1113,7 +1118,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Deciding` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Deciding(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Deciding(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: transfer_receiving.scxml:108 :: Deciding :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -1131,7 +1136,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Failed` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Failed(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Failed(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: transfer_receiving.scxml:236 :: Failed :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -1145,7 +1150,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Held` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Held(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Held(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: transfer_receiving.scxml:162 :: Held :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -1159,7 +1164,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Judging` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Judging(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Judging(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: transfer_receiving.scxml:184 :: Judging :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -1173,7 +1178,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Lingering` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Lingering(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Lingering(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: transfer_receiving.scxml:213 :: Lingering :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -1187,7 +1192,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
 
     // W3C SCXML 3.7: what entering `Receiving` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_on_entry_Receiving(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
+    fn sce_on_entry_Receiving(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
                 // SCE-MAP: transfer_receiving.scxml:129 :: Receiving :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
@@ -1201,10 +1206,12 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
 
 
 
+
+
     // Deciding, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_2(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_2(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:113 :: Deciding :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1219,7 +1226,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Deciding, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_3(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_3(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:116 :: Deciding :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1234,7 +1241,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Deciding, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_4(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:120 :: Deciding :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1249,7 +1256,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Deciding, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_6(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_6(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:124 :: Deciding :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1264,7 +1271,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // EndAsked, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_25(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_25(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:203 :: EndAsked :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1279,7 +1286,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Failed, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_30(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_30(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:240 :: Failed :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1294,7 +1301,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Failed, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_31(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_31(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:243 :: Failed :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1309,7 +1316,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Free, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_0(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_0(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:100 :: Free :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1324,7 +1331,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Held, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_16(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_16(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:166 :: Held :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1339,7 +1346,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Held, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_17(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_17(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:169 :: Held :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1354,7 +1361,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Held, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_18(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_18(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:172 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1369,7 +1376,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Judging, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_20(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_20(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:188 :: Judging :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1384,7 +1391,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Judging, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_21(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_21(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:191 :: Judging :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1399,7 +1406,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Lingering, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_26(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_26(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:217 :: Lingering :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1414,7 +1421,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Lingering, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_27(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_27(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:220 :: Lingering :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1429,7 +1436,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Receiving, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_7(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_7(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:134 :: Receiving :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1444,7 +1451,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Receiving, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_11(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_11(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:141 :: Receiving :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1459,7 +1466,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Receiving, transition 5: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_12(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_12(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:145 :: Receiving :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1474,7 +1481,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Receiving, transition 6: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_13(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_13(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:148 :: Receiving :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1489,7 +1496,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Receiving, transition 7: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_14(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_14(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:151 :: Receiving :: _transition_7
                 // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1504,7 +1511,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Receiving, transition 8: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_15(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_15(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:154 :: Receiving :: _transition_8
                 // W3C SCXML 3.13: Transition 8 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1519,7 +1526,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // Returned, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_29(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+    fn sce_transition_content_29(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
                 // SCE-MAP: transfer_receiving.scxml:226 :: Returned :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
@@ -1530,6 +1537,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
 
                 }
     }
+
 
 }
 
@@ -1894,7 +1902,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
     /// refuses is answered as the engine answers it, and every guard that
     /// reads `_event.data` reads it in place.
     #[inline(never)]
-    pub fn process_event_with(&mut self, event: TransferReceivingEvent, event_data: <TransferReceivingPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>) {
+    pub fn process_event_with(&mut self, event: TransferReceivingEvent, event_data: ()) {
         self.sce_deliver(event, ::core::option::Option::Some(event_data));
     }
 
@@ -1904,7 +1912,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
     /// `error.execution` taken in its place is selected for, and counted as
     /// unhandled where nothing takes it, or, with none to take, the delivery
     /// is counted as discarded, as the engine counts them.
-    fn sce_deliver(&mut self, event: TransferReceivingEvent, lent: ::core::option::Option<<TransferReceivingPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>>) {
+    fn sce_deliver(&mut self, event: TransferReceivingEvent, lent: ::core::option::Option<()>) {
         if !self.run.is_running() {
             self.run.refuse(event);
             return;
@@ -1928,7 +1936,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
     /// counted as `untaken` says, the constant its caller states. The null
     /// event a host delivers selects the eventless transitions, as the engine
     /// selects for it.
-    fn sce_select(&mut self, event: TransferReceivingEvent, sce_event_data: <TransferReceivingPolicy<A> as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
+    fn sce_select(&mut self, event: TransferReceivingEvent, _sce_event_data: (), untaken: ::sce_rust_runtime::compiled::Untaken) {
         match self.run.get_current_state() {
             TransferReceivingState::Free => match event {
                 TransferReceivingEvent::OfferAsked => {

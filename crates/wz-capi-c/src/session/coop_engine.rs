@@ -5544,10 +5544,17 @@ mod tests {
     }
 
     /// A key declared on the client is published by its id and reaches the peer's subscriber,
-    /// and its undeclaration answers as zenoh-c's: `Z_OK` on the session that declared it and on
-    /// a key that holds no declaration, `Z_EGENERIC` on another session, `Z_ENULL` with no key or
-    /// no session, the moved key gravestoned on every path. Turned red by a declaration that binds
-    /// no id, an alias the peer cannot read, or a hold given back to an engine that never took it.
+    /// and its undeclaration answers as zenoh-c's (`zenoh-c/src/keyexpr.rs` @
+    /// `tracing::debug!("Attempted to undeclare dropped keyexpr");`): `Z_OK` on the session that
+    /// declared it, `Z_EGENERIC` on another session and for a key that holds no declaration
+    /// (`zenoh/src/api/key_expr.rs` @ `Failed to undeclare {}, make sure`), `Z_EINVAL` for a
+    /// dropped key whatever the session, `Z_ENULL` with no key, the moved key gravestoned on every
+    /// path. Once the session is closed its own key answers `Z_EGENERIC`, as zenoh's undeclaration
+    /// asks the closed session for its primitives (`zenoh/src/api/session.rs` @
+    /// `trace!("undedeclare_prefix({expr_id})");`). Turned red by a declaration that binds no id,
+    /// an alias the peer cannot read, a hold given back to an engine that never took it, an
+    /// undeclaration that looks at the session before the key, or one a closed session answers
+    /// `Z_OK`.
     #[cfg(feature = "peer")]
     #[test]
     fn a_declared_key_is_published_by_its_id_and_undeclared_on_its_own_session() {
@@ -5636,7 +5643,13 @@ mod tests {
             assert_eq!(z_keyexpr_from_str(&mut plain, text.as_ptr()), Z_OK);
             assert_eq!(
                 z_undeclare_keyexpr(z_session_loan(&client), moved(&mut plain)),
-                Z_OK
+                crate::result::Z_EGENERIC,
+                "a key no declaration made"
+            );
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&client), moved(&mut declared)),
+                crate::result::Z_EINVAL,
+                "a dropped key"
             );
             assert_eq!(
                 z_undeclare_keyexpr(z_session_loan(&client), std::ptr::null_mut()),
@@ -5654,6 +5667,11 @@ mod tests {
                 Z_ENULL
             );
             assert!(!z_internal_keyexpr_check(&refused), "a gravestone");
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&missing), moved(&mut refused)),
+                crate::result::Z_EINVAL,
+                "a dropped key, through no session: the key is read first"
+            );
 
             assert_eq!(
                 crate::sub::z_undeclare_subscriber(
@@ -5662,6 +5680,29 @@ mod tests {
                 ),
                 Z_OK
             );
+
+            let mut kept: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&client),
+                    &mut kept,
+                    z_view_keyexpr_loan(&view)
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                crate::session::z_close(
+                    crate::session::z_session_loan_mut(&mut client),
+                    std::ptr::null_mut()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&client), moved(&mut kept)),
+                crate::result::Z_EGENERIC,
+                "the session's own key once the session is closed"
+            );
+            assert!(!z_internal_keyexpr_check(&kept), "a gravestone");
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
@@ -8422,7 +8463,7 @@ mod tests {
     }
 
     /// The switch doors' statements on this engine, on sessions whose document turns their
-    /// policies on: a put limited to the client's dialled link (slot 0) reaches the peer and one
+    /// policies on: a put limited to the client's one connect row reaches the peer and one
     /// limited to a slot the client has no link at reaches nobody; a put stating a retry, and one
     /// stating the all-or-none form, are each sent once where the form of the build carries them
     /// out (`wz_capi_coop::CARRIES_ADMISSION_RETRY`, `wz_capi_coop::CARRIES_ATOMIC_TX`, asserted
@@ -8499,8 +8540,13 @@ mod tests {
             let mut stated: wz_capi_c_publish_ext_t = std::mem::zeroed();
             wz_capi_c_publish_ext_default(&mut stated);
 
+            let connect_row = |row| {
+                1u64 << wz_session_core::link_restriction::LinkSlot::dial(row)
+                    .expect("a connect row of the build")
+                    .get()
+            };
             let dialled = wz_capi_c_publish_ext_t {
-                link_mask: 0b1,
+                link_mask: connect_row(0),
                 ..stated
             };
             assert!(
@@ -8508,8 +8554,9 @@ mod tests {
                 "a put limited to the dialled link reached the peer"
             );
             let settle = || std::thread::sleep(std::time::Duration::from_millis(200));
+            // The client lists one endpoint: its second connect row is no link of it.
             let no_link = wz_capi_c_publish_ext_t {
-                link_mask: 0b10,
+                link_mask: connect_row(1),
                 ..stated
             };
             let atomic = wz_capi_c_publish_ext_t {
@@ -8711,7 +8758,11 @@ mod tests {
         // admitted.
         let policies =
             r#"{ policies: { "entity-link-restriction": "on", "targeted-query": "on" } }"#;
-        let one_link = LinkRestriction::only([1]).expect("one slot");
+        let one_link =
+            LinkRestriction::only([wz_session_core::link_restriction::LinkSlot::listener(0)
+                .expect("a listen row of the build")
+                .get()])
+            .expect("one slot");
         let links = PublishStatement {
             links: one_link,
             ..PublishStatement::default()

@@ -1,0 +1,8 @@
+title = "the receive and delivery in zenoh-pico's shape"
+design = "docs/size/readings/whole-image-2026-12-02.md"
+section = "6"
+status = "folded"
+into = ["D1-left", "D1.5c"]
+families = ["read-turn", "inbound"]
+cases = ["*"]
+owner = "size"

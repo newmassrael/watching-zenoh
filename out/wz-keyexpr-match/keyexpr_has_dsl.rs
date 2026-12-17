@@ -24,15 +24,15 @@ pub fn keyexpr_has_dsl(k: &[u8], s: u32, e: u32) -> bool {
     }
     let mut i: u32 = s;
     while i < e {
-        if sce_forge_runtime::algorithm::proven::at(&k, i) == 36 {
-            let i1: u32 = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
+        if sce_forge_runtime::algorithm::proven::at(&k, i as i128) == 36 {
+            let i1: u32 = sce_forge_runtime::algorithm::proven::u32::add(i, 1);
             if i1 < e {
-                if sce_forge_runtime::algorithm::proven::at(&k, i1) == 42 {
+                if sce_forge_runtime::algorithm::proven::at(&k, i1 as i128) == 42 {
                     return true;
                 }
             }
         }
-        i = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
+        i = sce_forge_runtime::algorithm::proven::u32::add(i, 1);
     }
     return false;
 }

@@ -1197,9 +1197,6 @@ fn zenoh_group_profile(
         batch_size: batch_size.min(ZENOH_MULTICAST_BATCH),
         is_qos: node.multicast_qos,
         compression: node.multicast_compression,
-        // A document of zenoh's configuration is read for the zenoh presets, whose group follows
-        // zenoh's rule.
-        join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
     }
 }
 
@@ -1386,6 +1383,8 @@ fn tls_of<E: EngineBuild>(
         // is one it leaves unread (`engine_key_state`), and its links are told nothing.
         close_link_on_expiration: E::CARRIES.link_expiry
             && node.tls_close_link_on_expiration.unwrap_or(false),
+        // A pre-shared key is an endpoint's own, which no key of the document states.
+        psk: Default::default(),
     };
     Ok((tls, unread))
 }

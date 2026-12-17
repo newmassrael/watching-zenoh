@@ -139,7 +139,7 @@
 #[path = "src/dep_statements.rs"]
 mod dep_statements;
 
-use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, STATEMENTS};
+use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, STATEMENTS, WALK_REPEATS};
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -278,10 +278,10 @@ fn main() {
         LinkSupply::OnUse => {}
         LinkSupply::Pipeline => println!("cargo:rustc-cfg=wz_link_pipeline"),
     }
-    // Where the faces' sets lie: lent their rows from spans of the session's arena, and what each
-    // peer writes from the session's pools, wherever the faces come and go (the region's head holds
-    // their sets' headers, the arena their rows); a region of the dial role's face alone keeps its
-    // one set's row in the region.
+    // Where the faces' places lie: lent as one run of the session's arena wherever the faces come
+    // and go, each set holding no row of its own beside its place and what each peer writes lying
+    // in the session's pools; a region of the dial role's face alone keeps its one place in the
+    // region.
     let takes_faces = set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP");
     if matches!(policy, TablePolicy::Region) && takes_faces {
         println!("cargo:rustc-cfg=wz_face_spans");
@@ -367,8 +367,12 @@ fn main() {
     // The Pushes of one publisher on one link are handed as a run, known by their bytes
     // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a read task beside
     // the program's calls steps a host's faces with the session's lock let go of. How a send holds
-    // its face (`face_places`, `send_lock`) is nothing to a run.
-    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && (face_places || send_lock) {
+    // its face (`face_places`, `send_lock`) is nothing to a run. Only where the session core's
+    // walk hands the records it knows by their bytes (`DEP_WZ_SESSION_CORE_WALK_REPEATS`): one that
+    // counts each record on its way hands none, and a run would never be kept.
+    println!("cargo:rerun-if-env-changed={WALK_REPEATS}");
+    let walk_repeats = std::env::var(WALK_REPEATS).is_ok_and(|hands| hands == "1");
+    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && (face_places || send_lock) && walk_repeats {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the take of its plan prepared it, with nothing of the session taken but

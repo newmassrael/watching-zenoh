@@ -1,0 +1,6 @@
+title = "Init and Open laid out over the one layout"
+design = "docs/design/d7-one-body-helpers.md"
+status = "withdrawn"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "d7"

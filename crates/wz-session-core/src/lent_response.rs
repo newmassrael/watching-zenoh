@@ -1117,12 +1117,17 @@ mod tests {
     /// the id 0 follows the request id and nothing of the query's key does; the lent and the owned
     /// paths write the same bytes, and what it saves is the key's length and its text. A Reply
     /// keeps its key under either value, and one with no key is still refused. Turned red by
-    /// `ReplyParts::with_err_key` leaving the key, a writer that refuses an Err with none, or a
+    /// `ReplyParts::with_err_form` leaving the key, a writer that refuses an Err with none, or a
     /// key written as an empty text.
     #[cfg(feature = "query-reply-err")]
     #[test]
     fn an_err_under_the_empty_key_names_no_key() {
-        use crate::policy::ReplyErrKey;
+        use crate::policy::ErrForm;
+        use crate::policy::{ReplyErrKey, ReplyErrQos};
+        let form = |key| ErrForm {
+            key,
+            qos: ReplyErrQos::Query,
+        };
         let key = "demo/err";
         let parts = ReplyParts {
             rid: 300,
@@ -1136,10 +1141,10 @@ mod tests {
                 payload: b"boom",
             },
         };
-        let keyed = parts.with_err_key(ReplyErrKey::QueryKey);
+        let keyed = parts.with_err_form(form(ReplyErrKey::QueryKey));
         assert_eq!(keyed.keyexpr, key);
         assert!(!keyed.is_keyless_err());
-        let keyless = parts.with_err_key(ReplyErrKey::Empty);
+        let keyless = parts.with_err_form(form(ReplyErrKey::Empty));
         assert!(keyless.is_keyless_err());
         let with_key = lent_bytes(keyed);
         let without = lent_bytes(keyless);
@@ -1178,7 +1183,7 @@ mod tests {
             },
             ..parts
         };
-        assert_eq!(reply.with_err_key(ReplyErrKey::Empty).keyexpr, key);
+        assert_eq!(reply.with_err_form(form(ReplyErrKey::Empty)).keyexpr, key);
         assert!(
             ResponseWriter::new(ReplyParts {
                 keyexpr: "",

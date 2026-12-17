@@ -554,13 +554,13 @@ pub struct PlaceMessage {
 
 #[cfg(wz_data_send)]
 impl PlaceMessage {
-    /// What the place reads of `outbound`.
-    pub fn of(outbound: &Outbound) -> Self {
+    /// What the place reads of `outbound`, sent through `queue`.
+    pub fn of(outbound: &Outbound, queue: &crate::session_init_params::TxQueueConf) -> Self {
         Self {
             priority: outbound.conduit.priority,
             reliable: outbound.conduit.reliable,
             express: outbound.express(),
-            droppable: outbound.droppable(),
+            droppable: outbound.droppable(queue),
             #[cfg(feature = "link-loss-detail")]
             control: outbound.conduit.priority == Priority::Control,
         }
@@ -905,8 +905,9 @@ impl crate::tx_buf::TxBuf for MessageDigest {
 trait PlaceIo {
     /// The lender's `BatchLend::offer`.
     fn offer_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
-    /// The lender's `BatchLend::offer_parked`.
-    #[cfg(any(wz_link_parks, test))]
+    /// The lender's `BatchLend::offer_parked`, which only a window's push asks
+    /// (`PlaceState::park_batch`).
+    #[cfg(all(wz_data_send, any(wz_link_parks, test)))]
     fn offer_parked_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
     /// The lender's `BatchLend::release`.
     fn release(&mut self);
@@ -1023,7 +1024,7 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
         self.lend.offer(self.wire, len, priority, reliable)
     }
 
-    #[cfg(any(wz_link_parks, test))]
+    #[cfg(all(wz_data_send, any(wz_link_parks, test)))]
     fn offer_parked_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer {
         self.lend.offer_parked(self.wire, len, priority, reliable)
     }

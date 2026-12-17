@@ -116,7 +116,7 @@ tests live in the same crate:
 | Scope | Files | What it holds |
 |---|---|---|
 | `session-core-sequence` | `sn.rs`, `wrapping_ticks.rs`, `stream_window.rs` | the sequence-number ring, a tick span over a wrapping counter, stream framing |
-| `session-core-establishment` | `accept_state.rs`, `handshake_stray.rs`, `link_admission.rs` | what an acceptor's cookie carries, a handshake's stray message, which of two links stays |
+| `session-core-establishment` | `accept_state.rs`, `link_step.rs`, `link_admission.rs` | what an acceptor's cookie carries, what a link takes where it stands, which of two links stays |
 | `session-core-liveness` | `lease.rs`, `retry_period.rs`, `admission_retry.rs` | the lease deadline, the redial period, a publish offered again |
 | `codecs-hand-written` | `vle.rs`, `whatami.rs`, `encoding_ids.rs` of wz-codecs | the part of the codec crate not generated from `sources/codecs` |
 | `capi-pico-doors` | `encoding.rs`, `string_array.rs`, `zid.rs` of wz-capi-pico | door glue whose edge cases a C program relies on |

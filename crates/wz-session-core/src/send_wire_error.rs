@@ -196,6 +196,15 @@ pub enum SendWireError {
     /// downstream crates surface a non-exhaustive-match warning rather
     /// than silently rebind a prior variant.
     EgressRefused,
+
+    /// The link carries no such Interest to its peer
+    /// (`SessionLinkActions::carries_interest`), answered of the one Interest whose sender waits
+    /// for an answer to it, a liveliness get's. Nothing was emitted, and the link refused
+    /// nothing: its peer was never one to ask, so the sender neither waits on the link nor fails
+    /// for it. An Interest or a Final no one waits on answers as one that was sent.
+    ///
+    /// Variant ordering: appended at end, as [`Self::EgressRefused`] was.
+    NotCarried,
 }
 
 impl fmt::Display for SendWireError {
@@ -255,6 +264,10 @@ impl fmt::Display for SendWireError {
             Self::EgressRefused => f.write_str(
                 "send_wire: the link's egress gate refused a message its sender waits for an \
                  answer to — no bytes were emitted and no answer will come over the link",
+            ),
+            Self::NotCarried => f.write_str(
+                "send_wire: the link carries no Interest to its peer, which its node stands north \
+                 of — no bytes were emitted and no answer is owed",
             ),
         }
     }

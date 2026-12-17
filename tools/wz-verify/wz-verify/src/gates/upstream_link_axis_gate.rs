@@ -9,7 +9,7 @@
 //! it (`platform_surface_matrix`), until they are ported.
 //!
 //! The port of `scripts/lib/upstream_link_axis_gate.py`, whose docstring (the `-h` description
-//! here too) states the two arms: the agreement arm reads wz's two `!matches!` bodies against
+//! here too) states the two arms: the agreement arm reads the rows of wz's `LinkKind::facts` against
 //! wz's doc table, and the oracle arm reads each upstream link crate's answers at the pinned
 //! checkout ([`upstream_root`]) and skips, or with `--require` fails, when there is none.
 //!
@@ -53,33 +53,51 @@ pub const READS: Reads = Reads {
     outside: &["the location of the tree", "the pinned upstream checkout"],
 };
 
-/// wz's link module, whose two functions and doc table this grades.
+/// wz's link module, whose table of kinds and doc table this grades.
 const WZ_LINK: &str = "crates/wz-session-core/src/link.rs";
 
 /// Where the upstream link crates are, under the checkout.
 const LINKS: &str = "io/zenoh-links";
 
 /// Each wz kind: its row in wz's doc table, the upstream link crate it stands for, and the arms
-/// of that crate's `match` it stands for (none: the crate answers with a constant).
+/// of that crate's `match` it stands for (none: the crate answers with a constant). No crate is
+/// a link of wz's own that upstream has no link of (`dtls`): no upstream answer specifies it, so
+/// the agreement arm alone grades it.
 type Kind = (
     &'static str,
     &'static str,
-    &'static str,
+    Option<&'static str>,
     Option<&'static [&'static str]>,
 );
 
-const KINDS: [Kind; 11] = [
-    ("Tcp", "tcp", "tcp", None),
-    ("Udp", "udp", "udp", Some(&["Connected", "Unconnected"])),
-    ("UdpReliable", "udp-reliable", "udp", Some(&["Reliable"])),
-    ("Tls", "tls", "tls", None),
-    ("Quic", "quic", "quic", None),
-    ("QuicDatagram", "quic-datagram", "quic-datagram", None),
-    ("Serial", "serial", "serial", None),
-    ("Unixpipe", "unixpipe", "unixpipe", None),
-    ("UnixsockStream", "unixsock-stream", "unixsock-stream", None),
-    ("Vsock", "vsock", "vsock", None),
-    ("Ws", "ws", "ws", None),
+const KINDS: [Kind; 12] = [
+    ("Tcp", "tcp", Some("tcp"), None),
+    (
+        "Udp",
+        "udp",
+        Some("udp"),
+        Some(&["Connected", "Unconnected"]),
+    ),
+    (
+        "UdpReliable",
+        "udp-reliable",
+        Some("udp"),
+        Some(&["Reliable"]),
+    ),
+    ("Tls", "tls", Some("tls"), None),
+    ("Quic", "quic", Some("quic"), None),
+    ("QuicDatagram", "quic-datagram", Some("quic-datagram"), None),
+    ("Serial", "serial", Some("serial"), None),
+    ("Unixpipe", "unixpipe", Some("unixpipe"), None),
+    (
+        "UnixsockStream",
+        "unixsock-stream",
+        Some("unixsock-stream"),
+        None,
+    ),
+    ("Vsock", "vsock", Some("vsock"), None),
+    ("Ws", "ws", Some("ws"), None),
+    ("Dtls", "dtls", None, None),
 ];
 
 fn kind(name: &str) -> Option<&'static Kind> {
@@ -89,13 +107,16 @@ fn kind(name: &str) -> Option<&'static Kind> {
 static ENUM: LazyLock<Re> = LazyLock::new(|| Re::new(r"pub enum LinkKind \{(.*?)\n\}", pyre::S));
 static NOT_A_VARIANT: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*(///|//|#\[).*$", pyre::M));
 static VARIANT: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*([A-Z][A-Za-z0-9]*)\s*,", pyre::M));
-static MATCHES: LazyLock<Re> = LazyLock::new(|| {
+static FACTS: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"fn facts\(self\) -> KindFacts \{", pyre::NONE));
+static FACT_ROW: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"pub fn (is_streamed|is_reliable)\(&self\) -> bool \{\s*!matches!\((.*?)\)\s*\}",
+        r"(?:([A-Za-z_][A-Za-z0-9_]*)::)?([A-Za-z_][A-Za-z0-9_]*)\s*=>\s*KindFacts\s*\{([^{}]*)\}",
         pyre::S,
     )
 });
-static NAMED: LazyLock<Re> = LazyLock::new(|| Re::new(r"LinkKind::([A-Za-z]+)", pyre::NONE));
+static FIELD: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"\b(streamed|reliable)\s*:\s*(true|false)\b", pyre::NONE));
 static ROW: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         r"^\s*///\s*\|\s*([a-z][a-z-]*)\s*\|\s*(true|false)\s*\|\s*(true|false|TRUE|FALSE)\s*\|",
@@ -177,49 +198,95 @@ fn population_findings(kinds: &[String]) -> Vec<String> {
 /// Per kind, by the enum's variant names: whether it is streamed, and whether it is reliable.
 type Axis = BTreeMap<String, bool>;
 
-/// (streamed, reliable) per kind, from wz's two `matches!` bodies, and the findings of reading
-/// them.
+/// The body of `fn facts(self) -> KindFacts { ... }`, braces balanced.
+fn facts_body(text: &str) -> Option<&str> {
+    let start = FACTS.search(text)?.end();
+    let mut depth = 1;
+    for (i, c) in text[start..].char_indices() {
+        depth += match c {
+            '{' => 1,
+            '}' => -1,
+            _ => 0,
+        };
+        if depth == 0 {
+            return Some(&text[start..start + i]);
+        }
+    }
+    None
+}
+
+/// (streamed, reliable) per kind, from the rows of wz's `LinkKind::facts`, and the findings of
+/// reading them.
+///
+/// Read from the code, never from the doc table: the table is the other half this gate compares
+/// against, and deriving both from one of them is the shape that can never fail.
 fn wz_axes(text: &str) -> (Axis, Axis, Vec<String>) {
     let kinds = wz_kinds(text);
     let mut findings = population_findings(&kinds);
-    let mut axes: BTreeMap<String, Axis> = BTreeMap::new();
-    for m in MATCHES.finditer(text) {
-        let name = m.g(1);
-        let negated: BTreeSet<String> = NAMED
-            .finditer(m.g(2))
-            .iter()
-            .map(|v| v.g(1).to_string())
-            .collect();
-        if negated.is_empty() {
-            findings.push(format!(
-                "`{name}`'s `!matches!` body names no `LinkKind` variant -- the reading found \
-                 nothing to grade, which is not the same as every link being streamed and reliable"
-            ));
-        }
-        let unknown: Vec<&String> = negated.iter().filter(|v| !kinds.contains(v)).collect();
-        if !unknown.is_empty() {
-            findings.push(format!(
-                "`{name}` names {}, which `LinkKind` does not declare -- the body and the enum \
-                 disagree about what exists",
-                py_str_list(&unknown)
-            ));
-        }
-        let axis = kinds
-            .iter()
-            .map(|k| (k.clone(), !negated.contains(k)))
-            .collect();
-        axes.insert(name.to_string(), axis);
+    let mut streamed = Axis::new();
+    let mut reliable = Axis::new();
+    let Some(body) = facts_body(text) else {
+        findings.push(format!(
+            "`LinkKind::facts` was not found as a table of `KindFacts` rows in {WZ_LINK}; this \
+             gate reads the answers out of that shape and cannot grade another"
+        ));
+        return (streamed, reliable, findings);
+    };
+    let rows = FACT_ROW.finditer(body);
+    let named: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.get(1) == Some("LinkKind"))
+        .map(|row| row.g(2))
+        .collect();
+    // A table read as naming no kind is a failed reading, not an answer: every link would then
+    // grade nothing, which is how an extractor whose pattern stopped matching the enum reports.
+    if named.is_empty() {
+        findings.push(
+            "`facts` names no `LinkKind` variant -- the reading found nothing to grade, which \
+             is not the same as every link being graded"
+                .to_string(),
+        );
     }
-    for want in ["is_streamed", "is_reliable"] {
-        if !axes.contains_key(want) {
-            findings.push(format!(
-                "`{want}` was not found as a `!matches!` body in {WZ_LINK}; this gate reads the \
-                 arms out of that shape and cannot grade another"
-            ));
+    let unknown: Vec<&str> = named
+        .iter()
+        .copied()
+        .filter(|v| !kinds.iter().any(|k| k == v))
+        .collect();
+    if !unknown.is_empty() {
+        findings.push(format!(
+            "`facts` names {}, which `LinkKind` does not declare -- the table and the enum \
+             disagree about what exists",
+            py_str_list(&unknown)
+        ));
+    }
+    for row in rows.iter().filter(|row| row.get(1) == Some("LinkKind")) {
+        let kind = row.g(2);
+        let mut answers: BTreeMap<&str, bool> = BTreeMap::new();
+        for field in FIELD.finditer(row.g(3)) {
+            answers.insert(field.g(1), field.g(2) == "true");
+        }
+        for (axis, out) in [("streamed", &mut streamed), ("reliable", &mut reliable)] {
+            match answers.get(axis) {
+                Some(&value) => {
+                    out.insert(kind.to_string(), value);
+                }
+                None => findings.push(format!(
+                    "`facts`'s row of `{kind}` states no `{axis}` literal; this gate reads \
+                     `true` or `false` there and cannot grade another"
+                )),
+            }
         }
     }
-    let streamed = axes.remove("is_streamed").unwrap_or_default();
-    let reliable = axes.remove("is_reliable").unwrap_or_default();
+    let rowless: Vec<&String> = kinds
+        .iter()
+        .filter(|k| !named.contains(&k.as_str()))
+        .collect();
+    if !named.is_empty() && !rowless.is_empty() {
+        findings.push(format!(
+            "`LinkKind` has {}, which `facts` has no row of",
+            py_str_list(&rowless)
+        ));
+    }
     (streamed, reliable, findings)
 }
 
@@ -481,7 +548,7 @@ fn oracle_findings(text: &str, corpus: &Corpus, shown_root: &str) -> Vec<String>
     let mut graded = 0;
     let mut covered: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for name in streamed.keys() {
-        let Some(&(_, row, crate_name, arms)) = kind(name) else {
+        let Some(&(_, row, Some(crate_name), arms)) = kind(name) else {
             continue;
         };
         let Some((up_s, up_r)) = up.get(crate_name) else {
@@ -652,13 +719,18 @@ fn check_text(text: &str, checkout: Option<(&str, &Corpus)>, require: bool) -> R
         .iter()
         .filter(|k| kind(k).is_some_and(|mapped| mapped.3.is_some()))
         .count();
+    let own = kinds
+        .iter()
+        .filter(|k| kind(k).is_some_and(|mapped| mapped.2.is_none()))
+        .count();
     let place = match checkout {
         None => "code and table agree".to_string(),
         Some((shown_root, _)) => format!("graded against {shown_root}"),
     };
     report.out(format!(
         "  upstream-link-axis: wz's {} link kind(s), read off `pub enum LinkKind`, carry a \
-         streamed / reliable answer each, {place}; {by_arm} graded per upstream `match` arm",
+         streamed / reliable answer each, {place}; {by_arm} graded per upstream `match` arm, \
+         {own} of wz's own by the agreement arm alone",
         kinds.len()
     ));
     report
@@ -697,6 +769,7 @@ fn truth() -> Rows {
         ("unixsock-stream", (true, true)),
         ("vsock", (true, true)),
         ("ws", (false, true)),
+        ("dtls", (false, false)),
     ]
 }
 
@@ -709,8 +782,39 @@ fn with(mut rows: Rows, link: &'static str, value: (bool, bool)) -> Rows {
     rows
 }
 
-const GOOD_S: &str = "LinkKind::Udp | LinkKind::QuicDatagram | LinkKind::Serial | LinkKind::Ws";
-const GOOD_R: &str = "LinkKind::Udp | LinkKind::QuicDatagram | LinkKind::Serial";
+/// Each kind's two answers, as the rows of `facts` state them, in the order they are written.
+type Answers = Vec<(&'static str, (bool, bool))>;
+
+/// The kinds' true answers, by the rows of [`truth`].
+fn true_answers() -> Answers {
+    truth()
+        .into_iter()
+        .filter_map(|(row, value)| KINDS.iter().find(|k| k.1 == row).map(|k| (k.0, value)))
+        .collect()
+}
+
+/// `answers` with `kind` answering `value`, added where it has no row.
+fn answering(mut answers: Answers, kind: &'static str, value: (bool, bool)) -> Answers {
+    match answers.iter_mut().find(|(k, _)| *k == kind) {
+        Some(slot) => slot.1 = value,
+        None => answers.push((kind, value)),
+    }
+    answers
+}
+
+/// `fn facts` with a row of `enum_name`'s variant for each of `answers`.
+fn facts_of(enum_name: &str, answers: &Answers) -> String {
+    let rows: String = answers
+        .iter()
+        .map(|(kind, (s, r))| {
+            format!(
+                "            {enum_name}::{kind} => KindFacts {{\n                scheme: \"x\",\n                \
+                 streamed: {s},\n                reliable: {r},\n            }},\n"
+            )
+        })
+        .collect();
+    format!("    const fn facts(self) -> KindFacts {{\n        match self {{\n{rows}        }}\n    }}\n")
+}
 
 fn kind_names() -> Vec<&'static str> {
     KINDS.iter().map(|k| k.0).collect()
@@ -724,16 +828,15 @@ fn enum_of(kinds: &[&str]) -> String {
     format!("pub enum LinkKind {{\n{lines}}}\n")
 }
 
-fn fixture(streamed: &str, reliable: &str, table: &str, kinds: Option<&[&str]>) -> String {
+fn fixture(answers: &Answers, table: &str, kinds: Option<&[&str]>) -> String {
     let kinds: Vec<&str> = match kinds {
         Some(kinds) => kinds.to_vec(),
         None => kind_names(),
     };
     format!(
-        "{}impl LinkKind {{\n{table}    pub fn is_streamed(&self) -> bool {{\n        \
-         !matches!(self, {streamed})\n    }}\n    pub fn is_reliable(&self) -> bool {{\n        \
-         !matches!(self, {reliable})\n    }}\n}}\n",
-        enum_of(&kinds)
+        "{}impl LinkKind {{\n{table}{}}}\n",
+        enum_of(&kinds),
+        facts_of("LinkKind", answers)
     )
 }
 
@@ -822,7 +925,7 @@ fn selftest() -> Report {
 
 /// The script's selftest, line for line; false at the first case that does not hold.
 fn selftest_into(report: &mut Report) -> bool {
-    let good = fixture(GOOD_S, GOOD_R, &table(&truth()), None);
+    let good = fixture(&true_answers(), &table(&truth()), None);
     let control = agreement_findings(&good);
     if !control.is_empty() {
         report.out(format!(
@@ -833,23 +936,31 @@ fn selftest_into(report: &mut Report) -> bool {
     }
     let mut grown = kind_names();
     grown.push("Carrier");
-    let cases: [(&str, String, &str); 8] = [
+    let cases: [(&str, String, &str); 11] = [
         (
             "table-drift",
             fixture(
-                GOOD_S,
-                GOOD_R,
+                &true_answers(),
                 &table(&with(truth(), "ws", (true, true))),
                 None,
             ),
             "doc table says",
         ),
-        ("no-table", fixture(GOOD_S, GOOD_R, "", None), "no `| link"),
+        // A kind of wz's own has no upstream answer, so the table is all that holds its code.
+        (
+            "own-kind-table-drift",
+            fixture(
+                &true_answers(),
+                &table(&with(truth(), "dtls", (true, true))),
+                None,
+            ),
+            "doc table says",
+        ),
+        ("no-table", fixture(&true_answers(), "", None), "no `| link"),
         (
             "missing-row",
             fixture(
-                GOOD_S,
-                GOOD_R,
+                &true_answers(),
                 &table(&truth().into_iter().filter(|(l, _)| *l != "vsock").collect()),
                 None,
             ),
@@ -858,42 +969,67 @@ fn selftest_into(report: &mut Report) -> bool {
         (
             "unknown-variant",
             fixture(
-                &format!("{GOOD_S} | LinkKind::Carrier"),
-                GOOD_R,
+                &answering(true_answers(), "Carrier", (true, true)),
                 &table(&truth()),
                 None,
             ),
             "does not declare",
         ),
         (
-            "not-a-matches",
+            "kind-without-a-row",
+            fixture(
+                &true_answers()
+                    .into_iter()
+                    .filter(|(k, _)| *k != "Vsock")
+                    .collect(),
+                &table(&truth()),
+                None,
+            ),
+            "which `facts` has no row of",
+        ),
+        (
+            "row-without-a-literal",
+            fixture(&true_answers(), &table(&truth()), None).replacen(
+                "streamed: true",
+                "streamed: Self::STREAMED",
+                1,
+            ),
+            "states no `streamed` literal",
+        ),
+        (
+            "not-a-table",
             format!(
                 "{}impl LinkKind {{\n    pub fn is_streamed(&self) -> bool {{ true }}\n    pub fn \
                  is_reliable(&self) -> bool {{ true }}\n}}\n",
                 enum_of(&kind_names())
             ),
-            "was not found as a `!matches!` body",
+            "was not found as a table",
         ),
         (
             "names-another-enum",
-            fixture(
-                &GOOD_S.replace("LinkKind::", "InterceptorLink::"),
-                &GOOD_R.replace("LinkKind::", "InterceptorLink::"),
-                &table(
+            format!(
+                "{}impl LinkKind {{\n{}{}}}\n",
+                enum_of(&kind_names()),
+                table(
                     &truth()
                         .into_iter()
                         .map(|(l, _)| (l, (true, true)))
                         .collect(),
                 ),
-                None,
+                facts_of(
+                    "InterceptorLink",
+                    &true_answers()
+                        .into_iter()
+                        .map(|(k, _)| (k, (true, true)))
+                        .collect(),
+                )
             ),
             "names no `LinkKind` variant",
         ),
         (
             "enum-grew-past-the-mapping",
             fixture(
-                GOOD_S,
-                GOOD_R,
+                &answering(true_answers(), "Carrier", (true, true)),
                 &table(&with(truth(), "carrier", (true, true))),
                 Some(grown.as_slice()),
             ),
@@ -901,7 +1037,7 @@ fn selftest_into(report: &mut Report) -> bool {
         ),
         (
             "no-enum",
-            fixture(GOOD_S, GOOD_R, &table(&truth()), None)
+            fixture(&true_answers(), &table(&truth()), None)
                 .replace("pub enum LinkKind", "enum Other"),
             "population is ZERO",
         ),
@@ -920,8 +1056,11 @@ fn selftest_into(report: &mut Report) -> bool {
         return false;
     }
     let r2259 = fixture(
-        "LinkKind::Udp | LinkKind::QuicDatagram",
-        "LinkKind::Udp | LinkKind::QuicDatagram",
+        &answering(
+            answering(true_answers(), "Serial", (true, true)),
+            "Ws",
+            (true, true),
+        ),
         &table(&with(
             with(truth(), "serial", (true, true)),
             "ws",
@@ -936,8 +1075,7 @@ fn selftest_into(report: &mut Report) -> bool {
         return false;
     }
     let wrong_arm = fixture(
-        &format!("{GOOD_S} | LinkKind::UdpReliable"),
-        &format!("{GOOD_R} | LinkKind::UdpReliable"),
+        &answering(true_answers(), "UdpReliable", (false, false)),
         &table(&with(truth(), "udp-reliable", (false, false))),
         None,
     );
@@ -950,8 +1088,7 @@ fn selftest_into(report: &mut Report) -> bool {
         return false;
     }
     let wrong_datagram = fixture(
-        "LinkKind::QuicDatagram | LinkKind::Serial | LinkKind::Ws",
-        "LinkKind::QuicDatagram | LinkKind::Serial",
+        &answering(true_answers(), "Udp", (true, true)),
         &table(&with(truth(), "udp", (true, true))),
         None,
     );
@@ -1014,12 +1151,13 @@ fn selftest_into(report: &mut Report) -> bool {
     }
     report.out(
         "upstream-link-axis: selftest OK -- the agreement arm refuses a table that drifts from \
-         the code, a missing table, a missing row, a body naming a variant the enum lacks, a body \
-         that is not a `matches!`, a body naming another enum, an enum grown past the mapping, \
-         and an unreadable enum; the oracle arm reproduces R2259's defect on both links, grades \
+         the code (one of wz's own kinds too), a missing table, a missing row, a row naming a variant the enum lacks, a kind \
+         with no row, a row with no literal answer, code that is no table of rows, rows naming \
+         another enum, an enum grown past the mapping, and an unreadable enum; the oracle arm reproduces R2259's defect on both links, grades \
          each udp kind against its own upstream arm in both directions, refuses an undeclared \
          match, arms named on a constant, an upstream arm no kind stands for, and an empty \
-         upstream tree -- past two clean controls",
+         upstream tree -- past two clean controls, whose kinds include one of wz's own that no \
+         upstream crate is read for",
     );
     true
 }
@@ -1061,7 +1199,7 @@ wearing a rationale. This gate is what makes that checkable instead of stated.
 
 ## Two arms, and only one of them needs a checkout
 
-  * The AGREEMENT arm reads wz's two `matches!` bodies and wz's own doc TABLE
+  * The AGREEMENT arm reads the rows of wz's `LinkKind::facts` and wz's own doc TABLE
     and refuses any disagreement. It needs nothing but this tree, so it runs
     everywhere — including in the hook. It is NOT the oracle: R2259's table and
     R2259's code agreed with each other perfectly while both were wrong.
@@ -1227,15 +1365,15 @@ mod tests {
 
     #[test]
     fn upstream_link_axis_gate_skips_or_requires_the_oracle_arm() {
-        let good = fixture(GOOD_S, GOOD_R, &table(&truth()), None);
+        let good = fixture(&true_answers(), &table(&truth()), None);
         let skipped = check_text(&good, None, false);
         assert_eq!(skipped.code, 0);
         assert_eq!(
             skipped.stdout,
             format!(
-                "{SKIPPED}\n  upstream-link-axis: wz's 11 link kind(s), read off `pub enum \
+                "{SKIPPED}\n  upstream-link-axis: wz's 12 link kind(s), read off `pub enum \
                  LinkKind`, carry a streamed / reliable answer each, code and table agree; 2 \
-                 graded per upstream `match` arm\n"
+                 graded per upstream `match` arm, 1 of wz's own by the agreement arm alone\n"
             )
         );
         let required = check_text(&good, None, true);

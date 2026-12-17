@@ -1,0 +1,9 @@
+title = "a link's transmit slot apart from its receive buffer, a datagram's at its MTU (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "branch"
+branch = "mcuram-t1-1210"
+families = []
+cases = ["*"]
+owner = "mcuram"
+after = ["heap-P1"]

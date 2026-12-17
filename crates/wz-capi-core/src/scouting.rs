@@ -227,7 +227,7 @@ mod tests {
             on_group: false,
             rx_verdicts: false,
             chains: ScoutingExtRule::Refuse,
-            chain_rules: ChainRules::Pico,
+            chain_rules: ChainRules::PICO,
             wildcard: false,
         }
     }
@@ -314,7 +314,7 @@ mod tests {
     /// by a record that judges by the build's rules rather than the ask's (`window_of`).
     #[test]
     fn a_window_judges_a_hellos_chain_by_the_rules_its_ask_states() {
-        for chain_rules in [ChainRules::Pico, ChainRules::BUILD] {
+        for chain_rules in [ChainRules::PICO, ChainRules::BUILD] {
             let ask = ScoutAsk {
                 chain_rules,
                 ..ask()
@@ -323,7 +323,7 @@ mod tests {
             window.datagram(&mut hellos, &hello_with_ext(0x6F));
             assert_eq!(
                 hellos.hellos().len(),
-                usize::from(chain_rules == ChainRules::Pico),
+                usize::from(!chain_rules.adds_body_rules()),
                 "{chain_rules:?}"
             );
         }

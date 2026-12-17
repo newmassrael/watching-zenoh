@@ -23,7 +23,7 @@ use wz_capi_port::{
     DeclareRequest, EngineHolder, EntityOrder, FanoutError, FilterPlane, FilteredPut,
     FilteredRequest, InterestRule, OwnPrefix, SessionDrive, SubscriberSink, WireKey,
 };
-use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -103,7 +103,7 @@ fn declare(engine: &Engine) -> Ping {
             interest: InterestRule::Aggregated,
             destination: Locality::Remote,
             schema: None,
-            links: LinkRestriction::Any.into(),
+            links: EntityLinks::ANY,
             node: None,
         })
         .expect("the publisher is declared");
@@ -125,7 +125,7 @@ fn declare(engine: &Engine) -> Ping {
             held: None,
             announced_on: Some(WireKey::literal()),
             retracts_naming_key: false,
-            links: LinkRestriction::Any.into(),
+            links: EntityLinks::ANY,
             order: EntityOrder::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
@@ -365,7 +365,7 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
             interest: InterestRule::Aggregated,
             destination: Locality::Remote,
             schema: None,
-            links: LinkRestriction::Any.into(),
+            links: EntityLinks::ANY,
             node: None,
         })
         .expect("the publisher is declared");
@@ -386,7 +386,7 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
             held: None,
             announced_on: Some(WireKey::literal()),
             retracts_naming_key: false,
-            links: LinkRestriction::Any.into(),
+            links: EntityLinks::ANY,
             order: EntityOrder::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {

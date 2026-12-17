@@ -115,12 +115,6 @@
   ],
   "rules": [
     {
-      "id": "tls-ring-claim",
-      "where": {"file": "wz-tls-mbedtls/src/wire.rs", "anchor": "locked(|| table.claim())"},
-      "callees": "ByteCells as .*ByteSource>::claim$",
-      "why": "the cell a secure stream's state and rings are kept in comes from the table the image declares (`TlsDial::with_rings`, a `&dyn ByteSource`), claimed under the library's lock (`RingBytes::lent`), as a stream link's buffers come from its byte cells (ip-claim-rx). Made where a dial or the listener's accept makes a stream, which a dial's claim of its slot and the admin node's loop inline; ahead of the rules that name those functions, which it would otherwise be counted under"
-    },
-    {
       "id": "accept-clock",
       "where": {"file": "wz-runtime-coop/src/tls_stream.rs", "anchor": "(self.clock)()"},
       "callees": "^wz_zephyr_admin_node::fixed_admin::clock_ms$",
@@ -372,16 +366,10 @@
       "why": "the queryable's answer reads the query's key and replies with a document or the latest value. It is handed the query and the session's responder as their own types (`impl QuerySinkOf<V, O> for Answer`), so the six images make none of these calls through a register (pins 0); a call through a register that appears in this file is read against these callees"
     },
     {
-      "id": "datagram-receive-of-kind",
-      "where": {"file": "wz-runtime-coop/src/udp_link.rs", "anchor": "(self.recv)(self, f)"},
-      "callees": "^<wz_runtime_coop::udp_link::DatagramFlow>::recv_(lent|copied)$",
-      "why": "the receive a datagram link was made with for its socket's type (`DatagramFlow::recv`, a function pointer since 9148374efc): `recv_lent` over a socket that lends each datagram where it queued it, `recv_copied` over any other. This call and the session's read (rule link-unit-lent) were claimed by the file rule byte-cells, written for the slot dial's two claims of byte cells, which left this file for ip_stack.rs at 42b8509b39 (rules ip-claim-rx and ip-claim-tx): its pin held the receive's calls under the callees of a claim, so the bound did not follow the session's receive under the link"
-    },
-    {
       "id": "link-unit-lent",
       "where": {"file": "wz-runtime-coop/src/session_drive.rs", "anchor": "wz_session_core::thin_fn_mut! {"},
       "callees": "^<wz_runtime_coop::session_drive::OnUnit>::new::call$",
-      "why": "a link hands each unit it read to the callback it was lent (`session_drive::OnUnit`, a closure's address and the one function that calls it). The type is declared by a macro of another crate, whose code the line table places on the line that names the macro, so every link's call through it is on that line (`DatagramFlow::recv_lent` and `recv_copied` in a slot build). The function is the `call` that `OnUnit::new` made for the closure it was given, and it calls that closure directly: in a slot build the closure is the session's input turn (`LinkSession::take_input`)"
+      "why": "a link hands each unit it read to the callback it was lent (`session_drive::OnUnit`, a closure's address and the one function that calls it). The type is declared by a macro of another crate, whose code the line table places on the line that names the macro, so every link's call through it is on that line (`StreamFlow::receive` in a slot build, a datagram socket's link's too). The function is the `call` that `OnUnit::new` made for the closure it was given, and it calls that closure directly: in a slot build the closure is the session's input turn (`LinkSession::take_input`)"
     },
     {
       "id": "txbuf-append-byte-sink",
@@ -983,6 +971,18 @@
       "where": {"function": "^bio_recv$"},
       "callees": "wz_tls_mbedtls::channel::recv_on$",
       "why": "the receive of the io table the Rust side gives the channel (struct wz_tls_io)"
+    },
+    {
+      "id": "tls-io-send-below",
+      "where": {"function": "wz_tls_mbedtls::channel::send_on$"},
+      "callees": "tls_stream::Transport>::send$",
+      "why": "the stream below a channel call is handed (`&dyn Transport`): the `Below` a `TlsStream` makes over its socket for the call (tls_stream.rs), the one transport the images' sessions run over"
+    },
+    {
+      "id": "tls-io-recv-below",
+      "where": {"function": "wz_tls_mbedtls::channel::recv_on$"},
+      "callees": "tls_stream::Transport>::recv$",
+      "why": "the read of the stream below a channel call is handed, as tls-io-send-below"
     },
     {
       "id": "entropy-source",

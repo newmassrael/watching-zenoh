@@ -11,9 +11,11 @@
 //! A value the build does not name is allowed on a target with an operating system in a build
 //! where something selects a policy after it (the `policy-selection` feature), and otherwise only
 //! when it is the build's default (`WZ_POLICY_DOMAINS`, `full` or `defaults`, forces either
-//! rule; [`Domain::from_stated`]). The build's default
-//! (`WZ_POLICY_<NAME>`) is always inside the domain; a build whose domain leaves it out does not
-//! compile. The open (or, for a policy bound `live`, a running session) then selects one value
+//! rule; [`Domain::from_stated`]). The value `package`, the answer of the package's crate a build
+//! links, is allowed only where the build asks for it ([`Domain::only_if_asked`]), and a build that
+//! allows it and links no crate that answers does not compile ([`package_answers`]). The build's
+//! default (`WZ_POLICY_<NAME>`) is always inside the domain; a build whose domain leaves it out does
+//! not compile. The open (or, for a policy bound `live`, a running session) then selects one value
 //! inside the domain with [`Bound::select`].
 //!
 //! A policy whose domain is one value is a constant of the build: [`Bound::get`] returns it
@@ -385,6 +387,23 @@ impl<T: PolicyValue> Domain<T> {
         }
     }
 
+    /// This domain without the value at `index` where the build neither asks for it (`stated`, its
+    /// `WZ_POLICY_<NAME>_ALLOWS_<VALUE>`) nor has it as its default, at `default_index`: the rule of
+    /// the value `package`, whatever the target and whatever `WZ_POLICY_DOMAINS` states, since a
+    /// build that links no package's crate has no answer for a session to take.
+    pub const fn only_if_asked(
+        self,
+        stated: Option<&str>,
+        index: usize,
+        default_index: usize,
+    ) -> Self {
+        if stated.is_none() && index != default_index && index < MAX_VALUES {
+            Self::with_bits(self.bits & !(1u32 << index))
+        } else {
+            self
+        }
+    }
+
     const fn with_bits(bits: u32) -> Self {
         Self {
             bits,
@@ -491,6 +510,15 @@ pub trait PolicyValue: Copy + Eq + 'static {
 #[doc(hidden)]
 pub const fn default_is_allowed<P: PolicyValue>(default_index: usize) -> bool {
     P::DOMAIN.contains_index(default_index)
+}
+
+/// Whether a build's domain of `P` holds the value `package`, at `package_index` of
+/// [`PolicyValue::ALL`], only where the package's crate the build links states the item the value
+/// stands for (`stated`). The generated module asserts it in a constant of each policy with that
+/// value, so no session is offered an answer the build does not have.
+#[doc(hidden)]
+pub const fn package_answers<P: PolicyValue>(package_index: usize, stated: bool) -> bool {
+    stated || !P::DOMAIN.contains_index(package_index)
 }
 
 /// A policy's value, selected inside the build's domain, kept in `HELD` slots: none where the
@@ -923,6 +951,14 @@ impl HeldAt {
     /// The `at` of a policy whose field holds no byte.
     const NOT_HELD: u16 = u16::MAX;
 
+    /// The row of a place past the generated table, which no field's place reaches: a field of no
+    /// byte, read as the first value.
+    pub(crate) const NONE: Self = Self {
+        at: Self::NOT_HELD,
+        default: 0,
+        codes: 0,
+    };
+
     /// The row of `P`, whose field lies at the byte `at` of the snapshot. A policy whose values
     /// are not each one byte, or whose bytes are neither their places nor at most four values of
     /// two bits, fails to compile, as does a field past what a row counts.
@@ -1249,6 +1285,34 @@ mod tests {
         assert!(none.is_empty());
         assert!(!none.is_singleton());
         assert_eq!(none.only(), None);
+    }
+
+    /// A value allowed only where it is asked for: left out where the build states nothing of it,
+    /// kept where the build allows it or runs it by default, and every other value as it was. Turned
+    /// red by a package's value that an unstated allowance lets in, or by one an `on` does not keep.
+    #[test]
+    fn a_value_allowed_only_when_asked_for_is_left_out_unstated() {
+        const HIGH: usize = Mode::High as usize;
+        let full = Domain::<Mode>::full();
+        let unasked = full.only_if_asked(None, HIGH, Mode::Low as usize);
+        assert_eq!(unasked, Domain::from_allowed(&[true, true, false]));
+        assert_eq!(full.only_if_asked(Some("on"), HIGH, 0), full);
+        assert_eq!(full.only_if_asked(None, HIGH, HIGH), full, "the default");
+        assert_eq!(full.only_if_asked(None, MAX_VALUES, 0), full);
+        // An allowance `off` was already left out of the domain it is handed.
+        let off = Domain::<Mode>::from_stated(&[None, None, Some("off")], 0, false);
+        assert_eq!(off.only_if_asked(Some("off"), HIGH, 0), off);
+        assert!(!off.contains(Mode::High));
+    }
+
+    /// A build that allows the package's value and links no crate that states its item is refused;
+    /// one that leaves the value out needs no such crate.
+    #[test]
+    fn a_domain_with_the_packages_value_needs_a_package_that_answers() {
+        // `Mode`'s domain holds `High` and not `Mid`.
+        assert!(!package_answers::<Mode>(Mode::High as usize, false));
+        assert!(package_answers::<Mode>(Mode::High as usize, true));
+        assert!(package_answers::<Mode>(Mode::Mid as usize, false));
     }
 
     #[test]
@@ -1629,6 +1693,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Each field of the snapshot reads the row its own policy makes, at its place in the table:
+    /// a row holds a byte exactly where its policy's domain is wider than one value, at a byte no
+    /// other row names, and reads a field of no byte as the place of its policy's default; a value
+    /// selected through a policy's row is the one its field holds, read through its type. Turned
+    /// red by a table whose rows lie in another order than the fields.
+    #[test]
+    fn each_field_reads_the_row_its_own_policy_makes() {
+        fn reads_through_its_type<P: PolicyField>() {
+            let entry = PolicyEntry::of::<P>();
+            for place in 0..P::ALL.len() {
+                let mut policy = SessionPolicy::defaults();
+                if entry.allows(place) {
+                    let id = entry.values().get(place).unwrap();
+                    assert_eq!(entry.select(&mut policy, id), Ok(()), "{id}");
+                    assert_eq!(P::held_in(&policy).index(), place, "{id}");
+                }
+            }
+        }
+
+        let mut bytes = std::vec::Vec::new();
+        for entry in crate::policy::POLICIES.iter() {
+            let FieldAt::Snapshot(field) = entry.field else {
+                panic!("{} is not a field of the snapshot", entry.id());
+            };
+            let row = field.held_at();
+            let singleton = entry.domain.count_ones() == 1;
+            assert_eq!(row.at == HeldAt::NOT_HELD, singleton, "{}", entry.id());
+            assert_eq!(
+                u32::from(row.default),
+                entry.domain.trailing_zeros(),
+                "{}",
+                entry.id()
+            );
+            if !singleton {
+                assert!(!bytes.contains(&row.at), "{}", entry.id());
+                bytes.push(row.at);
+            }
+        }
+        reads_through_its_type::<crate::policy::SubscriberOverload>();
+        reads_through_its_type::<crate::policy::LeaseExpiry>();
     }
 
     /// The names a row was made from are its value type's, value for value.

@@ -227,7 +227,10 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
 
     const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
 
-    const CARRIED: bool = S::CARRIED;
+    #[cfg(feature = "dtls")]
+    const LINK: crate::udp_link::DatagramLink = S::LINK;
+
+    type Carried = S::Carried;
 
     const IPV6: bool = S::IPV6;
 

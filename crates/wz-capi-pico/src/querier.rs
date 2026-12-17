@@ -423,14 +423,25 @@ pub unsafe extern "C" fn z_declare_querier(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *mut z_querier_options_t,
 ) -> ZResult {
-    crate::door::declare(
-        &QUERIER,
-        zs,
-        querier.cast(),
-        keyexpr,
-        core::ptr::null_mut(),
-        options.cast_const().cast(),
-    )
+    // With the doors that state a set, this door is theirs stating none: one body for both.
+    #[cfg(feature = "switch-doors")]
+    {
+        // SAFETY: the caller's; null options state no set.
+        unsafe {
+            crate::link_sets::zext_declare_querier(zs, querier, keyexpr, options, core::ptr::null())
+        }
+    }
+    #[cfg(not(feature = "switch-doors"))]
+    {
+        crate::door::declare(
+            &QUERIER,
+            zs,
+            querier.cast(),
+            keyexpr,
+            core::ptr::null_mut(),
+            options.cast_const().cast(),
+        )
+    }
 }
 
 /// The querier door's row, its upstream door's and its `zext` door's.
@@ -494,7 +505,19 @@ unsafe fn declare_querier_into(
     // complete (`vendor/zenoh-pico/src/api/api.c` @
     // `querier->_val._target == Z_QUERY_TARGET_ALL_COMPLETE`).
     // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let entity = unsafe { crate::write_filter::door_entity(zs, keyexpr, links) }?;
+    let entity = unsafe {
+        crate::write_filter::door_entity(
+            zs,
+            keyexpr,
+            wz_session_core::key_gate::EntityKind::Querier,
+            links,
+        )
+    }?;
+    #[cfg(feature = "congestion-control-check")]
+    crate::qos::congestion_admitted(
+        Some(shape.qos.congestion_control),
+        &entity.handle.ext.policy,
+    )?;
     let crate::write_filter::Filtered { filter, loan, .. } = crate::write_filter::declare_filtered(
         entity.session,
         FilterPlane::Queryables {

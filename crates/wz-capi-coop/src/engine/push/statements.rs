@@ -137,8 +137,11 @@ mod tests {
     /// or one dropped for a put that states none.
     #[test]
     fn a_put_goes_by_its_own_set_else_by_its_publishers() {
-        let dial = of_set(LinkRestriction::only([0]).expect("one slot"));
-        let port = of_set(LinkRestriction::only([1]).expect("one slot"));
+        let slot = |link: Option<wz_session_core::link_restriction::LinkSlot>| {
+            of_set(LinkRestriction::only([link.expect("a slot of the build").get()]).expect("one"))
+        };
+        let dial = slot(wz_session_core::link_restriction::LinkSlot::dial(0));
+        let port = slot(wz_session_core::link_restriction::LinkSlot::listener(0));
         let any = of_set(LinkRestriction::Any);
         assert_eq!(of_put(any, port), port, "the publisher's set");
         assert_eq!(of_put(dial, port), dial, "the put's own set");

@@ -1614,6 +1614,7 @@ fn a_close_with_a_deadline_refused_for_a_standing_get_leaves_the_session_closing
 /// handed out all the same, by the same read. The CONTROL is the session, ended by the loss.
 /// Turned red by a hand-out that reaches an open session alone, which leaves the end to the
 /// program's close, or by a loss that leaves the face's legs standing.
+#[cfg(feature = "get-legs-by-face")]
 #[test]
 fn a_get_ends_with_its_link() {
     each_seed(|seed| {
@@ -1640,6 +1641,7 @@ fn a_get_ends_with_its_link() {
 /// again: the read that read the loss hands the end out with the session open. The CONTROL is the
 /// session, open after the loss. Turned red by a loss that leaves the face's legs standing, where
 /// the leg would wait for its 10 s deadline, which the clock, standing still, never reaches.
+#[cfg(feature = "get-legs-by-face")]
 #[test]
 fn a_get_ends_with_its_link_where_the_session_dials_again() {
     each_seed(|seed| {
@@ -1669,6 +1671,50 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
             "CONTROL: the session outlives its link"
         );
         assert!(leg.lock().unwrap().replies.is_empty());
+    });
+}
+
+/// A get whose link goes, where the session outlives the loss and dials its router again, stands
+/// until its deadline in a build that counts its Finals, as zenoh-pico's pending query counts
+/// them: the count names no face, so the loss ends no leg, and the deadline ends the get. The
+/// CONTROL is the get after the loss, open with the session. Turned red by a loss that ends a
+/// counted get's legs (a walk of the gets on the loss in this build), or by a get that outlives its
+/// deadline.
+#[cfg(not(feature = "get-legs-by-face"))]
+#[test]
+fn a_lost_face_leaves_a_counted_get_to_its_deadline() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(
+            &sim,
+            CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(50),
+                open_timeout_ms: 300,
+                ..sim.config()
+            },
+            Command::Silence,
+        );
+        let before = router.seen(|s| s.queries);
+        let mut opts = remote_get();
+        opts.timeout_ms = 300;
+        let asked = sim.clock().now_us();
+        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the query to reach the router", || {
+            router.seen(|s| s.queries) == before + 1
+        });
+        router.send(Command::Close);
+        drop(router);
+        sim.rest(&engine);
+        assert!(
+            !ended(&leg) && !SessionDrive::is_closed(&*engine),
+            "seed {seed:#x}: CONTROL: open after its link went"
+        );
+        sim.steps_with_time(&engine, 10, "the deadline", || ended(&leg));
+        assert!(
+            since(&sim, asked) >= 300_000,
+            "seed {seed:#x}: ended by its deadline, not by the loss"
+        );
     });
 }
 

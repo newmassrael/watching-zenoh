@@ -25,7 +25,7 @@ use wz_session_core::reassembly_dispatch::ReassemblyDispatcher;
 #[cfg(any(feature = "transport-unicast", feature = "transport-multicast"))]
 use wz_session_core::{
     policy::SessionPolicy,
-    reassembly_dispatch::{PoolOverflow, ReassemblyConfig},
+    reassembly_dispatch::{FirstAfterGap, PoolOverflow, ReassemblyConfig},
 };
 
 /// Reassembly slot-pool dimensions for the AP tokio host. R311in — sourced
@@ -117,7 +117,8 @@ pub type TokioReassembly = ReassemblyDispatcher<
 /// `reassembly` and Layer C1bq built exactly that subset.
 ///
 /// What a full pool does is the `reassembly-pool-overflow` value of `policy`, the snapshot of the
-/// session whose loop owns the pool.
+/// session whose loop owns the pool, and what a First after a gap does its
+/// `fragment-first-after-gap`.
 #[cfg(any(feature = "transport-unicast", feature = "transport-multicast"))]
 pub(crate) fn reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
     ReassemblyConfig::new(
@@ -125,6 +126,7 @@ pub(crate) fn reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
         crate::reassembly_pool_ap::REASSEMBLY_TIMEOUT_MS as u64,
     )
     .with_pool_overflow(PoolOverflow::of_policy(policy.reassembly_pool_overflow()))
+    .with_first_after_gap(FirstAfterGap::of_policy(policy.fragment_first_after_gap()))
 }
 
 #[cfg(all(
@@ -157,5 +159,27 @@ mod tests {
             );
             assert_eq!(cfg.pool_overflow, PoolOverflow::of_policy(value));
         }
+    }
+
+    /// What a First after a gap does is the snapshot's `fragment-first-after-gap`, not the
+    /// constructor's default: every value the build's domain allows is selected and comes back
+    /// out. Turned red by a config that leaves the policy unread (`reassembly_config`).
+    #[test]
+    fn the_ap_first_after_gap_is_the_snapshots_policy() {
+        use wz_session_core::policy::FragmentFirstAfterGap;
+        let mut ran = 0;
+        for value in [FragmentFirstAfterGap::Drop, FragmentFirstAfterGap::Restart] {
+            let mut policy = SessionPolicy::defaults();
+            if policy.select_fragment_first_after_gap(value).is_err() {
+                continue;
+            }
+            ran += 1;
+            assert_eq!(
+                reassembly_config(&policy).first_after_gap,
+                FirstAfterGap::of_policy(value),
+                "{value:?}"
+            );
+        }
+        assert!(ran >= 1, "the build's domain holds a value");
     }
 }

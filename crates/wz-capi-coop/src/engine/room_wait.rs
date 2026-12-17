@@ -566,7 +566,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Passed over on every face it waits on, the send waits a tick for the line to move: a
             // look at a link that has room would find it at once.
             if passed_over {
-                sleep_us(wz_runtime_coop::session_drive::LOOK_US);
+                super::wait_owed(
+                    self.rooms.waits(),
+                    None,
+                    wz_runtime_coop::session_drive::LOOK_US,
+                );
             } else if left_us > 0 {
                 self.look_for_room(&no_room, owing, left_us);
             }
@@ -934,6 +938,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !self.program_drives()
     }
 
+    /// Whether a send `reliable` under `congestion` is dropped on a link with no room for it:
+    /// one the queue's `droppable` policy lets drop (`TxQueueConf::drops`), where the session
+    /// drops for room at all ([`Self::drops_for_room`]).
+    #[cfg(feature = "push")]
+    pub(super) fn drops(
+        &self,
+        reliable: bool,
+        congestion: wz_session_core::qos::CongestionControl,
+    ) -> bool {
+        self.drops_for_room() && self.droppable.get().drops(reliable, congestion)
+    }
+
     /// Whether the program drives the session over its own transport: opened with
     /// `OpenUntil::DialBegun`, its links stepped by the program's own calls on its drive thread.
     #[cfg(feature = "app-transport")]
@@ -1009,8 +1025,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_runtime_coop::session_drive::wait_ms(left_us),
         );
         #[cfg(wz_behind_waiters)]
-        if let Some(on) = owing {
-            self.rooms.waits().wait_room(on, left_us);
+        if owing.is_some() {
+            super::wait_owed(self.rooms.waits(), owing, left_us);
             return;
         }
         #[cfg(not(wz_behind_waiters))]
@@ -1028,8 +1044,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(wz_held_waits, wz_behind_waiters)))]
         let _ = waited;
-        // The tick is the session's clock, which a link that paces its fragments comes due on.
-        sleep_idle(wz_runtime_coop::session_drive::LOOK_US);
+        super::wait_owed(self.rooms.waits(), None, left_us);
     }
 }
 

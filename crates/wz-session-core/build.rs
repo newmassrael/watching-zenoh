@@ -91,6 +91,8 @@ fn main() {
         "cargo:quic_datagram={}",
         u8::from(on("CARGO_FEATURE_LINK_QUIC_DATAGRAM"))
     );
+    // Whether the scheme of the DTLS link is a tag of the grammar (`link-dtls`), likewise.
+    println!("cargo:dtls={}", u8::from(on("CARGO_FEATURE_LINK_DTLS")));
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(
@@ -336,6 +338,19 @@ fn main() {
         "cargo:many_records={}",
         u8::from(!(batch_ring && link_batches <= 1))
     );
+
+    // Whether a link's walk hands a host the records it knows by their bytes, for the host to
+    // hand itself as a run (`LentWalk::lends_repeats`): not where something between the walk and
+    // the host reads each record, the transport's counters (`transport-stats`) or the shared bytes
+    // a record is read into (`rx-shared-bytes`), which a record the host handed itself would pass
+    // by. Said to the runtime crates (`links`) too, whose runs of Pushes stand only where the walk
+    // hands them.
+    println!("cargo:rustc-check-cfg=cfg(wz_walk_repeats)");
+    let walk_repeats = !on("CARGO_FEATURE_TRANSPORT_STATS") && !on("CARGO_FEATURE_RX_SHARED_BYTES");
+    if walk_repeats {
+        println!("cargo:rustc-cfg=wz_walk_repeats");
+    }
+    println!("cargo:walk_repeats={}", u8::from(walk_repeats));
 
     // Whether a put on a conduit at rest is laid into the ring record its link lends and handed
     // over in the call that sends it (`session_actions::PUSHES_AT_REST`): a frame the link's send

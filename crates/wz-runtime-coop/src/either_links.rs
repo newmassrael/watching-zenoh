@@ -23,6 +23,8 @@
 use alloc::sync::Arc;
 use core::task::Waker;
 
+use crate::atomic::{AtomicBool, Ordering};
+
 use wz_session_core::group_locator::GroupLocator;
 #[cfg(feature = "link-settings")]
 use wz_session_core::link_settings::LinkCarrier;
@@ -88,15 +90,47 @@ pub enum EitherDial<D, E> {
 }
 
 /// A wake the system's waits made, held by a count of its own ([`JoinedWake`]).
-struct Counted<K>(K);
+struct Counted<K> {
+    wake: K,
+    /// Whether the wake was written since the last wait over it ended; `None` where no wait tells
+    /// its end, and every wake writes.
+    written: Option<AtomicBool>,
+}
+
+impl<K: SessionWake> Counted<K> {
+    /// Write the wake, unless it was written since the last wait over it ended: what this wake is
+    /// for is looked at after that wait ends, so a second write before then tells nothing new.
+    fn wake(&self) {
+        // A swap, not a compare: one left out still publishes what its caller marked before it to
+        // the wait's own swap in `waited`.
+        if self
+            .written
+            .as_ref()
+            .is_some_and(|written| written.swap(true, Ordering::AcqRel))
+        {
+            return;
+        }
+        self.wake.wake();
+    }
+
+    /// A wait over the wake ended, after it drained the wake where it found it written: the next
+    /// wake writes again. Lowered after the drain and before anything is looked at again (the
+    /// caller's read, the next wait's ask of the program's links), so a wake left out between the
+    /// drain and here marked what that look finds; lowered after the look, it would be lost.
+    fn waited(&self) {
+        if let Some(written) = &self.written {
+            written.swap(false, Ordering::AcqRel);
+        }
+    }
+}
 
 impl<K: SessionWake + 'static> alloc::task::Wake for Counted<K> {
     fn wake(self: Arc<Self>) {
-        self.0.wake();
+        Counted::wake(&self);
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.wake();
+        Counted::wake(self);
     }
 }
 
@@ -114,8 +148,20 @@ impl<K> Clone for JoinedWake<K> {
 }
 
 impl<K: SessionWake + 'static> JoinedWake<K> {
+    /// A wake every wake of which writes: no wait over it tells its end.
     fn new(wake: K) -> Self {
-        Self(Arc::new(Counted(wake)))
+        Self(Arc::new(Counted {
+            wake,
+            written: None,
+        }))
+    }
+
+    /// A wake written once until the waits that hold it end a wait over it (`Counted::waited`).
+    fn once_per_wait(wake: K) -> Self {
+        Self(Arc::new(Counted {
+            wake,
+            written: Some(AtomicBool::new(false)),
+        }))
     }
 
     /// A waker that holds the wake, so any holder may keep it past the wake's other holders.
@@ -126,11 +172,11 @@ impl<K: SessionWake + 'static> JoinedWake<K> {
 
 impl<K: SessionWake + 'static> SessionWake for JoinedWake<K> {
     fn on(&self) -> WaitOn {
-        self.0 .0.on()
+        self.0.wake.on()
     }
 
     fn wake(&self) {
-        self.0 .0.wake();
+        self.0.wake();
     }
 
     // Counted: a clone of the waker holds what it wakes.
@@ -161,6 +207,15 @@ struct ProgramSide<K, W> {
     waits: W,
     wake: Option<JoinedWake<K>>,
     alone: bool,
+}
+
+impl<K: SessionWake, W> ProgramSide<K, W> {
+    /// A wait over the system's waits ended: the wake the program's links wake writes again.
+    fn waited(&self) {
+        if let Some(wake) = &self.wake {
+            wake.0.waited();
+        }
+    }
 }
 
 impl<K, W: Clone> Clone for ProgramSide<K, W> {
@@ -221,10 +276,13 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
     /// from now on where the program's waits can (`LinkWaits::wake_beside`). Made once for the
     /// session, as its waits are taken (`SessionLinks::waits`).
     pub(crate) fn joined(system: V, program: W, alone: bool) -> Self {
-        let wake = system.wake().map(JoinedWake::new).and_then(|wake| {
-            let chained = program.wake_beside(&wake.counted_waker());
-            chained.then_some(wake)
-        });
+        let wake = system
+            .wake()
+            .map(JoinedWake::once_per_wait)
+            .and_then(|wake| {
+                let chained = program.wake_beside(&wake.counted_waker());
+                chained.then_some(wake)
+            });
         Self {
             system,
             program: Some(ProgramSide {
@@ -307,20 +365,25 @@ impl<V: LinkWaits, W: LinkWaits> JoinedWaits<V, W> {
 }
 
 impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
-    // A session over the system's sockets alone waits on them as they are.
+    // A session over the system's sockets alone waits on them as they are. One that holds the
+    // program's transport lowers its wake's mark as each wait ends (`Counted::waited`).
     fn wait(&self, on: &[LinkWait], timeout_us: u64) {
-        let Some(program) = self.program.as_ref().filter(|_| on.iter().any(is_program)) else {
+        let Some(program) = self.program.as_ref() else {
             return self.system.wait(on, timeout_us);
         };
+        let joined = on.iter().any(is_program);
         let mut set = [LinkWait::input(WaitOn::Wake(0)); JOINED_WAIT_SET];
-        match set.get_mut(..on.len()) {
+        match set.get_mut(..on.len()).filter(|_| joined) {
             Some(copy) => {
                 copy.copy_from_slice(on);
                 let split = program_first(copy);
                 let _ = self.wait_sorted(program, copy, split, timeout_us);
             }
-            None => self.system.wait(on, timeout_us.min(LOOK_US)),
+            // More of the program's entries than the copy holds: a look.
+            None if joined => self.system.wait(on, timeout_us.min(LOOK_US)),
+            None => self.system.wait(on, timeout_us),
         }
+        program.waited();
     }
 
     // A session over the system's sockets alone waits on them as they are: the one look at the
@@ -330,10 +393,13 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
             return self.system.wait_ready(on, timeout_us);
         };
         let split = program_first(on);
-        if split == 0 {
-            return self.system.wait_ready(on, timeout_us);
-        }
-        self.wait_sorted(program, on, split, timeout_us)
+        let found = if split == 0 {
+            self.system.wait_ready(on, timeout_us)
+        } else {
+            self.wait_sorted(program, on, split, timeout_us)
+        };
+        program.waited();
+        found
     }
 
     // Each link with the waits of the stack it is a link of, as its room is waited on.
@@ -362,6 +428,13 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         match (&self.program, on) {
             (Some(program), WaitOn::AppLink(_)) => program.waits.wait_room(on, timeout_us),
             _ => self.system.wait_room(on, timeout_us),
+        }
+    }
+
+    fn waits_for_room(&self, on: WaitOn) -> bool {
+        match (&self.program, on) {
+            (Some(program), WaitOn::AppLink(_)) => program.waits.waits_for_room(on),
+            _ => self.system.waits_for_room(on),
         }
     }
 
@@ -1757,6 +1830,57 @@ mod tests {
             );
         }
 
+        /// The program's links and the session write the joined wake once until a wait over the
+        /// system's waits ends, whichever path the wait takes, and once more after it; a session
+        /// over the system's sockets alone, whose waits tell no wait's end, writes at every wake.
+        /// Turned red by a wake that writes while one is unread, or by a wait that leaves the mark
+        /// up, after which no wake writes.
+        #[test]
+        fn the_joined_wake_is_written_once_until_a_wait_ends() {
+            let (system, program) = (system(), program());
+            let waits = JoinedWaits::joined(system.clone(), program.clone(), false);
+            let beside = program
+                .beside
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("the program's links keep a waker beside theirs");
+            let wake = waits.wake().expect("the system makes a wake");
+            let written = || system.woken.0.load(SeqCst);
+            beside.wake_by_ref();
+            beside.wake_by_ref();
+            wake.wake();
+            assert_eq!(written(), 1, "once until a wait ends");
+            assert_eq!(waits.wait_ready(&mut [LinkWait::input(PROGRAM)], 1_000), 1);
+            beside.wake_by_ref();
+            wake.wake();
+            assert_eq!(written(), 2, "again after a wait over both");
+            assert_eq!(waits.wait_ready(&mut [LinkWait::input(SOCKET)], 1_000), 1);
+            wake.wake();
+            assert_eq!(written(), 3, "again after a wait over the system's alone");
+            waits.wait(&[LinkWait::input(SOCKET)], 1_000);
+            beside.wake_by_ref();
+            assert_eq!(written(), 4, "again after a wait that tells nothing found");
+            waits.wait(&[LinkWait::input(PROGRAM)], 1_000);
+            wake.wake();
+            beside.wake_by_ref();
+            assert_eq!(
+                written(),
+                5,
+                "again after a wait over both that tells nothing found"
+            );
+
+            let alone = JoinedWaits::<Kept, Kept>::system(system.clone());
+            let own = alone.wake().expect("the system makes a wake");
+            own.wake();
+            own.wake();
+            assert_eq!(
+                written(),
+                7,
+                "every wake of a session over the system's alone"
+            );
+        }
+
         /// A link of the program's with what it waits for ends the wait before it parks; the
         /// system's are looked at. Turned red by a wait that parks first.
         #[test]
@@ -2127,6 +2251,191 @@ mod tests {
                 }
             }
             assert_eq!(played, 45, "every order of three sets");
+        }
+
+        /// Calls of the program's, each bringing a link input and waking the waker beside its
+        /// links, made at the points two waits in a row reach: each wait's ask of the program's
+        /// link and its keep of the transport's waker, the system's wait before and after it takes
+        /// the wake, and the read of the link after each wait. A park lasts until a write of the
+        /// wake, and takes the calls not yet made, one by one, while it lasts.
+        struct Rounds {
+            calls: [usize; 2],
+            made: AtomicUsize,
+            reached: AtomicUsize,
+            input: AtomicUsize,
+            written: AtomicBool,
+            writes: AtomicUsize,
+            beside: Mutex<Option<Waker>>,
+            lost: AtomicBool,
+        }
+
+        /// The points two waits and their reads reach, the last of them after both.
+        const LAST_ROUND_POINT: usize = 9;
+
+        impl Rounds {
+            fn new(calls: [usize; 2]) -> Arc<Self> {
+                Arc::new(Self {
+                    calls,
+                    made: AtomicUsize::new(0),
+                    reached: AtomicUsize::new(0),
+                    input: AtomicUsize::new(0),
+                    written: AtomicBool::new(false),
+                    writes: AtomicUsize::new(0),
+                    beside: Mutex::new(None),
+                    lost: AtomicBool::new(false),
+                })
+            }
+
+            /// The waits reached their next point: the calls due by it are made first.
+            fn reach(&self) {
+                let point = self.reached.fetch_add(1, SeqCst);
+                while self
+                    .calls
+                    .get(self.made.load(SeqCst))
+                    .is_some_and(|due| *due <= point)
+                {
+                    self.call();
+                }
+            }
+
+            /// The next call: its input, then a wake of the waker beside the links.
+            fn call(&self) {
+                self.made.fetch_add(1, SeqCst);
+                self.input.fetch_add(1, SeqCst);
+                if let Some(waker) = self.beside.lock().unwrap().as_ref() {
+                    waker.wake_by_ref();
+                }
+            }
+
+            /// The next call not yet made, made while a park lasts: whether there was one.
+            fn pull(&self) -> bool {
+                let left = self.made.load(SeqCst) < self.calls.len();
+                if left {
+                    self.call();
+                }
+                left
+            }
+        }
+
+        // The system's wake: written, and how many times.
+        impl std::task::Wake for Rounds {
+            fn wake(self: Arc<Self>) {
+                self.wake_by_ref();
+            }
+
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.writes.fetch_add(1, SeqCst);
+                self.written.store(true, SeqCst);
+            }
+        }
+
+        /// The system's waits of the rounds: no socket, and the wake found written by a wait that
+        /// names it, which drains it. A park lasts until the wake is written, or ends at its bound
+        /// with no call left, which loses the input left unread then.
+        struct RoundsSystem(Arc<Rounds>);
+
+        impl LinkWaits for RoundsSystem {
+            type Wake = StackWake;
+
+            fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+                let _ = self.wait_ready(&mut on.to_vec(), timeout_us);
+            }
+            fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+                self.0.reach();
+                let named = on.iter().position(|wait| *wait == LinkWait::input(WAKE));
+                loop {
+                    if let Some(at) = named {
+                        if self.0.written.swap(false, SeqCst) {
+                            on.swap(0, at);
+                            self.0.reach();
+                            return 1;
+                        }
+                    }
+                    if timeout_us == 0 {
+                        return 0;
+                    }
+                    if !self.0.pull() {
+                        if self.0.input.load(SeqCst) > 0 {
+                            self.0.lost.store(true, SeqCst);
+                        }
+                        return 0;
+                    }
+                }
+            }
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+            fn wake(&self) -> Option<StackWake> {
+                Some(StackWake {
+                    on: WAKE,
+                    waker: Waker::from(Arc::clone(&self.0)),
+                })
+            }
+        }
+
+        /// The program's waits of the rounds: a link asked finds its input, if any.
+        struct RoundsProgram(Arc<Rounds>);
+
+        impl LinkWaits for RoundsProgram {
+            type Wake = StackWake;
+
+            fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {
+                panic!("the program's links are asked, never waited on");
+            }
+            fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+                true
+            }
+            fn wake_beside(&self, waker: &Waker) -> bool {
+                *self.0.beside.lock().unwrap() = Some(waker.clone());
+                true
+            }
+            fn any_ready(&self, _on: &[LinkWait]) -> bool {
+                self.0.reach();
+                if self.0.input.load(SeqCst) > 0 {
+                    return true;
+                }
+                self.0.reach();
+                false
+            }
+        }
+
+        /// The joined wake is written once until a wait ends, and its mark is lowered after the
+        /// wait drained it and before the link is looked at again: a call whose write was left
+        /// out, between the drain and the lowering, is found by the read or the ask that follows,
+        /// and no park outlasts unread input, for every pair of points of two calls over two
+        /// waits. Turned red by a mark lowered after the next ask (a call between the ask and the
+        /// lowering is left out, and the park after it is woken by nothing), or by a wake that
+        /// writes at every call (no call is ever left out).
+        #[test]
+        fn a_wake_left_out_before_the_mark_is_lowered_is_never_lost() {
+            let mut played = 0;
+            let mut left_out = 0;
+            for first in 0..=LAST_ROUND_POINT {
+                for second in first..=LAST_ROUND_POINT {
+                    let rounds = Rounds::new([first, second]);
+                    let waits = JoinedWaits::joined(
+                        RoundsSystem(Arc::clone(&rounds)),
+                        RoundsProgram(Arc::clone(&rounds)),
+                        false,
+                    );
+                    for _ in 0..2 {
+                        let _ = waits.wait_ready(&mut [LinkWait::input(PROGRAM)], 1_000_000);
+                        rounds.reach();
+                        rounds.input.store(0, SeqCst);
+                    }
+                    while rounds.pull() {}
+                    assert!(
+                        !rounds.lost.load(SeqCst),
+                        "a park outlasted unread input: calls at {first} and {second}"
+                    );
+                    if rounds.writes.load(SeqCst) < 2 {
+                        left_out += 1;
+                    }
+                    played += 1;
+                }
+            }
+            assert_eq!(played, 55, "every pair of points");
+            assert!(left_out > 0, "a call is left out while the wake is unread");
         }
 
         #[cfg(feature = "link-settings")]

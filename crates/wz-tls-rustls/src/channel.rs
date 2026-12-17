@@ -7,8 +7,10 @@
 //! rustls's unbuffered API hands back one state at a time for the ciphertext it is given, and each
 //! state is answered in memory: a handshake record is encoded behind the outbound ciphertext,
 //! application data is copied out of the inbound ciphertext it was decrypted in, and a write is
-//! encrypted behind the outbound ciphertext once the session is open. Nothing reaches the stream
-//! below; the stream moves the ciphertext between its calls.
+//! encrypted behind the outbound ciphertext once the session is open. Each call of the channel
+//! moves the ciphertext through the stream below it is handed, without waiting and in place: the
+//! stream writes straight from the outbound ciphertext and reads straight into the inbound one's
+//! room.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -24,7 +26,7 @@ use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, Insufficien
 use rustls::{ClientConfig, CommonState, ServerConfig};
 use wz_host_sync::in_place::Mutex;
 use wz_runtime_coop::tls_stream::{
-    ChannelPolicy, DialName, Refused, Role, SealedChannel, Step, Want, Zid, PUMP_BYTES_MAX,
+    ChannelPolicy, DialName, Io, Refused, Role, SealedChannel, Step, Transport, Want, Zid,
 };
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -76,6 +78,11 @@ impl Held {
         let n = into.len().min(self.tail - self.head);
         into[..n].copy_from_slice(&self.bytes[self.head..self.head + n]);
         n
+    }
+
+    /// The bytes held, oldest first.
+    fn held(&self) -> &[u8] {
+        &self.bytes[self.head..self.tail]
     }
 
     /// The oldest `n` held bytes are taken; more than are held is out of order.
@@ -322,7 +329,93 @@ impl Session {
         turn
     }
 
-    fn handshake(&mut self) -> Result<Step<()>, RustlsError> {
+    /// Move the outbound ciphertext onto the stream below through `io`, as far as it takes it
+    /// now: `true` once none is left.
+    fn flush(&mut self, io: &dyn Transport) -> Result<bool, RustlsError> {
+        while !self.out.is_empty() {
+            match io.send(self.out.held()) {
+                Io::Done(n) => self.out.take(n)?,
+                Io::WouldBlock => return Ok(false),
+                Io::Failed => return Err(RustlsError::Transport),
+            }
+        }
+        Ok(true)
+    }
+
+    /// Read what the stream below holds through `io` into the inbound ciphertext's room, as far as
+    /// there is room: whether anything came (bytes, or the end of the stream, seen once).
+    fn fill(&mut self, io: &dyn Transport) -> Result<bool, RustlsError> {
+        if self.ended || self.filled == self.incoming.len() {
+            return Ok(false);
+        }
+        let room = &mut self.incoming[self.filled..];
+        match io.recv(room) {
+            Io::Done(0) => self.ended = true,
+            Io::Done(n) => self.filled += n.min(room.len()),
+            Io::WouldBlock => return Ok(false),
+            Io::Failed => return Err(RustlsError::Transport),
+        }
+        self.fresh = true;
+        Ok(true)
+    }
+
+    /// One turn of the handshake, the ciphertext moved through `io` both ways between the
+    /// session's steps. A turn that waits for the peer has sent what it owes first.
+    fn handshake(&mut self, io: &dyn Transport) -> Result<Step<()>, RustlsError> {
+        loop {
+            if !self.flush(io)? {
+                return Ok(Step::Wait(Want::Write));
+            }
+            match self.step_handshake()? {
+                Step::Done(()) => {
+                    return Ok(if self.flush(io)? {
+                        Step::Done(())
+                    } else {
+                        Step::Wait(Want::Write)
+                    });
+                }
+                // A flight is complete behind the outbound ciphertext: the next pass sends it.
+                Step::Wait(Want::Write) => {}
+                Step::Wait(Want::Read) => {
+                    if !self.fill(io)? {
+                        return Ok(Step::Wait(if self.flush(io)? {
+                            Want::Read
+                        } else {
+                            Want::Write
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Seal `bytes` record by record, each once the outbound ciphertext has reached the stream
+    /// below through `io`: how many of them are taken.
+    fn write(&mut self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, RustlsError> {
+        let mut taken = 0;
+        loop {
+            if !self.flush(io)? || !self.seal(bytes, &mut taken)? {
+                return Ok(taken);
+            }
+        }
+    }
+
+    /// Open what the inbound ciphertext holds; when that is no whole record the stream below is
+    /// read into it through `io` and the session asked again.
+    fn read(&mut self, io: &dyn Transport, into: &mut [u8]) -> Result<Step<usize>, RustlsError> {
+        loop {
+            if let Step::Done(n) = self.open(into)? {
+                return Ok(Step::Done(n));
+            }
+            if !self.fill(io)? {
+                return Ok(Step::Wait(Want::Read));
+            }
+        }
+    }
+
+    /// Advance the handshake over the ciphertext held: done once the session is open and its last
+    /// flight is behind the outbound ciphertext.
+    fn step_handshake(&mut self) -> Result<Step<()>, RustlsError> {
         loop {
             match self.drive(Act::Nothing, &mut [], &mut 0)? {
                 Turn::Again => {}
@@ -409,24 +502,6 @@ impl Session {
         }
     }
 
-    fn in_room(&self) -> usize {
-        if self.ended {
-            0
-        } else {
-            self.incoming.len() - self.filled
-        }
-    }
-
-    fn push_in(&mut self, bytes: &[u8]) -> usize {
-        let n = bytes.len().min(self.in_room());
-        self.incoming[self.filled..self.filled + n].copy_from_slice(&bytes[..n]);
-        self.filled += n;
-        if n > 0 {
-            self.fresh = true;
-        }
-        n
-    }
-
     fn peer_zid(&self) -> Result<Zid, RustlsError> {
         let end = self
             .conn
@@ -455,8 +530,8 @@ impl Session {
 
 /// One rustls session and the ciphertext it holds on each side: the channel a
 /// `wz_runtime_coop::tls_stream::TlsStream` runs over. A link's read and a send on it reach it
-/// from two threads at once; the host's lock keeps their calls apart, and every call is a
-/// computation over memory, so none waits long.
+/// from two threads at once; the host's lock keeps their calls apart, and the calls a call makes on
+/// the stream below never wait, so none waits long.
 pub struct RustlsChannel {
     state: Mutex<Session>,
 }
@@ -464,18 +539,16 @@ pub struct RustlsChannel {
 impl SealedChannel for RustlsChannel {
     type Error = RustlsError;
 
-    const PUMP_BYTES: usize = PUMP_BYTES_MAX;
-
-    fn handshake(&self) -> Result<Step<()>, RustlsError> {
-        self.state.lock().handshake()
+    fn handshake(&self, io: &dyn Transport) -> Result<Step<()>, RustlsError> {
+        self.state.lock().handshake(io)
     }
 
-    fn seal(&self, bytes: &[u8], taken: &mut usize) -> Result<bool, RustlsError> {
-        self.state.lock().seal(bytes, taken)
+    fn write(&self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, RustlsError> {
+        self.state.lock().write(io, bytes)
     }
 
-    fn open(&self, buf: &mut [u8]) -> Result<Step<usize>, RustlsError> {
-        self.state.lock().open(buf)
+    fn read(&self, io: &dyn Transport, buf: &mut [u8]) -> Result<Step<usize>, RustlsError> {
+        self.state.lock().read(io, buf)
     }
 
     // A part of a record waits for the rest from the stream below: only ciphertext that came
@@ -485,32 +558,10 @@ impl SealedChannel for RustlsChannel {
         state.fresh || !state.plain.is_empty()
     }
 
-    fn close_notify(&self) {
-        self.state.lock().close();
-    }
-
-    fn peek_out(&self, into: &mut [u8]) -> Result<usize, RustlsError> {
-        Ok(self.state.lock().out.peek(into))
-    }
-
-    fn consume_out(&self, n: usize) -> Result<(), RustlsError> {
-        self.state.lock().out.take(n)
-    }
-
-    fn in_room(&self) -> Result<usize, RustlsError> {
-        Ok(self.state.lock().in_room())
-    }
-
-    fn push_in(&self, bytes: &[u8]) -> Result<usize, RustlsError> {
-        Ok(self.state.lock().push_in(bytes))
-    }
-
-    // The end is a read's to see, as bytes are.
-    fn end_in(&self) -> Result<(), RustlsError> {
+    fn close_notify(&self, io: &dyn Transport) {
         let mut state = self.state.lock();
-        state.ended = true;
-        state.fresh = true;
-        Ok(())
+        state.close();
+        let _ = state.flush(io);
     }
 
     fn peer_zid(&self) -> Result<Zid, RustlsError> {

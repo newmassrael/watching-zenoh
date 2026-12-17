@@ -1,0 +1,9 @@
+title = "one pulled receive: the link hands back the unit it holds and the read dispatches it, no callback between the layers"
+design = "docs/size/steps/ww-u-row.md"
+section = "4"
+status = "folded"
+into = ["WW-ROW"]
+families = ["transport", "inbound", "read-turn", "peers", "rest"]
+cases = ["pico-api-coop-nostd"]
+owner = "link-slots"
+after = ["WW-L"]

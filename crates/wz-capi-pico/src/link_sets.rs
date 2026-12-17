@@ -9,9 +9,10 @@
 //! its upstream call with one sized options struct more, whose `links` member is the set, and a
 //! set of no slot, which zeroed options hold, states none, so the call is its upstream twin's. A get
 //! and a put state theirs in the options of `zext_get` and `zext_put`, read here too
-//! (`links_on`). The links are named by slots the engine numbers them by: the dialling role is
-//! slot 0, the port in row `n` of the list the session listens on is slot `n + 1`, and the group in
-//! row `k` of the list of groups it joins is slot `32 + k`.
+//! (`links_on`). The links are named by slots the engine numbers them by
+//! (`wz_session_core::link_restriction`): the endpoint in connect row `r` first, then the port in
+//! each row of the list the session listens on, then the group in each row of the list of groups
+//! it joins, each range as wide as the build's limit on its rows.
 //!
 //! The order of the refusals, as the zenoh-c ABI's doors of the same capability answer them
 //! (`wz_capi_c_*_ext`): options the size rule refuses (`crate::sized_in`), or whose reserved
@@ -43,7 +44,7 @@ use crate::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK,
 };
 use crate::session::{z_loaned_session_t, z_subscriber_options_t};
-use crate::sized_in::{read_in, SizedIn};
+use crate::sized_in::{judge_size, read_judged, SizedIn};
 
 pub use crate::link_slots::zext_link_set_t;
 
@@ -112,45 +113,140 @@ pub(crate) unsafe fn links_on(zs: *const z_loaned_session_t, links: zext_link_se
     }))
 }
 
+/// The head every declaring door's options share, laid out as the options with a rule are: the
+/// set at one offset in each, the rule past it in those that have one. Every door's options are
+/// read as this head ([`stated_in`]), no further than the door's own struct, so options without
+/// a rule are read with none.
+#[repr(C)]
+struct StatedHead {
+    struct_size: usize,
+    reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    links: zext_link_set_t,
+    link_rule: u8,
+    reserved_rule: [u8; 7],
+}
+
+/// The bytes of the head every program of a declaring door's options has: the size and the set.
+const STATED_BASE: usize = core::mem::offset_of!(StatedHead, link_rule);
+
+/// How a declaring door's options are read as the head ([`StatedHead`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Shape {
+    /// The bytes of this build's struct: the head whole for options with a rule, its base for
+    /// options without one.
+    own: usize,
+    /// Whether the entity hears samples, which a rule that hears every link is stated for alone.
+    hears: bool,
+}
+
 /// The options of a declaring door of this module, whose one member is the set of links the
 /// entity or the key is declared on.
 pub(crate) trait DeclareOptions: SizedIn + Default {
-    /// Whether the entity hears samples, which a rule that hears every link is stated for alone.
-    const HEARS: bool = false;
-    /// The set the options state.
-    fn links(&self) -> zext_link_set_t;
-    /// The bits of the rule the set is read by (`ZEXT_LINK_RULE_*`): none from options that have
-    /// no `link_rule`.
-    fn rule(&self) -> u8 {
-        0
-    }
-    /// Whether every reserved byte is zero, as the program must leave it.
-    fn reserved_zero(&self) -> bool;
+    /// How the options are read, made where their layout is checked against the head
+    /// (`declare_options!`).
+    const SHAPE: Shape;
     /// Options of this build's size stating `links`.
     #[cfg(test)]
     fn on(links: zext_link_set_t) -> Self;
 }
 
-/// What a declaring door's options at `ext` state, admitted on the session `zs` names: no set for
-/// null options or a set of no slot; the size rule's code for options it refuses and
-/// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, each answered as a refused set is, once what
-/// the call moved in is consumed.
+/// The options `$options` read as the head, their layout checked against it at compile time:
+/// `ruled` options are the head whole, `plain` ones its base, each with the head's base.
+macro_rules! declare_options {
+    ($options:ty, ruled, hears: $hears:expr) => {
+        const _: () = {
+            let rule = core::mem::offset_of!($options, link_rule);
+            let reserved = core::mem::offset_of!($options, reserved_rule);
+            assert!(
+                core::mem::size_of::<$options>() == core::mem::size_of::<StatedHead>()
+                    && rule == core::mem::offset_of!(StatedHead, link_rule)
+                    && reserved == core::mem::offset_of!(StatedHead, reserved_rule)
+            );
+        };
+        declare_options!(@shape $options, $hears);
+    };
+    ($options:ty, plain) => {
+        const _: () = assert!(core::mem::size_of::<$options>() == STATED_BASE);
+        declare_options!(@shape $options, false);
+    };
+    (@shape $options:ty, $hears:expr) => {
+        const _: () = {
+            let links = core::mem::offset_of!($options, links);
+            assert!(
+                links == core::mem::offset_of!(StatedHead, links)
+                    && <$options as SizedIn>::BASE == STATED_BASE
+            );
+        };
+        impl DeclareOptions for $options {
+            const SHAPE: Shape = Shape {
+                own: core::mem::size_of::<$options>(),
+                hears: $hears,
+            };
+            #[cfg(test)]
+            fn on(links: zext_link_set_t) -> Self {
+                Self {
+                    links,
+                    ..Self::default()
+                }
+            }
+        }
+    };
+}
+
+/// The defaults the `*_options_default` doors of options with a rule write: no set, no rule.
+static RULED_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_subscriber_options_t>(&[]);
+
+/// The defaults the `*_options_default` doors of options without a rule write: no set.
+static STATED_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_liveliness_token_options_t>(&[]);
+
+/// What a declaring door's options at `ext`, read as `shape` says, state, admitted on the session
+/// `zs` names: no set for null options or a set of no slot; the size rule's code for options it
+/// refuses and `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, each answered as a refused set is,
+/// once what the call moved in is consumed.
 ///
 /// # Safety
-/// `zs` must be null or a live loaned session, and `ext` null or options of their `struct_size`.
-// Out of line: the options share one layout, so their bodies are one and a door only calls it.
+/// `zs` must be null or a live loaned session, and `ext` null or options of their `struct_size`
+/// whose layout `shape` was made for ([`DeclareOptions::SHAPE`]).
+// One body for every declaring door's options, which share the head: a door only calls it.
 #[inline(never)]
-unsafe fn stated_on<T: DeclareOptions>(zs: *const z_loaned_session_t, ext: *const T) -> DoorLinks {
+unsafe fn stated_in(zs: *const z_loaned_session_t, ext: *const u8, shape: Shape) -> DoorLinks {
     if ext.is_null() {
         return DoorLinks::NONE;
     }
     // SAFETY: the caller's.
-    match unsafe { read_in(ext) } {
-        Ok(options) if !options.reserved_zero() => DoorLinks::of(Err(ZEXT_ERR_UNSUPPORTED)),
-        // SAFETY: the caller's.
-        Ok(options) => unsafe { ruled_on(zs, options.links(), options.rule(), T::HEARS) },
-        Err(code) => DoorLinks::of(Err(code)),
+    let code = unsafe { judge_size(ext, shape.own, STATED_BASE) };
+    if code != Z_OK {
+        return DoorLinks::of(Err(code));
     }
+    let mut head = core::mem::MaybeUninit::<StatedHead>::zeroed();
+    // SAFETY: options judged neither null nor short, read into the head, which is no shorter than
+    // `shape.own` (`declare_options!`).
+    unsafe { read_judged(ext, head.as_mut_ptr().cast::<u8>(), shape.own, STATED_BASE) };
+    // SAFETY: all-zero bytes are a head, and the bytes read over them are the program's options,
+    // laid out as the head's first `shape.own` bytes.
+    let head = unsafe { head.assume_init() };
+    if head
+        .reserved_size
+        .iter()
+        .chain(&head.reserved_rule)
+        .any(|byte| *byte != 0)
+    {
+        return DoorLinks::of(Err(ZEXT_ERR_UNSUPPORTED));
+    }
+    // SAFETY: the caller's.
+    unsafe { ruled_on(zs, head.links, head.link_rule, shape.hears) }
+}
+
+/// [`stated_in`] of options of type `T`, as the doors call it.
+///
+/// # Safety
+/// As [`stated_in`].
+#[cfg(test)]
+unsafe fn stated_on<T: DeclareOptions>(zs: *const z_loaned_session_t, ext: *const T) -> DoorLinks {
+    // SAFETY: the caller's; `T::SHAPE` is made for `T`.
+    unsafe { stated_in(zs, ext.cast(), T::SHAPE) }
 }
 
 /// The set `links` read by the rule of `bits` (`ZEXT_LINK_RULE_*`), for an entity that hears
@@ -242,30 +338,7 @@ unsafe impl SizedIn for zext_subscriber_options_t {
     const BASE: usize = core::mem::offset_of!(Self, link_rule);
 }
 
-impl DeclareOptions for zext_subscriber_options_t {
-    const HEARS: bool = true;
-    fn links(&self) -> zext_link_set_t {
-        self.links
-    }
-    fn rule(&self) -> u8 {
-        self.link_rule
-    }
-    fn reserved_zero(&self) -> bool {
-        self.reserved_size.iter().all(|byte| *byte == 0)
-            && self.reserved_rule.iter().all(|byte| *byte == 0)
-    }
-    #[cfg(test)]
-    fn on(links: zext_link_set_t) -> Self {
-        Self {
-            links,
-            ..Self::default()
-        }
-    }
-}
-
-/// The defaults [`zext_subscriber_options_default`] writes.
-static SUBSCRIBER_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_subscriber_options_t>(&[]);
+declare_options!(zext_subscriber_options_t, ruled, hears: true);
 
 /// Write the defaults of `zext_subscriber_options_t` (no set) no further than its `struct_size`.
 ///
@@ -274,7 +347,7 @@ static SUBSCRIBER_DEFAULTS: crate::option_defaults::Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn zext_subscriber_options_default(options: *mut zext_subscriber_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &SUBSCRIBER_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &RULED_DEFAULTS) };
 }
 
 /// The options of `zext_declare_queryable` beside upstream's, read from a struct the program sized
@@ -316,29 +389,7 @@ unsafe impl SizedIn for zext_queryable_options_t {
     const BASE: usize = core::mem::offset_of!(Self, link_rule);
 }
 
-impl DeclareOptions for zext_queryable_options_t {
-    fn links(&self) -> zext_link_set_t {
-        self.links
-    }
-    fn rule(&self) -> u8 {
-        self.link_rule
-    }
-    fn reserved_zero(&self) -> bool {
-        self.reserved_size.iter().all(|byte| *byte == 0)
-            && self.reserved_rule.iter().all(|byte| *byte == 0)
-    }
-    #[cfg(test)]
-    fn on(links: zext_link_set_t) -> Self {
-        Self {
-            links,
-            ..Self::default()
-        }
-    }
-}
-
-/// The defaults [`zext_queryable_options_default`] writes.
-static QUERYABLE_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_queryable_options_t>(&[]);
+declare_options!(zext_queryable_options_t, ruled, hears: false);
 
 /// Write the defaults of `zext_queryable_options_t` (no set) no further than its `struct_size`.
 ///
@@ -347,7 +398,7 @@ static QUERYABLE_DEFAULTS: crate::option_defaults::Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn zext_queryable_options_default(options: *mut zext_queryable_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &QUERYABLE_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &RULED_DEFAULTS) };
 }
 
 /// The options of `zext_declare_querier` beside upstream's, read from a struct the program sized
@@ -389,29 +440,7 @@ unsafe impl SizedIn for zext_querier_options_t {
     const BASE: usize = core::mem::offset_of!(Self, link_rule);
 }
 
-impl DeclareOptions for zext_querier_options_t {
-    fn links(&self) -> zext_link_set_t {
-        self.links
-    }
-    fn rule(&self) -> u8 {
-        self.link_rule
-    }
-    fn reserved_zero(&self) -> bool {
-        self.reserved_size.iter().all(|byte| *byte == 0)
-            && self.reserved_rule.iter().all(|byte| *byte == 0)
-    }
-    #[cfg(test)]
-    fn on(links: zext_link_set_t) -> Self {
-        Self {
-            links,
-            ..Self::default()
-        }
-    }
-}
-
-/// The defaults [`zext_querier_options_default`] writes.
-static QUERIER_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_querier_options_t>(&[]);
+declare_options!(zext_querier_options_t, ruled, hears: false);
 
 /// Write the defaults of `zext_querier_options_t` (no set) no further than its `struct_size`.
 ///
@@ -420,7 +449,7 @@ static QUERIER_DEFAULTS: crate::option_defaults::Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn zext_querier_options_default(options: *mut zext_querier_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &QUERIER_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &RULED_DEFAULTS) };
 }
 
 /// The options of `zext_liveliness_declare_token` beside upstream's, read from a struct the program sized
@@ -452,25 +481,7 @@ unsafe impl SizedIn for zext_liveliness_token_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-impl DeclareOptions for zext_liveliness_token_options_t {
-    fn links(&self) -> zext_link_set_t {
-        self.links
-    }
-    fn reserved_zero(&self) -> bool {
-        self.reserved_size.iter().all(|byte| *byte == 0)
-    }
-    #[cfg(test)]
-    fn on(links: zext_link_set_t) -> Self {
-        Self {
-            links,
-            ..Self::default()
-        }
-    }
-}
-
-/// The defaults [`zext_liveliness_token_options_default`] writes.
-static LIVELINESS_TOKEN_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_liveliness_token_options_t>(&[]);
+declare_options!(zext_liveliness_token_options_t, plain);
 
 /// Write the defaults of `zext_liveliness_token_options_t` (no set) no further than its `struct_size`.
 ///
@@ -481,7 +492,7 @@ pub unsafe extern "C" fn zext_liveliness_token_options_default(
     options: *mut zext_liveliness_token_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &LIVELINESS_TOKEN_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &STATED_DEFAULTS) };
 }
 
 /// The options of `zext_liveliness_declare_subscriber` beside upstream's, read from a struct the program sized
@@ -513,25 +524,7 @@ unsafe impl SizedIn for zext_liveliness_subscriber_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-impl DeclareOptions for zext_liveliness_subscriber_options_t {
-    fn links(&self) -> zext_link_set_t {
-        self.links
-    }
-    fn reserved_zero(&self) -> bool {
-        self.reserved_size.iter().all(|byte| *byte == 0)
-    }
-    #[cfg(test)]
-    fn on(links: zext_link_set_t) -> Self {
-        Self {
-            links,
-            ..Self::default()
-        }
-    }
-}
-
-/// The defaults [`zext_liveliness_subscriber_options_default`] writes.
-static LIVELINESS_SUBSCRIBER_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_liveliness_subscriber_options_t>(&[]);
+declare_options!(zext_liveliness_subscriber_options_t, plain);
 
 /// Write the defaults of `zext_liveliness_subscriber_options_t` (no set) no further than its `struct_size`.
 ///
@@ -542,9 +535,7 @@ pub unsafe extern "C" fn zext_liveliness_subscriber_options_default(
     options: *mut zext_liveliness_subscriber_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe {
-        crate::option_defaults::write_defaults(options.cast(), &LIVELINESS_SUBSCRIBER_DEFAULTS)
-    };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &STATED_DEFAULTS) };
 }
 
 /// The options of `zext_declare_keyexpr` beside upstream's, read from a struct the program sized
@@ -580,26 +571,7 @@ unsafe impl SizedIn for zext_keyexpr_options_t {
 }
 
 #[cfg(feature = "keyexpr-on-links")]
-impl DeclareOptions for zext_keyexpr_options_t {
-    fn links(&self) -> zext_link_set_t {
-        self.links
-    }
-    fn reserved_zero(&self) -> bool {
-        self.reserved_size.iter().all(|byte| *byte == 0)
-    }
-    #[cfg(test)]
-    fn on(links: zext_link_set_t) -> Self {
-        Self {
-            links,
-            ..Self::default()
-        }
-    }
-}
-
-/// The defaults [`zext_keyexpr_options_default`] writes.
-#[cfg(feature = "keyexpr-on-links")]
-static KEYEXPR_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_keyexpr_options_t>(&[]);
+declare_options!(zext_keyexpr_options_t, plain);
 
 /// Write the defaults of `zext_keyexpr_options_t` (no set) no further than its `struct_size`.
 ///
@@ -609,7 +581,7 @@ static KEYEXPR_DEFAULTS: crate::option_defaults::Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn zext_keyexpr_options_default(options: *mut zext_keyexpr_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &KEYEXPR_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &STATED_DEFAULTS) };
 }
 
 /// `z_declare_keyexpr`, the declaration told to the nodes behind the links `ext` states only
@@ -621,7 +593,9 @@ pub unsafe extern "C" fn zext_keyexpr_options_default(options: *mut zext_keyexpr
 ///
 /// # Safety
 /// As `z_declare_keyexpr`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
 #[cfg(feature = "keyexpr-on-links")]
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_keyexpr(
     zs: *const z_loaned_session_t,
@@ -631,7 +605,14 @@ pub unsafe extern "C" fn zext_declare_keyexpr(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        unsafe { crate::keyexpr::declare_keyexpr_on(zs, declared, keyexpr, stated_on(zs, ext)) }
+        unsafe {
+            crate::keyexpr::declare_keyexpr_on(
+                zs,
+                declared,
+                keyexpr,
+                stated_in(zs, ext.cast(), zext_keyexpr_options_t::SHAPE),
+            )
+        }
     })
 }
 
@@ -642,6 +623,8 @@ pub unsafe extern "C" fn zext_declare_keyexpr(
 ///
 /// # Safety
 /// As `z_declare_subscriber`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_subscriber(
     zs: *const z_loaned_session_t,
@@ -660,7 +643,7 @@ pub unsafe extern "C" fn zext_declare_subscriber(
             keyexpr,
             callback.cast(),
             options.cast(),
-            stated_on(zs, ext),
+            stated_in(zs, ext.cast(), zext_subscriber_options_t::SHAPE),
         )
     }
 }
@@ -671,6 +654,8 @@ pub unsafe extern "C" fn zext_declare_subscriber(
 ///
 /// # Safety
 /// As `z_declare_queryable`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_queryable(
     zs: *const z_loaned_session_t,
@@ -689,7 +674,7 @@ pub unsafe extern "C" fn zext_declare_queryable(
             keyexpr,
             callback.cast(),
             options.cast(),
-            stated_on(zs, ext),
+            stated_in(zs, ext.cast(), zext_queryable_options_t::SHAPE),
         )
     }
 }
@@ -700,6 +685,8 @@ pub unsafe extern "C" fn zext_declare_queryable(
 ///
 /// # Safety
 /// As `z_liveliness_declare_token`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_liveliness_declare_token(
     zs: *const z_loaned_session_t,
@@ -717,7 +704,7 @@ pub unsafe extern "C" fn zext_liveliness_declare_token(
             keyexpr,
             core::ptr::null_mut(),
             core::ptr::null(),
-            stated_on(zs, ext),
+            stated_in(zs, ext.cast(), zext_liveliness_token_options_t::SHAPE),
         )
     }
 }
@@ -729,6 +716,8 @@ pub unsafe extern "C" fn zext_liveliness_declare_token(
 ///
 /// # Safety
 /// As `z_liveliness_declare_subscriber`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
     zs: *const z_loaned_session_t,
@@ -747,7 +736,7 @@ pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
             keyexpr,
             callback.cast(),
             options.cast_const().cast(),
-            stated_on(zs, ext),
+            stated_in(zs, ext.cast(), zext_liveliness_subscriber_options_t::SHAPE),
         )
     }
 }
@@ -758,6 +747,8 @@ pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
 ///
 /// # Safety
 /// As `z_declare_querier`; `ext` must be null or options of their `struct_size`.
+// Out of line: its upstream twin is this door stating no set, and calls it.
+#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_querier(
     zs: *const z_loaned_session_t,
@@ -775,7 +766,7 @@ pub unsafe extern "C" fn zext_declare_querier(
             keyexpr,
             core::ptr::null_mut(),
             options.cast_const().cast(),
-            stated_on(zs, ext),
+            stated_in(zs, ext.cast(), zext_querier_options_t::SHAPE),
         )
     }
 }
@@ -872,35 +863,35 @@ pub(crate) mod tests {
     #[test]
     fn the_declaring_options_keep_the_size_rule() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &SUBSCRIBER_DEFAULTS,
+            &RULED_DEFAULTS,
             &zext_subscriber_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
             |at| unsafe { zext_subscriber_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &QUERIER_DEFAULTS,
+            &RULED_DEFAULTS,
             &zext_querier_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
             |at| unsafe { zext_querier_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &QUERYABLE_DEFAULTS,
+            &RULED_DEFAULTS,
             &zext_queryable_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
             |at| unsafe { zext_queryable_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &LIVELINESS_TOKEN_DEFAULTS,
+            &STATED_DEFAULTS,
             &zext_liveliness_token_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
             |at| unsafe { zext_liveliness_token_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &LIVELINESS_SUBSCRIBER_DEFAULTS,
+            &STATED_DEFAULTS,
             &zext_liveliness_subscriber_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
@@ -908,7 +899,7 @@ pub(crate) mod tests {
         );
         #[cfg(feature = "keyexpr-on-links")]
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &KEYEXPR_DEFAULTS,
+            &STATED_DEFAULTS,
             &zext_keyexpr_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
@@ -984,6 +975,62 @@ pub(crate) mod tests {
                 stated_on(core::ptr::null(), &reserved).admitted(),
                 Err(ZEXT_ERR_UNSUPPORTED)
             );
+        }
+    }
+
+    /// Every declaring door's options are read as the one head, each by its own shape: a set stated
+    /// in each is read before the session, none in its defaults; and a byte past options without a
+    /// rule is a field this build does not have, not a rule. Turned red by a shape that reads
+    /// options without a rule as far as the head's rule, or a door's set read off another offset.
+    #[test]
+    fn each_declaring_doors_options_are_read_as_the_one_head() {
+        fn reads<T: DeclareOptions>() {
+            let one = zext_link_set_t { slots: 1 };
+            // SAFETY: no session is read but for null; the options are live values of this frame.
+            unsafe {
+                assert_eq!(
+                    stated_on(core::ptr::null(), &T::on(one)).admitted(),
+                    Err(Z_ERR_NULL),
+                    "the set is read, then the session"
+                );
+                assert_eq!(
+                    stated_on(core::ptr::null(), &T::default()).admitted(),
+                    Ok(LinkRestriction::Any),
+                    "the defaults state no set"
+                );
+            }
+        }
+        reads::<zext_subscriber_options_t>();
+        reads::<zext_queryable_options_t>();
+        reads::<zext_querier_options_t>();
+        reads::<zext_liveliness_token_options_t>();
+        reads::<zext_liveliness_subscriber_options_t>();
+        #[cfg(feature = "keyexpr-on-links")]
+        reads::<zext_keyexpr_options_t>();
+        #[cfg(feature = "entity-link-rules")]
+        {
+            use wz_session_core::link_restriction::LinkRule;
+            /// Options without a rule, longer by the bytes the head's rule takes.
+            #[repr(C)]
+            struct Longer {
+                options: zext_liveliness_token_options_t,
+                past: [u8; 8],
+            }
+            let longer = Longer {
+                options: zext_liveliness_token_options_t {
+                    struct_size: core::mem::size_of::<Longer>(),
+                    ..zext_liveliness_token_options_t::default()
+                },
+                past: [LinkRule::PATH_AND_PEERS, 0, 0, 0, 0, 0, 0, 0],
+            };
+            // SAFETY: as above; `longer` holds the `struct_size` bytes its options declare.
+            let read = unsafe {
+                stated_on(
+                    core::ptr::null(),
+                    core::ptr::from_ref(&longer).cast::<zext_liveliness_token_options_t>(),
+                )
+            };
+            assert_eq!(read.admitted(), Err(ZEXT_ERR_UNSUPPORTED));
         }
     }
 
@@ -1366,10 +1413,10 @@ pub(crate) mod tests {
         }
 
         /// A session that dialled a listening one holds that link as slot 0: its subscriber on
-        /// slot 0 hears the listener's put and its subscriber on slot 1 does not, and its put on
-        /// slot 1 reaches no subscriber of the listener while its put on slot 0 does. The CONTROL
-        /// is the put on slot 0, sent after the one on slot 1 on the one link the two share, so
-        /// the one on slot 1 would have arrived first. Turned red by a door whose set does not
+        /// slot 0 hears the listener's put and its subscriber on a port's slot does not, and its put on
+        /// a port's slot reaches no subscriber of the listener while its put on slot 0 does. The CONTROL
+        /// is the put on slot 0, sent after the one on a port's slot on the one link the two share, so
+        /// the one on a port's slot would have arrived first. Turned red by a door whose set does not
         /// reach the engine (`DeclareRequest::links`, `write_family`'s `opts.links`), or by a
         /// dialled link numbered other than slot 0. A publisher on each slot does the same for every
         /// put of it, turned red by a set its write filter does not keep
@@ -1418,7 +1465,10 @@ pub(crate) mod tests {
                     subscriber
                 };
                 let slot_0 = zext_link_set_t { slots: 1 };
-                let slot_1 = zext_link_set_t { slots: 1 << 1 };
+                // A port's slot: the dialler listens on none.
+                let slot_1 = zext_link_set_t {
+                    slots: 1 << wz_session_core::link_restriction::LISTENER_SLOTS.start,
+                };
                 let heard = key("demo/links/heard");
                 let mut subscribers = [
                     subscribe(
@@ -1463,7 +1513,7 @@ pub(crate) mod tests {
                 assert_eq!(
                     other.load(Ordering::SeqCst),
                     0,
-                    "slot 1 names no link of it"
+                    "a port's slot names no link of it"
                 );
                 world.turns_until("the put on slot 0 to reach the listener", || {
                     for (target, links) in [
@@ -1493,10 +1543,10 @@ pub(crate) mod tests {
                 assert_eq!(
                     to_other.load(Ordering::SeqCst),
                     0,
-                    "the put on slot 1 went nowhere"
+                    "the put on a port's slot went nowhere"
                 );
 
-                // A publisher keeps its set for every put of it: the one on slot 1 reaches no
+                // A publisher keeps its set for every put of it: the one on a port's slot reaches no
                 // subscriber of the listener, the one on slot 0, which puts after it, does.
                 let (from_dialled, from_other) = (AtomicUsize::new(0), AtomicUsize::new(0));
                 let mut listening = [
@@ -1551,7 +1601,7 @@ pub(crate) mod tests {
                 assert_eq!(
                     from_other.load(Ordering::SeqCst),
                     0,
-                    "the publisher on slot 1 reached nobody"
+                    "the publisher on a port's slot reached nobody"
                 );
                 for publisher in &mut publishers {
                     z_publisher_drop(z_publisher_move(publisher));
@@ -1592,7 +1642,7 @@ pub(crate) mod tests {
         }
 
         /// A liveliness get on a set is asked on the links of the set alone: the dialler's
-        /// snapshot on slot 1, which names no link of it, hears none of the listener's token,
+        /// snapshot on a port's slot, which names no link of it, hears none of the listener's token,
         /// and its snapshot on slot 0, asked after it on the one link the dialler has, hears it.
         /// The CONTROL is that second snapshot. Turned red by a door that drops the set
         /// (`zext_liveliness_get`'s `links`, `GetFrom::Liveliness`'s `links`), or by a body
@@ -1670,7 +1720,11 @@ pub(crate) mod tests {
                 world.turns_until("a snapshot on slot 0 to hear the listener's token", || {
                     snapshot(1) > 0
                 });
-                assert_eq!(snapshot(1 << 1), 0, "slot 1 names no link of the dialler");
+                assert_eq!(
+                    snapshot(1 << wz_session_core::link_restriction::LISTENER_SLOTS.start),
+                    0,
+                    "a port's slot names no link of the dialler"
+                );
                 assert!(
                     snapshot(1) > 0,
                     "CONTROL: the snapshot on slot 0, asked after it, hears the token"

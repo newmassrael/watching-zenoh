@@ -110,9 +110,11 @@ pub(crate) type UnitsStop<P> = (usize, Option<usize>, Option<P>);
 ///
 /// `from` is where an earlier walk of the same datagram stopped. With `may_stop` (a receive that
 /// keeps its datagram) the host is asked before each message after the first whether it takes
-/// another, and a datagram read to its end has nothing left; without it the first message is read
-/// whatever the datagram holds, an empty one too. Answers what the first message read came to and
-/// where the walk stopped, `None` where it went to the end.
+/// another. A datagram that holds no message is read by doing nothing, as both upstreams read one
+/// until none is left (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+/// `while (_z_zbuf_len(&zbuf) > 0) {`, `io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// `while !batch.is_empty() {`). Answers what the first message read came to and where the walk
+/// stopped, `None` where it went to the end.
 // Inlined into each receive, so a message is read by a direct call and a link's walk is the loop
 // its dispatch wrote before the group shared it.
 #[inline]
@@ -125,11 +127,8 @@ pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
 ) -> (Option<P>, Option<UnitsStop<P>>) {
     let mut at = from.map_or(0, |(unit, _)| unit);
     let mut next_record = from.and_then(|(_, record)| record);
-    if may_stop && at >= datagram.len() {
-        return (None, None);
-    }
     let mut first = None;
-    while let Some(rest) = datagram.get(at..) {
+    while let Some(rest) = datagram.get(at..).filter(|rest| !rest.is_empty()) {
         let (read_by, used, stopped) = unit_at(rest, next_record.take(), &mut *on_event);
         first.get_or_insert(read_by);
         if stopped {
@@ -139,10 +138,7 @@ pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
             break;
         }
         at = at.saturating_add(used);
-        if at >= datagram.len() {
-            break;
-        }
-        if may_stop && !on_event.takes_another() {
+        if at < datagram.len() && may_stop && !on_event.takes_another() {
             return (first, Some((at, None, None)));
         }
     }

@@ -158,21 +158,21 @@ default = [
     "query-reply-err",
     "query-source-info",
     "query-value",
-    "local-subscriber",
-    "local-queryable",
-    "interest-future",
-    "interest-answer",
 ]
 # `local-subscriber`, `local-queryable`, `interest-future`, `interest-answer`
 # (deploy/wz-config.toml): a session of this runtime has the code of each in every build and runs
 # it where its policy of the same name is on; the feature puts `on` in that policy's domain, so a
 # session opened as zenoh's runs as zenoh does. A build without it has only `off`, as zenoh-pico's
-# default build: a C ABI crate takes this crate without its defaults and names the capability
-# itself, so one that leaves the capability out keeps `on` out of the domain.
+# default build. Off by default, as every shared engine crate's: a preset's own crate names the
+# capability (the facade's `runtime-tokio`), so one that leaves it out keeps `on` out of the domain.
 local-subscriber = ["wz-session-core/carries-local-subscriber"]
 local-queryable = ["wz-session-core/carries-local-queryable"]
 interest-future = ["wz-session-core/carries-interest-future"]
 interest-answer = ["wz-session-core/carries-interest-answer"]
+# The rules of a session that zenoh's follows and zenoh-pico's does not (deploy/wz-config.toml):
+# carried as the four above are, each turned on by a policy of its own. Off by default, as every
+# shared engine crate's: a preset's own crate turns it on (the facade's `runtime-tokio`).
+zenoh-session-rules = ["wz-session-core/carries-zenoh-session-rules"]
 # R311dz — liveliness-* / declare-{subscriber,queryable} additionally
 # forward to the wz-session-core same-named gate-only feature so the
 # migrated `ApplicationLayerObserver` field for that domain is composed
@@ -916,7 +916,7 @@ codec-declare = ["wz-codecs/codec-declare", "codec-frame", "wz-session-core/code
 # body-codec-implies-envelope edge. query-get / query-queryable imply
 # codec-request so the wire path is mechanically available whenever
 # the high-level query surface is on.
-codec-request = ["wz-codecs/codec-request", "codec-frame", "wz-session-core/codec-request", "wz-codecs-test-support/codec-request"]
+codec-request = ["wz-codecs/request-query", "codec-frame", "wz-session-core/request-query", "wz-codecs-test-support/codec-request"]
 # R311k — codec-response gates the wz-runtime-tokio Response wire
 # surface in session_glue.rs: Response/ResponseVariant/Reply/Err
 # imports, N_MID_RESPONSE const, 4 build_response_* builders,
@@ -2497,6 +2497,17 @@ socket2 = "0.6"
 # cannot recover from. wz-session-core carries this dev-dep for the same reason
 # (its `dissect-serde` round-trip). Inert in the production artifact.
 serde_json = "1"
+# The tests open sessions at zenoh's own values (`fixture_policy`), so what zenoh's session does
+# and zenoh-pico's does not is carried for them: its own put and get reaching its own subscribers
+# and queryables, the answer to a peer's Interest and what it keeps, and the rules of its session,
+# which a build of this crate carries only where its preset turns them on.
+wz-session-core = { path = "../wz-session-core", features = [
+    "carries-local-subscriber",
+    "carries-local-queryable",
+    "carries-interest-future",
+    "carries-interest-answer",
+    "carries-zenoh-session-rules",
+] }
 # R311oa — generate a self-signed cert + key pair for the TLS loopback e2e
 # (tests/tls_e2e.rs): the acceptor's rustls ServerConfig needs a cert chain +
 # private key, and the dialer's ClientConfig must trust that cert (added to a

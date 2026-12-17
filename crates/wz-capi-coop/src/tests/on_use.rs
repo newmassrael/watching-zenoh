@@ -76,8 +76,8 @@ fn a_declarations_key_is_counted_against_the_sessions_budget_and_given_back() {
 }
 
 /// The program's objects hold their keys as copies of their own where the session keeps no key
-/// arena: a hold reads back its text and takes nothing of the session's budget, a share is another
-/// copy, a release lets each go, and a key past the session's `MAX_KEYEXPR_BYTES` is refused as too
+/// arena: a hold reads back its text and takes nothing of the session's budget, a second hold of
+/// it is another copy, a release lets each go, and a key past the session's `MAX_KEYEXPR_BYTES` is refused as too
 /// long, as the arena refuses it. Turned red by a hold that is not a copy of its own, by one counted
 /// against the budget, or by a hold past the bound that is kept.
 #[test]
@@ -96,14 +96,14 @@ fn an_objects_key_is_a_copy_of_its_own_and_refused_past_the_sessions_bound() {
         "a copy takes nothing of the budget"
     );
     let shared = keys(&engine)
-        .key(KeyAsk::Share(&held))
+        .key(KeyAsk::Hold("demo/held"))
         .expect("room for a copy")
-        .expect("a share answers its key");
+        .expect("a hold answers its key");
     assert_eq!(shared.as_str(), "demo/held");
     assert_ne!(
         shared.as_str().as_ptr(),
         held.as_str().as_ptr(),
-        "a share is another copy"
+        "a second hold of the text is another copy"
     );
     assert!(matches!(keys(&engine).key(KeyAsk::Release(held)), Ok(None)));
     assert!(matches!(
@@ -180,7 +180,7 @@ fn an_on_use_face_takes_its_read_slot_at_its_places_first_face() {
 
 /// A session whose tables take their memory on use makes no place of its faces' rooms at its open,
 /// and none for a face whose link names no wait for room: with its one face up over a datagram
-/// end, which names none (`SimEnd` answers no `room_wait`, as the host's `DatagramFlow` does not),
+/// end, which names none (`SimEnd` answers no `room_wait`, as the host's datagram link does not),
 /// it holds no place of the rows its plan counts. That a link that names a wait makes its face's
 /// place, and that one alone, is
 /// `congestion::an_on_use_rooms_place_is_made_as_its_link_is_placed`'s to hold.
@@ -283,7 +283,6 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
     for part in [
         "session tables",
         "key arena",
-        "peer tables",
         "room places",
         "router lend",
         "registry lend",
