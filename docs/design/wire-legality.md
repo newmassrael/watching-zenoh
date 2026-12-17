@@ -169,8 +169,9 @@ Each row was told to every face before `carries_interest`, and each has a test i
 | V2: a peer's write-filter Interest, CurrentFuture for subscribers or queryables, to an eastwest peer | debug-abort | `under_never_a_peers_write_filter_asks_an_eastwest_peer_for_no_entities` |
 | V3: a peer's Interest Final, to an eastwest peer | debug-abort | `under_never_a_peer_ends_and_asks_an_eastwest_peer_nothing_to_come` |
 | V4: a router's Interest for what is declared later and its Final, to a router beside it | debug-abort | `a_router_asks_a_router_nothing_to_come_nor_ends_on_it` |
+| V5: a router's liveliness get, to a router beside it | dropped; the get waited out its deadline | `a_routers_liveliness_get_asks_a_router_nothing_and_ends_at_once` |
 
-V1 and V4 hold under every value of every policy. V2 and V3 are what zenoh-pico's own peer sends, so a
+V1, V4 and V5 hold under every value of every policy. V2 and V3 are what zenoh-pico's own peer sends, so a
 session that stands in for zenoh-pico sends them too: they are gone from a session under zenoh's
 values and stay in one under zenoh-pico's, the core's default. They can be seen from upstream's
 side only by an upstream built with debug assertions, which no oracle is (section 7).
@@ -194,16 +195,22 @@ one link:
 3. **An Interest for what is declared later is carried only where its Final is.** One whose end
    the peer cannot take would stand there for good. This is what `never` of the second policy
    means for the Interests themselves, and it is written in this one place.
-4. Anything else is carried unless it would abort its receiver. One the receiver drops is carried.
+4. **Anything else is carried where its receiver takes it.** One it would drop is not: nothing
+   would answer it. A router so carries nothing to any peer, as upstream's router asks nobody.
 
 An Interest or a Final that is not carried answers as one that was sent, so its row counts as told
 and nothing retries it. A liveliness get waits for its answer, so it is told
-(`SendWireError::NotCarried`): the face is then no leg of the get, neither issued nor refused.
+(`SendWireError::NotCarried`): the face is then no leg of the get, neither issued nor refused,
+and a get with no leg is over at once, as upstream's router ends a current Interest from its own
+tables (`zenoh/src/net/routing/hat/router/interests.rs` @
+`RouteInterestResult::ResolvedCurrentInterest`) and its dispatcher sends the Final at once
+(`zenoh/src/net/routing/dispatcher/interests.rs` @
+`if let RouteInterestResult::ResolvedCurrentInterest = route_interest_res {`).
 
-`carries_interest` is written as the pairs of roles where that reading carries less than every
-Interest, so a send reads no table: a router to a router beside it, and a peer to a peer beside it
-under zenoh's values. `a_link_carries_what_breaks_no_rule_of_its_receiver_nor_would_its_end`
-holds it to the table for every pair of roles, every Interest and Final and every value of the two
+`carries_interest` is written as that reading by pairs of roles, so a send reads no table: a
+router carries nothing, a peer beside a peer what the two policies say, and any other pair all but
+an Interest for what stands now that asks for more than tokens.
+`a_link_carries_only_what_its_receiver_takes` holds it to the table for every pair of roles, every Interest and Final and every value of the two
 policies. The table's unit test is `each_role_carries_the_interests_its_peer_takes`. The rows of
 2.3 are not in the predicate: wz sends none of them against the table today.
 

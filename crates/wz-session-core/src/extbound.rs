@@ -531,14 +531,16 @@ pub fn wire_legality(
 /// Final `sent`, under the node's policies `asks`: the one question every Interest and Final a
 /// link would send is asked. A node south of this one is asked nothing and told no end, whatever
 /// it would make of either, as it pushes north what it declares unasked. Any other peer is sent
-/// what breaks none of its receiver's rules ([`wire_legality`]; one it drops breaks none), and
-/// an Interest that asks for what is declared later only where its Final breaks none either,
-/// since an Interest whose end the peer cannot take would stand there for good. Every one is
-/// carried while the peer's role has not arrived.
+/// only what its receiver takes ([`wire_legality`] reads it legal): one it would drop goes
+/// unanswered, and a sender waiting on it would wait for nothing. An Interest that asks for what
+/// is declared later goes only where its Final is taken too, since an Interest whose end the peer
+/// cannot take would stand there for good. Every one is carried while the peer's role has not
+/// arrived.
 ///
-/// Written as the pairs of roles where that reading of the table carries less than every
-/// Interest, so a send reads no table: a router to a router beside it, whose router hat takes
-/// no Final, and a peer to a peer beside it under the values of its policies zenoh's peer holds.
+/// Written as that reading of the table by pairs of roles, so a send reads no table: a router
+/// carries nothing to any peer, which stands south of it or, a router, ignores what it asks; a
+/// peer beside a peer carries what the two policies say; any other pair carries all but an
+/// Interest for what stands now that asks for more than tokens, which every receiver drops.
 pub const fn carries_interest(
     own: WhatAmI,
     peer: Option<WhatAmI>,
@@ -552,26 +554,27 @@ pub const fn carries_interest(
     if stands_north_of(own, peer) {
         return false;
     }
-    let ended = matches!(
-        sent,
-        InterestSent::Final | InterestSent::Ask { future: true, .. }
-    );
-    match (own, remote) {
-        (WhatAmI::Router, WhatAmI::Router) => !ended,
-        (WhatAmI::Peer, WhatAmI::Peer) => {
-            let entities_to_come = matches!(
-                sent,
-                InterestSent::Ask {
-                    current: true,
-                    future: true,
-                    entities: true,
-                    ..
-                }
-            );
-            !(ended && matches!(asks.ends, PeerEndsAsksOnPeers::Never))
-                && !(entities_to_come && matches!(asks.entities, PeerAsksPeersEntities::Never))
+    let beside_peer = matches!((own, remote), (WhatAmI::Peer, WhatAmI::Peer));
+    let end_taken = !beside_peer || matches!(asks.ends, PeerEndsAsksOnPeers::Always);
+    match (own, sent) {
+        (WhatAmI::Router, _) => false,
+        (_, InterestSent::Final) => end_taken,
+        (
+            _,
+            InterestSent::Ask {
+                current,
+                future,
+                entities,
+                tokens,
+            },
+        ) => {
+            let taken = if beside_peer && entities {
+                !current || matches!(asks.entities, PeerAsksPeersEntities::WhenARouter)
+            } else {
+                !(current && !future && (entities || !tokens))
+            };
+            taken && (!future || end_taken)
         }
-        _ => true,
     }
 }
 
@@ -786,9 +789,11 @@ mod tests {
     /// subscriber's Interest under zenoh-pico's values and not under zenoh's, though zenoh's peer
     /// takes the Interest itself, as it would not take its end; a liveliness get, which has no
     /// Final, is carried under both. A node south of the sender is carried nothing, though a
-    /// peer south of a router would only drop the router's Interest, and an Interest a peer
-    /// drops is carried elsewhere. CONTROL: a router north of the sender is carried both. Turned
-    /// red by `carries_interest` judging the Interest alone, or reading no direction itself.
+    /// peer south of a router would only drop the router's Interest, and neither is an Interest
+    /// its receiver drops: a router's get to a router, or what asks a peer for key expressions
+    /// alone. CONTROL: a router north of the sender is carried both. Turned red by
+    /// `carries_interest` judging the Interest alone, reading no direction itself, or carrying
+    /// what its receiver drops.
     #[test]
     fn a_link_carries_an_interest_only_where_its_end_is_taken_too() {
         use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
@@ -825,8 +830,12 @@ mod tests {
         for asks in [zenoh, pico] {
             assert!(!carries_interest(Router, Some(Peer), keyexprs_now, asks));
             assert!(
-                carries_interest(Peer, Some(Peer), keyexprs_now, asks),
-                "dropped by its receiver, and carried"
+                !carries_interest(Peer, Some(Peer), keyexprs_now, asks),
+                "dropped by its receiver, so not carried"
+            );
+            assert!(
+                !carries_interest(Router, Some(Router), get, asks),
+                "a router ignores a router's Interest, so its get goes nowhere"
             );
         }
         for asks in [zenoh, pico] {
@@ -838,13 +847,13 @@ mod tests {
     }
     /// The rule a link reads is the table's, for every pair of roles, a peer whose role has not
     /// arrived, every Interest and Final and every value of the two policies: carried where the
-    /// sender does not stand north of the peer, what is sent breaks none of the receiver's rules,
-    /// and an Interest that asks for what is declared later goes only where its Final breaks none
-    /// either. Turned red by an arm of `carries_interest` the table does not bear out, such as a
-    /// router's Final to a router carried, or a peer's Interest for entities to come carried to a
-    /// peer under `never`.
+    /// sender does not stand north of the peer and its receiver takes what is sent, and an
+    /// Interest that asks for what is declared later goes only where its Final is taken too.
+    /// Turned red by an arm of `carries_interest` the table does not bear out, such as a router's
+    /// get to a router carried, or a peer's Interest for entities to come carried to a peer under
+    /// `never`.
     #[test]
-    fn a_link_carries_what_breaks_no_rule_of_its_receiver_nor_would_its_end() {
+    fn a_link_carries_only_what_its_receiver_takes() {
         use crate::policy::{PeerAsksPeersEntities as E, PeerEndsAsksOnPeers as F};
         let asked = (0..16u8).map(|bits| InterestSent::Ask {
             current: bits & 1 != 0,
@@ -863,17 +872,12 @@ mod tests {
                     (E::WhenARouter, F::Always),
                 ] {
                     let asks = PeerAsks { entities, ends };
-                    let breaks_none = |sent| {
-                        matches!(
-                            wire_legality(own, peer, sent, asks),
-                            WireVerdict::Legal | WireVerdict::Dropped
-                        )
-                    };
+                    let taken = |sent| wire_legality(own, peer, sent, asks) == WireVerdict::Legal;
                     for &sent in &sents {
                         let to_come = matches!(sent, InterestSent::Ask { future: true, .. });
                         let table = !stands_north_of(own, peer)
-                            && breaks_none(sent)
-                            && (!to_come || breaks_none(InterestSent::Final));
+                            && taken(sent)
+                            && (!to_come || taken(InterestSent::Final));
                         excluded += usize::from(!table);
                         assert_eq!(
                             carries_interest(own, peer, sent, asks),
