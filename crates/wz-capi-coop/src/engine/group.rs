@@ -1633,7 +1633,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 |link| {
                     let ready = ReadyDriver::over(
                         link,
-                        &params,
+                        params,
                         params.policy.multicast_send_hold(),
                         |sender| DriverPace {
                             pace,
@@ -1655,7 +1655,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                     ready
                 },
                 |held| {
-                    let core = held.placed(&params, &limits);
+                    let core = held.placed(params, &limits);
                     // Its conduits start where its endpoint states, before its first Join
                     // (`link-settings`).
                     #[cfg(feature = "link-settings")]
