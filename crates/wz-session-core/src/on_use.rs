@@ -77,8 +77,9 @@ fn rows_layout(size: usize, align: usize, rows: usize) -> Option<Layout> {
 
 // The one body the policy takes and gives back its memory through (a column's rows, a key, a place
 // a session takes of its own), the heap's for the cooperative runtime and the engine too, so each
-// of them is a call of it and not a copy of the allocator's entry.
-pub use wz_heap::{give_block, take_block};
+// of them is a call of it and not a copy of the allocator's entry; and a value owned in one of its
+// blocks, for a crate that names the body only through this policy.
+pub use wz_heap::{give_block, take_block, Block};
 
 /// The memory of `rows` rows of `size` bytes each, aligned to `align`: one block
 /// ([`take_block`]), or `None` where the allocator refuses it, where it is past the address space,
