@@ -1,0 +1,10 @@
+title = "an endpoint read where the config holds it"
+design = "docs/size/steps/open-close-one-image.md"
+section = "6"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# The api case's estimate; the client's and the peer's are section 6's.
+estimate = [450, 650]
+deletes = ["OpenEndpoints::write_into", "open_source::write_text", "open_source::as_written"]

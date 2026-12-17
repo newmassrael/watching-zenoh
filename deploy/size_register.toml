@@ -391,6 +391,10 @@ path = "docs/size/steps/one-give-of-objects.md"
 about = "WW-P: one give of every object a program holds, the heap cell's owners after WW-H"
 
 [[document]]
+path = "docs/size/steps/open-close-one-image.md"
+about = "OI: the open and the close as one image, the open-close cell's replacement"
+
+[[document]]
 path = "docs/size/steps/one-session-config.md"
 about = "cfg-L1: one session config the runtime holds, each link borrowing it"
 

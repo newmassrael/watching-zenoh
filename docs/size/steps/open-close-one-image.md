@@ -1,0 +1,652 @@
+# The open and the close as one image: the open-close cell's replacement
+
+Design of the structural replacement of the open-close cell of the size register (family
+`open-close`, areas sessions, driver and transport) for `pico-api-coop-nostd`,
+`pico-client-coop-nostd` and `pico-peer-coop`. It takes over the open-close rows of
+`docs/size/win-design/sessions-one-layer.md` (OL-3d, OL-4a) and the walk the lane
+`session-open-1215` wrote of the open and the close beside zenoh-pico's (commit `0f32cd3bb7`,
+`docs/design/open-close-one-body.md`, not on main), and it states where the cell's driver and
+transport rows end. Figures are marked as `win-wire.md` marks them: **L** read from the explain
+reports, **R** read from the code or from symbol sizes (an estimate until the step is measured),
+**M** a measurement the main session is asked for.
+
+## 0. The cell
+
+Read from the explain reports of 2026-12-17 (zenoh-pico pin `6a881c21dad1`), with the families of
+the register as of `42aa1a64cd` (`FaceLinks::take_row` and `link_tables` in this family), function
+bytes of each body attributed to the three areas, each body once **L**:
+
+| case | sessions wz / pico | driver wz / pico | transport wz / pico | cell wz / pico | over |
+|---|---:|---:|---:|---:|---:|
+| api-coop-nostd | 9,026 / 3,032 | 3,409 / 190 | 2,577 / 192 | 15,012 / 3,414 | 11,598 |
+| client-coop-nostd | 5,380 / 2,223 | 1,965 / 267 | 671 / 192 | 8,016 / 2,682 | 5,334 |
+| peer-coop | 6,795 / 2,517 | 2,667 / 267 | 1,850 / 192 | 11,312 / 2,976 | 8,336 |
+
+The wz bodies, the cell's bytes of each over the three areas (api, client, peer) **L**:
+
+| wz body | api | client | peer |
+|---|---:|---:|---:|
+| `engine::Session>::assemble` | 5192 | 2779 | 4178 |
+| `engine::Session>::close` | 1883 | 492 | 500 |
+| `engine::Session>::open_links` | 1296 | 661 | 1303 |
+| `session::place_session` | 675 | 337 | 424 |
+| `open_source::OpenEndpoints>::write_into` | 452 | 405 | 405 |
+| `engine::Session>::open_besides` | 425 | - | - |
+| `engine::Session>::let_go_links` | 383 | - | 322 |
+| `engine::open::let_go_state` | 372 | 185 | 259 |
+| `engine::open::OpenHold>::runtime` | 369 | 369 | 369 |
+| `session_state::SessionState as engine::FaceLinks>::take_row` | 309 | - | 269 |
+| `engine::session_zid` | 296 | 212 | 212 |
+| `engine::CoreGuard>::let_go_moved` | 261 | 994 | 994 |
+| `arena::TransportRows>::lent_from` | 251 | 206 | 206 |
+| `open_source::write_text` | 247 | 221 | 221 |
+| `engine::CoreGuard>::drop` | 241 | 101 | 101 |
+| `image::take_block` | 235 | 235 | 235 |
+| `engine::OpenPersistence>::listen_next` | 235 | - | 235 |
+| `arena::admit_region` | 191 | - | - |
+| `engine::OpenError from` | 152 | - | 128 |
+| `z_open` | 133 | 60 | 60 |
+| `image::take_tail` | 127 | 127 | 127 |
+| `session::open_request` | 120 | 35 | 47 |
+| `session_zid::SessionZid>::new` | 111 | 111 | 111 |
+| `engine::wire_zid` | 110 | 113 | 113 |
+| `engine::Session>::dial_face::{closure#1}` | 105 | - | 86 |
+| `credential_identity::lowercase_hex` | 103 | - | - |
+| `session_state::SessionState as engine::FaceLinks>::link_tables` | 89 | 54 | 53 |
+| `engine::Session>::end_with_links` | 87 | 8 | 8 |
+| `face_plane::FacePlane>::close` | 82 | - | - |
+| `credential_identity::zid_from_wire` | 75 | 69 | 75 |
+| `zid::enumerate_peers` | 59 | 24 | 24 |
+| `z_info_zid` | 53 | 53 | 53 |
+| `z_session_id` | 50 | - | - |
+| `arena::lent_under` | 33 | 16 | 33 |
+| `process_pool::give_back` | 26 | 26 | 26 |
+| `process_pool::take_slot` | 26 | 26 | 26 |
+| `image::give` | 22 | 22 | 22 |
+| `arena::HostPages as arena::ArenaMemory>::reserve` | 20 | 20 | 20 |
+| `engine::Session>::let_go_when_joined::{closure#0}` | 17 | - | - |
+| `z_close` | 16 | 11 | 11 |
+| `session_ext::PicoSessionExt>::close_listeners` | 16 | - | - |
+| `arena::HostPages as arena::ArenaMemory>::release` | 12 | 12 | 12 |
+| `z_session_is_closed` | 12 | 12 | 12 |
+| `session::declaration_prologue` | 9 | 9 | 9 |
+| `session::open_session_handle` | 9 | - | - |
+| `process_pool::Reserved>::region` | 8 | 8 | 8 |
+| `session::place_requested` | 7 | - | 5 |
+| `open_source::as_written` | 7 | - | 7 |
+| `arena::HostPages as arena::ArenaMemory>::reserves_zeroed` | 3 | 3 | 3 |
+
+The zenoh-pico bodies, the same way **L**:
+
+| zenoh-pico body | api | client | peer |
+|---|---:|---:|---:|
+| `_z_session_init` | 608 | 360 | 360 |
+| `_z_open` | 505 | 308 | 505 |
+| `_z_open_locators_peer` | 423 | 326 | 423 |
+| `_z_open_locators` | 402 | 387 | 387 |
+| `_z_session_close` | 252 | 58 | 58 |
+| `_z_config_client` | 183 | 183 | 183 |
+| `_z_open_locators_client` | 150 | 150 | 150 |
+| `_z_info` | 146 | 143 | 143 |
+| `_z_session_weak_upgrade_if_open` | 133 | 133 | 133 |
+| `_z_session_clear` | 120 | 158 | 158 |
+| `_zp_unicast_info_session` | 108 | 108 | 108 |
+| `_z_open_socket` | 103 | 103 | 103 |
+| `_zp_unicast_fetch_zid` | 84 | 84 | 84 |
+| `z_open` | 60 | 44 | 44 |
+| `z_session_drop` | 50 | 50 | 50 |
+| `_z_config_empty` | 43 | 43 | 43 |
+| `_z_session_generate_zid` | 20 | 20 | 20 |
+| `_z_session_is_closed` | 16 | 16 | 16 |
+| `_z_config_default` | 7 | 7 | 7 |
+| `_z_init_logger` | 1 | 1 | 1 |
+
+## 1. zenoh-pico line by line
+
+Each body of the cell, read from the objects of the reference build the cost gate links for
+`pico-api-coop-nostd` (zenoh-pico at the pin, its shared library target, x86-64, `-O3`, with
+`Z_FEATURE_MULTI_THREAD`, `UNICAST_PEER`, `UNSTABLE_API`, `ADMIN_SPACE`, `CONNECTIVITY`,
+`QUERY` and `AUTO_RECONNECT` on): the bytes of the instructions each source line of the body's own
+file compiled to (`objdump -d -l`), and the bytes the body took from inlined headers. The client
+case's reference is built with most of those features off, so its bodies are smaller (section 0);
+its lines are a subset of these. The object's bytes of a body differ from the cell's by what the
+explain report gives to other areas (the header lines, a helper's file) **L**.
+
+#### `_z_session_init` (`src/session/utils.c`): 736 B in the object, 598 B on its own lines; the cell's api 608, client 360, peer 360
+
+| line | bytes | source |
+|---:|---:|---|
+| 57 | 40 | `z_result_t _z_session_init(_z_session_t *zn, const _z_id_t *zid) {` |
+| 59 | 7 | `_z_atomic_bool_init(&zn->_is_closed, true);` |
+| 62 | 15 | `_Z_RETURN_IF_ERR(_z_mutex_init(&zn->_mutex_inner));` |
+| 63 | 15 | `ret = _z_mutex_rec_init(&zn->_mutex_transport);` |
+| 64 | 8 | `if (ret != _Z_RES_OK) {` |
+| 68 | 18 | `ret = _z_mutex_init(&zn->_mutex_last_timestamp);` |
+| 69 | 8 | `if (ret != _Z_RES_OK) {` |
+| 70 | 8 | `_z_mutex_rec_drop(&zn->_mutex_transport);` |
+| 71 | 8 | `_z_mutex_drop(&zn->_mutex_last_timestamp);` |
+| 72 | 8 | `_z_mutex_drop(&zn->_mutex_inner);` |
+| 73 | 8 | `_Z_ERROR_RETURN(ret);` |
+| 76 | 20 | `ret = _z_mutex_init(&zn->_mutex_admin_space);` |
+| 77 | 15 | `if (ret != _Z_RES_OK) {` |
+| 78 | 8 | `_z_mutex_rec_drop(&zn->_mutex_transport);` |
+| 79 | 8 | `_z_mutex_drop(&zn->_mutex_inner);` |
+| 80 | 8 | `_Z_ERROR_RETURN(ret);` |
+| 84 | 7 | `zn->_mode = Z_WHATAMI_CLIENT;` |
+| 85 | 10 | `zn->_tp._type = _Z_TRANSPORT_NONE;` |
+| 87 | 10 | `zn->_entity_id = 1;` |
+| 88 | 12 | `zn->_resource_id = 1;` |
+| 89 | 11 | `zn->_query_id = 1;` |
+| 90 | 11 | `zn->_last_timestamp = 0;` |
+| 92 | 17 | `_z_config_init(&zn->_config);` |
+| 94 | 11 | `zn->_declaration_cache = NULL;` |
+| 98 | 11 | `zn->_local_resources = NULL;` |
+| 101 | 11 | `zn->_liveliness_subscriptions = NULL;` |
+| 107 | 7 | `zn->_local_queryable = NULL;` |
+| 117 | 8 | `_z_liveliness_init(zn);` |
+| 121 | 11 | `zn->_write_filters = NULL;` |
+| 126 | 11 | `zn->_admin_space_queryable_id = 0;` |
+| 132 | 11 | `zn->_admin_space_transport_listener_id = 0;` |
+| 139 | 11 | `zn->_connectivity_next_listener_id = 1;` |
+| 140 | 7 | `_z_connectivity_transport_listener_intmap_init(&zn->_connectivity_transport_event_listeners);` |
+| 141 | 7 | `_z_connectivity_link_listener_intmap_init(&zn->_connectivity_link_event_listeners);` |
+| 144 | 23 | `zn->_callback_drop_sync_group = _z_sync_group_null();` |
+| 145 | 8 | `_Z_SET_IF_OK(ret, _z_sync_group_create(&zn->_callback_drop_sync_group));` |
+| 146 | 4 | `_Z_SET_IF_OK(ret, _z_runtime_init(&zn->_runtime));` |
+| 148 | 4 | `if (ret == _Z_RES_OK) {` |
+| 150 | 12 | `fut._fut_fn = _z_pending_query_process_timeout_task_fn;` |
+| 151 | 5 | `fut._fut_arg = zn;` |
+| 152 | 19 | `ret = _z_fut_handle_is_null(_z_runtime_spawn(&zn->_runtime, &fut)) ? _Z_ERR_FAILED_TO_SPAWN_TASK : _Z_RES_OK;` |
+| 158 | 10 | `_z_mutex_drop(&zn->_mutex_admin_space);` |
+| 160 | 8 | `_z_mutex_rec_drop(&zn->_mutex_transport);` |
+| 161 | 8 | `_z_mutex_drop(&zn->_mutex_last_timestamp);` |
+| 162 | 8 | `_z_mutex_drop(&zn->_mutex_inner);` |
+| 164 | 10 | `_z_sync_group_drop(&zn->_callback_drop_sync_group);` |
+| 166 | 11 | `_Z_ERROR_RETURN(ret);` |
+| 169 | 8 | `_z_interest_init(zn);` |
+| 171 | 12 | `zn->_local_zid = *zid;` |
+| 173 | 15 | `return ret;` |
+| 174 | 47 | `}` |
+
+Inlined from headers: `collections/atomic.h` 28, `collections/intmap.h` 47, `runtime/background_executor.h` 11, `runtime/executor.h` 9, `runtime/runtime.h` 43.
+
+#### `_z_open` (`src/net/session.c`): 744 B in the object, 558 B on its own lines; the cell's api 505, client 308, peer 505
+
+| line | bytes | source |
+|---:|---:|---|
+| 53 | 20 | `char *opt_as_str = _z_config_get(config, Z_CONFIG_SCOUTING_WHAT_KEY);` |
+| 55 | 14 | `opt_as_str = (char *)Z_CONFIG_SCOUTING_WHAT_DEFAULT;` |
+| 57 | 14 | `z_what_t what = strtol(opt_as_str, NULL, 10);` |
+| 59 | 13 | `opt_as_str = _z_config_get(config, Z_CONFIG_MULTICAST_LOCATOR_KEY);` |
+| 60 | 13 | `if (opt_as_str == NULL) {` |
+| 61 | 12 | `opt_as_str = (char *)Z_CONFIG_MULTICAST_LOCATOR_DEFAULT;` |
+| 65 | 20 | `opt_as_str = _z_config_get(config, Z_CONFIG_SCOUTING_TIMEOUT_KEY);` |
+| 67 | 14 | `opt_as_str = (char *)Z_CONFIG_SCOUTING_TIMEOUT_DEFAULT;` |
+| 69 | 12 | `uint32_t timeout = (uint32_t)strtoul(opt_as_str, NULL, 10);` |
+| 72 | 34 | `_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);` |
+| 73 | 9 | `if (hellos != NULL) {` |
+| 75 | 4 | `_z_string_svec_copy(locators, &hello->_locators, true);` |
+| 92 | 27 | `_Z_RETURN_IF_ERR(_z_config_get_all(config, listen_locators, Z_CONFIG_LISTEN_KEY));` |
+| 93 | 22 | `_Z_RETURN_IF_ERR(_z_config_get_all(config, connect_locators, Z_CONFIG_CONNECT_KEY));` |
+| 108 | 15 | `if (listen_len > 0) {` |
+| 109 | 20 | `_zp_config_insert(config, Z_CONFIG_MODE_KEY, Z_CONFIG_MODE_PEER);` |
+| 117 | 16 | `char *s_mode = _z_config_get(config, Z_CONFIG_MODE_KEY);` |
+| 118 | 6 | `*mode = Z_WHATAMI_CLIENT;  // By default, zenoh-pico will operate as a client` |
+| 119 | 5 | `if (s_mode != NULL) {` |
+| 120 | 19 | `if (_z_str_eq(s_mode, Z_CONFIG_MODE_CLIENT) == true) {` |
+| 122 | 23 | `} else if (_z_str_eq(s_mode, Z_CONFIG_MODE_PEER) == true) {` |
+| 123 | 11 | `*mode = Z_WHATAMI_PEER;` |
+| 510 | 30 | `z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {` |
+| 512 | 30 | `_Z_RC_IN_VAL(zn)->_tp._type = _Z_TRANSPORT_NONE;` |
+| 520 | 10 | `ret = _z_config_get_mode(config, &mode);` |
+| 522 | 8 | `_Z_RC_IN_VAL(zn)->_mode = mode;` |
+| 524 | 12 | `if ((_z_string_svec_len(&listen_locators) > 0) \|\| (_z_string_svec_len(&connect_locators) > 0)) {` |
+| 529 | 32 | `if (_z_string_svec_len(&connect_locators) == 0) {` |
+| 530 | 5 | `ret = _Z_ERR_SCOUT_NO_RESULTS;` |
+| 532 | 30 | `ret = _z_open_locators(zn, &listen_locators, &connect_locators, zid, config, mode);` |
+| 542 | 58 | `}` |
+
+Inlined from headers: `collections/string.h` 123, `collections/vec.h` 34, `protocol/core.h` 29.
+
+#### `_z_open_locators_peer` (`src/net/session.c`): 462 B in the object, 458 B on its own lines; the cell's api 423, client 326, peer 423
+
+| line | bytes | source |
+|---:|---:|---|
+| 312 | 63 | `bool connect_exit_on_failure) {` |
+| 325 | 15 | `if (listen_locator != NULL) {` |
+| 326 | 8 | `z_result_t ret = _z_open_bind_listener(zn, listen_locator, zid, config, listen_timeout_ms);` |
+| 327 | 8 | `if (ret == _Z_RES_OK) {` |
+| 335 | 4 | `if (listen_exit_on_failure) {` |
+| 341 | 26 | `_z_pending_peers_t pending_peers = _z_pending_peers_null();` |
+| 342 | 14 | `if (connect_len > 0) {` |
+| 343 | 39 | `_Z_RETURN_IF_ERR(_z_pending_peers_copy_from_locators(&pending_peers, connect_locators));` |
+| 349 | 51 | `_Z_CLEAN_RETURN_IF_ERR(_z_open_connect_locator(zn, &pending_peers, zid, config, connect_timeout_ms,` |
+| 353 | 11 | `remaining_timeout_ms = connect_result.remaining_timeout_ms;` |
+| 356 | 11 | `if (!transport_opened) {` |
+| 358 | 8 | `_z_pending_peers_clear(&pending_peers);` |
+| 359 | 10 | `return _Z_ERR_TRANSPORT_OPEN_FAILED;` |
+| 363 | 16 | `if (_z_pending_peers_has_pending(&pending_peers)) {` |
+| 364 | 11 | `pending_peers._timeout_ms = remaining_timeout_ms;` |
+| 365 | 15 | `pending_peers._start = z_clock_now();` |
+| 366 | 8 | `pending_peers._sleep_ms = _Z_SLEEP_BACKOFF_MIN_MS;` |
+| 369 | 28 | `z_result_t ret = _z_add_peers(&_Z_RC_IN_VAL(zn)->_tp, zid, &pending_peers, config, connect_exit_on_failure);` |
+| 370 | 9 | `if (connect_exit_on_failure) {` |
+| 371 | 8 | `if (ret == _Z_ERR_TRANSPORT_OPEN_FAILED) {` |
+| 372 | 8 | `_z_pending_peers_clear(&pending_peers);` |
+| 373 | 10 | `return _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;` |
+| 375 | 12 | `_z_pending_peers_clear(&pending_peers);` |
+| 376 | 5 | `return ret;` |
+| 380 | 8 | `_z_pending_peers_clear(&pending_peers);` |
+| 381 | 7 | `return _Z_RES_OK;` |
+| 382 | 45 | `}` |
+
+Inlined from headers: `collections/vec.h` 4.
+
+#### `_z_open_locators` (`src/net/session.c`): 455 B in the object, 447 B on its own lines; the cell's api 402, client 387, peer 387
+
+| line | bytes | source |
+|---:|---:|---|
+| 385 | 22 | `return (timeout_ms >= -1) ? _Z_RES_OK : _Z_ERR_CONFIG_INVALID_VALUE;` |
+| 390 | 5 | `: Z_CONFIG_CONNECT_EXIT_ON_FAILURE_PEER_DEFAULT;` |
+| 395 | 43 | `z_whatami_t mode) {` |
+| 401 | 16 | `return _Z_ERR_CONFIG_LOCATOR_INVALID;` |
+| 404 | 35 | `if (listen_len > 1) {` |
+| 409 | 16 | `if ((mode == Z_WHATAMI_CLIENT) && (listen_len > 0)) {` |
+| 420 | 32 | `_Z_RETURN_IF_ERR(_z_config_get_i32_default(config, Z_CONFIG_LISTEN_TIMEOUT_KEY, Z_CONFIG_LISTEN_TIMEOUT_DEFAUL` |
+| 422 | 10 | `_Z_RETURN_IF_ERR(_z_validate_open_timeout(listen_timeout_ms));` |
+| 424 | 29 | `_Z_RETURN_IF_ERR(_z_config_get_bool_default(config, Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,` |
+| 427 | 25 | `_Z_RETURN_IF_ERR(_z_config_get_i32_default(config, Z_CONFIG_CONNECT_TIMEOUT_KEY, Z_CONFIG_CONNECT_TIMEOUT_DEFA` |
+| 432 | 57 | `_Z_RETURN_IF_ERR(_z_config_get_bool_default(config, Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, connect_exit_default` |
+| 454 | 10 | `switch (mode) {` |
+| 456 | 36 | `return _z_open_locators_client(zn, connect_locators, zid, config, connect_timeout_ms);` |
+| 459 | 8 | `_z_string_t *listen_locator = (listen_len == 1) ? _z_string_svec_get(listen_locators, 0) : NULL;` |
+| 460 | 60 | `return _z_open_locators_peer(zn, listen_locator, connect_locators, zid, config, listen_timeout_ms,` |
+| 467 | 43 | `}` |
+
+Inlined from headers: `collections/vec.h` 8.
+
+#### `_z_session_close` (`src/session/utils.c`): 303 B in the object, 174 B on its own lines; the cell's api 252, client 58, peer 58
+
+| line | bytes | source |
+|---:|---:|---|
+| 176 | 11 | `z_result_t _z_session_close(_z_session_t *zn) {` |
+| 180 | 4 | `_Z_RETURN_IF_ERR(_z_session_mutex_lock(zn));` |
+| 181 | 7 | `_z_atomic_bool_store(&zn->_is_closed, true, _z_memory_order_release);` |
+| 188 | 11 | `_Z_RETURN_IF_ERR(_z_runtime_stop(&zn->_runtime));` |
+| 189 | 4 | `_Z_RETURN_IF_ERR(_z_session_mutex_lock(zn));` |
+| 191 | 7 | `_z_network_message_slist_free(&zn->_declaration_cache);` |
+| 194 | 8 | `_z_flush_local_resources(zn);` |
+| 196 | 8 | `_z_flush_subscriptions(zn);` |
+| 200 | 8 | `_z_flush_session_queryable(zn);` |
+| 203 | 8 | `_z_flush_pending_queries(zn);` |
+| 206 | 8 | `_z_liveliness_clear(zn);` |
+| 208 | 8 | `_z_flush_interest(zn);` |
+| 211 | 8 | `_Z_RETURN_IF_ERR(_z_session_mutex_lock(zn));` |
+| 212 | 7 | `_z_connectivity_transport_listener_intmap_clear(&zn->_connectivity_transport_event_listeners);` |
+| 213 | 7 | `_z_connectivity_link_listener_intmap_clear(&zn->_connectivity_link_event_listeners);` |
+| 214 | 11 | `zn->_connectivity_next_listener_id = 1;` |
+| 219 | 11 | `zn->_admin_space_queryable_id = 0;` |
+| 225 | 11 | `zn->_admin_space_transport_listener_id = 0;` |
+| 235 | 12 | `_z_sync_group_wait(&zn->_callback_drop_sync_group);` |
+| 236 | 5 | `return _Z_RES_OK;` |
+| 237 | 10 | `}` |
+
+Inlined from headers: `collections/atomic.h` 15, `collections/intmap.h` 24, `protocol/definitions/network.h` 12, `runtime/runtime.h` 7, `session/utils.h` 71.
+
+#### `_z_config_client` (`src/net/config.c`): 239 B in the object, 215 B on its own lines; the cell's api 183, client 183, peer 183
+
+| line | bytes | source |
+|---:|---:|---|
+| 28 | 32 | `z_result_t _z_config_client(_z_config_t *ps, const char *locator) {` |
+| 29 | 29 | `*ps = _z_config_empty();` |
+| 30 | 24 | `_Z_RETURN_IF_ERR(_zp_config_insert(ps, Z_CONFIG_MODE_KEY, Z_CONFIG_MODE_CLIENT));` |
+| 31 | 5 | `if (locator != NULL) {` |
+| 33 | 20 | `_Z_CLEAN_RETURN_IF_ERR(_zp_config_insert(ps, Z_CONFIG_CONNECT_KEY, locator), _z_config_clear(ps));` |
+| 36 | 24 | `_Z_CLEAN_RETURN_IF_ERR(` |
+| 39 | 24 | `_Z_CLEAN_RETURN_IF_ERR(` |
+| 42 | 26 | `_Z_CLEAN_RETURN_IF_ERR(_zp_config_insert(ps, Z_CONFIG_SCOUTING_TIMEOUT_KEY, Z_CONFIG_SCOUTING_TIMEOUT_DEFAULT)` |
+| 46 | 31 | `}` |
+
+Inlined from headers: `collections/intmap.h` 24.
+
+#### `_z_open_locators_client` (`src/net/session.c`): 180 B in the object, 180 B on its own lines; the cell's api 150, client 150, peer 150
+
+| line | bytes | source |
+|---:|---:|---|
+| 269 | 34 | `_z_config_t *config, int32_t timeout_ms) {` |
+| 272 | 7 | `if (connect_len == 0) {` |
+| 274 | 7 | `return _Z_ERR_CONFIG_LOCATOR_INVALID;` |
+| 277 | 28 | `_z_pending_peers_t pending_peers = _z_pending_peers_null();` |
+| 278 | 17 | `_Z_RETURN_IF_ERR(_z_pending_peers_copy_from_locators(&pending_peers, connect_locators));` |
+| 280 | 35 | `z_result_t ret = _z_open_connect_locator(zn, &pending_peers, zid, config, timeout_ms, false, &connect_result);` |
+| 281 | 8 | `_z_pending_peers_clear(&pending_peers);` |
+| 282 | 2 | `return ret;` |
+| 283 | 42 | `}` |
+
+#### `_z_info` (`src/net/session.c`): 225 B in the object, 181 B on its own lines; the cell's api 146, client 143, peer 143
+
+| line | bytes | source |
+|---:|---:|---|
+| 716 | 31 | `_z_config_t *_z_info(const _z_session_t *zn) {` |
+| 717 | 13 | `_z_config_t *ps = (_z_config_t *)z_malloc(sizeof(_z_config_t));` |
+| 718 | 5 | `if (ps != NULL) {` |
+| 719 | 8 | `_z_config_init(ps);` |
+| 720 | 18 | `_z_string_t s = _z_id_to_string(&zn->_local_zid);` |
+| 721 | 13 | `_zp_config_insert_string(ps, Z_INFO_PID_KEY, &s);` |
+| 724 | 18 | `switch (zn->_tp._type) {` |
+| 726 | 18 | `_zp_unicast_info_session(&zn->_tp, ps, zn->_mode);` |
+| 727 | 2 | `break;` |
+| 730 | 18 | `_zp_multicast_info_session(&zn->_tp, ps);` |
+| 738 | 37 | `}` |
+
+Inlined from headers: `collections/slice.h` 44.
+
+#### `_z_session_weak_upgrade_if_open` (`src/net/session.c`): 181 B in the object, 101 B on its own lines; the cell's api 133, client 133, peer 133
+
+| line | bytes | source |
+|---:|---:|---|
+| 708 | 28 | `_z_session_rc_t _z_session_weak_upgrade_if_open(const _z_session_weak_t *weak) {` |
+| 709 | 9 | `_z_session_rc_t sess_rc = _z_session_weak_upgrade(weak);` |
+| 710 | 14 | `if (!_Z_RC_IS_NULL(&sess_rc) && _z_session_is_closed(_Z_RC_IN_VAL(&sess_rc))) {` |
+| 713 | 9 | `return sess_rc;` |
+| 714 | 41 | `}` |
+
+Inlined from headers: `session/weak_session.h` 80.
+
+#### `_z_session_clear` (`src/session/utils.c`): 136 B in the object, 99 B on its own lines; the cell's api 120, client 158, peer 158
+
+| line | bytes | source |
+|---:|---:|---|
+| 239 | 13 | `void _z_session_clear(_z_session_t *zn) {` |
+| 240 | 5 | `_z_session_close(zn);` |
+| 241 | 7 | `_z_runtime_clear(&zn->_runtime);` |
+| 242 | 7 | `_z_config_clear(&zn->_config);` |
+| 244 | 12 | `_z_transport_clear(&zn->_tp);` |
+| 249 | 9 | `_z_mutex_drop(&zn->_mutex_admin_space);` |
+| 251 | 8 | `_z_mutex_rec_drop(&zn->_mutex_transport);` |
+| 252 | 12 | `_z_mutex_drop(&zn->_mutex_last_timestamp);` |
+| 253 | 8 | `_z_mutex_drop(&zn->_mutex_inner);` |
+| 255 | 12 | `_z_sync_group_drop(&zn->_callback_drop_sync_group);` |
+| 256 | 6 | `}` |
+
+Inlined from headers: `collections/intmap.h` 12, `runtime/runtime.h` 5, `session/utils.h` 20.
+
+#### `_zp_unicast_info_session` (`src/transport/unicast.c`): 189 B in the object, 123 B on its own lines; the cell's api 108, client 108, peer 108
+
+| line | bytes | source |
+|---:|---:|---|
+| 43 | 30 | `void _zp_unicast_info_session(const _z_transport_t *zt, _z_config_t *ps, int mode) {` |
+| 44 | 14 | `uint_fast8_t config_entry = (mode == Z_WHATAMI_CLIENT) ? Z_INFO_ROUTER_PID_KEY : Z_INFO_PEER_PID_KEY;` |
+| 45 | 7 | `_z_transport_peer_unicast_slist_t *xs = zt->_transport._unicast._peers;` |
+| 46 | 18 | `while (xs != NULL) {` |
+| 48 | 8 | `_z_string_t remote_zid_str = _z_id_to_string(&peer->common._remote_zid);` |
+| 49 | 14 | `_zp_config_insert_string(ps, config_entry, &remote_zid_str);` |
+| 53 | 32 | `}` |
+
+Inlined from headers: `collections/slice.h` 44, `transport/transport.h` 22.
+
+#### `_z_open_socket` (`src/link/link.c`): 148 B in the object, 148 B on its own lines; the cell's api 103, client 103, peer 103
+
+| line | bytes | source |
+|---:|---:|---|
+| 24 | 40 | `z_result_t _z_open_socket(const _z_string_t *locator, const _z_config_t *session_cfg, _z_sys_net_socket_t *soc` |
+| 30 | 17 | `_Z_RETURN_IF_ERR(_z_endpoint_from_string(&ep, locator));` |
+| 31 | 12 | `if (_z_endpoint_tcp_valid(&ep) == _Z_RES_OK) {` |
+| 32 | 15 | `ret = _z_new_peer_tcp(&ep, socket);` |
+| 39 | 5 | `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;` |
+| 41 | 8 | `_z_endpoint_clear(&ep);` |
+| 42 | 7 | `return ret;` |
+| 43 | 44 | `}` |
+
+#### `_zp_unicast_fetch_zid` (`src/transport/unicast.c`): 129 B in the object, 110 B on its own lines; the cell's api 84, client 84, peer 84
+
+| line | bytes | source |
+|---:|---:|---|
+| 33 | 30 | `void _zp_unicast_fetch_zid(const _z_transport_t *zt, _z_closure_zid_t *callback) {` |
+| 34 | 3 | `void *ctx = callback->context;` |
+| 35 | 7 | `_z_transport_peer_unicast_slist_t *l = zt->_transport._unicast._peers;` |
+| 36 | 21 | `for (; l != NULL; l = _z_transport_peer_unicast_slist_next(l)) {` |
+| 38 | 8 | `z_id_t id = val->common._remote_zid;` |
+| 39 | 9 | `callback->call(&id, ctx);` |
+| 41 | 32 | `}` |
+
+Inlined from headers: `transport/transport.h` 19.
+
+#### `z_open` (`src/api/api.c`): 648 B in the object, 566 B on its own lines; the cell's api 60, client 44, peer 44
+
+| line | bytes | source |
+|---:|---:|---|
+| 884 | 9 | `_z_id_t zid = _z_id_empty();` |
+| 885 | 16 | `char *opt_as_str = _z_config_get(config, Z_CONFIG_SESSION_ZID_KEY);` |
+| 886 | 9 | `if (opt_as_str != NULL) {` |
+| 887 | 10 | `_z_uuid_to_bytes(zid.id, opt_as_str);` |
+| 889 | 24 | `_z_session_generate_zid(&zid, Z_ZID_LENGTH);` |
+| 891 | 10 | `return zid;` |
+| 895 | 8 | `z_internal_session_null(zs);` |
+| 896 | 13 | `_z_session_t *s = (_z_session_t *)z_malloc(sizeof(_z_session_t));` |
+| 897 | 9 | `if (s == NULL) {` |
+| 898 | 10 | `_Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);` |
+| 901 | 18 | `z_result_t ret = _z_session_init(s, zid);` |
+| 902 | 8 | `if (ret != _Z_RES_OK) {` |
+| 904 | 8 | `z_free(s);` |
+| 909 | 17 | `if (zsrc._cnt == NULL) {` |
+| 910 | 8 | `_z_session_clear(s);` |
+| 911 | 8 | `z_free(s);` |
+| 914 | 5 | `zs->_rc = zsrc;` |
+| 919 | 41 | `z_result_t z_open(z_owned_session_t *zs, z_moved_config_t *config, const z_open_options_t *options) {` |
+| 920 | 5 | `z_internal_session_null(zs);` |
+| 922 | 9 | `if (options == NULL) {` |
+| 923 | 15 | `z_open_options_default(&opts);` |
+| 925 | 18 | `opts = *options;` |
+| 928 | 9 | `if (config == NULL) {` |
+| 930 | 10 | `_Z_ERROR_RETURN(_Z_ERR_GENERIC);` |
+| 934 | 10 | `_z_id_t zid = _z_session_get_zid(cfg);` |
+| 937 | 8 | `z_config_drop(config);` |
+| 938 | 8 | `return _Z_ERR_INVALID;` |
+| 943 | 8 | `z_config_drop(config);` |
+| 944 | 8 | `return ret;` |
+| 947 | 16 | `ret = _z_open(&zs->_rc, cfg, &zid);` |
+| 951 | 28 | `_Z_OWNED_RC_IN_VAL(zs)->_config = config->_this._val;` |
+| 952 | 8 | `z_internal_config_null(&config->_this);` |
+| 954 | 15 | `_Z_SET_IF_OK(ret, _zp_start_transport_tasks(_Z_RC_IN_VAL(&zs->_rc)));` |
+| 955 | 4 | `if (ret != _Z_RES_OK) {` |
+| 960 | 11 | `if (opts.auto_start_read_task) {` |
+| 961 | 52 | `_Z_CLEAN_RETURN_IF_ERR(_z_runtime_start(&_Z_RC_IN_VAL(&zs->_rc)->_runtime, opts.executor_task_attributes),` |
+| 967 | 7 | `if (opts.auto_start_admin_space) {` |
+| 968 | 41 | `_Z_CLEAN_RETURN_IF_ERR(zp_start_admin_space(z_session_loan_mut(zs)), z_session_drop(z_session_move(zs)));` |
+| 973 | 45 | `}` |
+
+Inlined from headers: `protocol/core.h` 23, `runtime/runtime.h` 12, `session/weak_session.h` 47.
+
+#### `z_session_drop` (`src/api/api.c`): 87 B in the object, 37 B on its own lines; the cell's api 50, client 50, peer 50
+
+| line | bytes | source |
+|---:|---:|---|
+| 977 | 5 | `void z_session_drop(z_moved_session_t *zs) {` |
+| 978 | 7 | `if (!_Z_RC_IS_NULL(&zs->_this._rc)) {` |
+| 980 | 10 | `z_close(&zs->_this._rc, NULL);` |
+| 983 | 15 | `}` |
+
+Inlined from headers: `session/weak_session.h` 50.
+
+#### `_z_config_empty` (`src/net/config.c`): 84 B in the object, 84 B on its own lines; the cell's api 43, client 43, peer 43
+
+| line | bytes | source |
+|---:|---:|---|
+| 20 | 28 | `_z_config_t _z_config_empty(void) {` |
+| 22 | 8 | `_z_config_init(&config);` |
+| 23 | 18 | `return config;` |
+| 24 | 30 | `}` |
+
+#### `_z_session_generate_zid` (`src/session/utils.c`): 24 B in the object, 24 B on its own lines; the cell's api 20, client 20, peer 20
+
+| line | bytes | source |
+|---:|---:|---|
+| 50 | 8 | `z_result_t _z_session_generate_zid(_z_id_t *bs, uint8_t size) {` |
+| 52 | 9 | `z_random_fill((uint8_t *)bs->id, size);` |
+| 54 | 7 | `}` |
+
+#### `_z_session_is_closed` (`src/net/session.c`): 36 B in the object, 20 B on its own lines; the cell's api 16, client 16, peer 16
+
+| line | bytes | source |
+|---:|---:|---|
+| 681 | 8 | `bool _z_session_is_closed(const _z_session_t *session) {` |
+| 682 | 7 | `return _z_atomic_bool_load((_z_atomic_bool_t *)&session->_is_closed, _z_memory_order_acquire);` |
+| 683 | 5 | `}` |
+
+Inlined from headers: `collections/atomic.h` 16.
+
+#### `z_close` (`src/api/api.c`): 27 B in the object, 27 B on its own lines; the cell's api -, client -, peer -
+
+| line | bytes | source |
+|---:|---:|---|
+| 985 | 4 | `z_result_t z_close(z_loaned_session_t *zs, const z_close_options_t *options) {` |
+| 987 | 7 | `if (_Z_RC_IS_NULL(zs)) {` |
+| 990 | 13 | `return _z_session_close(_Z_RC_IN_VAL(zs));` |
+| 991 | 3 | `}` |
+
+
+What the reading shows:
+
+- **zenoh-pico makes its session once and writes each field once** (`_z_session_init`): the
+  mutexes, nulls and counters, the runtime, the one task. A third of its 598 own bytes (200) are
+  the mutexes and their undo; the rest is one store a field (7 to 12 B each) and the runtime's
+  spawn. There is no plan, no lend and no second writer.
+- **A refusal is undone where it happens**, by the same few calls in each branch
+  (`_z_mutex_drop` 8 B a call), or after the session is made by one call (`z_session_drop`).
+- **The transport's open is the locators' walk** (`_z_open`, `_z_open_locators`, `_client`,
+  `_peer`: 1,841 B in the object with their inlined vectors), most of it the config's reading and the
+  retry and backoff of the locators. That walk is the read and peers lanes' in wz (section 4).
+- **The close is a flag, the runtime's stop and one flush a table** (`_z_session_close` 174 own
+  bytes, the flushes in their own families), and the memory is one free (`_z_session_clear`).
+- **The zid is the config's or 16 random bytes** (`_z_session_generate_zid`, 24 B); its text is
+  made only when asked (`_z_info`).
+
+## 2. The wz bodies
+
+By what each does, the api bytes of the cell **L**, and the code that does it (`wz-capi-coop`):
+
+| group | bodies | api | client | peer | what it does |
+|---|---|---:|---:|---:|---|
+| the lend and its undo | `OpenHold::runtime`, `let_go_state`, `arena::admit_region`, `TransportRows::lent_from`, `arena::lent_under`, `HostPages` (`ArenaMemory`), `image::take_tail`, `OpenError::from` | 1,530 | 938 | 1,157 | the open asks the arena for each table's span after the image is taken (`engine/open/region.rs`, `arena.rs`), and a refusal after the lend lets go of each part the lend wrote (`let_go_state(Written::Lent)`) |
+| the take | `image::take_block`, `image::give`, `process_pool` | 317 | 317 | 317 | the session's one block, as zenoh-pico's one `z_malloc` |
+| the lock's let-go | `CoreGuard::let_go_moved`, `CoreGuard::drop` | 502 | 1,095 | 1,095 | not the open's: every hold of the session's lock publishes the verdicts and the due as it lets go (`engine.rs`, `CoreGuard`); the family's pattern `CoreGuard` gives it to this cell (section 4) |
+| the assembly | `Session::assemble` | 5,192 | 2,779 | 4,178 | the open in one body (`engine.rs`, `assemble`): the config judged (`plan_session`), the region asked whether it admits it, the lend, the endpoints written, the entropy's cell, the zid, the rooms, the waits held, the admission, the wait room, the claims, the runtime, then about sixty fields written one by one over the image, fifteen refusals among them |
+| the close | `Session::close`, `let_go_links`, `end_with_links`, `FacePlane::close`, `let_go_when_joined`, `close_listeners`, `z_close`, `z_session_is_closed` | 2,496 | 523 | 853 | the close's walk (`engine.rs`, `close`): closing, the reader stopped, the faces' watchers, the groups left, the lock, the key counts, the links ended, the periodic jobs moved into a second table to be dropped after the lock (`Tickers::take_all`), the gets retired, the rows let go of, what is owed on other threads joined |
+| the zid | `session_zid`, `wire_zid`, `SessionZid::new`, `lowercase_hex`, `zid_from_wire`, `z_info_zid`, `z_session_id`, `enumerate_peers` | 857 | 582 | 588 | the zid made in the door, made again in the open in its wire form and checked again (`engine.rs`, `session_zid`, `wire_zid`), its text made at the open |
+| the endpoints' texts | `OpenEndpoints::write_into`, `write_text`, `as_written` | 706 | 626 | 633 | each endpoint's text copied out of the config into the row the plan laid out for it (`open_source.rs`) |
+| the door | `place_session`, `open_request`, `open_session_handle`, `declaration_prologue`, `place_requested`, `z_open` | 953 | 441 | 545 | the C door's open: the request read, the session's handle placed, the open called (`wz-capi-pico`, `session.rs`); the rest of `place_session` is the doors cell's |
+| the links' open | `open_links`, `open_besides`, `listen_next`, `dial_face`, `take_row`, `link_tables` | 2,459 | 715 | 1,946 | the transport's open, zenoh-pico's locators' walk: the read lane's `direct` (section 4) |
+
+## 3. The structure
+
+**The session's image is its state.** zenoh-pico takes one block and writes each field once; a
+refusal before the block is the config's, and one after it is undone by the session's drop. wz has
+taken the image zeroed since D5.3 (`image::take`), and the build lays each table at a fixed offset
+(D5.2, D5.4: `region_plan`, `lay_out_open`), but the open still asks the arena for every span
+after the take, checks again that the region admits the config, and keeps a hold of the parts it
+lent so that each of fifteen later refusals can let them go. The replacement makes the image a
+type of the build: each table a field of it at the offset the compiler gives, empty at zero
+(`bounded::ZeroEmpty`, every table of the region is one already), so the open has nothing to ask
+the arena and nothing to undo but the block:
+
+1. **One take, one refusal.** The config is judged before anything is taken (`plan_session`, every
+   refusal that costs nothing); the image is taken zeroed in one call, the one refusal the memory
+   gives; every host resource a later step takes (a socket, a group's socket, a shared segment) is
+   taken by the links' open, which closes its own. There is no lend, no hold and no
+   `Written::Lent`: a refusal after the take gives the block back, as `z_session_drop` does.
+2. **The open writes what the config states, over the zero.** One body writes the fields the
+   config, the policy and the zid decide, each once, where it differs from zero: the dial role's
+   row made in place by the face table's own make, the links' supervisor in place, the config
+   moved once. A field whose empty state is zero is not written (`bounded::left_empty`), and the
+   pattern that names every field of the state stays, so a field added is a compile error until the
+   open says what it holds.
+3. **The close is one walk of the image's rows, then one give.** Closing, the tasks stopped, each
+   face's link told Close and let go of, then each row of the image let go of in one walk of the
+   rows that hold something (a callback, a get's sink, a periodic job), after the lock, and the
+   block given back. No second table of jobs (`Tickers::take_all`) and no let-go of its own for
+   the links and the faces' watchers: each is a row the walk meets.
+4. **The zid is made once, in its wire form,** at the door where the config gives it or the
+   entropy draws it; its text is made where it is asked (`z_info_zid`, the admin space).
+5. **An endpoint is read where the config holds it.** The config moves into the image, and an
+   endpoint's row is its place in the config's list: no copy of its text at the open.
+6. **The door's open is one call** that hands the request to the open and places the handle.
+
+Why it is not larger than zenoh-pico's by construction: one take where zenoh-pico mallocs once,
+one store a field where it stores a field, one walk where it flushes each list, and no plan or lend
+it does not have; what wz keeps beyond it is the dial role's row made at the open (zenoh-pico makes
+its transport's peer in the locators' walk) and the policy written beside the config.
+
+## 4. Boundaries
+
+- **The driver row** (api 3,409 against 190): every wz body in it is one of section 2's, its bytes
+  the parts of the open the driver's crates inline into it (`assemble` 987, `OpenHold::runtime`
+  261, `TransportRows::lent_from` 251, `image::take_block` 235, `arena::admit_region` 191,
+  `image::take_tail` 127, `Session::close` 358, `place_session` 253, `open_links` 265, and the
+  rest under 70 each). They go with their bodies: the driver row is this replacement's, but for
+  `open_links` and `dial_face`, which are the read lane's. zenoh-pico's driver row is the
+  socket's open (`_z_open_socket` 103) and two inlined lines; the socket is the links' lane's.
+- **The transport row** (api 2,577 against 192): `open_links` 834, `open_besides` 425,
+  `let_go_links` 298, `listen_next` 170 and the zid's helpers. `let_go_links` and the zid's are
+  this replacement's; `open_links`, `open_besides` and `listen_next` are the links' open, which
+  zenoh-pico does in its locators' walk: the read lane's (`l3-readturn`, its S1 and S4), named
+  here and not deleted here.
+- **The lock's let-go** (`CoreGuard`, api 502, client and peer 1,095) is every hold's, not the
+  open's. The family pattern `CoreGuard` is proposed moved out of `open-close` to the family the
+  main session names for the lock's holds (the one-lock design, `docs/design/d6-one-lock.md`,
+  LR-1, LR-6); it is not counted in this replacement's target.
+- **The texts** (`read_endpoint`, `LinkTexts::copied`, `dialled_text`) are WS-2's
+  (`ws-text-scout-1216`); step OI-5 deletes only the open's copy of the endpoints.
+- **The doors** hold the rest of `place_session` (3,605 B over every area, 675 in this cell) and `z_open`'s
+  argument reading: the doors lane's.
+
+## 5. The target
+
+The cell after the replacement, by case, against zenoh-pico's **R**:
+
+| case | now | the read lane's (links' open) | the lock's (moved) | this replacement deletes | target | zenoh-pico |
+|---|---:|---:|---:|---:|---:|---:|
+| api-coop-nostd | 15,012 | 2,459 | 502 | 5,100 to 7,850 | 6,660 to 9,410 | 3,414 |
+| client-coop-nostd | 8,016 | 715 | 1,095 | 2,850 to 4,300 | 2,621 to 4,071 | 2,682 |
+| peer-coop | 11,312 | 1,946 | 1,095 | 3,450 to 5,200 | 5,017 to 6,767 | 2,976 |
+
+Without the read lane's bodies, the part this replacement owns lands at 4,201 to 6,951 in the api
+case against zenoh-pico's 2,336 for the same duties (its locators' walk and socket left out): the
+config's judgments, the dial role's row and the policy, which zenoh-pico does not have, are the rest.
+The figures are read from symbol sizes; each step is measured on the four images as it lands
+(**M**).
+
+## 6. The steps
+
+Each step deletes what it names in its own commit and lands as soon as it is ready; the
+replacement is judged when it is finished (owner, 2026-12-17).
+
+| step | change | deletes | test, red when | estimate api / client / peer |
+|---|---|---|---|---|
+| OI-1 | the image a type: every table a field at the build's offset, one take, one refusal | `OpenHold` and its `runtime`, `LentBeside`, the region form's `lend_session`, `arena::admit_region`, `TransportRows::lent_from`, `arena::lent_under`, `image::take_tail`, `HostPages` as `ArenaMemory`, `Written` | an open refused by the memory took one block and gave it back once, and an open refused by its config took none (red when a span is asked after the take); the image's size is the type's (red when a table lies outside it) | 1,800 to 2,600 / 1,200 to 1,700 / 1,400 to 2,000 |
+| OI-2 | the open writes what the config states, over the zero | the refusals after the take in `Session::assemble` and their drop glue, the writes of zero, `OpenError`'s arms for the lend's refusals | the state after an open reads as the config states and zero elsewhere (red when a field the config does not name is written); the open's refusals are the config's alone | 1,300 to 2,200 / 700 to 1,100 / 1,000 to 1,600 |
+| OI-3 | the close one walk of the image's rows, then one give | `Tickers::take_all` and its second table, `Session::let_go_links`, `Session::end_with_links`, the close's own walk of the faces' watchers (`FacePlane::close`) | a close lets go of each row once, after the lock, the links told Close first (red when a row is let go of under the lock or twice) | 800 to 1,300 / 150 to 300 / 200 to 350 |
+| OI-4 | the zid made once, in its wire form, at the door | `wire_zid`, the open's `session_zid`, `SessionZid::new`'s second check, `lowercase_hex` at the open | a session opened with a configured zid answers it in wire form and in text, made once (red when the open converts it again) | 350 to 500 / 250 to 350 / 250 to 350 |
+| OI-5 | an endpoint read where the config holds it | `OpenEndpoints::write_into`, `open_source::write_text`, `open_source::as_written` | each endpoint the open dials is the config's text at its place (red when a copy is made) | 450 to 650 / 400 to 600 / 400 to 600 |
+| OI-6 | the door's open one call | `open_request`, `open_session_handle`, `declaration_prologue`, `place_requested` as bodies of their own | the door's open tests as they read now (`wz-capi-pico` open and close) | 400 to 600 / 150 to 250 / 200 to 300 |
+
+OI-1's estimate counts, beside the bodies it names, the lines of the arena and of the region's lend
+that `assemble` inlines (api 594 and 597 by the explain report's owners of `assemble`, client and
+peer in proportion).
+
+## 7. Folds and owners
+
+Proposed for the main session to decide, the rows this replacement carries:
+
+- `OL-3d` (the op once: the open and the close, owner `session-open`) and `OL-4a` (fields, not
+  cells: the open's regions and places, owner `session-open`): folded into OI-2 and OI-1.
+- `D5-left` (owner `sized-1210`), `rem-P5` and `rem-P5b` (owner `sessionsback`): their branches
+  are gone; what they state is OI-1 (the open a layout of the build, each table lent once) and OI-3
+  (a Close per face).
+- The family pattern `CoreGuard` moved out of `open-close` (section 4).
+
+## 8. What this note does not claim
+
+No figure past section 5 until a step is measured. It does not change what a caller sees: no wire
+byte, no C return, no callback's order. It does not take the links' open (`open_links` and its
+walk), the lock's let-go, the texts' readers or the doors' part of the door.
