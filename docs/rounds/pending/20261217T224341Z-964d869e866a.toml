@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the model form of wz-runtime-coop names OpenedLink again, which 9618a20ef9 took out of app_link.rs's imports.
+'''
+changes = '''
+- The model search test imports OpenedLink and SessionDatagramLink from session_drive itself.
+'''
+verification = '''
+- model form: searches 47 ran, 0 failed; clippy --all-targets rc0; static gates rc0.
+- Kind: defect fix.
+'''
+carry = '''
+- None.
+'''
