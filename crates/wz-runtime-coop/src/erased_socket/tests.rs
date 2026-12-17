@@ -171,6 +171,58 @@ impl DatagramSocket for Port {
             None => Err(Broken),
         }
     }
+
+    // Under way while its mark is even, made while it is odd, and failed at 0.
+    #[cfg(feature = "dtls")]
+    fn sealed(&self) -> Result<bool, Broken> {
+        self.journal.borrow_mut().push((self.name, "sealed"));
+        match self.mark {
+            0 => Err(Broken),
+            mark => Ok(mark % 2 == 1),
+        }
+    }
+}
+
+/// A second datagram socket type, which a stack's place holds beside [`Port`] as its sealed one:
+/// only its type is read.
+enum SealedPort {}
+
+impl DatagramSocket for SealedPort {
+    type Error = Broken;
+    type Carried = crate::erased_socket::Present;
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Waits = crate::session_drive::NoWaits;
+
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Broken> {
+        Err(Broken)
+    }
+
+    fn local(&self) -> SocketAddr {
+        match *self {}
+    }
+
+    fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), Broken> {
+        match *self {}
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {
+        match *self {}
+    }
+
+    fn times_out(&self) -> bool {
+        match *self {}
+    }
+
+    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+        match *self {}
+    }
+
+    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Broken> {
+        match *self {}
+    }
 }
 
 fn port(name: &'static str, mark: u8, journal: &Journal, drops: &Rc<Cell<u32>>) -> Port {
@@ -261,6 +313,29 @@ fn each_call_reaches_the_socket_it_was_made_for() {
             ("p", "try_recv"),
             ("p", "wait_readable"),
         ]
+    );
+}
+
+/// A datagram socket is asked whether it carries the session's datagrams yet, its answer and its
+/// failure handed on as its own, and a stream answers made without a call of its socket. Turned
+/// red by a table that answers for the datagram socket without asking it (`no_seal` in
+/// `DatagramTable::OPS`), or that asks a stream's socket.
+#[cfg(feature = "dtls")]
+#[test]
+fn a_datagram_socket_says_whether_it_is_sealed_and_a_stream_is_made() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let under_way = ErasedSocket::<Place>::datagram(port("u", 2, &journal, &drops));
+    let made = ErasedSocket::<Place>::datagram(port("m", 3, &journal, &drops));
+    let failed = ErasedSocket::<Place>::datagram(port("f", 0, &journal, &drops));
+    let stream = ErasedSocket::<Place>::stream(Probe::new("s", 4, &journal, &drops));
+    assert_eq!(under_way.sealed(), Ok(false));
+    assert_eq!(made.sealed(), Ok(true));
+    assert!(failed.sealed().is_err());
+    assert_eq!(stream.sealed(), Ok(true));
+    assert_eq!(
+        *journal.borrow(),
+        [("u", "sealed"), ("m", "sealed"), ("f", "sealed")]
     );
 }
 
@@ -574,9 +649,10 @@ impl StreamSocket for Other {
 type Fixed = StackSockets<Port, Probe, NoStream>;
 
 /// A stack's place names the one socket type of each flow it holds, its secure channel's where it
-/// holds no plain stream, and none for streams where it holds both; a union names none, and a
-/// holder of either flow reads no type off any place. Turned red by a stack's place that names a
-/// stream where it holds two, by a union that names one, or by a side read off the other flow.
+/// holds no plain stream, its sealed datagram socket's where it holds no plain one, and none for a
+/// flow where it holds two; a union names none, and a holder of either flow reads no type off any
+/// place. Turned red by a stack's place that names a socket of a flow where it holds two, by a
+/// union that names one, or by a side read off the other flow.
 #[test]
 fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
     type Sealed = StackSockets<Port, NoStream, Probe>;
@@ -585,6 +661,7 @@ fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
         match one {
             Some(one) if one.is::<Probe>() => "probe",
             Some(one) if one.is::<Port>() => "port",
+            Some(one) if one.is::<SealedPort>() => "sealed",
             Some(_) => "another",
             None => "none",
         }
@@ -604,6 +681,17 @@ fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
         ),
         ("port", "none"),
         "two streams are read through their tables"
+    );
+    type Paired = StackSockets<Port, Probe, NoStream, SealedPort>;
+    type SealedAlone = StackSockets<NoDatagram, Probe, NoStream, SealedPort>;
+    assert_eq!(
+        (
+            names(<Paired as PlacedSockets>::DATAGRAM),
+            names(<SealedAlone as PlacedSockets>::DATAGRAM),
+            names(<Paired as PlacedSockets>::STREAM)
+        ),
+        ("none", "sealed", "probe"),
+        "two datagram sockets are read through their tables"
     );
     assert_eq!(
         (

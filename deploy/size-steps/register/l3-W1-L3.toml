@@ -1,0 +1,8 @@
+title = "L3: the open's input read off the life"
+design = "docs/design/read-life-by-events.md"
+section = "4"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+deletes = ["LookOf", "Session::face_look"]

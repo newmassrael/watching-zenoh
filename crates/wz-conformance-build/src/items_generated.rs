@@ -143,7 +143,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("config-plan", &["core", "pico"]),
     ("key-wire-forms", &["core", "pico"]),
     ("keyexpr-declare-on-use", &["core", "pico"]),
-    ("keyexpr-declare-on-interest", &["core", "pico"]),
+    ("keyexpr-declare-on-interest", &["core", "pico", "c"]),
     ("declaration-sync-lose-link", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("static-key-ids", &["core", "pico", "c"]),
@@ -736,6 +736,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_TX_EXPIRY_KEEPS_SESSION",
         &["off", "on"],
         "on",
+    ),
+    (
+        "send-without-link",
+        "WZ_POLICY_SEND_WITHOUT_LINK",
+        &["refuse", "accept"],
+        "refuse",
     ),
     (
         "declaration-sync-pacing",
@@ -1497,6 +1503,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TCP_KEEPALIVE", "zenoh", "os-default"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-c", "off"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh", "off"),
+    ("WZ_POLICY_SEND_WITHOUT_LINK", "zenoh-c", "accept"),
+    ("WZ_POLICY_SEND_WITHOUT_LINK", "zenoh", "accept"),
     ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh-c", "off"),
     ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh", "off"),
     ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh-c", "default"),
@@ -1515,6 +1523,11 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_CROSSING_LINKS", "zenoh", "tie-by-zid"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-c", "stateless"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh", "stateless"),
+    (
+        "WZ_POLICY_KEY_DECLARATION_DEMAND",
+        "zenoh-c",
+        "south-on-interest",
+    ),
     (
         "WZ_POLICY_KEY_DECLARATION_DEMAND",
         "zenoh",

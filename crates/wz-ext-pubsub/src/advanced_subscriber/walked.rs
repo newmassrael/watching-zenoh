@@ -156,22 +156,6 @@ impl<'a> WalkedSample<'a> {
         self.view_over(keyexpr, payload, attachment, schema)
     }
 
-    /// The key, in one slice: where it lies, or copied into `into`; `None` for a key longer than
-    /// `into`, or one that is not text.
-    // Out of line: a kept reply's, a kept token's and an asked key are each read through it.
-    #[inline(never)]
-    pub fn keyexpr_in<'s>(&'s self, into: &'s mut [u8]) -> Option<&'s str> {
-        let key = match self.keyexpr.flat() {
-            Some(key) => key,
-            None => {
-                let into = into.get_mut(..self.keyexpr.len())?;
-                self.keyexpr.copy_into(into);
-                into
-            }
-        };
-        core::str::from_utf8(key).ok()
-    }
-
     /// The sample over its parts, each in one slice: its key read as text, a part it lacks left
     /// out. Every key a walked sample holds was text where it was read from; one that is not, cut
     /// by a short copy ([`Self::copy_whole`]), reads as the text before its cut.
@@ -258,27 +242,5 @@ mod tests {
         let cut = sample.copy_whole(&mut short);
         assert_eq!((cut.keyexpr, cut.payload), ("k/a", &b"PAY"[..]));
         assert_eq!(cut.attachment, Some(&b""[..]));
-    }
-
-    /// A key lent flat is read where it lies; a walked one is copied into the buffer when it fits
-    /// and refused when it does not. Turned red by a key read past the buffer, or cut short.
-    #[test]
-    fn a_key_is_read_in_one_slice_or_refused_past_its_buffer() {
-        let view = SampleRef::new("k/a", b"", SampleKind::Del, Reliability::Reliable);
-        let mut into = [0u8; 3];
-        assert_eq!(WalkedSample::of(&view).keyexpr_in(&mut []), Some("k/a"));
-        let mut span = [0u8; 16];
-        let chain = laid_in_chunks(&mut span, 2, b"k/a").expect("a chain");
-        let sample = WalkedSample {
-            lent: None,
-            keyexpr: chain.run(),
-            ..WalkedSample::of(&view)
-        };
-        assert_eq!(sample.keyexpr_in(&mut into), Some("k/a"));
-        assert_eq!(
-            sample.keyexpr_in(&mut into[..2]),
-            None,
-            "longer than the buffer"
-        );
     }
 }

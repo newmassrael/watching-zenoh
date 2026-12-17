@@ -175,7 +175,12 @@ four 32-bit words and the count of the changes taken: 32 B on either width, the 
 (the test `an_order_takes_its_counts_and_no_padding`). So a plane is 0 B and each cell 8 B less
 or better, on a 32-bit target and on a 64-bit host alike.
 
-
+**The verdict of steps 1 to 4 (WS-1v).** Read whole against the merge-base of step 1
+(8be639469a) at the tip of step 4 (f5d185d031), in two receipts that chain (e1bf4d75e7 against
+8be639469a: api -1,480, ship +2,772; f5d185d031 against e1bf4d75e7: api -312, ship -6,740):
+nostd 0, pdef 0, api -1,792, ship -3,968, and RAM less in every image. No path of the hub stays
+beside the plane. The ship image's growth at step 3 is paid by step 4, whose two bodies out of
+line take `tell_faces` from 9,490 to 3,120 B there.
 
 **RAM.** The listeners lie in the plane's place in the session's region; the hub's array of kept
 listeners, its table and its watch go. The unit test above states both.

@@ -3543,7 +3543,7 @@ impl<'a> FaceLoopIo<'a> {
             })
             .collect();
 
-        let mut directory: Box<LoopDirectory> = Box::new(LoopDirectory::new());
+        let mut directory = LoopDirectory::boxed();
         // The longest locator a hint may name is the node's, as its runtime limits state it.
         directory.limit_to(dial_config.runtime_limits.max_locator_len_held());
 
@@ -6263,7 +6263,7 @@ mod tests {
             }
         }
         let empty: BTreeMap<FaceId, Option<Vec<u8>>> = BTreeMap::new();
-        let mut directory = Box::new(LoopDirectory::new());
+        let mut directory = LoopDirectory::boxed();
         let found = |locator: &str, origin| DialIntent {
             zid: vec![0xAA; 4],
             locators: vec![locator.into()],
@@ -6307,7 +6307,7 @@ mod tests {
         let long = format!("tcp/{}:7447", "h".repeat(MAX_LOCATOR_LEN + 1 - wrapping));
         assert_eq!(long.len(), MAX_LOCATOR_LEN + 1);
         let short = "tcp/127.0.0.1:7447".to_owned();
-        let mut directory = Box::new(LoopDirectory::new());
+        let mut directory = LoopDirectory::boxed();
         let zid = [0xAA; 16];
         learn_locators(
             &mut directory,
@@ -6339,7 +6339,7 @@ mod tests {
             // The build allows one value: the rows are the only bound.
             return;
         }
-        let mut directory = Box::new(LoopDirectory::new());
+        let mut directory = LoopDirectory::boxed();
         directory.limit_to(limits.max_locator_len_held());
         let fits = "tcp/127.0.0.1:7447".to_owned();
         let longer = "tcp/127.0.0.10:7447".to_owned();
@@ -6357,7 +6357,7 @@ mod tests {
 
     /// A discovery weighed by a loop whose directory has heard nothing else.
     fn decide(faces: &BTreeMap<FaceId, Option<Vec<u8>>>, intent: &DialIntent) -> DialDecision {
-        let mut directory = Box::new(LoopDirectory::new());
+        let mut directory = LoopDirectory::boxed();
         learn_and_decide(faces, intent, &mut directory, 0)
     }
 

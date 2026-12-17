@@ -658,11 +658,9 @@ impl NetState {
             DriveHandle::Socket { handle, room } => {
                 self.finds_ready(&held_wait(WaitOn::Socket(handle), room))
             }
-            DriveHandle::Room { handle } => self.finds_ready(&LinkWait {
-                on: WaitOn::Socket(handle),
-                input: false,
-                room: true,
-            }),
+            DriveHandle::Room { handle } => {
+                self.finds_ready(&LinkWait::room(WaitOn::Socket(handle)))
+            }
             DriveHandle::Wake { handle } => {
                 self.finds_ready(&LinkWait::input(WaitOn::Wake(handle)))
             }
@@ -1818,10 +1816,10 @@ struct SetHeld {
     not(feature = "close-scope-link")
 ))]
 fn held_wait(on: WaitOn, room: bool) -> LinkWait {
-    LinkWait {
-        on,
-        input: true,
-        room,
+    if room {
+        LinkWait::input_or_room(on)
+    } else {
+        LinkWait::input(on)
     }
 }
 
@@ -4269,14 +4267,14 @@ impl Sim {
     }
 
     /// From now on note the time and the first byte of each datagram sent ([`Self::timed_to`]).
-    #[cfg(feature = "fragment-pacing")]
+    #[cfg(all(feature = "fragment-pacing", not(feature = "tx-lend-only")))]
     pub(super) fn time_datagrams(&self) {
         self.net.state().timed = Some(Vec::new());
     }
 
     /// The clock and the first byte of each datagram sent to `at` since
     /// [`Self::time_datagrams`], in the order they were sent.
-    #[cfg(feature = "fragment-pacing")]
+    #[cfg(all(feature = "fragment-pacing", not(feature = "tx-lend-only")))]
     pub(super) fn timed_to(&self, at: SocketAddr) -> Vec<(u64, u8)> {
         self.net
             .state()

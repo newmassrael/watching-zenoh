@@ -836,7 +836,7 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 }
 
 /// No quiet wait in `arrival` was spent on a link's due word only to read it: a word to be read
-/// anew is read where it lies (`LinkPump::due_ms`) as the wait is bounded (`DirectFace::hold_word`),
+/// anew is read where it lies (`LinkRecord::due_ms`) as the wait is bounded (`DirectFace::hold_word`),
 /// so no step after a wait finds one. The one quiet wait bounded at nothing is
 /// the second face's first, as its link came up: the step that brought it up leaves its row due
 /// at once and its link a deadline reached, which the pass after the wait serves. Turned red by a

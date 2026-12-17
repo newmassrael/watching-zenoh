@@ -52,8 +52,8 @@ impl<T, S: Storage> Ports<T, S> {
     }
 
     /// Whether a port is to be asked at the next step: one that listens and is asked at every
-    /// step or that a wait found ready, unless the ports are held; one whose open is under way;
-    /// and one whose refusal the session has not judged yet.
+    /// step, unless the ports are held; one whose open is under way; and one whose refusal the
+    /// session has not judged yet. A port a wait found ready is asked off that wait (`FoundPorts`).
     pub(super) fn asked(&self) -> bool {
         self.asked
     }
@@ -83,10 +83,7 @@ impl<T, S: Storage> Ports<T, S> {
             };
             listening.ask = listening.ask_for(self.held);
             asked |= match listening.state {
-                PortState::Listening => {
-                    !self.held
-                        && ((listening.on.is_none() && !listening.asleep()) || listening.ready)
-                }
+                PortState::Listening => !self.held && listening.on.is_none() && !listening.asleep(),
                 PortState::UnderWay | PortState::Refused => true,
                 PortState::Again(at_us) => {
                     if at_us < again.0 {
@@ -138,7 +135,6 @@ mod tests {
             listener: Some(()),
             endpoint: None,
             on: None,
-            ready: false,
             #[cfg(any(feature = "quic", feature = "serial"))]
             asleep: false,
             state,

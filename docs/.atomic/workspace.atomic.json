@@ -6846,6 +6846,332 @@
       "carry_forward_bullets": [
         "The ship number for this step once measurement works."
       ]
+    },
+    "Round 6135": {
+      "decision_summary": "Repay a main red: the loop's locator directory is made on the heap, so building a loop's peers needs no large stack; the test's 256 KiB limit is kept.",
+      "changes_bullets": [
+        "session-core LocatorDirectory::boxed (alloc) allocates zeroed and writes only locator_len; rows and refused are checked zero-empty by the compiler.",
+        "Six callers move to boxed: FaceLoopIo::new, four accept_loop tests and loop_peers directory_with; the by-value new stays for the MCU static owner."
+      ],
+      "verification_bullets": [
+        "the_peers_of_a_loop_are_built_without_a_large_stack 1 passed (SIGABRT before); new locator_directory test 1 passed; clippy session-core two forms and runtime-tokio two forms rc0; static gates and merge_keeps_parents rc0.",
+        "Kind: defect fix (180 KB frames from ca94e28ad6), pico images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "PeerPlanner::face_down<LoopPorts> has a 41,432 B frame outside the open path."
+      ]
+    },
+    "Round 6136": {
+      "decision_summary": "Repay three main reds in capi-coop and the integration tests: the test router reads an undeclared subscriber's key from the view's kept wire expression, and two all-features compile reds and one clippy red are fixed at their cause.",
+      "changes_bullets": [
+        "capi-coop tests: the router reads UndeclSubscriber's key from gone.wire_expr, the way judged.rs does since 570f2c56c3.",
+        "fragment_pacing.rs and sim.rs items move under cfg(not tx-lend-only) with their readers; registry.rs names SessionLimits by its full path.",
+        "integration noncanon_keys_through_zenohd.rs passes library without a needless deref."
+      ],
+      "verification_bullets": [
+        "capi-coop all-features subscribers_retraction ran=4; clippy capi-coop all-features all-targets rc0; the integration clippy rest is the join_rule red repaid by 6d9564aaa0.",
+        "Kind: defect fix (test and compile reds from 570f2c56c3 and others), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6137": {
+      "decision_summary": "Repay a main red: a batch window around a put on a group takes the session for the put alone; batch_written answers a group-only peer without the lock.",
+      "changes_bullets": [
+        "capi-coop Session::batch_written first reads without the lock: joins_groups, groups_joined and, in the multicast-beside-unicast form, no awake face answer !closed, the reading has_transport and puts_to_groups_alone already use.",
+        "The woken test names each take by its call site."
+      ],
+      "verification_bullets": [
+        "capi-coop group,connectivity,app-transport,listen tests::group and short_writes 124 passed; clippy capi-coop two forms rc0; static gates rc0.",
+        "Kind: defect fix (extra session take from 1f4ec74f8b)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6138": {
+      "decision_summary": "Repay a main red: ChainAdmission::refusal is built where its one reader, read_push_owned, is built.",
+      "changes_bullets": [
+        "session-core ext_admit chain.rs: refusal takes the cfg of push_read::read_push_owned (alloc, storage-profile, codec-frame, codec-push)."
+      ],
+      "verification_bullets": [
+        "clippy wz-router-core and wz-session-core all-targets default rc0; reason_citation rc0.",
+        "Kind: defect fix (dead_code red after 19ba1665bb), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6139": {
+      "decision_summary": "Replacement gen-out step 4 (R1): the features word is made in the build from the declaration, so no generated file is merged.",
+      "changes_bullets": [
+        "New build helper crate wz-decl-build; wz-session-core build.rs writes feature_bits into OUT_DIR and lib.rs includes it; the 19 Cargo.lock files gain the build dependency (host-only, resolver 2).",
+        "Deleted old bodies: the committed feature_bits_generated.rs, wz_config emit_rust_feature_bits with its usage and selftest arms, its bx.toml outputs and derived-merge entry, .gitattributes line, files.md and S3.md rows."
+      ],
+      "verification_bullets": [
+        "wz-decl-build feature_bits 8 and session-core lib feature 8 passed (the byte comparison with the Python output passed before it was deleted); clippy both crates rc0; check wz-node-time rc0; wz_config selftest and check, static gates, logic census rc0.",
+        "Kind: structural replacement gen-out, step 4 first output."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The next step-4 output: per-crate limits; MCU, Zephyr and pinned-library builds run by their lanes."
+      ]
+    },
+    "Round 6140": {
+      "decision_summary": "Repay a main red: the snapshot test spends its idle waits after the Close, so the closing wait ends the leg as the session now answers a peer's Close.",
+      "changes_bullets": [
+        "capi-coop tests::snapshot: sim.spend_idle_waits() after the Close; the leg is asserted ended within one second of the Close (measured 101 ms)."
+      ],
+      "verification_bullets": [
+        "tests::snapshot 12 passed (liveliness-get, get-legs-by-face); clippy capi-coop that form all-targets rc0.",
+        "Kind: defect fix (test red from 7a25095dc1, found by bisect)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Closing does not end early on the link's EOF; ruled as a session defect for the reds lane."
+      ]
+    },
+    "Round 6141": {
+      "decision_summary": "Replacement OL-8d1 design, corrected: the message value OutboundMessage and Outbound stays, as pico's network message; the one send folds the route and the group send's repeated stage.",
+      "changes_bullets": [
+        "put-transport-one-send.md and OL-8d1.toml: deletes are TxRoute::write and push (one body), PushOn, FrameEmit, DispatchPass, dispatch's rewrapping, GroupTx::send_within's repeated fence, deadline, take, wrap and express drain, and send_lent_on's window read."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; documents only.",
+        "Kind: structural replacement OL-8d1, design correction."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "OL-8d1 step 1."
+      ]
+    },
+    "Round 6142": {
+      "decision_summary": "Repay a main red: the MCU dial test holds a dial to its node under either establishment-failure policy, since the default became fin, as pico's dial does.",
+      "changes_bullets": [
+        "session-mcu dial test runs both policy values: close-with-reason keeps its old assertions; fin asserts the dial ended before established and the acceptor neither established nor sent a Close.",
+        "nondefault_test_legs gains the wz-session-mcu dial leg."
+      ],
+      "verification_bullets": [
+        "session-mcu dial tests 6 passed over both branches; clippy session-mcu dial rc0; row_table and nondefault_feature_legs --check rc0; static gates rc0.",
+        "Kind: defect fix (test red from 117cb9bf94, found by bisect), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6143": {
+      "decision_summary": "Repay a main red: the tokio aggregate-subscriber test expects the retraction in the shape the session's retraction-naming policy writes.",
+      "changes_bullets": [
+        "runtime-tokio session tests: the expected bytes come from session.actions().retraction_names(Subscriber, None, ..); the checked id is still the one the declaration was made under."
+      ],
+      "verification_bullets": [
+        "The test failed before at tests.rs:11129 and passes after (1 passed); clippy runtime-tokio all-targets rc0; logic_census, reason_citation, soft_job and deterministic gates rc0.",
+        "Kind: defect fix (test red from d4201d4540 and 1c1ad84102), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6144": {
+      "decision_summary": "Replacement C9-fin step a: a Query's chain is judged by its document's admission, and the Query's view keeps its own entries, so the hand rule for the Query goes.",
+      "changes_bullets": [
+        "Regenerated out/ for the query chain admission (3a488b318f) under the step.",
+        "Deleted old bodies: ChainAdmission::show_query, query_refuses, ChainAdmission::request and its field, RequestExts and keep_query_entry, ExtEntryView::keep_in, RequestRead.exts, ChainAdmission's 'k lifetime.",
+        "New test: a_querys_chain_judges_as_the_hand_rule."
+      ],
+      "verification_bullets": [
+        "Four named tests passed in the query form; clippy default, query form and ext-body-rules form rc0; static, prose_feature and deterministic gates rc0.",
+        "Kind: structural replacement C9-fin, step a."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C9-fin b and c after SCE SR25 to SR27; AX-8 step 1 rebased on this."
+      ]
+    },
+    "Round 6145": {
+      "decision_summary": "Fix: a link's due is read anew when its session machine moves state, since each state has its own deadline.",
+      "changes_bullets": [
+        "drive::step_session rearms the link's due when the state moves (SessionActionsBinding::rearm_due); an event that keeps the state rearms nothing.",
+        "A refused InitAck took the session from Opening to Closing with Opening's 10 s due still held, so a listen build waited for its 5 s life deadline.",
+        "New test: link_stamps a_step_that_moves_the_machine_has_the_timers_read_again."
+      ],
+      "verification_bullets": [
+        "session-core link_stamps 22 passed; capi-coop walk_lookup 8 passed with listen and 7 without; clippy session-core two forms rc0; static and deterministic gates rc0.",
+        "Kind: defect fix (walk listen red)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Closing on EOF and the decl-watch red in one tip; runtime-tokio E0271."
+      ]
+    },
+    "Round 6146": {
+      "decision_summary": "Defect fix: a link's owed write answers its failure, so a batch flush over a link whose send failed answers TX_FAILED at once instead of waiting.",
+      "changes_bullets": [
+        "write_owed_now (17 definitions in runtime-coop) returns Result<(), LostCause>; a stream that failed a write and owes its end answers the first failure; faces answer the first failure after writing every link; SiteWire lends by WriteOn.",
+        "engine batch_written answers false (TX_FAILED) on Err without waiting; put and room_wait discard the result where the next pass's send answers the same failure, stated in comments."
+      ],
+      "verification_bullets": [
+        "pico send_failure_world batch_door ran 6 passed (five failure kinds by every write, BatchFlush included; the stall gone); runtime-coop new test ran 1 passed; clippy runtime-coop session-unicast form and capi-coop rc0; static gates rc0.",
+        "Kind: defect fix (BatchFlush stall on a failed link write)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Last refusal reason (B), then stale handles (C)."
+      ]
+    },
+    "Round 6147": {
+      "decision_summary": "Required feature: the zenoh-c ABI's default build declares a key on its north links only after the peer asks, as zenoh-c does (keyexpr-declare-on-interest).",
+      "changes_bullets": [
+        "deploy/wz-config.toml: keyexpr-declare-on-interest spans core, pico and c, default on, off for pico; key-declaration-demand's zenoh-c original default is south-on-interest.",
+        "wz-capi-c and wz-capi-core defaults gain the feature; wz_config generated files rewritten; host-client-tcp-query states the cap off.",
+        "capi-c session test moves the key-declaration-demand row and holds its absence where the feature is off."
+      ],
+      "verification_bullets": [
+        "capi-c named test 1 passed, wire modules 106 passed and it files 32 passed; clippy capi-c rc0; check conformance-build rc0; static, deterministic and wz_config --check rc0.",
+        "Size: nostd +0 measured; pdef, api and ship build the pico preset with the cap off, measured after bx debt 626.",
+        "Kind: required feature."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pdef, api and ship off-image check after 626."
+      ]
+    },
+    "Round 6148": {
+      "decision_summary": "Replacement DTLS step 5c-5: the slot profile listens on dtls/ through one port, and both engines read DTLS records through one DtlsPort and one lend_recv.",
+      "changes_bullets": [
+        "DtlsPort lends each opened record from one PortMemory place until its reader takes it (LENT_CAPACITY DTLS_PAYLOAD_MAX); try_recv and lend_recv call one next_record body; the heap UdpPort reads DtlsPort by the lending path.",
+        "udp_lanes LaneSocket<S, D = S>, LaneOf, reserve_lane; a dropped LaneHold forgets its peer under dtls; slot_listener Admission gains into_link_beside; dtls_slot DtlsSocketOf and dtls_link_in."
+      ],
+      "verification_bullets": [
+        "runtime-coop dtls_slot and udp_lanes 11 and 6 passed; mcu slot_listener 9; tls-mbedtls datagram 17; capi-coop host_dtls 6; pico dtls_coop_roundtrip 3; clippy runtime-coop, tls-mbedtls and mcu forms rc0; check lwip and capi-coop rc0; static gates rc0.",
+        "RAM: heap PortMemory +DTLS_PAYLOAD_MAX in DTLS builds only.",
+        "Kind: structural replacement DTLS on one engine, step 5c-5."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "5b: Zephyr CONFIG_WZ_DTLS consumes the slot listener; the image wait reads the port's step_due_ms."
+      ]
+    },
+    "Round 6149": {
+      "decision_summary": "Replacement adv-doors step 1 of 4 (ADV-2): a call made inside an advanced callback walks at once, as pico does, and the machine that kept and replayed reentered calls is deleted.",
+      "changes_bullets": [
+        "State is borrowed only while deciding and released before the callback; drain re-finds a source by SourceTag; last_delivered is recorded before the call; engine host callbacks are Fn; a miss row's calling is a u32 depth.",
+        "Deleted old bodies: host::step, walk_reentered, walk_kept, keep_*, Afters/After/Reentered/KeptAs, out_ask, ask_kept, with_afters, Finish::take_back, State walk/ask/keep_key/let_go_kept/handle_walked/take_back_history, Report, Outlet deliver/drain/spill/pass/hand_on/drain_contiguous, Held::keep, Kept word forms, WalkedSample::keyexpr_in, links::ask_soon.",
+        "Order: a source's periodic job starts at admit, before the sample is delivered."
+      ],
+      "verification_bullets": [
+        "ext-pubsub engine-host named tests ran 19 passed; clippy ext-pubsub four forms rc0; check capi-pico and capi-c advanced rc0; static gates and size_register rc0.",
+        "Kind: structural replacement adv-doors, step ADV-2."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ADV-1; late unmeasured record for ADV-2 (bx 626)."
+      ]
+    },
+    "Round 6150": {
+      "decision_summary": "Replacement l3-K1 step 1 of 2: a face's wait names its own row, and the kept set reads faces and rows from the waits found, holding no list of its own.",
+      "changes_bullets": [
+        "LinkWait.face (of_face, face_row) in the padding the port uses, 24 B unchanged; idle_wait records IdleWait::Input.steady when every face gave an input wait with its row and none waits on room.",
+        "Deleted old bodies: Owns (QUIET_RUN pairs, RAM leaves with it), KeptWaits own/owns/owns_turned/wrote_owns, OnKept::owns, names, owned_alone, Mark and its writes, serve's owns search.",
+        "A face row of 255 or more carries no tag and takes the whole pass."
+      ],
+      "verification_bullets": [
+        "rc wait 69 passed; capi T quiet 10 and listen 43 passed (three failures are on main without this change); NT-L listen 8; new tests 5 passed; clippy rc two forms, capi five forms rc0; check posix rc0; static, deterministic and size_register rc0.",
+        "Kind: structural replacement l3-K1, step 1."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "K2: ReadyRun and contains read the found wait's row."
+      ]
+    },
+    "Round 6151": {
+      "decision_summary": "Replacement WW-ROW step R3 design: a link is written in the place its holder gives, and the stack's cell path leaves.",
+      "changes_bullets": [
+        "docs/size/steps/ww-u-row.md 6.1: open and accept take a place for the link body and return an uncounted pump; OpenedLink's sink, heap_link, placed_behind_tables, the cells of PlacesStream::place, lend_cells and LINK_CELL_BYTES leave; R3b rows hold the body, a dial takes its row's place at start, a listener with no row accepts into a frame place and closes as pico does.",
+        "WW-ROW register estimate [1750, 2600]."
+      ],
+      "verification_bullets": [
+        "Documentation and register only; size_register_gate --check ok.",
+        "Kind: structural replacement WW-ROW, step R3 design."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "R3a code, then R3b."
+      ]
+    },
+    "Round 6152": {
+      "decision_summary": "Replacement query-area steps Q5b to Q5d land as one branch, merged with main.",
+      "changes_bullets": [
+        "Q5b: a row's kept answers are a count in the row and the second store of kept answers goes; Q5c and Q5d as their commits state.",
+        "Merge with main: state_places imports keep QueryPlane, FacePlane, SeatedFaces and FinalHold; fact_owner_gate REPAY_CEILING 153, matching the merged fact_owners sites."
+      ],
+      "verification_bullets": [
+        "check capi-coop default and query,queryable,connectivity rc0; static gates rc0.",
+        "Kind: structural replacement query area, steps Q5b to Q5d."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q6 and AC-3."
+      ]
+    },
+    "Round 6153": {
+      "decision_summary": "Records: WW-H's completion verdict is filed as a fail with its growth attributed, the leftover filed as WW-H3; WS-1's steps are read whole.",
+      "changes_bullets": [
+        "WW-H measured client +240, api +496; WW-H2 filed late unmeasured; WW-H3 not-started, owner ws-conn, estimate 240 to 500, deleting the two walk closures at the rejoin callers.",
+        "WS-1f filed late (api -312); WS-1v reads WS-1 whole (api -1,792, client +0)."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check, static gates and deterministic_test_layer rc0; documents only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-H3 after bx 626 gives the explain report."
+      ]
     }
   },
   "inventory_entries": {
