@@ -4233,14 +4233,14 @@ impl Sim {
     }
 
     /// From now on note the time and the first byte of each datagram sent ([`Self::timed_to`]).
-    #[cfg(feature = "fragment-pacing")]
+    #[cfg(all(feature = "fragment-pacing", not(feature = "tx-lend-only")))]
     pub(super) fn time_datagrams(&self) {
         self.net.state().timed = Some(Vec::new());
     }
 
     /// The clock and the first byte of each datagram sent to `at` since
     /// [`Self::time_datagrams`], in the order they were sent.
-    #[cfg(feature = "fragment-pacing")]
+    #[cfg(all(feature = "fragment-pacing", not(feature = "tx-lend-only")))]
     pub(super) fn timed_to(&self, at: SocketAddr) -> Vec<(u64, u8)> {
         self.net
             .state()
