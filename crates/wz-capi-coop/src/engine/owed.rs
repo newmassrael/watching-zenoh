@@ -235,6 +235,9 @@ const RING_BITS: usize = 0b111;
 /// Where the bits start that say which kept Finals are written, one a slot.
 #[cfg(wz_owes_answers)]
 const READY_SHIFT: u32 = 11;
+/// The ready bit of the ring's first slot; a slot's is this one shifted by the slot.
+#[cfg(wz_owes_answers)]
+const READY: usize = 1 << READY_SHIFT;
 /// Where the count starts of the Finals a group's read dropped for want of a slot, which the
 /// sender of the group's answers counts as its congestion's drops.
 #[cfg(wz_owes_answers)]
@@ -392,8 +395,7 @@ impl OwesMark {
             unsafe { (*cell.get()).write(to) };
         }
         // Released after the write, so the sender that reads the bit reads the Final whole.
-        self.word
-            .fetch_or(1 << (READY_SHIFT as usize + slot), Ordering::Release);
+        self.word.fetch_or(READY << slot, Ordering::Release);
         Ok(was)
     }
 
@@ -408,7 +410,7 @@ impl OwesMark {
             return None;
         }
         let slot = head % REFUSED_FINALS;
-        if word & (1 << (READY_SHIFT as usize + slot)) == 0 {
+        if word & (READY << slot) == 0 {
             return None;
         }
         let cell = self.refused.get(slot)?;
@@ -431,7 +433,7 @@ impl OwesMark {
                 if head == tail {
                     return None;
                 }
-                let ready = 1 << (READY_SHIFT as usize + head % REFUSED_FINALS);
+                let ready = READY << (head % REFUSED_FINALS);
                 let next = head.wrapping_add(1) & RING_BITS;
                 let now = with_ring_at(was & !ready, HEAD_SHIFT, next);
                 Some(if next == tail { now & !FINAL } else { now })
