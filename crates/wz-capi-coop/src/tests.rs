@@ -2228,13 +2228,12 @@ fn router_stamp(zid: u8) -> wz_session_core::sample::TimestampHint {
 
 /// The values a node selects when every node of its deployment holds one dictionary of key ids
 /// and the others send no declarations: keys named by the dictionary, a zid headed by the node's
-/// own address and ordering crossing dials by its bytes, the replay paced, a query on an id
-/// nobody declared answered at once, and a write filter that asks no peer.
+/// own address, the replay paced, a query on an id nobody declared answered at once, and a write
+/// filter that asks no peer.
 #[cfg(all(feature = "shared-key-ids", feature = "listen"))]
-const SHARED_DICTIONARY_VALUES: [(&str, &str); 7] = [
+const SHARED_DICTIONARY_VALUES: [(&str, &str); 6] = [
     ("key-wire-form", "shared"),
     ("handshake-cookie", "fixed"),
-    ("link-tie-order", "zid-bytes"),
     ("declaration-sync-pacing", "on"),
     ("query-unanswerable-final", "empty-final"),
     ("zid-derivation", "address-ports"),
@@ -2242,7 +2241,7 @@ const SHARED_DICTIONARY_VALUES: [(&str, &str); 7] = [
 ];
 
 /// The defaults with [`SHARED_DICTIONARY_VALUES`] over them. The test build keeps every value of
-/// every policy in its domain (`policy-selection`, a dev-dependency), so each value is selected.
+/// wz's own of every policy in its domain (`policy-selection`, a dev-dependency), so each value is selected.
 /// Read by the tests of the dictionary's key ids and of the write filter, both of a listening build.
 #[cfg(all(feature = "shared-key-ids", feature = "listen"))]
 fn shared_dictionary_policy() -> wz_session_core::policy::SessionPolicy {
@@ -7964,6 +7963,12 @@ mod driven;
 // Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
 #[cfg(all(feature = "push", all(feature = "quic", feature = "listen")))]
 mod host_quic;
+// A host's `dtls/` sessions and the endpoint each key is found for, over the simulated world.
+#[cfg(feature = "link-dtls")]
+mod dtls_keys;
+// Two sessions over a `dtls/` link of the host's loopback, each stepped by its read task.
+#[cfg(all(feature = "push", feature = "link-dtls", feature = "threads"))]
+mod host_dtls;
 // Two sessions over a `tls/` link of the host's loopback, the listener's read stepped by its task.
 #[cfg(all(
     any(feature = "tls-rustls", feature = "tls-mbedtls"),
@@ -8024,6 +8029,9 @@ mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
 #[cfg(all(any(feature = "push", feature = "interest-answer"), feature = "listen"))]
 mod link_interest;
+// A session asks no node it stands north of: its Interests and snapshots go to the others alone.
+#[cfg(feature = "listen")]
+mod south_interest;
 // A listener's read that meets its client's face's place held by a send of another host thread.
 #[cfg(all(
     feature = "interest-answer",

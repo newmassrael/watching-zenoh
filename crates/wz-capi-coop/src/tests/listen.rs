@@ -432,7 +432,18 @@ fn refusing(
 /// The cookie the InitAck at the head of `stream` carries, behind the stream's two bytes of length:
 /// past its header, the protocol's version, the byte of its zid's length and its role, the zid,
 /// and, where the header's S flag is set, the resolutions and the batch size. `None` for a stream
-/// that holds no such InitAck, or a cookie whose length takes more than one byte.
+/// that holds no such InitAck, or a cookie whose length takes more than one byte. Read by the
+/// refused link's test here and by the tests of a message a link's step does not take
+/// (`tests::receive_table`), whose module cfg the second arm is.
+#[cfg(any(
+    feature = "link-admission",
+    all(
+        feature = "interest-answer",
+        feature = "push",
+        debug_assertions,
+        wz_face_places
+    )
+))]
 pub(super) fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
     let unit = stream.get(2..)?;
     let header = *unit.first()?;

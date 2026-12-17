@@ -248,7 +248,11 @@ a document; `wz-session-core`'s `policy-selection` feature), and otherwise only 
 default: a value no stage can select is code no session reaches. The one exception is the own
 value of the original a build serves (`original-<original>`): its domain keeps it beside the
 default unless the build states the policy or that value's allowance, so the ABI's sessions open
-at it in a build that keeps only its defaults (`Domain::keeping`).
+at it in a build that keeps only its defaults (`Domain::keeping`). The value `package` of a policy
+(`PACKAGE_VALUE`) follows the opposite rule: no unset name allows it, whatever the target and
+whatever `WZ_POLICY_DOMAINS` states (`Domain::only_if_asked`), its Kconfig bool is off by default,
+and a build that allows it and links no package's crate that states the policy's `package_item`
+does not compile.
 `WZ_POLICY_DOMAINS` (`full` or `defaults`) forces either rule, and `--resolve-env` states `on`
 for an allowance a fragment assigns so that a configuration means the same on both. The generated
 module refuses, in a constant, a build whose domain leaves out its default, and so does
@@ -322,6 +326,11 @@ SESSION_PROFILES_CRATE = pathlib.PurePosixPath("crates", "wz-session-core")
 # repository's root or absolute. `resolved_build` turns it into the cargo patch of the slot.
 PACKAGE_SLOT_SYMBOL = "WZ_PACKAGE_SLOT"
 PACKAGE_SLOT_CRATE = "wz-package-slot"
+# The value of a policy that hands its answer to the package's crate a build links, and the key of
+# the policy's row that names the item of the package face the answer is (section 3 there).
+PACKAGE_VALUE = "package"
+PACKAGE_ITEM_KEY = "package_item"
+PACKAGE_ITEM_RE = re.compile(r"[A-Z][A-Z0-9]*(_[A-Z0-9]+)*")
 # The build fleet's declaration of the tools a machine holds, and the entry of the pinned
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
@@ -3343,7 +3352,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "brought_by"}
+               "original_default", "brought_by", PACKAGE_ITEM_KEY}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3505,7 +3514,8 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     operating system, `no_os`, a build where nothing selects a policy, `not selects`, or
     `WZ_POLICY_DOMAINS=defaults`): then only the default is. A policy only the build decides
     (`binding = "build"`) is one nothing selects after the build in any build, so its unstated
-    allowances keep its default alone unless `WZ_POLICY_DOMAINS=full`. A policy that turns on what a
+    allowances keep its default alone unless `WZ_POLICY_DOMAINS=full`. The value `package` is allowed
+    only where its allowance is `on` or it is the default, in every build. A policy that turns on what a
     capability carries (`capability`) allows its first value, the one that runs none of the
     capability's code, alone in a build that does not carry it (`not carried`), and an allowance
     `on` of another value is refused, as
@@ -3522,7 +3532,7 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     allowed: list[str] = []
     for value in policy_values(pol):
         name = policy_allows_symbol(pol, value)
-        unstated = "off" if defaults_only and value != default else "on"
+        unstated = "off" if (defaults_only or value == PACKAGE_VALUE) and value != default else "on"
         text = env.get(name, unstated)
         if text not in ("on", "off"):
             raise ValueError(f"a WZ_POLICY_*_ALLOWS_* value is neither `on` nor `off` "
@@ -3637,6 +3647,7 @@ def validate_policies(policies: list[dict], catalog_version: int) -> list[str]:
                     out.append(f"policy `{pid}`: default {pol.get('default')!r} is not one of "
                                f"its choices")
                 out += wire_code_problems(pid, pol, choices)
+        out += package_item_problems(pid, pol)
         if not isinstance(pol.get("upstream"), str) or not pol["upstream"].strip():
             out.append(f"policy `{pid}`: it does not say what upstream does; a behaviour that "
                        "departs from no upstream behaviour is a capability or a defect, not a policy")
@@ -3649,6 +3660,35 @@ def validate_policies(policies: list[dict], catalog_version: int) -> list[str]:
             out.append(f"policy `{pid}`: its help is more than one paragraph")
         elif re.search(r"\[`|crate::", pol["help"]):
             out.append(f"policy `{pid}`: its help names Rust items; it is written for a deployer")
+    return out
+
+
+def package_item_problems(pid: str, pol: dict) -> list[str]:
+    """A policy with the value `package` names in `package_item` the item of the package face a
+    session of that value takes its answer from, and no other policy names one. The value is no
+    `default` and no original's own (`original_default`): a build that links no package has no
+    answer to run. Nor does a capability carry such a policy: the code the value runs is the
+    package's."""
+    where = f"policy `{pid}`"
+    choices = pol.get("choices")
+    offered = isinstance(choices, list) and PACKAGE_VALUE in choices
+    if not offered:
+        if PACKAGE_ITEM_KEY in pol:
+            return [f"{where}: `{PACKAGE_ITEM_KEY}` is stated only by a choice with the value "
+                    f"`{PACKAGE_VALUE}`"]
+        return []
+    out: list[str] = []
+    item = pol.get(PACKAGE_ITEM_KEY)
+    if not isinstance(item, str) or not PACKAGE_ITEM_RE.fullmatch(item):
+        out.append(f"{where}: its value `{PACKAGE_VALUE}` names no item of the package face in "
+                   f"`{PACKAGE_ITEM_KEY}` ({item!r})")
+    own = pol.get(ORIGINAL_DEFAULT_KEY)
+    if pol.get("default") == PACKAGE_VALUE or (isinstance(own, dict) and PACKAGE_VALUE in own.values()):
+        out.append(f"{where}: `{PACKAGE_VALUE}` is its default or an original's own value, and a build "
+                   "that links no package has no answer to run")
+    if "capability" in pol:
+        out.append(f"{where}: a capability carries it, and the code its value `{PACKAGE_VALUE}` runs is "
+                   "the package's")
     return out
 
 
@@ -7217,7 +7257,8 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
     `policy_domain` keeps that policy's default alone: nothing after the build selects another. Where
     such a policy is carried and its carrier is off, no value of a choice is chosen (the choice
     depends on the carrier), so the codeless value's allowance defaults on there too: the domain of a
-    build without the code is that value alone, never empty."""
+    build without the code is that value alone, never empty. The allowance of `package` defaults to
+    whether it is the chosen value in every policy: a configuration that links a package asks for it."""
     out: list[str] = []
     codeless = policy_values(pol)[0]
     build_only = pol.get("binding") == BUILD_BINDING
@@ -7228,7 +7269,12 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
             chosen = f"{pol['kconfig']}_{snake(value).upper()}"
         other = chosen[1:] if chosen.startswith("!") else f"!{chosen}"
         depends = [f"\tdepends on {carrier}"] if carrier is not None and value != codeless else []
-        if build_only:
+        if value == PACKAGE_VALUE:
+            default = f"\tdefault y if {chosen}"
+            told = [f"\t  Whether a session may take `{value}`: the answer of the package's crate the build",
+                    f"\t  links ({PACKAGE_SLOT_SYMBOL}, the item {pol[PACKAGE_ITEM_KEY]}). Off unless this is set here: a",
+                    "\t  build that allows it and links no crate that states the item does not compile."]
+        elif build_only:
             default = f"\tdefault y if {chosen}"
             if carrier is not None and value == codeless:
                 default += f" || !{carrier}"
@@ -8274,6 +8320,7 @@ def policy_value_rust(pol: dict) -> list[str]:
         out.append(f"        cfg!(feature = {rust_word(carrier)}),")
     out.append("    )")
     out += rust_domain_keeping(pol, index, carrier)
+    out += rust_domain_package(pol, index)
     out[-1] += ";"
     out.append("    const DEFAULT: Self = match Self::stated() {")
     if builds_at_own(pol):
@@ -8311,6 +8358,7 @@ def policy_value_rust(pol: dict) -> list[str]:
                 ""]
     out += policy_of_original_rust(pol)
     return (out + rust_stated_assert(pol) + [""] + rust_default_assert(name, pol["id"], index)
+            + rust_package_assert(pol, index)
             + policy_field_rust(pol))
 
 
@@ -8349,6 +8397,37 @@ def rust_policy_names(pid: str, values: list[str]) -> list[str]:
     if len(one) <= RUST_MAX_WIDTH:
         return [one]
     return ["    const NAMES: &'static str =", f"        {literal};"]
+
+
+def rust_domain_package(pol: dict, index: str) -> list[str]:
+    """The `.only_if_asked(..)` of a policy's domain with the value `package`, as rustfmt lays the
+    chain out. Nothing for another policy."""
+    if PACKAGE_ITEM_KEY not in pol:
+        return []
+
+    def at(value: str) -> str:
+        return f"        Self::{value} {index}," if index.startswith("as ") else f"        Self::{value}{index},"
+
+    return (["    .only_if_asked("]
+            + [line[4:] for line in rust_domain_entry(rust_word(policy_allows_symbol(pol, PACKAGE_VALUE)))]
+            + [at(camel(PACKAGE_VALUE)), at("DEFAULT"), "    )"])
+
+
+def rust_package_assert(pol: dict, index: str) -> list[str]:
+    """The constant that refuses a build whose domain of `pol` holds `package` and whose slot states
+    no item for it, followed by nothing; preceded by a blank line. Nothing for another policy."""
+    if PACKAGE_ITEM_KEY not in pol:
+        return []
+    name, item = camel(pol["id"]), pol[PACKAGE_ITEM_KEY]
+    value = f"{name}::{camel(PACKAGE_VALUE)}"
+    at = f"{value} {index}" if index.startswith("as ") else f"{value}{index}"
+    return ["", "const _: () = assert!(",
+            f"    crate::policy_binding::package_answers::<{name}>(",
+            f"        {at},",
+            f"        <wz_package_slot::Selected as wz_package_face::Package>::{item}.is_some(),",
+            "    ),",
+            f'    "{pol["id"]} allows `{PACKAGE_VALUE}`, and the package crate of this build states no {item}"',
+            ");"]
 
 
 def rust_value_index(pol: dict) -> str:
@@ -9659,7 +9738,10 @@ def policy_env(decl: dict, kconf, carries: Callable[[dict], bool],
         for v in policy_values(pol):
             symbol = policy_allows_symbol(pol, v)
             if v not in domain:
-                allows[symbol] = "off"
+                # No build allows `package` unasked, so a configuration that leaves it out states
+                # nothing of it.
+                if v != PACKAGE_VALUE:
+                    allows[symbol] = "off"
             elif v != value and kconf.syms[symbol].user_value == 2:
                 allows[symbol] = "on"
         # What the build runs unstated is asked only of the default: another is stated whatever it
@@ -13514,6 +13596,48 @@ Close early.
                                     "WZ_POLICY_EAGER_FLUSH_ALLOWS_ON": "off"})
            and policy_domain(weager, {"WZ_POLICY_EAGER_FLUSH": "on",
                                       "WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF": "off"}) == ["on"])
+    # The value a package's crate answers.
+    ptext = with_policy.replace('choices = ["os-default", "on", "off"]\n',
+                                'choices = ["os-default", "package"]\npackage_item = "WIRE_MODE"\n')
+    ppdecl = decl_of(read_decl_toml(ptext))
+    pmode = next(p for p in ppdecl["policies"] if p["id"] == "wire-mode")
+    asks = "WZ_POLICY_WIRE_MODE_ALLOWS_PACKAGE"
+
+    def package_refused(old: str, new: str, words: str) -> bool:
+        return any(words in p for p in validate_decl(read_decl_toml(ptext.replace(old, new))))
+
+    expect("a choice with the value `package` names its item of the package face, is neither carried "
+           "nor at that value by default, and no other policy names an item",
+           validate_decl(read_decl_toml(ptext)) == []
+           and package_refused('package_item = "WIRE_MODE"\n', "", "names no item of the package face")
+           and package_refused('"WIRE_MODE"\n', '"wire_mode"\n', "names no item of the package face")
+           and package_refused('default = "os-default"', 'default = "package"', "has no answer to run")
+           and package_refused('upstream = "Flushes', 'package_item = "FLUSH"\nupstream = "Flushes',
+                               "is stated only by a choice with the value")
+           and any("the code its value" in p for p in package_item_problems(
+               "wire-mode", dict(pmode, capability="codec"))))
+    expect("no build allows `package` unasked, one that states it or its allowance does",
+           policy_domain(pmode, {}) == ["os-default"]
+           and policy_domain(pmode, {POLICY_DOMAINS_ENV: "full"}) == ["os-default"]
+           and policy_domain(pmode, {asks: "on"}) == ["os-default", "package"]
+           and policy_domain(pmode, {asks: "on"}, no_os=True) == ["os-default", "package"]
+           and policy_domain(pmode, {"WZ_POLICY_WIRE_MODE": "package"}) == ["os-default", "package"]
+           and _refuses_domain(pmode, {"WZ_POLICY_WIRE_MODE": "package", asks: "off"}))
+    prust = emit_rust_policies(ppdecl)
+    expect("the generated domain leaves `package` out unasked, and a build that allows it with no "
+           "package that answers is refused",
+           "    .only_if_asked(\n"
+           f'        option_env!("{asks}"),\n'
+           "        Self::Package as usize,\n        Self::DEFAULT as usize,\n    );\n" in prust
+           and "    crate::policy_binding::package_answers::<WireMode>(\n"
+               "        WireMode::Package as usize,\n"
+               "        <wz_package_slot::Selected as wz_package_face::Package>::WIRE_MODE.is_some(),\n"
+               in prust
+           and "only_if_asked" not in emit_rust_policies(pdecl)
+           and "package_answers" not in emit_rust_policies(pdecl))
+    expect("the Kconfig allows `package` by default only where it is the chosen value",
+           f'config {asks}\n\tbool "wire-mode allows package" if !WZ_POLICY_WIRE_MODE_PACKAGE\n'
+           "\tdefault y if WZ_POLICY_WIRE_MODE_PACKAGE\n" in emit_kconfig_policies(ppdecl))
     # A policy only the build decides: nothing after the build selects it, in any build.
     bmode = dict(wmode, binding=BUILD_BINDING)
     expect("a policy only the build decides keeps its default alone unless the build widens it",
@@ -15796,6 +15920,31 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and resolved_policy_env(wpdecl, turned, "pico", [])
                    == ["WZ_POLICY_WIRE_MODE=off", "WZ_POLICY_WIRE_MODE_ALLOWS_OS_DEFAULT=off",
                        "WZ_POLICY_EAGER_FLUSH=on", "WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF=off"])
+            # A policy whose value `package` the configuration asks for, or leaves as it is.
+            kdecl = decl_of(read_decl_toml((with_global + POLICY_SAMPLE).replace(
+                'choices = ["os-default", "on", "off"]\n',
+                'choices = ["os-default", "package"]\npackage_item = "WIRE_MODE"\n')))
+            ktree = d / "ktree"
+            ktree.mkdir()
+            for name, emit in (("Kconfig", emit_kconfig_root), ("Kconfig.axes", emit_kconfig_axes),
+                               ("Kconfig.capabilities", emit_kconfig_capabilities),
+                               ("Kconfig.limits", emit_kconfig_limits),
+                               ("Kconfig.policies", emit_kconfig_policies)):
+                (ktree / name).write_text(emit(kdecl), encoding="utf-8")
+
+            def package_env(*assigned: str) -> list[str]:
+                frag = d / "package.conf"
+                frag.write_text("".join(f"{a}\n" for a in assigned), encoding="utf-8")
+                tree_conf = kconfiglib_module().Kconfig(str(ktree / "Kconfig"), warn_to_stderr=False)
+                tree_conf.load_config(str(frag), replace=False)
+                return resolved_policy_env(kdecl, tree_conf, "pico", [])
+
+            expect("a configuration states `package` to the build only where it asks for it: nothing "
+                   "unasked, its allowance where a session may take it, the value where it is chosen",
+                   package_env() == []
+                   and package_env("CONFIG_WZ_POLICY_WIRE_MODE_ALLOWS_PACKAGE=y")
+                   == ["WZ_POLICY_WIRE_MODE_ALLOWS_PACKAGE=on"]
+                   and package_env("CONFIG_WZ_POLICY_WIRE_MODE_PACKAGE=y") == ["WZ_POLICY_WIRE_MODE=package"])
             expect("an original's build with a policy on is not that original's",
                    any("policy eager-flush" in x for x in original_differences(wpdecl, "zenoh-c", departed)))
             # A policy that turns on what capability b carries: off, and stated nowhere, while b is

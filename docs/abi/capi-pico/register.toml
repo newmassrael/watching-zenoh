@@ -1898,6 +1898,21 @@ number as before. A build without the capability refuses `name` and `groups` as 
 does not have.
 '''
 
+[[revision]]
+revision = 110
+major = 1
+records = ["link-dtls", "link-tls-psk"]
+summary = '''
+A capability a build may carry: link-dtls, a dtls/ endpoint to dial and listen on, the session's
+batches as the datagrams of a DTLS 1.2 session over UDP sealed with the pre-shared key its locator
+states as psk and psk_identity. Off, as in every preset, a dtls/ endpoint is a scheme the build has
+no link for.
+
+A capability a build may carry: link-tls-psk, a tls/ endpoint whose link is made of a pre-shared
+key (RFC 4279) its locator states as psk and psk_identity, in place of certificates. Off, as in
+every preset, the two keys are keys the link does not know.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3491,3 +3506,13 @@ since = 107
 id = 171
 name = "named-link-sets"
 since = 109
+
+[[capability]]
+id = 172
+name = "link-dtls"
+since = 110
+
+[[capability]]
+id = 173
+name = "link-tls-psk"
+since = 110

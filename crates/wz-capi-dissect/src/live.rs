@@ -1878,6 +1878,7 @@ impl LiveDissection {
                 &self.dissection,
                 map,
                 declarations_text,
+                &ids,
                 progress.as_ref(),
             )?),
             None => None,
@@ -2011,7 +2012,7 @@ impl LiveDissection {
         let progress = hook.map(|_| wz_capture::Progress::new(&ask));
         let _ = self
             .e2e_memory
-            .advance(&self.dissection, map, text, progress.as_ref())?;
+            .advance(&self.dissection, map, text, &ids, progress.as_ref())?;
         Some(wz_capture::transfers_json::transfers_since_json(
             &self.dissection,
             &ids,
@@ -2168,7 +2169,7 @@ impl LiveDissection {
         let judged = match declarations {
             Some(declared) if declared.judged.is_none() => {
                 self.e2e_memory
-                    .advance(&self.dissection, declared.map, declared.text, None)
+                    .advance(&self.dissection, declared.map, declared.text, &ids, None)
             }
             _ => None,
         };

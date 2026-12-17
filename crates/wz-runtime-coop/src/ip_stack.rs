@@ -1189,19 +1189,9 @@ where
                 // ports as well, so a port listened on again after the open takes nothing of the
                 // heap; one with no cell free is not opened, as a stack with no port left opens
                 // none. Both are asked before the socket is bound, so a refused port binds nothing.
-                let book = self.ports.as_ref().ok_or(LinkOpenError::Exhausted)?;
-                let cell = CellRc::<UdpPort<U, N::Shared, N::Ports>, N::Shared>::try_claim_of(
-                    &self.shape.place.cells,
-                )?;
-                let socket = U::bind(&self.net, ip.at).map_err(bind_refused::<U>)?;
-                let port = UdpPort::in_book(socket, book).ok_or(LinkOpenError::Exhausted)?;
-                return Ok(LinkPort::Datagram(DatagramPort {
-                    port: cell
-                        .made(|place| place.write(port))
-                        .ok_or(LinkOpenError::Exhausted)?,
-                    shape: self.shape,
-                    added: core::marker::PhantomData,
-                }));
+                return self
+                    .datagram_port(|| U::bind(&self.net, ip.at).map_err(bind_refused::<U>))
+                    .map(LinkPort::Datagram);
             }
             LinkProto::Tcp if D::CARRIED => {
                 PortListener::Tcp(self.dial.listen_for(ip.at, endpoint)?)
@@ -1242,6 +1232,49 @@ where
     }
 }
 
+#[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+impl<U, D, L, G, N: CountKind, X, P> IpLinks<U, D, L, G, N, X, P>
+where
+    U: DatagramSocket,
+    D: StreamDial,
+    L: StreamDial,
+    X: HeldKind,
+    P: PlacedSockets,
+{
+    /// The port over the socket `bind` binds, whose peers are told apart by the address each
+    /// datagram came from (`UdpPort`): a `udp/` port's socket, or a socket of a stack wrapping
+    /// these whose datagrams cross a layer of its own (a `dtls/` port's).
+    ///
+    /// A port's memory is what its session gave the links' ports: links given none have no port,
+    /// and a port its book has no memory for (a lent table with no slot free to read into, a heap
+    /// with no room for its read buffer) is not opened. Its cell is one of the links'
+    /// (`LinkPlace::cells`), whose table the session sized for its ports as well, so a port
+    /// listened on again after the open takes nothing of the heap; one with no cell free is not
+    /// opened, as a stack with no port left opens none. Both are asked before the socket is bound,
+    /// so a refused port binds nothing.
+    fn datagram_port<Q>(
+        &self,
+        bind: impl FnOnce() -> Result<Q, LinkOpenError>,
+    ) -> Result<DatagramPort<Q, P, N, X>, LinkOpenError>
+    where
+        Q: DatagramSocket + 'static,
+    {
+        let book = self.ports.as_ref().ok_or(LinkOpenError::Exhausted)?;
+        let cell = CellRc::<UdpPort<Q, N::Shared, N::Ports>, N::Shared>::try_claim_of(
+            &self.shape.place.cells,
+        )?;
+        let socket = bind()?;
+        let port = UdpPort::in_book(socket, book).ok_or(LinkOpenError::Exhausted)?;
+        Ok(DatagramPort {
+            port: cell
+                .made(|place| place.write(port))
+                .ok_or(LinkOpenError::Exhausted)?,
+            shape: self.shape,
+            added: core::marker::PhantomData,
+        })
+    }
+}
+
 /// A stack places a wrapping stack's stream link as its body's stream variant, in a cell of its
 /// own one type, handed on as it hands every link of it: no table between a read and the link.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1274,6 +1307,79 @@ where
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
         crate::ip_link::owned_opened(placed)
+    }
+}
+
+/// A stack places a wrapping stack's datagram link over a socket of its own (a `dtls/` link's)
+/// as its body's datagram variant, as it places a wrapping stack's stream link.
+#[cfg(all(
+    feature = "dtls",
+    feature = "udp-listen",
+    not(feature = "session-slot")
+))]
+impl<U, D, L, G, N: CountKind, X, P> crate::ip_link::PlacesDatagram<N>
+    for IpLinks<U, D, L, G, N, X, P>
+where
+    U: DatagramSocket + 'static,
+    D: StreamDial,
+    D::Stream: 'static,
+    D::Listener: 'static,
+    L: StreamDial,
+    L::Stream: 'static,
+    L::Listener: 'static,
+    <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
+    G: GroupJoiner<GroupLent<N>>,
+    X: HeldKind,
+    P: PlacedSockets,
+{
+    fn place_datagram(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(
+            &mut core::mem::MaybeUninit<DatagramFlow<P, N::Flag>>,
+        ) -> &mut DatagramFlow<P, N::Flag>,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        heap_link::<IpLink<N, P, X>, N>(cells, fits)?
+            .made(|place| LinkBody::datagram_in(place, make))
+    }
+}
+
+/// A stack listens on a port over a wrapping stack's datagram socket (a `dtls/` port's) as on its
+/// own `udp/` port ([`DatagramPort`]), the peers its socket hands up told apart as a `udp/`
+/// port's are.
+#[cfg(all(
+    feature = "dtls",
+    feature = "udp-listen",
+    not(feature = "session-slot")
+))]
+impl<U, D, L, G, N: CountKind, X, P> crate::ip_link::ListensOver<N> for IpLinks<U, D, L, G, N, X, P>
+where
+    U: DatagramSocket + 'static,
+    D: StreamDial,
+    D::Stream: 'static,
+    D::Listener: 'static,
+    L: StreamDial,
+    L::Stream: 'static,
+    L::Listener: 'static,
+    <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
+    G: GroupJoiner<GroupLent<N>>,
+    X: HeldKind,
+    P: PlacedSockets,
+{
+    type PortOver<Q: DatagramSocket + 'static>
+        = DatagramPort<Q, P, N, X>
+    where
+        N::Flag: HoldsDatagram<Q, N>;
+
+    fn port_over<Q>(
+        &self,
+        bind: impl FnOnce() -> Result<Q, LinkOpenError>,
+    ) -> Result<Self::PortOver<Q>, LinkOpenError>
+    where
+        Q: DatagramSocket + 'static,
+        N::Flag: HoldsDatagram<Q, N>,
+    {
+        self.datagram_port(bind)
     }
 }
 
@@ -1428,7 +1534,13 @@ where
     X: HeldKind,
 {
     fn local(&self) -> Locator {
-        Locator::udp(self.port.local())
+        let at = self.port.local();
+        // A port whose socket's datagrams cross a layer of its own is named by that layer's kind.
+        #[cfg(feature = "dtls")]
+        if U::LINK.kind == wz_session_core::link::LinkKind::Dtls {
+            return Locator::dtls(at);
+        }
+        Locator::udp(at)
     }
 
     /// A socket that failed to read is looked at again on the next call, as a stack with no

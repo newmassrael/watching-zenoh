@@ -771,20 +771,19 @@ impl Default for ReassemblyPoolOverflow {
 /// the same moment and both ends must keep the same one of the two links: the link the node
 /// with the lower zid dialled is kept, and this says which zid is lower. `zid-number` reads
 /// each zid as the 128-bit number zenoh reads, its first wire byte the least significant.
-/// `zid-bytes` compares the two ids byte by byte from the first wire byte, as zenoh-pico
-/// compares ids. The two orders disagree on most pairs of zids, so both ends of a link must
-/// state the same value: a peer that keeps one link by the other order closes the link this
-/// node kept, and neither link survives.
+/// `package` takes the order the package's crate of the build states
+/// (CONFIG_WZ_PACKAGE_SLOT), and only a build that links one may allow it. Both ends of a
+/// link must order the two zids alike: a peer that keeps one link by another order closes
+/// the link this node kept, and neither link survives.
 /// Upstream: Two nodes that dial each other at once keep one transport; zenoh orders the
 /// two zids as the 128-bit numbers they are, the wire carrying a zid's little-endian bytes.
-/// zenoh-pico keeps no such rule, and compares two ids byte by byte from the first wire
-/// byte (`_z_id_cmp`).
+/// zenoh-pico keeps no such rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkTieOrder {
     /// `zid-number`.
     ZidNumber,
-    /// `zid-bytes`.
-    ZidBytes,
+    /// `package`.
+    Package,
 }
 
 impl LinkTieOrder {
@@ -792,12 +791,12 @@ impl LinkTieOrder {
     pub const fn id(self) -> &'static str {
         match self {
             Self::ZidNumber => "zid-number",
-            Self::ZidBytes => "zid-bytes",
+            Self::Package => "package",
         }
     }
 
-    const CHOICES: [&str; 2] = ["zid-number", "zid-bytes"];
-    const ALL: [Self; 2] = [Self::ZidNumber, Self::ZidBytes];
+    const CHOICES: [&str; 2] = ["zid-number", "package"];
+    const ALL: [Self; 2] = [Self::ZidNumber, Self::Package];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LINK_TIE_ORDER");
@@ -2356,8 +2355,7 @@ pub struct SessionPolicy {
     reassembly_pool_overflow: ReassemblyPoolOverflowBound,
     /// `link-tie-order`. Upstream: Two nodes that dial each other at once keep one
     /// transport; zenoh orders the two zids as the 128-bit numbers they are, the wire
-    /// carrying a zid's little-endian bytes. zenoh-pico keeps no such rule, and compares
-    /// two ids byte by byte from the first wire byte (`_z_id_cmp`).
+    /// carrying a zid's little-endian bytes. zenoh-pico keeps no such rule.
     link_tie_order: LinkTieOrderBound,
     /// `crossing-links`. Upstream: Two nodes that dial each other at once keep one
     /// transport between them: a node hands a link to a node it holds a transport to to
@@ -6759,16 +6757,21 @@ type LinkTieOrderBound = Bound<LinkTieOrder, { LinkTieOrder::HELD }>;
 
 impl PolicyValue for LinkTieOrder {
     const POLICY: &'static str = "link-tie-order";
-    const ALL: &'static [Self] = &[Self::ZidNumber, Self::ZidBytes];
-    const IDS: &'static [&'static str] = &["zid-number", "zid-bytes"];
-    const NAMES: &'static str = "link-tie-order\0zid-number\0zid-bytes";
+    const ALL: &'static [Self] = &[Self::ZidNumber, Self::Package];
+    const IDS: &'static [&'static str] = &["zid-number", "package"];
+    const NAMES: &'static str = "link-tie-order\0zid-number\0package";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_ZID_NUMBER"),
-            option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_ZID_BYTES"),
+            option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_PACKAGE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .only_if_asked(
+        option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_PACKAGE"),
+        Self::Package as usize,
+        Self::DEFAULT as usize,
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -6793,6 +6796,14 @@ const _: () = assert!(
 const _: () = assert!(
     default_is_allowed::<LinkTieOrder>(LinkTieOrder::DEFAULT as usize),
     "the default of link-tie-order is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    crate::policy_binding::package_answers::<LinkTieOrder>(
+        LinkTieOrder::Package as usize,
+        <wz_package_slot::Selected as wz_package_face::Package>::ZID_ORDER.is_some(),
+    ),
+    "link-tie-order allows `package`, and the package crate of this build states no ZID_ORDER"
 );
 
 impl PolicyField for LinkTieOrder {

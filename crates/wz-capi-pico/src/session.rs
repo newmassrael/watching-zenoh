@@ -746,18 +746,33 @@ type PipePlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
 type PipePlace = TtyPlace;
 
 /// [`PipePlace`], and the connection a `quic/` link holds beside it where the build has QUIC
-/// links ([`HostLinks`]): every stream the stacks wrapping the host's sockets place.
+/// links ([`HostLinks`]).
 #[cfg(feature = "transport-link-quic")]
-type WrappedPlace = wz_capi_coop::OneOf<PipePlace, crate::coop_host::QuicStream>;
+type QuicPlace = wz_capi_coop::OneOf<PipePlace, crate::coop_host::QuicStream>;
 #[cfg(not(feature = "transport-link-quic"))]
-type WrappedPlace = PipePlace;
+type QuicPlace = PipePlace;
+
+/// [`QuicPlace`], and the sockets a `dtls/` link holds beside it where the build has DTLS links
+/// ([`SealedLinks`]): every socket the stacks wrapping the host's sockets place.
+#[cfg(feature = "link-dtls")]
+type WrappedPlace = wz_capi_coop::OneOf<QuicPlace, crate::coop_host::DtlsSockets<SessionClockOf>>;
+#[cfg(not(feature = "link-dtls"))]
+type WrappedPlace = QuicPlace;
+
+/// The links a cooperative session opens over the host's sockets as it reads them, and its
+/// `dtls/` links beside them where the build has DTLS links (`link-dtls`): datagram links of
+/// the host's stack, placed and listened over by it.
+#[cfg(feature = "link-dtls")]
+type SealedLinks = crate::coop_host::WithDtls<ReadSocketLinks, SessionClockOf>;
+#[cfg(not(feature = "link-dtls"))]
+type SealedLinks = ReadSocketLinks;
 
 /// The links a cooperative session opens over the host's network: its sockets', and WebSocket
 /// links over its TCP beside them where the build has them (`transport-link-ws`).
 #[cfg(feature = "transport-link-ws")]
-type NetLinks = crate::coop_host::WithWs<ReadSocketLinks>;
+type NetLinks = crate::coop_host::WithWs<SealedLinks>;
 #[cfg(not(feature = "transport-link-ws"))]
-type NetLinks = ReadSocketLinks;
+type NetLinks = SealedLinks;
 
 /// The links a cooperative session opens over the host's network and lines: its network's, and
 /// its ttys' beside them where the build has serial links (`transport-link-serial`).
@@ -5901,6 +5916,7 @@ struct LinkStage<'a> {
         feature = "transport-link-serial",
         feature = "transport-link-unixpipe",
         feature = "transport-link-quic",
+        feature = "link-dtls",
         feature = "app-transport"
     ),
     inline(never)
@@ -5911,6 +5927,7 @@ struct LinkStage<'a> {
         feature = "transport-link-serial",
         feature = "transport-link-unixpipe",
         feature = "transport-link-quic",
+        feature = "link-dtls",
         feature = "app-transport"
     )),
     inline(always)
@@ -5972,6 +5989,20 @@ fn session_links(stage: LinkStage<'_>) -> Result<PicoLinks, ZResult> {
     // Every link the session reads is the one type the host's links are, those the stacks below
     // add placed as its variants (`ReadSocketLinks`).
     let links: ReadSocketLinks = links.closed().placed_in::<BuildPlace>();
+    // The host's DTLS sessions are links beside its sockets, each made of the key its endpoint
+    // states, placed and listened over by the host's stack as its `udp/` links are and waited
+    // for as those are. A key the library refuses fails the open, as a `tls/` link's does; an
+    // outbound handshake is timed on the session's clock as an inbound `tls/` one is.
+    #[cfg(feature = "link-dtls")]
+    let links: SealedLinks = match crate::coop_host::with_dtls(
+        links,
+        tls,
+        limits.pico_accept_timeout_ms() as u64,
+        clock,
+    ) {
+        Some(links) => links.waited_by_owner(),
+        None => return Err(crate::result::Z_EINVAL),
+    };
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
     #[cfg(feature = "transport-link-ws")]
@@ -9025,6 +9056,12 @@ mod socket_place_tests {
                 "unixpipe FIFOs",
                 size_of::<crate::coop_host::PipeStream>(),
                 align_of::<crate::coop_host::PipeStream>(),
+            ),
+            #[cfg(feature = "link-dtls")]
+            (
+                "dtls sockets",
+                size_of::<crate::coop_host::DtlsSockets<SessionClockOf>>(),
+                align_of::<crate::coop_host::DtlsSockets<SessionClockOf>>(),
             ),
             #[cfg(feature = "app-transport")]
             (
