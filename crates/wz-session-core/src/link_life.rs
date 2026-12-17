@@ -1923,8 +1923,8 @@ pub struct LifeCensus {
     handshakes: u16,
 }
 
-// SAFETY: a count of zero handshakes is all zero bytes, `Self::NONE`, and holds nothing.
-unsafe impl crate::bounded::ZeroEmpty for LifeCensus {}
+// No handshake counted, `Self::NONE`.
+crate::zero_empty!(LifeCensus { handshakes });
 
 impl LifeCensus {
     /// The census of a session none of whose faces runs a handshake.

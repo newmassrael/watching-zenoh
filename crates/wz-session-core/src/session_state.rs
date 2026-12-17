@@ -242,9 +242,8 @@ pub struct MatchingRead {
     at: Cell<u64>,
 }
 
-// SAFETY: a count of no write and a reading at zero are all zero bytes, its default, and hold
-// nothing.
-unsafe impl crate::bounded::ZeroEmpty for MatchingRead {}
+// No write counted and the listeners read at none, its default.
+crate::zero_empty!(MatchingRead { written, at });
 
 impl MatchingRead {
     /// A face's peer tables may be written from here on, or a face came or went.

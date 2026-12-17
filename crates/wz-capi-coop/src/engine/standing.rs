@@ -17,8 +17,8 @@ use super::UpFacts;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FacesStanding(u16);
 
-// SAFETY: a count of no face standing is all zero bytes, `Self::NONE`, and holds nothing.
-unsafe impl wz_session_core::bounded::ZeroEmpty for FacesStanding {}
+// No face standing, `Self::NONE`.
+wz_session_core::zero_empty!(FacesStanding(count));
 
 impl FacesStanding {
     /// The count of a session none of whose faces holds facts, as an open leaves it zero

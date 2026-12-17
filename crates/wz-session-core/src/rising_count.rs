@@ -27,8 +27,8 @@ pub struct RisingCount {
     count: Cell<u64>,
 }
 
-// SAFETY: a count of zero writes is all zero bytes, its default, and holds nothing.
-unsafe impl crate::bounded::ZeroEmpty for RisingCount {}
+// No write counted, its default.
+crate::zero_empty!(RisingCount { count });
 
 impl RisingCount {
     /// The count of the table's writes.

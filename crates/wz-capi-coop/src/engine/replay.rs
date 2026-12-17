@@ -352,8 +352,8 @@ pub(super) struct Replay {
 /// pace, whose replays wait on no time.
 pub(super) struct ReplaysUnderWay([u16; ReplayPacing::REACHABLE as usize]);
 
-// SAFETY: no replay under way at any pace is all zero bytes, `Self::NONE`, and holds nothing.
-unsafe impl wz_session_core::bounded::ZeroEmpty for ReplaysUnderWay {}
+// No replay under way at any pace, `Self::NONE`.
+wz_session_core::zero_empty!(ReplaysUnderWay(counts));
 
 impl ReplaysUnderWay {
     /// No replay under way: a session's at its open, which leaves it zero (`ZeroEmpty`), and a

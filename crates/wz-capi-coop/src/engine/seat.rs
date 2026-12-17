@@ -64,8 +64,16 @@ pub(crate) struct SeatMark {
     task_reads: u32,
 }
 
-// SAFETY: a seat nobody sits in or waits for is all zero bytes, `Self::new`, and holds nothing.
-unsafe impl wz_session_core::bounded::ZeroEmpty for SeatMark {}
+// A seat nobody sits in or waits for, `Self::new`.
+wz_session_core::zero_empty!(SeatMark {
+    seated,
+    #[cfg(feature = "threads")]
+    waiting,
+    #[cfg(wz_leaders)]
+    program_reads,
+    #[cfg(wz_leaders)]
+    task_reads,
+});
 
 impl SeatMark {
     /// The mark of a seat nobody sits in or waits for, as an open leaves it zero (`ZeroEmpty`).

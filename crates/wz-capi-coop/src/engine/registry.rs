@@ -331,8 +331,15 @@ pub(super) struct Departed {
     retractions_moved: u32,
 }
 
-// SAFETY: no change counted is all zero bytes, and holds nothing.
-unsafe impl wz_session_core::bounded::ZeroEmpty for Departed {}
+// No change counted.
+wz_session_core::zero_empty!(Departed {
+    #[cfg(all(
+        feature = "liveliness",
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    retractions_moved,
+});
 
 impl Departed {
     /// The count of the changes of what the lost links' tokens owe that move no other count.
