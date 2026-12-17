@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement AC step 2 of 4: a listening row carries one Ask word, written by the settle walk that runs after every change, and accept reads only that word.
+'''
+changes = '''
+- Listening gains Ask{Not, Open, Port}; Ports::settle writes listening.ask_for(held) per row; accept_at reads the word (Not idle, Port accept, Open asks opening()).
+- Deleted old bodies: accept_at's per-step read (PortState four-arm match, the held check, the on/ready/asleep check); Refused and Again fold into Ask::Not.
+- Design note AC-2 paragraph states the word form.
+'''
+verification = '''
+- runtime-coop listen form ports and accept tests 13 passed; listen and serial form 10 passed; clippy runtime-coop default and listen+serial rc0; static gates rc0.
+- Kind: structural replacement AC, step 2.
+'''
+carry = '''
+- AC-3: take_face and take_link one body; late records for AC-1 and AC-2 after bx 626.
+'''
