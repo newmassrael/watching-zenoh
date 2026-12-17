@@ -1835,19 +1835,19 @@ impl Budgets {
     /// that moves is a commit that moves its budget here.
     pub fn tree() -> Budgets {
         Budgets {
-            line: 248,
+            line: 247,
             bare: 46,
             rootless_line: 74,
-            rootless_bare: 21,
+            rootless_bare: 19,
             rootless_stale_line: 0,
             residue: RESIDUE_ROWS
                 .iter()
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
-            rootless_total: 436,
-            pico_line: 295,
+            rootless_total: 434,
+            pico_line: 278,
             pico_bare: 117,
-            basename_line: 997,
+            basename_line: 981,
         }
     }
 

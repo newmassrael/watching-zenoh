@@ -2777,15 +2777,9 @@ mod batch_walk_tests {
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
         let mut declaring = frame_sn0();
-        declaring.extend(wz_codecs_test_support::TestWire::wire(
-            &crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                9,
-                0,
-                Some("demo/s"),
-            )
-            .expect("a subscription"),
-        ));
+        declaring.extend(wz_codecs_test_support::TestWire::wire(&fx::stamped(
+            fx::declare(fx::decl_subscriber(9, 0, Some("demo/s"))),
+        )));
         let mut walked = |unit: &[u8], now_ms: u64| {
             let (mut heard, mut declares, mut departed) =
                 (Heard::default(), Vec::new(), Vec::new());
@@ -4586,23 +4580,12 @@ mod declared_lent_tests {
             wire_const::T_MID_FRAME | wz_codecs::wire_const::FLAG_T_FRAME_R,
             0x00,
         ]);
-        unit.extend(wz_codecs_test_support::TestWire::wire(
-            &crate::declare_build::build_declare_kexpr(
-                crate::policy::DeclareQosExt::Stamped,
-                5,
-                "myns/k",
-            )
-            .expect("an alias"),
-        ));
-        unit.extend(wz_codecs_test_support::TestWire::wire(
-            &crate::declare_build::build_declare_subscriber(
-                crate::policy::DeclareQosExt::Stamped,
-                9,
-                0,
-                Some("other/s"),
-            )
-            .expect("a subscription"),
-        ));
+        unit.extend(wz_codecs_test_support::TestWire::wire(&fx::stamped(
+            fx::declare(fx::decl_kexpr(5, "myns/k")),
+        )));
+        unit.extend(wz_codecs_test_support::TestWire::wire(&fx::stamped(
+            fx::declare(fx::decl_subscriber(9, 0, Some("other/s"))),
+        )));
         unit.extend(wz_codecs_test_support::TestWire::wire(
             &crate::push_build::build_push_aliased(5, Some("/a"), b"v").expect("an aliased put"),
         ));

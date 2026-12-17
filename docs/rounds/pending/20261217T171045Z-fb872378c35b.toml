@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement one-declaration-writer, step DW-B: one owned writer builds every declaration; merged onto main with its conflict resolved.
+'''
+changes = '''
+- DW-B (item 2638) and a conflict-only merge of main: the tokio test imports the three builders from owned_declare.
+- Deleted old bodies: declare_build.rs, the lent_control declaration free functions, local_token build_token_reply and build_final_reply.
+'''
+verification = '''
+- session-core lent and multicast tests 39, 68 and 10 ok across three forms; tokio one-declaration test 1 ok; clippy minimal form rc0; merge and reason gates ok.
+- Kind: structural replacement one-declaration-writer, step DW-B.
+'''
+carry = '''
+- DW-N after the SCE pin with SR23; clippy after item 2659.
+'''

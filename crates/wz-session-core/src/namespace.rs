@@ -47,7 +47,7 @@
 //!   (`namespace.rs:127,150-188`).
 //!
 //! ## Mapping (Local/Nonlocal ↔ Sender/Receiver)
-//! wz's wireexpr locality is the wire's `M` bit (`declare_build.rs:382-388`):
+//! wz's wireexpr locality is the wire's `M` bit:
 //! `WireexprLocal` (M=1) = rooted in the SENDER's own table = zenoh
 //! `Mapping::Sender` (=1); `WireexprNonlocal` (M=0) = rooted in the receiver's
 //! table = zenoh `Mapping::Receiver` (=0). The ingress strip-once branch keys
@@ -285,9 +285,8 @@ pub fn apply_egress_declare(
     match &mut d.body {
         // DeclareKeyExpr definition: ALWAYS prepend (new_keyexpr_declare=true) —
         // the namespace must be baked into the alias so every later aliased use
-        // is already relative. wz's DeclKexpr definition is a literal (id==0,
-        // declare_build.rs:402-404), so forcing id=0 in set_literal_suffix is a
-        // no-op on the real shape.
+        // is already relative. wz's DeclKexpr definition is a literal (id==0), so
+        // forcing id=0 in set_literal_suffix is a no-op on the real shape.
         DV::CodecZenohDeclKexpr(m) => {
             let (_id, suffix) = id_suffix(&m.keyexpr);
             let new = ns.prepend(suffix.unwrap_or(""));
@@ -314,9 +313,9 @@ pub fn apply_egress_declare(
         // (`handle_namespace_egress(&mut m.ext_wire_expr.wire_expr, false)`,
         // zenoh `net/routing/namespace.rs:71-73`), and this match reached it
         // through a `_ => {}` whose comment said "Undeclares carry only an id
-        // (no keyexpr)". That sentence is FALSE of this tree: three builders
-        // put a LITERAL keyexpr in exactly this extension
-        // (`declare_build::build_undeclare_{subscriber,queryable,token}_with_keyexpr`).
+        // (no keyexpr)". That sentence is FALSE of this tree: a relay's retraction
+        // puts a LITERAL keyexpr in exactly this extension
+        // (`lent_control::LiteralKeyexpr`).
         DV::CodecZenohUndeclQueryable(m) => {
             // Read then write: `read_ext_keyexpr` borrows out of the extension
             // it is about to be replaced in.
@@ -1619,14 +1618,10 @@ mod tests {
         use crate::declare_ext_keyexpr::read_ext_keyexpr;
         use crate::transport_profile::owned::DeclareOwnedVariant as DV;
         let n = ns("myns");
-        let mut d = crate::declare_build::build_undeclare_queryable_with_keyexpr(
-            crate::policy::DeclareQosExt::Stamped,
-            "demo/q",
-        )
-        .expect("build the sourced retraction");
+        let mut d = fx::stamped(fx::declare(fx::undecl_queryable_naming(0, 0, "demo/q")));
         apply_egress_declare(&n, &mut d).expect("egress");
         let DV::CodecZenohUndeclQueryable(m) = &d.body else {
-            panic!("the builder produced the wrong variant");
+            panic!("the fixture is of another variant");
         };
         assert_eq!(
             read_ext_keyexpr(crate::held_list::HeldList::entries(&m.extensions)),
@@ -1642,7 +1637,7 @@ mod tests {
     /// arm, "decorate every ext" would pass the test above and put a keyexpr on
     /// the wire that a stock zenoh peer's `ENamespace` never strips.
     ///
-    /// It also names what it did NOT vary: the same namespace, the same builder
+    /// It also names what it did NOT vary: the same namespace, the same fixture
     /// shape, the same literal — only the retracted ENTITY differs.
     #[cfg(feature = "codec-declare")]
     #[test]
@@ -1651,28 +1646,20 @@ mod tests {
         use crate::transport_profile::owned::DeclareOwnedVariant as DV;
         let n = ns("myns");
 
-        let mut sub = crate::declare_build::build_undeclare_subscriber_with_keyexpr(
-            crate::policy::DeclareQosExt::Stamped,
-            "demo/s",
-        )
-        .expect("build the sourced subscriber retraction");
+        let mut sub = fx::stamped(fx::declare(fx::undecl_subscriber_naming(0, 0, "demo/s")));
         apply_egress_declare(&n, &mut sub).expect("egress");
         let DV::CodecZenohUndeclSubscriber(m) = &sub.body else {
-            panic!("the builder produced the wrong variant");
+            panic!("the fixture is of another variant");
         };
         assert_eq!(
             read_ext_keyexpr(crate::held_list::HeldList::entries(&m.extensions)),
             Some("demo/s")
         );
 
-        let mut token = crate::declare_build::build_undeclare_token_with_keyexpr(
-            crate::policy::DeclareQosExt::Stamped,
-            "demo/t",
-        )
-        .expect("build the sourced token retraction");
+        let mut token = fx::stamped(fx::declare(fx::undecl_token_naming(0, 0, "demo/t")));
         apply_egress_declare(&n, &mut token).expect("egress");
         let DV::CodecZenohUndeclToken(m) = &token.body else {
-            panic!("the builder produced the wrong variant");
+            panic!("the fixture is of another variant");
         };
         assert_eq!(
             read_ext_keyexpr(crate::held_list::HeldList::entries(&m.extensions)),

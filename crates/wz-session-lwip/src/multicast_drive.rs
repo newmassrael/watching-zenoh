@@ -1075,7 +1075,7 @@ mod tests {
     #[cfg(feature = "liveliness-token")]
     #[test]
     fn run_multicast_session_publishes_a_declare_reply_over_loopback() {
-        use wz_session_core::declare::local_token::build_final_reply;
+        use wz_session_core::lent_control::LentDeclaration;
         use wz_session_core::network_message::NetworkMessage;
 
         let (_serial, link) = lwip_test_link();
@@ -1091,11 +1091,12 @@ mod tests {
         let self_params = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
 
         // One queued DeclFinal reply for interest id 9 — the trivial terminal of a
-        // liveliness interest-response, owned at the transport profile (DeclFinal
-        // borrows nothing). The pull-seam yields it once, then None.
-        let declare = build_final_reply(9)
-            .try_into_owned_in::<wz_session_core::transport_profile::TransportStorage>()
-            .expect("DeclFinal reply carries no bounded fields");
+        // liveliness interest-response, read back from the one writer's bytes as the
+        // owned record a backing queues. The pull-seam yields it once, then None.
+        let declare = LentDeclaration::FinalReply { interest_id: 9 }
+            .written_as(wz_session_core::policy::DeclareQosExt::Implied)
+            .read_back()
+            .expect("a final reply is written");
         let mut pending = Some(OwnedSend::reliable(NetworkMessage::Declare(
             alloc::boxed::Box::new(declare),
         )));
@@ -1115,7 +1116,7 @@ mod tests {
         );
         std::assert_eq!(outcome, MulticastOutcome::IterationLimit);
 
-        // The only Declare the node emits is this DeclFinal (build_final_reply), so
+        // The only Declare the node emits is this DeclFinal (the final reply), so
         // a Declare the member observes carrying interest id 9 IS the node's reply —
         // the variant-body check the AP test does (DeclFinal vs DeclToken) would
         // need wz-codecs, which this MCU crate does not dep; interest_id is the

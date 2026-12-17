@@ -3898,16 +3898,10 @@ mod tests {
         sub: u64,
         key: &str,
     ) {
-        use wz_session_core::declare_build::build_declare_subscriber;
+        use wz_session_core_test_support as fx;
 
         let peer = &mut set.peer;
-        let declare = build_declare_subscriber(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            sub,
-            0,
-            Some(key),
-        )
-        .expect("a declaration");
+        let declare = fx::stamped(fx::declare(fx::decl_subscriber(sub, 0, Some(key))));
         let views = peer.views_mut();
         app.remote_subscribers.dispatch_declare(
             views.remote.into_subscribers(),
@@ -4123,8 +4117,8 @@ mod tests {
         use std::sync::{Arc, Mutex};
         use wz_capi_port::{LivelinessSink, WireKey};
         use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
-        use wz_session_core::declare_build::build_declare_token;
         use wz_session_core::session_tables::KeyForm;
+        use wz_session_core_test_support as fx;
 
         let mut held = held(3);
         put_in(&mut held.state, 0, DIAL_FACE);
@@ -4158,13 +4152,7 @@ mod tests {
             let peer = &mut row_in(&mut held.state.faces, id).peer;
             for token in tokens {
                 let key = std::format!("demo/{id}/{token}");
-                let declare = build_declare_token(
-                    wz_session_core::policy::DeclareQosExt::Stamped,
-                    token,
-                    0,
-                    Some(&key),
-                )
-                .expect("a declaration");
+                let declare = fx::stamped(fx::declare(fx::decl_token(token, 0, Some(&key))));
                 let (_, mut subscribers) = held.state.app.tables.liveliness_mut();
                 let wz_session_core::peer_tables::PeerTablesMut {
                     subscribers: aliases,
@@ -4420,19 +4408,13 @@ mod tests {
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     #[test]
     fn a_lost_link_read_through_the_control_parts_owes_its_faces_tokens_alone() {
-        use wz_session_core::declare_build::build_declare_token;
+        use wz_session_core_test_support as fx;
 
         let mut held = held(2);
         put_in(&mut held.state, 0, DIAL_FACE);
         let delivery = &mut held.state.delivery;
         let peer = &mut row_in(&mut held.state.faces, DIAL_FACE).peer;
-        let declare = build_declare_token(
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            4,
-            0,
-            Some("demo/a"),
-        )
-        .expect("a declaration");
+        let declare = fx::stamped(fx::declare(fx::decl_token(4, 0, Some("demo/a"))));
         let (_, mut subscribers) = held.state.app.tables.liveliness_mut();
         let wz_session_core::peer_tables::PeerTablesMut {
             subscribers: aliases,

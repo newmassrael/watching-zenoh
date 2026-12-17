@@ -327,12 +327,12 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "model",
             # R2386 — `declare-final` LEFT this list. The claim was true when it
             # was written and the round that made it false is the one that
-            # removed it: the feature now gates `declare_build::
-            # build_declare_final` / `build_declare_final_reply`, two `pub fn`s,
-            # where before it was necessary to nothing at all and merely
-            # OR-contributed to twelve `any(..)` gates. The census caught this
-            # on the first run after the change, which is the ratchet the
-            # comment above promises.
+            # removed it: the feature then gated two `pub fn`s of the owned
+            # declaration builders, where before it was necessary to nothing at
+            # all and merely OR-contributed to twelve `any(..)` gates. The
+            # census caught this on the first run after the change, which is the
+            # ratchet the comment above promises. Those builders are gone and it
+            # is `compound-cfg` below.
             #
             # R2973 — `declare-keyexpr` LEFT this list for `DEFERRED`, by that
             # same route and for the same reason: three public sites, all behind
@@ -1054,6 +1054,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # names no feature for a compound one: the word that is true is this
                 # one.
                 "declare-queryable",
+                # `declare-final` joins: with the owned declaration builders deleted, its public
+                # sites are the group's keyexpr answers (`GroupKeyexprAnswers`, `KeyexprAsk`,
+                # `multicast_reply_sink.rs`), each behind an `all(..)` with `codec-declare`,
+                # `storage-profile` and the answering kinds.
+                "declare-final",
                 # `declare-subscriber` joins: its public sites (the subscriber interest's replies in
                 # `pubsub`, the owned declare in `session_actions`, the observer's declare replies)
                 # are each behind an `all(..)` or `any(..)` with `interest-answer`, `alloc` or
