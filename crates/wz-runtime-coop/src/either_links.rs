@@ -431,6 +431,13 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    fn waits_for_room(&self, on: WaitOn) -> bool {
+        match (&self.program, on) {
+            (Some(program), WaitOn::AppLink(_)) => program.waits.waits_for_room(on),
+            _ => self.system.waits_for_room(on),
+        }
+    }
+
     type Wake = JoinedWake<V::Wake>;
 
     // The one wake the program's links wake as well, the session's, so a wait that names it parks

@@ -2012,10 +2012,12 @@ mod routed_queries {
             );
             assert!(!*ended.lock().unwrap(), "the kept query holds the get open");
             let row = kept.lock().unwrap().take().expect("the kept query");
-            let answered = hub.answer_query(row, "demo/asked/kept", &mut |out| {
-                out.send(AnswerParts::keyed("demo/asked/kept", b"kept"))
-                    .expect("a reply under the query's key");
-            });
+            let answered = hub.reply_query(
+                row,
+                "demo/asked/kept",
+                &AnswerParts::keyed("demo/asked/kept", b"kept").into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
+            );
             assert_eq!(answered, Ok(()), "a kept query is answered");
             sim.turns_until("the kept query's reply", || {
                 replies.lock().unwrap().len() == 2
@@ -2508,10 +2510,12 @@ mod routed_queries {
             );
             sim.turns_until("C to keep the query", || !kept.lock().unwrap().is_empty());
             let row = kept.lock().unwrap()[0];
-            let answered = c.answer_query(row, "demo/asked/kept", &mut |out| {
-                out.send(AnswerParts::keyed("demo/asked/kept", b"kept"))
-                    .expect("a reply under the query's key");
-            });
+            let answered = c.reply_query(
+                row,
+                "demo/asked/kept",
+                &AnswerParts::keyed("demo/asked/kept", b"kept").into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
+            );
             assert_eq!(answered, Ok(()), "a kept query is answered");
             sim.turns_to_rest();
             if consolidation == ConsolidationMode::Latest {
@@ -2534,13 +2538,16 @@ mod routed_queries {
                 [b"kept".to_vec()],
                 "the get is handed the kept query's reply once"
             );
-            let mut answered = false;
             assert_eq!(
-                c.answer_query(row, "demo/asked/kept", &mut |_out| answered = true),
+                c.reply_query(
+                    row,
+                    "demo/asked/kept",
+                    &AnswerParts::keyed("demo/asked/kept", b"kept").into(),
+                    wz_session_core::query_sink::ReplyFrom::default(),
+                ),
                 Err(ReplyError::NoQuery),
                 "the row of a keep released names no query"
             );
-            assert!(!answered, "a keep released is answered");
         });
     }
 

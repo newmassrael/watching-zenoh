@@ -1633,15 +1633,17 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 
 /// A member whose session tells its peers nothing of a close leaves its group with no Close on
 /// it, as zenoh-pico's close of a group writes nothing, and one whose session tells them leaves it
-/// with one Close (CONTROL). Turned red by a group's stop that writes its Close whatever the
-/// session's queue says (`GroupStep::stop`).
+/// with one Close (CONTROL). Both speak zenoh-pico's dialect, whose queue tells nothing unless its
+/// ABI says so (`close-tells-peers`), so only the queue's tell differs between them. Turned red by a
+/// group's stop that writes its Close whatever the session's queue says (`GroupStep::stop`).
 #[cfg(not(feature = "tx-lend-only"))]
 #[test]
 fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
     use wz_session_core::wire_const::T_MID_CLOSE;
+    use wz_session_core::wire_dialect::WireDialect;
     for tells in [true, false] {
         let network = Arc::new(Network::default());
-        let mut config = member_config(1, GROUP);
+        let mut config = member_config(1, GROUP).spoken_in(WireDialect::Pico);
         config.tx_queue.tells_its_end = tells;
         let member = open_member(&network, 1, config).expect("the member joins");
         SessionDrive::close(&*member);
@@ -2490,6 +2492,67 @@ fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
         "the retraction names the key the row held"
     );
     SessionDrive::close(&*member);
+}
+
+/// A close tells the group no retraction of what the member declared, only its Close: neither
+/// upstream undeclares at a close. zenoh's drops its entities' state and sends its close
+/// (`zenoh/src/api/session.rs` @ `primitives.send_close();`), and zenoh-pico's flushes its own
+/// tables (`vendor/zenoh-pico/src/session/utils.c` @ `_z_flush_subscriptions(zn);`); the group's
+/// members drop what the departed member declared at its Close, or at its lease's end where the
+/// Close is lost. No read task runs, so each datagram is written on this thread before the call
+/// returns. CONTROL: the announcement and the Close left. Turned red by a close that retracts
+/// each entity on the group.
+#[test]
+fn a_close_tells_the_group_no_retraction_of_what_it_declared() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let sent = || -> Vec<Vec<u8>> {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, _)| *from == 1)
+            .map(|(_, datagram)| datagram.clone())
+            .collect()
+    };
+    let names_key = |datagram: &Vec<u8>| {
+        datagram
+            .windows(b"demo/group/kept".len())
+            .any(|at| at == b"demo/group/kept")
+    };
+    let is_close = |datagram: &Vec<u8>| {
+        datagram
+            .first()
+            .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+    };
+    let before = sent().len();
+    member
+        .declare_entity_on_wire(
+            "demo/group/kept",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("a session with ids left declares");
+    let announced = sent().len();
+    assert_eq!(announced - before, 1, "CONTROL: the announcement left");
+    SessionDrive::close(&*member);
+    let after: Vec<Vec<u8>> = sent().split_off(announced);
+    assert_eq!(
+        after.iter().filter(|datagram| is_close(datagram)).count(),
+        1,
+        "CONTROL: the Close left"
+    );
+    assert!(
+        !after.iter().any(names_key),
+        "no retraction of the subscriber left at the close"
+    );
 }
 
 /// A group told zenoh's declarations (`GroupDeclarations::Subscribers`) is told no retraction,
@@ -3521,14 +3584,14 @@ mod asked {
 
         let held = kept.lock().unwrap().take().expect("the kept query");
         second
-            .answer_query(held, "demo/group/kept", &mut |out| {
-                out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                    "demo/group/kept",
-                    b"kept-answer",
-                ))
-                .expect("a reply on the query's own key");
-            })
-            .expect("the kept query has a route");
+            .reply_query(
+                held,
+                "demo/group/kept",
+                &wz_session_core::query_sink::AnswerParts::keyed("demo/group/kept", b"kept-answer")
+                    .into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
+            )
+            .expect("the kept query has a route and its own key");
         let after_reply = sent_by_second();
         assert!(
             after_reply

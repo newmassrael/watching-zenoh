@@ -16,7 +16,9 @@
 use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 
-use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyOut};
+use wz_session_core::query_sink::{
+    ByValue, QueryAnswer, QueryRef, ReplyError, ReplyFrom, ReplyOut,
+};
 use wz_session_core::reply_sink::ReplyRef;
 
 use crate::SessionApi;
@@ -31,8 +33,28 @@ pub type QblId = wz_session_core::wire_id::EntityId;
 /// tables name it, so a callback set types its queryable's callback by it.
 pub use wz_session_core::query_sink::{QueryRow, CALL_ROWS};
 
+/// Answer the query `row` names on `engine` with what `write` writes into a responder of it: each
+/// answer, with the responder and the timestamp stack set on the responder when it is written,
+/// answered by value ([`SessionApi::reply_query`]), which refuses it to `write`. The way a
+/// handler that writes several replies, or names its responder on the responder, answers a query
+/// its engine answers by row. Refused with [`ReplyError::NoQuery`] when an answer was refused
+/// because no query answers by `row`: `write` is called all the same, and each of its answers
+/// is refused.
+pub fn answer_query<E: SessionApi + ?Sized>(
+    engine: &E,
+    row: QueryRow,
+    query_key: &str,
+    write: &mut dyn FnMut(&mut dyn ReplyOut),
+) -> Result<(), ReplyError> {
+    let mut out = ByValue::new(|answer: &QueryAnswer<'_>, from: ReplyFrom<'_>| {
+        engine.reply_query(row, query_key, answer, from)
+    });
+    write(&mut out);
+    out.answered()
+}
+
 /// Answer the query `row` names on `engine` as the queryable declared under `queryable`
-/// ([`SessionApi::answer_query`]): each answer `write` writes, a sample, a delete and an error
+/// ([`answer_query`]): each answer `write` writes, a sample, a delete and an error
 /// alike, names the session's zid and that id in its Response's responder extension, as zenoh's
 /// queryable names itself (`zenoh/src/api/queryable.rs` @ `eid: self.eid,`, for an error
 /// `zenoh/src/api/builders/reply.rs` @ `eid: self.query.eid,`). A querier reads it back as the
@@ -45,7 +67,7 @@ pub fn answer_as<E: SessionApi + ?Sized>(
     write: &mut dyn FnMut(&mut dyn ReplyOut),
 ) -> Result<(), ReplyError> {
     let zid = engine.session_zid();
-    engine.answer_query(row, query_key, &mut |out| {
+    answer_query(engine, row, query_key, &mut |out| {
         out.with_responder(zid.as_slice(), queryable);
         write(out);
     })

@@ -587,6 +587,19 @@ config WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS
 	  per publisher a peer holds with a write filter. Past it a peer still gets
 	  the subscribers of the moment, not the later ones.
 
+config WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS
+	int "MAX_INBOUND_KEY_INTERESTS"
+	depends on WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST
+	default 16
+	help
+	  The Interests in key expressions that a link to a node this one stands north
+	  of keeps of its peer under the south-on-interest value of
+	  key-declaration-demand: one for each publisher, querier and liveliness
+	  subscriber the peer holds, as a zenoh session asks for key expressions with
+	  each. The default is MAX_INBOUND_SUB_INTERESTS's, the peer's publishers that
+	  the session remembers. Past it an Interest is not kept, and the keys it would
+	  have let the link be told are sent whole.
+
 config WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES
 	int "MAX_PEER_KEYEXPR_ALIASES"
 	default 16
@@ -1484,18 +1497,23 @@ config WZ_LIMIT_DECLARATION_SYNC_FINAL_TIMEOUT_MS
 	  How long, in milliseconds, a node waits for the peer's answer to an interest it
 	  sent before it counts the interest as unanswered and goes on. It bounds the
 	  wait of declarations_synced and wait_declarations_stable: a peer that never
-	  answers an interest does not hold a node unsynced for ever. It is read whether
-	  or not the declaration-sync-pacing policy is on, and must be at least 1.
+	  answers an interest does not hold a node unsynced for ever. Under the lose-link
+	  value of declaration-sync-timeout it is also how long a peer's first sync may
+	  go with no declaration before its link is taken as lost. It is read whether or
+	  not the declaration-sync-pacing policy is on, and must be at least 1. A build
+	  for a zenoh preset takes zenoh's own routing/interests/timeout as its default.
 
 config WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS
 	int "DECLARATION_SYNC_INTERVAL_MS"
 	range 1 4294967295
-	default 10
+	default 1
 	help
 	  How long, in milliseconds, a paced declaration replay waits between two of its
 	  turns, when the declaration-sync-pacing policy is on. The session keeps being
 	  served during the wait. Waiting for the declarations to be stable steps by it
-	  whether or not that policy is on. Must be at least 1.
+	  whether or not that policy is on. Must be at least 1. The default is that 1: no
+	  upstream paces its declarations, so the step is the shortest wait a clock that
+	  counts in milliseconds makes, the step the engines' own looks take.
 
 config WZ_LIMIT_DECLARATION_SYNC_RX_NO_PROGRESS_MS
 	int "DECLARATION_SYNC_RX_NO_PROGRESS_MS"

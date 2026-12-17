@@ -196,6 +196,10 @@ struct State {
     /// The bytes the program took in its sends since the last take (`World::take_carried`).
     #[cfg(feature = "config-limits")]
     carried: usize,
+    /// How many sends the program took bytes of, by the transport that made them
+    /// (`World::sends_of`).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    sends: Vec<usize>,
     /// The seed of the entropy every session opened from now on draws from, the world's own and
     /// not the system's (`World::on_program_entropy`); `None` leaves them the system's.
     #[cfg(feature = "entropy-source")]
@@ -698,6 +702,17 @@ impl World {
         core::mem::take(&mut self.state().carried)
     }
 
+    /// How many sends `node` made that the program took bytes of, over every link of its
+    /// transport: each a write of the session's on the wire.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    pub(crate) fn sends_of(&self, node: &Node) -> usize {
+        self.state()
+            .sends
+            .get(node.0.transport)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Have the program take at most `most` bytes in one send of any link from here on, the link
     /// then answered as one that would block until the next pass reports it writable
     /// (`ZEXT_LINK_EVENT_WRITABLE`).
@@ -1149,6 +1164,13 @@ impl World {
                 #[cfg(feature = "config-limits")]
                 {
                     state.carried = state.carried.saturating_add(taken.len());
+                }
+                #[cfg(all(feature = "query", feature = "queryable"))]
+                if !taken.is_empty() {
+                    if state.sends.len() <= from.transport {
+                        state.sends.resize(from.transport + 1, 0);
+                    }
+                    state.sends[from.transport] += 1;
                 }
                 Some((ZEXT_LINK_OK, taken.len()))
             }

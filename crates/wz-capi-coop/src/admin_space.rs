@@ -188,7 +188,7 @@ impl AdminSpace {
             limits: &limits,
             read: stated.read,
         };
-        SessionApi::answer_query(engine, row, query.keyexpr, &mut |out| {
+        wz_capi_port::answer_query(engine, row, query.keyexpr, &mut |out| {
             let outcome = answer_admin_query(
                 query,
                 out,

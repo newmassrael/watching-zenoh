@@ -142,7 +142,7 @@
 #[path = "src/dep_statements.rs"]
 mod dep_statements;
 
-use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, STATEMENTS};
+use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, STATEMENTS, WALK_REPEATS};
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -372,8 +372,12 @@ fn main() {
     // The Pushes of one publisher on one link are handed as a run, known by their bytes
     // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a read task beside
     // the program's calls steps a host's faces with the session's lock let go of. How a send holds
-    // its face (`face_places`, `send_lock`) is nothing to a run.
-    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && (face_places || send_lock) {
+    // its face (`face_places`, `send_lock`) is nothing to a run. Only where the session core's
+    // walk hands the records it knows by their bytes (`DEP_WZ_SESSION_CORE_WALK_REPEATS`): one that
+    // counts each record on its way hands none, and a run would never be kept.
+    println!("cargo:rerun-if-env-changed={WALK_REPEATS}");
+    let walk_repeats = std::env::var(WALK_REPEATS).is_ok_and(|hands| hands == "1");
+    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && (face_places || send_lock) && walk_repeats {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the take of its plan prepared it, with nothing of the session taken but
@@ -632,8 +636,8 @@ fn main() {
         println!("cargo:rustc-cfg=wz_hands_news");
     }
     // A pinned walk that hands a record to each call it makes (`Walk`): a sample, a token's news
-    // or its history, and a peer's query.
-    if hands_news || set("CARGO_FEATURE_QUERYABLE") {
+    // or its history, a peer's query, and a get's reply or its end.
+    if hands_news || queries || set("CARGO_FEATURE_QUERYABLE") {
         println!("cargo:rustc-cfg=wz_walks_records");
     }
     // Reads from several threads lead and follow each other on the reader's seat where the read

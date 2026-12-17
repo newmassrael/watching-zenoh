@@ -2929,11 +2929,9 @@ mod tests {
         );
     }
 
-    /// The pump is due at its beacon, at the judgment of its members' leases, and on its tick only
-    /// while the socket holds back a datagram of the data emit. Under the build's lease rule:
-    /// `once-a-lease` judges a lease apart from the open whether or not a member stands, as
-    /// zenoh-pico's lease task wakes a lease after each turn; `after-last-receipt` judges a
-    /// member a whole lease after it was heard, as a link's lease is due. Read on a clock that
+    /// The pump is due at its beacon, at its members' first lapse, and on its tick only while the
+    /// socket holds back a datagram of the data emit: a member is judged a whole lease after it was
+    /// heard, as a link's lease is due, whatever the build's lease rule. Read on a clock that
     /// stands at 0, so the reading is what is left. Turned red by a pump that sweeps on a tick of
     /// its own (`MulticastPump::next_due_us`), or that leaves the members' judgment out of its due.
     #[test]
@@ -2952,14 +2950,9 @@ mod tests {
             return;
         }
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
-        let config = MulticastConfig::new(5_000);
-        // Under `once-a-lease` the group judges its members a lease after each judgment, the first
-        // at its first step, whether or not it has any; under `after-last-receipt` only a member's
-        // own lapse is due.
-        let once_a_lease =
-            config.lease_expiry.get() == wz_session_core::policy::LeaseExpiry::OnceALease;
-        let idle_us = if once_a_lease { 5_000_000 } else { 10_000_000 };
-        let mut dispatcher = MulticastDispatcher::<4>::new(config);
+        // With no member only the beacon is due, ten seconds on.
+        let idle_us = 10_000_000;
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
         let mut next_tx = || queue.borrow_mut().pop_front();
         let mut quiet = |_event: IterationEvent<'_, '_>| {};
@@ -2979,7 +2972,7 @@ mod tests {
         assert_eq!(
             pump.next_due_us(),
             idle_us,
-            "no member: the beacon ten seconds on, or the judgment a lease on"
+            "no member: the beacon ten seconds on"
         );
 
         // With the hold a put the socket has no room for is held, and the tick offers it again;
@@ -2997,7 +2990,7 @@ mod tests {
         assert_eq!(pump.next_due_us(), idle_us, "CONTROL: nothing held");
 
         // A member's JOIN admits it: heard at 0 and held 5 s, it is lost a lease after it was
-        // heard, or at the judgment already due, which no JOIN moves.
+        // heard.
         let mut theirs = params.clone();
         theirs.zid = wz_session_core::session_zid::SessionZid::from_array([0x01, 0x02, 0x03, 0x04]);
         let mut join = [0u8; JOIN_MAX_BYTES];
@@ -3011,9 +3004,7 @@ mod tests {
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
         assert_eq!(pump.dispatcher().active_peers(), 1, "the member admitted");
         assert!(pump.step(&mut quiet, &mut next_tx, None).is_none());
-        // A member's JOIN moves no judgment under `once-a-lease`.
-        let lapse_us = if once_a_lease { 5_000_000 } else { 5_001_000 };
-        assert_eq!(pump.next_due_us(), lapse_us, "the member's first lapse");
+        assert_eq!(pump.next_due_us(), 5_001_000, "the member's first lapse");
     }
 
     /// What the group receives and sends is counted into the counters of the pump's transmit

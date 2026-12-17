@@ -2726,7 +2726,7 @@ mod batch_walk_tests {
         fn stands(mut d: MulticastDispatcher<4>) -> (WhatAmI, bool) {
             let member = d.members().next().expect("the member stands");
             d.sweep(2);
-            let lost = d.walk_to(2_010, |_| {}, |_| {}) != 0;
+            let lost = d.sweep_with(2_010, |_| {}, |_| {}) != 0;
             (member.whatami, lost)
         }
         let as_admitted = (WhatAmI::Peer, false);
