@@ -134,7 +134,6 @@ use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 use wz_session_core::wire_dialect::WireDialect;
 
 use wz_capi_port::EntityRow;
-#[cfg(wz_fans_out)]
 use wz_capi_port::FanoutError;
 use wz_capi_port::{AbiPlaces, EngineCallbacks, PlaceRow, PortSample, MOST_PLACE_ROWS};
 use wz_capi_port::{
