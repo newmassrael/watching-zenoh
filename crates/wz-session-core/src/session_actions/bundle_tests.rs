@@ -12524,6 +12524,25 @@ mod room_ask {
         actions
     }
 
+    /// [`session`] whose queue settles an expired blocking message as `keeps` says, whatever the
+    /// build's default: kept (`tx-expiry-keeps-session` on, zenoh-pico's), the message dropped and
+    /// its sender told, or closing, upstream's
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`).
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    fn session_expiring(
+        link: &Arc<RoomLink>,
+        keeps: bool,
+    ) -> Arc<SessionLinkActions<PlainRuntime, StillClock>> {
+        let mut params = params();
+        params.tx_queue.expiry_keeps_session = keeps;
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        actions
+    }
+
     const SEND: super::super::SendAs = super::super::SendAs {
         reliable: true,
         express: false,
@@ -12731,26 +12750,28 @@ mod room_ask {
     /// (`NoRoom`), left to its owner, and nothing is closed: the owner's own wait bounds it, as a
     /// router closes a face whose held message outlived `wait_before_close`. The CONTROL is the
     /// same put sent once its owner spent the wait (`RoomAsk::Spent`): the cut is the message's
-    /// expiry, which closes the transport as upstream's does. Turned red by a probe's chain that
-    /// asks for its next fragment with a wait, or a probe's cut chain settled as an expiry. A
-    /// put's own congestion control is read where its QoS is (`pubsub-qos`).
+    /// expiry, which closes the transport where the session's queue closes as upstream's does,
+    /// and where it keeps the session (zenoh-pico's) tells the sender `Expired` and closes
+    /// nothing. Each expiry is named on the session, as the build's default is either. Turned red
+    /// by a probe's chain that asks for its next fragment with a wait, or a probe's cut chain
+    /// settled as an expiry. A put's own congestion control is read where its QoS is
+    /// (`pubsub-qos`).
     #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
     #[test]
     fn a_blocking_chain_a_probe_begins_is_cut_without_a_wait_and_left_to_its_owner() {
-        assert_eq!(
-            crate::tx_deadline::TxExpiry::of(&params().tx_queue),
-            crate::tx_deadline::TxExpiry::Closing,
-            "CONTROL: the session's expiry is upstream's"
-        );
         let blocking = crate::sample::QosLevel::from_parts(
             Priority::DEFAULT,
             crate::qos::CongestionControl::Block,
             false,
         );
         let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
-        for ask in [RoomAsk::Tries, RoomAsk::Spent] {
+        for (keeps, ask) in [
+            (false, RoomAsk::Tries),
+            (false, RoomAsk::Spent),
+            (true, RoomAsk::Spent),
+        ] {
             let link = RoomLink::first_only(true);
-            let actions = session(&link);
+            let actions = session_expiring(&link, keeps);
             actions.set_room_ask(ask);
             let (budget, _) = actions
                 .negotiated_tx_limits_for(Reliability::Reliable)
@@ -12775,6 +12796,20 @@ mod room_ask {
                 assert_eq!(sent, Some(Err(SendWireError::NoRoom)));
                 assert!(actions.take_room_refused(), "left to the owner");
                 assert!(!actions.congestion_close_ordered(), "nothing closed");
+            } else if keeps {
+                assert_eq!(
+                    sent,
+                    Some(Err(SendWireError::Expired)),
+                    "a kept expiry tells its sender"
+                );
+                assert!(
+                    actions.take_room_refused(),
+                    "a kept expiry is its sender's, whose link waits for room"
+                );
+                assert!(
+                    !actions.congestion_close_ordered(),
+                    "a kept expiry closes nothing"
+                );
             } else {
                 assert_eq!(sent, Some(Ok(())), "CONTROL");
                 assert!(!actions.take_room_refused(), "CONTROL: not the owner's");
@@ -12791,8 +12826,9 @@ mod room_ask {
     /// put refused as the probe's want of room (`NoRoom`) with nothing closed, and another
     /// sender refused for room while it is kept. When the sender comes back the chain goes on:
     /// with room, its next fragment leaves at the number the first left it; past its wait with
-    /// none, the chain is cut, the message's expiry, which closes the transport as upstream's
-    /// does. The CONTROL is the same put with no sender named, cut at once (the test above).
+    /// none, the chain is cut, the message's expiry, which closes the transport where the queue
+    /// closes as upstream's does and tells the sender `Expired` where it keeps the session. The
+    /// CONTROL is the same put with no sender named, cut at once (the test above).
     /// Turned red by a chain cut while its sender may still come back
     /// (`PushDeadline::keeps_chain`), a kept chain another sender writes behind, or a sender's
     /// return that begins the chain again.
@@ -12808,9 +12844,9 @@ mod room_ask {
             crate::qos::CongestionControl::Block,
             false,
         );
-        for room_comes in [true, false] {
+        for (keeps, room_comes) in [(false, true), (false, false), (true, false)] {
             let link = RoomLink::first_only(false);
-            let actions = session(&link);
+            let actions = session_expiring(&link, keeps);
             actions.set_room_ask(RoomAsk::Tries);
             assert_eq!(actions.set_chain_sender(7), 0, "a session names no sender");
             let (budget, _) = actions
@@ -12857,10 +12893,16 @@ mod room_ask {
                 assert!(!actions.congestion_close_ordered(), "nothing closed");
             } else {
                 actions.set_room_ask(RoomAsk::Spent);
+                let expiry = if keeps {
+                    Err(SendWireError::Expired)
+                } else {
+                    Ok(())
+                };
                 assert_eq!(
                     actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
-                    Some(Ok(())),
-                    "an expiry that closes the transport answers the put as sent"
+                    Some(expiry),
+                    "an expiry that closes the transport answers the put as sent, a kept one \
+                     tells its sender"
                 );
                 let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
                 assert_eq!(
@@ -12868,9 +12910,10 @@ mod room_ask {
                     1 + stop,
                     "nothing more of the chain, then its stop where the build has one"
                 );
-                assert!(
+                assert_eq!(
                     actions.congestion_close_ordered(),
-                    "the expiry closes the transport"
+                    !keeps,
+                    "the expiry closes the transport where the queue does not keep the session"
                 );
             }
         }
@@ -12882,7 +12925,8 @@ mod room_ask {
     /// put refused for want of room with nothing closed, as any named sender's chain is kept. The
     /// same put once there is room goes on with the chain at the number the first fragment left
     /// it; the same put back with its wait spent and still no room is an expiry, which closes the
-    /// transport. The CONTROL is the spent return on a session that drops for room, as one starts:
+    /// transport where the queue closes and tells the sender `Expired` where it keeps the session.
+    /// The CONTROL is the spent return on a session that drops for room, as one starts:
     /// the chain is cut there as a drop, answered sent, and nothing is closed. Turned red by a
     /// dispatch that reads the message's own droppability past the session's word, which makes
     /// the blocking return a drop that closes nothing.
@@ -12899,9 +12943,14 @@ mod room_ask {
             false,
         );
         let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
-        for (drops, room_comes) in [(false, true), (false, false), (true, false)] {
+        for (keeps, drops, room_comes) in [
+            (false, false, true),
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+        ] {
             let link = RoomLink::first_only(false);
-            let actions = session(&link);
+            let actions = session_expiring(&link, keeps);
             actions.set_room_ask(RoomAsk::Tries);
             actions.set_chain_sender(7);
             assert!(
@@ -12938,10 +12987,16 @@ mod room_ask {
                 assert!(!actions.congestion_close_ordered(), "nothing closed");
             } else {
                 actions.set_room_ask(RoomAsk::Spent);
+                let answer = if keeps && !drops {
+                    Err(SendWireError::Expired)
+                } else {
+                    Ok(())
+                };
                 assert_eq!(
                     actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
-                    Some(Ok(())),
-                    "a spent wait answers the put as sent, an expiry or a drop alike"
+                    Some(answer),
+                    "a spent wait answers the put as sent, a closing expiry or a drop alike, and \
+                     tells the sender of a kept expiry"
                 );
                 assert_eq!(
                     link.sent().len(),
@@ -12950,9 +13005,9 @@ mod room_ask {
                 );
                 assert_eq!(
                     actions.congestion_close_ordered(),
-                    !drops,
-                    "a session that drops nothing closes at the expiry; CONTROL: one that drops \
-                     for room cuts the chain and closes nothing"
+                    !drops && !keeps,
+                    "a session that drops nothing closes at the expiry its queue does not keep; \
+                     CONTROL: one that drops for room cuts the chain and closes nothing"
                 );
             }
         }
