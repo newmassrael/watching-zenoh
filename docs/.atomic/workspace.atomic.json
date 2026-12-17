@@ -5191,6 +5191,36 @@
       "carry_forward_bullets": [
         "W1a contract swap (10fb67a678) follows on this tip."
       ]
+    },
+    "Round 6037": {
+      "decision_summary": "The kept send chain is built only where a sender comes back for one: listen and group no longer pull tx-kept-chain, reader-never-waits does.",
+      "changes_bullets": [
+        "wz-capi-coop feature graph (tx-kept-chain)."
+      ],
+      "verification_bullets": [
+        "Size verdict 94c578e7d0 against 0e010a5642: nostd 0, pdef 0, api 0, ship 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6038": {
+      "decision_summary": "A row's going is one body: every undeclaration, the close's rows among them, goes through the one undeclaration in session-core, so the close no longer carries a copy of its own.",
+      "changes_bullets": [
+        "wz-session-core row going folded to one body; wz-capi-coop close takes its rows through it; tests and the logic census row."
+      ],
+      "verification_bullets": [
+        "Size verdict against 7ae8f21e7a: nostd -560, pdef -956, api -1,360, ship -1,236, RAM 0 in all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The declaring half of L3-1 was folded as the design note says; the lane's next step follows on this one."
+      ]
     }
   },
   "inventory_entries": {
