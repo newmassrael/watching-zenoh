@@ -5521,6 +5521,21 @@
       "carry_forward_bullets": [
         "link-slots continues with the paced ring queue on the wl4 line, then section 4."
       ]
+    },
+    "Round 6059": {
+      "decision_summary": "A declaration or its retraction behind a cut put is answered at once and follows the whole put on the wire: one test over subscriber, queryable and token rows replaces the subscriber-only test.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests.rs (stand-in records entity changes), tests::short_writes"
+      ],
+      "verification_bullets": [
+        "a_declaration_after_a_cut_put_frame_is_ok_at_once_and_follows_the_put: default form 1 passed, queryable+liveliness 1 passed (six rows); clippy 0 on both forms; test only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "perf-tx pays the T1 one-body size on its own line."
+      ]
     }
   },
   "inventory_entries": {
