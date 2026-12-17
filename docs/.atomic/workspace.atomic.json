@@ -5311,6 +5311,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6045": {
+      "decision_summary": "A package decides which held link goes and what a retraction names; the core keeps no takeover policy of its own.",
+      "changes_bullets": [
+        "wz-session-core takeover answer, retraction naming; tests restored under cfg(test)."
+      ],
+      "verification_bullets": [
+        "Size verdict ac3837623e against 4f050a7a30: nostd 0, pdef 0, api 0, ship -160, RAM 0; merged with origin/main f53384c321 as 535fb74627, wz_config/abi_register/nondefault legs/public surface checks rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "kt1 key table (cee437021e) follows on its verdict."
+      ]
     }
   },
   "inventory_entries": {
