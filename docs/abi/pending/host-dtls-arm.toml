@@ -1,0 +1,8 @@
+summary = '''
+An arm of the pico ABI with the dtls/ link: the profile host-dtls, host-peer with link-dtls on,
+which turns on link-dtls and what it implies (link-tls-psk, tls-mbedtls, link-tls, udp-listen), so
+the capability macro of each is 1 in its header. No arm the baselines hold changes, and no
+signature, value or layout changes.
+'''
+change = "addition"
+turns_on = ["link-dtls"]
