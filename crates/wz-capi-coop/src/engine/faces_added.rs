@@ -29,14 +29,20 @@ pub(super) enum Besides {
     /// The dial role's face is up or held: the endpoints besides the one it settled on are owed
     /// their faces now, dialled where the session's own entry is served (`Session::dial_besides`).
     Due,
-    /// They were dialled, every endpoint but the one in row `settled`, of whose faces `up` came up.
+    /// They were dialled, every endpoint but the one in row `settled`, of whose faces those whose
+    /// rows `up` holds came up.
     Dialled {
         /// The row of the endpoint the dial role's face settled on, the one it dials from then on.
         settled: u16,
-        /// How many of their faces came up.
-        up: u16,
+        /// The rows whose faces came up, a bit each: a face that comes up again after its link
+        /// was lost is the row it was, so it is counted once.
+        up: RowsUp,
     },
 }
+
+/// The rows of the endpoints a session dials besides the dial role's whose faces came up, a bit
+/// a row of the most it dials.
+pub(super) type RowsUp = [u8; wz_session_core::caps::MAX_STATIC_CONNECT.div_ceil(8)];
 
 impl Besides {
     /// Whether the dial role's face dials the session's endpoint in `row`: any while the endpoints
@@ -55,6 +61,35 @@ impl Besides {
     }
 
     /// Where a session that dials `dials` endpoints, held as `set` says, stands at its open.
+    /// Note that the face dialled besides the dial role's to the endpoint in `row` came up, once
+    /// they were dialled; a row past the rows a session dials is none of theirs.
+    pub(super) fn came_up(&mut self, row: u16) {
+        if let Self::Dialled { up, .. } = self {
+            let row = usize::from(row);
+            if let Some(bits) = up.get_mut(row / 8) {
+                *bits |= 1 << (row % 8);
+            }
+        }
+    }
+
+    /// Whether fewer of the `dials` endpoints besides the settled one were reached than were
+    /// dialled: each row below `dials` but the settled one whose face came up counts once, and
+    /// no other row, so a face counted twice or a row of no endpoint can not stand for one missed.
+    pub(super) fn short_of(self, dials: usize) -> bool {
+        let Self::Dialled { settled, up } = self else {
+            return false;
+        };
+        let reached = (0..dials)
+            .filter(|&row| {
+                row != usize::from(settled)
+                    && up
+                        .get(row / 8)
+                        .is_some_and(|bits| bits & 1 << (row % 8) != 0)
+            })
+            .count();
+        reached < dials.saturating_sub(1)
+    }
+
     pub(super) fn at_open(set: DialSet, dials: usize) -> Self {
         if set == DialSet::Every && dials > 1 {
             Self::Owed
@@ -257,8 +292,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn besides_short(&self) -> bool {
         self.engine.config.persistence.connect_required
-            && matches!(self.engine.besides, Besides::Dialled { up, .. }
-                if usize::from(up) < self.engine.transport.endpoints.dials().saturating_sub(1))
+            && self
+                .engine
+                .besides
+                .short_of(self.engine.transport.endpoints.dials())
     }
 
     fn besides_dialled(&mut self) -> Option<(usize, OpenRetry)> {
@@ -272,7 +309,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let row = u16::try_from(settled).unwrap_or(u16::MAX);
         self.engine.besides = Besides::Dialled {
             settled: row,
-            up: 0,
+            up: [0; core::mem::size_of::<RowsUp>()],
         };
         Some((settled, retry))
     }
@@ -505,9 +542,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn note_besides_up(&mut self, role: LinkRole) {
-        let added = matches!(role, LinkRole::Added { .. });
-        if let (true, Besides::Dialled { up, .. }) = (added, &mut self.engine.besides) {
-            *up = up.saturating_add(1);
+        if let LinkRole::Added { row } = role {
+            self.engine.besides.came_up(row);
         }
     }
 
@@ -693,8 +729,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 #[cfg(test)]
 mod tests {
-    use super::Besides;
+    use super::{Besides, RowsUp};
     use wz_session_core::link_life::LinkPhase;
+
+    /// No row's face came up.
+    const NONE_UP: RowsUp = [0; core::mem::size_of::<RowsUp>()];
+
+    /// An open that dials three endpoints, settled on the middle one, is short until both others
+    /// came up: a face that comes up twice counts once, the settled row and a row past the
+    /// endpoints count for none, and nothing is short before they were dialled. Turned red by a
+    /// count that adds each coming up (two of one face standing for one missed), or that counts a
+    /// row that is not one dialled besides (the `row != settled` and `0..dials` bounds of
+    /// `short_of`).
+    #[test]
+    fn an_open_is_short_until_each_endpoint_besides_came_up_once() {
+        assert!(!Besides::Due.short_of(3), "nothing dialled yet");
+        let mut besides = Besides::Dialled {
+            settled: 1,
+            up: NONE_UP,
+        };
+        assert!(besides.short_of(3), "none came up");
+        besides.came_up(0);
+        besides.came_up(0);
+        assert!(besides.short_of(3), "one face up twice is one of two");
+        besides.came_up(1);
+        besides.came_up(3);
+        assert!(
+            besides.short_of(3),
+            "the settled row and a row past them are none of two"
+        );
+        besides.came_up(2);
+        assert!(!besides.short_of(3), "both came up");
+        let mut alone = Besides::Dialled {
+            settled: 0,
+            up: NONE_UP,
+        };
+        assert!(!alone.short_of(1), "one endpoint, none besides");
+        alone.came_up(u16::MAX);
+        assert_eq!(
+            alone,
+            Besides::Dialled {
+                settled: 0,
+                up: NONE_UP
+            },
+            "a row past the bits"
+        );
+    }
 
     /// The endpoints besides the dial role's are owed their faces now exactly while the look left
     /// that face up or held, and owed again once it is neither before they were dialled; once
@@ -717,9 +797,18 @@ mod tests {
         besides.look_at(LinkPhase::Held);
         assert_eq!(besides, Besides::Due, "a face held stands settled");
 
-        let mut dialled = Besides::Dialled { settled: 1, up: 0 };
+        let mut dialled = Besides::Dialled {
+            settled: 1,
+            up: NONE_UP,
+        };
         dialled.look_at(LinkPhase::Up);
-        assert_eq!(dialled, Besides::Dialled { settled: 1, up: 0 });
+        assert_eq!(
+            dialled,
+            Besides::Dialled {
+                settled: 1,
+                up: NONE_UP
+            }
+        );
         let mut unowed = Besides::Unowed;
         unowed.look_at(LinkPhase::Up);
         assert_eq!(unowed, Besides::Unowed);
@@ -737,7 +826,10 @@ mod tests {
                 "{besides:?} dials every endpoint"
             );
         }
-        let dialled = Besides::Dialled { settled: 1, up: 1 };
+        let dialled = Besides::Dialled {
+            settled: 1,
+            up: NONE_UP,
+        };
         assert!(
             dialled.dial_role_dials(1),
             "the settled endpoint is dialled"

@@ -1076,6 +1076,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "router-declared-key": {
+              "description": "The text under which a node that routes for others holds a declaration it received on a key not in canon form, and passes it on to its other links.",
+              "enum": [
+                "as-given",
+                "canon"
+              ],
+              "default": "as-given",
+              "x-zext-scope": "runtime",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "redeclared-key-announce": {
               "description": "What a session sends when its program declares a key the session declared already, for another publisher, subscriber, queryable or token, or for a part of an advanced publisher or subscriber.",
               "enum": [
@@ -1107,6 +1119,42 @@
                 "query"
               ],
               "default": "data-block",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "request-target": {
+              "description": "Whether the Request of a get carries the target its asker states.",
+              "enum": [
+                "omit",
+                "carry"
+              ],
+              "default": "omit",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "consolidation-numbering": {
+              "description": "How the Request of a get numbers the consolidation mode its asker states.",
+              "enum": [
+                "none-at-zero",
+                "auto-at-zero"
+              ],
+              "default": "none-at-zero",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "liveliness-interest-qos": {
+              "description": "Whether the Interest of a liveliness subscriber carries the QoS extension.",
+              "enum": [
+                "omit",
+                "carry"
+              ],
+              "default": "omit",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

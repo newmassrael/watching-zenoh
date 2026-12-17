@@ -391,6 +391,10 @@ path = "docs/size/steps/one-session-config.md"
 about = "cfg-L1: one session config the runtime holds, each link borrowing it"
 
 [[document]]
+path = "docs/size/steps/one-store-of-chunks.md"
+about = "WW-H: one free list of chunks taken under a lock and with none, the byte cells its holders"
+
+[[document]]
 path = "docs/size/steps/panic-report-parts.md"
 about = "a panic's report written as its parts, with no buffer and no formatting state"
 
@@ -533,3 +537,7 @@ about = "The sessions area won by structure: every job at or under zenoh-pico's 
 [[document]]
 path = "docs/size/win-design/sessions-one-layer.md"
 about = "The sessions area as one layer: the seam out, one relation, each op once, by the steps OL-1 to OL-7"
+
+[[document]]
+path = "docs/size/steps/one-declaration-writer.md"
+about = "One writer of every declaration a session sends, in every form (one-declaration-writer)"

@@ -1,7 +1,6 @@
 title = "the lookup one call of the stepped scout z_scout uses"
 design = "docs/size/steps/b1-read-turn.md"
 section = "8"
-status = "branch"
 branch = "sizestruct-b1b2-code"
 families = ["scouting", "interfaces"]
 cases = ["pico-peer-coop", "pico-api-coop-nostd", "pico-client-coop-nostd"]

@@ -3911,6 +3911,46 @@ fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
     });
 }
 
+/// A link whose peer closes it while the listener's reads are served by the kept set is looked at
+/// by the read whose step took the close: no read returns with a face whose link it ended and did
+/// not look at, and the face is let go. CONTROL: the face was found quiet, and the kept set
+/// served a read of the close. Turned red by a pass on the kept set that steps
+/// its faces by a body of its own, with no look after a step that ended the link
+/// (`Session::kept_turn` not turning the face by `Session::row_turn`). Run under each seed of
+/// `SEEDS`.
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
+#[test]
+fn a_close_the_kept_set_reads_is_looked_at_by_that_read() {
+    const READS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        assert_eq!(listener.quiet_faces(), 1, "CONTROL: the face found quiet");
+        SessionDrive::close(&*client);
+        let mut reads = 0;
+        let kept_before = listener.takes.kept_turns.load(Ordering::SeqCst);
+        while listener.faces_up() != 0 {
+            assert!(
+                reads < READS,
+                "the listener let the link go (seed {seed:#x})"
+            );
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+            assert_eq!(
+                listener.faces_ended_unlooked(),
+                0,
+                "read {reads} left a face whose link it ended unlooked (seed {seed:#x})"
+            );
+        }
+        assert!(
+            listener.takes.kept_turns.load(Ordering::SeqCst) > kept_before,
+            "CONTROL: the kept set served a read of the close (seed {seed:#x})"
+        );
+    });
+}
+
 /// A row a face left holds none of its link's receive once the link is let go of, and the next
 /// face's placement writes its pump where the last one lay: the receive is the row's own, written
 /// in place and dropped where it lies (`drop_receive`). CONTROL: the first face's row holds its

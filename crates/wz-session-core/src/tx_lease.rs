@@ -547,7 +547,7 @@ mod tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             // The most a slot can take after the headroom this link names. A
@@ -962,7 +962,7 @@ mod tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: crate::link::CloseWait) {}
         }
         assert!(TxLease::acquire(&Plain, 8, Priority::DEFAULT).is_none());
     }
@@ -979,7 +979,7 @@ mod tests {
                 LinkSendOutcome::Sent
             }
             fn open_blocking(&self) {}
-            fn close_blocking(&self) {}
+            fn close(&self, _: crate::link::CloseWait) {}
             fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
                 let grant = self.0.tx_slot_acquire(want, priority)?;
                 let mut storage = self.0.storage.borrow_mut();

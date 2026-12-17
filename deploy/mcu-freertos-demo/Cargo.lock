@@ -983,6 +983,7 @@ dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
  "wz-capi-port",
+ "wz-heap",
  "wz-host-sync",
  "wz-platform",
  "wz-runtime-coop",
@@ -1005,6 +1006,7 @@ dependencies = [
  "wz-capi-port",
  "wz-codecs",
  "wz-conformance-build",
+ "wz-heap",
  "wz-package-face",
  "wz-package-slot",
  "wz-platform",
@@ -1051,6 +1053,7 @@ name = "wz-ext-pubsub"
 version = "0.1.0"
 dependencies = [
  "wz-capi-port",
+ "wz-heap",
  "wz-host-sync",
  "wz-node-time",
  "wz-session-core",

@@ -140,9 +140,9 @@ pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    answer_as, CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, GetsOwner,
-    MadeReply, PortReply, QblId, QueryRow, QueryableSink, RawQueryCallback, RawQueryFn,
-    ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
+    answer_as, answer_query, CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal,
+    GetOutcome, GetsOwner, MadeReply, PortReply, QblId, QueryRow, QueryableSink, RawQueryCallback,
+    RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
 };
 pub use refusal::Refusal;
 pub use result_kind::ResultKind;

@@ -55,10 +55,8 @@ use wz_session_core::callbacks::QueryableCallback;
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::keyexpr_match::KeyFacts;
-use wz_session_core::query::{stage_answer, AnswerOf, HeldResponder};
-use wz_session_core::query_sink::{
-    AnswerParts, ErrParts, QueryAnswer, QueryRef, ReplyError, ReplyOut,
-};
+use wz_session_core::query::{stage_answer, AnswerOf};
+use wz_session_core::query_sink::{QueryAnswer, QueryRef, ReplyError, ReplyFrom};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 #[cfg(any(feature = "router", feature = "local-queryable"))]
@@ -174,7 +172,7 @@ impl<Abi: EngineCallbacks> QueryableCall<Abi> {
 /// What each reply of one turn of an answer is built from, read off its query's row
 /// ([`FinalHolds::answer_of`]) by the thread that makes the reply: the query's link generation
 /// and request id, which name it, the replies it accepts, its QoS, its key's facts and the place
-/// it came by. The reply's staging body reads it by reference ([`Replying`]) and writes `raised`
+/// it came by. Where the reply is written reads it by reference ([`ReplyTo`]) and writes `raised`
 /// through it.
 pub(super) struct Answer {
     pub(super) generation: u64,
@@ -190,34 +188,19 @@ pub(super) struct Answer {
     pub(super) raised: Cell<bool>,
 }
 
-/// The replies of one answer as its queryable makes them, written by the engine where the
-/// answer's record says its query's row came by ([`Answer::at`], read off the row for the
-/// reply): onto that place's link, into the link's transmit slot under the session's lock,
-/// or to the session's own get. Nothing is staged outside the link's own open frame, where
-/// zenoh-pico's `z_query_reply` sends its reply at the call
+/// Where a reply of one answer is written: by the engine, where the answer's record says
+/// ([`Answer::at`], read off the row for the reply): onto that place's link, into the link's
+/// transmit slot under the session's lock, or to the session's own get. Nothing is staged outside
+/// the link's own open frame, where zenoh-pico's `z_query_reply` sends its reply at the call
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
 /// so a query is answered with no buffer of its replies and as many replies as its queryable makes;
 /// the payload bound the session states (`MAX_REPLY_PAYLOAD_BYTES`) still refuses a longer one.
 /// The query's Final follows when its hold is let go of ([`Session::answer`]). The first reply
-/// holds the link's replies in that frame, through the record's `raised`, so the rest and the
-/// Final leave with it in one send at the end of the turn. This is the responder a queryable's
-/// answer is written into ([`ReplyOut`]): each reply is built by the session core's one staging
-/// body ([`stage_answer`]) from the answer's record, which every engine shares, and written by
-/// this engine, over its links ([`ReplyTo`]).
-struct Replying<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-{
-    to: ReplyTo<'a, L, C, Abi>,
-    /// The query's key, which a reply that names no key of its own goes under.
-    key: &'a str,
-    /// The responder identity each reply carries from the call that named it on.
-    responder: HeldResponder,
-    /// The timestamp stack each reply goes out with, from the call that gave it on.
-    #[cfg(feature = "pubsub-ts-stack")]
-    ts_stack: Option<wz_session_core::ts_stack::TsStack>,
-}
-
-/// Where a reply of one answer is written: by the engine, where the answer's record says.
+/// of a call holds the link's replies in that frame, through the record's `raised`, so the rest
+/// and the Final leave with it in one send at the end of the turn. Each reply is built by the
+/// session core's one staging body ([`stage_answer`]) from the answer's record, which every
+/// engine shares.
 struct ReplyTo<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     engine: &'a Session<L, C, Abi>,
     answer: &'a Answer,
@@ -228,60 +211,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
         self.engine.send_reply(self.answer, &parts)
-    }
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Replying<'_, L, C, Abi>
-{
-    /// Stage `answer` by the session core's one staging body, from the record of the answer, and
-    /// write the reply it makes where the record says: the one body of the engine's replies, which
-    /// `send` and `send_err` call.
-    #[inline(never)]
-    fn stage(&mut self, answer: QueryAnswer<'_>) -> Result<(), ReplyError> {
-        let record = self.to.answer;
-        let of = AnswerOf {
-            responder: self.responder.parts(),
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: self.ts_stack.as_ref(),
-            ..AnswerOf::new(
-                record.rid,
-                self.key,
-                record.facts,
-                record.accept,
-                record.qos,
-            )
-        };
-        stage_answer(&of, answer, &mut self.to)
-    }
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> ReplyOut
-    for Replying<'_, L, C, Abi>
-{
-    fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
-        self.stage(parts.into())
-    }
-
-    fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
-        self.stage(parts.into())
-    }
-
-    fn with_responder(&mut self, zid: &[u8], eid: u32) {
-        self.responder.set(zid, eid);
-    }
-
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn with_ts_stack(&mut self, stack: &wz_session_core::ts_stack::TsStack) {
-        self.ts_stack = Some(stack.clone());
-    }
-
-    fn clear_responder(&mut self) {
-        self.responder.clear();
-    }
-
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.responder.parts()
     }
 }
 
@@ -473,37 +402,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Write one reply to the query `row` names, whose key is `key`, by `write` into a responder
-    /// built from what the query's row keeps ([`FinalHolds::answer_of`]), from whichever thread
-    /// makes it. A reply made while a call or the query's dispatch holds it joins the turn of the
-    /// call that runs: a hold it raises on the link's replies is marked in the row and let go of
-    /// as that call ends, so the call's replies and its Final leave in one send; with no call
-    /// running ([`FinalHolds::raise`]), the reply lets go of the hold itself. One made under a keep alone is
-    /// a turn of its own, under the keep its caller holds for the call, as a kept query's owned
+    /// The session's [`super::SessionApi::reply_query`]: one reply to the query `row` names, whose
+    /// key is `key`, staged from `answer` and what `from` names by the session core's one staging
+    /// body ([`stage_answer`]) over what the query's row keeps ([`FinalHolds::answer_of`]), from
+    /// whichever thread makes it, and written where the row says ([`ReplyTo`]). A reply made while
+    /// a call or the query's dispatch holds it joins the turn of the call that runs: a hold it
+    /// raises on the link's replies is marked in the row and let go of as that call ends, so the
+    /// call's replies and its Final leave in one send; with no call running
+    /// ([`FinalHolds::raise`]), the reply lets go of the hold itself. One made under a keep alone
+    /// is a turn of its own, under the keep its caller holds for the call, as a kept query's owned
     /// copy holds it until the last of its clones is let go of, so it takes no keep and the Final
-    /// cannot leave before it. `Err(None)` for a closed session, which answers nothing;
-    /// `Err(Some(ReplyError::NoQuery))` for a row no query of the session holds: one whose Final
-    /// left, or a link generation or request id it never answered.
-    pub(super) fn reply_row<R>(
+    /// cannot leave before it. A closed session answers nothing and refuses nothing;
+    /// [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
+    /// link generation or request id it never answered.
+    pub(crate) fn reply_query(
         &self,
         row: QueryRow,
         key: &str,
-        write: impl FnOnce(&mut dyn ReplyOut) -> R,
-    ) -> Result<R, Option<ReplyError>> {
+        answer: &QueryAnswer<'_>,
+        from: ReplyFrom<'_>,
+    ) -> Result<(), ReplyError> {
         if super::SessionApi::is_closed(self) {
-            return Err(None);
+            return Ok(());
         }
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {
-            return self.reply_routed(row.rid, write);
+            return self.reply_routed(row.rid, answer, from);
         }
         let Some(found) = self
             .plane
             .with_holds(|holds| holds.answer_of(row.generation, row.rid))
         else {
-            return Err(Some(ReplyError::NoQuery));
+            return Err(ReplyError::NoQuery);
         };
-        let answer = Answer {
+        let record = Answer {
             generation: row.generation,
             rid: row.rid,
             accept: found.accept,
@@ -512,8 +444,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             at: found.at,
             raised: Cell::new(found.in_call && found.raised),
         };
-        let written = self.write_answer(&answer, key, write);
-        let raised = answer.raised.get();
+        let of = AnswerOf {
+            responder: from.responder,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: from.ts_stack,
+            ..AnswerOf::new(record.rid, key, record.facts, record.accept, record.qos)
+        };
+        let staged = stage_answer(
+            &of,
+            *answer,
+            &mut ReplyTo {
+                engine: self,
+                answer: &record,
+            },
+        );
+        let raised = record.raised.get();
         // A hold the reply raised while no call of the query runs, past the end of the call whose
         // row it was made by, has no call's end to let it go: the reply's own turn does.
         let joined = found.in_call
@@ -525,30 +470,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !joined {
             self.answer(row.generation, row.rid, Release::Turn, raised);
         }
-        Ok(written)
-    }
-
-    /// `write` into a responder built from `answer`, whose key is `key`: every reply it makes
-    /// written where the answer's record says ([`Replying`]).
-    // Out of line: a reply in its query's turn and one by a kept query each inlined the build.
-    #[inline(never)]
-    fn write_answer<R>(
-        &self,
-        answer: &Answer,
-        key: &str,
-        write: impl FnOnce(&mut dyn ReplyOut) -> R,
-    ) -> R {
-        let mut replying = Replying {
-            to: ReplyTo {
-                engine: self,
-                answer,
-            },
-            key,
-            responder: HeldResponder::default(),
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: None,
-        };
-        write(&mut replying)
+        staged
     }
 
     /// The replies a query whose selector carries `parameters` accepts, read as the session's API

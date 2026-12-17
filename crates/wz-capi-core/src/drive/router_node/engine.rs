@@ -866,25 +866,30 @@ impl wz_capi_port::SessionApi for RouterState {
     // kept row holds the keep's value while it runs, so a release from another thread meanwhile
     // sends the final once the reply has gone out. The forwarder's hold answers under the key it
     // keeps itself, so the caller's is not read.
-    fn answer_query(
+    fn reply_query(
         &self,
         row: QueryRow,
         _query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+        answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        from: wz_session_core::query_sink::ReplyFrom<'_>,
     ) -> Result<(), wz_session_core::query_sink::ReplyError> {
         if RouterState::is_closed(self) {
             return Ok(());
         }
-        if wz_capi_port::answering::reply(self.answering_id(), row, |out| write(out)).is_some() {
-            return Ok(());
+        if let Some(staged) = wz_capi_port::answering::reply(self.answering_id(), row, |out| {
+            answer.write_as(from, out)
+        }) {
+            return staged;
         }
         let kept = self
             .engine
             .kept
             .get(row)
             .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
-        kept.held.reply(write);
-        Ok(())
+        let mut staged = Ok(());
+        kept.held
+            .reply(&mut |out| staged = answer.write_as(from, out));
+        staged
     }
 
     fn keep_query(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {

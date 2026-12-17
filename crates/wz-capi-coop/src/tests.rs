@@ -259,10 +259,9 @@ where
     let session = H::downgrade(engine);
     wz_capi_port::QueryableSink::shared(move |query, row, _queryable| {
         if let Some(engine) = H::upgrade(&session) {
-            let answered =
-                wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
-                    answer(query, out)
-                });
+            let answered = wz_capi_port::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+                answer(query, out)
+            });
             assert_eq!(
                 answered,
                 Ok(()),
@@ -1307,7 +1306,6 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             link,
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(entropy)
                 .expect("the heap has room"),
-            CoopTime::new(&runtime),
             SessionDriveConfig {
                 timeouts: SessionTimeouts::spec_defaults(),
                 role: node.role,

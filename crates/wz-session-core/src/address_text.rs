@@ -11,9 +11,10 @@
 //!
 //! An address itself (the text between the brackets, or before a port) is read by the host's C
 //! library where the build names `host-address-text` (`inet_pton`, Winsock's on Windows), as
-//! zenoh-pico reads one, and by the core's own reader otherwise; the brackets, the scope and the
-//! port are read here in either build. The library's writer, `inet_ntop`, is the one
-//! [`crate::text_out::TextOut::push_ip`] calls in that build. The two forms are held to one
+//! zenoh-pico reads one, and by the core's own reader otherwise; the brackets, a numeric scope and
+//! the port are read here in either build, and a scope that names an interface by the library's
+//! table of the host's interfaces (`if_nametoindex`) in the first alone. The library's writer,
+//! `inet_ntop`, is the one [`crate::text_out::TextOut::push_ip`] calls in that build. The two forms are held to one
 //! corpus (`corpus`, in the tests).
 
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -104,13 +105,15 @@ pub fn read_socket_addr_v4(text: &[u8]) -> Option<SocketAddrV4> {
 }
 
 /// `[address%scope]:port` read as `SocketAddrV6`'s `FromStr` reads it: an IPv6 address in
-/// brackets (as [`read_ipv6_addr`] reads one), a scope of decimal digits after `%` inside them
-/// (leading zeros taken, none above `u32::MAX`), then `:` and a port as the IPv4 reader reads
-/// one. `None` for anything else.
+/// brackets (as [`read_ipv6_addr`] reads one), a scope after `%` inside them ([`scope_of`]),
+/// then `:` and a port as the IPv4 reader reads one. `None` for anything else. A scope that
+/// names one of the host's interfaces is read into its index, as the resolver zenoh-pico hands an
+/// address to reads it, where `core::net` reads digits alone.
 ///
 /// Written here for the reason [`read_socket_addr_v4`] is: `core::net`'s reader of this text brings
 /// its reader of every family and radix (some 3 KB of an image's text).
-/// `the_ipv6_reader_reads_what_core_reads` holds the two to the same answer for every text.
+/// `the_ipv6_reader_reads_what_core_reads` holds the two to the same answer for every text whose
+/// scope names no interface.
 pub fn read_socket_addr_v6(text: &[u8]) -> Option<SocketAddrV6> {
     let [b'[', inside @ ..] = text else {
         return None;
@@ -121,10 +124,10 @@ pub fn read_socket_addr_v6(text: &[u8]) -> Option<SocketAddrV6> {
         return None;
     };
     let (address, scope) = match inside.iter().position(|&byte| byte == b'%') {
-        Some(percent) => {
-            let scope = Text(inside.get(percent.wrapping_add(1)..)?).decimal()?;
-            (inside.get(..percent)?, u32::try_from(scope).ok()?)
-        }
+        Some(percent) => (
+            inside.get(..percent)?,
+            scope_of(inside.get(percent.wrapping_add(1)..)?)?,
+        ),
         None => (inside, 0),
     };
     Some(SocketAddrV6::new(
@@ -133,6 +136,22 @@ pub fn read_socket_addr_v6(text: &[u8]) -> Option<SocketAddrV6> {
         0,
         scope,
     ))
+}
+
+/// The scope written after an IPv6 address's `%`: its number in decimal digits (leading zeros
+/// taken, none above `u32::MAX`), or else the name of one of the host's interfaces, read into the
+/// interface's index by the host C library where the build links it (`host-address-text`:
+/// `if_nametoindex`), as the resolver zenoh-pico hands the host to reads a scope (`getaddrinfo`).
+/// A build without the library has no table of the host's interfaces to ask, and refuses a name.
+/// Digits past a `u32` are no scope and no name.
+fn scope_of(text: &[u8]) -> Option<u32> {
+    match Text(text).decimal() {
+        Some(number) => u32::try_from(number).ok(),
+        #[cfg(feature = "host-address-text")]
+        None => host::interface_index(text),
+        #[cfg(not(feature = "host-address-text"))]
+        None => None,
+    }
 }
 
 /// The whole of `text` as an IPv4 address, read by the core's own reader (`ipv4_address`).
@@ -153,10 +172,14 @@ fn own_ipv6_addr(text: &[u8]) -> Option<Ipv6Addr> {
 
 /// The host C library's text of an address, and its reading of one (`inet_ntop`, `inet_pton`;
 /// on Windows Winsock's two of those names, in `ws2_32.dll`), as zenoh-pico's links write and
-/// read theirs (`link/transport/common/address.c`, `udp_multicast_posix.c`). The library is one
-/// the host build links already (its heap, its sockets), so the calls add none.
+/// read theirs (`link/transport/common/address.c`, `udp_multicast_posix.c`), and the index of
+/// the interface a scope names (`if_nametoindex`; on Windows the IP Helper's, in
+/// `iphlpapi.dll`). The libraries are ones the host links already or a system DLL every Windows
+/// holds, imported by name.
 #[cfg(feature = "host-address-text")]
 pub(crate) mod host {
+    #[cfg(unix)]
+    use core::ffi::c_uint;
     use core::ffi::{c_char, c_int, c_void};
     use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -187,6 +210,7 @@ pub(crate) mod host {
             size: TextSize,
         ) -> *const c_char;
         fn inet_pton(af: c_int, src: *const c_char, dst: *mut c_void) -> c_int;
+        fn if_nametoindex(ifname: *const c_char) -> c_uint;
     }
 
     // Imported by DLL name, as the host layer imports the C runtime's heap
@@ -214,6 +238,38 @@ pub(crate) mod host {
             size: TextSize,
         ) -> *const c_char;
         fn inet_pton(af: c_int, src: *const c_char, dst: *mut c_void) -> c_int;
+    }
+
+    // The IP Helper's reading of an interface's name, imported as Winsock's calls are.
+    #[cfg(windows)]
+    #[cfg_attr(
+        target_arch = "x86",
+        link(
+            name = "iphlpapi.dll",
+            kind = "raw-dylib",
+            modifiers = "+verbatim",
+            import_name_type = "undecorated"
+        )
+    )]
+    #[cfg_attr(
+        not(target_arch = "x86"),
+        link(name = "iphlpapi.dll", kind = "raw-dylib", modifiers = "+verbatim")
+    )]
+    extern "system" {
+        fn if_nametoindex(ifname: *const c_char) -> u32;
+    }
+
+    /// The index of the host's interface named `name`, as the library reads the name (on Windows
+    /// the interface's own name, as `ethernet_32768`, not the one shown to a user); `None` for a
+    /// name no interface has and one no C text of `IP_TEXT_ROOM` bytes carries, past any name a
+    /// POSIX host gives an interface (`IF_NAMESIZE`).
+    #[inline(never)]
+    pub(super) fn interface_index(name: &[u8]) -> Option<u32> {
+        let ended = c_text(name)?;
+        // SAFETY: `ended` holds `name` and a NUL after it within its length. The call reads the
+        // text up to the NUL and keeps no pointer; it answers 0 for a name no interface has.
+        let index = unsafe { if_nametoindex(ended.as_ptr().cast()) };
+        (index != 0).then_some(index)
     }
 
     /// `ip` as the library writes it, at the front of `text`: the text. Empty only if the
@@ -278,26 +334,35 @@ pub(crate) mod host {
     }
 
     /// `text` read by `inet_pton` into `address`, which holds an address of `family`. A text
-    /// with a NUL in it, which the library would read short, and one longer than any address's
-    /// text are refused before it is handed over.
+    /// no C text carries ([`c_text`]) is refused before it is handed over.
     #[inline(never)]
     fn read(family: c_int, text: &[u8], address: *mut c_void) -> bool {
+        let Some(ended) = c_text(text) else {
+            return false;
+        };
+        // SAFETY: `ended` holds `text` and a NUL after it within its length; `address` is
+        // writable for an address of `family`, which each caller passes with its own. The call
+        // reads the text up to the NUL and keeps no pointer.
+        unsafe { inet_pton(family, ended.as_ptr().cast(), address) == 1 }
+    }
+
+    /// `text` with a NUL after it, as the library reads a text; `None` for a text with a NUL in
+    /// it, which the library would read short, and one of `IP_TEXT_ROOM` bytes or more, longer
+    /// than any address's text.
+    fn c_text(text: &[u8]) -> Option<[u8; IP_TEXT_ROOM]> {
         let mut ended = [0u8; IP_TEXT_ROOM];
         if text.len() >= ended.len() {
-            return false;
+            return None;
         }
         // The copy looks for the NUL as it goes: a search of its own was the slice search's
         // word-at-a-time body, for a text of at most 45 bytes.
         for (place, &byte) in ended.iter_mut().zip(text) {
             if byte == 0 {
-                return false;
+                return None;
             }
             *place = byte;
         }
-        // SAFETY: `ended` holds `text` and a NUL after it within its length; `address` is
-        // writable for an address of `family`, which each caller passes with its own. The call
-        // reads the text up to the NUL and keeps no pointer.
-        unsafe { inet_pton(family, ended.as_ptr().cast(), address) == 1 }
+        Some(ended)
     }
 }
 
@@ -765,6 +830,51 @@ mod tests {
         std::assert_eq!(read_port(b"65536"), None);
         std::assert_eq!(read_port(b""), None);
         std::assert_eq!(read_port(b"+80"), None);
+    }
+
+    /// A scope by name is read into the index of the host's interface of that name where the build
+    /// reads the host's table of them (`host-address-text`, here Linux's loopback, whose index the
+    /// kernel lists under `/sys/class/net`), on a group's address as on a peer's; a name no
+    /// interface has, one with a NUL, one past any C text of an address, and one after an IPv4
+    /// address are refused in every build, and every name in a build without the table. Turned red
+    /// by a name read without the table, or by one the table does not hold read as a scope.
+    #[test]
+    fn a_scope_by_name_is_its_interfaces_index_where_the_build_reads_the_table() {
+        let loopback: Option<u32> = if cfg!(all(feature = "host-address-text", target_os = "linux"))
+        {
+            let index = std::fs::read_to_string("/sys/class/net/lo/ifindex").expect("lo's index");
+            Some(index.trim().parse().expect("a number"))
+        } else {
+            None
+        };
+        for (text, address) in [
+            (
+                "[fe80::1%lo]:7447",
+                Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+            ),
+            (
+                "[ff02::1%lo]:7446",
+                Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1),
+            ),
+        ] {
+            let read = loopback.map(|scope| {
+                let port = if address.is_multicast() { 7446 } else { 7447 };
+                SocketAddr::V6(SocketAddrV6::new(address, port, 0, scope))
+            });
+            assert_eq!(read_socket_addr(text.as_bytes()), read, "{text:?}");
+        }
+        let long = std::format!(
+            "[fe80::1%{}]:7447",
+            "l".repeat(crate::text_out::IP_TEXT_ROOM)
+        );
+        for text in [
+            "[fe80::1%wz-no-such-if0]:7447",
+            "[fe80::1%lo\0]:7447",
+            long.as_str(),
+            "[192.0.2.1%lo]:7447",
+        ] {
+            assert_eq!(read_socket_addr(text.as_bytes()), None, "{text:?}");
+        }
     }
 
     /// The IPv4 reader takes exactly the texts `SocketAddrV4`'s `FromStr` takes, as the same
