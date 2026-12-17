@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay a main red: the group run test calls step_group with the arguments it now takes.
+'''
+changes = '''
+- wz-capi-coop direct.rs reading_a_group_run drops the took argument step_group no longer takes; the test path reads none of what it returns.
+'''
+verification = '''
+- bx cargo check -p wz-capi-coop --features group,app-transport,threads --all-targets rc0.
+- Kind: defect fix; two lines deleted in a test; no image moves.
+'''
+carry = '''
+- None.
+'''
