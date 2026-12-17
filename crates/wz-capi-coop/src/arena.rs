@@ -3958,7 +3958,8 @@ pub(crate) const MAX_FACE_SETS: usize =
     all(wz_send_lock, wz_in_place, feature = "push"),
     feature = "group",
     all(wz_one_lock, feature = "listen"),
-    all(feature = "threads", feature = "listen")
+    all(feature = "threads", feature = "listen"),
+    feature = "query"
 ))]
 pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as usize);
 
