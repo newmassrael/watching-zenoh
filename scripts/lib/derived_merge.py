@@ -71,6 +71,18 @@ The package fixtures under deploy/fixtures/manifests are no generated file of a 
 writes them (`[actions.package-fixtures]`, `LANDING_ONLY`), no lane does (pre-push gate 1l), so no
 merge meets two copies of them and none is declared for them.
 
+## What the landing alone writes
+
+`landing_written` names each set of files whose one writer is a derive of the landing, and a lane's
+commit that changes one is refused (`item_writes`, the preflight's gate 1l; `landed_writes`, pre-push
+gate 1l), with the command that takes the change out: the package fixtures (`package-fixtures`) and
+the files the C ABIs generate from their registers (`abi-file`, whose `when` names a pending record,
+the registers, the generator and the files, and which with no record runs `abi_register.py generate
+--whole`; a lane never runs it, docs/design/abi-revision-at-landing.md 6.1). A branch older than the
+rule can still hold an ABI file of its own, so those keep our copy in a merge as well
+(`landing_derived`), though the action reads the directories they lie in; the corpus, which no
+branch writes since the rule came with its writer, declares no merge.
+
 git runs the driver once for each path, and one run of a generator writes every path of the
 merge it writes (a switch moves several generated files). So the merge's first path
 derives them all: the nested merge names to the driver the paths git hands it (`ASKED`), each
@@ -227,7 +239,16 @@ it, and names the modules the hooks' scripts would lose.
                                                        gives the integrator each tool the table
                                                        names, and the landing derives exactly the
                                                        generated files from what their generator
-                                                       reads (generation_findings)
+                                                       reads (generation_findings), and each
+                                                       writer of what only the landing writes
+                                                       on every landing (written_findings)
+    python3 scripts/lib/derived_merge.py --item-writes BASE HEAD
+                                                       what a lane's HEAD writes of the files only
+                                                       the landing writes (item_writes): the
+                                                       preflight's gate 1l; exit 1 with each
+    python3 scripts/lib/derived_merge.py --landed-writes OLD..NEW
+                                                       the same of a push of main, a derive commit
+                                                       aside (landed_writes): pre-push gate 1l
     python3 scripts/lib/derived_merge.py --merge O A B P [--marker-size=N]
                                                        a text merge left with markers of N
                                                        characters (7)
@@ -286,6 +307,138 @@ FIXTURES = "deploy/fixtures/manifests"
 #: and `--landed-writes`, pre-push gate 1l): a path one side alone ever changes is no merge, so it
 #: is no derived file of a merge (`landing_derived`), and its derive's outputs are these patterns.
 LANDING_ONLY = (f"{FIXTURES}/synthetic/**", f"{FIXTURES}/index.json")
+
+
+@dataclass(frozen=True)
+class LandingWritten:
+    """A set of files a derive of the landing is the one writer of (module doc, "What the landing
+    alone writes"): how a refusal names them, the action, the outputs of it they are (each a path or
+    a pattern) and what no longer writes them in a lane. 'when' is what the action's `when` must
+    name, so every landing that moves what they are made from runs it (None: it may have none);
+    'cached', that it is kept by a key; 'keep_ours', that a merge keeps our copy of them although
+    the action reads where they lie (`landing_derived`)."""
+
+    what: str
+    action: str
+    outputs: tuple[str, ...]
+    was: str
+    when: tuple[str, ...] | None = None
+    cached: bool = False
+    keep_ours: bool = False
+
+    @property
+    def specs(self) -> tuple[str, ...]:
+        """The outputs as git pathspecs: a pattern `d/**` is its directory."""
+        return tuple(p.removesuffix("/**") for p in self.outputs)
+
+
+def landing_written() -> tuple[LandingWritten, ...]:
+    """Each set of files only the landing writes, read from the modules that know their paths."""
+    import abi_register  # noqa: E402  (a sibling: the files the C ABIs generate)
+    files = tuple(p.as_posix() for p in abi_register.GENERATED_FILES)
+    return (
+        LandingWritten("the package fixtures", "package-fixtures", LANDING_ONLY,
+                       "wz_config.py --write no longer writes them", cached=True),
+        # A branch from before the rule may hold an ABI file of its own; the files are made from the
+        # pending records, the registers and the generator, which the action's `when` names.
+        LandingWritten("the C ABIs' generated files", "abi-file", files,
+                       "a lane never runs abi_register.py generate",
+                       when=(f"{abi_register.PENDING.as_posix()}/*.toml",
+                             *(f.register.as_posix() for f in abi_register.FAMILIES),
+                             "scripts/lib/abi_register.py", *files),
+                       keep_ours=True),
+    )
+
+
+def _git_out(root: pathlib.Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+
+
+def _changed(root: pathlib.Path, start: str, end: str, specs: tuple[str, ...]) -> list[str]:
+    return _git_out(root, "diff", "--name-only", "--no-renames", start, end, "--", *specs).split()
+
+
+def item_writes(root: pathlib.Path, base: str, head: str,
+                sets: tuple[LandingWritten, ...] | None = None) -> list[str]:
+    """What the commit `head` of a lane changes of the files only the landing writes that main's
+    `base` did not give it: its change from the commit of main it last took (their merge base). A
+    merge of main into the lane takes main's copy, so that is no change of the lane's."""
+    start = _git_out(root, "merge-base", base, head).strip()
+    out: list[str] = []
+    for written in landing_written() if sets is None else sets:
+        changed = _changed(root, start, head, written.specs)
+        if changed:
+            shown = ", ".join(changed[:3]) + (", ..." if len(changed) > 3 else "")
+            out.append(f"{head[:10]}: a lane wrote {written.what} ({len(changed)} path(s): {shown}): "
+                       f"{written.was}, and the landing's {written.action} derive is their one writer, so "
+                       f"take the change out: git checkout {start[:10]} -- {' '.join(written.specs)}")
+    return out
+
+
+def landed_writes(root: pathlib.Path, range_: str, message: str,
+                  sets: tuple[LandingWritten, ...] | None = None) -> list[str]:
+    """What a push of main over `range_` (`<old>..<new>`) carries into the files only the landing
+    writes from any writer but the landing: each lane a merge on main's first parents brings
+    (`item_writes`), and each other commit there that changes one and is no derive commit (its
+    subject `message`, the `[land] derive_message`)."""
+    sets = landing_written() if sets is None else sets
+    base, _, head = range_.partition("..")
+    out: list[str] = []
+    for line in _git_out(root, "rev-list", "--first-parent", "--parents", f"{base}..{head}").splitlines():
+        commit, *parents = line.split()
+        if len(parents) > 1:
+            for other in parents[1:]:
+                out += item_writes(root, parents[0], other, sets)
+            continue
+        if not parents or _git_out(root, "log", "-1", "--format=%s", commit).strip() == message.strip():
+            continue
+        for written in sets:
+            changed = _changed(root, parents[0], commit, written.specs)
+            if changed:
+                out.append(f"{commit[:10]}: a commit on main that is no derive of the landing writes "
+                           f"{written.what} ({', '.join(changed[:3])}); the landing's {written.action} "
+                           f"derive is their one writer")
+    return out
+
+
+def derive_message(bx_text: str) -> str:
+    """The message of the landing's derived commit, `[land] derive_message` of a bx.toml text."""
+    message = read_decl_toml(bx_section(bx_text, "land")).get("land", {}).get("derive_message")
+    if not isinstance(message, str) or not message.strip():
+        raise ValueError("bx.toml: [land] has no derive_message, so a derived commit cannot be told from a lane's")
+    return message
+
+
+def written_findings(bx_text: str, sets: tuple[LandingWritten, ...] | None = None) -> list[str]:
+    """Where the landing of a bx.toml text is not sure to write a set of files only it writes on
+    every landing that moves them: `[land] derive` does not name the action, its `when` leaves out
+    what they are made from, it is kept by no key where it must be, or its outputs do not cover each
+    of the files. ValueError where the tables do not read so."""
+    derive = _strings(read_decl_toml(bx_section(bx_text, "land")).get("land", {}), "derive", "land")
+    out: list[str] = []
+    for written in landing_written() if sets is None else sets:
+        name = f"actions.{written.action}"
+        if written.action not in derive:
+            out.append(f"{BX_TOML}: [land] derive does not name {written.action}, so no landing writes "
+                       f"{written.what}, and a lane may not")
+            continue
+        table = read_decl_toml(bx_section(bx_text, name)).get("actions", {}).get(written.action, {})
+        when = _strings(table, "when", name)
+        if when and written.when is None:
+            out.append(f"{BX_TOML}: [{name}] has a `when`, so a landing that moves {written.what} may not "
+                       f"write them again")
+        for path in (written.when or ()) if when else ():
+            if path not in when and not covered(when, path):
+                out.append(f"{BX_TOML}: [{name}] `when` does not name {path}, so a landing that moves it "
+                           f"does not write {written.what} again")
+        if written.cached and table.get("cache") is not True:
+            out.append(f"{BX_TOML}: [{name}] is kept by no key (cache = true), so a landing that moves "
+                       f"nothing it reads runs it again for nothing")
+        outputs = _strings(table, "outputs", name)
+        for path in written.outputs:
+            if path not in outputs and not covered(outputs, path):
+                out.append(f"{BX_TOML}: [{name}] outputs do not cover {path}, which only the landing writes")
+    return out
 #: Which Rust sources the commit hook formats and with which edition, from the root of a tree.
 FMT_SCOPE = "scripts/lib/rust-fmt-scope.sh"
 #: The name .gitattributes gives the driver.
@@ -1335,9 +1488,17 @@ def is_pattern(path: str) -> bool:
 def landing_derived(bx_text: str) -> Derived:
     """The files every landing writes whole from other files and a merge may meet, of a bx.toml
     text: each output, a path or a pattern, of an action `landing_actions` gives, none of whose
-    inputs covers it, and which a lane writes too (none of `LANDING_ONLY`)."""
+    inputs covers it, and which a lane writes too (none of `LANDING_ONLY`); and each file
+    `landing_written` keeps ours that a derive writes: its action's `when` names it, so a merge
+    that brings another copy runs the action, which writes it whole (`written_findings`)."""
     kept = [path for inputs, outputs in landing_actions(bx_text) for path in outputs
             if not covered(inputs, path) and not covered(list(LANDING_ONLY), path)]
+    derive = _strings(read_decl_toml(bx_section(bx_text, "land")).get("land", {}), "derive", "land")
+    written = [path for action in derive for path in _strings(
+        read_decl_toml(bx_section(bx_text, f"actions.{action}")).get("actions", {}).get(action, {}),
+        "outputs", f"actions.{action}")]
+    kept += [path for entry in landing_written() if entry.keep_ours for path in entry.outputs
+             if path not in kept and (path in written or covered(written, path))]
     return Derived((p for p in kept if not is_pattern(p)), (p for p in kept if is_pattern(p)))
 
 
@@ -1669,9 +1830,10 @@ def check(root: pathlib.Path = ROOT) -> list[str]:
     except ValueError as err:
         tools = [f"{BX_TOML}: the tools of the generators and the hooks do not read: {err}"]
     try:
-        landing = generation_findings(bx_text, root, generated)
+        landing = generation_findings(bx_text, root, generated) + written_findings(bx_text)
     except ValueError as err:
-        landing = [f"{BX_TOML}: [actions.{GENERATE_ACTION}] does not read: {err}"]
+        landing = [f"{BX_TOML}: [actions.{GENERATE_ACTION}] or a writer of what only the landing writes "
+                   f"does not read: {err}"]
     return (generator_findings(generated)
             + declaration_findings(derived, attributed_paths(root, derived), bx, patterns) + tools + landing)
 
@@ -2026,6 +2188,113 @@ def _cargo_case(expect) -> bool:
                out.text is not None and 'name = "wzfx-left"' in out.text and 'name = "wzfx-right"' in out.text,
                out)
     return True
+
+
+def _last_replaced(text: str, old: str, new: str) -> str:
+    at = text.rindex(old)
+    return text[:at] + new + text[at + len(old):]
+
+
+def _selftest_landing_written(expect) -> None:
+    """The files only the landing writes: a lane's change of one is named with the way to take it
+    out, a merge of main into a lane and the landing's derived commit are not, and the landing
+    declared here writes each set on every landing that moves it."""
+    derived = "docs: File the landed item's round"
+    case, index = f"{FIXTURES}/synthetic/one/config.h", f"{FIXTURES}/index.json"
+    measured, abi = f"{FIXTURES}/measured/one.json", "crates/a/src/revision_generated.rs"
+    sets = (LandingWritten("the package fixtures", "package-fixtures", (f"{FIXTURES}/synthetic/**", index),
+                           "the generator no longer writes them"),
+            LandingWritten("the C ABIs' generated files", "abi-file", (abi,), "a lane never generates them"))
+    with Fixture() as fx:
+        def commit(files: dict[str, str], message: str = "lane") -> str:
+            for path, text in files.items():
+                (fx.root / path).parent.mkdir(parents=True, exist_ok=True)
+                (fx.root / path).write_text(text, encoding="utf-8")
+                git(fx.root, "add", "--", path)
+            git(fx.root, "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", message,
+                env=FIXTURE_COMMIT_ENV)
+            return git(fx.root, "rev-parse", "HEAD").decode().strip()
+
+        def merge(other: str) -> str:
+            git(fx.root, "-c", "core.hooksPath=/dev/null", "merge", "-q", "--no-ff", "--no-edit", other,
+                env=FIXTURE_COMMIT_ENV)
+            return git(fx.root, "rev-parse", "HEAD").decode().strip()
+
+        start = commit({case: "a\n", index: "[1]\n", abi: "1\n", "deploy/wz-config.toml": "x = 1\n"}, "start")
+        git(fx.root, "branch", "-q", "-M", "main")
+        git(fx.root, "checkout", "-q", "-b", "lane")
+        clean = commit({"deploy/wz-config.toml": "x = 2\n", measured: "{}\n", "docs/abi/pending/r.toml": "x\n"})
+        expect("a lane that moves inputs and leaves what the landing writes as main gave it writes none of it",
+               item_writes(fx.root, start, clean, sets) == [], item_writes(fx.root, start, clean, sets))
+        git(fx.root, "checkout", "-q", "main")
+        moved = commit({case: "b\n", index: "[2]\n", abi: "2\n"}, derived)
+        git(fx.root, "checkout", "-q", "lane")
+        taken = merge(moved)
+        # Red if what a merge of main brings into the lane is read as the lane's own writing.
+        expect("a lane that merged main holds main's copies and wrote none of them",
+               item_writes(fx.root, moved, taken, sets) == [], item_writes(fx.root, moved, taken, sets))
+        git(fx.root, "checkout", "-q", "main")
+        landed = merge(taken)
+        tip = commit({case: "c\n", abi: "3\n"}, derived)
+        # Red if the landing's own derive, or a lane that wrote nothing, is refused on main.
+        expect("a landing whose landing-only files only its derive wrote carries no other writer",
+               landed_writes(fx.root, f"{moved}..{tip}", derived, sets) == [],
+               landed_writes(fx.root, f"{moved}..{tip}", derived, sets))
+        git(fx.root, "checkout", "-q", "-b", "writer", tip)
+        wrote = commit({case: "d\n", abi: "4\n", "deploy/wz-config.toml": "x = 3\n"})
+        found = item_writes(fx.root, tip, wrote, sets)
+        # Red if a lane's commit that changes a file only the landing writes passes, or the refusal
+        # does not say how to undo it.
+        expect("a lane's commit that changes the corpus and an ABI file is refused for each, with the way out",
+               len(found) == 2 and "a lane wrote the package fixtures" in found[0]
+               and "a lane wrote the C ABIs' generated files" in found[1]
+               and f"git checkout {tip[:10]} -- {abi}" in found[1] and "a lane never generates them" in found[1],
+               found)
+        git(fx.root, "checkout", "-q", "main")
+        bad = merge(wrote)
+        found = landed_writes(fx.root, f"{tip}..{bad}", derived, sets)
+        expect("a landing that merges a lane which wrote them is refused",
+               len(found) == 2 and all(wrote[:10] in f for f in found), found)
+        direct = commit({abi: "5\n"}, "hand edit")
+        found = landed_writes(fx.root, f"{bad}..{direct}", derived, sets)
+        expect("a commit on main that is no derive and changes an ABI file is refused",
+               len(found) == 1 and "no derive of the landing" in found[0] and "C ABIs" in found[0], found)
+
+    bx_text = (ROOT / BX_TOML).read_text(encoding="utf-8")
+    here = landing_written()
+    expect("this tree's landing writes everything only it writes, on every landing that moves it",
+           written_findings(bx_text) == [] and {w.action for w in here} == {"package-fixtures", "abi-file"},
+           written_findings(bx_text))
+    expect("the landing's derived commit has a message to tell it by", bool(derive_message(bx_text).strip()))
+    abi_section = bx_section(bx_text, "actions.abi-file")
+    fixtures_section = bx_section(bx_text, "actions.package-fixtures")
+    for what, text, words in (
+            ("an action no landing runs", bx_text.replace('"package-fixtures", "abi-file", ', '"package-fixtures", ', 1),
+             "does not name abi-file"),
+            ("a `when` on an action that may have none",
+             bx_text.replace("[actions.package-fixtures]\n", '[actions.package-fixtures]\nwhen = ["x"]\n', 1),
+             "[actions.package-fixtures] has a `when`"),
+            ("a `when` that leaves out the generator",
+             bx_text.replace(abi_section, abi_section.replace('"scripts/lib/abi_register.py",', "", 1), 1),
+             "`when` does not name scripts/lib/abi_register.py"),
+            ("a `when` that leaves out a generated file",
+             bx_text.replace(abi_section, _last_replaced(abi_section, '"crates/wz-capi-c/src/revision_generated.rs"]',
+                                                         '"x"]'), 1),
+             "`when` does not name crates/wz-capi-c/src/revision_generated.rs"),
+            ("an action kept by no key", bx_text.replace(fixtures_section, fixtures_section.replace("cache = true\n", "", 1), 1),
+             "kept by no key"),
+            ("outputs that leave a file out",
+             bx_text.replace(abi_section, abi_section.replace(
+                 '"crates/wz-capi-c/src/revision_generated.rs"]\n#', '"x.rs"]\n#', 1), 1),
+             "outputs do not cover crates/wz-capi-c/src/revision_generated.rs")):
+        got = written_findings(text)
+        # Red if a landing that would leave a landing-only file stale, or let a lane write it, is let past.
+        expect(f"found: {what}", text != bx_text and any(words in g for g in got), got)
+    abi_paths = {p for w in here if w.keep_ours for p in w.outputs}
+    landing = landing_derived(bx_text)
+    # Red if a branch's own ABI file is left to git's text merge instead of our copy.
+    expect("every ABI file only the landing writes keeps our copy in a merge",
+           bool(abi_paths) and all(p in landing for p in abi_paths), sorted(abi_paths - set(landing)))
 
 
 def selftest() -> int:
@@ -2817,6 +3086,7 @@ for case in ("one", "two"):
         print("derived_merge selftest: rustfmt is not on PATH: the cases of the real rustfmt did not run")
     if not _cargo_case(expect):
         print("derived_merge selftest: cargo is not on PATH: the cases of the real cargo did not run")
+    _selftest_landing_written(expect)
     print("derived_merge selftest: replay: " + ", ".join(f"{replayed.counts[v]} {v}" for v in VERDICTS))
     print(f"derived_merge selftest: {cases} cases pass")
     return 0
@@ -2829,11 +3099,28 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--merge", nargs=4, type=pathlib.Path, metavar=("O", "A", "B", "P"),
                       help="the ancestor's, our and their copy, and the path")
+    mode.add_argument("--item-writes", nargs=2, metavar=("BASE", "HEAD"),
+                      help="what a lane's HEAD writes of the files only the landing writes (gate 1l)")
+    mode.add_argument("--landed-writes", metavar="OLD..NEW",
+                      help="what a push of main writes of them from any writer but the landing (gate 1l)")
     parser.add_argument("--marker-size", type=int, default=MARKER_SIZE, metavar="N",
                         help="the size of the conflict markers git asks the merge for (%%L)")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.item_writes or args.landed_writes:
+        try:
+            if args.item_writes:
+                findings = item_writes(ROOT, *args.item_writes)
+            else:
+                findings = landed_writes(ROOT, args.landed_writes,
+                                         derive_message((ROOT / BX_TOML).read_text(encoding="utf-8")))
+        except (subprocess.CalledProcessError, OSError, ValueError) as err:
+            print(f"derived_merge: what only the landing writes cannot be read: {err}", file=sys.stderr)
+            return 2
+        for line in findings:
+            print(f"derived_merge: FAIL {line}")
+        return 1 if findings else 0
     if args.merge:
         base, ours, theirs, path = args.merge
         try:

@@ -738,23 +738,24 @@ if [[ $pushes_main -eq 1 ]]; then
     fi
 fi
 
-# ─── gate 1l — the package fixtures have one writer, the landing ───
+# ─── gate 1l — what only the landing writes has that one writer ───
 # grades: pushed-range
-# The corpus under deploy/fixtures/manifests is made from the declaration, and a reader outside this
-# tree takes it from the pinned tree. Every lane that moved the declaration wrote it again, so two
-# lanes met in it at each landing (docs/design/generated-output-at-build.md). The landing's
-# `package-fixtures` derive is its one writer: a lane that carries a change of it is refused with the
-# way to take the change out (`wz_package.py --landed-writes`, read from the commits the push
-# lands: each lane a merge on main's first parents brings is read as the land preflight reads an
-# item before it is submitted, `--item-writes`); gate 1m holds main's corpus to what the
-# declaration makes.
+# The package fixtures under deploy/fixtures/manifests are made from the declaration, and the C
+# ABIs' generated files from their registers. Every lane that moved the declaration wrote the corpus
+# again, so two lanes met in it at each landing, and a lane that wrote an ABI file from an older
+# register landed numbers main's register did not hold (docs/design/generated-output-at-build.md).
+# The landing's derives (`package-fixtures`, `abi-file`) are their one writer: a lane that
+# carries a change of one is refused with the way to take the change out (`derived_merge.py
+# --landed-writes`, read from the commits the push lands: each lane a merge on main's first parents
+# brings is read as the land preflight reads an item before it is submitted, `--item-writes`);
+# gate 1m holds main's corpus to what the declaration makes.
 if [[ $pushes_main -eq 1 ]]; then
     if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
         echo "pre-push: [gate 1l] main has no tip on origin to read the landing's commits from;" >&2
-        echo "          the writers of the package fixtures were NOT read." >&2
-    elif ! _prepush_judged python3 -I -B scripts/lib/wz_package.py --landed-writes "$main_base..$main_sha"; then
-        echo "pre-push: [gate 1l] a lane wrote the package fixtures (above); take the change out:" >&2
-        echo "          wz_config.py --write no longer writes them, the landing's derive does." >&2
+        echo "          the writers of what only the landing writes were NOT read." >&2
+    elif ! _prepush_judged python3 -I -B scripts/lib/derived_merge.py --landed-writes "$main_base..$main_sha"; then
+        echo "pre-push: [gate 1l] a lane wrote what only the landing writes (above); take the change" >&2
+        echo "          out with the command each line names: the landing's derive writes it." >&2
         _prepush_refuse
     fi
 fi

@@ -1399,9 +1399,21 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
            "crates/wz-capi-pico/src/capabilities_generated.rs",
            "crates/wz-capi-c/include/wz_capi_c_revision.h",
            "crates/wz-capi-c/src/revision_generated.rs"]
-# Run only when a candidate carries a pending record: with none the action files nothing, and it is
-# a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
-when = ["docs/abi/pending/*.toml"]
+# Run when a candidate moves what the generated files are made from or the files themselves: a
+# pending record, a register, the generator, or one of the five. With no record the script writes
+# the generated files whole from the registers and runs no tool, so what lands is what the
+# registers say; a lane never writes them (gate 1l, derived_merge.py `landing_written`), and a
+# branch's copy from before that keeps our copy in a merge (`[land.merge.derived]`). Any other
+# candidate is a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0
+# records). One action does both: a second that wrote the files would read the registers this
+# writes and write what this reads (crates/**), a cycle bx refuses.
+when = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml", "docs/abi/capi-c/register.toml",
+        "scripts/lib/abi_register.py",
+        "crates/wz-capi-core/include/zext/revision.h",
+        "crates/wz-capi-pico/src/revision_generated.rs",
+        "crates/wz-capi-pico/src/capabilities_generated.rs",
+        "crates/wz-capi-c/include/wz_capi_c_revision.h",
+        "crates/wz-capi-c/src/revision_generated.rs"]
 
 # THE GATES BINARY OF tools/wz-verify, made once for its sources (docs/design/land-submit-side.md,
 # 4): a product of bx RFC 0105, kept by bx under the key of these inputs and placed at
@@ -1699,9 +1711,9 @@ cache = true
 # THE PACKAGE FIXTURES (scripts/lib/wz_package.py --write-fixtures): the corpus a reader outside this
 # tree takes from the pinned tree, made from the declaration and the measured manifests. The landing
 # is its one writer: no lane writes it, so no merge meets two copies of it; pre-push gate 1l
-# refuses a landing that carries a lane's writing of it and gate 1m holds main's corpus to what the
-# declaration makes (`wz_package.py --landed-writes`, `--check-fixtures`). The inputs are those of
-# wz-config-write, whose generator imports the entry and reads what it reads; `wz_config.py --check`
+# refuses a landing that carries a lane's writing of it (`derived_merge.py --landed-writes`) and
+# gate 1m holds main's corpus to what the declaration makes (`wz_package.py --check-fixtures`). The
+# inputs are those of wz-config-write, whose generator imports the entry and reads what it reads; `wz_config.py --check`
 # holds them to the declaration, the measured manifests and wz-config-write's inputs, and the
 # outputs to the corpus (`wz_package.landing_writer_findings`). `cache = true` as wz-config-write:
 # its outputs meet abi-file's inputs.
@@ -2101,6 +2113,11 @@ paths  = [
     "conformance/differential/Cargo.lock",
     "conformance/patch-control/Cargo.lock",
     "conformance/patch-scenario/Cargo.lock",
+    "crates/wz-capi-c/include/wz_capi_c_revision.h",
+    "crates/wz-capi-c/src/revision_generated.rs",
+    "crates/wz-capi-core/include/zext/revision.h",
+    "crates/wz-capi-pico/src/capabilities_generated.rs",
+    "crates/wz-capi-pico/src/revision_generated.rs",
     "crates/wz-conformance-build/src/items_generated.rs",
     "crates/wz-fuzz/Cargo.lock",
     "crates/wz-msvc-asan-probe/Cargo.lock",

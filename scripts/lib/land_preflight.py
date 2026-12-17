@@ -266,10 +266,10 @@ TIP_GATES = (
     TipGate("1k", "scripts/lib/feature_gate_diagnostic.py",
             ("python3", "-I", "-B", "scripts/lib/feature_gate_diagnostic.py", "--check"),
             clean=("crates", "scripts/lib"), reads=("crates", "scripts/lib/feature_gate_diagnostic.py")),
-    # The lane's change of the package fixtures, whose one writer is the landing: the hook reads each
-    # lane merged onto main so, from the commit of main it last took.
-    TipGate("1l", "scripts/lib/wz_package.py",
-            ("python3", "-I", "-B", "scripts/lib/wz_package.py", "--item-writes", "{base}", "{head}")),
+    # The lane's change of what only the landing writes (the package fixtures, the C ABIs' generated
+    # files): the hook reads each lane merged onto main so, from the commit of main it last took.
+    TipGate("1l", "scripts/lib/derived_merge.py",
+            ("python3", "-I", "-B", "scripts/lib/derived_merge.py", "--item-writes", "{base}", "{head}")),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.

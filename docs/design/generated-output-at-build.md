@@ -151,12 +151,21 @@ the generator (in memory) instead of the tree; none of them changes what it judg
    changes the fixture corpus is refused; `wz_config.py --write` stops writing it in a lane.
    Built: the corpus (the landing's `package-fixtures` its one writer, pre-push gates 1l and 1m)
    and `out/**` (`landing_derived` reads `regen-codegen`'s output pattern, so every file under it
-   keeps our copy in a merge and gate 0m does not compare it). The ABI files follow.
+   keeps our copy in a merge and gate 0m does not compare it). The ABI files: the landing's
+   `abi-file` derive, whose `when` names what they are made from (a pending record, the two
+   registers, abi_register.py) and the five files, writes them on every landing that moves one
+   (`abi_register.py generate --whole` when no record is pending), a lane's commit that changes one
+   is refused (gate 1l, `derived_merge.landing_written`), and a branch's copy from before that keeps
+   our copy in a merge. A second action that wrote them would make a cycle with `abi-file` (each
+   reads what the other writes), which bx refuses.
 4. The declaration's Rust outputs at build time (R1), one output a step, smallest first:
    `feature_bits`, the limits of each crate, `caps` and `caps_binding`, the conformance items,
    `static_key_ids`, `policy`. Each is held byte for byte to its Python emitter, which is then
    removed; while Python still writes a non-Rust output of the declaration, one shared-schema test
-   holds the two readers to the same meaning of it.
+   holds the two readers to the same meaning of it. When the build makes the ABI files too, they
+   leave the commit, and `abi-file`'s `generate --whole` and the five files in its `when` and
+   outputs, their rows in `[land.merge.derived]` and `.gitattributes` and their entry in
+   `landing_written` are deleted with them.
 5. The Kconfig tree, the defconfigs, the schema and the Zephyr image files made by their readers.
 
 ## 7. Decisions (2026-12-17, the coordinator for the owner)

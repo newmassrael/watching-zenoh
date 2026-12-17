@@ -78,8 +78,8 @@ docs/crossimpl/links.toml merge=wz-row-table
 # crates the merge's copies of the lock pin, and has the merged tree's generator write a generated
 # file; what it cannot derive it leaves to git's text merge or refuses. The package fixtures have
 # no merge: the landing is their one writer and no lane changes them (pre-push gate 1l). A file
-# every landing derives again (docs/size/README.md, and out/** under regen-codegen's output
-# pattern) keeps our copy. A clone registers it once
+# every landing derives again (docs/size/README.md, the files the C ABIs generate, which no lane
+# writes either, gate 1l, and out/** under regen-codegen's output pattern) keeps our copy. A clone registers it once
 # (scripts/lib/derived_merge.py, "The driver"); one that has not falls back to git's text merge,
 # and the landing queue installs its own from bx.toml.
 # derived_merge.py --check holds these lines to the files the tree derives.
@@ -87,6 +87,11 @@ Cargo.lock merge=wz-derived
 configs/zenoh-c_defconfig merge=wz-derived
 configs/zenoh-pico_defconfig merge=wz-derived
 configs/zenoh_defconfig merge=wz-derived
+crates/wz-capi-c/include/wz_capi_c_revision.h merge=wz-derived
+crates/wz-capi-c/src/revision_generated.rs merge=wz-derived
+crates/wz-capi-core/include/zext/revision.h merge=wz-derived
+crates/wz-capi-pico/src/capabilities_generated.rs merge=wz-derived
+crates/wz-capi-pico/src/revision_generated.rs merge=wz-derived
 crates/wz-conformance-build/src/items_generated.rs merge=wz-derived
 crates/wz-quic/src/limits_generated.rs merge=wz-derived
 crates/wz-session-core/src/caps_binding_generated.rs merge=wz-derived

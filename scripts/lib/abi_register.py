@@ -13,6 +13,10 @@ every file that states a number is generated from the register.
     abi_register.py generate     write the generated files from the registers and the pending
                                  records, each record numbered as a landing on this tree would
                                  number it: what a verification tree runs before its lanes
+    abi_register.py generate --whole
+                                 the same, each file written without being read first: what
+                                 scripts/abi-file.sh runs when no record is pending (a lane
+                                 never runs either)
     abi_register.py file         file the pending records as a landing does (section Filing):
                                  the bx action `abi-file` runs it through scripts/abi-file.sh
     abi_register.py --pending    print the names of the checkout's pending records, one a line:
@@ -452,6 +456,10 @@ BASELINES = Path("docs/abi/capi-pico")
 C_HEADER = Path("crates/wz-capi-c/include/wz_capi_c.h")
 C_REVISION_H = Path("crates/wz-capi-c/include/wz_capi_c_revision.h")
 C_REVISION_RS = Path("crates/wz-capi-c/src/revision_generated.rs")
+#: Every file a family generates from its register: what the landing's `abi-file` derive writes
+#: (`file`, or `generate --whole` with no record pending) and a lane never does
+#: (derived_merge.landing_written, pre-push gate 1l).
+GENERATED_FILES = (REVISION_H, REVISION_RS, CAPABILITIES_RS, C_REVISION_H, C_REVISION_RS)
 C_DOOR_RE = re.compile(r"wz_capi_c_[a-z0-9_]+")
 
 PICO_HEAD = (
@@ -1530,15 +1538,17 @@ def shown_revisions(register: dict) -> list[dict]:
              "summary": shown_summary(register, row["revision"])} for row in register["revisions"]]
 
 
-def generate(root: Path, families: tuple[Family, ...] = FAMILIES) -> list[str]:
-    """Write the generated files from the registers and the pending records; the ones written."""
+def generate(root: Path, families: tuple[Family, ...] = FAMILIES, whole: bool = False) -> list[str]:
+    """Write the generated files from the registers and the pending records; the ones written.
+    'whole' writes every one without reading it first: what the landing's `abi-file` derive runs
+    when no record is pending, so a file a lane left stale is written from the registers."""
     read = read_fs(root)
     trees = _trees(read, families)
     records = pending_records(read, pending_fs(root), trees)
     written = []
     for family in families:
         for path, text in generated(assign(trees[family.name]["register"], records, family), family).items():
-            if read(path) != text:
+            if whole or read(path) != text:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(text, encoding="utf-8")
                 written.append(path.as_posix())
@@ -1803,6 +1813,11 @@ def selftest() -> int:
     base = fixture_register()
     text = render_register(base)
     arm("the register reads back as it is written", read_register(text) == base, text)
+    rendered = {path for family in FAMILIES
+                for path in family.render(_trees(read_fs(ROOT))[family.name]["register"])}
+    # Red if a family generates a file the landing's derive does not name, or names one no family writes.
+    arm("the files the landing's derive names are every file a family generates",
+        set(GENERATED_FILES) == rendered, sorted(p.as_posix() for p in rendered ^ set(GENERATED_FILES)))
     arm("a written register is written again byte for byte", render_register(read_register(text)) == text)
     head = PICO_HEAD + 'family = "capi-pico"\nreleased_majors = []\n'
     row1 = "\n[[revision]]\nrevision = 1\nmajor = 1\nsummary = '''\nFirst.\n'''\n"
@@ -2049,6 +2064,13 @@ def selftest() -> int:
             written == [p.as_posix() for p in generated(base)] and findings() == []
             and "#define ZEXT_CAP_EPSILON ((zext_capability_t)5)" in (root / REVISION_H).read_text(),
             findings())
+        held = {path: (root / path).read_text() for path in generated(base)}
+        again, whole = generate(root, (PICO,)), generate(root, (PICO,), whole=True)
+        # Red if the landing's whole write reads the files first, or writes other text than generate.
+        arm("generate --whole writes every file without reading it, the same text generate wrote",
+            again == [] and whole == [p.as_posix() for p in generated(base)]
+            and all((root / path).read_text() == text for path, text in held.items()) and findings() == [],
+            (again, whole, findings()))
         put(REVISION_RS, files[REVISION_RS])
         arm("check: generated files from two sources at once are refused",
             any("not what" in f for f in findings()), findings())
@@ -3044,9 +3066,9 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
-    if argv == ["generate"]:
+    if argv in (["generate"], ["generate", "--whole"]):
         try:
-            written = generate(ROOT)
+            written = generate(ROOT, whole=argv[1:] == ["--whole"])
         except (OSError, Refusal) as err:
             print(f"abi_register: REFUSED {err}", file=sys.stderr)
             return 1

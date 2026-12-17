@@ -12,8 +12,10 @@
 # The numbers are a function of the candidate's tree, as the ledger round's is (scripts/file-round.sh):
 # the integrator can run this again on a rebased candidate and get the numbers right for the new base.
 #
-# A candidate with no pending record changes nothing and runs no tool: the filer is asked first,
-# with the system's python3. One with a record needs the pinned zig and the pinned kconfiglib, both
+# A candidate with no pending record runs no tool: the filer is asked first, with the system's
+# python3, and the files the registers generate are written whole from them (`generate --whole`),
+# which changes nothing where they are what the registers say; the action runs so only on a
+# candidate that moves a register, the generator or one of the files (its `when`). One with a record needs the pinned zig and the pinned kconfiglib, both
 # tools of bx.toml (`[tools.zig]`, `[tools.kconfiglib]`) that bx places this action by and
 # `bx-provision` installs, and readelf. Nothing is installed here and no network is reached: an
 # absent tool refuses, and the baseline gate is armed (WZ_C0_REQUIRE), so the queue returns the item
@@ -36,7 +38,8 @@ fi
 
 pending="$(python3 -I -B scripts/lib/abi_register.py --pending)"
 if [[ -z "$pending" ]]; then
-    echo "abi-file: no pending record; nothing to file"
+    python3 -I -B scripts/lib/abi_register.py generate --whole
+    echo "abi-file: no pending record; the generated files are what the registers say"
     exit 0
 fi
 echo "abi-file: pending record(s): ${pending//$'\n'/ }"

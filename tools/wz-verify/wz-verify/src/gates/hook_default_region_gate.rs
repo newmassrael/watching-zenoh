@@ -233,12 +233,13 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
-        needles: &["scripts/lib/wz_package.py --landed-writes"],
-        seconds: "a git rev-list and one git diff for each lane the push merges onto main; not \
+        needles: &["scripts/lib/derived_merge.py --landed-writes"],
+        seconds: "a git rev-list and two git diffs for each lane the push merges onto main; not \
                   measured, since a lane may not run the hook's command (2026-12-17)",
-        why: "the package fixtures are made from the declaration, and every lane that moved it \
-              wrote them again, so two lanes met in them at each landing; the landing's derive \
-              is their one writer, and this refuses a landing to main that carries a lane's \
+        why: "the package fixtures are made from the declaration and the C ABIs' generated \
+              files from their registers, and lanes that wrote them met in them at each \
+              landing or landed numbers main's register did not hold; the landing's derives \
+              are their one writer, and this refuses a landing to main that carries a lane's \
               change of them",
         judges: true,
     },
