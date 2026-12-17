@@ -87,6 +87,19 @@ reopens GKN-4's question at the writer, not at the transmit. It is designed, wit
 once G0-g is done, and asks first whether one face type (a generic face, or an enum of the link's
 and the group's sends) gives the writers one monomorphic body with no indirect call.
 
+Read for G0-L's design at `9965c630f0` (`api`, `pico-peer-coop`, `pico-client-coop-nostd`): each
+image holds one copy of each link writer (`send_change` 947 / 1,043 / 751, one runtime type an
+image), so a push as a trait object deletes no copy on the link's side and puts an indirect call on
+every control message. The writer is one body over an enum of the link's and the group's sends, the
+group's arm under `group`, so an image with no group holds one arm and does not move. Over it go
+`tell_group`'s own policy and encoder path (1,425), `Replays::tell_groups` (101) and
+`tell_groups_declared` (265): the group's policy (`announced_id`, `names`, `declares_keyexprs`,
+its egress) stays as a face fact the one writer reads. The answer's walk (`answer_interest`) is one
+body already, over a trait object (in `api` the 1,085 B inlined in `GroupNotes::answer_owed`), and
+the group's replies (`StageReplies`, `MulticastReplySink`, about 1,400) are its transmit below the
+push: neither goes. The step is taken for its structure, one policy read and one encoder path for
+every face, more than for its bytes.
+
 ### 2.2 The steps
 
 Bytes are `api` / `pdef` / `ship` whole symbols at `80538a862c`. "Goes" is what the step
@@ -95,10 +108,10 @@ part estimated from the bodies it is folded into.
 
 | step | goes | bytes now | adds | estimate (`api`) |
 |---|---|---:|---|---:|
-| G0-L the link's writers of each kind lifted above the face's push (GKN-4 reopened at the writer; G0-a to G0-c folded into it) | `group::tell_group`, `Replays::tell_groups`, `Replays::tell_groups_declared`, `Legs::tell_group`, `GroupNotes::answer_owed`, `GroupNotes::answer_member`, `MemberAnswer`, `StageReplies` | 1,791 + 2,639 + 1,451 / about 5,800 / about 6,000 | the link's writers over a face's push, the group's policy a face fact | designed after G0-g, with measurement |
+| G0-L the link's writers of each kind lifted above the face's push (GKN-4 reopened at the writer; G0-a to G0-c folded into it) | `group::tell_group`, `Replays::tell_groups`, `Replays::tell_groups_declared`, `Legs::tell_group` | 1,425 + 101 + 265 in `api` at `9965c630f0` | one writer of each kind over an enum of the link's and the group's sends, the group's policy a face fact | -500 to -1,000 |
 | G0-d a group's face made by the one face maker | the row's making and the tables' telling copied in `Groups::make_group_face` (inlined in `Session::settle_groups`, 2,844 / 2,953 / 3,608 in all) | a part of `settle_groups` | the group's row taken by `FaceLinks::take_row`, as an added face's; its tables told by `FaceLinks::link_tables`, its link a group | 0 to -800 |
 | G0-e a group's join placed as a link's | `GroupPump::seat`, `GroupRow::place`, the `LendTx` call of `group_last`, the group arms of `Session::look` (`group_after`, `group_last`) | 2,561 / 1,526 / 3,217, and the arms inlined in the look | the join's send part placed by the look's one placing of a link (`owe_placing`, `begin_handshake`) | -1,500 to -2,500 |
-| G0-f a group's step the walk's | `Session::group_step` (`step_group`, `answer_owed` inlined), `GroupStep::stop`, `GroupPlace::stop`, `perform_link_duties`'s group copy | 4,806 / 4,626 / 6,375 (`ship`'s `GroupStep::read_one` apart, which stays) | the group's pump stepped by `Session::walk` as a face's receive (`face_read::walk::FaceRx` over `GroupStep`), its wait in the receive a face's wait | -2,000 to -3,000 |
+| G0-f a group's step the walk's | `Session::group_step` (`step_group`, `answer_owed` inlined), `GroupStep::stop`, `GroupPlace::stop`, `perform_link_duties`'s group copy | 4,806 / 4,626 / 6,375 (`ship`'s `GroupStep::read_one` apart, which stays) | the group's pump stepped by `Session::walk` as a face's receive (`face_read::walk::FaceRx` over `GroupStep`), its wait in the receive a face's wait; a `FaceRx`, not a `HandedRx`, as its read stops inside a datagram the socket keeps (`ReadOne::Kept`), which `take_held` states | -2,000 to -3,000 |
 | G0-g the member table as the face's peers (GKN-5 (a)) | `MulticastDispatcher`'s `find_by_src`, `depart`, `session_duties`, `peer_zid`, `PeerSlot::leave` as named bodies | 1,087 / 1,316 / 1,070 | one body of the member's peer row | -600 to -1,100 |
 
 Sum of the estimates of G0-d to G0-g: `api` -4,100 to -7,400; G0-L is estimated by its own
@@ -125,9 +138,12 @@ duplicated bodies are, and the writers last:
 1. G0-d: the face's making, which no other step touches.
 2. G0-e: the placing, after G0-d, over the open G0-d leaves.
 3. G0-f: the step, after G0-e, as the step's try of the place and its owed sends go through the
-   placing G0-e made the link's.
-4. G0-g: the member table, as G0-f decides where the member's row is reached from.
-5. G0-L: its design and measurement, then its steps.
+   placing G0-e made the link's, and after the read turn's L1 and L2
+   (`docs/design/read-life-by-events.md`), which change `Session::walk` and `row_turn` for the
+   links' rows: the group's row is walked over the shape they leave, its end and due G0-f's.
+4. G0-g: the member table, after the read turn's L3, as G0-f decides where the member's row is
+   reached from.
+5. G0-L: the one writer, last.
 
 The MCU images build neither `wz-capi-coop` nor its engine: their group is
 `wz-session-mcu`'s `MulticastPump` and `wz-session-lwip`'s `multicast_drive`, with
@@ -161,6 +177,3 @@ The MCU images build neither `wz-capi-coop` nor its engine: their group is
 - Whether a link's record of its declarations for the replay (`declare_*_recorded`, the heap form)
   is a face fact a group states as "keeps none" or stays above the push in the link's hand: read at
   G0-L's design; it moves no byte of the `api` image, which keeps no record.
-- Whether G0-f's group pump is a `FaceRx` or a `HandedRx` (`face_read::walk`): the group reads a
-  datagram at a time from its socket, which `HandedRx::walk_datagram` states, but its run of reads
-  bounded by `GROUP_READS_PER_MOVE` and its wait in the receive are its own; read at G0-f's start.

@@ -1,0 +1,9 @@
+title = "one writer of a change for every face: a group told through the link's writer over the face's push"
+design = "docs/size/steps/group-one-face.md"
+section = "2.2"
+status = "folded"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "l3-group"
+estimate = [1100, 1500]
+into = ["G0-L"]
