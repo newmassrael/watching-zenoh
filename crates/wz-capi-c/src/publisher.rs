@@ -1133,6 +1133,7 @@ pub unsafe extern "C" fn z_publisher_drop(this_: *mut z_moved_publisher_t) {
         drop z_owned_publisher_t,
         z_moved_publisher_t,
         z_internal_publisher_null,
+        z_internal_publisher_check,
         z_publisher_drop,
     );
     // SAFETY: the caller's contract, delegated — the slot is nulled there, so a

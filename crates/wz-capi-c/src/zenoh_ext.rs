@@ -889,6 +889,7 @@ pub unsafe extern "C" fn ze_publication_cache_drop(this_: *mut ze_moved_publicat
         drop ze_owned_publication_cache_t,
         ze_moved_publication_cache_t,
         ze_internal_publication_cache_null,
+        ze_internal_publication_cache_check,
         ze_publication_cache_drop,
     );
     // SAFETY: the caller's contract, delegated.
@@ -1354,6 +1355,7 @@ pub unsafe extern "C" fn ze_querying_subscriber_drop(this_: *mut ze_moved_queryi
         drop ze_owned_querying_subscriber_t,
         ze_moved_querying_subscriber_t,
         ze_internal_querying_subscriber_null,
+        ze_internal_querying_subscriber_check,
         ze_querying_subscriber_drop,
     );
     // SAFETY: the caller's contract, delegated.

@@ -6622,6 +6622,7 @@ unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -
 /// Zero an owned session (pico `z_internal_session_null`).
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_session_null(obj: *mut z_owned_session_t) {
+    crate::abi::owned_row!(null z_owned_session_t, z_internal_session_null);
     crate::abi::obj_null(obj.cast(), <z_owned_session_t>::facts());
 }
 
@@ -6629,6 +6630,7 @@ pub unsafe extern "C" fn z_internal_session_null(obj: *mut z_owned_session_t) {
 /// `z_internal_session_check`).
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_session_check(obj: *const z_owned_session_t) -> bool {
+    crate::abi::owned_row!(check z_owned_session_t, z_internal_session_check);
     crate::abi::obj_check(obj.cast())
 }
 

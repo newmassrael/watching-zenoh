@@ -423,6 +423,7 @@ pub unsafe extern "C" fn z_hello_drop(this_: *mut z_moved_hello_t) {
         drop z_owned_hello_t,
         z_moved_hello_t,
         z_internal_hello_null,
+        z_internal_hello_check,
         z_hello_drop,
     );
     let _ = guarded(|| {
@@ -469,6 +470,7 @@ pub unsafe extern "C" fn z_closure_hello_drop(closure_: *mut z_moved_closure_hel
         drop z_owned_closure_hello_t,
         z_moved_closure_hello_t,
         crate::handlers::z_internal_closure_hello_null,
+        crate::handlers::z_internal_closure_hello_check,
         z_closure_hello_drop,
     );
     let _ = guarded(|| {

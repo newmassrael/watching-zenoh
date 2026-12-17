@@ -465,6 +465,7 @@ pub unsafe extern "C" fn z_task_take(dst: *mut z_owned_task_t, src: *mut z_moved
 /// `task` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_task_null(task: *mut z_owned_task_t) {
+    crate::abi::owned_row!(null z_owned_task_t, z_internal_task_null, facts || TASK);
     if !task.is_null() {
         *task = os::TASK_NULL;
     }
@@ -481,6 +482,7 @@ pub unsafe extern "C" fn z_internal_task_null(task: *mut z_owned_task_t) {
 /// `m` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_mutex_null(m: *mut z_owned_mutex_t) {
+    crate::abi::owned_row!(null z_owned_mutex_t, z_internal_mutex_null, facts || MUTEX);
     if !m.is_null() {
         core::ptr::write_bytes(m.cast::<u8>(), 0, core::mem::size_of::<z_owned_mutex_t>());
     }
@@ -492,6 +494,7 @@ pub unsafe extern "C" fn z_internal_mutex_null(m: *mut z_owned_mutex_t) {
 /// `cv` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_condvar_null(cv: *mut z_owned_condvar_t) {
+    crate::abi::owned_row!(null z_owned_condvar_t, z_internal_condvar_null, facts || CONDVAR);
     if !cv.is_null() {
         core::ptr::write_bytes(
             cv.cast::<u8>(),

@@ -401,6 +401,7 @@ pub unsafe extern "C" fn z_string_array_get(
 /// `array` must point to writable storage.
 #[no_mangle]
 pub unsafe extern "C" fn z_internal_string_array_null(array: *mut z_owned_string_array_t) {
+    crate::abi::owned_row!(null z_owned_string_array_t, z_internal_string_array_null);
     crate::abi::obj_null(array.cast(), <z_owned_string_array_t>::facts());
 }
 
@@ -413,6 +414,7 @@ pub unsafe extern "C" fn z_internal_string_array_null(array: *mut z_owned_string
 pub unsafe extern "C" fn z_internal_string_array_check(
     array: *const z_owned_string_array_t,
 ) -> bool {
+    crate::abi::owned_row!(check z_owned_string_array_t, z_internal_string_array_check);
     crate::abi::obj_check(array.cast())
 }
 

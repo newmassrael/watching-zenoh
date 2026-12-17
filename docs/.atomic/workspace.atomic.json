@@ -13088,6 +13088,53 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5998": {
+      "decision_summary": "The peer image is won by structure: of its excess over zenoh-pico, four fifths is the peer step, and the design reads the client as a table of one row so that the peer step is only the listener's accept, the answering codec and the listen endpoint; seven steps (WP-1 to WP-7) are registered with their owners and estimates.",
+      "changes_bullets": [
+        "docs/size/win-design/win-peer.md; deploy/size_register.toml gains seven steps and one document."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; fourteen static gates pass on the lane tip; size_register_gate --check, prose and facade gates run on the tip before landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The steps are owned and built in their lanes; the job tables are re-read on the new four-case explain reading."
+      ]
+    },
+    "Round 5999": {
+      "decision_summary": "Every owned type the headers declare is walked by its null, check and drop rules, and a C closure is checked by its call, its drop and its context.",
+      "changes_bullets": [
+        "capi-c: check a closure by its call, its drop and its context",
+        "tests: walk every owned type's null, check and moved gravestone in capi-c, capi-pico and integration",
+        "docs(capi-pico): cite the upstream closes that retract no declared key"
+      ],
+      "verification_bullets": [
+        "size verdict vs 2046ddc676: nostd 0, pdef 0, api 0, ship 0 flash; RAM 0 on all four"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6000": {
+      "decision_summary": "A Push and a Reply that carry one body hand a program the same fields, held by a test before the two readings become one.",
+      "changes_bullets": [
+        "A test module of wz-session-core reply::in_place."
+      ],
+      "verification_bullets": [
+        "The named test ran once and passed; clippy of the same feature form rc 0; 14 static gates rc 0. Test only, no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

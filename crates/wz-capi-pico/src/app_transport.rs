@@ -592,6 +592,7 @@ crate::abi::impl_type_facts!(
 /// `this_` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_internal_transport_null(this_: *mut zext_owned_transport_t) {
+    crate::abi::owned_row!(null zext_owned_transport_t, zext_internal_transport_null);
     if !this_.is_null() {
         *this_ = zext_owned_transport_t::null_value();
     }
@@ -605,6 +606,7 @@ pub unsafe extern "C" fn zext_internal_transport_null(this_: *mut zext_owned_tra
 pub unsafe extern "C" fn zext_internal_transport_check(
     this_: *const zext_owned_transport_t,
 ) -> bool {
+    crate::abi::owned_row!(check zext_owned_transport_t, zext_internal_transport_check);
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 

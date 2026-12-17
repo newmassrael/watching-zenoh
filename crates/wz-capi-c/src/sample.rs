@@ -1583,6 +1583,7 @@ pub unsafe extern "C" fn z_sample_drop(this_: *mut crate::abi::z_moved_sample_t)
         drop crate::abi::z_owned_sample_t,
         crate::abi::z_moved_sample_t,
         z_internal_sample_null,
+        z_internal_sample_check,
         z_sample_drop,
     );
     let _ = crate::ffi::guarded(|| {
