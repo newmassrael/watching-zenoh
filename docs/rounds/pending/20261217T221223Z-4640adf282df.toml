@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement OI-R design: a session's region is laid out once by its plan as offsets and lent without a cursor, as zenoh-pico lays out its session; Placer and its refusals go.
+'''
+changes = '''
+- open-close-one-image.md 8.1: zenoh-pico's session setup read line by line with bytes, the wz bodies with bytes, the offset design and its soundness, the deletes; OI-R1 and OI-R2 register rows.
+'''
+verification = '''
+- static gates rc0 but prose_feature (main's, repaid by item 2724); documents only.
+- Kind: structural replacement design (register OI-R1, OI-R2).
+'''
+carry = '''
+- OI-R1 code.
+'''
