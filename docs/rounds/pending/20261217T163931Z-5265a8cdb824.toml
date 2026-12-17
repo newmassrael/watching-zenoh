@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement OL-8d1, step 1 with T1: every network message is sent by one route body, merged onto main keeping its loss-as-result and retry meaning.
+'''
+changes = '''
+- T1 and OL-8d1 (one TxRoute::send, write_under_lock inline(never)); a conflict-only merge of main, then one commit answering a joined or opened push by its loss.
+- Deleted old bodies: the one-step paths, TxRoute::push and write, PushOn, FrameEmit, DispatchPass, the group copy of fence and packing.
+'''
+verification = '''
+- session-core 5 and ring-lend 1 passed, capi-coop unlinked put 1 passed; checks rc0 incl. pico-lib nostd; static gates rc0.
+- Kind: structural replacement OL-8d1, step 1.
+'''
+carry = '''
+- express drain into the body; clippy after item 2616.
+'''
