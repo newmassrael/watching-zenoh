@@ -153,11 +153,86 @@ another lane.
 |---|---|---:|
 | Q1 | the legs a count by default, `OwedLegs` the wider policy | -1,500 to -2,500 |
 | Q2 | the end the removal of a row by value: `take_gets` and `finish`, every ender a filter | -1,200 to -2,000 |
-| Q3 | a reply read by one body, its parameters read once at the issue, its call by the one hand-out | -900 to -1,500 |
+| Q3 | a get a row of the one table of entities, its reply's call by the one hand-out (section 6) | -1,200 to -2,400 |
 | Q4 | one writer of a reply, whatever answers | -2,500 to -3,300 |
-| Q5 | a query's Final owed as a count on its row, sent at its last release | -600 to -1,100 |
+| Q5 | a query's Final owed as a count on its row, sent at its last release; its parameters read once, the value every reader takes (F5-5) | -1,100 to -1,800 |
 | Q6 | one decision, one Request, the put's fan-out; after the put's write lands on main | -3,000 to -4,500 |
 
 F5-1r and F5-2r (branch `sz-get-f51r`) reshape `get_end_step` and `OwedLegs`, which Q2 deletes and
 Q1 takes out of the default build; with this design they are not landed. The F5 steps not started
 (F5-2t, F5-2g, F5-4 to F5-8) are folded into Q1 to Q6.
+
+## 6. Q3: a get as a row of the one table of entities
+
+Judged 2026-12-17: the get's reply call goes by the one hand-out (`call_pinned`), which walks the
+one table of entities alone, so the get moves into that table as one more kind of row. The reading
+of a peer's query's parameters once (F5-5) is J5's, and goes with Q5.
+
+**What a get's row becomes.** `PendingGetRow` is deleted; a get is a `SubscriberRow` whose callback
+is the new variant `Listener::Replies(G)`, `G` the get's own columns:
+
+| column of `PendingGetRow` | where it goes |
+|---|---|
+| `gate: Option<Key>` | the row's `key` (the asked key), and `any_key: bool` in `G` for a get on any key |
+| `mode`, `end`, `told`, `kind` | `G`, beside each other in the room the deadline's alignment leaves |
+| `owed: L` (`FinalCount` by default) | `G` |
+| `until: u64` | `G` |
+| `held: HeldChain` (`storage-profile`) | `G` |
+| `answerer` (`addressed-gets`) | `G` |
+| `callback: ReplyCallback<F>` | `G`'s callback, under the row's one latch |
+
+A get's row writes `origin`, `complete`, `history`, `loan` and `untold` as their defaults and
+reads none of them; `links` keeps the set the get was asked on. Its entity id is unused: the
+request id is the handle's bits, as now (`request_of`).
+
+**One latch, one enum.** Every row's callback is `Latched<ListenerCallback<F>, F::Latch>`
+(`SubscriberCallback`). `ReplyCallback<F>`, the engine's `GetLatched` and `GetCall` are deleted:
+a get's call is a `RowCall<SubscriberCallback<F>>` as every entity's is, begun by `admit_reply`
+and ended by `finish`, and a get retired while it runs is let go of by the call that ends last
+through `release_entity_over`. `Listener::Replies` is `<GetPresence as Presence>::Called<G>`,
+so a build that keeps no get keeps `Infallible`: no room and no arm.
+
+**Handles and bounds.** `PendingGetHandle` names a row of the one table filtered by its kind, as
+`TokenHandle` does. `SNAPSHOT_SLOT_BITS` is read off `SUBSCRIBER_ROWS`; a const assertion keeps
+the slot and one generation bit below the snapshots' bit. `TableRows::entity_rows` adds
+`pending_gets()`, `SubscriberBounds` gains the gets' kind, and `GetBounds` keeps the queries'
+and the snapshots' shares of it.
+
+**The hand-out.** `Walk` gains `Reply(&ReplyRef)` and `Ended(&TakenGet)`; `call_pinned`'s arm
+`Listener::Replies(get)` hands the reply, or what the get held and then its timeout. A peer's
+reply, the session's own queryable's, an own token, a routed reply and a token answering a
+snapshot each admit the reply under their hold and hand the one call to `call_pinned`. A get taken
+out by value (`take_get`, Q2) is handed from the row in hand by the same arm's body. Every fan,
+query and verdict walk passes over a get's row by its kind (`PinReach::reaches`), so the room
+(`PINNED_ROWS`) is still the most rows of one kind a pin reaches.
+
+**Deleted whole.** The gets' table: `PendingGets`, `PendingGetSlots`, `PENDING_GET_ROWS`,
+`PendingGetsKept`, `PendingGetsRef`, `PendingGetsMut`, `pending_gets_lend`, `kept_pending_get`,
+`kept_pending_get_mut`, `next_kept_pending_get`; `release_get`, `release_get_over`,
+`begin_reply`, `begin_on`; `ReplyCallback`; in the engine `GetLatched`, `GetCall`,
+`make_get_call`, `end_get_call`, `get_call_ended`, `hand_admitted` and `get_callback`; and the
+arena's rows of `EntityKind::PendingGet`, laid as rows of the one table.
+
+**The cost to read.** Each row of the one table is as large as its largest variant. Where `G` is
+larger than every other kind's callback, every row grows; the size verdict reads the data and bss
+of each image beside the text, and the step lands only where no image grows. If the rows grow
+past what the gets' table took, `G`'s columns are narrowed before the step lands, and the
+"as built" note names how.
+
+**Tests, written first, each red on the base.**
+
+- A reply's call runs on another thread as its get ends: what the get held and its timeout go
+  through the end's own call, and the row is let go of by the last call's end through the one
+  table (`release_entity_over`). Red where the row is let go of while a call runs, or the timeout
+  is lost.
+- A get's deadline passes in a table full of subscribers and queryables: it is handed what it held,
+  then its timeout, from the row taken by value; the deadline's walk reads only the gets' rows, and
+  every other row stands. Red where a walk takes another kind's row, or misses the get.
+- A pin room filled: one sample reaches `PINNED_ROWS` subscribers in a table that also holds gets,
+  and is pinned whole in one pin with no get among the calls; a reply admitted from inside one of
+  those calls reaches its get by a room of its own. Red where a get's row is pinned by a fan, or
+  takes a place of the room.
+
+**Commits.** The memo; one commit of session-core, the cooperative engine and the core engine's
+row callbacks (the row type crosses the three, so none compiles alone); the arena's layout if it
+can stand apart; the "as built" note.
