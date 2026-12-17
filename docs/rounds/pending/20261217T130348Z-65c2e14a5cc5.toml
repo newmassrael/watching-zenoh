@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The Open origin test holds each Open to the origin its policy names: zero by default as pico, the zid hash when open-initial-sn is zid-hash as zenoh.
+'''
+changes = '''
+- capi-coop open_origin: under_zero_each_open_announces_zero checks the default resolves to Zero and every OpenSyn and OpenAck announces 0; under_zid_hash opens listener, dialler and router under ZidHash and asserts a non-zero origin, syn unlike ack, client and peer syn alike.
+'''
+verification = '''
+- capi-coop tests::open_origin 2 of 2; clippy coop rc0; static gates rc0.
+- Kind: defect fix (test), images 0.
+'''
+carry = '''
+- None.
+'''

@@ -8232,6 +8232,15 @@ mod listen;
     wz_face_places
 ))]
 mod receive_table;
+// The ring origin each end of a link announces in its Open, under each `open-initial-sn`.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+mod open_origin;
 // A session's ports end at its close, not with its engine.
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
