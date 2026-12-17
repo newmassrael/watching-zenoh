@@ -311,11 +311,11 @@ impl<const N: usize> KeptLocators for FixedLocators<N> {
             core::array::from_fn(|at| FrameText::new(self.get(at).unwrap_or("")));
         let parts: [LocatorParts<'_>; N] = core::array::from_fn(|at| LocatorParts {
             // A kept locator is no longer than a receiver decodes (`keep`), which is within the
-            // codec's bound, so the text is never the default.
+            // codec's bound, so the text is never the empty one.
             locator: texts
                 .get(at)
                 .and_then(|text| Bounded::new(FrameTextRun::one(text)))
-                .unwrap_or_default(),
+                .unwrap_or_else(Bounded::empty),
         });
         f(parts.get(..self.len).unwrap_or(&[]))
     }
@@ -582,8 +582,8 @@ impl KeptLocators for GrownLocators {
             .iter()
             .map(|locator| LocatorParts {
                 // A kept locator is no longer than a receiver decodes (`keep`), which is within
-                // the codec's bound, so the text is never the default.
-                locator: Bounded::new(FrameTextRun::one(locator)).unwrap_or_default(),
+                // the codec's bound, so the text is never the empty one.
+                locator: Bounded::new(FrameTextRun::one(locator)).unwrap_or_else(Bounded::empty),
             })
             .collect();
         f(&parts)
