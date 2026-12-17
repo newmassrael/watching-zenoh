@@ -6506,6 +6506,22 @@
       "carry_forward_bullets": [
         "WW-P2 and WW-P3."
       ]
+    },
+    "Round 6115": {
+      "decision_summary": "Record what replacement DW step 1 (DW-A) measured.",
+      "changes_bullets": [
+        "register/DW-A.toml: change and measured (client +80, api +88); pending/DW-A.toml names the commit; the note's status line gives pdef -1,064 and ship +96."
+      ],
+      "verification_bullets": [
+        "Static gates and size_register --check rc0.",
+        "Kind: structural replacement DW, measurement record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
