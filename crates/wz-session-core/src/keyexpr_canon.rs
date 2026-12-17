@@ -1506,6 +1506,7 @@ mod tests {
             "a", "a/b", "a/x/b", "a/x/y/b", "a/b/c", "x/b", "b", "a/x", "a/*", "a/**", "**",
             "a/*/b", "@x/b", "a/@x/b", "a/x$*", "*/b",
         ];
+        let mut differ = alloc::vec::Vec::new();
         for (given, canon) in [
             ("a/**/**/b", "a/**/b"),
             ("**/**/b", "**/b"),
@@ -1520,28 +1521,35 @@ mod tests {
                 canonize_in_place(&mut text[..given.len()], KeyexprDialect::Pico).expect("a form");
             assert_eq!(&text[..len], canon.as_bytes(), "{given}");
             for probe in PROBES {
-                assert_eq!(
-                    keyexpr_intersects(given, probe),
-                    keyexpr_intersects(canon, probe),
-                    "{given} meets {probe}"
-                );
-                assert_eq!(
-                    keyexpr_matches(given, probe),
-                    keyexpr_matches(canon, probe),
-                    "{given} matches {probe}"
-                );
-                assert_eq!(
-                    keyexpr_includes(given, probe),
-                    keyexpr_includes(canon, probe),
-                    "{given} covers {probe}"
-                );
-                assert_eq!(
-                    keyexpr_includes(probe, given),
-                    keyexpr_includes(probe, canon),
-                    "{probe} covers {given}"
-                );
+                for (relation, of_given, of_canon) in [
+                    (
+                        "meets",
+                        keyexpr_intersects(given, probe),
+                        keyexpr_intersects(canon, probe),
+                    ),
+                    (
+                        "matches",
+                        keyexpr_matches(given, probe),
+                        keyexpr_matches(canon, probe),
+                    ),
+                    (
+                        "covers",
+                        keyexpr_includes(given, probe),
+                        keyexpr_includes(canon, probe),
+                    ),
+                    (
+                        "is covered by",
+                        keyexpr_includes(probe, given),
+                        keyexpr_includes(probe, canon),
+                    ),
+                ] {
+                    if of_given != of_canon {
+                        differ.push(alloc::format!("{given} {relation} {probe}: {of_given}"));
+                    }
+                }
             }
         }
+        assert!(differ.is_empty(), "{differ:#?}");
         for given in ["a//b", "a/b/", "/a/b"] {
             let mut text = [0u8; 16];
             text[..given.len()].copy_from_slice(given.as_bytes());
