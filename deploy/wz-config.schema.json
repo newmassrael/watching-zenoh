@@ -1076,6 +1076,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "congestion-control-check": {
+              "description": "What a function does with a congestion control its options state that zenoh-pico's enum does not name.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "initial-push-interest-id": {
               "description": "What interest id a peer session writes on the declarations it pushes to a peer it meets, the push the DeclareFinal of the initial interest ends.",
               "enum": [

@@ -5161,6 +5161,21 @@
       "carry_forward_bullets": [
         "walk_lookup and multilink reds wait on the bisection."
       ]
+    },
+    "Round 6035": {
+      "decision_summary": "A program's read is answered off its steps' return: the read no longer walks the faces a second time after the step reported what is due.",
+      "changes_bullets": [
+        "wz-capi-coop: the read answers from the step return; the second walk goes."
+      ],
+      "verification_bullets": [
+        "Size verdict against ffd7551167: nostd -34, pdef -320, api -368, ship -584, RAM 0 in all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lane's next read step follows on this one."
+      ]
     }
   },
   "inventory_entries": {

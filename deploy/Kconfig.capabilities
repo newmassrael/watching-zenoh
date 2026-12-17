@@ -1505,6 +1505,13 @@ config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
 	  A peer session whose policy of the same name is on tells every link it meets a peer on, its first transport too, the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, that policy is off alone: the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it.
 	  Exported by: pico.
 
+config WZ_CAP_CONGESTION_CONTROL_CHECK
+	bool "congestion-control-check"
+	default n
+	help
+	  A session whose policy of the same name is on refuses a put, a delete, a get and the declaration of a publisher, a querier or an advanced publisher whose options state a congestion control zenoh-pico's enum does not name (Z_EINVAL, wz-own in the pico preset). Off, that policy is off alone: such a value is taken and sent as DROP, as zenoh-pico sends it.
+	  Exported by: pico.
+
 config WZ_CAP_LEASE_EXPIRY_CLOSE
 	bool "lease-expiry-close"
 	default y

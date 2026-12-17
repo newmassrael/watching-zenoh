@@ -1765,7 +1765,7 @@ impl QosLevels {
         destination: Locality,
     ) -> Self {
         Self {
-            congestion_control: push_congestion_from_pico(congestion_control),
+            congestion_control: crate::qos::congestion_from_pico(congestion_control),
             priority: crate::qos::priority_from_pico(priority),
             is_express,
             reliability: reliability_from_pico(reliability),
@@ -3283,6 +3283,10 @@ pub(crate) struct SendParts {
     pub(crate) is_express: bool,
     /// The levels stated, where the row reads them.
     pub(crate) levels: Option<QosLevels>,
+    /// The congestion control among them as the struct holds it, which the session's
+    /// `congestion-control-check` judges ([`crate::qos::congestion_admitted`]).
+    #[cfg(feature = "congestion-control-check")]
+    congestion: Option<crate::qos::z_congestion_control_t>,
 }
 
 impl SendParts {
@@ -3306,6 +3310,8 @@ impl SendParts {
             source_info: None,
             is_express: false,
             levels: None,
+            #[cfg(feature = "congestion-control-check")]
+            congestion: None,
         };
         if options.is_null() {
             return parts;
@@ -3326,6 +3332,13 @@ impl SendParts {
             parts.is_express = facts
                 .is_express
                 .is_some_and(|offset| field::<bool>(options, offset));
+            #[cfg(feature = "congestion-control-check")]
+            {
+                parts.congestion = facts
+                    .levels
+                    .as_ref()
+                    .map(|levels| field(options, levels.congestion_control));
+            }
             parts.levels = facts.levels.as_ref().map(|levels| {
                 #[cfg(feature = "unstable-api")]
                 let reliability = field(options, levels.reliability);
@@ -4048,9 +4061,8 @@ mod put_options_tests {
     /// states another value.
     #[test]
     fn a_publisher_with_no_options_takes_the_c_defaults() {
-        use super::{
-            push_congestion_from_pico, reliability_from_pico, PublisherQos, Z_RELIABILITY_RELIABLE,
-        };
+        use super::{reliability_from_pico, PublisherQos, Z_RELIABILITY_RELIABLE};
+        use crate::qos::congestion_from_pico;
         // SAFETY: a null options pointer is the default.
         for declared in [PublisherQos::pico_default(), unsafe {
             PublisherQos::declared_by(core::ptr::null())
@@ -4059,7 +4071,7 @@ mod put_options_tests {
             let levels = declared.levels;
             assert_eq!(
                 levels.congestion_control,
-                push_congestion_from_pico(crate::qos::Z_CONGESTION_CONTROL_DROP)
+                congestion_from_pico(crate::qos::Z_CONGESTION_CONTROL_DROP)
             );
             assert_eq!(
                 levels.priority,
@@ -4798,25 +4810,6 @@ pub const Z_RELIABILITY_RELIABLE: z_reliability_t = 0;
 /// pico `Z_RELIABILITY_BEST_EFFORT`.
 pub const Z_RELIABILITY_BEST_EFFORT: z_reliability_t = 1;
 
-/// A caller's PUSH-side `z_congestion_control_t` as wz's.
-///
-/// Distinct from [`crate::qos::congestion_from_pico`] in ONE way, and it is
-/// the reason this is not a call to that function: the two differ in what an
-/// UNRECOGNISED value degrades to. pico's request-side default is BLOCK
-/// (`z_get_options_default`) and its push-side default is DROP
-/// (`z_put_options_default`), so each fallback has to be the default of the
-/// plane it serves. The two recognised values agree, and the mapping is written
-/// out rather than cast because the SIBLING zenoh-c ABI inverts them —
-/// R311y545 paid for exactly that.
-fn push_congestion_from_pico(
-    c: crate::qos::z_congestion_control_t,
-) -> wz_session_core::qos::CongestionControl {
-    match c {
-        crate::qos::Z_CONGESTION_CONTROL_BLOCK => wz_session_core::qos::CongestionControl::Block,
-        _ => wz_session_core::qos::CongestionControl::Drop,
-    }
-}
-
 /// A caller's `z_reliability_t` as wz's.
 ///
 /// INVERTED against wz's own enum: pico spells `RELIABLE = 0` /
@@ -5017,9 +5010,16 @@ pub(crate) unsafe fn write_family(
             Err(code) => return code,
         };
         match source {
-            WriteSource::Session { zs, keyexpr, .. } => {
-                send_on_session(zs, keyexpr, write.kind, payload, &mut opts, retry, stated)
-            }
+            WriteSource::Session { zs, keyexpr, .. } => send_on_session(
+                zs,
+                keyexpr,
+                payload,
+                &mut opts,
+                retry,
+                stated,
+                #[cfg(feature = "congestion-control-check")]
+                parts.congestion,
+            ),
             WriteSource::Publisher(publisher) => {
                 // A delete always sends its options, which name its kind; a put sends them when
                 // they carry something, or when the door states something beside them.
@@ -5048,11 +5048,13 @@ pub(crate) unsafe fn write_family(
 unsafe fn send_on_session<'a>(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
-    kind: SampleKind,
     payload: &[u8],
     opts: &mut PublishOptions<'a>,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     stated: &'a WriteStatements,
+    #[cfg(feature = "congestion-control-check")] congestion: Option<
+        crate::qos::z_congestion_control_t,
+    >,
 ) -> ZResult {
     #[cfg(feature = "publish-retry")]
     {
@@ -5063,6 +5065,10 @@ unsafe fn send_on_session<'a>(
     let Some(state) = session_handle(zs) else {
         return Z_ERR_NULL;
     };
+    #[cfg(feature = "congestion-control-check")]
+    if let Err(code) = crate::qos::congestion_admitted(congestion, &state.ext.policy) {
+        return code;
+    }
     // What the write states beside its options (`crate::publication`), admitted by the session it
     // is made on and laid over what the options folded. The session's policy is read only where a
     // write can state a destination.
@@ -5134,7 +5140,7 @@ unsafe fn send_on_session<'a>(
     let wire = wire_key_of(keyexpr, engine);
     // A put on a message the session protects puts the frame that protects it.
     #[cfg(feature = "config-e2e")]
-    if kind == SampleKind::Put {
+    if opts.kind == SampleKind::Put {
         if let Some(judge) = engine.sample_judge() {
             return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
                 let sent = engine.publish_on_wire_all(ke, &wire, frame, opts);
@@ -5143,8 +5149,6 @@ unsafe fn send_on_session<'a>(
             });
         }
     }
-    #[cfg(not(feature = "config-e2e"))]
-    let _ = kind;
     let sent = engine.publish_on_wire_all(ke, &wire, payload, opts);
     stated.sent(&sent);
     publish_code(sent)
@@ -5410,6 +5414,13 @@ unsafe fn declare_publisher_into(
             links,
         )
     }?;
+    // SAFETY: the caller's: `options` is null or valid publisher options.
+    #[cfg(feature = "congestion-control-check")]
+    crate::qos::congestion_admitted(
+        unsafe { options.cast::<z_publisher_options_t>().as_ref() }
+            .map(|options| options.congestion_control),
+        &entity.handle.ext.policy,
+    )?;
     let session = entity.session;
     let publisher = PlainPublisher::declare(
         session,

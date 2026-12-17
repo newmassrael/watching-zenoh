@@ -28404,6 +28404,24 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_held_local_query_keeps_its_get_open_identically_on_wz_and_libzenohc"
+    # The codes zenoh-c answers for an undeclaration of a key no session declared, a reply outside
+    # its query's key, and a write or a liveliness get on a closed session, read from the real
+    # library in the same state rather than written into a test.
+    wz_test_args wz-integration-tests zenoh_c_return_codes_twice_and_diff
+    _runci_leg refusals-answer-the-codes-libzenohc-answers --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc refusals_answer_the_codes_libzenohc_answers" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}refusals_answer_the_codes_libzenohc_answers"
+    # The bytes every `*_options_default` the oracle exports writes, against the real library's.
+    wz_test_args wz-integration-tests zenoh_c_option_defaults_twice_and_diff
+    _runci_leg every-options-default-writes-the-values-libzenohc-writes --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc every_options_default_writes_the_values_libzenohc_writes" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}every_options_default_writes_the_values_libzenohc_writes"
     # R2954 — `zc_cleanup_orphaned_shm_segments` on both libraries over the
     # same planted `/dev/shm` files: an orphaned `{id}.zenoh` goes, a held one
     # and a non-zenoh file stay. SKIPs on an oracle without the SHM+unstable
