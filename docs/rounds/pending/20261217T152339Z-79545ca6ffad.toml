@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Lower four pico host ceilings to the reading of main, measured like for like in the measurement tree.
+'''
+changes = '''
+- deploy/pico_host_ceiling.json: pico-default 1.2829 -> 1.0761, pico-api-coop-nostd 1.2977 -> 1.0616; client-coop-nostd and peer-coop keep win with the new reading.
+'''
+verification = '''
+- capability_cost_gate --measure on main abd85582c6, wz and pico in one run with one compiler; static gates rc0.
+- Kind: ratchet update.
+'''
+carry = '''
+- none.
+'''

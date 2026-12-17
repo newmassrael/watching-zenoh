@@ -39,11 +39,11 @@
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-12-08",
-        "wz_text": 247620,
-        "pico_text": 330440,
+        "date": "2026-12-17",
+        "wz_text": 233341,
+        "pico_text": 328776,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-client-coop-nostd-on-use": {
@@ -138,11 +138,11 @@
       "verdict": "win",
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-12-08",
-        "wz_text": 378821,
-        "pico_text": 417335,
+        "date": "2026-12-17",
+        "wz_text": 346202,
+        "pico_text": 414649,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0; cmake version 3.31.6"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-peer": {
@@ -157,14 +157,14 @@
       }
     },
     "pico-default": {
-      "ratio_at_most": 1.2829,
+      "ratio_at_most": 1.0761,
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-12-08",
-        "wz_text": 650297,
-        "pico_text": 506925,
+        "date": "2026-12-17",
+        "wz_text": 543713,
+        "pico_text": 505267,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-peer-all": {
@@ -205,14 +205,14 @@
       }
     },
     "pico-api-coop-nostd": {
-      "ratio_at_most": 1.2977,
+      "ratio_at_most": 1.0616,
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-12-08",
-        "wz_text": 687525,
-        "pico_text": 529817,
+        "date": "2026-12-17",
+        "wz_text": 560853,
+        "pico_text": 528310,
         "pico_pin": "6a881c21dad1",
-        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; cmake version 4.4.2"
       }
     },
     "pico-api-coop-nostd-key-interest": {
