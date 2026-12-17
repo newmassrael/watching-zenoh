@@ -905,6 +905,8 @@ dependencies = [
  "wz-heap",
  "wz-keyexpr-match",
  "wz-link-cause",
+ "wz-package-face",
+ "wz-package-slot",
  "wz-platform",
  "wz-runtime-core",
  "zeroize",

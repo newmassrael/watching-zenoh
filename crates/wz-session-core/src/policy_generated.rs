@@ -771,20 +771,19 @@ impl Default for ReassemblyPoolOverflow {
 /// the same moment and both ends must keep the same one of the two links: the link the node
 /// with the lower zid dialled is kept, and this says which zid is lower. `zid-number` reads
 /// each zid as the 128-bit number zenoh reads, its first wire byte the least significant.
-/// `zid-bytes` compares the two ids byte by byte from the first wire byte, as zenoh-pico
-/// compares ids. The two orders disagree on most pairs of zids, so both ends of a link must
-/// state the same value: a peer that keeps one link by the other order closes the link this
-/// node kept, and neither link survives.
+/// `package` takes the order the package's crate of the build states
+/// (CONFIG_WZ_PACKAGE_SLOT), and only a build that links one may allow it. Both ends of a
+/// link must order the two zids alike: a peer that keeps one link by another order closes
+/// the link this node kept, and neither link survives.
 /// Upstream: Two nodes that dial each other at once keep one transport; zenoh orders the
 /// two zids as the 128-bit numbers they are, the wire carrying a zid's little-endian bytes.
-/// zenoh-pico keeps no such rule, and compares two ids byte by byte from the first wire
-/// byte (`_z_id_cmp`).
+/// zenoh-pico keeps no such rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkTieOrder {
     /// `zid-number`.
     ZidNumber,
-    /// `zid-bytes`.
-    ZidBytes,
+    /// `package`.
+    Package,
 }
 
 impl LinkTieOrder {
@@ -792,12 +791,12 @@ impl LinkTieOrder {
     pub const fn id(self) -> &'static str {
         match self {
             Self::ZidNumber => "zid-number",
-            Self::ZidBytes => "zid-bytes",
+            Self::Package => "package",
         }
     }
 
-    const CHOICES: [&str; 2] = ["zid-number", "zid-bytes"];
-    const ALL: [Self; 2] = [Self::ZidNumber, Self::ZidBytes];
+    const CHOICES: [&str; 2] = ["zid-number", "package"];
+    const ALL: [Self; 2] = [Self::ZidNumber, Self::Package];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LINK_TIE_ORDER");
@@ -2356,8 +2355,7 @@ pub struct SessionPolicy {
     reassembly_pool_overflow: ReassemblyPoolOverflowBound,
     /// `link-tie-order`. Upstream: Two nodes that dial each other at once keep one
     /// transport; zenoh orders the two zids as the 128-bit numbers they are, the wire
-    /// carrying a zid's little-endian bytes. zenoh-pico keeps no such rule, and compares
-    /// two ids byte by byte from the first wire byte (`_z_id_cmp`).
+    /// carrying a zid's little-endian bytes. zenoh-pico keeps no such rule.
     link_tie_order: LinkTieOrderBound,
     /// `crossing-links`. Upstream: Two nodes that dial each other at once keep one
     /// transport between them: a node hands a link to a node it holds a transport to to
@@ -5269,13 +5267,14 @@ impl PolicyValue for EntityLinkRestriction {
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
     const NAMES: &'static str = "entity-link-restriction\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_OFF"),
             option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_ON"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-switch-doors"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -5292,6 +5291,20 @@ impl PolicyValue for EntityLinkRestriction {
     }
 }
 
+impl EntityLinkRestriction {
+    /// The domain the build states of `entity-link-restriction`, read as though it carried
+    /// `carries-switch-doors`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     EntityLinkRestriction::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -5302,6 +5315,7 @@ const _: () = assert!(
     "the default of entity-link-restriction is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
+#[cfg(feature = "carries-switch-doors")]
 impl PolicyField for EntityLinkRestriction {
     const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::EntityLinkRestriction);
 
@@ -6723,16 +6737,21 @@ type LinkTieOrderBound = Bound<LinkTieOrder, { LinkTieOrder::HELD }>;
 
 impl PolicyValue for LinkTieOrder {
     const POLICY: &'static str = "link-tie-order";
-    const ALL: &'static [Self] = &[Self::ZidNumber, Self::ZidBytes];
-    const IDS: &'static [&'static str] = &["zid-number", "zid-bytes"];
-    const NAMES: &'static str = "link-tie-order\0zid-number\0zid-bytes";
+    const ALL: &'static [Self] = &[Self::ZidNumber, Self::Package];
+    const IDS: &'static [&'static str] = &["zid-number", "package"];
+    const NAMES: &'static str = "link-tie-order\0zid-number\0package";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_ZID_NUMBER"),
-            option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_ZID_BYTES"),
+            option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_PACKAGE"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .only_if_asked(
+        option_env!("WZ_POLICY_LINK_TIE_ORDER_ALLOWS_PACKAGE"),
+        Self::Package as usize,
+        Self::DEFAULT as usize,
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -6757,6 +6776,14 @@ const _: () = assert!(
 const _: () = assert!(
     default_is_allowed::<LinkTieOrder>(LinkTieOrder::DEFAULT as usize),
     "the default of link-tie-order is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+const _: () = assert!(
+    crate::policy_binding::package_answers::<LinkTieOrder>(
+        LinkTieOrder::Package as usize,
+        <wz_package_slot::Selected as wz_package_face::Package>::ZID_ORDER.is_some(),
+    ),
+    "link-tie-order allows `package`, and the package crate of this build states no ZID_ORDER"
 );
 
 impl PolicyField for LinkTieOrder {
@@ -14109,7 +14136,8 @@ impl PolicyField for LeaseExpiry {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 36] = [
+const CARRIED: [bool; 37] = [
+    cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -14175,6 +14203,7 @@ pub enum SnapshotField {
     DatagramFragmentPacing,
     MulticastLinkRequiresIface,
     ReliableGapReconnect,
+    #[cfg(feature = "carries-switch-doors")]
     EntityLinkRestriction,
     TargetedQuery,
     TargetedPublication,
@@ -14309,6 +14338,7 @@ impl SnapshotField {
             Self::DatagramFragmentPacing => DatagramFragmentPacing::NAMES,
             Self::MulticastLinkRequiresIface => MulticastLinkRequiresIface::NAMES,
             Self::ReliableGapReconnect => ReliableGapReconnect::NAMES,
+            #[cfg(feature = "carries-switch-doors")]
             Self::EntityLinkRestriction => EntityLinkRestriction::NAMES,
             Self::TargetedQuery => TargetedQuery::NAMES,
             Self::TargetedPublication => TargetedPublication::NAMES,
@@ -14456,6 +14486,7 @@ impl SnapshotField {
                 field_held!(MulticastLinkRequiresIface, multicast_link_requires_iface)
             }
             Self::ReliableGapReconnect => field_held!(ReliableGapReconnect, reliable_gap_reconnect),
+            #[cfg(feature = "carries-switch-doors")]
             Self::EntityLinkRestriction => {
                 field_held!(EntityLinkRestriction, entity_link_restriction)
             }
@@ -14619,7 +14650,7 @@ impl SnapshotField {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 56 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 55 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -14633,6 +14664,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DatagramFragmentPacing>(),
     PolicyEntry::of::<MulticastLinkRequiresIface>(),
     PolicyEntry::of::<ReliableGapReconnect>(),
+    #[cfg(feature = "carries-switch-doors")]
     PolicyEntry::of::<EntityLinkRestriction>(),
     PolicyEntry::of::<TargetedQuery>(),
     PolicyEntry::of::<TargetedPublication>(),
@@ -14867,6 +14899,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
+        #[cfg(feature = "carries-switch-doors")]
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
         Statement::new("targeted-publication", "off"),
@@ -14988,7 +15021,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 54 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 53 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -15005,6 +15038,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("datagram-fragment-pacing", "off"),
         Statement::new("multicast-link-requires-iface", "on"),
         Statement::new("reliable-gap-reconnect", "off"),
+        #[cfg(feature = "carries-switch-doors")]
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
         Statement::new("targeted-publication", "off"),
@@ -15126,7 +15160,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 54 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 53 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];

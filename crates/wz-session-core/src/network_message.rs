@@ -1957,12 +1957,9 @@ pub(crate) struct RequestExts<'f> {
     pub(crate) value: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
     /// The entries of the chain of the Put or the Del the Request carries, kept by the Push's own
     /// keeper as a Push's body's are (`PushExts::keep_body_entry`): what the Push of that body,
-    /// handed to the subscribers, reads (`request_publication`).
-    #[cfg(all(
-        feature = "request-put-del",
-        feature = "codec-push",
-        feature = "rx-push"
-    ))]
+    /// handed to the subscribers, reads (`request_publication`). Kept where that Push is read
+    /// (`Publication::Request`), so no build keeps entries nothing reads.
+    #[cfg(wz_request_publication)]
     pub(crate) publication: PushExts<'f>,
 }
 
@@ -2016,12 +2013,49 @@ impl<'f> RequestExts<'f> {
             source_info: last_by_eid_in(body(), body_eid::SOURCE_INFO),
             #[cfg(feature = "request-query")]
             value: last_by_eid_in(body(), body_eid::QUERY_VALUE),
-            #[cfg(all(
-                feature = "request-put-del",
-                feature = "codec-push",
-                feature = "rx-push"
-            ))]
-            publication: request_publication::walked_publication(view),
+            #[cfg(wz_request_publication)]
+            publication: Self::walked_publication(view),
+        }
+    }
+
+    /// The entries of the chain of the Put or the Del `view` carries that a Push's delivery reads,
+    /// found by walks of the chain, the shared-memory marker of a Put not among them: what the
+    /// reader keeps of the publication (`Self::publication`).
+    #[cfg(wz_request_publication)]
+    fn walked_publication(view: &wz_codecs::request::RequestView<'f>) -> PushExts<'f> {
+        use crate::ext_header::body_eid;
+        use crate::ext_view::{last_of_each_in, walked, walked_from};
+        use wz_codecs::request::RequestViewVariant;
+        // A function of its own, as the trait's method handed to `Option::map` by path is asked
+        // for every borrow of the list at once.
+        fn entries_of<'f>(
+            rest: &sce_forge_runtime::codec::Without<
+                sce_forge_runtime::codec::ListView<'f, wz_codecs::ext_entry::ExtEntryWalk, 0>,
+            >,
+        ) -> impl Iterator<Item = wz_codecs::ext_entry::ExtEntryView<'f>> {
+            sce_forge_runtime::codec::Entries::entries(rest)
+        }
+        let [attachment, source_info] = match &view.body {
+            RequestViewVariant::CodecZenohMsgPut(put) => last_of_each_in(
+                walked_from(crate::put_payload::view_chain(put).map(|(rest, _)| entries_of(rest))),
+                [body_eid::PUT_ATTACHMENT, body_eid::SOURCE_INFO],
+            ),
+            RequestViewVariant::CodecZenohMsgDel(del) => last_of_each_in(
+                walked(del.extensions.as_option()),
+                [body_eid::DEL_ATTACHMENT, body_eid::SOURCE_INFO],
+            ),
+            _ => [None, None],
+        };
+        #[cfg(not(feature = "pubsub-attachment"))]
+        let _ = attachment;
+        #[cfg(not(feature = "pubsub-source-info"))]
+        let _ = source_info;
+        PushExts {
+            #[cfg(feature = "pubsub-attachment")]
+            attachment,
+            #[cfg(feature = "pubsub-source-info")]
+            source_info,
+            ..PushExts::default()
         }
     }
 }

@@ -9,8 +9,8 @@ it lands.
 
 The links of a session are named as the doors of `switch-doors` name them already
 (`crates/wz-capi-pico/src/link_sets.rs`, `zext/links.h` section "The links an entity may use"): a
-`zext_link_set_t` of 64 slots, the dialled link slot 0, the port in row `n` of the listen list
-slot `n + 1`, the group in row `k` of the list of groups slot `32 + k`
+`zext_link_set_t` of 64 slots, numbered by the row each link came from (`ZEXT_LINK_SLOT_DIAL(r)`,
+`ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)`)
 (`docs/design/entity-link-sets.md` section 3). Nothing here adds a second way to name a link:
 every door below takes or answers that value. The 64 slots are fixed (the type is in the frozen
 baseline of revision 7): a set of more links is a new type with doors of its own, as a stream's
@@ -23,7 +23,7 @@ header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 |---|---|---|
 | 1. A key expression declared on some links | `zext_declare_keyexpr`, `zext_keyexpr_get_link_set` | `keyexpr-on-links` |
 | 2a. An entity's set read back | `zext_{publisher,subscriber,queryable,querier,liveliness_token}_link_set` | `link-set-reads` |
-| 2b. A set given by a table of the config | `zext_config_set_entity_links` | `entity-link-table` |
+| 2b. A set an entity's row of the closed key set names | `zext_config_set_link_sets`, `zext_key_set_entity_t::link_set` | `entity-link-table` |
 | 3. Whether a key is routed, per link | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | `matching-links` |
 | 4. Local declarations against a closed key set | every engine's declaration asks the session's key gate; `zext_config_set_key_set` | policy `key-set`, `key-set-closed` |
 | 5. A token's state | `zext_liveliness_token_get_state` | `token-state` |
@@ -155,48 +155,55 @@ set its entry keeps (`TokenEntry::links` and the subscriber's and queryable's en
 answer `Z_ERR_SESSION_CLOSED` for a closed session before they read a record, so an engine that
 keeps its records past the close answers as one that does not.
 
-### 2b. Given by a table of the config
+### 2b. Named by the entity's row of the closed key set
 
-**The gap.** A deployment that fixes at design time which links carry each key wants a program
+**The gap.** A deployment that fixes at design time which links carry each entity wants a program
 written against the upstream calls to split its traffic with no code change
 (`docs/design/entity-link-sets.md` 4.4, "Configuration document").
 
 ```c
-typedef struct zext_entity_links_row_t {   /* fixed: the program allocates an array of them */
-  const char *keyexpr;    /* a canonical key expression, NUL-terminated */
-  zext_link_set_t links;  /* at least one slot */
-} zext_entity_links_row_t;
+z_result_t zext_config_set_link_sets(z_loaned_config_t *config,
+                                     const zext_link_set_t *sets, size_t count);
 
-z_result_t zext_config_set_entity_links(z_loaned_config_t *config,
-                                      const zext_entity_links_row_t *rows, size_t count);
+typedef struct zext_key_set_entity_t {
+  zext_entity_kind_t kind;
+  uint8_t link_set;   /* the number of the entity's set, from 1; 0 for none */
+  uint16_t key;
+} zext_key_set_entity_t;
 ```
 
-- An entity declared on a session opened from the config by a call that states no set (the
-  upstream twin, or a declaring door whose options state none) takes the set of the FIRST row whose key
-  expression includes the entity's key; no such row leaves it with no set. Entities only: a
-  publisher, a subscriber, a queryable, a querier, a token and a liveliness subscriber. A session
-  put and get, and a key expression declaration, state their own sets: they are no declaration
-  made once, and a search of the table on every write would put a cost on the path a publisher
-  does not pay.
-- **The rows stay the program's.** The config keeps the pointer and the count, and the session
-  keeps them from its open: the rows lie, unchanged, in the program's memory for as long as a
-  session opened from the config stands (a `static const` array). No copy, no heap and no limit to
-  size, which is what the first release (no `std`, no heap) needs; a table the program changes
-  under a session is the program's fault, as a buffer it lends a channel is.
-- A count of 0 takes the table back; a second call replaces the first. Each row is judged at the
-  call: `Z_ERR_NULL` for a NULL config, a NULL array with rows or a NULL key; `Z_EINVAL` for a
-  key that is not a canonical key expression and a set of no slot; a refused call leaves the
-  config as it was. `z_open` refuses with `_Z_ERR_CONFIG_INVALID_VALUE` a config with rows whose
-  session resolves `entity-link-restriction` off, before anything is dialled, as it refuses a
-  `shared` key-wire form with no dictionary.
-- The configuration document's form of the same rows (`zext/entity-links`) is read by
-  `zext_config_apply_document` (`config-document`, which needs a heap): a list of `{ key, links }`,
-  `links` the slots as whole numbers, each row judged as this door judges it, and a slot past 63
-  or named twice refused. The config owns the rows it reads; rows the door lends replace them, as
-  a door's statement replaces the document's, and `z_open` refuses the document's rows under the
-  policy off as it refuses lent ones. A build without `entity-link-table` refuses the member by
-  name.
-  This door is the form every build has.
+- **The set is the entity's, not its key's.** The config numbers its sets from 1 (set `n` is
+  `sets[n - 1]`, at most 255), and each entity row of the closed key set (item 4) names its set
+  by that number. An entity declared on a session opened from the config by a call that states
+  no set (the upstream twin, or a declaring door whose options state none) takes the set its own
+  row names, the row of its kind on exactly its key, found as the key gate finds the entity a
+  declaration is of: no search by key expression. A publisher on `a/b/*` and a publisher on
+  `a/b/x` are two rows and keep sets of their own, which a table chosen by the first row whose
+  key includes the entity's could not tell apart. A row that names none, and an entity the key
+  set does not declare, leave it with no set, every link, as zenoh-pico declares it. Entities
+  only: a publisher, a subscriber, a queryable, a querier and a token; a liveliness subscriber,
+  which no row of a key set declares, a session put and get, and a key expression declaration
+  state their own sets. The parts of an advanced publisher take its own row's set.
+- **The sets stay the program's.** The config keeps the pointer and the count, and the session
+  keeps them from its open: the sets lie, unchanged, in the program's memory for as long as a
+  session opened from the config stands (a `static const` array), as the key set's arrays do.
+  No copy and no heap, which is what the first release (no `std`, no heap) needs.
+- A count of 0 takes the table back; a second call replaces the first. Each set is judged at the
+  call: `Z_ERR_NULL` for a NULL config or a NULL array with sets; `Z_EINVAL` for a set of no
+  slot and for more than 255 sets; a refused call leaves the config as it was. `z_open` refuses
+  with `_Z_ERR_CONFIG_INVALID_VALUE`, before anything is dialled, a config that states sets or
+  an entity naming one whose session resolves `entity-link-restriction` off, an entity naming a
+  set past the table, and sets with no closed key set. `zext_config_set_key_set` of a build
+  without `entity-link-table` refuses a row that names a set with `ZEXT_ERR_UNSUPPORTED`.
+- The configuration document's form of the same sets (`zext/link-sets`) is read by
+  `zext_config_apply_document` (`config-document`, which needs a heap): a list of `{ links }`
+  numbered in its order, `links` the slots as whole numbers, each set judged as this door judges
+  it, and a slot past 63 or named twice refused. The config owns the sets it reads; sets the door
+  lends replace them, as a door's statement replaces the document's, and `z_open` judges the
+  document's sets as it judges lent ones. A build without `entity-link-table` refuses the member
+  by name.
+  This door is the form every build has; a build composed from a fixed program names the same
+  numbers in the same rows.
 
 **Both engines.** The table is read by the C ABI, before the declaration reaches an engine: the
 engine is handed a set as if the door had stated it (`DeclareRequest::links`), so neither engine
