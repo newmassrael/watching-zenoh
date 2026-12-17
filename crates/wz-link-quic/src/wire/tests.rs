@@ -29,6 +29,7 @@ struct Udp(UdpSocket);
 
 impl DatagramSocket for Udp {
     type Error = ();
+    type Carried = wz_runtime_coop::erased_socket::Present;
     type Net = ();
     type Waits = NoWaits;
 
@@ -153,6 +154,7 @@ struct Lossy {
 
 impl DatagramSocket for Lossy {
     type Error = ();
+    type Carried = wz_runtime_coop::erased_socket::Present;
     type Net = Arc<Tally>;
     type Waits = NoWaits;
 

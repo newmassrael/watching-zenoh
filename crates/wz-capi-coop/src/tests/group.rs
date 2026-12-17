@@ -2494,6 +2494,67 @@ fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
     SessionDrive::close(&*member);
 }
 
+/// A close tells the group no retraction of what the member declared, only its Close: neither
+/// upstream undeclares at a close. zenoh's drops its entities' state and sends its close
+/// (`zenoh/src/api/session.rs` @ `primitives.send_close();`), and zenoh-pico's flushes its own
+/// tables (`vendor/zenoh-pico/src/session/utils.c` @ `_z_flush_subscriptions(zn);`); the group's
+/// members drop what the departed member declared at its Close, or at its lease's end where the
+/// Close is lost. No read task runs, so each datagram is written on this thread before the call
+/// returns. CONTROL: the announcement and the Close left. Turned red by a close that retracts
+/// each entity on the group.
+#[test]
+fn a_close_tells_the_group_no_retraction_of_what_it_declared() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let sent = || -> Vec<Vec<u8>> {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, _)| *from == 1)
+            .map(|(_, datagram)| datagram.clone())
+            .collect()
+    };
+    let names_key = |datagram: &Vec<u8>| {
+        datagram
+            .windows(b"demo/group/kept".len())
+            .any(|at| at == b"demo/group/kept")
+    };
+    let is_close = |datagram: &Vec<u8>| {
+        datagram
+            .first()
+            .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+    };
+    let before = sent().len();
+    member
+        .declare_entity_on_wire(
+            "demo/group/kept",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("a session with ids left declares");
+    let announced = sent().len();
+    assert_eq!(announced - before, 1, "CONTROL: the announcement left");
+    SessionDrive::close(&*member);
+    let after: Vec<Vec<u8>> = sent().split_off(announced);
+    assert_eq!(
+        after.iter().filter(|datagram| is_close(datagram)).count(),
+        1,
+        "CONTROL: the Close left"
+    );
+    assert!(
+        !after.iter().any(names_key),
+        "no retraction of the subscriber left at the close"
+    );
+}
+
 /// A group told zenoh's declarations (`GroupDeclarations::Subscribers`) is told no retraction,
 /// as zenoh retracts nothing on a group: its announcement is a subscriber the group keeps. No read
 /// task runs, so each datagram is written on this thread before the call returns. The CONTROL is

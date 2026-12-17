@@ -498,6 +498,13 @@ pub const MAX_PENDING_LIVELINESS_GETS: usize = generated::MAX_PENDING_LIVELINESS
 /// local declare.
 pub const MAX_INBOUND_SUB_INTERESTS: usize = generated::MAX_INBOUND_SUB_INTERESTS;
 
+/// Maximum number of a peer's Interests in key expressions one link keeps under the
+/// `south-on-interest` value of `key-declaration-demand`
+/// ([`crate::shared_key_ids::LinkKeys`]): one per publisher, querier and liveliness subscriber
+/// of the peer, which a zenoh session asks key expressions with. One past them is not kept, and
+/// the keys it would have let the link be told go whole.
+pub const MAX_INBOUND_KEY_INTERESTS: usize = generated::MAX_INBOUND_KEY_INTERESTS;
+
 /// Maximum number of keyexpr aliases ONE peer may have declared to this session
 /// at a time (`DeclKexpr.id -> keyexpr`, the deploy `limits` key
 /// `peer_keyexpr_aliases`). Bounds [`crate::id_map::PeerAliases`] on the fixed

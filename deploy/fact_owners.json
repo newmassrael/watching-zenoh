@@ -338,6 +338,7 @@
       "what": "what the network stack holds for the links an effect opens: sockets, accepts, resolved addresses, joined groups, interfaces, secure channels",
       "modules": [
         "wz-runtime-coop::udp_link",
+        "wz-runtime-coop::stream_link::paced",
         "wz-runtime-coop::ws_link",
         "wz-runtime-coop::dial",
         "wz-runtime-coop::group_transport",

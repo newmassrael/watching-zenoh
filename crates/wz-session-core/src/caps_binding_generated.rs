@@ -634,6 +634,18 @@ pub const MAX_INBOUND_SUB_INTERESTS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::MAX_INBOUND_KEY_INTERESTS`] is bound.
+pub const MAX_INBOUND_KEY_INTERESTS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Quota,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::Visible,
+};
+
 /// Where [`super::MAX_PEER_KEYEXPR_ALIASES`] is bound.
 pub const MAX_PEER_KEYEXPR_ALIASES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

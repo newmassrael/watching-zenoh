@@ -2410,6 +2410,75 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         );
     }
 
+    /// A peer's Interest of face `face`, lent where its frame lies, read for the key expressions
+    /// its link is told (`key-declaration-demand`): one that asks for key expressions, later or
+    /// now and later, handed to `note` with its key resolved through the peer's names and the
+    /// session's own, and its end as one, as zenoh's face keeps them
+    /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `if options.keyexprs() && mode != &InterestMode::Current {`). One that asks for them now
+    /// alone keeps nothing, nor one whose key names a declaration the peer never made or is past
+    /// the session's longest key: the keys it would let the link be told go whole. A face the
+    /// face table no longer holds reads nothing.
+    #[cfg(feature = "keyexpr-declare-on-interest")]
+    pub(super) fn note_key_interest(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        note: &mut dyn FnMut(wz_session_core::shared_key_ids::KeyInterest<'_>),
+    ) {
+        use wz_session_core::shared_key_ids::KeyInterest;
+        let Some(interest) = record.interest() else {
+            return;
+        };
+        let Ok(id) = wz_session_core::wire_id::InterestId::try_from(interest.interest_id) else {
+            return;
+        };
+        let Some(body) = wz_session_core::interest_build::interest_body(&interest.header_c_or_f)
+        else {
+            note(KeyInterest::Ends(id));
+            return;
+        };
+        if !body.ke() || !interest.f() {
+            return;
+        }
+        let SessionState {
+            faces,
+            app,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            ..
+        } = &mut *self.state;
+        let Some(set) = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            faces,
+            face,
+        ) else {
+            return;
+        };
+        let mut composed = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+        let key = match body.keyexpr.as_option() {
+            None => None,
+            Some(named) => {
+                let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
+                let spaces = set
+                    .peer
+                    .subscribers()
+                    .mapping_spaces_over(own)
+                    .from_sender(record.sender());
+                match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
+                    &named.body,
+                    spaces,
+                    &mut composed,
+                ) {
+                    Ok(Some(key)) => Some(key),
+                    Ok(None) | Err(_) => return,
+                }
+            }
+        };
+        note(KeyInterest::Asks { id, key });
+    }
+
     /// Ask the session's own queryables `query`, a get of the session's own aimed at `target`:
     /// each that matches begins a call and holds the get's Final (`QueryPlane::arrive_own`), so none
     /// writes a reply into `replies`. How many matched.

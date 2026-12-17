@@ -63,7 +63,8 @@ use crate::result::Z_EINVAL;
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
-    ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK,
+    ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 #[cfg(not(feature = "multi-thread"))]
 use crate::result::{
@@ -7228,8 +7229,14 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
             if !engine.has_transport() {
                 return Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }
-            engine.batch_all(step);
-            Z_OK
+            // A client's link that did not write what the step handed it is a send that failed,
+            // as zenoh-pico's client answers a write its blocking socket did not take
+            // (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`).
+            if engine.batch_step(step).written {
+                Z_OK
+            } else {
+                Z_ERR_TRANSPORT_TX_FAILED
+            }
         }
         None => Z_ERR_SESSION_CLOSED,
     })
