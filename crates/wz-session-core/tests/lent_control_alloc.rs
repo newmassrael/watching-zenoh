@@ -31,7 +31,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use sce_forge_runtime::codec::SliceSink;
+use sce_forge_runtime::codec::{FrameText, SliceSink};
 use wz_session_core::declare_build as owned;
 use wz_session_core::interest_build::{self as owned_interest, InterestKinds};
 use wz_session_core::lent_control as lent;
@@ -168,6 +168,8 @@ macro_rules! pair {
 fn every_control_writer_costs_the_heap_nothing_and_its_builder_costs_it_something() {
     let mut wrong: Vec<String> = Vec::new();
     let key = "demo/control/key";
+    // An interest's parts lend the key where it is held.
+    let key_text = FrameText::new(key);
     let info = QueryableInfo::local(true);
 
     pair!(
@@ -359,7 +361,7 @@ fn every_control_writer_costs_the_heap_nothing_and_its_builder_costs_it_somethin
             true,
             false,
             0,
-            Some(key)
+            Some(&key_text)
         )
         .unwrap(),
         owned_interest::build_interest_subscribers(11, true, true, 0, Some(key)).unwrap()
@@ -375,7 +377,7 @@ fn every_control_writer_costs_the_heap_nothing_and_its_builder_costs_it_somethin
                 false,
                 true,
                 0,
-                Some(key)
+                Some(&key_text)
             )
             .unwrap()
         ),

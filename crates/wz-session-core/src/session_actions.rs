@@ -17203,6 +17203,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     );
                 }
                 let form = self.interest_form();
+                // The interest's parts lend the suffix where it is held here.
+                let suffix = keyexpr_suffix.map(sce_forge_runtime::codec::FrameText::new);
                 let mut interest = crate::lent_control::interest_or_final(
                     interest_id,
                     ask.wire_kinds(form.keyexprs),
@@ -17210,7 +17212,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ask.future,
                     ask.aggregate,
                     keyexpr_mapping_id,
-                    keyexpr_suffix,
+                    suffix.as_ref(),
                 )?;
                 let mut qos = crate::sample::QosLevel::DEFAULT;
                 if ask.carries_qos(form.qos) {
