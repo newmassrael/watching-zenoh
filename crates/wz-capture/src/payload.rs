@@ -2094,6 +2094,15 @@ impl PayloadFold {
             .map(crate::e2e_plane::E2eJudging::transfers)
     }
 
+    /// Have the judge ask `ids` the number of the row each transfer it met since
+    /// the last call began on.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn number_transfers(&mut self, ids: &dyn crate::fields_json::RowCoordinates) {
+        if let Some(judge) = self.e2e.as_mut() {
+            judge.number_rows(ids);
+        }
+    }
+
     /// Let the judge forget the judgements of the rows no list holds any more.
     #[cfg(feature = "dissect")]
     pub(crate) fn forget_judged_not_held(&mut self, dissection: &crate::Dissection) {

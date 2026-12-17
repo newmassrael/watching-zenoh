@@ -190,6 +190,9 @@ mod transfer_ledger_tests;
 pub mod transfer_part;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod transfer_row_tests;
+// Where a row says its transfer began, whole, in windows and after a trim.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod transfer_begun_tests;
 #[cfg(test)]
 mod transfer_rule_tests;
 // What a capture says of the transfers two endpoints of one protocol made on a link.
