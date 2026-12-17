@@ -7289,6 +7289,38 @@
       "carry_forward_bullets": [
         "clippy of wz-capi-pico after item 2616."
       ]
+    },
+    "Round 6161": {
+      "decision_summary": "Repay the nightly Miri red: the Query qos test is compiled only where Query bodies build.",
+      "changes_bullets": [
+        "declare_ext_qos.rs overwrite_tests: the build_request_query import and its test carry cfg(feature = \"request-query\"), the cfg 2e1587ec44 put on that function."
+      ],
+      "verification_bullets": [
+        "with item 2635 beside it, the arena-cells form clippy rc0 and overwrite_tests 2 passed.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
+    },
+    "Round 6162": {
+      "decision_summary": "Repay the red no-default build of wz-capi-coop: the link-lost answer names FanoutError in every form, so its import is in every form.",
+      "changes_bullets": [
+        "engine.rs imports wz_capi_port::FanoutError with no cfg; the batch step that answers LinkLost compiles in every form."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop check --no-default-features rc0 (E0425 before), default rc0; static gates rc0.",
+        "Kind: defect fix, image 0 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none."
+      ]
     }
   },
   "inventory_entries": {
