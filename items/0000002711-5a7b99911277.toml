@@ -6,3 +6,9 @@ commit = "37473d99119c94db765ff7f96a8869aa0514e0a7"
 base = "a19b7941352c8ef801df50e64016e06202bfcf83"
 machine = "mf977c53d872e"
 at = 1797534263
+
+[return]
+reason = "conflict"
+detail = "crates/wz-runtime-coop/src/session_drive.rs crates/wz-runtime-posix/src/net.rs"
+report = "m4ebcafa55b94:0000002711-5a7b99911277/attempt-2.log"
+at = 1797542455
