@@ -71,11 +71,11 @@ about = "gets, queries, queryables and their replies"
 id = "executor"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["start_ticker", "stop_ticker", "run_due_tickers", "wz_session_core::periodic_jobs::", "jobs_due_at"]
-pico = ["_z_executor", "background_executor", "_z_runtime", "_z_fut_", "sleeping_fut"]
-wz_owners = ["^wz_session_core::periodic_jobs\\b", "::(?:start|stop)_ticker$"]
+wz = ["start_ticker", "stop_ticker", "run_due_tickers", "wz_session_core::periodic_jobs::", "jobs_due_at", "wz_session_core::due_word::", "wz_session_core::session_timers::", "::(?:walk_dues|left_dues|quiet_dues|timers_due_us|settle_timers)\\b", "RowsTimers", "SessionDue"]
+pico = ["_z_executor", "background_executor", "_z_runtime", "_z_fut_", "sleeping_fut", "_zp_start_transport_tasks"]
+wz_owners = ["^wz_session_core::periodic_jobs\\b", "::(?:start|stop)_ticker$", "^wz_session_core::(?:due_word|session_timers)\\b"]
 pico_owners = ["runtime/(?:executor|background_executor|runtime)\\.[ch]$"]
-about = "the executor of timed work, read by its sources wherever they were inlined: wz's periodic jobs, zenoh-pico's executor and its thread, which run its read, lease and keep-alive futures too (wz's counterpart, the links' dues, is read in lease and read-turn)"
+about = "the executor of timed work, read by its sources wherever they were inlined: wz's periodic jobs and the links' dues (their words, the rows' bound and its walk), zenoh-pico's executor, its thread and the start of its transport futures; the lease's and the keep-alive's own work is lease's on both sides"
 
 [[family]]
 id = "tasks"
@@ -138,7 +138,7 @@ id = "peers"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
 wz = ["place_link_session", "listen_row", "end_links", "dial_besides", "take_dial_answer", "::answer_on\\b", "read_node", "link_to_node", "ports_again", "LinkSupervisor", "faces_added", "face_table", "FaceTable", "FaceRow", "peer_pools", "make_row", "engine_of", "remove_face", "judge_second_link", "close_held", "drop_link", "lend_wire", "OnWire", "SiteWire", "FaceSite", "init_in", "listen_again", "has_router_peer", "place_session_with_router", "walk_ended", "take_held", "next_face_on", "EngineRows", "LinkPlan", "walk_turn", "walk_column", "::walk\\b", "end_pass", "::lose_link\\b", "LinkRooms", "faces::ActOn", "faces::TurnOn", "faces::LendInto", "RejoinBuf", "link_cells::", "PlacedLink", "ports::Ports", "SiteFacts", "TablePlace>::clear\\b", "faces::Dial", "faces::wake_reader", "owe_placing"]
-pico = ["_z_transport_peer", "accept_task", "_z_open_connect_locator", "_z_new_peer", "_z_add_peers", "_zp_add_peers", "_z_pending_peers", "_z_open_bind_listener", "reopen", "has_router_peer", "_zp_start_transport_tasks"]
+pico = ["_z_transport_peer", "accept_task", "_z_open_connect_locator", "_z_new_peer", "_z_add_peers", "_zp_add_peers", "_z_pending_peers", "_z_open_bind_listener", "reopen", "has_router_peer"]
 about = "the faces of a session: accept, the second link to a node, the face table and its rows"
 
 [[family]]

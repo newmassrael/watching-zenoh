@@ -66,7 +66,8 @@ of work inside one area of one case, read from the explain report the size ledge
   of it), which a step on a branch names, the
   bodies it deletes (`deletes`), the steps it follows (`after`) and, on a withdrawn step only,
   why it was withdrawn (`reason`).
-- `[[accept]]`: a losing cell no step is to take back, with the reason (an owner's ruling).
+- `[[accept]]`: a losing family of a case no step is to take back, with the reason (an owner's
+  ruling).
 - `[[document]]`: every document under `docs/size/`, with what it is and what it replaces.
 - `[[reading]]` and `[[row]]`: a case's file under the readings, written by `--refresh`; below the
   mark in the composed text.
@@ -106,8 +107,9 @@ it.
 
 ## The checks
 
-(a) every losing row (wz above zenoh-pico) is reached by a step still to land (branch or
-not-started) or accepted with a reason; (b) every design, section, commit and branch a step names
+(a) every losing family of a case (wz above zenoh-pico in the sum of its rows, every area it is
+read in: the unit compared is the work, and an area is only where its code lies, so a row is a
+view) is reached by a step still to land (branch or not-started) or accepted with a reason; (b) every design, section, commit and branch a step names
 exists, every landed row's change is in the checked tree's history, the landed rows are as the
 filing writes them, a pending record names a step not landed and a change the tree holds and main
 does not, the commit a record or a row names is main's and carries its change, a step on a branch
@@ -201,7 +203,7 @@ KEYS = {
              "cases": list, "owner": str, "section": str, "branch": str,
              "estimate": list, "measured": list, "deletes": list, "after": list,
              "into": list, "reason": str, "change": str},
-    "accept": {"case": str, "area": str, "family": str, "reason": str},
+    "accept": {"case": str, "family": str, "reason": str},
     "document": {"path": str, "about": str, "replaces": list},
     "reading": {"case": str, "commit": str, "date": str, "pin": str},
     "row": {"case": str, "area": str, "family": str, "wz": int, "pico": int},
@@ -209,7 +211,7 @@ KEYS = {
 REQUIRED = {
     "family": ("id", "kind", "areas", "wz", "pico", "about"),
     "step": ("id", "title", "design", "families", "cases", "owner"),
-    "accept": ("case", "area", "family", "reason"),
+    "accept": ("case", "family", "reason"),
     "document": ("path", "about"),
     "reading": ("case", "commit", "date", "pin"),
     "row": ("case", "area", "family", "wz", "pico"),
@@ -729,6 +731,16 @@ def refresh(text: str, reports: dict[str, dict], commit: str) -> str:
     return head.rstrip("\n") + "\n\n" + render_records(readings, rows)
 
 
+def family_sums(rows: list[dict]) -> dict[tuple[str, str], list[int]]:
+    """Each case's families, the bytes of their rows summed over the areas: the unit judged."""
+    sums: dict[tuple[str, str], list[int]] = {}
+    for row in rows:
+        cell = sums.setdefault((row["case"], row["family"]), [0, 0])
+        cell[0] += row["wz"]
+        cell[1] += row["pico"]
+    return sums
+
+
 def reach(step: dict, case: str, family: str) -> bool:
     return family in step["families"] and ("*" in step["cases"] or case in step["cases"])
 
@@ -999,20 +1011,20 @@ def check(text: str, root: pathlib.Path, git: Git,
                                                  and match.group(1) not in step["cases"]):
                 found.append(f"{label}: measured on `{match.group(1)}`, a case it does not name")
 
+    sums = family_sums(register.all("row"))
     for accept in register.all("accept"):
-        if (accept["case"], accept["area"], accept["family"]) not in seen:
-            found.append(f"accept {accept['case']}/{accept['area']}/{accept['family']}: no such row")
+        if (accept["case"], accept["family"]) not in sums:
+            found.append(f"accept {accept['case']}/{accept['family']}: no row of that family in that case")
         if not accept["reason"].strip():
-            found.append(f"accept {accept['case']}/{accept['area']}/{accept['family']}: no reason")
-    accepted = {(a["case"], a["area"], a["family"]) for a in register.all("accept")}
+            found.append(f"accept {accept['case']}/{accept['family']}: no reason")
+    accepted = {(a["case"], a["family"]) for a in register.all("accept")}
     if status_known:
         live = [s for s in steps if state_of(s, landed) in LIVE]
-        for row in register.all("row"):
-            key = (row["case"], row["area"], row["family"])
-            if row["wz"] > row["pico"] and key not in accepted \
-                    and not any(reach(s, row["case"], row["family"]) for s in live):
-                found.append(f"row {'/'.join(key)} loses ({row['wz']} B against {row['pico']} B) and "
-                             "no step to land reaches it, nor is it accepted")
+        for (case, family), (wz, pico) in sorted(sums.items()):
+            if wz > pico and (case, family) not in accepted \
+                    and not any(reach(s, case, family) for s in live):
+                found.append(f"family {case}/{family} loses ({wz} B against {pico} B over its areas) "
+                             "and no step to land reaches it, nor is it accepted")
         for first_at, first in enumerate(live):
             for second in live[first_at + 1:]:
                 if first["id"] in second.get("after", []) or second["id"] in first.get("after", []):
@@ -1104,7 +1116,7 @@ def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str
     filed = {row["step"]: row for row in landed_rows}
     landed = set(filed)
     kinds = {f["id"]: f["kind"] for f in register.all("family")}
-    accepted = {(a["case"], a["area"], a["family"]): a["reason"] for a in register.all("accept")}
+    accepted = {(a["case"], a["family"]): a["reason"] for a in register.all("accept")}
     out = [
         "# Size work: the register's view",
         "",
@@ -1122,7 +1134,8 @@ def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str
         rows = [r for r in register.all("row") if r["case"] == case]
         out += [f"## {case}", "",
                 f"Read at `{reading['commit']}` on {reading['date']}, zenoh-pico `{reading['pin']}`.", ""]
-        gap = sum(r["wz"] - r["pico"] for r in rows if r["wz"] > r["pico"])
+        sums = {family: cell for (_, family), cell in family_sums(rows).items()}
+        gap = sum(wz - pico for wz, pico in sums.values() if wz > pico)
         wz_total = sum(r["wz"] for r in rows)
         pico_total = sum(r["pico"] for r in rows)
         out += [f"The image: wz {wz_total:,} B against zenoh-pico {pico_total:,} B "
@@ -1132,15 +1145,24 @@ def render_view(register: Register, landed_rows: list[dict] | tuple = ()) -> str
                 and ("*" in s["cases"] or case in s["cases"]) and "estimate" in s]
         low = sum(s["estimate"][0] for s in live)
         high = sum(s["estimate"][1] for s in live)
-        out += [f"Over zenoh-pico in its losing cells: {gap:,} B. The steps still to land that name this "
-                f"case estimate {bytes_range(low, high)} B.", "",
+        out += [f"Over zenoh-pico in its losing families: {gap:,} B. The steps still to land that name "
+                f"this case estimate {bytes_range(low, high)} B.", "",
+                "| family | kind | wz | pico | ratio | over | steps |",
+                "|---|---|---:|---:|---:|---:|---|"]
+
+        def named_of(family: str) -> list[str]:
+            named = [f"{s['id']} ({state_of(s, landed)})" for s in steps if reach(s, case, family)]
+            return named + ["accepted"] if (case, family) in accepted else named
+
+        for family, (wz, pico) in sorted(sums.items(), key=lambda kv: (-(kv[1][0] - kv[1][1]), kv[0])):
+            out.append(f"| {family} | {kinds.get(family, '?')} | {wz:,} | {pico:,} | {ratio(wz, pico)} | "
+                       f"{wz - pico:,} | {', '.join(named_of(family)) or '-'} |")
+        out += ["", "The rows by area, a view of where each family's code lies: the families above are "
+                "judged.", "",
                 "| area | family | kind | wz | pico | ratio | over | steps |",
                 "|---|---|---|---:|---:|---:|---:|---|"]
         for row in sorted(rows, key=lambda r: (-(r["wz"] - r["pico"]), r["area"], r["family"])):
-            key = (case, row["area"], row["family"])
-            named = [f"{s['id']} ({state_of(s, landed)})" for s in steps if reach(s, case, row["family"])]
-            if key in accepted:
-                named.append("accepted")
+            named = named_of(row["family"])
             over = row["wz"] - row["pico"]
             out.append(f"| {row['area']} | {row['family']} | {kinds.get(row['family'], '?')} | "
                        f"{row['wz']:,} | {row['pico']:,} | {ratio(row['wz'], row['pico'])} | "
@@ -1435,11 +1457,27 @@ def selftest() -> int:
         refused("a losing row no step reaches is refused",
                 text.replace('status = "not-started"', 'status = "withdrawn"'), "no step to land")
         accepted = text.replace('# a register of one family\n', '# a register of one family\n\n'
-                                '[[accept]]\ncase = "peer"\narea = "sessions"\nfamily = "declare"\n'
+                                '[[accept]]\ncase = "peer"\nfamily = "declare"\n'
                                 'reason = "the owner ruled it"\n', 1)
         accepted = accepted.replace('status = "not-started"', 'status = "withdrawn"')
         found_now, _ = check(accepted, root, git)
-        expect("an accepted losing row passes", found_now == [], found_now)
+        expect("an accepted losing family passes", found_now == [], found_now)
+        refused("an accept of a family the case has no row of is refused",
+                accepted.replace('family = "declare"\nreason', 'family = "nosuch"\nreason', 1),
+                "no row of that family in that case")
+        # A family judged over its areas: a row that loses where the family wins over all of them is
+        # a view, and asks no step. Red if the rows are judged one by one: codec/rest loses alone.
+        spread = fixture_report(400)
+        spread["areas"]["codec"]["wz"]["symbols"][0]["bytes"] = 100
+        spread["areas"]["sessions"]["pico"]["symbols"][1]["bytes"] = 200
+        spread_text = refresh(FIXTURE_HEAD + "\n" + MARK + "\n", {"peer": spread}, "abc123")
+        found_now, _ = check(spread_text, root, git, {"peer": spread})
+        expect("a family that loses in one area and wins over its areas asks no step",
+               found_now == [], found_now)
+        spread["areas"]["codec"]["wz"]["symbols"][0]["bytes"] = 300
+        spread_text = refresh(FIXTURE_HEAD + "\n" + MARK + "\n", {"peer": spread}, "abc123")
+        refused("a family that loses over its areas asks a step", spread_text, "family peer/rest loses",
+                {"peer": spread})
         # The families' owner patterns are read as their name patterns are, and `rest` names none.
         refused("an owner pattern that does not compile is refused",
                 text.replace('pico = ["_z_declare"]', 'pico = ["_z_declare"]\npico_owners = ["("]'),
