@@ -4565,7 +4565,8 @@ mod tests {
             let ride = PlaceRide { in_window, ..ALONE };
             for bytes in [&b"abcd"[..], &b"efgh"[..], &b"ijkl"[..]] {
                 let body = body(bytes);
-                let deadline = PushDeadline::new(false, &waits(0));
+                let conf = waits(0);
+                let deadline = DeadlineAsk::new(false, &conf);
                 assert_eq!(
                     place.push_riding(
                         &socket,
