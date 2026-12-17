@@ -260,6 +260,26 @@ wz = []
 pico = []
 about = "what no family names"
 
+# ---- accepted cells: a losing cell no step is to take back, and why ----
+
+[[accept]]
+case = "pico-api-coop-nostd"
+area = "heap"
+family = "heap"
+reason = "per-session memory bound (ruled 2026-12-17): one allocation body in place of the three stores saves at most 262 B (api) and costs 168 to 197 B (client, peer), and keeping the bound under it asks a header word a block and fragmentation room of about five times the bounds (docs/size/steps/per-session-bound.md)"
+
+[[accept]]
+case = "pico-client-coop-nostd"
+area = "heap"
+family = "heap"
+reason = "per-session memory bound (ruled 2026-12-17): one allocation body in place of the three stores saves at most 262 B (api) and costs 168 to 197 B (client, peer), and keeping the bound under it asks a header word a block and fragmentation room of about five times the bounds (docs/size/steps/per-session-bound.md)"
+
+[[accept]]
+case = "pico-peer-coop"
+area = "heap"
+family = "heap"
+reason = "per-session memory bound (ruled 2026-12-17): one allocation body in place of the three stores saves at most 262 B (api) and costs 168 to 197 B (client, peer), and keeping the bound under it asks a header word a block and fragmentation room of about five times the bounds (docs/size/steps/per-session-bound.md)"
+
 # ---- documents: every file under docs/size ----
 
 [[document]]
@@ -385,6 +405,10 @@ about = "the link-set and link-slot area: its bodies against zenoh-pico's, none 
 [[document]]
 path = "docs/size/steps/mcu-heap-over-pico.md"
 about = "MCU heap over zenoh-pico: what each arm holds, and the structure for each term"
+
+[[document]]
+path = "docs/size/steps/per-session-bound.md"
+about = "the heap cell under a per-session bound: one allocation body against the three stores, accepted"
 
 [[document]]
 path = "docs/size/steps/one-give-of-objects.md"

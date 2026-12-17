@@ -6433,6 +6433,317 @@
       "carry_forward_bullets": [
         "WW-P1 to WW-P3."
       ]
+    },
+    "Round 6111": {
+      "decision_summary": "A size explanation and its frames name the source they measured: the commit, its tree and whether tracked files differed.",
+      "changes_bullets": [
+        "size_ledger_gate.measured_source() returns HEAD commit, tree and changed (submodules included), each None where git does not answer.",
+        "explain-<case>.json gains a measured key (EXPLAIN_SCHEMA stays 6); frames-<case>.json.gz carries it (FRAMES_SCHEMA 3; older records read as FramesUnread and are rewritten).",
+        "The DLL explain is left as it is."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --selftest 254/254 (new arms: round trip, refusal of a record without the key or of a wrong type, HEAD and tree, None outside git); static gates 0.",
+        "Kind: defect fix (measurement provenance)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "size_ledger_gate --check exit 1 on a lane machine is read on the landing lane."
+      ]
+    },
+    "Round 6112": {
+      "decision_summary": "Replacement DTLS engine step 2: a DTLS dial wakes only on its socket's input, its own timer or its deadline, not every millisecond.",
+      "changes_bullets": [
+        "session-core LinkInput::DialAwaiting and DialStage::Awaiting (link-dtls): looked at only at the deadline.",
+        "runtime-coop PendingDial::input_wait and step_due_ms; idle_wait waits on the dial input bounded by its timer; dials_answered returns the faces whose dial answered.",
+        "tls-mbedtls DtlsSocket::step_due_ms is the Mbed TLS timer or the deadline, None once the handshake ends.",
+        "Deleted old bodies: the 1 ms look at a DTLS dial."
+      ],
+      "verification_bullets": [
+        "Measured against merge-base: nostd 0, pdef 0, api 0, ship 0.",
+        "session-core 1/1, runtime-coop 6/6, tls-mbedtls datagram 10/10, capi-coop host_dtls and dtls_keys 6/6, capi-pico dtls_coop_roundtrip 3/3; clippy four crates rc0.",
+        "Kind: required feature, step 2 of 6."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3: close_notify on close and cookies on the engine clock."
+      ]
+    },
+    "Round 6113": {
+      "decision_summary": "A send ring never loses a record silently: a record past the ring is answered broken and the link closes as on a write failure, and a commit past its reservation is refused whole.",
+      "changes_bullets": [
+        "TxRing::part's range check becomes holds(); take_record_part and take_records_part answer Err(RingBroken) without a write and let the record go; TxRegion writes pass it on.",
+        "stream_link::write_owed fails with SocketFault::RING_BROKEN, so the link fails and discards, reported as a write failure; discard walks past the broken record.",
+        "publish_marked refuses a commit longer than its reservation and lets the reservation go; RingBatch::offer answers Failed."
+      ],
+      "verification_bullets": [
+        "session-core tx_ring::, link::records::, send_place::tests:: 45 passed; ring form 24 passed; check runtime-coop forms rc0; clippy session-core and runtime-coop rc0; static gates 0.",
+        "Kind: defect fix (silent loss; pico closes the link on a send failure)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6114": {
+      "decision_summary": "Replacement WW-P step 1: a lent place goes back through one body.",
+      "changes_bullets": [
+        "capi-pico object_slot: give_back_lent(place, lender_at, open) is the one body; an unfilled Slot drop passes None, the owner's retire_lent and the last hold or keep pass the count; the Lender is read inside it.",
+        "Deleted old bodies: give_back_lent_place, give_back_place, Lender::give_back, lent_count, the three-argument give_back_lent."
+      ],
+      "verification_bullets": [
+        "capi-pico lent-path tests 7 passed before and after the merge; check default rc0; clippy object_slot clean; static gates and merge_keeps_parents rc0.",
+        "Kind: structural replacement WW-P, step 1 of 3."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WW-P2 and WW-P3."
+      ]
+    },
+    "Round 6115": {
+      "decision_summary": "Record what replacement DW step 1 (DW-A) measured.",
+      "changes_bullets": [
+        "register/DW-A.toml: change and measured (client +80, api +88); pending/DW-A.toml names the commit; the note's status line gives pdef -1,064 and ship +96."
+      ],
+      "verification_bullets": [
+        "Static gates and size_register --check rc0.",
+        "Kind: structural replacement DW, measurement record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6116": {
+      "decision_summary": "Replacement DW step 2, sub-step B4: tools and fixtures use the bytes one writer writes, and a router can read a written declaration back.",
+      "changes_bullets": [
+        "session-core WrittenDeclaration::to_vec and read_back (alloc, codec-frame) to DeclareOwned.",
+        "capture, capi-dissect and analyze build declarations as LentDeclaration written_as(Stamped).to_vec().",
+        "Register row router-egress-one-form not-started and its note paragraph."
+      ],
+      "verification_bullets": [
+        "session-core 1, capture 121 and 25, capi-dissect 38, analyze 2 passed; clippy four crates rc0; static gates, 0m and size_register rc0.",
+        "Kind: structural replacement DW, step 2 of 3, sub-step 4 of 5."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "B2, B3, B5, then DW-N."
+      ]
+    },
+    "Round 6117": {
+      "decision_summary": "Repay a main red: the facts_lock tests name the bundle builders through super, and one Bundle type names what every bundle builder returns.",
+      "changes_bullets": [
+        "session-core bundle_tests: the four calls in mod facts_lock go through super::bundle_with_open_initial_sn and super::bundle_with_link_lease.",
+        "type Bundle names the return of bundle() and the three policy bundles (clippy type_complexity)."
+      ],
+      "verification_bullets": [
+        "session-core facts_lock, the declaration watch and handshake_cookie tests 15 passed with accept and init, 12 without; clippy that form and the default rc0.",
+        "Kind: defect fix (test build red on main)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6118": {
+      "decision_summary": "Wire legality lane joins main: each wire difference from the zenoh presets is a defect fixed or a named policy whose default is pico.",
+      "changes_bullets": [
+        "23 commits cherry-picked onto the merge-base with their Change-Ids; peer-lease and its follow-up left out as the same behaviour as main's link-lease; the open_origin test left out (main's open-initial-sn default zero).",
+        "Conflicts resolved: loss-close test on established_as, ring_lend hand_on through route.emit, coop begin rid from begun.asked, .request() in main's new test."
+      ],
+      "verification_bullets": [
+        "session-core 59, 24 and 247 passed in their forms; coop wire_legality, interest_ids, snapshot and liveliness 38 of 40 and tokio keepalive 14 of 15, the reds reproduced on the base; clippy session-core, coop, capi-c, capi-core rc0; static gates rc0.",
+        "Kind: defect fixes and named policies."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The open_origin test re-armed under open-initial-sn = zid-hash."
+      ]
+    },
+    "Round 6119": {
+      "decision_summary": "Replacement WW-P ends at step 1: steps 2 and 3 are withdrawn as read in the linked images.",
+      "changes_bullets": [
+        "one-give-of-objects.md section 7: the boxed end bodies are not linked in any image and the lent branch folds per door in client and peer, so steps 2 and 3 delete nothing; what remains in the three owners is their callers' use.",
+        "WW-P folded into WW-P1; WW-P2 and WW-P3 withdrawn with reasons."
+      ],
+      "verification_bullets": [
+        "size_register --check, static gates and merge_keeps_parents rc0; documents only.",
+        "Kind: structural replacement WW-P, closing record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The heap cell's next structure is read in the session store."
+      ]
+    },
+    "Round 6120": {
+      "decision_summary": "Repay a main red: the tokio keepalive test asserts the send gate a Close shuts, as the session core now does at hand_close.",
+      "changes_bullets": [
+        "runtime-tokio keepalive_stops_when_the_session_leaves_established asserts the gate is shut behind the Close (since 1aac4eb70a) instead of open; worker stop, no wake and Inactive stay asserted."
+      ],
+      "verification_bullets": [
+        "runtime-tokio session_keepalive_tx 15 of 15; clippy wz-runtime-tokio rc0.",
+        "Kind: defect fix (test premise), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6121": {
+      "decision_summary": "Accept the heap cell under a per-session memory bound: one allocator with a per-session word cannot keep the bound without a fragmentation reserve, so the three stores stay.",
+      "changes_bullets": [
+        "docs/size/steps/per-session-bound.md: linked bodies a single allocator would replace (api, client, peer 1,318, 859, 888), their link counts and caller use against pico's allocator bodies 1,056; best case api -262, client and peer grow.",
+        "A shared heap with a per-session word loses the bound to fragmentation; keeping it needs Robson's reserve, about five times the largest block.",
+        "Three accept rows (api, client, peer heap) name the per-session memory bound with these numbers."
+      ],
+      "verification_bullets": [
+        "size_register --check rc0; documents only.",
+        "Kind: structural verdict, accept."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6122": {
+      "decision_summary": "DTLS step 5a and the slot profile design: the target refusal becomes a library check, and both engines are to open a DTLS link through the session machine's one LinkOpening stage and one DtlsPort.",
+      "changes_bullets": [
+        "5a: the Linux and QNX compile_error in wz-tls-mbedtls and wz-capi-pico become a library #error check; feature docs follow.",
+        "docs/design/dtls-slot-profile.md: DatagramSocket::sealed lets the pump raise link.opened when a DTLS socket is connected; the heap engine's own dial stage is then deleted; the slot port lends records from PortMemory.",
+        "Register row dtls-slot, not-started."
+      ],
+      "verification_bullets": [
+        "tls-mbedtls datagram 15 of 15; windows-gnu check of tls-mbedtls dtls rc0; capi-pico link-dtls check rc0; static gates rc0.",
+        "Kind: required feature, step 5 of 6 (5a and design)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "5c-1 to 5c-5, then 5b."
+      ]
+    },
+    "Round 6123": {
+      "decision_summary": "The Open origin test holds each Open to the origin its policy names: zero by default as pico, the zid hash when open-initial-sn is zid-hash as zenoh.",
+      "changes_bullets": [
+        "capi-coop open_origin: under_zero_each_open_announces_zero checks the default resolves to Zero and every OpenSyn and OpenAck announces 0; under_zid_hash opens listener, dialler and router under ZidHash and asserts a non-zero origin, syn unlike ack, client and peer syn alike."
+      ],
+      "verification_bullets": [
+        "capi-coop tests::open_origin 2 of 2; clippy coop rc0; static gates rc0.",
+        "Kind: defect fix (test), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6124": {
+      "decision_summary": "Repay a main red: get builds its QueryParts from PLAIN by assignment, so the same code compiles with or without the ts_stack field.",
+      "changes_bullets": [
+        "capi-pico get.rs starts from QueryParts::PLAIN and assigns get's ten fields, then passes parts.composed()."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-pico --all-targets -D warnings rc0 in the default form and with wz-session-core/pubsub-ts-stack.",
+        "Kind: defect fix (clippy red on main)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6125": {
+      "decision_summary": "Replacement WS-1 step 4 (WS-1f): the face order and the listener tell are kept out of line, and the refusal counter nobody reads is withdrawn; the refusal stays.",
+      "changes_bullets": [
+        "Order::hold and ListenerGate::tell out of line, one body each.",
+        "Deleted old bodies: Order.refused_held, FacePlane::refused_for_untold and refusals_held, FaceReports::refused_for_untold and its forwards, SessionState::note_refused_for_untold, Telling::full_for_untold and the faces_full count.",
+        "New test: a place owing a departure refuses a face until it is told.",
+        "WS-1s and WS-1o filed late with what was measured; WS-1f row not-started."
+      ],
+      "verification_bullets": [
+        "coop 5 of 5, session-core 35 of 35, clippy three forms before the merge; coop connectivity,group,listen --tests check after it; size_register and static gates rc0.",
+        "Kind: structural replacement WS-1, step 4."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The fold of the listener rows' ship growth."
+      ]
+    },
+    "Round 6126": {
+      "decision_summary": "Defect fix (build): the heap build of session-core with codec-close, as the dissect library builds it, writes a link's Close on the stack through a sink over the slice.",
+      "changes_bullets": [
+        "send_close_bytes holds the slice in the build's closed handle where it lends slots and borrows the slice in the heap build, whose handle is a vector.",
+        "write_close takes a sink over any buffer whose error is the codec's."
+      ],
+      "verification_bullets": [
+        "cargo check -p wz-capi-dissect --release rc0 (it failed with E0277 at session_actions.rs:6001 on main 3b25c32bcb); clippy -p wz-session-core --all-targets -D warnings rc0.",
+        "Kind: defect fix (build error brought by dfaea0cff1)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A lane builds the dissect library alone so its feature set is graded before landing."
+      ]
+    },
+    "Round 6127": {
+      "decision_summary": "Record what codec steps C6 and C9 measured.",
+      "changes_bullets": [
+        "register codec-C6 measured: client nostd +5,521, api +4,149; pdef +4,688 and ship +7,364 in its comment."
+      ],
+      "verification_bullets": [
+        "size_register --check rc0; records only.",
+        "Kind: structural replacement codec, measurement record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C9 completion: one table per chain, the hook layer folded into the admission judge, one reader set."
+      ]
+    },
+    "Round 6128": {
+      "decision_summary": "Repay a main red: the loop holds its peer planner as a Block, as the planner is now made.",
+      "changes_bullets": [
+        "runtime-tokio loop_peers: the planner field and open_with's make are Option<Block<LoopPlanner>>.",
+        "session-core on_use re-exports wz_heap Block beside give_block and take_block (no new dependency)."
+      ],
+      "verification_bullets": [
+        "clippy wz-runtime-tokio default and routing-peer rc0; clippy wz-session-core alloc rc0; an_open_the_heap_has_no_room_for_the_planner_of_is_refused 1 passed; static gates rc0.",
+        "Kind: defect fix (compile red from 2b5b6c23e0)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

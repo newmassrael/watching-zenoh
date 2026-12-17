@@ -53,17 +53,6 @@ fn take_u32_id(counter: &AtomicU64) -> Option<u32> {
     ))
 }
 
-/// Take the next Interest id from `counter`, below the snapshots' ids
-/// ([`crate::wire_id::SNAPSHOT_INTERESTS`]): `None` once those below are spent, the counter left
-/// where it stands.
-fn take_interest_id(counter: &AtomicU64) -> Option<crate::wire_id::InterestId> {
-    crate::wire_id::u32_id_taken(counter.try_update(
-        Ordering::Relaxed,
-        Ordering::Relaxed,
-        crate::wire_id::next_interest_id,
-    ))
-}
-
 #[cfg(feature = "shared-application-half")]
 use crate::entity_ids::NodeIds;
 
@@ -86,41 +75,6 @@ mod take_u32_id_tests {
         let counter = AtomicU64::new(1);
         assert_eq!(take_u32_id(&counter), Some(1));
         assert_eq!(take_u32_id(&counter), Some(2));
-    }
-
-    /// On one link, every Interest id the link's counter hands out lies below the snapshots' ids
-    /// and every snapshot's lies in them, so a subscriber's Interest and a snapshot never share one;
-    /// the counter hands out the last id below and then refuses, staying spent, and refuses a
-    /// counter already in the snapshots' range. Red on an `alloc_next_interest_id` that takes
-    /// through `take_u32_id`, which hands out `SNAPSHOT_INTERESTS` next.
-    #[test]
-    fn a_links_interests_and_its_snapshots_never_share_an_id() {
-        use crate::wire_id::{request_id_at, snapshot_interest_id, SNAPSHOT_INTERESTS};
-        let counter = AtomicU64::new(0);
-        let first = take_interest_id(&counter).expect("the first id");
-        counter.store(u64::from(SNAPSHOT_INTERESTS) - 1, Ordering::Relaxed);
-        let last = take_interest_id(&counter).expect("the last id below the snapshots'");
-        assert_eq!((first, last), (0, SNAPSHOT_INTERESTS - 1));
-        assert_eq!(
-            take_interest_id(&counter),
-            None,
-            "the snapshots' range is refused"
-        );
-        assert_eq!(take_interest_id(&counter), None, "and stays refused");
-        assert_eq!(
-            counter.load(Ordering::Relaxed),
-            u64::from(SNAPSHOT_INTERESTS)
-        );
-        for rid in [0, request_id_at(1, 0), last, u32::MAX] {
-            let snapshot = snapshot_interest_id(rid);
-            assert!(snapshot != first && snapshot != last, "rid {rid:#x}");
-        }
-        counter.store(u64::from(u32::MAX), Ordering::Relaxed);
-        assert_eq!(
-            take_interest_id(&counter),
-            None,
-            "no id of the range is handed"
-        );
     }
 }
 
@@ -2103,7 +2057,7 @@ pub(crate) fn word_stamp(word: u64) -> Option<u64> {
 /// The later of the stamps two words hold, as a word: the one that holds a stamp where the other
 /// holds none, and no stamp where neither does. One above each word is compared, where the word
 /// of no stamp is 0 and below every other.
-fn later_word(a: u64, b: u64) -> u64 {
+pub(crate) fn later_word(a: u64, b: u64) -> u64 {
     a.wrapping_add(1).max(b.wrapping_add(1)).wrapping_sub(1)
 }
 
@@ -5666,6 +5620,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     clock: &self.clock,
                     state: &self.link,
                 }),
+            // A send stamps its link only where the keep-alive is paced after the last one.
+            #[cfg(feature = "carries-keep-alive-after-send")]
+            clock: matches!(
+                self.params.policy.keep_alive_pace(),
+                crate::policy::KeepAlivePace::AfterLastSend
+            )
+            .then_some(&self.clock as &dyn crate::transport_tx::SendClock),
         }
     }
 
@@ -6036,13 +5997,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn send_close_bytes(&self, reason: u8, session: bool, message: crate::transport_tx::Unframed) {
         let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
         let mut buf = crate::tx_buf::SliceTxBuf::new(&mut wire);
-        if crate::handshake_encode::write_close(
-            &mut crate::tx_buf::TxSink::new(&mut buf),
-            reason,
-            session,
-        )
-        .is_ok()
-        {
+        // A build that lends outbound slots writes through its one closed handle, which a slice
+        // converts into; the heap build's handle is its vector, so there the sink holds the
+        // slice's own borrow. Either way a build writes the Close through one form of the body.
+        #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+        let mut sink = crate::tx_buf::TxSink::new(&mut buf);
+        #[cfg(all(not(feature = "transport-tx-lend"), feature = "alloc"))]
+        let mut sink = crate::tx_buf::TxSink::over(&mut buf);
+        let written = crate::handshake_encode::write_close(&mut sink, reason, session).is_ok();
+        drop(sink);
+        if written {
             self.route()
                 .send_unframed(crate::tx_buf::TxBuf::as_slice(&buf), message);
         }
@@ -8308,14 +8272,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.meets_as_peer_hat(&self.peer_facts())
     }
 
-    /// Whether this link carries an interest of this node's, or the end of one, to its peer: not to
-    /// one this node stands north of ([`crate::extbound::stands_north_of`]), read off this node's
-    /// role and the one the handshake told it the peer has. Asked in the one send of both
-    /// (`Self::send_interest`).
-    pub fn carries_interest(&self) -> bool {
-        !crate::extbound::stands_north_of(
+    /// Whether this link carries `sent`, an interest of this node's or the end of one, to its peer
+    /// ([`crate::extbound::carries_interest`]): read off this node's role, the one the handshake
+    /// told it the peer has and the session's policies of what it asks the peers beside it. Asked
+    /// in the one send of both (`Self::send_interest`).
+    pub fn carries_interest(&self, sent: crate::extbound::InterestSent) -> bool {
+        crate::extbound::carries_interest(
             self.params.whatami,
             self.peer_whatami_wire().and_then(crate::WhatAmI::from_wire),
+            sent,
+            crate::extbound::PeerAsks::of(&self.params.policy),
         )
     }
 
@@ -14074,18 +14040,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// @ `pub fn next_id(&self) -> u32 {`): `None` once every one has been
     /// handed out, where a wrapped id could name an Interest still standing
     /// on the peer.
-    ///
-    /// The ids from [`crate::wire_id::SNAPSHOT_INTERESTS`] up are the session's liveliness
-    /// snapshots', each named by its get's request id ([`crate::wire_id::snapshot_interest_id`]),
-    /// so this hands out none of them: `None` once the ids below are spent. A peer's Interest ids
-    /// are not held to that split: Interest ids are the declarer's, the peer's Interests answered
-    /// under its ids and the session's under its own, so the two spaces never meet on a link.
     pub fn alloc_next_interest_id(&self) -> Option<crate::wire_id::InterestId> {
         #[cfg(feature = "shared-application-half")]
         if let Some(ids) = self.shared_node_ids() {
-            return ids.take_interest();
+            return ids.take();
         }
-        take_interest_id(&self.next_outbound_interest_id)
+        take_u32_id(&self.next_outbound_interest_id)
     }
 
     /// Take this link's token, interest and entity ids from `ids`, its node's, from now on: a
@@ -17141,7 +17101,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "declare-interest")]
         {
             let unsent = |why| if ask.is_snapshot() { Err(why) } else { Ok(()) };
-            if !self.carries_interest() {
+            if !self.carries_interest(ask.sent()) {
                 return unsent(SendWireError::NotCarried);
             }
             #[cfg(wz_egress_gate)]

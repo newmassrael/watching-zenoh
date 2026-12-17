@@ -1156,46 +1156,44 @@ impl GetMoved {
                 Ok(Some(bytes)) => bytes.as_slice(),
                 _ => &[],
             };
+        let mut parts = QueryParts::PLAIN;
+        parts.parameters = parameters;
+        // pico's `pen_qry->_anyke` is the OR of the option and the selector the
+        // caller wrote by hand: `_anyke_in_parameters || _anyke_option`
+        // (`~/zenoh-pico/src/net/primitives.c:575-582`). The get's row judges each reply
+        // by the acceptance it reads off the query in the session's dialect, zenoh-pico's
+        // for this ABI, so the door judges none.
+        parts.anyke = appends_anyke(parameters_has_anyke(parameters), accept_replies);
+        parts.consolidation = Some(consolidation_from_pico(consolidation, parameters));
+        // `Z_QUERY_TARGET_BEST_MATCHING` is the default `QueryTarget` leaves unset, and an
+        // unknown value takes the same path. A target set here is the get's own, kept with
+        // it as pico keeps `pq->_target`; its Request carries none where the session's
+        // form omits it (`request-target`, `QueryForm::carries_target`), as pico's carries none.
+        parts.target = match target {
+            Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
+            Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),
+            _ => None,
+        };
+        parts.timeout_ms = get_timeout_ms(timeout_ms);
+        // They map onto pico's `_z_n_qos_t` on the Request (`vendor/zenoh-pico/src/api/api.c` @
+        // `_z_n_qos_t qos = _z_n_qos_make(opt.is_express, opt.congestion_control == Z_CONGESTION_CONTROL_BLOCK, opt.priority);`).
+        parts.qos = QosLevel::from_parts(
+            crate::qos::priority_from_pico(qos.priority),
+            crate::qos::congestion_from_pico(qos.congestion_control),
+            qos.is_express,
+        );
+        // No bytes under the zero encoding are no value
+        // ([`wz_session_core::query_parts::QueryParts::value`]).
+        parts.value = Some((encoding, lent(&self.payload)));
+        parts.source_info = self.source_info.as_ref();
+        parts.attachment = lent(&self.attachment);
         QueryAsk {
             allowed_destination: qos.destination,
             // zenoh-pico ends a get at its deadline with no reply: the pending query is dropped and
             // its dropper is the one call (`vendor/zenoh-pico/src/session/query.c` @
             // `_Z_INFO("Dropping query because of timeout");`), so the C callback sees no error.
             deadline_told: wz_session_core::reply_sink::DeadlineTold::Silent,
-            parts: QueryParts {
-                parameters,
-                // pico's `pen_qry->_anyke` is the OR of the option and the selector the
-                // caller wrote by hand: `_anyke_in_parameters || _anyke_option`
-                // (`~/zenoh-pico/src/net/primitives.c:575-582`). The get's row judges each reply
-                // by the acceptance it reads off the query in the session's dialect, zenoh-pico's
-                // for this ABI, so the door judges none.
-                anyke: appends_anyke(parameters_has_anyke(parameters), accept_replies),
-                consolidation: Some(consolidation_from_pico(consolidation, parameters)),
-                // `Z_QUERY_TARGET_BEST_MATCHING` is the default `QueryTarget` leaves unset, and an
-                // unknown value takes the same path. A target set here is the get's own, kept with
-                // it as pico keeps `pq->_target`; its Request carries none where the session's
-                // form omits it (`request-target`, `QueryForm::carries_target`), as pico's carries none.
-                target: match target {
-                    Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
-                    Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),
-                    _ => None,
-                },
-                timeout_ms: get_timeout_ms(timeout_ms),
-                // They map onto pico's `_z_n_qos_t` on the Request (`vendor/zenoh-pico/src/api/api.c` @
-                // `_z_n_qos_t qos = _z_n_qos_make(opt.is_express, opt.congestion_control == Z_CONGESTION_CONTROL_BLOCK, opt.priority);`).
-                qos: QosLevel::from_parts(
-                    crate::qos::priority_from_pico(qos.priority),
-                    crate::qos::congestion_from_pico(qos.congestion_control),
-                    qos.is_express,
-                ),
-                // No bytes under the zero encoding are no value
-                // ([`wz_session_core::query_parts::QueryParts::value`]).
-                value: Some((encoding, lent(&self.payload))),
-                source_info: self.source_info.as_ref(),
-                attachment: lent(&self.attachment),
-                ..QueryParts::PLAIN
-            }
-            .composed(),
+            parts: parts.composed(),
             ..QueryAsk::PLAIN
         }
     }
