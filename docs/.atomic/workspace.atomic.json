@@ -6364,6 +6364,40 @@
       "carry_forward_bullets": [
         "AX-5 needs the SCE codec writer to read a source trait; AX-6 waits on L3-4; AX-8 and AX-9 next."
       ]
+    },
+    "Round 6107": {
+      "decision_summary": "Replacement read-life step 2 of 4 (L2): a face steps first and is looked at only when the step told an event, its life is due, its link end passed or an open waits; one clock read per pass.",
+      "changes_bullets": [
+        "row_turn steps before any look in every listen and group form, one thread included; quiet_steps counts under listen or group.",
+        "Deleted old bodies: row_turn's first look before the step, SessionState::look per step on one thread, the LG now_ms reads in Looked::At, group_life and look."
+      ],
+      "verification_bullets": [
+        "check wz-capi-coop --all-targets in three forms rc0; a_read_ tests 8 passed (one new); a_read_turns_every_face_once passed in T and default; static gates and deterministic_test_layer rc0.",
+        "Kind: structural replacement read-life, step 2 of 4."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Steps 3 and 4 (L3, L4)."
+      ]
+    },
+    "Round 6108": {
+      "decision_summary": "Replacement query-area step 2 of 4 (Q5a rest): a dispatch hold is the row's hold count, and ending an arrival is the one release body.",
+      "changes_bullets": [
+        "Stage::Arriving replaced by the row's holds count; OwnFinalHold, tokio stage_release and end_owing call release; LinkRows::owe_final and forget end in place, keeping the Final on the row.",
+        "Deleted old bodies: Stage::Arriving, FinalHolds::end_arrival, end_next_arrival, end_owed (take_owed remains for tests)."
+      ],
+      "verification_bullets": [
+        "session-core query tests 86/86, reply_budget_refusal 2/2; coop tests::queryable:: 46/46; mcu admin_reply_fits 2/2; check tokio rc0; clippy rc0; deterministic_test_layer and static gates rc0.",
+        "Kind: structural replacement query-area, step 2 of 4; measured nostd 0, pdef +7, api +44, ship -76, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q5b: the stage byte becomes the keep count and Owed moves to Marks, deleting Kept, KeptRow and the put_row/take_row pair."
+      ]
     }
   },
   "inventory_entries": {
