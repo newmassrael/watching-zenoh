@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Diet PJ-1 step 1 of 3: the session's periodic jobs settle their earliest due in one body.
+'''
+changes = '''
+- settle_earliest takes the due reads of next_due_ms, close, session_turn and stop_ticker.
+'''
+verification = '''
+- size against bf3dc08cca: nostd +0, pdef +0, api -384, RAM 0; periodic_jobs 11, capi-coop ticker tests 3 passed; clippy session-core and capi-coop rc0; static gates rc0.
+- Kind: diet.
+'''
+carry = '''
+- PJ-1 steps 2 and 3; wirel bytes after bx 626.
+'''
