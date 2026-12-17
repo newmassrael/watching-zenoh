@@ -44,6 +44,10 @@ use super::LinkCalls;
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
 use crate::dial::BegunDial;
+#[cfg(feature = "listen")]
+use crate::faces::Accepted;
+#[cfg(feature = "listen")]
+use crate::faces::FoundPorts;
 use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
 use crate::link_cells::{CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]

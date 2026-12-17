@@ -73,8 +73,6 @@ use super::plan::{self, Draft, OnFull, PlanSlot};
 use wz_session_core::session_actions::RoomAsk;
 
 #[cfg(feature = "listen")]
-use wz_runtime_coop::faces::Accepted;
-#[cfg(feature = "listen")]
 use wz_runtime_coop::faces::FoundPorts;
 #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
@@ -14498,10 +14496,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn accept_links(&self, mut found: FoundPorts<'_>) -> Result<(), SessionClosed> {
         let mut port = 0;
         let mut again = true;
-        'take: loop {
-            // The link a port takes is written here once, and placed from here (`Self::take_link`).
-            let mut opened = None;
-            let (endpoint, at) = {
+        loop {
+            let (opened, endpoint, at) = {
                 let Some(mut held) = self.live() else {
                     return Ok(());
                 };
@@ -14557,6 +14553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             self.end_with_links();
                             return Err(SessionClosed);
                         }
+                        continue;
                     }
                 };
                 match core.take_face(held, row) {
@@ -14565,9 +14562,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Err(_) => continue,
                 }
             };
-            if let Some(opened) = opened {
-                self.take_link(at, opened, endpoint);
-            }
+            self.take_link(at, opened, endpoint);
         }
     }
 

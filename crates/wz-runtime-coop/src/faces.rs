@@ -4453,7 +4453,8 @@ impl<
     }
 
     /// Take a connection off the port in row `at`, `found` whether the read's wait found it ready
-    /// (`LinkWait::port_row`), its link written into `into` (`Link`): `None` past the ports' rows,
+    /// (`LinkWait::port_row`), its link written in the place `hold` hands (`Link`): `None` past the
+    /// ports' rows,
     /// and `Idle` for a row that holds no port, or one kept to be listened on again, for a port
     /// a wait names that the read's wait did not find ready, and for a port that listens
     /// while the ports are held ([`Self::hold_ports`]). A port broken for good is let go of, its
@@ -4523,14 +4524,16 @@ impl<
             listening.on = None;
             self.moves = self.moves.wrapping_add(1);
         }
-        Some(match taken {
-            Taken::Link if into.is_some() => Accepted::Link(listening.endpoint, at),
-            // A stack that answered a link it did not write took nothing.
-            Taken::Link | Taken::Nothing => Accepted::Idle,
+        Some(match (made, taken) {
+            (Some(made), Taken::Link) => {
+                Accepted::Link(made, listening.endpoint.map(DialEndpoint::Port), at)
+            }
+            // A link the holder holds none of was not taken.
+            (_, Taken::Link | Taken::Nothing) => Accepted::Idle,
             // The connection still waits on the port, which the next step asks again; one the
             // memory had no room for goes, and the port that took it stands as well.
-            Taken::NoRoom => Accepted::Idle,
-            Taken::Gone => {
+            (_, Taken::NoRoom) => Accepted::Idle,
+            (_, Taken::Gone) => {
                 *slot = PortRow::Free;
                 Accepted::Broken
             }
@@ -13591,8 +13594,9 @@ mod tests {
         }
     }
 
-    /// A port that answers each ask for a connection with `.0`, writing no link: never `Link`,
-    /// which states its place written.
+    /// A port that answers each ask for a connection with `.0`, writing no link: `Link` only under
+    /// a holder that owns nothing written in its place (`HoldsNone`), as `Link` states the place
+    /// written.
     #[cfg(feature = "listen")]
     struct AcceptSays(Taken);
 
@@ -13670,6 +13674,48 @@ mod tests {
         assert!(faces.listens(), "the port stands");
         let mut faces = says_port(Taken::Gone);
         assert!(matches!(faces.accept_at(0), Some(Accepted::Broken)));
+        assert!(!faces.listens(), "the broken port's row is free");
+    }
+
+    /// A holder that hands the accept a place of its own and owns nothing written there: a stack
+    /// that answers `Link` under it leaves no link any holder holds.
+    #[cfg(feature = "listen")]
+    struct HoldsNone;
+
+    #[cfg(feature = "listen")]
+    impl crate::session_drive::MadeHold<HeapBody> for HoldsNone {
+        type Made = ();
+
+        fn open<T>(
+            &mut self,
+            _: &<crate::link_cells::OneTask as crate::link_cells::CountKind>::Cells,
+            open: impl FnOnce(&mut dyn BodyPlace<HeapBody>) -> Result<(bool, T), LinkOpenError>,
+        ) -> Result<(Option<()>, T), LinkOpenError> {
+            let mut place = core::mem::MaybeUninit::<HeapBody>::uninit();
+            let (_, value) = open(&mut place)?;
+            Ok((None, value))
+        }
+    }
+
+    /// A stack that answers `Link` for a link its holder holds none of took nothing: the ask is
+    /// idle and the port stands; the CONTROL is a port gone for good under the same holder, let go
+    /// of. Turned red by an `accept_at` that answers `Link` or `Broken` where the holder holds no
+    /// link (its `(_, Taken::Link | Taken::Nothing)` arm), which the walk would take as a face
+    /// with no link or a port lost.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_link_answered_that_no_holder_holds_was_not_taken() {
+        let mut faces = says_port(Taken::Link);
+        assert!(matches!(
+            faces.links.accept_at(0, true, &mut HoldsNone),
+            Some(Accepted::Idle)
+        ));
+        assert!(faces.listens(), "the port stands");
+        let mut faces = says_port(Taken::Gone);
+        assert!(matches!(
+            faces.links.accept_at(0, true, &mut HoldsNone),
+            Some(Accepted::Broken)
+        ));
         assert!(!faces.listens(), "the broken port's row is free");
     }
 
