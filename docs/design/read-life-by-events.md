@@ -38,6 +38,38 @@ The bodies of those two parts, by the symbol sizes of the api image built at `2c
 `Session::pump` (4,546) and `Session::link_wait` (2,949) are the pass and its wait, which zenoh-pico has as
 well (its read task and its socket wait); they stay, and are not counted here.
 
+### 1.1 The L0 reading
+
+The explain reading of `pico-api-coop-nostd` with the bodies of section 6, wz at L1's tip `ebc1d8824f`
+against the zenoh-pico reference `8a5b922d52b4` **L**:
+
+| wz body | bytes | zenoh-pico body | bytes |
+|---|---:|---|---:|
+| `Session::session_turn` | 5,025 | `_zp_unicast_read_task_fn` | 1,712 |
+| `SessionState::look` | 5,002 | `_zp_unicast_lease_task_fn` | 726 |
+| `Session::pump` | 4,758 | `_z_socket_wait_readable` | 396 |
+| `Session::look` | 1,874 | `_z_unicast_process_messages` | 334 |
+| `Session::row_turn` | 1,796 | `_zp_unicast_read` | 285 |
+| | | `_z_unicast_client_read` | 264 |
+| sum | 18,455 | sum | 3,717 |
+
+`Session::walk` is inlined into `row_turn` (the explain's one `walk` body is another crate's). Of
+zenoh-pico's read task, `src/transport/unicast/read.c` holds 1,300 B and `transport.h`, `executor.h` and
+`iobuf.h` the rest. Its largest lines are the wait over its peers' sockets, 80 B
+(`src/transport/unicast/read.c` @ `_z_socket_wait_iter_t iter = {`), three makes of a peer's flow buffer,
+55 B each (`src/transport/unicast/read.c` @ `peer->flow_buff = _z_zbuf_make(`), and the let-go of a peer
+whose read failed, 40 B (`src/transport/unicast/read.c` @ `_z_connectivity_peer_disconnected(`). No
+line of it, nor of the lease task, looks at a link that brought nothing.
+
+The cells this replacement moves, per case on the api image:
+
+| cell | wz now | zenoh-pico | target after L4 |
+|---|---:|---|---:|
+| the look (`Session::look`, `SessionState::look`) | 6,876 | none | 0 as bodies; the carry stays |
+| the session's own turn (`session_turn`) | 5,025 | none (the lease task, 726) | the entries and marks that replace it, at most 1,000 |
+| the pass (`pump`, `row_turn`) | 6,554 | read task and its calls, 2,991 | unchanged here; the pass is the read turn's other steps |
+
+
 ## 2. The contract
 
 A link's life is told an input only where the input happens, and the read looks at no life:
@@ -84,19 +116,20 @@ Each step deletes what it names, lands alone, and is measured on the api image b
 
 ## 5. The estimate
 
--6,000 to -11,000 B on the api image **R**: the deleted bodies of section 1 less the entries, marks and calls
-that replace them. It is `win-wire.md` WW-R1's -5,000 to -7,500 with the session's own turn added. It is
-read from symbol sizes, so it is an upper bound until L0's reading and each step's measurement.
+-9,000 to -11,000 B on the api image **L**: the 11,901 B of the look and the session's own turn in L0's
+reading (section 1.1) less the entries, marks and calls that replace them, 1,000 to 2,900 B. It is
+`win-wire.md` WW-R1's -5,000 to -7,500 with the session's own turn added. Each step's measurement is the
+register row's (`deploy/size-steps/register/l3-W1.toml`).
 
 ## 6. The measurement asked for (L0)
 
-The explain reading of `pico-api-coop-nostd` with `--bodies` **M**:
+The explain reading of `pico-api-coop-nostd` with `--bodies`, read in section 1.1 **L**:
 
 - wz: `Session<.*>::(look|face_look|row_turn|row_step|walk|session_turn|serve_session|pump|link_wait)$|SessionState<.*>::look|DirectFace<.*>::(begin_look|step_look)`
 - zenoh-pico: `_zp_unicast_read_task_fn|_zp_unicast_read$|_zp_unicast_lease_task_fn|_z_unicast_process_messages|_z_unicast_recv_t_msg|_z_link_recv_t_msg|_z_socket_wait_readable`
 
 ## 7. What this note does not claim
 
-It claims no figure past section 5 until L0 is read. It does not change the life machine's transitions or
+It claims no figure past sections 1.1 and 5 before each step is measured. It does not change the life machine's transitions or
 their effects (bring-up, loss, let-go), which stay bounded in the handshake and close jobs. It does not take
 the read turn's other steps (`win-wire.md` section 10 lists their owner).
