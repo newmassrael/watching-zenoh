@@ -62,7 +62,7 @@ pub type ResponseOwnedVariant = wz_codecs::response::ResponseOwnedVariant<Transp
 #[cfg(feature = "codec-response-final")]
 pub type ResponseFinalOwned = wz_codecs::response_final::ResponseFinalOwned<TransportStorage>;
 /// An owned `Query`.
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 pub type QueryOwned = wz_codecs::query::QueryOwned<TransportStorage>;
 /// An owned `Request`.
 #[cfg(feature = "codec-request")]

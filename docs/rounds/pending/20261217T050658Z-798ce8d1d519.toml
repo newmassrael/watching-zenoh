@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The SCE pin moves and out/ is regenerated; the request-put-del build crosses a Query body instead of reading it; the host C compiler is pinned as its own tool and its recipe builds the same libraries on every machine.
+'''
+changes = '''
+out/ regenerated at the moved SCE pin; wz-capi-coop request-put-del crossing; bx.toml pinned cc tool; scripts/toolchain/cc/install.sh deterministic archives, SOURCE_DATE_EPOCH, file prefix map, work path check.
+'''
+verification = '''
+Size verdict d6f38aa45d against a3a6368ceb: nostd -2,367, pdef 0, api 0, ship 0, RAM 0. session-core default and capi-coop request-put-del check pass; pinned_cc selftest passes.
+'''
+carry = '''
+compiler = true in bx.toml waits for a bx release that knows the key.
+'''
