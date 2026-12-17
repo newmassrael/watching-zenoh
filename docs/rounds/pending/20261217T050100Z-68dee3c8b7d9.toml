@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A row's going is one body: every undeclaration, the close's rows among them, goes through the one undeclaration in session-core, so the close no longer carries a copy of its own.
+'''
+changes = '''
+wz-session-core row going folded to one body; wz-capi-coop close takes its rows through it; tests and the logic census row.
+'''
+verification = '''
+Size verdict against 7ae8f21e7a: nostd -560, pdef -956, api -1,360, ship -1,236, RAM 0 in all four.
+'''
+carry = '''
+The declaring half of L3-1 was folded as the design note says; the lane's next step follows on this one.
+'''
