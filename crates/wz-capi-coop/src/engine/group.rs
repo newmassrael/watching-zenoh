@@ -3046,8 +3046,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     fn answer(&self, f: &mut dyn FnMut(&dyn ResponseSink)) {
         f(&MulticastReplySink::new(
             StageReplies(self),
-            self.stage.declare_form(),
-            self.stage.err_form(),
+            self.stage().declare_form(),
+            self.stage().err_form(),
         ));
     }
 
@@ -3578,7 +3578,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         // SAFETY: the step is made with the session's lock held (`Session::step_group`), and
         // nothing is handed out before its reads.
         let held = unsafe { Hold::assume() };
-        let begun = step.begin(&run.params, clock.ms_at(now_us), &mut parts, stats, held);
+        let begun = step.begin(run.params, clock.ms_at(now_us), &mut parts, stats, held);
         let ended = match begun {
             Ok(begun) => {
                 let mut reads = step.reads(begun, most, &mut parts, stats);
@@ -3596,7 +3596,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         // SAFETY: the session's lock is still held, and the step's reads are settled, so nothing
         // is handed out beside this read of the table.
         let read = unsafe { Hold::assume() };
-        run.shared.note_routed(
+        run.cells.note_routed(
             run.params.whatami == wz_session_core::WhatAmI::Peer,
             dispatcher.get(read).holds_router(),
         );
@@ -3606,7 +3606,8 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// Stop the session the place holds (`wz_session_core::group_step::GroupStep::stop`): what
     /// the stage holds back and, where the session tells its peers, the Close leave through
     /// `host`, the members' chains in `chains` end, and the end is left in the join's cells for
-    /// the face to read. A place that holds no session stops nothing.
+    /// the face to read. A place that holds no session stops nothing. What the session reads of
+    /// the group's row is `run`'s.
     // Out of line: the leave of the group and a step that finds the stop asked are this one body.
     #[inline(never)]
     fn stop<X, H>(&mut self, host: &mut H, chains: &mut X, run: RunRow<'_>)
