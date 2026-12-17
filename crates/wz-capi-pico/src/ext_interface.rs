@@ -947,6 +947,35 @@ mod tests {
         }
     }
 
+    /// A payload of more than one piece lies in no one view: refused as the contiguous view
+    /// refuses it, with an empty view. Turned red by a view of the first piece alone.
+    #[test]
+    fn a_payload_of_pieces_is_refused_a_view() {
+        let mut chain = crate::bytes::ByteBuf::copy_of(b"ab").expect("room");
+        chain
+            .append(&crate::bytes::ByteBuf::copy_of(b"cd").expect("room"))
+            .expect("room");
+        let mut payload = crate::abi::z_owned_bytes_t::null_value();
+        let stale = 0u8;
+        let mut data: *const u8 = &stale;
+        let mut len = 9usize;
+        // SAFETY: locals the doors may write; the payload is dropped before it goes.
+        unsafe {
+            assert_eq!(
+                crate::bytes::store_owned_bytes(&mut payload, Ok(chain)),
+                Z_OK
+            );
+            let loaned = crate::bytes::z_bytes_loan(&payload);
+            assert_eq!(
+                zext_interface_bytes_view(loaned, &mut data, &mut len),
+                crate::result::Z_EINVAL
+            );
+            assert!(data.is_null());
+            assert_eq!(len, 0);
+            crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut payload));
+        }
+    }
+
     #[test]
     fn no_payload_is_refused_with_an_empty_view() {
         let stale = 0u8;

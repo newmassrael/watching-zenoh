@@ -4395,6 +4395,62 @@ mod put_options_tests {
         }
     }
 
+    /// A moved payload is sent in one piece: a chain of the caller's is joined into a block of its
+    /// own, and a payload of one piece, the caller's or a borrow, is sent where it lies, not
+    /// copied; a payload kept to send is joined the same way. Turned red by a send of a chain's
+    /// first piece alone, or a copy of a payload that lies in one piece.
+    #[test]
+    fn a_chain_moved_to_a_send_is_joined_and_one_piece_is_not() {
+        use super::{read_moved_bytes, MovedBytes};
+        use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
+        use crate::bytes::ByteBuf;
+        let chain = || {
+            let mut chain = ByteBuf::copy_of(b"ab").expect("room");
+            chain
+                .append(&ByteBuf::copy_of(b"cd").expect("room"))
+                .expect("room");
+            let mut owned = z_owned_bytes_t::null_value();
+            // SAFETY: a value the caller moves once.
+            let stored = unsafe { crate::bytes::store_owned_bytes(&mut owned, Ok(chain)) };
+            assert_eq!(stored, crate::result::Z_OK);
+            z_moved_bytes_t { _this: owned }
+        };
+        let lent_bytes = *b"lent";
+        // SAFETY: `lent_bytes` outlives `held`, and every pointer handed over points at a live
+        // value of its type that outlives the call.
+        unsafe {
+            let mut moved = chain();
+            let taken = read_moved_bytes(&mut moved).expect("an owned payload is taken");
+            assert_eq!(taken.pieces(), 2);
+            let joined = taken.joined_for_send().expect("room for the join");
+            assert!(matches!(joined, MovedBytes::Owned(_)));
+            assert_eq!((joined.pieces(), joined.one_piece()), (1, &b"abcd"[..]));
+
+            let held = ByteBuf::lent(&lent_bytes);
+            let mut lent = z_moved_bytes_t {
+                _this: z_owned_bytes_t::borrowed(&held),
+            };
+            let taken = read_moved_bytes(&mut lent).expect("a borrow is read");
+            let joined = taken.joined_for_send().expect("nothing to join");
+            assert!(matches!(joined, MovedBytes::Lent(_)), "a borrow stays one");
+            assert_eq!(
+                joined.one_piece().as_ptr(),
+                lent_bytes.as_ptr(),
+                "not copied"
+            );
+
+            #[cfg(any(feature = "query", feature = "queryable"))]
+            {
+                let mut moved = chain();
+                let kept = read_moved_bytes(&mut moved)
+                    .expect("an owned payload is taken")
+                    .kept()
+                    .expect("room for the join");
+                assert_eq!((kept.pieces(), kept.one_piece()), (1, &b"abcd"[..]));
+            }
+        }
+    }
+
     /// A moved payload of the caller's own is let go when what read it is dropped, and not
     /// before: the release its constructor was handed runs then, once. A borrow is its marshal's
     /// and is let go with it. Turned red by a drop that leaves an owned payload's storage held, or

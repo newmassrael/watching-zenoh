@@ -3351,6 +3351,37 @@ mod block_tests {
         assert!(walk(ByteBuf::new()).is_empty());
     }
 
+    /// The contiguous view answers a payload of one piece where it lies and an empty one with an
+    /// empty view, and refuses a chain, as zenoh-pico refuses a payload of more than one slice.
+    /// Turned red by a view of a chain's first piece.
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn the_contiguous_view_refuses_a_chain() {
+        let mut chain = ByteBuf::copy_of(b"ab").expect("room");
+        chain
+            .append(&ByteBuf::copy_of(b"cd").expect("room"))
+            .expect("room");
+        let mut view = z_view_slice_t {
+            _start: core::ptr::null(),
+            _len: 7,
+            _pad: [0; 2],
+        };
+        // SAFETY: values this test owns, each dropped once; the view does not outlive its payload.
+        unsafe {
+            for (buf, answer, len) in [
+                (chain, crate::result::Z_EINVAL, 0),
+                (ByteBuf::copy_of(b"one").expect("room"), Z_OK, 3),
+                (ByteBuf::new(), Z_OK, 0),
+            ] {
+                let mut owned = z_owned_bytes_t::null_value();
+                assert_eq!(store_bytes(&mut owned, Ok(buf)), Z_OK);
+                let rc = z_bytes_get_contiguous_view(z_bytes_loan(&owned), &mut view);
+                assert_eq!((rc, view._len), (answer, len));
+                z_bytes_drop(z_bytes_move(&mut owned));
+            }
+        }
+    }
+
     /// A slice made of a chain holds its bytes joined in a block of its own, and a payload made
     /// over that slice reads them as one piece. Turned red by a slice that keeps the chain's table
     /// as its bytes.
