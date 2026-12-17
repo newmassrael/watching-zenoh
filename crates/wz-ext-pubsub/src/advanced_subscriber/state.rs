@@ -37,7 +37,6 @@ use super::held::span_table;
 use super::held::{Held, Kept, Order};
 #[cfg(feature = "engine-host")]
 use super::plans::AdvPublisherSource;
-use super::walked::WalkedSample;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::chunks::Chain;
 #[cfg(feature = "engine-host")]
@@ -48,6 +47,7 @@ use crate::advanced_cache::Overflow;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 use crate::sync::Mutex;
+use crate::walked::WalkedSample;
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
 #[cfg(feature = "advanced-recovery")]
