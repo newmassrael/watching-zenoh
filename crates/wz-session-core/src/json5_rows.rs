@@ -11,6 +11,8 @@
 //! ([`RowMember`]): what a member's value means is its row's taker's.
 
 use alloc::string::String;
+#[cfg(feature = "row-name-lists")]
+use alloc::vec::Vec;
 
 use crate::json5::number_as_u64;
 use crate::json5_lex::{Json5Error, Json5Str, Lexer};
@@ -133,6 +135,9 @@ pub enum RowValue {
     /// A list of whole numbers below this one, which is 64 at most, each once: a bit for each
     /// ([`Row::whole`]).
     Set(u8),
+    /// A list of strings, each once ([`Row::names`]).
+    #[cfg(feature = "row-name-lists")]
+    Names,
 }
 
 /// A member a row may state, by its name and what it holds.
@@ -152,6 +157,8 @@ pub const ROW_MEMBERS: usize = 5;
 enum Read {
     Text(String),
     Whole(u64),
+    #[cfg(feature = "row-name-lists")]
+    Names(Vec<String>),
 }
 
 /// A row as it was read: the value of each member its list's table names, by the member's place
@@ -166,7 +173,7 @@ impl Row {
     pub fn text(&mut self, place: usize) -> Option<String> {
         match self.values.get_mut(place)?.take()? {
             Read::Text(text) => Some(text),
-            Read::Whole(_) => None,
+            _ => None,
         }
     }
 
@@ -174,7 +181,16 @@ impl Row {
     pub fn whole(&mut self, place: usize) -> Option<u64> {
         match self.values.get_mut(place)?.take()? {
             Read::Whole(whole) => Some(whole),
-            Read::Text(_) => None,
+            _ => None,
+        }
+    }
+
+    /// The strings the member at `place` stated, in their order.
+    #[cfg(feature = "row-name-lists")]
+    pub fn names(&mut self, place: usize) -> Option<Vec<String>> {
+        match self.values.get_mut(place)?.take()? {
+            Read::Names(names) => Some(names),
+            _ => None,
         }
     }
 }
@@ -209,6 +225,8 @@ pub fn read_rows(
                 RowValue::Text => Read::Text(read_text(lex)?),
                 RowValue::Whole => Read::Whole(read_whole(lex)?),
                 RowValue::Set(below) => Read::Whole(read_set(lex, depth.saturating_sub(2), below)?),
+                #[cfg(feature = "row-name-lists")]
+                RowValue::Names => Read::Names(read_names(lex, depth.saturating_sub(2))?),
             });
             after_member(lex)?;
         }
@@ -216,6 +234,22 @@ pub fn read_rows(
         after_element(lex)?;
     }
     Ok(())
+}
+
+/// The list of strings next, each once, in the list's order.
+#[cfg(feature = "row-name-lists")]
+fn read_names(lex: &mut Lexer<'_>, depth: usize) -> Result<Vec<String>, Refused> {
+    open_list(lex, depth)?;
+    let mut names: Vec<String> = Vec::new();
+    while next_element(lex)? {
+        let name = read_text(lex)?;
+        if names.contains(&name) {
+            return Err(Refused);
+        }
+        names.push(name);
+        after_element(lex)?;
+    }
+    Ok(names)
 }
 
 /// The list of whole numbers below `below` next, each once, as a bit for each.
@@ -366,6 +400,73 @@ mod tests {
         )
         .expect("the row");
         assert_eq!(asked, [(None, None, None)]);
+    }
+
+    /// A list of strings lands in its place in the list's order, a list stated empty is told apart
+    /// from one left out, and a list of a string twice, of a number or nested past the depth is
+    /// refused. Turned red by a list read in another order, a duplicate let through, or a level
+    /// let in uncounted.
+    #[cfg(feature = "row-name-lists")]
+    #[test]
+    fn a_list_of_strings_is_read_in_its_order_each_once() {
+        const NAMES: [RowMember; 2] = [
+            RowMember {
+                name: "name",
+                value: RowValue::Text,
+            },
+            RowMember {
+                name: "of",
+                value: RowValue::Names,
+            },
+        ];
+        let read = |text: &str, depth: usize| {
+            let mut taken = Vec::new();
+            read_rows(&mut Lexer::new(text), depth, &NAMES, &mut |mut row| {
+                taken.push((row.text(0), row.names(1)));
+                Ok(())
+            })
+            .map(|()| taken)
+        };
+        let names = |of: &[&str]| Some(of.iter().map(|name| String::from(*name)).collect());
+        assert_eq!(
+            read("[{of: ['b', \"a\"], name: 'x'}, {of: []}, {}]", 3),
+            Ok(alloc::vec![
+                (Some(String::from("x")), names(&["b", "a"])),
+                (None, names(&[])),
+                (None, None),
+            ])
+        );
+        for (fault, text) in [
+            ("a string twice", "[{of: ['a', 'a']}]"),
+            ("a number in the list", "[{of: [1]}]"),
+            ("a string for a list", "[{of: 'a'}]"),
+            ("a list in the list", "[{of: [['a']]}]"),
+        ] {
+            assert_eq!(read(text, 3), Err(Refused), "{fault}");
+        }
+        assert_eq!(read("[{of: []}]", 2), Err(Refused), "past the depth");
+        let (mut as_text, mut as_whole) = (None, None);
+        let mut rows = 0;
+        read_rows(
+            &mut Lexer::new("[{of: ['a']}, {of: ['a']}]"),
+            3,
+            &NAMES,
+            &mut |mut row| {
+                rows += 1;
+                if rows == 1 {
+                    as_text = row.text(1);
+                } else {
+                    as_whole = row.whole(1);
+                }
+                Ok(())
+            },
+        )
+        .expect("the rows");
+        assert_eq!(
+            (as_text, as_whole),
+            (None, None),
+            "a list answers only as a list"
+        );
     }
 
     /// The two reads beside the rows, and the mark of a member read: each takes its value and

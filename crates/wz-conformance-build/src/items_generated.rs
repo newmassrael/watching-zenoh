@@ -99,6 +99,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("publisher-metadata", &["core", "pico"]),
     ("link-tls", &["core", "pico"]),
     ("tls-mbedtls", &["core", "pico"]),
+    ("link-tls-psk", &["core", "pico"]),
+    ("link-dtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
     ("tls-material-at-link", &["core", "pico", "c"]),
@@ -154,6 +156,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("matching-links", &["core", "pico"]),
     ("link-set-reads", &["core", "pico"]),
     ("entity-link-table", &["core", "pico"]),
+    ("named-link-sets", &["core", "pico"]),
     ("entity-link-rules", &["core", "pico"]),
     ("peer-slots", &["core", "pico"]),
     ("token-state", &["core", "pico"]),
@@ -244,6 +247,8 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         256,
     ),
     ("MAX_QUERYABLES", "WZ_LIMIT_MAX_QUERYABLES", 100),
+    ("LINK_TX_BATCHES", "WZ_LIMIT_LINK_TX_BATCHES", 1),
+    ("LINK_RX_BATCHES", "WZ_LIMIT_LINK_RX_BATCHES", 1),
     (
         "MAX_HISTORY_QUERYABLES",
         "WZ_LIMIT_MAX_HISTORY_QUERYABLES",
@@ -871,7 +876,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "link-tie-order",
         "WZ_POLICY_LINK_TIE_ORDER",
-        &["zid-number", "zid-bytes"],
+        &["zid-number", "package"],
         "zid-number",
     ),
     (
@@ -1258,6 +1263,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
 /// Each policy that turns on what a capability's code carries: its environment name and the
 /// capability. A build without that capability's feature runs its first value alone.
 pub const CARRIED: &[(&str, &str)] = &[
+    ("WZ_POLICY_ENTITY_LINK_RESTRICTION", "switch-doors"),
     ("WZ_POLICY_MULTICAST_DECLARATIONS", "multicast-declarations"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "local-subscriber"),
     ("WZ_POLICY_LOCAL_QUERYABLE", "local-queryable"),

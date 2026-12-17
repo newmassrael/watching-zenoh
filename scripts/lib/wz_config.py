@@ -248,7 +248,11 @@ a document; `wz-session-core`'s `policy-selection` feature), and otherwise only 
 default: a value no stage can select is code no session reaches. The one exception is the own
 value of the original a build serves (`original-<original>`): its domain keeps it beside the
 default unless the build states the policy or that value's allowance, so the ABI's sessions open
-at it in a build that keeps only its defaults (`Domain::keeping`).
+at it in a build that keeps only its defaults (`Domain::keeping`). The value `package` of a policy
+(`PACKAGE_VALUE`) follows the opposite rule: no unset name allows it, whatever the target and
+whatever `WZ_POLICY_DOMAINS` states (`Domain::only_if_asked`), its Kconfig bool is off by default,
+and a build that allows it and links no package's crate that states the policy's `package_item`
+does not compile.
 `WZ_POLICY_DOMAINS` (`full` or `defaults`) forces either rule, and `--resolve-env` states `on`
 for an allowance a fragment assigns so that a configuration means the same on both. The generated
 module refuses, in a constant, a build whose domain leaves out its default, and so does
@@ -322,6 +326,11 @@ SESSION_PROFILES_CRATE = pathlib.PurePosixPath("crates", "wz-session-core")
 # repository's root or absolute. `resolved_build` turns it into the cargo patch of the slot.
 PACKAGE_SLOT_SYMBOL = "WZ_PACKAGE_SLOT"
 PACKAGE_SLOT_CRATE = "wz-package-slot"
+# The value of a policy that hands its answer to the package's crate a build links, and the key of
+# the policy's row that names the item of the package face the answer is (section 3 there).
+PACKAGE_VALUE = "package"
+PACKAGE_ITEM_KEY = "package_item"
+PACKAGE_ITEM_RE = re.compile(r"[A-Z][A-Z0-9]*(_[A-Z0-9]+)*")
 # The build fleet's declaration of the tools a machine holds, and the entry of the pinned
 # kconfiglib there (`kconfig_tool_prefix`).
 BX_TOML = ROOT / "bx.toml"
@@ -1230,7 +1239,8 @@ PACKAGE_FEATURE_KEYS = {"package", "feature", "os_needs", "help"}
 PARITY_KEYS = {"need", "capabilities", "runtime_features", "help"}
 PLATFORM_KEYS = {
     "id", "triple", "os", "libc", "network_stack", "std", "toolchain_env_extra",
-    "os_provides", "system_assumed", "bundle_from_sdk", "lane", "support", "sdk_kind", "libc_floor", "help",
+    "os_provides", "system_assumed", "loader", "bundle_from_sdk", "lane", "support", "sdk_kind", "libc_floor",
+    "help",
 }
 # The two answers to "where does a NEEDED come from" (docs/target-build-contract.md T5). A SONAME in
 # `system_assumed` is one every device of the platform's kind has, because a process cannot start
@@ -1241,6 +1251,11 @@ PLATFORM_KEYS = {
 # such a file from the SDK into the package when an artifact needs it. A name is in at most one list,
 # and a platform with no named SDK has nothing to bundle from.
 SONAME_RE = re.compile(r"^[A-Za-z0-9_+.-]+\.so(\.[0-9]+)*$")
+# The dynamic loader of a platform (`loader`), by the path its executables name as their interpreter
+# (PT_INTERP) and the kernel starts: stated by the row and never read off a name's form, which is each
+# system's own (`ld-linux-x86-64.so.2`, `linker64`, `ldqnx-64.so.2`). It is stated with
+# `system_assumed`, what else a device of the kind has.
+LOADER_RE = re.compile(r"^(/[A-Za-z0-9_+-][A-Za-z0-9_+.-]*)+$")
 # What identifies the SDK a cross build used (docs/target-build-contract.md T2): the entry knows how
 # to read each kind, and a platform that names one the entry cannot read is refused by the entry.
 SDK_KINDS = ("android-ndk", "yocto", "qnx-sdp", "gcc-multilib")
@@ -1357,6 +1372,11 @@ def validate_platforms(data: dict) -> list[str]:
             if key in p and (not isinstance(p[key], list) or not p[key]
                              or not all(isinstance(x, str) and x for x in p[key])):
                 out.append(f"{who}: `{key}` is not a non-empty list of names (leave it out when unassessed)")
+        if "loader" in p and (not isinstance(p["loader"], str) or not LOADER_RE.match(p["loader"])):
+            out.append(f"{who}: loader `{p['loader']}` is not the absolute path of a file")
+        if ("loader" in p) != ("system_assumed" in p):
+            out.append(f"{who}: `loader` and `system_assumed` are stated together: what a device of the kind "
+                       "has to start a program, and to load what it needs")
         bundled = p.get("bundle_from_sdk")
         if isinstance(bundled, list) and bundled and all(isinstance(x, str) and x for x in bundled):
             for name in bundled:
@@ -3332,7 +3352,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "brought_by"}
+               "original_default", "brought_by", PACKAGE_ITEM_KEY}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3494,7 +3514,8 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     operating system, `no_os`, a build where nothing selects a policy, `not selects`, or
     `WZ_POLICY_DOMAINS=defaults`): then only the default is. A policy only the build decides
     (`binding = "build"`) is one nothing selects after the build in any build, so its unstated
-    allowances keep its default alone unless `WZ_POLICY_DOMAINS=full`. A policy that turns on what a
+    allowances keep its default alone unless `WZ_POLICY_DOMAINS=full`. The value `package` is allowed
+    only where its allowance is `on` or it is the default, in every build. A policy that turns on what a
     capability carries (`capability`) allows its first value, the one that runs none of the
     capability's code, alone in a build that does not carry it (`not carried`), and an allowance
     `on` of another value is refused, as
@@ -3511,7 +3532,7 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     allowed: list[str] = []
     for value in policy_values(pol):
         name = policy_allows_symbol(pol, value)
-        unstated = "off" if defaults_only and value != default else "on"
+        unstated = "off" if (defaults_only or value == PACKAGE_VALUE) and value != default else "on"
         text = env.get(name, unstated)
         if text not in ("on", "off"):
             raise ValueError(f"a WZ_POLICY_*_ALLOWS_* value is neither `on` nor `off` "
@@ -3626,6 +3647,7 @@ def validate_policies(policies: list[dict], catalog_version: int) -> list[str]:
                     out.append(f"policy `{pid}`: default {pol.get('default')!r} is not one of "
                                f"its choices")
                 out += wire_code_problems(pid, pol, choices)
+        out += package_item_problems(pid, pol)
         if not isinstance(pol.get("upstream"), str) or not pol["upstream"].strip():
             out.append(f"policy `{pid}`: it does not say what upstream does; a behaviour that "
                        "departs from no upstream behaviour is a capability or a defect, not a policy")
@@ -3638,6 +3660,35 @@ def validate_policies(policies: list[dict], catalog_version: int) -> list[str]:
             out.append(f"policy `{pid}`: its help is more than one paragraph")
         elif re.search(r"\[`|crate::", pol["help"]):
             out.append(f"policy `{pid}`: its help names Rust items; it is written for a deployer")
+    return out
+
+
+def package_item_problems(pid: str, pol: dict) -> list[str]:
+    """A policy with the value `package` names in `package_item` the item of the package face a
+    session of that value takes its answer from, and no other policy names one. The value is no
+    `default` and no original's own (`original_default`): a build that links no package has no
+    answer to run. Nor does a capability carry such a policy: the code the value runs is the
+    package's."""
+    where = f"policy `{pid}`"
+    choices = pol.get("choices")
+    offered = isinstance(choices, list) and PACKAGE_VALUE in choices
+    if not offered:
+        if PACKAGE_ITEM_KEY in pol:
+            return [f"{where}: `{PACKAGE_ITEM_KEY}` is stated only by a choice with the value "
+                    f"`{PACKAGE_VALUE}`"]
+        return []
+    out: list[str] = []
+    item = pol.get(PACKAGE_ITEM_KEY)
+    if not isinstance(item, str) or not PACKAGE_ITEM_RE.fullmatch(item):
+        out.append(f"{where}: its value `{PACKAGE_VALUE}` names no item of the package face in "
+                   f"`{PACKAGE_ITEM_KEY}` ({item!r})")
+    own = pol.get(ORIGINAL_DEFAULT_KEY)
+    if pol.get("default") == PACKAGE_VALUE or (isinstance(own, dict) and PACKAGE_VALUE in own.values()):
+        out.append(f"{where}: `{PACKAGE_VALUE}` is its default or an original's own value, and a build "
+                   "that links no package has no answer to run")
+    if "capability" in pol:
+        out.append(f"{where}: a capability carries it, and the code its value `{PACKAGE_VALUE}` runs is "
+                   "the package's")
     return out
 
 
@@ -5537,6 +5588,53 @@ def check_wz_limit_uses(decl: dict, headers: dict[str, str]) -> list[str]:
             for name in sorted(set(ZEXT_LIMIT_TOKEN_RE.findall(text)) - known)]
 
 
+# The slots a session numbers its links by (`wz_session_core::link_restriction`, `LinkSlot`): one
+# range for each kind of row a link comes from, as wide as the build's limit on those rows, the
+# kinds in this order from slot 0. The engines read the limits as `caps`, and `link_slot` reads
+# the same limits, so a generator that names a link by its slot reads it here and nowhere else.
+LINK_SLOTS = 64
+LINK_SLOT_ROWS = (("dial", "MAX_STATIC_CONNECT"), ("listen", "MAX_ADMIN_LOCATORS"),
+                  ("multicast", "MAX_SESSION_GROUPS"))
+LINK_SLOT_SOURCE = ROOT / "crates" / "wz-session-core" / "src" / "link_restriction.rs"
+
+
+def link_slot(values: dict[str, int], role: str, row: int) -> int | None:
+    """The slot the engines number the link from row `row` of `role`'s rows by (`dial`, the
+    connect list; `listen`, the listen list; `multicast`, the session's groups), in a build whose
+    limits are `values` (`limit_build_values`, or a composition's resolved limits): connect row
+    `r` is `r`, listen row `n` is `MAX_STATIC_CONNECT + n`, group `k` is
+    `MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + k`. `None` for a row past its kind's limit, whose
+    link no slot names. A `ValueError` for a role that is none of these, and for limits whose rows
+    need more than `LINK_SLOTS` slots, which the build holding them refuses as it compiles."""
+    if role not in dict(LINK_SLOT_ROWS):
+        raise ValueError(f"{role!r} is no role a link slot is numbered by")
+    base, slot = 0, None
+    for kind, limit in LINK_SLOT_ROWS:
+        width = values[limit]
+        if kind == role and 0 <= row < width:
+            slot = base + row
+        base += width
+    if base > LINK_SLOTS:
+        raise ValueError(f"{' + '.join(limit for _, limit in LINK_SLOT_ROWS)} is {base}, "
+                         f"past the {LINK_SLOTS} link slots")
+    return slot
+
+
+def link_slot_source_problems(text: str) -> list[str]:
+    """Why the session core's numbering (`text`, `LINK_SLOT_SOURCE`) is not the one `link_slot`
+    reads: another count of slots, or a range whose end is not the sum of the limits of its kind
+    and the kinds before it, in `LINK_SLOT_ROWS`'s order."""
+    problems = []
+    if f"pub const LINK_SLOTS: u8 = {LINK_SLOTS};" not in text:
+        problems.append(f"LINK_SLOTS is not {LINK_SLOTS}")
+    for n, end in enumerate(("LISTENER_BASE", "GROUP_BASE", "GROUP_END")):
+        found = re.search(rf"const {end}: u8 =\s*slot_bound\(([^;]*)\);", text)
+        named = re.findall(r"caps::([A-Z_]+)", found.group(1)) if found else []
+        if named != [limit for _, limit in LINK_SLOT_ROWS[:n + 1]]:
+            problems.append(f"{end} is not the end of {' + '.join(l for _, l in LINK_SLOT_ROWS[:n + 1])}")
+    return problems
+
+
 def check_wz_feature_uses(decl: dict, headers: dict[str, str]) -> list[str]:
     """Each `ZEXT_FEATURE_*` name a header of the C ABIs (`headers`, its path to its text) tests
     that no rendered pico header defines: a test of a macro nobody defines hides its declarations
@@ -6443,8 +6541,8 @@ def emit_config_schema(decl: dict) -> str:
     document is checked against when it is applied, not here. `profile` is the enum of the
     declared profiles' ids, present only where the declaration states one. `key-ids` is the shape
     of the key ids every node shares, present where the declaration has `key-wire-form`, and
-    `entity-links` the rows that give an entity its set of links, where it has
-    `entity-link-restriction`.
+    `link-sets` the sets of links the entities of the closed key set name by number, where it
+    has `entity-link-restriction`.
     `version` is the version of the format the readers read, and `transport` what the links of a
     session open on, both in every schema. `owned-address` is the node's own IPv4 address, which
     a zid the `address-ports` value of `zid-derivation` derives is headed by."""
@@ -6536,28 +6634,44 @@ def emit_config_schema(decl: dict) -> str:
             },
             "additionalProperties": False,
         }
-    # `zext/entity-links`, read by the pico ABI's document door in a build with the
-    # `entity-link-table` capability: the rows `zext_config_set_entity_links` is lent, each a
-    # canonical key expression and the slots of its set, which the reader judges as that door does
-    # (a slot below 64, each once).
+    # `zext/link-sets`, read by the pico ABI's document door in a build with the
+    # `entity-link-table` capability: the sets `zext_config_set_link_sets` is lent, numbered from 1
+    # in the list's order, each the slots of a set, which the reader judges as that door does (a
+    # slot below 64, each once; at most 255 sets). With `named-link-sets` a set may name group rows
+    # by their ids beside its slots, or in their place, and bear a name no other set bears; each
+    # under the rule of a link's name (`LinkName`, at most 31 bytes).
+    link_name = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$", "maxLength": 31}
     if any(pol["id"] == "entity-link-restriction" for pol in decl["policies"]):
-        members["entity-links"] = {
-            "description": ("The set of links an entity declared with none takes: the first row "
-                            "whose key expression includes the entity's key gives its slots "
-                            "(the entity-link-table capability of the pico ABI)."),
+        members["link-sets"] = {
+            "description": ("The sets of links the entities of the closed key set name by number, "
+                            "from 1 in the list's order: an entity declared with none takes the "
+                            "set its own row names (the entity-link-table capability of the pico "
+                            "ABI)."),
             "type": "array",
+            "maxItems": 255,
             "items": {
                 "type": "object",
                 "properties": {
-                    "key": {"type": "string", "minLength": 1},
                     "links": {
                         "type": "array",
                         "items": {"type": "integer", "minimum": 0, "maximum": 63},
-                        "minItems": 1,
                         "uniqueItems": True,
                     },
+                    "groups": {
+                        "description": ("The ids of the group rows whose groups the set names "
+                                        "(the named-link-sets capability of the pico ABI)."),
+                        "type": "array",
+                        "items": link_name,
+                        "uniqueItems": True,
+                    },
+                    "name": dict(link_name, description=(
+                        "The set's own name, which the document and the program composing it "
+                        "read (the named-link-sets capability of the pico ABI).")),
                 },
-                "required": ["key", "links"],
+                "anyOf": [
+                    {"required": ["links"], "properties": {"links": {"minItems": 1}}},
+                    {"required": ["groups"], "properties": {"groups": {"minItems": 1}}},
+                ],
                 "additionalProperties": False,
             },
         }
@@ -7143,7 +7257,8 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
     `policy_domain` keeps that policy's default alone: nothing after the build selects another. Where
     such a policy is carried and its carrier is off, no value of a choice is chosen (the choice
     depends on the carrier), so the codeless value's allowance defaults on there too: the domain of a
-    build without the code is that value alone, never empty."""
+    build without the code is that value alone, never empty. The allowance of `package` defaults to
+    whether it is the chosen value in every policy: a configuration that links a package asks for it."""
     out: list[str] = []
     codeless = policy_values(pol)[0]
     build_only = pol.get("binding") == BUILD_BINDING
@@ -7154,7 +7269,12 @@ def policy_domain_kconfig(pol: dict, carrier: str | None = None) -> list[str]:
             chosen = f"{pol['kconfig']}_{snake(value).upper()}"
         other = chosen[1:] if chosen.startswith("!") else f"!{chosen}"
         depends = [f"\tdepends on {carrier}"] if carrier is not None and value != codeless else []
-        if build_only:
+        if value == PACKAGE_VALUE:
+            default = f"\tdefault y if {chosen}"
+            told = [f"\t  Whether a session may take `{value}`: the answer of the package's crate the build",
+                    f"\t  links ({PACKAGE_SLOT_SYMBOL}, the item {pol[PACKAGE_ITEM_KEY]}). Off unless this is set here: a",
+                    "\t  build that allows it and links no crate that states the item does not compile."]
+        elif build_only:
             default = f"\tdefault y if {chosen}"
             if carrier is not None and value == codeless:
                 default += f" || !{carrier}"
@@ -8210,6 +8330,7 @@ def policy_value_rust(pol: dict) -> list[str]:
         out.append(f"        cfg!(feature = {rust_word(carrier)}),")
     out.append("    )")
     out += rust_domain_keeping(pol, index, carrier)
+    out += rust_domain_package(pol, index)
     out[-1] += ";"
     out.append("    const DEFAULT: Self = match Self::stated() {")
     if builds_at_own(pol):
@@ -8247,6 +8368,7 @@ def policy_value_rust(pol: dict) -> list[str]:
                 ""]
     out += policy_of_original_rust(pol)
     return (out + rust_stated_assert(pol) + [""] + rust_default_assert(name, pol["id"], index)
+            + rust_package_assert(pol, index)
             + policy_field_rust(pol))
 
 
@@ -8285,6 +8407,37 @@ def rust_policy_names(pid: str, values: list[str]) -> list[str]:
     if len(one) <= RUST_MAX_WIDTH:
         return [one]
     return ["    const NAMES: &'static str =", f"        {literal};"]
+
+
+def rust_domain_package(pol: dict, index: str) -> list[str]:
+    """The `.only_if_asked(..)` of a policy's domain with the value `package`, as rustfmt lays the
+    chain out. Nothing for another policy."""
+    if PACKAGE_ITEM_KEY not in pol:
+        return []
+
+    def at(value: str) -> str:
+        return f"        Self::{value} {index}," if index.startswith("as ") else f"        Self::{value}{index},"
+
+    return (["    .only_if_asked("]
+            + [line[4:] for line in rust_domain_entry(rust_word(policy_allows_symbol(pol, PACKAGE_VALUE)))]
+            + [at(camel(PACKAGE_VALUE)), at("DEFAULT"), "    )"])
+
+
+def rust_package_assert(pol: dict, index: str) -> list[str]:
+    """The constant that refuses a build whose domain of `pol` holds `package` and whose slot states
+    no item for it, followed by nothing; preceded by a blank line. Nothing for another policy."""
+    if PACKAGE_ITEM_KEY not in pol:
+        return []
+    name, item = camel(pol["id"]), pol[PACKAGE_ITEM_KEY]
+    value = f"{name}::{camel(PACKAGE_VALUE)}"
+    at = f"{value} {index}" if index.startswith("as ") else f"{value}{index}"
+    return ["", "const _: () = assert!(",
+            f"    crate::policy_binding::package_answers::<{name}>(",
+            f"        {at},",
+            f"        <wz_package_slot::Selected as wz_package_face::Package>::{item}.is_some(),",
+            "    ),",
+            f'    "{pol["id"]} allows `{PACKAGE_VALUE}`, and the package crate of this build states no {item}"',
+            ");"]
 
 
 def rust_value_index(pol: dict) -> str:
@@ -9595,7 +9748,10 @@ def policy_env(decl: dict, kconf, carries: Callable[[dict], bool],
         for v in policy_values(pol):
             symbol = policy_allows_symbol(pol, v)
             if v not in domain:
-                allows[symbol] = "off"
+                # No build allows `package` unasked, so a configuration that leaves it out states
+                # nothing of it.
+                if v != PACKAGE_VALUE:
+                    allows[symbol] = "off"
             elif v != value and kconf.syms[symbol].user_value == 2:
                 allows[symbol] = "on"
         # What the build runs unstated is asked only of the default: another is stated whatever it
@@ -9807,10 +9963,11 @@ def session_profiles_env(value: str) -> list[str]:
         named, found = value, pathlib.Path(value)
     else:
         relative = pathlib.PurePosixPath(value)
-        if ".." in relative.parts:
+        found = ROOT / relative
+        # Where the path lands, not how it is spelled: a step up that comes back stays inside.
+        if not found.resolve().is_relative_to(ROOT.resolve()):
             raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, which leaves the repository")
         named = str(pathlib.PurePosixPath(*[".."] * len(SESSION_PROFILES_CRATE.parts), relative))
-        found = ROOT / relative
     if found.is_dir():
         if not any(entry.is_file() and entry.name.endswith(".toml") for entry in found.iterdir()):
             raise PresetError(f"{SESSION_PROFILES_SYMBOL} names `{value}`, a directory that holds no "
@@ -11156,6 +11313,33 @@ def cmd_selftest() -> int:
            check_wz_limit_uses(decl, {"a.h": f"#if ZEXT_LIMIT_{lim0['id']} > 1\n/* ZEXT_LIMIT_<ID> */\n",
                                       "b.h": "#define ZEXT_LIMIT_OWN_BYTES 4\nchar a[ZEXT_LIMIT_OWN_BYTES];\n"}) == []
            and len(check_wz_limit_uses(decl, {"a.h": "#if ZEXT_LIMIT_NO_SUCH_LIMIT\n"})) == 1)
+    # A link's slot is its row's, in the range of its kind the build's limits size, as the session
+    # core numbers it; a row past its limit has none, and limits past the slots are refused.
+    dials, ports, groups = (built[limit] for _, limit in LINK_SLOT_ROWS)
+    expect("a connect row is its own slot, a listen row and a group past the kinds before them",
+           [link_slot(built, "dial", r) for r in (0, dials - 1)] == [0, dials - 1]
+           and link_slot(built, "listen", 0) == dials and link_slot(built, "listen", ports - 1) == dials + ports - 1
+           and link_slot(built, "multicast", 0) == dials + ports
+           and link_slot(built, "multicast", groups - 1) == dials + ports + groups - 1)
+    expect("a row past its kind's limit names no slot",
+           [link_slot(built, role, values_row) for role, values_row in
+            (("dial", dials), ("listen", ports), ("multicast", groups), ("dial", -1))] == [None] * 4)
+    expect("a kind's slots move with the limit of a kind before it",
+           link_slot({**built, "MAX_STATIC_CONNECT": dials + 2}, "listen", 0) == dials + 2
+           and link_slot({**built, "MAX_ADMIN_LOCATORS": ports + 1}, "multicast", 0) == dials + ports + 1
+           and link_slot({**built, "MAX_ADMIN_LOCATORS": ports + 1}, "dial", 0) == 0)
+    for refused_values, refused_role in (({**built, "MAX_STATIC_CONNECT": LINK_SLOTS}, "dial"),
+                                         (built, "router")):
+        try:
+            link_slot(refused_values, refused_role, 0)
+            expect(f"link slots of {refused_role} past the slots or of no role are refused", False)
+        except ValueError:
+            pass
+    expect("the session core numbers its links as link_slot reads them",
+           link_slot_source_problems(LINK_SLOT_SOURCE.read_text(encoding="utf-8")) == [])
+    expect("a core whose ranges are summed in another order is told apart",
+           len(link_slot_source_problems(LINK_SLOT_SOURCE.read_text(encoding="utf-8")
+                                         .replace("caps::MAX_STATIC_CONNECT);", "caps::MAX_ADMIN_LOCATORS);", 1))) == 1)
     # The test doors stay out of every release: a release profile that turns on the test capability,
     # or one that reaches it, is refused, as is a reaching capability on by default or in an
     # original's build, and a declaration without the test capability.
@@ -13425,6 +13609,48 @@ Close early.
                                     "WZ_POLICY_EAGER_FLUSH_ALLOWS_ON": "off"})
            and policy_domain(weager, {"WZ_POLICY_EAGER_FLUSH": "on",
                                       "WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF": "off"}) == ["on"])
+    # The value a package's crate answers.
+    ptext = with_policy.replace('choices = ["os-default", "on", "off"]\n',
+                                'choices = ["os-default", "package"]\npackage_item = "WIRE_MODE"\n')
+    ppdecl = decl_of(read_decl_toml(ptext))
+    pmode = next(p for p in ppdecl["policies"] if p["id"] == "wire-mode")
+    asks = "WZ_POLICY_WIRE_MODE_ALLOWS_PACKAGE"
+
+    def package_refused(old: str, new: str, words: str) -> bool:
+        return any(words in p for p in validate_decl(read_decl_toml(ptext.replace(old, new))))
+
+    expect("a choice with the value `package` names its item of the package face, is neither carried "
+           "nor at that value by default, and no other policy names an item",
+           validate_decl(read_decl_toml(ptext)) == []
+           and package_refused('package_item = "WIRE_MODE"\n', "", "names no item of the package face")
+           and package_refused('"WIRE_MODE"\n', '"wire_mode"\n', "names no item of the package face")
+           and package_refused('default = "os-default"', 'default = "package"', "has no answer to run")
+           and package_refused('upstream = "Flushes', 'package_item = "FLUSH"\nupstream = "Flushes',
+                               "is stated only by a choice with the value")
+           and any("the code its value" in p for p in package_item_problems(
+               "wire-mode", dict(pmode, capability="codec"))))
+    expect("no build allows `package` unasked, one that states it or its allowance does",
+           policy_domain(pmode, {}) == ["os-default"]
+           and policy_domain(pmode, {POLICY_DOMAINS_ENV: "full"}) == ["os-default"]
+           and policy_domain(pmode, {asks: "on"}) == ["os-default", "package"]
+           and policy_domain(pmode, {asks: "on"}, no_os=True) == ["os-default", "package"]
+           and policy_domain(pmode, {"WZ_POLICY_WIRE_MODE": "package"}) == ["os-default", "package"]
+           and _refuses_domain(pmode, {"WZ_POLICY_WIRE_MODE": "package", asks: "off"}))
+    prust = emit_rust_policies(ppdecl)
+    expect("the generated domain leaves `package` out unasked, and a build that allows it with no "
+           "package that answers is refused",
+           "    .only_if_asked(\n"
+           f'        option_env!("{asks}"),\n'
+           "        Self::Package as usize,\n        Self::DEFAULT as usize,\n    );\n" in prust
+           and "    crate::policy_binding::package_answers::<WireMode>(\n"
+               "        WireMode::Package as usize,\n"
+               "        <wz_package_slot::Selected as wz_package_face::Package>::WIRE_MODE.is_some(),\n"
+               in prust
+           and "only_if_asked" not in emit_rust_policies(pdecl)
+           and "package_answers" not in emit_rust_policies(pdecl))
+    expect("the Kconfig allows `package` by default only where it is the chosen value",
+           f'config {asks}\n\tbool "wire-mode allows package" if !WZ_POLICY_WIRE_MODE_PACKAGE\n'
+           "\tdefault y if WZ_POLICY_WIRE_MODE_PACKAGE\n" in emit_kconfig_policies(ppdecl))
     # A policy only the build decides: nothing after the build selects it, in any build.
     bmode = dict(wmode, binding=BUILD_BINDING)
     expect("a policy only the build decides keeps its default alone unless the build widens it",
@@ -14450,7 +14676,14 @@ Close early.
            any("states no floor" in f for f in validate_decl(read_decl_toml(SAMPLE.replace(
                'libc = "glibc"', 'libc = "msvc"').replace('support = "built"', 'support = "built"\nlibc_floor = "14"'))))
            and caps_refused('support = "built"', 'support = "built"\nlibc_floor = "30"', "is not a glibc release"))
-    yocto = 'support = "built"\nsdk_kind = "yocto"\nsystem_assumed = ["libc.so.6"]'
+    assumed = 'system_assumed = ["libc.so.6"]\nloader = "/lib/ld-x.so.1"'
+    yocto = f'support = "built"\nsdk_kind = "yocto"\n{assumed}'
+    expect("a platform that assumes libraries states its loader, and one that states a loader assumes libraries",
+           caps_refused('support = "built"', 'support = "built"\nsystem_assumed = ["libc.so.6"]', "stated together")
+           and caps_refused('support = "built"', 'support = "built"\nloader = "/lib/ld-x.so.1"', "stated together"))
+    for loader in ('"ld-x.so.1"', '"/lib/../ld-x.so.1"', '"/lib/"', "1"):
+        expect(f"a loader that is not the absolute path of a file is refused ({loader})",
+               caps_refused('support = "built"', yocto.replace('"/lib/ld-x.so.1"', loader), "is not the absolute path"))
     expect("a library bundled from a named SDK validates",
            validate_decl(read_decl_toml(SAMPLE.replace(
                'support = "built"', yocto + '\nbundle_from_sdk = ["libstdc++.so.6"]'))) == [])
@@ -14458,7 +14691,7 @@ Close early.
            caps_refused('support = "built"', yocto + '\nbundle_from_sdk = ["libc.so.6"]',
                         "both assumed on the device and bundled"))
     expect("a bundle with no SDK to take it from is refused",
-           caps_refused('support = "built"', 'support = "built"\nsystem_assumed = ["libc.so.6"]\n'
+           caps_refused('support = "built"', f'support = "built"\n{assumed}\n'
                         'bundle_from_sdk = ["libstdc++.so.6"]', "names no sdk_kind"))
     expect("a bundle on a platform that assumes nothing is refused",
            caps_refused('support = "built"', 'support = "built"\nsdk_kind = "yocto"\n'
@@ -15515,6 +15748,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    "refused by name",
                    profiles_refused("configs/session-profiles/no-such.toml")
                    and profiles_refused("../session-profiles.toml"))
+            expect("a file of session profiles named by a step up that comes back is taken",
+                   not profiles_refused(f"configs/../{profiles_rel}"))
             profiles_dir = str(pathlib.PurePosixPath(profiles_rel).parent)
             expect("a directory of files of session profiles is handed to the build as a file is, and "
                    "one that holds no such file is refused by name",
@@ -15698,6 +15933,31 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                    and resolved_policy_env(wpdecl, turned, "pico", [])
                    == ["WZ_POLICY_WIRE_MODE=off", "WZ_POLICY_WIRE_MODE_ALLOWS_OS_DEFAULT=off",
                        "WZ_POLICY_EAGER_FLUSH=on", "WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF=off"])
+            # A policy whose value `package` the configuration asks for, or leaves as it is.
+            kdecl = decl_of(read_decl_toml((with_global + POLICY_SAMPLE).replace(
+                'choices = ["os-default", "on", "off"]\n',
+                'choices = ["os-default", "package"]\npackage_item = "WIRE_MODE"\n')))
+            ktree = d / "ktree"
+            ktree.mkdir()
+            for name, emit in (("Kconfig", emit_kconfig_root), ("Kconfig.axes", emit_kconfig_axes),
+                               ("Kconfig.capabilities", emit_kconfig_capabilities),
+                               ("Kconfig.limits", emit_kconfig_limits),
+                               ("Kconfig.policies", emit_kconfig_policies)):
+                (ktree / name).write_text(emit(kdecl), encoding="utf-8")
+
+            def package_env(*assigned: str) -> list[str]:
+                frag = d / "package.conf"
+                frag.write_text("".join(f"{a}\n" for a in assigned), encoding="utf-8")
+                tree_conf = kconfiglib_module().Kconfig(str(ktree / "Kconfig"), warn_to_stderr=False)
+                tree_conf.load_config(str(frag), replace=False)
+                return resolved_policy_env(kdecl, tree_conf, "pico", [])
+
+            expect("a configuration states `package` to the build only where it asks for it: nothing "
+                   "unasked, its allowance where a session may take it, the value where it is chosen",
+                   package_env() == []
+                   and package_env("CONFIG_WZ_POLICY_WIRE_MODE_ALLOWS_PACKAGE=y")
+                   == ["WZ_POLICY_WIRE_MODE_ALLOWS_PACKAGE=on"]
+                   and package_env("CONFIG_WZ_POLICY_WIRE_MODE_PACKAGE=y") == ["WZ_POLICY_WIRE_MODE=package"])
             expect("an original's build with a policy on is not that original's",
                    any("policy eager-flush" in x for x in original_differences(wpdecl, "zenoh-c", departed)))
             # A policy that turns on what capability b carries: off, and stated nowhere, while b is

@@ -1235,6 +1235,12 @@ impl UnicastLink {
         self.data.rests_unreached = true;
     }
 
+    /// Whether the session goes on without this link where no endpoint answers its open
+    /// ([`Self::rest_when_unreached`]).
+    pub fn rests_when_unreached(&self) -> bool {
+        self.data.rests_unreached
+    }
+
     /// Have the session end with this link again where no endpoint answers its open, as a link
     /// not told to rest ([`Self::rest_when_unreached`]) does: what a session asks once the ports
     /// that let it go on without this link are gone. Whether the link still stands to carry the

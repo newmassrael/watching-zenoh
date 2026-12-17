@@ -189,9 +189,8 @@ def limits(env: Mapping[str, str] | None = None, proc_cgroup: Path = PROC_CGROUP
     less what it holds (`holds`), and a held tool's room (`room`). Where nothing reserves it,
     `MemAvailable` up to `UNRESERVED_MB`, less what it holds, said as such: the workers fit what is
     left beside the process that starts them, which has read its tree and holds its caches."""
-    env = os.environ if env is None else env
     cgroup = cgroup_of(_text(proc_cgroup) or "")
-    grant = count(env.get(MEM_GRANT_ENV))
+    grant = count((os.environ if env is None else env).get(MEM_GRANT_ENV))
     own = holds()
     known = [(cgroup_memory_mb(cgroup_root, cgroup), "cgroup memory.max"),
              (None if grant is None else max(0, int(grant * GRANT_SHARE) - own), MEM_GRANT_ENV),
@@ -265,6 +264,14 @@ def fixed(n: int) -> Iterator[None]:
         _FIXED = was
 
 
+def _asked(env: Mapping[str, str] | None) -> tuple[str | None, str | None]:
+    """`JOBS_ENV` and `GRANT_ENV` of `env`, else of this process's environment, each read by its
+    name: a program's key holds the variables it reads by name, and a whole environment read is
+    none it can hold."""
+    return ((os.environ if env is None else env).get(JOBS_ENV),
+            (os.environ if env is None else env).get(GRANT_ENV))
+
+
 def jobs(env: Mapping[str, str] | None = None, given: Limits | None = None) -> int:
     """How many workers a pool starts (`derive` of `WZ_JOBS`, `BX_GRANT_CORES` and `given`,
     else `limits`). Counted from this process's own environment, it is said on stderr (`say`), or
@@ -272,8 +279,7 @@ def jobs(env: Mapping[str, str] | None = None, given: Limits | None = None) -> i
     own = env is None
     if own and _FIXED is not None:
         return _FIXED
-    env = os.environ if env is None else env
-    n, _bound, line = derive(env.get(JOBS_ENV), env.get(GRANT_ENV), limits(env) if given is None else given)
+    n, _bound, line = derive(*_asked(env), limits(env) if given is None else given)
     if own:
         say(line)
     return n
@@ -286,9 +292,7 @@ def cores(env: Mapping[str, str] | None = None, given: Limits | None = None) -> 
     workers share one heap, so the WORKER_MB a pool's process needs says nothing of them. Counted
     from this process's own environment, it is said on stderr."""
     own = env is None
-    env = os.environ if env is None else env
-    n, _bound, line = derive(env.get(JOBS_ENV), env.get(GRANT_ENV), limits(env) if given is None else given,
-                             by_memory=False)
+    n, _bound, line = derive(*_asked(env), limits(env) if given is None else given, by_memory=False)
     if own:
         say(line)
     return n

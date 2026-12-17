@@ -382,6 +382,14 @@ close-tells-peers = ["session-unicast"]
 # unapplied. Without it the reader refuses the part as every `#config` of an IP endpoint.
 stream-socket-buffers = ["session-unicast"]
 
+# DTLS links (`dtls/` locators): the locator of one, read at the socket address a UDP link is
+# reached at and written under its own scheme, and a datagram link whose socket seals each datagram
+# as a record (`udp_link::DatagramSocket::LINK`), so the link reports its kind and carries the
+# frame a record holds. None of it touches a heap, so a socket of either profile can seal its
+# datagrams; the links whose sessions a host opens and listens with are the heap's, with
+# `udp-listen` beside this. Without it a `dtls/` endpoint is a scheme the build does not carry.
+dtls = ["session-unicast", "wz-session-core/link-dtls"]
+
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
 # its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the
@@ -775,9 +783,10 @@ wz-host-sync = { path = "../wz-host-sync" }
 # MCU build still requires the deploy crate to provide the impl.
 critical-section = { version = "1", features = ["std"] }
 # The tests select every value of a policy, which `policy-selection` keeps in its domain for the
-# test build alone; and the links are asked their TCP connection (`tcp-mss-batch`), as in a library
-# that stands in for zenoh-c.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch"] }
+# test build alone; the links are asked their TCP connection (`tcp-mss-batch`), as in a library
+# that stands in for zenoh-c; and a stream link leaves a batch in its ring for later, which a
+# ring does only past one batch or through `test-doors`.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch", "test-doors"] }
 
 [lints]
 workspace = true

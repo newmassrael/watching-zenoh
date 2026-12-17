@@ -227,6 +227,9 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
 
     const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
 
+    #[cfg(feature = "dtls")]
+    const LINK: crate::udp_link::DatagramLink = S::LINK;
+
     const CARRIED: bool = S::CARRIED;
 
     const IPV6: bool = S::IPV6;
@@ -386,6 +389,16 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         match self {
             Self::Own(socket) => socket.holds_datagram(),
             Self::Lane { .. } => false,
+        }
+    }
+
+    // A lane's datagram stays on the socket until the lane takes it, so its reader is woken by its
+    // wait on the socket alone.
+    #[cfg(feature = "udp-listen")]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        match self {
+            Self::Own(socket) => socket.wake_on_input(waker),
+            Self::Lane { .. } => {}
         }
     }
 
