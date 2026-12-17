@@ -381,11 +381,14 @@ impl<T> Shared<T> {
         // SAFETY: the caller's.
         let at = unsafe { Self::held_of(value) };
         // SAFETY: the caller's: the count's place stands, whatever it counts.
-        unsafe { at.as_ref() }
-            .head
-            .kept
-            .retain_live()
-            .then_some(Self { value })
+        let taken = unsafe { at.as_ref() }.head.kept.retain_live();
+        // A holder is made only of a count taken: one made and let go of where none was would
+        // give back a count no one took.
+        if taken {
+            Some(Self { value })
+        } else {
+            None
+        }
     }
 
     /// A holder of the value at `value` that takes over a count already taken of it (by
@@ -1040,6 +1043,41 @@ mod tests {
 
     /// What the memory's last count does where another test reads `GIVEN_BACK`: nothing.
     unsafe fn given_back_unseen(_kept: NonNull<Kept>) {}
+
+    /// A reach by the value's place refused once no holder is left leaves the count at no holder:
+    /// each refusal gives back nothing, so a later reach is refused too and nothing is dropped or
+    /// given back twice. Turned red by a refused reach that makes a holder and lets go of it (the
+    /// count wraps to its ceiling, and the next reach takes a holder of a dropped value).
+    #[test]
+    fn a_refused_reach_leaves_the_count_at_no_holder() {
+        let drops = Cell::new(0);
+        let mut room = MaybeUninit::<[u64; 16]>::uninit();
+        let memory = NonNull::from(Box::leak(Box::new(Kept::new(given_back_unseen))));
+        // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
+        let value =
+            unsafe { Shared::placed(NonNull::from(&mut room).cast(), Counted(&drops), memory) };
+        let at = Shared::as_ptr(&value);
+        // SAFETY: the room stands for the whole test, and the value's head lies in it.
+        let count = || {
+            unsafe { Shared::<Counted<'_>>::held_of(at).as_ref() }
+                .head
+                .kept
+                .count
+                .load(Ordering::Relaxed)
+        };
+        drop(value);
+        assert_eq!(drops.get(), 1, "CONTROL: the last holder dropped it");
+        for _ in 0..2 {
+            // SAFETY: the room still stands, though no holder is left.
+            assert!(unsafe { Shared::<Counted<'_>>::retain_live(at) }.is_none());
+            assert_eq!(count(), 0, "the refusal gave nothing back");
+        }
+        assert_eq!(drops.get(), 1, "dropped once");
+        // SAFETY: the memory's own holder lets go, its last.
+        unsafe { Kept::release(memory) };
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
 
     /// A weak holder of a placed value keeps a count of the memory the value lies in and none of
     /// the value: the value is dropped by its last holder, no holder is taken of it after, and the
