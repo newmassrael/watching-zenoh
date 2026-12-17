@@ -16158,6 +16158,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))]
         // SAFETY: as the plane's.
         let decl_watches = unsafe { core.decl_watches.share() };
+        // Its watches are numbered past those of the sessions before it, as its entities are.
+        #[cfg(all(
+            any(feature = "engine-rows", test),
+            any(
+                feature = "remote-declaration-watch",
+                feature = "declarations-synced-event"
+            )
+        ))]
+        decl_watches.seed(row.floor());
         // SAFETY: the engine holds the handle beside the state that owns the rooms, which is
         // dropped before the handle and hands out no `&mut` of them.
         let rooms = unsafe { core.engine.rooms.share() };
@@ -21769,6 +21778,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn matching_declared(
         &self,
         declare: impl FnOnce(&mut EngineState<L, C, Abi>) -> MatchingDeclared<Abi::Matching>,
+        named: impl FnOnce(&CoopTables<Abi>, MatchingListenerHandle) -> MatchId,
     ) -> Result<MatchId, Declined> {
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
@@ -21793,7 +21803,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
             // its row is owed its first verdict whether or not a filter's status changed here.
             self.read_matching(core);
-            Ok(watching.handle.to_word())
+            Ok(named(tables(&core.app), watching.handle))
         });
         drop(refused_call);
         match declared {
@@ -23287,14 +23297,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // holds an Interest: a full table, a key the session cannot hold or an Interest it
             // cannot hold or number refuses it before anything is asked, as a listener that could
             // ask no peer would never hear one.
-            self.matching_declared(|core| {
-                tables_mut(&mut core.app).declare_matching_listener_on(
-                    plane_of(plane),
-                    keyexpr,
-                    counts_own(plane, count_local, &core.engine.policy),
-                    ListenerRow::listening(sink),
-                )
-            })
+            // Its id is its handle's word, which an id of the API holds; the session holds it
+            // as long as the id is held.
+            self.matching_declared(
+                |core| {
+                    tables_mut(&mut core.app).declare_matching_listener_on(
+                        plane_of(plane),
+                        keyexpr,
+                        counts_own(plane, count_local, &core.engine.policy),
+                        ListenerRow::listening(sink),
+                    )
+                },
+                |_, handle| handle.to_word(),
+            )
         }
     }
 
@@ -23320,14 +23335,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !counts(plane) {
             return Err(Declined::NotBuilt);
         }
-        self.matching_declared(|core| {
-            tables_mut(&mut core.app).declare_local_matching_listener_on(
-                plane_of(plane),
-                keyexpr,
-                counts_own(plane, true, &core.engine.policy),
-                ListenerRow::listening(sink),
-            )
-        })
+        self.matching_declared(
+            |core| {
+                tables_mut(&mut core.app).declare_local_matching_listener_on(
+                    plane_of(plane),
+                    keyexpr,
+                    counts_own(plane, true, &core.engine.policy),
+                    ListenerRow::listening(sink),
+                )
+            },
+            |_, handle| handle.to_word(),
+        )
     }
 
     /// The session's [`SessionApi::matching_status`].
@@ -23388,16 +23406,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(filter).ok_or(Declined::Closed)?;
         // The listener is a callback of the filter's row, which it reads and goes with, and asks
         // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
-        // named by its handle's word under a listener's tag, so the one undeclaration of every
-        // entity retracts it.
-        self.matching_declared(|core| {
-            tables_mut(&mut core.app)
-                .declare_matching_listener(handle, ListenerRow::listening(sink))
-                .map(|handle| Watching {
-                    handle,
-                    interest: None,
-                })
-        })
+        // named by its word, as an entity's (`SessionTables::entity_word`), under a listener's
+        // tag, so the one undeclaration of every entity retracts it.
+        self.matching_declared(
+            |core| {
+                tables_mut(&mut core.app)
+                    .declare_matching_listener(handle, ListenerRow::listening(sink))
+                    .map(|handle| Watching {
+                        handle,
+                        interest: None,
+                    })
+            },
+            |tables, handle| tables.entity_word(DeclaredRow::of(handle)).unwrap_or(0),
+        )
         .map(EntityRow::of_matching)
     }
 
@@ -24001,30 +24022,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(id) = row.as_decl_watch() {
             return wz_capi_port::Retraction::found(
                 self.undeclare_decl_watch::<DETACHED>(id),
-                || wz_capi_port::SessionApi::is_closed(self),
+                || {
+                    wz_capi_port::SessionApi::is_closed(self)
+                        || self.decl_watches.of_earlier_session(id)
+                },
             );
         }
-        // A matching listener is a row of the one table of entities named by its handle's word
-        // under a tag of its own, which the port keeps; the word is the handle's 32 bits
-        // (`Handle::to_word`), so only those are read, with no range to check.
+        // A matching listener on a filter is a row of the one table of entities, named by its
+        // word under a tag of its own, which the port keeps.
         if let Some(word) = row.as_matching() {
-            return match NonZeroU32::new(word as u32)
-                .and_then(Handle::<kind::MatchingListener>::from_bits)
-            {
-                Some(handle) => self.undeclare_row_as::<DETACHED>(DeclaredRow::of(handle)),
-                None => wz_capi_port::Retraction::Unknown,
+            return match self.retracting(word, |table| table == DeclaredTable::MatchingListeners) {
+                Ok(declared) => self.undeclare_row_as::<DETACHED>(declared),
+                Err(found) => found,
             };
         }
         // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
         // off the row: a write filter's row, a key's, or a word no row writes, is let be.
-        match DeclaredRow::in_word(row.bits()) {
-            Some((named, _)) if named.table.listener().is_some() => match self.standing(row) {
-                Some(Ok(declared)) => self.undeclare_row_as::<DETACHED>(declared),
-                Some(Err(StaleWord::Unknown)) => wz_capi_port::Retraction::Unknown,
-                // The entity's session closed, this one opened where it was or not.
-                Some(Err(StaleWord::EarlierSession)) | None => wz_capi_port::Retraction::Closed,
-            },
-            _ => wz_capi_port::Retraction::Unknown,
+        match self.retracting(row.bits(), |table| table.listener().is_some()) {
+            Ok(declared) => self.undeclare_row_as::<DETACHED>(declared),
+            Err(found) => found,
+        }
+    }
+
+    /// The row a declaration's `word` names while it stands, of a table `of` admits, as an
+    /// undeclaration takes it; what the undeclaration answers where it names none: a word of a
+    /// session its engine's row held before this one, or of a session the close let go of, as
+    /// that close's, and any other, of another table among them, as unknown.
+    fn retracting(
+        &self,
+        word: u64,
+        of: impl FnOnce(DeclaredTable) -> bool,
+    ) -> Result<DeclaredRow, wz_capi_port::Retraction> {
+        match DeclaredRow::in_word(word) {
+            Some((named, _)) if of(named.table) => {
+                match self.standing(EntityRow::from_bits(word)) {
+                    Some(Ok(declared)) => Ok(declared),
+                    Some(Err(StaleWord::Unknown)) => Err(wz_capi_port::Retraction::Unknown),
+                    Some(Err(StaleWord::EarlierSession)) | None => {
+                        Err(wz_capi_port::Retraction::Closed)
+                    }
+                }
+            }
+            _ => Err(wz_capi_port::Retraction::Unknown),
         }
     }
 
