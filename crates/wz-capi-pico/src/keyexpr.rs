@@ -105,11 +105,11 @@ pub(crate) unsafe fn outbound_keyexpr<'a>(
 /// `Z_EINVAL` where the text has none, which no router delivers (zenohd drops such a key with
 /// `Invalid KE reached the system`).
 ///
-/// Only a key a door made of a text taken as given holds one not in canon form
-/// (`keyexpr-canonical-only` off): a view's text is the caller's, judged where a checked
-/// constructor made it and promised canon where an unchecked one did, and a key a constructor proved
-/// canon ([`PROVEN_CANON`]) is not walked again. A rewritten text names no declaration: the one the
-/// key begins with covers the text as given, so the caller sends the rewriting whole.
+/// A key a constructor proved canon ([`PROVEN_CANON`]) is not walked again; every other one is: a
+/// key a door made of a text taken as given (`keyexpr-canonical-only` off), a declaration of one,
+/// and a view an unchecked constructor made, which carry no mark and are told apart from a key of
+/// no session by nothing they hold. A rewritten text names no declaration: the one the key begins
+/// with covers the text as given, so the caller sends the rewriting whole.
 ///
 /// # Safety
 /// `ke` is a live `z_loaned_keyexpr_t` pointer whose text is `key` ([`keyexpr_str`]).
@@ -120,7 +120,7 @@ pub(crate) unsafe fn with_sent_key<R>(
     send: impl FnOnce(&str, bool) -> R,
 ) -> Result<R, ZResult> {
     // SAFETY: the caller's: `ke` is a live loan.
-    let judged = unsafe { (*ke)._state.is_null() || proof_of(ke) & PROVEN_CANON != 0 };
+    let judged = unsafe { proof_of(ke) } & PROVEN_CANON != 0;
     if judged || judge_canon(key, false).is_ok() {
         return Ok(send(key, false));
     }
@@ -1222,11 +1222,10 @@ pub(crate) unsafe fn declare_keyexpr_on(
     };
     match DeclaredKeyexpr::declare_on(engine_held(state), literal, declared_of(keyexpr), links) {
         Ok(key) => {
-            // The literal passed the whole outbound gate above where the session judges keys,
-            // and a view's text is the caller's, judged or promised canon where it was made;
-            // otherwise the declaration keeps what was proved of the key it names, so a key taken
-            // as given and not in canon form is sent in its canon form (`with_sent_key`).
-            let proof = if state.ext.key_gate().judges() || (*keyexpr)._state.is_null() {
+            // The literal passed the whole outbound gate above where the session judges keys;
+            // otherwise the declaration keeps what was proved of the key it names, so a key not
+            // proved canon is judged where it is sent, and sent in its canon form (`with_sent_key`).
+            let proof = if state.ext.key_gate().judges() {
                 PROVEN
             } else {
                 proof_of(keyexpr)
