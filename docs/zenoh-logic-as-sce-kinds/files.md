@@ -494,6 +494,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-core/src/faces.rs` | S7 | |
 | `crates/wz-capi-core/src/faces/multicast.rs` | S7 | |
 | `crates/wz-capi-core/src/faces/send_deferral.rs` | S7 | |
+| `crates/wz-capi-core/src/faces/partial_fan_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-core/src/faces/shm_owner_release_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-core/src/faces/tx_expiry_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-core/src/fan_undo.rs` | S7 | |
