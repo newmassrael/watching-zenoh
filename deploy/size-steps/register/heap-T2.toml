@@ -1,0 +1,9 @@
+title = "the image's rest row by row, each row derived (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+status = "branch"
+branch = "mcuram-t2a3-1211"
+families = []
+cases = ["*"]
+owner = "mcuram"
+after = ["heap-H5"]

@@ -685,16 +685,6 @@ fn kind_ends_fit(
     })
 }
 
-/// The kind of a link over a socket of `S` ([`DatagramSocket::LINK`]).
-#[cfg(feature = "link-interfaces")]
-const fn datagram_kind<S: DatagramSocket>() -> wz_session_core::link::LinkKind {
-    #[cfg(feature = "dtls")]
-    let kind = S::LINK.kind;
-    #[cfg(not(feature = "dtls"))]
-    let kind = LinkProto::Udp.kind();
-    kind
-}
-
 /// A link's receive: hands each datagram it reads to the closure, and answers whether it read one.
 type ReceiveOf<L> = fn(&L, OnUnit<'_>) -> bool;
 
@@ -1022,6 +1012,12 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
         };
         #[cfg(feature = "link-interfaces")]
         let subject = {
+            // The socket's type names its kind where a build has more than `udp/`
+            // ([`DatagramSocket::LINK`]); a build without `dtls` has `udp/` alone.
+            #[cfg(feature = "dtls")]
+            let kind = S::LINK.kind;
+            #[cfg(not(feature = "dtls"))]
+            let kind = LinkProto::Udp.kind();
             let local = match peer {
                 Some(peer) => socket.local_toward(peer),
                 None => socket.local(),
@@ -1029,7 +1025,7 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
             // Held to the build's bounds, which a stack lowers to the runtime's
             // (`DatagramFlow::hold_interfaces_to`).
             wz_session_core::link::LinkSubject::ip(
-                datagram_kind::<S>(),
+                kind,
                 wz_session_core::link::InterfaceNames::collect(
                     wz_session_core::link::InterfaceBounds::BUILD,
                     |each| socket.interfaces_of(local.ip(), each),

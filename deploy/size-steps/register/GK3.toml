@@ -1,0 +1,10 @@
+title = "the facts of a group's join written where they lie in its row"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [800, 1500]
+measured = ["pico-api-coop-nostd=-295"]
+after = ["GK4"]
+deletes = ["hold_group_room", "GroupFace::carry_opening", "GroupFace::owe_liveliness_ask", "GroupFace::room"]

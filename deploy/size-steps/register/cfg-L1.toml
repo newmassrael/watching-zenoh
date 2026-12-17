@@ -1,0 +1,9 @@
+title = "one session config the runtime holds, each link borrowing it"
+design = "docs/size/steps/one-session-config.md"
+section = "2"
+status = "not-started"
+families = ["open-close", "peers"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [250, 450]
+after = ["rem-U1"]

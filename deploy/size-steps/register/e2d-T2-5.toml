@@ -1,0 +1,7 @@
+title = "a face's send place keeps no change where none is asked inside a hold of it"
+design = "docs/design/e2d-face-site-steps.md"
+section = "3"
+families = ["peers", "publish-tx"]
+cases = ["*"]
+owner = "sizemisc"
+measured = ["pico-api-coop-nostd=+0", "pico-client-coop-nostd=-227"]

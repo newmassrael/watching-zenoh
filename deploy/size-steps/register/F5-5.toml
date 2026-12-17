@@ -1,0 +1,9 @@
+title = "the selector's parameters read once, into one value every reader takes"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [500, 700]
+after = ["F5-4"]

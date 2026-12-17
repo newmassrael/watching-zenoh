@@ -1,0 +1,9 @@
+title = "the codec's unread bytes named on the generated walk, and owned"
+design = "docs/size/steps/codec-one-form.md"
+section = "7"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [0, 4430]
+after = ["codec-C8"]

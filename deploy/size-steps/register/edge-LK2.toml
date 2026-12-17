@@ -1,0 +1,8 @@
+title = "the send"
+design = "docs/design/edge-parity-2.md"
+section = "5"
+status = "folded"
+into = ["ltx-S5"]
+families = ["links", "publish-tx"]
+cases = ["*"]
+owner = "edge"

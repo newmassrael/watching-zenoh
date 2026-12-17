@@ -39,6 +39,7 @@ wz-session-core = { path = "../../wz-session-core", features = [
     "session-unicast-open",
     "codec-push",
     "codec-request",
+    "request-query",
     "codec-response",
     "codec-response-final",
     "codec-declare",
