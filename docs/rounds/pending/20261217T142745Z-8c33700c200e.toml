@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement adv-doors step 3 of 4 (ADV-3): advanced put and delete write through the plain write body as one more source.
+'''
+changes = '''
+- write_family takes WriteSource::Advanced with rows ADVANCED_PUT_SEND and ADVANCED_DELETE_SEND; its last branch calls advanced_block::send_on_advanced; a lent payload is no longer copied.
+- Deleted old bodies: Block::publish, the own bodies of ze_advanced_publisher_put and ze_advanced_publisher_delete.
+'''
+verification = '''
+- capi-pico advanced tests 6 and five-feature form 3 passed; check capi-pico two forms rc0; clippy own code clean (get.rs:1196 is fixed on main by f79fdb1738); static gates rc0.
+- Kind: structural replacement adv-doors, step ADV-3.
+'''
+carry = '''
+- ADV-B; late records of ADV-1 and ADV-2 once they land.
+'''
