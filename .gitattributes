@@ -142,6 +142,7 @@ docs/zenoh-logic-as-sce-kinds/files.md merge=wz-doc-rows
 # kconfig_fragment.py --check holds these lines to the tracked profiles.
 configs/profiles/host-c-peer.conf merge=wz-kconfig-fragment
 configs/profiles/host-client-tcp-query.conf merge=wz-kconfig-fragment
+configs/profiles/host-dtls.conf merge=wz-kconfig-fragment
 configs/profiles/host-peer-admin-st.conf merge=wz-kconfig-fragment
 configs/profiles/host-peer-admin.conf merge=wz-kconfig-fragment
 configs/profiles/host-peer-all-st.conf merge=wz-kconfig-fragment
