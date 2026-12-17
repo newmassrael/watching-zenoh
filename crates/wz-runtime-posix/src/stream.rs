@@ -44,13 +44,11 @@ use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 
-#[cfg(not(target_os = "linux"))]
-use crate::net::set_close_on_exec;
 #[cfg(target_os = "macos")]
 use crate::net::set_no_sigpipe;
 use crate::net::{
-    call_at, errno, family_of, name_of, open_socket, poll_writable, set_flag, set_nonblocking,
-    set_option, PosixNetError,
+    accept_on_port, call_at, errno, family_of, name_of, open_socket, poll_writable,
+    set_close_on_exec, set_flag, set_nonblocking, set_option, PosixNetError, ACCEPT_SETS_FLAGS,
 };
 
 /// One connected TCP socket on the host, of the family of the address it connected to.
@@ -585,23 +583,7 @@ impl StreamListen for PosixTcpListener {
     }
 
     fn accept(&self, into: &mut Option<PosixTcpSocket>) -> Taken {
-        // Linux's accept makes the connection close-on-exec and non-blocking in the same call, as
-        // a dialled socket is (`net::open_socket`, `set_nonblocking`).
-        #[cfg(target_os = "linux")]
-        // SAFETY: a null address and length ask for no peer name; the descriptor is this
-        // listener's own.
-        let fd = unsafe {
-            libc::accept4(
-                self.fd,
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-                libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
-            )
-        };
-        #[cfg(not(target_os = "linux"))]
-        // SAFETY: a null address and length ask for no peer name; the descriptor is this
-        // listener's own.
-        let fd = unsafe { libc::accept(self.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+        let fd = accept_on_port(self.fd);
         if fd < 0 {
             return taken_by(errno());
         }
@@ -613,14 +595,12 @@ impl StreamListen for PosixTcpListener {
             peer: self.local,
         });
         // A connection reset between the accept and these calls is one that gave up: nothing to
-        // take, and the close is the answer its peer already has. Where the accept takes no flags
-        // (Neutrino's, the BSDs'), the accepted socket is made close-on-exec and non-blocking here,
-        // the flag set, not inherited, since a BSD accept passes the listener's `O_NONBLOCK` on.
-        #[cfg(not(target_os = "linux"))]
-        let set = set_close_on_exec(fd).is_ok() && set_nonblocking(fd, true).is_ok();
-        #[cfg(target_os = "linux")]
-        let set = true;
-        let set = set && connection_options(fd, self.keepalive).is_ok();
+        // take, and the close is the answer its peer already has. Where the accept takes no flags,
+        // the accepted socket is made close-on-exec and non-blocking here, as a dialled one is, the
+        // flag set, not inherited, since a BSD accept passes the listener's `O_NONBLOCK` on.
+        let set = (ACCEPT_SETS_FLAGS
+            || (set_close_on_exec(fd).is_ok() && set_nonblocking(fd, true).is_ok()))
+            && connection_options(fd, self.keepalive).is_ok();
         // And on macOS kept from SIGPIPE as a dialled one is (`net::open_socket`), whatever the
         // listener's own setting passed on.
         #[cfg(target_os = "macos")]
