@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement AC (accept and connection options), step 4 of 4, completing: one options body and one accept call for every stream socket.
+'''
+changes = '''
+- connection_options is one body the dials and accept call; accept_on_port uses accept4 with close-on-exec and non-blocking on Linux and sets them by fcntl elsewhere.
+- Deleted old bodies: the dials' copied NODELAY and keep-alive, Linux's three fcntl calls after accept, the two direct libc::accept copies; two AC-1 test builds repaired.
+'''
+verification = '''
+- posix accept 6, unixsock and vsock 6, runtime-coop dtls/unixsock/vsock 8 passed; clippy across forms rc0; static gates rc0.
+- Kind: structural replacement AC, completing step.
+'''
+carry = '''
+- AC-1..4 size measured after bx 626 is installed.
+'''
