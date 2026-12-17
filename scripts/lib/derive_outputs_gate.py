@@ -50,6 +50,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/wz_config.py --write
       every file the declaration generates and every package fixture, each whole, one path each:
       what derived_merge.generated_paths reads off the generators of the tree.
+  python3 -I scripts/lib/sce_feature_model.py --write
+      the feature model of each crate whose state machines are gated (sce_feature_model.MODELS),
+      each whole, one path each.
 
 --check reads `[land] derive` and each action it names and holds the action's `outputs` EQUAL, as
 a set of patterns, to what its code writes. A written path no pattern names is a finding (bx
@@ -100,6 +103,7 @@ import crossimpl_links  # noqa: E402
 import derived_merge  # noqa: E402
 import gate_provenance_lint  # noqa: E402
 import opcount_lowered  # noqa: E402
+import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
 import test_sets  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
@@ -120,6 +124,7 @@ CROSSIMPL_RUN = crossimpl_links.FILE_RUN
 OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 GENERATE_RUN = derived_merge.GENERATE_RUN
+MODEL_RUN = sce_feature_model.WRITE_RUN
 
 Read = Callable[[Path], str]
 #: The files the generators of a tree write, from its root (derived_merge.generated_paths).
@@ -299,6 +304,8 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
         if generated is None:
             raise Unreadable("the generated files of the tree were not read, so what the generator writes cannot be")
         return writes([(path, WHOLE) for path in generated()])
+    if run.strip() == MODEL_RUN:
+        return writes([(path, WHOLE) for path in sce_feature_model.MODELS.values()])
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
 
 
@@ -605,6 +612,10 @@ def selftest() -> int:
         expect("the generator's derive with no generated files read is refused", False)
     except Unreadable:
         expect("the generator's derive with no generated files read is refused", True)
+    # Red if a model is read as written in part, or one of MODELS is left out.
+    models = writes_of(MODEL_RUN, read)
+    expect("the models' derive writes each model whole, by its path",
+           models == {path: WHOLE for path in sce_feature_model.MODELS.values()} and models, models)
     gen_bx = ('[actions.gen]\nrun = "' + GENERATE_RUN + '"\noutputs = ["deploy/Kconfig"]\ncache = true\n\n'
               '[land]\nderive = ["gen"]\n')
     found = check(gen_bx, read, [], lambda: ["deploy/Kconfig", "deploy/Kconfig.limits"])

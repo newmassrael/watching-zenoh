@@ -22,6 +22,14 @@ written by hand: a model that drifted from the manifest would let a machine gate
 the crate does not have (a `cfg` that is never true) or miss an implication (a `compile_error!`
 guard SCE emits for a requires edge that cargo would not enforce).
 
+## Who writes it
+
+The landing does: `[actions.sce-model-write]` of bx.toml runs `WRITE_RUN` on every candidate
+whose manifests it reads, and its result is committed with the landing's other derived files. A
+lane that changes a manifest need not commit the model, and two lanes that each did meet in it
+only to have the merge keep main's copy (`merge=wz-derived`), which the landing writes again. A
+lane runs `--write` itself only to build against the model before it lands.
+
 ## What is left out, and said so
 
 * `default`: cargo's default set, not a capability anything is gated on;
@@ -47,6 +55,9 @@ import sys
 import xml.etree.ElementTree
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+#: The landing's derive of the models (bx.toml `[actions.sce-model-write]`).
+WRITE_RUN = "python3 -I scripts/lib/sce_feature_model.py --write"
 
 #: The crates whose generated state machines are gated, and where each one's model lives. A crate
 #: joins when it compiles a machine from `sources/`; `wz-session-core` compiles all six today.
