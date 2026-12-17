@@ -385,7 +385,7 @@ fn a_dtls_ports_socket_is_told_when_a_peers_link_closes() {
         .borrow_mut()
         .push_back((DIALLER, SYN.to_vec()));
     let accepted = port
-        .accept()
+        .accepted()
         .expect("a readable port")
         .expect("the peer's link");
     assert!(
