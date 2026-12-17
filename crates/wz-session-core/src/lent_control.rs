@@ -1338,19 +1338,6 @@ mod tests {
     /// `(mapping id, suffix)` of every shape a declaration names a keyexpr by:
     /// a literal, an alias alone, an alias with a suffix, an empty suffix, a
     /// multi-byte VLE id and a long suffix.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "liveliness-token",
-        any(
-            feature = "session-multicast",
-            all(
-                feature = "declare-keyexpr",
-                feature = "declare-token",
-                feature = "declare-undeclare"
-            )
-        )
-    ))]
     fn keys() -> [(crate::wire_id::ExprId, Option<&'static str>); 6] {
         [
             (0, Some("a/b")),
