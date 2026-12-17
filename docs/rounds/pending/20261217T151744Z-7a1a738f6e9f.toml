@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Derive the slot record and the stats golden at landing, so no worker runs a cargo generator by hand.
+'''
+changes = '''
+- bx.toml declares session-slot-bytes-write and zenoh-stats-golden-write and adds both to [land] derive; their outputs merge as derived files.
+- The golden writer makes its directory; the preflight design (land preview) is written in the note.
+'''
+verification = '''
+- bx --learn of both actions rc0 (and of the four python actions); derive_outputs_gate selftest and check rc0; decl validate valid.
+- Kind: defect fix (landing flow).
+'''
+carry = '''
+- preflight judges the land preview of the candidate (bx 633).
+'''
