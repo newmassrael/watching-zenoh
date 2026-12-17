@@ -2282,6 +2282,86 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
     });
 }
 
+/// A link taken while a send holds the place of the face row it is given is left to that place:
+/// the read waits for no send (`Session::leave_placing`). The client whose face holds the row goes
+/// while the test's thread holds the row's place, the next client's link is given the same row,
+/// and the reads, on a thread of their own, return while the place is held, the taken link's
+/// placing left to it and no face up. Once the place is let go of, the reads place the link and
+/// its face comes up. The order of the locks bars a read inside a send's hold on one thread, so
+/// the reads run on a second thread, joined inside the hold; who wakes the read as the place is
+/// let go of is the runtime's model search (`faces::tests::searches`).
+///
+/// # Control
+///
+/// The first client's face comes up at that row with the place free.
+///
+/// Turned red by a taking that waits for the held place (the read's thread never returns while it
+/// is held), one that puts the link in a place a send holds (a face up while it is held), or a
+/// placing left and never made, or made and its link dropped (no face up after the let go). Run
+/// under each seed of `SEEDS`, the listener read on the test's own thread.
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+#[test]
+fn a_taken_links_placing_that_finds_its_place_held_is_left_to_it_and_made_once_it_is_free() {
+    /// The reads the read's thread makes at most to reach what it waits for.
+    const READS: usize = 4_096;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_reader(&sim, |config| config.max_faces = 1);
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let first = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client);
+        sim.reads_until(&listener, "CONTROL: the first client's face", || {
+            listener.faces_up() == 1
+        });
+
+        let left = listener.takes.placings_left.load(Ordering::SeqCst);
+        // The read's thread is handed the session by reference.
+        let session: &IpEngine = &listener;
+        let reads_until = |done: &(dyn Fn() -> bool + Sync)| {
+            for _ in 0..READS {
+                if done() {
+                    break;
+                }
+                let _ = SessionDrive::read(session, false);
+            }
+        };
+        let second = std::thread::scope(|scope| {
+            let held = listener.holding_the_send_place_of(1, || {
+                first.send(super::Command::Close);
+                scope
+                    .spawn(|| reads_until(&|| session.faces_up() == 0))
+                    .join()
+                    .expect("the read's thread returns while the place is held");
+                assert_eq!(listener.faces_up(), 0, "the held face went");
+                let second = sim.tcp_stand_in_dialling(host(4), at, 0xc2, WhatAmI::Client);
+                scope
+                    .spawn(|| {
+                        reads_until(&|| session.takes.placings_left.load(Ordering::SeqCst) > left)
+                    })
+                    .join()
+                    .expect("the read's thread returns while the place is held");
+                assert!(
+                    listener.takes.placings_left.load(Ordering::SeqCst) > left,
+                    "the taken link's placing left to the held place"
+                );
+                // The send that holds the place takes the session's lock here, as a send may.
+                assert_eq!(listener.faces_up(), 0, "no face up while the place is held");
+                second
+            });
+            held.expect(
+                "the first client's face holds its link at the first place past the dial role's",
+            )
+        });
+        sim.reads_until(&listener, "the taken link's face up", || {
+            listener.faces_up() == 1
+        });
+        drop(second);
+    });
+}
+
 /// A droppable put of a listener with two clients that states an admission retry, made while
 /// another sender holds one face's send place, is offered to the other face, which takes it, and
 /// dropped on the held face alone, the listener opened under `held-publish-drop = held-faces`; its

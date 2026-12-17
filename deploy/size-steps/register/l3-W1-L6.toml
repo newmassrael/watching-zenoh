@@ -1,0 +1,9 @@
+title = "L6: a taken link's placing left to its place, the take waits for no send"
+design = "docs/design/read-life-by-events.md"
+section = "4.1"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+estimate = [0, 120]
+deletes = ["Takes::before_placing_wait"]
