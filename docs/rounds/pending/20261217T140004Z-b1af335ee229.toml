@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement L3-1 step b2: a write filter's order carries its interest ask and whether it asks only while a router peer stands, judged inside the take; a declaration is answered by the tables' own Made.
+'''
+changes = '''
+- The write filter order carries Option<InterestAsk> and routed; the take reads has_router_peer; declare_filtered calls InterestRule::ask at the door; declare_row answers (Declared, Made).
+- Deleted old bodies: the engine's FilterAsk (Given, Rule) and RowMade.
+- A test holds a too-long key refused at the key step before a link set, a table or a close.
+'''
+verification = '''
+- clippy capi-coop default and link-sets rc0; held_keys 28, link-sets key order 1, open-plan aggregation publishers 2 passed; static gates, size_register and three wz-verify gates rc0.
+- Kind: structural replacement L3-1, step b2.
+'''
+carry = '''
+- RowOrder and declare_row with the take's remaining engine reads (router hosting, liveliness history, aggregation).
+'''
