@@ -5131,6 +5131,36 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6033": {
+      "decision_summary": "A face's debt of declarations is kept in one word and read once; a run of Pushes is handed its stretch in one callback call.",
+      "changes_bullets": [
+        "wz-capi-coop face debt word, push runs; docs/design stretch and callback reading."
+      ],
+      "verification_bullets": [
+        "Size verdicts: 9309e561be against 7ae8f21e7a ship +160 (others 0); 33337eb5ea against 9309e561be nostd 0, pdef -16, api -16, ship -268. Together against 7ae8f21e7a: nostd 0, pdef -16, api -16, ship -108, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The one-marshal tip f74e0a684a follows on its own branch."
+      ]
+    },
+    "Round 6034": {
+      "decision_summary": "The owned rule moves from abi.rs to owned_rule.rs so the extension library drops its types by the same rule as the core; the stale group exemption of the nondefault legs gate goes.",
+      "changes_bullets": [
+        "wz-capi-pico owned_rule.rs (moved from abi.rs), ext core_view compiles it; scripts/lib nondefault legs exemption removed; logic census rows."
+      ],
+      "verification_bullets": [
+        "Defect repairs: pico-ext replay-cache with wz_additional_apart checks clean (18 errors before); nondefault_feature_legs_gate --check rc 0; wz-capi-pico owned_rows, additional_view_tests, abi::tests 24 passed; capi-coop receive_table 7 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "walk_lookup and multilink reds wait on the bisection."
+      ]
     }
   },
   "inventory_entries": {
