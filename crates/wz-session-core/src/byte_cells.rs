@@ -679,6 +679,14 @@ impl<F: CellFlag> LentByteCells<F> {
         }
     }
 
+    /// Lend a free cell to a holder that keeps where it starts: the cell's first byte and the
+    /// claim that gives it back from there ([`PlaceClaim::give`]), or `None` when every one is
+    /// out.
+    pub fn take(&self) -> Option<(NonNull<u8>, PlaceClaim<F>)> {
+        let base = self.class.take_place()?;
+        Some((base, PlaceClaim { class: self.class }))
+    }
+
     /// Lend a free buffer, or `None` when every one is out.
     pub fn claim(&self) -> Option<ByteBuf<F>> {
         Some(ByteBuf {
@@ -1073,6 +1081,30 @@ impl<F: CellFlag> Drop for ByteBuf<F> {
         // this holder made to the bytes.
         let given = self.class.give_place(self.base);
         debug_assert!(given, "a claim's cell is its table's and held");
+    }
+}
+
+/// A cell a [`LentByteCells`] table lent ([`LentByteCells::take`]) to a holder that keeps where
+/// the cell starts, as the head written at a cell's start does: the table alone, one word, where a
+/// [`ByteBuf`] keeps the place and the length beside it. Given back by [`Self::give`] with that
+/// place; dropped without it, the cell stays lent.
+#[must_use = "the cell stays lent until the claim gives it back"]
+pub struct PlaceClaim<F: CellFlag = Cell<bool>> {
+    class: CellClass<F>,
+}
+
+// SAFETY: as `ByteBuf`'s: the cell is given back by a `Release` swap of an atomic head, so the
+// thread that gives it back need not be the one that took it.
+unsafe impl<F: AtomicFlag> Send for PlaceClaim<F> {}
+
+impl<F: CellFlag> PlaceClaim<F> {
+    /// Give back the cell that starts at `base`, as dropping a [`ByteBuf`] does: `false`,
+    /// changing nothing, when no lent cell of the table starts there.
+    ///
+    /// # Safety
+    /// `base` is where the cell this claim took starts, and nothing uses its bytes from here.
+    pub unsafe fn give(self, base: NonNull<u8>) -> bool {
+        self.class.give_place(base)
     }
 }
 
@@ -1519,6 +1551,33 @@ mod tests {
             assert!(!table.release_at(base), "a cell not lent is refused");
         }
         drop(first);
+        assert_eq!(table.in_use(), 0);
+    }
+
+    /// A cell taken with no claim around it is lent from the same free list a claim is, counted
+    /// as lent, and taken back by where it starts. Turned red by a take that passes the free list
+    /// by, or one that leaves the cell free.
+    #[test]
+    fn a_taken_cell_is_lent_as_a_claimed_one_is() {
+        let mut memory = Memory::zeroed();
+        let table = memory.table::<Cell<bool>>(4, 2);
+        let (taken, held) = table.take().expect("a free cell");
+        let claim = table.claim().expect("the other cell");
+        assert_ne!(claim.raw().0, taken.as_ptr());
+        assert_eq!(table.in_use(), 2);
+        assert!(table.take().is_none(), "two cells, both lent");
+        // SAFETY: nothing wrote or reads the taken cell.
+        assert!(unsafe { held.give(taken) });
+        assert_eq!(table.in_use(), 1);
+        let (again, held) = table.take().expect("the cell given back last");
+        assert_eq!(again, taken);
+        let inside = NonNull::new(again.as_ptr().wrapping_add(1)).expect("an address");
+        // SAFETY: no cell starts at `inside`, so nothing is given back, and the cell stays lent.
+        assert!(!unsafe { held.give(inside) }, "no cell starts there");
+        assert_eq!(table.in_use(), 2);
+        // SAFETY: the cell's claim was given up above and nothing uses its bytes.
+        assert!(unsafe { table.release_at(again) });
+        drop(claim);
         assert_eq!(table.in_use(), 0);
     }
 
