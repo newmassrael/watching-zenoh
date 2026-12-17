@@ -3729,7 +3729,7 @@ pub(crate) struct Takes {
     #[cfg(feature = "group")]
     pub(crate) group_walk_units: core::sync::atomic::AtomicUsize,
     /// The looks at a face's life a turn made after its step, each where the step moved the link
-    /// (its session established, its pump ended) or the life's time came (`direct`).
+    /// (its session established, its pump ended), in the read that made the step (`direct`).
     pub(crate) walk_looks: core::sync::atomic::AtomicUsize,
     /// The steps of a face's pump that found its link's due word to be read anew (re-armed since
     /// the last step read it, or never read), each a step that reads it and holds it again
@@ -13512,8 +13512,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             group_took,
         } = dues;
-        // A group's burst waits for nothing: the move that ends it has each link read again
-        // (`LinkSupervisor::links_moved`).
+        // A group's burst waits for nothing: each link's step reads its stack whatever a wait
+        // found there, so no link waits on the burst for its input to be read.
         #[cfg(feature = "group")]
         if group_took {
             return IdleWait::None;
@@ -15600,7 +15600,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             LinkRole::Dial,
             // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them. A
             // walk that looks its node up has written none yet, and walks over the row its lookup
-            // is the dial of until the lookup writes the node's (`direct`'s `step_look`).
+            // is the dial of until the lookup writes the node's (`direct`'s `lookup_turn`).
             unsafe { (*at).engine.transport.endpoints.dials() }.max(usize::from(config.looks_up())),
         );
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]

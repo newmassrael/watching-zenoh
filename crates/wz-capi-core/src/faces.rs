@@ -2601,7 +2601,7 @@ impl BoxedLinkDriver for InertLinkDriver {
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
+    fn close(&self, _: wz_session_core::link::CloseWait) {}
 }
 
 /// The snapshot of a face and of its links, and the event a watcher is told, are the session's
@@ -14988,7 +14988,7 @@ mod send_deferral_tests {
             RoomAnswer::at_once(LinkRoom::Free)
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// Opens the link when dropped, so a failed assertion does not leave the sender waiting.

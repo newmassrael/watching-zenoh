@@ -1,7 +1,6 @@
 title = "each port kept at its row of one table"
 design = "docs/size/readings/work-census-sessions-driver.md"
 section = "2"
-status = "branch"
 branch = "sizestruct-b1a-base"
 families = ["peers"]
 cases = ["pico-peer-coop", "pico-api-coop-nostd"]

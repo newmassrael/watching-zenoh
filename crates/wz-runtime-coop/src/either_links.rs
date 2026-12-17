@@ -1086,7 +1086,7 @@ mod tests {
             LinkSendOutcome::Sent
         }
         fn open_blocking(&self) {}
-        fn close_blocking(&self) {}
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
     }
 
     /// A link tagged `tag` as a stack opens it: held by its sink, its one owner, read behind the

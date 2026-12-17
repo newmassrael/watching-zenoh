@@ -339,6 +339,8 @@ struct CountingLink {
     closed: AtomicUsize,
     /// How many of those closes waited for the peer's end.
     lingered: AtomicUsize,
+    /// How many times the session told the link its peer is gone.
+    peers_gone: AtomicUsize,
     /// How many writes the session handed the link.
     written: AtomicUsize,
     /// How many times the session asked the link to leave its frames to its writer.
@@ -386,13 +388,16 @@ impl BoxedLinkDriver for CountingLink {
         self.opened.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn close_blocking(&self) {
+    fn close(&self, wait: crate::link::CloseWait) {
         self.closed.fetch_add(1, Ordering::SeqCst);
+        match wait {
+            crate::link::CloseWait::Room => 0,
+            crate::link::CloseWait::PeerEnd => self.lingered.fetch_add(1, Ordering::SeqCst),
+        };
     }
 
-    fn close_lingering(&self) {
-        self.lingered.fetch_add(1, Ordering::SeqCst);
-        self.close_blocking();
+    fn peer_gone(&self) {
+        self.peers_gone.fetch_add(1, Ordering::SeqCst);
     }
 
     fn tx_writer_only(&self) {
@@ -1246,7 +1251,7 @@ impl BoxedLinkDriver for BoundLink {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: crate::link::CloseWait) {}
 
     fn link_rx_capacity(&self) -> usize {
         self.rx.load(Ordering::SeqCst)
@@ -1275,7 +1280,7 @@ impl BoxedLinkDriver for TcpLink {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: crate::link::CloseWait) {}
 
     fn tcp_connection(&self) -> Option<crate::session_init_params::TcpConnection> {
         self.0
@@ -1362,7 +1367,7 @@ impl BoxedLinkDriver for NarrowLink {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: crate::link::CloseWait) {}
 
     fn link_rx_capacity(&self) -> usize {
         256
@@ -1495,7 +1500,7 @@ impl BoxedLinkDriver for AcceptingLink {
 
     fn open_blocking(&self) {}
 
-    fn close_blocking(&self) {}
+    fn close(&self, _: crate::link::CloseWait) {}
 
     fn link_ends(&self) -> Option<crate::link::LinkEnds<'_>> {
         self.bound.load(Ordering::SeqCst).then(|| {
@@ -1920,6 +1925,42 @@ fn only_a_link_ended_alone_waits_for_its_peers_end() {
             ),
             (1, lingered),
             "beside {beside}"
+        );
+    }
+}
+
+/// A link whose peer went quiet past its lease is told so where the lease ends, once, before the
+/// close beside the session's other links that follows, which then waits for no room; its end is
+/// told as the lease's. A link ended beside them for another cause is told nothing of its peer (the
+/// CONTROL). Turned red by a lease's end that does not tell the link
+/// (`SessionLinkActions::lease_lost`), or by a close that lingers.
+#[test]
+fn a_link_its_lease_lost_is_told_its_peer_is_gone() {
+    for lease in [true, false] {
+        let (actions, link) = bundle();
+        actions.enter_established();
+        if lease {
+            actions.lease_lost();
+        } else {
+            actions.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedByPeer,
+                0,
+            ));
+        }
+        actions.end_link_beside_others(crate::close_reason::CloseReason::Generic);
+        assert_eq!(
+            (
+                link.closed.load(Ordering::SeqCst),
+                link.peers_gone.load(Ordering::SeqCst),
+                link.lingered.load(Ordering::SeqCst)
+            ),
+            (1, usize::from(lease), 0),
+            "lease {lease}"
+        );
+        assert_eq!(
+            actions.end_cause().kind == crate::link::LinkCauseKind::Timeout,
+            lease,
+            "lease {lease}: the end told as the lease's"
         );
     }
 }
@@ -3953,7 +3994,7 @@ mod lent_handshake {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             self.asked.lock().expect("the asks").push(want);
@@ -4294,7 +4335,7 @@ mod lent_frame_refusal {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn wait_for_room_for(
             &self,
@@ -4893,7 +4934,7 @@ mod heap_past_the_budget {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     #[test]
@@ -5009,7 +5050,7 @@ mod chain_cut_without_a_stop_fragment {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn wait_for_room_for(
             &self,
@@ -5578,7 +5619,7 @@ mod lent_control_order {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             if self.lent.swap(true, Ordering::SeqCst) {
@@ -5720,7 +5761,7 @@ mod lent_control_order {
 /// A batch a send place keeps because its link could not begin it is offered to the link once more
 /// as the link closes, ahead of the link's Close, as upstream's transmit task drains its pipeline
 /// and writes every batch left before its link closes. Turned red by a link closed with the batch
-/// still kept (the offer before `close_blocking` in `carry_link_intents` taken out), which sends
+/// still kept (the offer before the close in `carry_link_intents` taken out), which sends
 /// the Close alone.
 #[cfg(all(
     wz_link_keeps,
@@ -5769,7 +5810,7 @@ mod kept_at_close {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {
+        fn close(&self, _: crate::link::CloseWait) {
             self.write_last();
         }
 
@@ -5943,7 +5984,7 @@ mod lent_window {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             if self.lent.swap(true, Ordering::SeqCst) {
@@ -6202,7 +6243,7 @@ mod heap_window {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             if self.lent.swap(true, Ordering::SeqCst) {
@@ -9214,7 +9255,7 @@ mod link_stamps {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn reports_wire_writes(&self) -> bool {
             true
@@ -10834,7 +10875,7 @@ mod group_tx_tests {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     /// The limits of a group of 1,024-byte frames in the 28-bit ring, with no QoS.
@@ -11203,7 +11244,7 @@ mod group_tx_tests {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     /// A message that may not be dropped, sent at once on a link whose queue is full, asks for
@@ -11408,7 +11449,7 @@ mod group_tx_tests {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     /// The group of [`limits`] under the queue profile `held_drop`, over a link that has room.
@@ -11655,7 +11696,7 @@ mod offered_push {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     /// Offer a best-effort put on `demo/offer` to the link of `actions`, made established.
@@ -11786,7 +11827,7 @@ mod room_ask {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn wait_for_room_for(
             &self,
@@ -12921,7 +12962,7 @@ mod unframed_door {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
     }
 
     #[test]
@@ -13372,7 +13413,7 @@ fn a_liveliness_interest_is_written_as_the_sessions_policies_say() {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             // Wide enough for either Interest, whatever the session asks.
@@ -13575,7 +13616,7 @@ mod link_place {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         #[cfg(feature = "transport-tx-lend")]
         fn wait_for_room_lent(
@@ -15134,7 +15175,7 @@ mod sent_whole_lend {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn wait_for_room_lent(
             &self,
@@ -15357,7 +15398,7 @@ mod ring_lend {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn wait_for_room_lent(
             &self,
@@ -15855,7 +15896,7 @@ mod retraction_naming {
 
         fn open_blocking(&self) {}
 
-        fn close_blocking(&self) {}
+        fn close(&self, _: crate::link::CloseWait) {}
 
         fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
             Some(TxSlotGrant {
