@@ -6102,7 +6102,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 
     /// Whether the face is owed changes of the declarations its link had no room for
     /// (`owed::OwesMark::owes_told`), read with no lock.
-    #[cfg(not(wz_told_at_once))]
+    ///
+    /// Its readers: a plan's write (`told_owes`), a put appended to the window's frame
+    /// (`wz_window_joins`), and the tests that hold the face's word to the session's marks. A
+    /// build of one lock and no window has none: its sends read what each face is owed under the
+    /// session's lock.
+    #[cfg(all(not(wz_told_at_once), any(wz_plans, wz_window_joins, test)))]
     #[inline(always)]
     pub(super) fn owes_told(&self) -> bool {
         self.owes.owes_told()
