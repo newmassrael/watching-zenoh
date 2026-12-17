@@ -5281,6 +5281,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6043": {
+      "decision_summary": "A get counts its Finals unless the build carries get-legs-by-face, and get-legs-by-face no longer turns on query in the coop library.",
+      "changes_bullets": [
+        "wz-session-core query get legs, wz-capi-coop features, tests."
+      ],
+      "verification_bullets": [
+        "Size verdict 4b7aff4568 against 7cf5d10a09: nostd 0, pdef -1,488, api -1,056, ship -1,112, RAM 0; merged with origin/main as 62d823dac4, wz_config --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Q2 (db35b91240, merged as e51a77b4cf) follows on its verdict."
+      ]
     }
   },
   "inventory_entries": {
