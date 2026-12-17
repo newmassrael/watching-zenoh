@@ -6898,6 +6898,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6138": {
+      "decision_summary": "Repay a main red: ChainAdmission::refusal is built where its one reader, read_push_owned, is built.",
+      "changes_bullets": [
+        "session-core ext_admit chain.rs: refusal takes the cfg of push_read::read_push_owned (alloc, storage-profile, codec-frame, codec-push)."
+      ],
+      "verification_bullets": [
+        "clippy wz-router-core and wz-session-core all-targets default rc0; reason_citation rc0.",
+        "Kind: defect fix (dead_code red after 19ba1665bb), images 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
