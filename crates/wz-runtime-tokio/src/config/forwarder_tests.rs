@@ -7,12 +7,12 @@
 
 use std::sync::Arc;
 
+use crate::declare_build::build_declare_subscriber;
 #[cfg(feature = "access-acl")]
 use wz_access_control::{
     AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, Permission, SubjectSelector,
 };
 use wz_codecs::linkstate_link::LinkstateLink;
-use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::linkstate_oam::build_linkstate_oam_owned;
 use wz_session_core::network_message::NetworkMessage;

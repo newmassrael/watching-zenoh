@@ -9265,8 +9265,8 @@ fn session_met_as_peer(remote_role: wz_codecs::whatami::WhatAmI) -> TokioSession
 /// The peer's `DeclareFinal` of the initial interest arrives.
 #[cfg(all(feature = "declare-subscriber", feature = "declare-final"))]
 fn peer_ends_initial_declarations(session: &TokioSession) {
+    use crate::declare_build::build_declare_final_reply;
     use hashbrown::HashMap;
-    use wz_session_core::declare_build::build_declare_final_reply;
     use wz_session_core::extbound::INITIAL_INTEREST_ID;
     use wz_session_core::network_message::NetworkMessage;
     let messages = [NetworkMessage::Declare(Box::new(
@@ -11017,7 +11017,7 @@ fn a_liveliness_subscriber_row_is_refused_without_the_feature() {
 #[test]
 fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
     use crate::declaration_aggregation::DeclarationAggregation;
-    use wz_session_core::declare_build::{build_declare_subscriber, build_undeclare_subscriber};
+    use crate::declare_build::{build_declare_subscriber, build_undeclare_subscriber};
 
     // CONTROL: without an aggregation, two subscribers on two keys are two
     // declarations.
@@ -12164,7 +12164,7 @@ fn build_session_naming_retractions(
 ))]
 #[test]
 fn a_token_retraction_names_its_key_only_when_the_declaring_abi_asks() {
-    use wz_session_core::declare_build::{build_undeclare_token, build_undeclare_token_on_wire};
+    use crate::declare_build::{build_undeclare_token, build_undeclare_token_on_wire};
     use wz_session_core::policy::RetractionNaming;
     for (value, names_the_key) in [
         (RetractionNaming::None, false),
@@ -12227,9 +12227,7 @@ fn a_token_retraction_names_its_key_only_when_the_declaring_abi_asks() {
 ))]
 #[test]
 fn a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks() {
-    use wz_session_core::declare_build::{
-        build_undeclare_subscriber, build_undeclare_subscriber_on_wire,
-    };
+    use crate::declare_build::{build_undeclare_subscriber, build_undeclare_subscriber_on_wire};
     use wz_session_core::policy::RetractionNaming;
     let names = RetractionName {
         mapping_id: 8,
@@ -12305,9 +12303,7 @@ fn a_subscriber_retraction_names_its_key_only_when_the_declaring_abi_asks() {
 ))]
 #[test]
 fn a_queryable_retraction_names_its_key_only_when_the_declaring_abi_asks() {
-    use wz_session_core::declare_build::{
-        build_undeclare_queryable, build_undeclare_queryable_on_wire,
-    };
+    use crate::declare_build::{build_undeclare_queryable, build_undeclare_queryable_on_wire};
     use wz_session_core::policy::RetractionNaming;
     let names = RetractionName {
         mapping_id: 7,
@@ -16898,7 +16894,7 @@ fn a_member_that_leaves_a_group_session_takes_its_tokens() {
         })
         .collect();
     for (sender, key) in TOKENS {
-        let token = wz_session_core::declare_build::build_declare_token(
+        let token = crate::declare_build::build_declare_token(
             wz_session_core::policy::DeclareQosExt::Stamped,
             (sender << 32) | 4,
             0,

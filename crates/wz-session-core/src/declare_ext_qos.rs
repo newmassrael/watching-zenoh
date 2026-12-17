@@ -159,13 +159,14 @@ impl DeclareForm {
 /// The Declare ENVELOPE header a writer of `form` emits: `N_MID_DECLARE`, with the `Z`
 /// chain bit exactly when `form` stamps the `ext_qos` of [`QOS_DECLARE`]. The bit and the
 /// chain are two halves of one fact, so they are named together here and the owned builders
-/// (`declare_build`) and the borrowed writers (`lent_control`) both read this one function: a
+/// (`declare_build`, and the leaving engine's own) and the borrowed writers (`lent_control`)
+/// all read this one function: a
 /// writer that set one without the other would emit a header promising extensions that are not
 /// there, which the peer reads as a truncated message rather than as a missing field. Here and
 /// not in `declare_build` because that module builds owned records and so needs the heap,
 /// while the writers do not.
 #[cfg(feature = "codec-declare")]
-pub(crate) const fn declare_envelope_header(form: DeclareQosExt) -> u8 {
+pub const fn declare_envelope_header(form: DeclareQosExt) -> u8 {
     match written_form(form) {
         DeclareQosExt::Stamped => {
             wz_codecs::wire_const::N_MID_DECLARE | crate::ext_nodeid::MESSAGE_FLAG_Z
