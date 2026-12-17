@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Replacement one-declaration-writer, step DW-B (B5): the declaration writer is the only body that builds a declaration; the store reasons cite it.
+'''
+changes = '''
+- Deleted old bodies: the owned declare builders (declare_build), the token responder's second reply builders and their imports; tests compare against the writer.
+- queryable_info::pack is compiled where it is written; six inventory reasons re-cite lent_control.rs and declare_ext_qos.rs.
+'''
+verification = '''
+- lwip multicast reply test passed; session-core check in two forms; static gates rc0 incl. reason_citation; validate-workspace new orphans 0.
+- Kind: structural replacement one-declaration-writer, step DW-B.
+'''
+carry = '''
+- DW-N after the SR23 pin.
+'''
