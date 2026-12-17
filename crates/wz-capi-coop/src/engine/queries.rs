@@ -116,11 +116,15 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
     }
 }
 
-/// The queries of a face as its dispatch tells of their Finals (`QueryPlane::arrivals`), with the
-/// one Request of the dispatch refused for want of a row kept beside them, and the QoS its Final
-/// carries, for the engine to answer once the dispatch is over (`Session::answer_refused`).
+/// The queries of a face as its dispatch tells of their Finals, with the one Request of the
+/// dispatch refused for want of a row kept beside them, and the QoS its Final carries, for the
+/// engine to answer once the dispatch is over (`Session::answer_refused`). A Request its dispatch
+/// leaves owing ends there, as a walk's query ends at the walk's end
+/// (`QueryFace::owe_query_final`): nothing of it was handed to a queryable, so no reply of it waits
+/// for the Final, and no later record or event of the face looks for it.
 pub(super) struct Arriving<'a, Abi: EngineCallbacks> {
-    arrivals: wz_session_core::query_plane::Arrivals<'a, crate::calls::CoopCalls<Abi>>,
+    plane: &'a QueryPlane<Abi>,
+    records: &'a dyn QueryFace,
     refused: Option<(
         wz_session_core::wire_id::RequestId,
         wz_session_core::sample::QosLevel,
@@ -129,9 +133,10 @@ pub(super) struct Arriving<'a, Abi: EngineCallbacks> {
 
 impl<'a, Abi: EngineCallbacks> Arriving<'a, Abi> {
     /// The queries the face `records` reads, as the session's plane `plane` keeps them.
-    pub(super) fn of(plane: &'a QueryPlane<Abi>, records: &dyn QueryFace) -> Self {
+    pub(super) fn of(plane: &'a QueryPlane<Abi>, records: &'a dyn QueryFace) -> Self {
         Self {
-            arrivals: plane.arrivals(records.generation(), records.face().at()),
+            plane,
+            records,
             refused: None,
         }
     }
@@ -139,7 +144,9 @@ impl<'a, Abi: EngineCallbacks> Arriving<'a, Abi> {
 
 impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriving<'_, Abi> {
     fn arrive(&mut self, rid: wz_session_core::wire_id::RequestId) -> bool {
-        self.arrivals.arrive(rid)
+        let (generation, at) = (self.records.generation(), self.records.face().at());
+        self.plane
+            .with_holds(|holds| holds.arrive(generation, rid, at))
     }
 
     fn owe_final(
@@ -147,15 +154,19 @@ impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriv
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
     ) {
-        self.arrivals.owe_final(rid, qos);
+        self.records.owe_query_final(rid, qos);
     }
 
     fn close(&mut self, rid: wz_session_core::wire_id::RequestId) {
-        self.arrivals.close(rid);
+        let generation = self.records.generation();
+        self.plane.with_holds(|holds| holds.close(generation, rid));
     }
 
     fn forget(&mut self, rid: wz_session_core::wire_id::RequestId) {
-        self.arrivals.forget(rid);
+        let generation = self.records.generation();
+        self.plane.with_holds(|holds| holds.forget(generation, rid));
+        self.records
+            .owe_query_final(rid, wz_session_core::sample::QosLevel::DEFAULT);
     }
 
     fn refused(
@@ -317,7 +328,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !whole || !calls.is_empty() {
             self.answering(generation, rid, accept, qos);
         }
-        self.call_pinned(&mut calls, whole, walk, false);
+        self.call_pinned(Some(&mut calls), whole, walk, false);
         // A session closed by a callback sends nothing more.
         let live = self.live();
         if live.is_some() {

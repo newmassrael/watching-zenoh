@@ -2097,9 +2097,9 @@ impl<
         let parts = GetParts { rid, key, query };
         #[cfg(feature = "transport-shm")]
         if let Some(buffer) = shm.filter(|_| push.is_shm()) {
-            return Self::ask_shm(push, parts, buffer);
+            return Self::ask_shm(push, parts, self.core().query_form(), buffer);
         }
-        let writer = RequestWriter::new(parts);
+        let writer = RequestWriter::new(parts, self.core().query_form());
         multicast_tx_request(&writer, query.qos, |message| push.push(message)).is_some()
     }
 
@@ -2113,9 +2113,10 @@ impl<
     fn ask_shm<P: GroupPush + ?Sized>(
         push: &P,
         parts: GetParts<'_>,
+        form: wz_session_core::policy::QueryForm,
         buffer: &wz_session_core::extshm::ShmSendHandle,
     ) -> bool {
-        let Ok((request, reservation)) = super::shm_request(parts, buffer) else {
+        let Ok((request, reservation)) = super::shm_request(parts, form, buffer) else {
             return false;
         };
         let send = OwnedSend::new(

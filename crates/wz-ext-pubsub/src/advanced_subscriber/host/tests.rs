@@ -175,41 +175,6 @@ pub(crate) struct Script {
     peers: Mutex<Vec<SessionZid>>,
 }
 
-/// A responder that records whom each reply written into it named.
-#[cfg(feature = "publisher-host")]
-#[derive(Default)]
-struct NamedReplies {
-    named: Replier,
-    seen: Vec<Replier>,
-}
-
-#[cfg(feature = "publisher-host")]
-impl wz_session_core::query_sink::ReplyOut for NamedReplies {
-    fn send(
-        &mut self,
-        _: wz_session_core::query_sink::AnswerParts<'_>,
-    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        self.seen.push(self.named.clone());
-        Ok(())
-    }
-    fn send_err(
-        &mut self,
-        _: wz_session_core::query_sink::ErrParts<'_>,
-    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        self.seen.push(self.named.clone());
-        Ok(())
-    }
-    fn with_responder(&mut self, zid: &[u8], eid: u32) {
-        self.named = Some((zid.to_vec(), eid));
-    }
-    fn clear_responder(&mut self) {
-        self.named = None;
-    }
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.named.as_ref().map(|(zid, eid)| (zid.as_slice(), *eid))
-    }
-}
-
 /// A column the script holds: the machine, the lock its walks are made under, its turn, and the
 /// thread that holds it.
 struct ScriptColumn {
@@ -499,15 +464,17 @@ impl wz_capi_port::SessionApi for Script {
     }
 
     #[cfg(feature = "publisher-host")]
-    fn answer_query(
+    fn reply_query(
         &self,
         _row: wz_capi_port::QueryRow,
         _query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+        _answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        from: wz_session_core::query_sink::ReplyFrom<'_>,
     ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        let mut out = NamedReplies::default();
-        write(&mut out);
-        self.repliers.lock().unwrap().extend(out.seen);
+        self.repliers
+            .lock()
+            .unwrap()
+            .push(from.responder.map(|(zid, eid)| (zid.to_vec(), eid)));
         Ok(())
     }
 
@@ -3331,7 +3298,7 @@ fn a_subscribers_get_is_asked_at_the_request_qos() {
         CongestionControl::Drop,
         "CONTROL: the wire's default drops"
     );
-    assert_eq!(parts.qos, parts.dialect.request_qos());
+    assert_eq!(parts.qos, QosLevel::REQUEST);
     assert_eq!(parts.qos.congestion(), CongestionControl::Block);
 }
 
