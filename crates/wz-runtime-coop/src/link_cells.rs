@@ -1040,6 +1040,32 @@ pub struct CellClaim<K, N: CountKind = OneTask> {
 }
 
 impl<K, N: CountKind> CellClaim<K, N> {
+    /// The place of the cell's value, not yet written, which the claim reaches alone.
+    pub fn place(&mut self) -> &mut MaybeUninit<K> {
+        let slot = self.head.cast::<Slot<K, N::Flag>>().as_ptr();
+        // SAFETY: the claim heads a cell of `Slot<K>`'s layout that only it reaches; the value's
+        // place is aligned for `K` and `MaybeUninit<K>` lays out as a `K`, borrowed for as long
+        // as the claim is.
+        unsafe { &mut *core::ptr::addr_of_mut!((*slot).value).cast::<MaybeUninit<K>>() }
+    }
+
+    /// The handle of the cell, its value written whole at [`Self::place`].
+    ///
+    /// # Safety
+    /// A whole `K` was written at the claim's place.
+    pub unsafe fn written(self) -> CellRc<K, N> {
+        let slot = self.head.cast::<Slot<K, N::Flag>>().as_ptr();
+        let head = self.head;
+        core::mem::forget(self);
+        CellRc {
+            head,
+            // SAFETY: the place of a cell's value, which is never null.
+            value: unsafe { NonNull::new_unchecked(core::ptr::addr_of_mut!((*slot).value)) },
+            _owns: PhantomData,
+            _count: PhantomData,
+        }
+    }
+
     pub fn made(self, make: impl FnOnce(&mut MaybeUninit<K>) -> &mut K) -> Option<CellRc<K, N>> {
         let slot = self.head.cast::<Slot<K, N::Flag>>().as_ptr();
         // SAFETY: the claim heads a cell of `Slot<K>`'s layout that only it reaches.
