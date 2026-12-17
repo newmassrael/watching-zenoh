@@ -37,10 +37,6 @@ pub(in crate::engine) struct LentBeside {
     #[cfg(feature = "group")]
     pub(in crate::engine) groups:
         <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::Groups,
-    /// The span the session's runtime is placed in, and the count of the arena it is kept by;
-    /// taken once, by the runtime made there (`OpenHold::runtime`).
-    #[cfg(not(wz_on_use))]
-    pub(in crate::engine) runtime: Option<RuntimePlace>,
     /// The Router of the dial role's link, which the read steps itself (`direct`), where its row
     /// lies inline in the engine's place and the session's policy rejoins in Routers.
     #[cfg(all(
@@ -65,6 +61,45 @@ pub(in crate::engine) struct LentBeside {
     pub(in crate::engine) gossip: Option<gossip::held::GossipRows>,
 }
 
+/// A place the open reserves for one value and fills once nothing after it refuses: a span of the
+/// session's arena where it holds the tables, an allocation of its own where they take their
+/// memory on use.
+#[cfg(not(wz_on_use))]
+pub(in crate::engine) type VacantOf<T> = wz_session_core::placed::Vacant<T>;
+/// See the form of a build that lays the session's block out.
+#[cfg(wz_on_use)]
+pub(in crate::engine) type VacantOf<T> = crate::engine::state_places::OwnVacant<T>;
+
+/// What the open fills or keeps once nothing after it refuses, made by the lend before any part is
+/// written where the engine keeps it ([`lend_session`]): where the session's block holds its tables,
+/// placed in the lend's one pass of the arena and refused with it; where the tables take their
+/// memory on use, taken of the allocator before the first part is written. So nothing the open
+/// makes of the memory refuses after the lend.
+pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
+    /// The place of the faces' rooms (`LinkRooms::init_at`).
+    pub(in crate::engine) rooms_at: VacantOf<LinkRooms<L::Waits>>,
+    /// The place of the session's link admission, whose rows are the heap's.
+    #[cfg(feature = "link-admission")]
+    pub(in crate::engine) admission_at: VacantOf<Admission<C>>,
+    /// The rows of the ports the config lists, one for each port.
+    #[cfg(feature = "listen")]
+    pub(in crate::engine) port_rows: ListenRows<ListenerOf<L>, crate::StatePolicy>,
+    /// The session's runtime, its task and timer tables made once for the session's life: in the
+    /// arena's span where the arena holds it, of the allocator where the tables take their memory
+    /// on use.
+    pub(in crate::engine) runtime: CoopRuntime<C>,
+    /// The runtime's local set.
+    pub(in crate::engine) local: CoopLocalSet<C>,
+}
+
+/// What the open's hold hands back as it is given up (`OpenHold::let_go`): the engine's place, what
+/// was lent beside it, and what the open fills or keeps.
+pub(in crate::engine) type GivenUp<L, C, Abi> = (
+    SharedClaim<Session<L, C, Abi>>,
+    LentBeside,
+    OpenPlaces<L, C>,
+);
+
 /// The rows and slots of the session's udp ports, which the lend hands back apart from the lend the
 /// open holds where it lies ([`lend_session`]): the links take them before the open's last refusal,
 /// the heap's book of them, so the lend a refusal lets go of holds none.
@@ -77,15 +112,19 @@ pub(in crate::engine) type PortsLent =
 /// written once, where it stays. A refusal of the open after the lend lets go of each part the lend
 /// wrote, where it lies, and gives the engine's place back unwritten (`Drop`); once nothing of the
 /// open refuses, the hold is given up ([`Self::let_go`]) and the open writes the rest of the
-/// engine around the parts in place. What the open makes of the memory the form of the session's
-/// tables holds (a place, the faces' and the groups' rows, the runtime) it asks of the hold, which
-/// answers by the form's module.
+/// engine around the parts in place. What the open fills of the memory the form of the session's
+/// tables holds (the places, the ports' rows, the runtime) the lend made with the parts, and the
+/// hold hands it back as it is given up ([`OpenPlaces`]); the faces' and the groups' rows the open
+/// asks of the hold, which answers by the form's module.
 pub(in crate::engine) struct OpenHold<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 > {
-    /// Let go of first on a refusal, before the parts written in place: each is lent from the
+    /// Let go of first on a refusal, as what the open makes after the lend was: the runtime holds
+    /// a count of the block it lies in.
+    places: core::mem::ManuallyDrop<OpenPlaces<L, C>>,
+    /// Let go of next on a refusal, before the parts written in place: each is lent from the
     /// arena the place holds last.
     beside: core::mem::ManuallyDrop<LentBeside>,
     /// The rows of the faces and the groups the lend lent from the arena, no table made over them
@@ -155,14 +194,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The hold given up, nothing of the open refusing from here: the engine's place, its parts the
-    /// lend wrote there now the open's to finish, and what was lent beside it.
-    pub(in crate::engine) fn let_go(self) -> (SharedClaim<Session<L, C, Abi>>, LentBeside) {
+    /// lend wrote there now the open's to finish, what was lent beside it, and what the open fills
+    /// or keeps.
+    pub(in crate::engine) fn let_go(self) -> GivenUp<L, C, Abi> {
         let this = core::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so each field is read out of it once, here.
         unsafe {
             (
                 core::ptr::read(&this.claim),
                 core::mem::ManuallyDrop::into_inner(core::ptr::read(&this.beside)),
+                core::mem::ManuallyDrop::into_inner(core::ptr::read(&this.places)),
             )
         }
     }
@@ -179,12 +220,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let engine = self.engine_at();
         // SAFETY: the hold holds what the lend lent beside the place and each part it wrote at the
         // place (`lend_session`), each whole and dropped by nothing else; each is let go of once,
-        // in the order the session's own drop lets go of them: what was lent beside the place
-        // first, the kept publishes' table before the state, as the session's drop empties it,
+        // in the order the session's own drop lets go of them: what the open would fill or keep
+        // first, then what was lent beside the place, the kept publishes' table before the state, as the session's drop empties it,
         // the state's parts the lend wrote (`let_go_state`), and the kept requests after the
         // state, as the session's fields after its state. The claim, a field dropped after this
         // body, gives the place back and drops nothing of it.
         unsafe {
+            core::mem::ManuallyDrop::drop(&mut self.places);
             core::mem::ManuallyDrop::drop(&mut self.beside);
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             drop_part(addr_of_mut!((*engine).handed));

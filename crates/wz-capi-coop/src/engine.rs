@@ -374,7 +374,7 @@ mod registry;
 mod open;
 #[cfg(feature = "udp-listen")]
 use open::PortsLent;
-use open::{image_block_layout, lend_session, LentBeside};
+use open::{image_block_layout, lend_session, LentBeside, OpenPlaces};
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
 // Which faces and groups a write or a get goes to, by its set of links and its write filter.
@@ -15367,6 +15367,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "reassembly-router"
             ))]
             &policy,
+            tables,
+            &clock,
         )?;
         // SAFETY: the lend answered Ok, so it wrote the ports in `ports_at`, read out once, here: a
         // value the open holds until its links take them, let go of by a refusal before then, before
@@ -15394,17 +15396,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // and the runtime takes of it only its span, which has nothing to drop: a refusal lets go
         // of each part where it lies, and gives the engine's place back, by its hold (`OpenHold`),
         // after what the open made beside it since, and of the ports where the build has them,
-        // which the hold holds none of. One refusal for the texts and the rooms: the rooms lie in
-        // the row the plan laid out for them, or in an allocation of their own where the tables
-        // take their memory on use, reserved here and written once nothing after them refuses, a
-        // handle at each place a face may hold, the dial role's and each group's among them.
-        let rooms_at = written.and_then(|()| {
-            // Reserved here and filled once nothing after it refuses: a refusal before the fill
-            // gives the place back unwritten, and once filled their owner (`EngineHalf::rooms`) lets go
-            // of it after it drops them.
-            held.vacant::<LinkRooms<L::Waits>>()
-                .map_err(OpenError::from)
-        })?;
+        // which the hold holds none of. What the open fills or keeps of the memory the lend made
+        // with the parts, before any refusal of its own (`OpenPlaces`).
+        written?;
         // The gossip over the rows the plan lent it, each row filled before the table is made over
         // it: where the rows are taken on use, a fill the allocator refuses is memory the open
         // could not be given.
@@ -15440,10 +15434,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let group_rows = held.group_table(planned.group_rows, member_keys);
         #[cfg(all(feature = "group", wz_on_use))]
         let group_rows = group_rows?;
-        // The rows of the ports the config lists, kept there for the session's life: the arena's,
-        // or, where the tables take their memory on use, the allocator's, taken at the first.
-        #[cfg(feature = "listen")]
-        let port_rows = held.listen_rows()?;
         // The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, made with the
         // session's other holds wherever another thread can cause the session work: a get asked
         // from another thread wakes its wait through the ledger, and a clock the program moves
@@ -15498,15 +15488,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // `link-takeover` answers it takes the place of.
         #[cfg(all(feature = "link-admission", feature = "link-takeover"))]
         let admission = admission.taking_over(takeover_answer(&policy));
-        #[cfg(feature = "link-admission")]
-        let admission = held.place(admission)?;
-        // SAFETY: the handle is held by the transport and by each link's lease, in the link's
-        // actions, which the faces, the tasks and the transport hold: the engine's drop drops the
-        // session's tasks before the state (`CoopLocalSet::drop_tasks`), and the state drops its
-        // transport and its state before the owner, a field after theirs. Nothing changes the
-        // admission through its owner.
-        #[cfg(feature = "link-admission")]
-        let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
         // The place of each face's claim, reserved as the room of the waits is: a read that leads
         // a pass holds what it claims there, and nothing of it in its frame.
         #[cfg(wz_leaders)]
@@ -15518,17 +15499,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             direct::ClaimRoom::<L, C, Abi>::reserved(rows)
                 .ok_or_else(|| lend_exhausted(direct::ClaimRoom::<L, C, Abi>::bytes(rows)))?
         };
-        // The task and timer tables and the session's local set, made here once, in the arena or of
-        // the allocator: no spawn and no sleep of the session takes memory after its open
-        // (`open_links` seals them).
-        let (runtime, local) = held.runtime(tables, clock.clone())?;
-        // The runtime is the session's alone: it and its local set go into the state made below
-        // and into no other value, the opening frame owns them until the state is behind its
-        // `Session::lock`, and from then on every spawn, pass and handle of its tasks is reached under
-        // that lock (`UnderCoreLock`'s `ConfinedOwner`). That is the contract a host build states
-        // for the runtime's cells by selecting its `single-context` (`std`, `host-sys`), so they
-        // take no lock of the process.
-        let session_time = CoopTime::new(&runtime);
         // The ports go to the links first: their book is the heap's, the open's last refusal, and
         // the lend holds none of them (`PortsLent`).
         #[cfg(feature = "udp-listen")]
@@ -15537,13 +15507,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // where they lie, the engine's from here, and what was lent beside them is taken apart once,
         // below, into the part of the engine that keeps it. A part added to what is lent beside the
         // engine and not taken here fails this pattern.
-        let (claim, beside) = held.let_go();
+        let (claim, beside, places) = held.let_go();
+        let OpenPlaces {
+            rooms_at,
+            #[cfg(feature = "link-admission")]
+            admission_at,
+            #[cfg(feature = "listen")]
+            port_rows,
+            runtime,
+            local,
+        } = places;
+        // The runtime, its task and timer tables made once by the lend: no spawn and no sleep of
+        // the session takes memory after its open (`open_links` seals them). It is the session's
+        // alone: it and its local set go into the state made below and into no other value, the
+        // opening frame owns them until the state is behind its `Session::lock`, and from then on
+        // every spawn, pass and handle of its tasks is reached under that lock (`UnderCoreLock`'s
+        // `ConfinedOwner`). That is the contract a host build states for the runtime's cells by
+        // selecting its `single-context` (`std`, `host-sys`), so they take no lock of the process.
+        let session_time = CoopTime::new(&runtime);
+        // SAFETY: the write leaves the whole admission in the place the lend reserved for it.
+        #[cfg(feature = "link-admission")]
+        let admission = unsafe { admission_at.fill(|at| at.write(admission)) };
+        // SAFETY: the handle is held by the transport and by each link's lease, in the link's
+        // actions, which the faces, the tasks and the transport hold: the engine's drop drops the
+        // session's tasks before the state (`CoopLocalSet::drop_tasks`), and the state drops its
+        // transport and its state before the owner, a field after theirs. Nothing changes the
+        // admission through its owner.
+        #[cfg(feature = "link-admission")]
+        let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
         let LentBeside {
             #[cfg(feature = "group")]
             groups,
-            // Taken above by the runtime made there.
-            #[cfg(not(wz_on_use))]
-                runtime: _,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"

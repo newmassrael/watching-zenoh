@@ -45,7 +45,9 @@ pub(in crate::engine) const fn image_block_layout<
 /// reserve its arena in `memory`, after the session's state and the place of its engine in the
 /// session's image, and place in it every table of the session. One placer places each layer's
 /// plain tables from the rows the plan counts for it: the transport's links, cells, reassembly and
-/// endpoints, the state's gossip, and the ABI's places. The plan asked every limit and sized the
+/// endpoints, the state's gossip, and the ABI's places, then the ports' rows, the places the open
+/// fills once nothing after it refuses and the span the session's runtime is made in with `tables`
+/// over `clock` ([`OpenPlaces`]). The plan asked every limit and sized the
 /// arena to the tables before it was taken, so the placer tests each span against what is left
 /// alone; it gives the tables after one short of it no rows and is asked once, after them all, a
 /// plan that counted less than its tables take refusing the open rather than writing past the
@@ -80,6 +82,8 @@ pub(in crate::engine) fn lend_session<
         feature = "reassembly-router"
     ))]
     policy: &SessionPolicy,
+    tables: RuntimeTables,
+    clock: &C,
 ) -> Result<OpenHold<L, C, Abi>, ArenaRefused> {
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
@@ -169,12 +173,50 @@ pub(in crate::engine) fn lend_session<
             plan.transport().group_rows(),
         ),
     };
+    // The rows of the ports the config lists, one for each port (`ArenaPlan::lay_port_rows`).
+    #[cfg(feature = "listen")]
+    let port_rows = ListenRows::placed(&mut lend, transport.endpoints.listens());
+    // The places the open fills once nothing after it refuses: the link admission's
+    // (`ArenaPlan::lay_admission`) and the faces' rooms'.
+    #[cfg(feature = "link-admission")]
+    let admission_at = lend.vacant::<Admission<C>>();
+    let rooms_at = lend.vacant::<LinkRooms<L::Waits>>();
     // The span of the session's runtime, the last of the arena's tables: none once a table was
     // short, which the placer answers below.
     let runtime = lend.span(from.runtime_bytes());
-    lend.whole().map_err(ArenaRefused::Lend)?;
-    // SAFETY: the span is the one lent above, to the runtime alone.
-    let runtime = runtime.map(|at| unsafe { arena.runtime_place(at, from.runtime_bytes()) });
+    // The pass's one refusal, of every table above and of the runtime made in its span: a placer
+    // short at any table refuses with why the first was, and the places' own answers are that
+    // refusal too. Nothing the open fills or keeps is made after it.
+    let places = lend
+        .whole()
+        .and_then(|()| {
+            Ok((
+                rooms_at?,
+                #[cfg(feature = "link-admission")]
+                admission_at?,
+            ))
+        })
+        .map_err(ArenaRefused::Lend)
+        .and_then(|placed| {
+            // SAFETY: the span is the one lent above, to the runtime alone.
+            let place = runtime.map(|at| unsafe { arena.runtime_place(at, from.runtime_bytes()) });
+            let (runtime, local) = place
+                .and_then(|place| tables.runtime(clock.clone(), place))
+                .ok_or_else(|| {
+                    tables
+                        .placed_bytes::<C>()
+                        .map_or(ArenaRefused::TooLarge, lend_exhausted)
+                })?;
+            Ok(OpenPlaces {
+                rooms_at: placed.0,
+                #[cfg(feature = "link-admission")]
+                admission_at: placed.1,
+                #[cfg(feature = "listen")]
+                port_rows,
+                runtime,
+                local,
+            })
+        })?;
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
@@ -371,10 +413,10 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
     Ok(OpenHold {
+        places: core::mem::ManuallyDrop::new(places),
         beside: core::mem::ManuallyDrop::new(LentBeside {
             #[cfg(feature = "group")]
             groups,
-            runtime,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"
@@ -414,33 +456,6 @@ pub(in crate::engine) struct LentRows<
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     OpenHold<L, C, Abi>
 {
-    /// The session's arena, written where the state keeps it, to lend from.
-    fn arena(&mut self) -> &mut SessionArena {
-        // SAFETY: as `Self::endpoints`.
-        unsafe { &mut (*self.state_at()).holds.arena }
-    }
-
-    /// A place for one `T` the session keeps for its life, nothing written in it yet: placed in
-    /// the session's arena, as the plan laid it out. Refused past what the arena has left, a plan
-    /// that counted less than the session takes.
-    pub(in crate::engine) fn vacant<T>(
-        &mut self,
-    ) -> Result<wz_session_core::placed::Vacant<T>, ArenaRefused> {
-        self.arena()
-            .placer()
-            .vacant::<T>()
-            .map_err(ArenaRefused::Lend)
-    }
-
-    /// `value`, written in a place of the session's arena it keeps for the session's life.
-    /// Refused past what the arena has left.
-    #[cfg(feature = "link-admission")]
-    pub(in crate::engine) fn place<T>(&mut self, value: T) -> Result<Placed<T>, ArenaRefused> {
-        let vacant = self.vacant::<T>()?;
-        // SAFETY: the closure writes a whole `T` where the place lies.
-        Ok(unsafe { vacant.fill(|at: *mut T| at.write(value)) })
-    }
-
     /// The read slots and send places of the faces, the rows the lend lent, the dial role's first,
     /// made there with a Router of its own under `policy` where faces hold one, over the session's
     /// chain buffers (`direct::with_dial_row`). Never refused: the lend answered for the rows.
@@ -475,34 +490,5 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.chains(),
             member_keys,
         )
-    }
-
-    /// The rows of the ports the config lists, one for each port, lent by the arena as the plan
-    /// laid them out (`crate::arena::ArenaPlan::lay_port_rows`).
-    #[cfg(feature = "listen")]
-    pub(in crate::engine) fn listen_rows(
-        &mut self,
-    ) -> Result<ListenRows<ListenerOf<L>, crate::StatePolicy>, ArenaRefused> {
-        let rows = self.endpoints().listens();
-        ListenRows::lent(self.arena().arena_mut(), rows).map_err(ArenaRefused::Lend)
-    }
-
-    /// The session's runtime and its local set, made with `tables` over `clock` in the span the
-    /// lend lent the runtime: nothing of them is of the heap. The span is taken by the first ask;
-    /// a span short of the runtime, or one taken already, is what the arena had left.
-    pub(in crate::engine) fn runtime(
-        &mut self,
-        tables: RuntimeTables,
-        clock: C,
-    ) -> Result<(CoopRuntime<C>, CoopLocalSet<C>), ArenaRefused> {
-        self.beside
-            .runtime
-            .take()
-            .and_then(|place| tables.runtime(clock, place))
-            .ok_or_else(|| {
-                tables
-                    .placed_bytes::<C>()
-                    .map_or(ArenaRefused::TooLarge, lend_exhausted)
-            })
     }
 }

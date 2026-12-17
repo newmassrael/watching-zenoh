@@ -8,7 +8,6 @@
 //! allocator, each part in an allocation of its own.
 
 use super::*;
-use crate::engine::state_places::OwnVacant;
 use wz_session_core::face_table::MadePlace;
 
 /// The dial role's place of the session's face table, made by the open before anything is written.
@@ -64,6 +63,8 @@ pub(in crate::engine) fn lend_session<
         feature = "reassembly-router"
     ))]
     policy: &SessionPolicy,
+    tables: RuntimeTables,
+    clock: &C,
 ) -> Result<OpenHold<L, C, Abi>, ArenaRefused> {
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
@@ -82,6 +83,21 @@ pub(in crate::engine) fn lend_session<
         engine: claim,
     } = crate::image::take::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(memory)?;
     let transport = plan.transport().counted()?;
+    // What the open fills or keeps once nothing after it refuses, each taken of the allocator
+    // before any part is written where the engine keeps it, so nothing the open makes of the
+    // memory refuses after the lend.
+    let (runtime, local) = tables
+        .made(clock.clone())
+        .ok_or_else(|| heap_refused(RuntimeTables::ROWS.reserved_bytes()))?;
+    let places = OpenPlaces {
+        rooms_at: OwnPlaced::<LinkRooms<L::Waits>>::vacant()?,
+        #[cfg(feature = "link-admission")]
+        admission_at: OwnPlaced::<Admission<C>>::vacant()?,
+        #[cfg(feature = "listen")]
+        port_rows: ListenRows::counted(transport.endpoints.listens()),
+        runtime,
+        local,
+    };
     #[cfg(feature = "udp-listen")]
     let ports = plan.transport().ports_sized();
     // The gossip's rows are counted here and take their memory as the open fills them.
@@ -241,6 +257,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
     Ok(OpenHold {
+        places: core::mem::ManuallyDrop::new(places),
         beside: core::mem::ManuallyDrop::new(LentBeside {
             #[cfg(feature = "group")]
             groups,
@@ -264,23 +281,6 @@ pub(in crate::engine) fn lend_session<
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     OpenHold<L, C, Abi>
 {
-    /// A place for one `T` the session keeps for its life, nothing written in it yet: an
-    /// allocation of its own, reserved while what the open would write the value from is still
-    /// whole and filled once nothing after it refuses; given back unwritten by a refusal before the
-    /// fill. Refused, having taken nothing, when the allocator has no room for it.
-    pub(in crate::engine) fn vacant<T>(&mut self) -> Result<OwnVacant<T>, ArenaRefused> {
-        OwnPlaced::<T>::vacant()
-    }
-
-    /// `value`, written in an allocation of its own, owned where the arena's place would be.
-    /// Refused when the allocator has no room for it.
-    #[cfg(feature = "link-admission")]
-    pub(in crate::engine) fn place<T>(&mut self, value: T) -> Result<OwnPlaced<T>, ArenaRefused> {
-        let vacant = self.vacant::<T>()?;
-        // SAFETY: the write leaves the whole value in the allocation reserved for it.
-        Ok(unsafe { vacant.fill(|at| at.write(value)) })
-    }
-
     /// The dial role's place of the session's face table, made now: the table makes each place at
     /// its first face, and the open writes the dial role's there once nothing after it may refuse
     /// (`Session::assemble`). Refused when the allocator has no room for it; what it made is the
@@ -323,26 +323,5 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.chains(),
             member_keys,
         )
-    }
-
-    /// The rows of the ports the config lists, one for each port, taken of the allocator at the
-    /// first port kept.
-    #[cfg(feature = "listen")]
-    pub(in crate::engine) fn listen_rows(
-        &mut self,
-    ) -> Result<ListenRows<ListenerOf<L>, crate::StatePolicy>, ArenaRefused> {
-        Ok(ListenRows::counted(self.endpoints().listens()))
-    }
-
-    /// The session's runtime and its local set, made with `tables` over `clock` of the
-    /// allocator. Refused when the allocator has no room for them.
-    pub(in crate::engine) fn runtime(
-        &mut self,
-        tables: RuntimeTables,
-        clock: C,
-    ) -> Result<(CoopRuntime<C>, CoopLocalSet<C>), ArenaRefused> {
-        tables
-            .made(clock)
-            .ok_or_else(|| heap_refused(RuntimeTables::ROWS.reserved_bytes()))
     }
 }

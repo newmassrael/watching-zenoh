@@ -3273,9 +3273,11 @@ impl ArenaMemory for Recorded {
 }
 
 /// An open refused once its arena has lent every table (an endpoint's text longer than a row,
-/// which the source writes after the lend) lets go of what it was lent whole: its tables, then
-/// the arena, given back once and every byte of it. Turned red by a value of the lent tables that
-/// keeps the arena past a refusal, or gives it back twice.
+/// which the source writes after the lend) lets go of what it was lent whole: the runtime the lend
+/// made in its span and the places it reserved, its tables, then the arena, given back once and
+/// every byte of it. Turned red by a value of the lent tables that keeps the arena past a refusal,
+/// a hold whose drop passes over the runtime (which holds a count of the arena's memory), or one
+/// that gives it back twice.
 #[test]
 fn an_open_refused_after_its_lend_gives_its_arena_back_once() {
     use crate::arena::{OpenStorage, PlanFrom};
@@ -3449,9 +3451,9 @@ fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
 }
 
 /// An open refused at its last refusal, the heap's book of its udp ports (links whose book the heap
-/// refuses), once its runtime was made of the place it read out of its lend, its ports were handed
-/// to its links and its rooms, faces and admission were made beside the lend, lets go of the lend
-/// once, where it lies: what it made beside the lend, then the tables, then the arena, given back
+/// refuses), once its lend made its runtime and reserved its places, its ports were handed to its
+/// links and its faces were made beside the lend, lets go of the lend once, where it lies: what it
+/// made beside the lend, then the tables, then the arena, given back
 /// once and every byte of it. Turned red by a refusal there that leaves the lend held (its arena
 /// kept), lets go of it twice, or keeps the runtime that holds a count of the arena's memory.
 #[cfg(feature = "udp-listen")]
