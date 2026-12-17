@@ -125,7 +125,7 @@ const _: () =
 /// key is made, as
 /// zenoh-pico judges its checked view once where it is made, so an operation on the key does not
 /// walk it again. Out of line: the constructors' body ([`key_from`]) and the canonizing store
-/// ([`store_canonized`]) mark through it.
+/// ([`key_make`]) mark through it.
 #[inline(never)]
 fn proof_of_canon(text: &str) -> usize {
     if !fits(text) {
@@ -379,43 +379,6 @@ impl Declaration {
     }
 }
 
-/// A key's text as an object of this ABI keeps it, and the engine whose key arena holds it: a block
-/// of the arena, which a key of the same text anywhere in the session shares, or a copy of its own
-/// (`None`): a key made with no session, or for a closed session.
-type KeptText = (HeldKey, Option<crate::session::EngineHold>);
-
-/// `text` as a copy of its own; refused as zenoh-pico refuses what its heap cannot hold
-/// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`) when the heap refuses the copy.
-// Out of line: each door that makes a key from text inlined the copy and its refusal.
-#[inline(never)]
-fn owned_text(text: &str) -> Result<KeptText, ZResult> {
-    HeldKey::own(text)
-        .map(|key| (key, None))
-        .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-}
-
-/// `text` kept for an object of `engine`'s session, held in its key arena: a block of it, refused
-/// as [`refusal_of`] answers why the arena kept none, and a copy of its own when the session is
-/// closed, which keeps nothing more, or for an object of no session ([`owned_text`]).
-#[inline(never)]
-fn text_for(engine: Option<&crate::session::EngineHold>, text: &str) -> Result<KeptText, ZResult> {
-    if let Some(engine) = engine {
-        match SessionKeys::key(
-            crate::session::EngineHold::as_ref(engine),
-            KeyAsk::Hold(text),
-        ) {
-            Ok(Some(key)) => return Ok((key, Some(engine.clone()))),
-            Ok(None) => {}
-            Err(why) => {
-                if let Some(code) = refusal_of(why) {
-                    return Err(code);
-                }
-            }
-        }
-    }
-    owned_text(text)
-}
-
 /// The code a key the session kept no room for is refused with, as zenoh-pico refuses what its heap
 /// cannot hold; `None` for a closed session, whose object keeps a copy of its own as it keeps
 /// nothing more.
@@ -479,21 +442,10 @@ const _: () = assert!(
 );
 
 impl DeclaredKeyexpr {
-    /// The key `text` is, held by the engine beside it, with no declaration.
-    fn of_text((text, engine): KeptText) -> Self {
-        Self {
-            text,
-            marks: 0,
-            engine,
-            covers: 0,
-            row: None,
-        }
-    }
-
     /// `literal` as an object of `engine`'s session keeps it, holding `held`, the hold of the
     /// declaration it begins with, from here on: the declaration's own key, read at its row, for a
     /// key the declaration covers whole, whose hold keeps the row and with it the text standing;
-    /// the text kept for the key itself otherwise ([`text_for`]). A refused text gives the hold
+    /// the text kept for the key itself otherwise. A refused text gives the hold
     /// back. The one place a key that can hold a declaration is given its text.
     #[inline(never)]
     fn keeping(
@@ -513,13 +465,35 @@ impl DeclaredKeyexpr {
                 };
                 (text, Some(engine.clone()))
             }
-            _ => match text_for(engine, literal) {
-                Ok(text) => text,
-                Err(code) => {
-                    held.give_back(engine);
-                    return Err(code);
+            _ => {
+                // A block of the session's key arena, which a key of the same text anywhere in the
+                // session shares, refused as [`refusal_of`] answers why the arena kept none; a copy
+                // of its own for a key of no session, and of a closed session, which keeps nothing
+                // more, refused as zenoh-pico refuses what its heap cannot hold.
+                let arena = match engine.map(|engine| {
+                    SessionKeys::key(
+                        crate::session::EngineHold::as_ref(engine),
+                        KeyAsk::Hold(literal),
+                    )
+                }) {
+                    Some(Ok(Some(key))) => Some(Ok(key)),
+                    Some(Err(why)) => refusal_of(why).map(Err),
+                    _ => None,
+                };
+                let kept = match arena {
+                    Some(key) => key.map(|key| (key, engine.cloned())),
+                    None => HeldKey::own(literal)
+                        .map(|key| (key, None))
+                        .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
+                };
+                match kept {
+                    Ok(text) => text,
+                    Err(code) => {
+                        held.give_back(engine);
+                        return Err(code);
+                    }
                 }
-            },
+            }
         };
         Ok(Self {
             text,
@@ -539,7 +513,7 @@ impl DeclaredKeyexpr {
 
     /// A key with no declaration.
     pub(crate) fn literal_only(literal: &str) -> Result<Self, ZResult> {
-        owned_text(literal).map(Self::of_text)
+        Self::keeping(None, Declaration::NONE, literal)
     }
 
     /// `literal` kept with what `from` lends ([`Self::keeping`]): its engine, and one more hold of
@@ -804,7 +778,7 @@ impl Drop for DeclaredKeyexpr {
                     KeyAsk::Release(text),
                 );
             }
-            // SAFETY: with no engine the text is a copy of its own (`owned_text`), freed here once.
+            // SAFETY: with no engine the text is a copy of its own (`Self::keeping`), freed here once.
             None => unsafe { text.free_own() },
         }
     }
@@ -850,7 +824,7 @@ mod how {
 /// constructors, checked, unchecked and canonizing) or judges or canonizes the text where it lies,
 /// as `flags` ([`how`]) says. Each such door is a call of it, so each step of the walk is reached
 /// from one place: the canon judgement ([`judge_canon`]), the in-place canonizer and the
-/// canonizing store ([`store_canonized`]), where each door carried the copy it reached inlined.
+/// canonizing store ([`key_make`]), where each door carried the copy it reached inlined.
 ///
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
 /// key cannot read; `Z_EINVAL` for a text that is not UTF-8, and for a text not in canon
@@ -909,21 +883,16 @@ unsafe fn key_from(
         // to the bound and stored by the body the joins use, as a literal. pico copies the text
         // and canonizes the copy (`vendor/zenoh-pico/src/api/api.c` @
         // `z_keyexpr_canonize((char *)_z_string_data(&key->_val._inner._keyexpr),`), answering
-        // its canonize status.
-        return match store_canonized(
+        // its canonize status, and the form's length is written back where the door asks for it
+        // (`len_at` is null where it does not).
+        return key_make(
             out.cast(),
             core::ptr::null(),
-            &[read.as_bytes()],
-            PartsForm::Canonized,
-        ) {
-            Ok(written) => {
-                if has(how::LEN_AT) {
-                    *len_at = written;
-                }
-                Z_OK
-            }
-            Err(code) => code,
-        };
+            text.cast(),
+            len,
+            KeyParts::Whole,
+            len_at,
+        );
     } else {
         // Over the caller's own bytes, as pico canonizes them, of any length: the form never
         // grows, so it takes no buffer and no bound. `read` is not read again.
@@ -1527,98 +1496,124 @@ pub unsafe extern "C" fn z_keyexpr_concat(
     right: *const c_char,
     len: usize,
 ) -> ZResult {
-    key_compose(key, left, right.cast(), len, PartsForm::AsGiven)
+    key_make(
+        key,
+        left,
+        right.cast(),
+        len,
+        KeyParts::Appended,
+        core::ptr::null_mut(),
+    )
 }
 
-/// The one body of the doors that make a key of a key and a right part (`z_keyexpr_concat`,
-/// `z_keyexpr_join`), as `form` says: under [`PartsForm::AsGiven`] the right part is `len`
-/// bytes of text appended as given, and a `*` meeting a `*` at the seam is refused with
-/// `Z_EINVAL`; under [`PartsForm::Canonized`] it is a loaned keyexpr joined after a `/` and the
-/// whole canonized. Stored by [`store_canonized`], which keeps `left`'s declaration. `Z_ERR_NULL`
-/// for no object, and for a key on either side that cannot be read; `Z_EINVAL` for appended
-/// bytes that are not UTF-8. `out` is null before anything is read, so a refusal leaves it so.
+/// What an owned key is made of ([`key_make`]), as data, so every door hands its parts in the
+/// registers of one call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyParts {
+    /// A whole text, canonized: the owned canonizing constructors.
+    Whole,
+    /// The left key and `len` bytes appended as given: `z_keyexpr_concat`.
+    Appended,
+    /// The left key, a `/` and a loaned key, canonized: `z_keyexpr_join`.
+    Joined,
+}
+
+/// The one body that makes an owned key of text, every door that makes one of more than a copy
+/// reaching it (the canonizing constructors, `z_keyexpr_concat`, `z_keyexpr_join`): the parts are
+/// read, judged and canonized as `parts` says by the session core's walk
+/// ([`canonize_parts_as`]) into a buffer of the bound, and the form is kept with `left`'s
+/// declaration while it still begins with the bytes that declaration covers
+/// ([`DeclaredKeyexpr::made_of`]). Appended bytes are taken only as they are: a `*` meeting a
+/// `*` at the seam is refused with `Z_EINVAL` before the result is judged, and then a result not
+/// in canon form. A whole text is the appended bytes of an empty left, so it meets no seam.
+///
+/// The bound is held to the form and not to the text, as pico keeps only the form: a form past the
+/// bound is refused as a key past pico's heap is (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, [`fits`]). A text
+/// no canonizing makes a key of is answered with pico's canonize status for the cause where the
+/// parts are canonized, as its join and its canonizing constructor answer
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `_Z_CLEAN_RETURN_IF_ERR(_z_keyexpr_canonize((char *)key->_keyexpr._slice.start, &key->_keyexpr._slice.len),`),
+/// and every refusal of parts taken as given with pico's `_Z_ERR_INVALID` (`Z_EINVAL`), the one
+/// refusal its concatenation has (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `_Z_ERROR_RETURN(_Z_ERR_INVALID);`). `Z_ERR_NULL` for no object, and for a key on either side
+/// that cannot be read; `Z_EINVAL` for bytes that are not UTF-8. `out` is null before anything is
+/// read, so a refusal leaves it so. The form's length is written at `len_at` on success where it
+/// is not null.
 ///
 /// # Safety
-/// `out` is null or valid and writable; `left` is null or a live loaned keyexpr; `right` is
-/// null or, under [`PartsForm::AsGiven`], points at `len` readable bytes, and under
-/// [`PartsForm::Canonized`] is a live loaned keyexpr.
+/// `out` is null or valid and writable; `left` is null or a live loaned keyexpr, and is not read
+/// for a whole text; for a joined key `right` is null or a live loaned keyexpr, and otherwise null
+/// or pointing at `len` readable bytes; `len_at` is null or valid and writable.
 #[inline(never)]
-unsafe fn key_compose(
+unsafe fn key_make(
     out: *mut z_owned_keyexpr_t,
     left: *const z_loaned_keyexpr_t,
-    right: *const c_void,
+    right: *const u8,
     len: usize,
-    form: PartsForm,
+    parts: KeyParts,
+    len_at: *mut usize,
 ) -> ZResult {
     if out.is_null() {
         return Z_ERR_NULL;
     }
     *out = z_owned_keyexpr_t::null_value();
-    let Some(head) = keyexpr_str(left) else {
-        return Z_ERR_NULL;
-    };
-    let (seam, tail): (&[u8], &str) = if form == PartsForm::Canonized {
-        match keyexpr_str(right.cast()) {
-            Some(tail) => (b"/".as_slice(), tail),
+    let head = if parts == KeyParts::Whole {
+        ""
+    } else {
+        match keyexpr_str(left) {
+            Some(head) => head,
             None => return Z_ERR_NULL,
         }
-    } else if right.is_null() || len == 0 {
-        (b"".as_slice(), "")
-    } else {
-        match crate::abi::text_of(core::slice::from_raw_parts(right.cast::<u8>(), len)) {
-            Some(tail) if head.ends_with('*') && tail.starts_with('*') => return Z_EINVAL,
-            Some(tail) => (b"".as_slice(), tail),
-            None => return Z_EINVAL,
-        }
     };
-    store_canonized(out, left, &[head.as_bytes(), seam, tail.as_bytes()], form)
-        .err()
-        .unwrap_or(Z_OK)
-}
-
-/// The store [`key_compose`] and the owned canonizing constructor share, out of line so no
-/// export holds a copy of it: the key the text `parts` make, taken as `form` says
-/// by [`canonize_parts_as`] into a buffer of the bound, stored in `key` keeping `left`'s
-/// declaration ([`DeclaredKeyexpr::made_of`]), a literal for a null `left`. The bound is held to the form
-/// and not to the text, as pico keeps only the form: a form past the bound is refused as a key past
-/// pico's heap is (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, [`fits`]). A text no canonizing makes a key of
-/// is answered with pico's canonize status for the cause under [`PartsForm::Canonized`], as its
-/// join and its canonizing constructor answer (`vendor/zenoh-pico/src/session/keyexpr.c` @
-/// `_Z_CLEAN_RETURN_IF_ERR(_z_keyexpr_canonize((char *)key->_keyexpr._slice.start, &key->_keyexpr._slice.len),`),
-/// and every refusal under [`PartsForm::AsGiven`] with pico's `_Z_ERR_INVALID` (`Z_EINVAL`), the
-/// one refusal its concatenation has (`vendor/zenoh-pico/src/session/keyexpr.c` @
-/// `_Z_ERROR_RETURN(_Z_ERR_INVALID);`). The form's length on success; `key` is left as it was on
-/// a refusal.
-///
-/// # Safety
-/// `key` must be valid and writable; `left` must be null or a live loaned keyexpr.
-#[inline(never)]
-unsafe fn store_canonized(
-    key: *mut z_owned_keyexpr_t,
-    left: *const z_loaned_keyexpr_t,
-    parts: &[&[u8]],
-    form: PartsForm,
-) -> Result<usize, ZResult> {
+    let (seam, tail, form): (&[u8], &str, PartsForm) = if parts == KeyParts::Joined {
+        match keyexpr_str(right.cast()) {
+            Some(tail) => (b"/".as_slice(), tail, PartsForm::Canonized),
+            None => return Z_ERR_NULL,
+        }
+    } else {
+        let tail = if right.is_null() || len == 0 {
+            ""
+        } else {
+            match crate::abi::text_of(core::slice::from_raw_parts(right, len)) {
+                Some(tail) if head.ends_with('*') && tail.starts_with('*') => return Z_EINVAL,
+                Some(tail) => tail,
+                None => return Z_EINVAL,
+            }
+        };
+        let form = if parts == KeyParts::Whole {
+            PartsForm::Canonized
+        } else {
+            PartsForm::AsGiven
+        };
+        (b"".as_slice(), tail, form)
+    };
     // Left unfilled: the walk writes the form from the room's first byte and reads no further than
     // it wrote, and a room of the bound filled first is a write of the whole bound at every call.
     let mut room =
         [core::mem::MaybeUninit::<u8>::uninit(); wz_session_core::caps::MAX_KEYEXPR_BYTES];
-    let canon = canonize_parts_as(parts, &mut room, KeyexprDialect::Pico, form).map_err(
-        |refusal| match (refusal, form) {
-            (PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity), _) => {
-                crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
-            }
-            (PartsRefusal::Canon(err), PartsForm::Canonized) => pico_canon_status(&err),
-            (PartsRefusal::NotText, _) => Z_EINVAL,
-            _ => Z_EINVAL,
-        },
-    )?;
-    owned_keyexpr_at(
-        key,
-        DeclaredKeyexpr::made_of(declared_of(left), canon)?,
-        proof_of_canon(canon),
-    );
-    Ok(canon.len())
+    let canon = match canonize_parts_as(
+        &[head.as_bytes(), seam, tail.as_bytes()],
+        &mut room,
+        KeyexprDialect::Pico,
+        form,
+    ) {
+        Ok(canon) => canon,
+        Err(PartsRefusal::Canon(KeyexprCanonError::ExceedsCapacity)) => {
+            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+        }
+        Err(PartsRefusal::Canon(err)) if form == PartsForm::Canonized => {
+            return pico_canon_status(&err)
+        }
+        Err(_) => return Z_EINVAL,
+    };
+    match DeclaredKeyexpr::made_of(declared_of(left), canon) {
+        Ok(key) => owned_keyexpr_at(out, key, proof_of_canon(canon)),
+        Err(code) => return code,
+    }
+    if !len_at.is_null() {
+        *len_at = canon.len();
+    }
+    Z_OK
 }
 
 /// Join two keyexprs with a `/` and canonize (pico `z_keyexpr_join`).
@@ -1632,7 +1627,14 @@ pub unsafe extern "C" fn z_keyexpr_join(
     left: *const z_loaned_keyexpr_t,
     right: *const z_loaned_keyexpr_t,
 ) -> ZResult {
-    key_compose(key, left, right.cast(), 0, PartsForm::Canonized)
+    key_make(
+        key,
+        left,
+        right.cast(),
+        0,
+        KeyParts::Joined,
+        core::ptr::null_mut(),
+    )
 }
 
 /// Whether two keyexprs denote the same set (pico `z_keyexpr_equals`).
@@ -4039,19 +4041,18 @@ mod arena_key_tests {
         let (mut session, engine) = listening();
         let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES;
         assert_eq!(
-            text_for(Some(&engine), &"k".repeat(longest + 1))
-                .map(DeclaredKeyexpr::of_text)
+            DeclaredKeyexpr::keeping(Some(&engine), Declaration::NONE, &"k".repeat(longest + 1))
                 .err(),
             Some(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
-        let held =
-            DeclaredKeyexpr::of_text(text_for(Some(&engine), "demo/a").expect("a short key"));
+        let held = DeclaredKeyexpr::keeping(Some(&engine), Declaration::NONE, "demo/a")
+            .expect("a short key");
         assert!(held.is_session());
         // SAFETY: the session is live and owned here.
         let closed = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
         assert_eq!(closed, Z_OK);
-        let copy =
-            DeclaredKeyexpr::of_text(text_for(Some(&engine), "demo/b").expect("a copy of its own"));
+        let copy = DeclaredKeyexpr::keeping(Some(&engine), Declaration::NONE, "demo/b")
+            .expect("a copy of its own");
         assert!(!copy.is_session());
         assert_eq!(held.share().expect("a share").literal(), "demo/a");
         close(session);
