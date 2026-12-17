@@ -299,6 +299,18 @@ and its safety comment); `DirectParts`, `LinkCells` and `PartsMade`; `WireParts:
 `try_lend`, `hold_send`, `try_hold_send` and `SiteSend::tx`, each becoming a hold that answers
 the row's send half.
 
+**The accepted link's take.** The accept path's take of a face (`take_face` in `faces_added.rs`,
+`take_link` and `accept_links` in `direct.rs`, `next_accepted` in `state.rs`) is folded into
+R4, the same seam: `take_face` and `take_link` become one body. The face's slot, its read row,
+is taken first, as the lock order asks; then, under one hold of the session, the row is made, the
+face pushed, the session placed and its life armed. A refusal takes the face out under that hold
+and `take_face` tells its reason itself. A slot exists only once its row is made, so the walk's
+hold picks the first free place and makes its row; a face that takes that place between the two
+holds sends the take on to the next free place. It deletes `DirectFace::drop_taken` and
+`faces_added::Untaken`. Estimate 150 to 300 B api, read on today's bodies: `take_face` 294,
+`take_link` 570, `drop_taken` 60. A reference build lies on its own branch (`95dc53e09f`, its
+tests `23656cc8e3`), taken by cherry-pick when R4 reaches these bodies.
+
 **With the read's lane.** R4 and the read's lane (`read-life-by-events.md`, L7b and W2) divide `FaceSite` (`faces.rs` @
 `pub struct FaceSite<K: LockKind, P: WireParts> {`) by its two halves. The lock and the word beside
 it are the read's: the next change's bits (`NEXT_CLOSE`, `NEXT_EMPTY`, `NEXT_TELL`) and the doors
