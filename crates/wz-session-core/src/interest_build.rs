@@ -22,7 +22,9 @@ use sce_forge_runtime::codec::{CodecError, Maybe};
 use wz_codecs::interest::InterestHeaderCOrF;
 use wz_codecs::wire_const;
 
-use crate::policy::{InterestForm, LivelinessInterestKeyexprs, LivelinessInterestQos};
+#[cfg(feature = "alloc")]
+use crate::policy::InterestForm;
+use crate::policy::{LivelinessInterestKeyexprs, LivelinessInterestQos};
 
 #[cfg(feature = "alloc")]
 use crate::transport_profile::owned::InterestOwned;
