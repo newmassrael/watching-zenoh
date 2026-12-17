@@ -999,9 +999,10 @@ part of the placer's bytes (`place`, `place_rows`, `short`, `vacant`: 410 on nos
 
 OI-R1 deleted the cursor and kept the make of every table at the open; the completion proof of
 8.1 shows the make is the cost. This section replaces the make itself. zenoh-pico read at
-`6a881c21` (1.10.2); symbol bytes from the explain reports of 2026-12-17 (`abd85582c6`, a
-symbol summed over the areas it is split into), client and api **L**, until the coordinator's
-explain of the four images at the step's base replaces them.
+`6a881c21` (1.10.2); wz bytes from the coordinator's explain of `e54abad383` (origin/main,
+2026-12-18; client, peer and api, each body's bytes by the source line it is read from; pdef is
+not an explain case and lays none of these tables, as its tables are taken on use, so it is 0;
+ship is not measured). zenoh-pico's bytes are a symbol summed over the areas it is split into.
 
 **(1) What zenoh-pico does not lay at its open.**
 
@@ -1016,30 +1017,46 @@ explain of the four images at the step's base replaces them.
 zenoh-pico lays at its open the two buffers its link cannot run without and nothing else; every
 other table is empty as `NULL` and made where it is first used, by the code that uses it.
 
-**(2) What wz lays at its open.** Every table of the arena, in the open, whatever is used:
+**(2) What wz lays at its open.** Every table of the arena, in the open, whatever is used.
+Deleted by OI-Z, out of line:
 
-| wz body | client | api | what it does |
-|---|---:|---:|---|
-| `Placer::place` | 139 | 139 | the cursor and its test |
-| `Placer::place_rows` | 154 | 144 | a table of rows: ceiling test, span |
-| `Placer::cells_record` | 221 | 221 | a table of cells: span, `lay_record` (checks, shape) |
-| `Placer::short` | 21 | 21 | the refusal |
-| `Placer::vacant` (rooms) | 96 | 96 | a place for one value |
-| `TransportRows::lent_from` | 438 | 517 | the transport's tables, one call each |
-| `PicoPlaces::lent_from` | 57 | 176 | the ABI's places |
-| the lend's runtime span (`lend_session`) | 459 | 515 | the runtime made in its span |
-| the lend inlined in `assemble` (section 8) | 927 | 1,619 | the calls and the handles stored into the engine and the links |
-| `lend_peer_pools` | - | 489 | the peers' pools |
+| wz body | client | peer | api | what it does |
+|---|---:|---:|---:|---|
+| `Placer::place` | 139 | 139 | 139 | the cursor and its test |
+| `Placer::place_rows` | 154 | 149 | 144 | a table of rows: ceiling test, span |
+| `Placer::cells_record` | 221 | 221 | 221 | a table of cells: span, `lay_record` (checks, shape) |
+| `Placer::vacant` (rooms) | 96 | 96 | 96 | a place for one value |
+| `Placer::short` | 21 | 21 | 21 | the refusal |
+| `TransportRows::lent_from` | 438 | 448 | 517 | the transport's tables, one call each |
+| `PicoPlaces::lent_from` | 57 | 57 | 175 | the ABI's places |
+| `LentOnceRows::placed` | - | 79 | 79 | the faces' rows |
+| `lend_peer_pools` | - | 489 | 489 | the peers' pools, a record each |
+| out of line, sum | 1,126 | 1,699 | 1,881 | |
 
-The coordinator reads the same bodies at the step's base in the four images by the expression
-sent with this note; pdef (tables taken on use) lays none of them and is 0.
+Deleted by OI-Z, inlined in `Session::assemble` (3,108 / 4,774 / 5,808 B), read by its lines:
+
+| lines of `assemble` | client | peer | api |
+|---|---:|---:|---:|
+| the lend's calls and its one refusal (`region.rs` 147-215, 311-312) | 253 | 584 | 555 |
+| the placer's own lines inlined (`bounded.rs`) | 48 | 218 | 265 |
+| the lend's helpers inlined (`arena.rs` 2219, 2260) | 0 | 5 | 12 |
+| inlined, sum | 301 | 807 | 832 |
+| (a) deleted, out of line and inlined | **1,427** | **2,506** | **2,713** |
+
+Moved, not deleted: the handles stored into the engine and the links (`region.rs` 353-359,
+397-400, 423, 439, 473, 490: 203 / 282 / 385) go with the owners that stop holding a handle and
+are counted only where a step removes the field; the runtime made in its span (`lend_session`'s
+closure, 484 / 573 / 573) stays, its place reached as any table is. The access paths
+(`SharedChunks::take_place` 106 / 106 / 189, `give_place` 138 / 138 / 211,
+`CountedByteCells::claim` 73 / 73 / 78) are kept and take the first-reach check (3).
 
 The record a table of cells is laid with is already empty in zeros: its list and its links are
 "every chunk free" at zero (`wz-heap/src/chunks/shared.rs:21-25`), and `SharedChunks::lay`
 over zeroed memory writes the shape alone, size and count (`shared.rs:596-622`). What the
-open pays for a table is not the store of its shape but everything around it: the cursor, the
-tests of a shape the plan already tested, the zeroing branch, the handle made and stored in its
-owner, and a call for each table.
+open pays for a table is not the store of its shape but the checks and branches around it: the
+cursor and its test, the tests of a shape the plan already tested, the zeroing branch, the
+refusal threaded through every table, the handle made and stored in its owner, and a call for
+each table. Those are the target; the two stores of a shape are not.
 
 **(3) The structure: a table is reached, not handed.** The plan's row is the table's
 description (part, count, entry bytes, and its offset, the sum of the rows before it). A table
@@ -1071,17 +1088,22 @@ make at the open and a row of rodata per table and shape.
 
 **(4) Completion proof.** One experiment, one form, no `dyn` and no closure of its own: the
 transport's tables of cells reached through `ArenaTables::cells` and their make at the open
-deleted, measured against its base in the four images, then the measured fixed cost (the access
-function and its check) and the cost per table and per site set against (2):
+deleted, measured by the size verdict against its base. The images are built remotely and keep
+their symbol table alone, so the instruction-level reading (the offset and shape folded to
+immediates, the check's bytes) is taken from an `#[inline(never)]` function of the experiment that
+reaches one table and nothing else: its symbol's bytes are the cost of a site, and the access
+function's are the fixed cost. (b) is the fixed cost plus a site's cost times the sites the
+completed replacement has; (a) is (2)'s:
 
 | image | (a) deleted at completion | (b) new path | (b) - (a) |
 |---|---:|---:|---:|
-| nostd | read at the experiment | read at the experiment | |
+| nostd (client) | 1,427 | read at the experiment | |
+| peer | 2,506 | read at the experiment | |
+| api | 2,713 | read at the experiment | |
 | pdef | 0 | 0 | 0 |
-| api | read at the experiment | read at the experiment | |
-| ship | read at the experiment | read at the experiment | |
+| ship | not measured | read at the experiment | |
 
-The steps start when (b) - (a) is at most 0 in the four images and RAM does not grow.
+The steps start when (b) - (a) is at most 0 in every image and RAM does not grow.
 
 **(5) Steps.** Z1: the access function, its first-reach lay, and the transport's tables of cells
 (transmit rings, drivers' cells, reassembly) reached through it; their make at the open deleted.
