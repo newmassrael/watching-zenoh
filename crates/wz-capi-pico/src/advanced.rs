@@ -78,8 +78,8 @@ use crate::pubsub::{
     z_owned_subscriber_t, CClosure, WriteOf, WriteSource,
 };
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
-    Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::{engine_held, z_loaned_session_t, EngineHold, PicoSessionHandle};
 use crate::write_filter::PicoSession;
@@ -344,19 +344,6 @@ pub(crate) unsafe fn reach_block<T>(block: *const c_void) -> Reached<T> {
     match unsafe { &(*at).engine }.hold() {
         Some(engine) => Reached::Live(state, engine),
         None => Reached::Gone,
-    }
-}
-
-/// The session's engine the owned block of a live advanced entity holds weakly, held for a test.
-///
-/// # Safety
-/// `block` is an owned advanced entity's block, live, whose session's engine stands.
-#[cfg(test)]
-pub(crate) unsafe fn block_engine<B>(block: &B) -> EngineHold {
-    // SAFETY: the caller's.
-    match unsafe { reach_block::<c_void>(core::ptr::from_ref(block).cast()) } {
-        Reached::Live(_, engine) => engine,
-        Reached::Vacant | Reached::Gone => unreachable!("a live block of a standing session"),
     }
 }
 

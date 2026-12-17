@@ -972,7 +972,10 @@ impl Block {
 /// write filter held the sample back as well as when it went out, and a refusal by its own cause,
 /// a closed session, a link that is not up, a link with no room or a message none could carry. A
 /// sample refused before it was sent answers [`unsent_code`]; a null publisher `Z_ERR_NULL`, one
-/// whose session closed `Z_ERR_SESSION_CLOSED`.
+/// whose session closed, or went, which retired it, `Z_ERR_SESSION_CLOSED`, as zenoh-pico's put
+/// answers a publisher it reaches no open session by
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `_z_session_rc_t sess_rc = _z_session_weak_upgrade_if_open(&publisher->_zn);`).
 ///
 /// # Safety
 /// `pub_` must be null or a live loaned advanced publisher.
@@ -985,14 +988,18 @@ pub(crate) unsafe fn send_on_advanced(
     payload: &[u8],
     options: AdvancedPutOptions<'_>,
 ) -> ZResult {
-    let Some(state) =
-        crate::abi::handle_at::<crate::advanced::ze_loaned_advanced_publisher_t, AdvPubState>(pub_)
-    else {
-        return crate::abi::vacant_code(pub_, crate::result::Z_ERR_SESSION_CLOSED);
+    // The block holds its session weakly: the engine is held for the send, and a publisher whose
+    // session went finds its state retired with it.
+    let (state, held) = match crate::advanced::reach_block::<AdvPubState>(pub_.cast()) {
+        crate::advanced::Reached::Vacant => {
+            return crate::abi::vacant_code(pub_, crate::result::Z_ERR_SESSION_CLOSED)
+        }
+        crate::advanced::Reached::Gone => return crate::result::Z_ERR_SESSION_CLOSED,
+        crate::advanced::Reached::Live(state, engine) => (state, engine),
     };
-    // A live loaned publisher names a live state in its place, whose lender holds the engine.
-    let engine = crate::object_slot::entity_engine(state);
-    let AdvPubState { publisher, block } = &*state;
+    let engine = &held;
+    // SAFETY: the engine held keeps the state's place standing for the send.
+    let AdvPubState { publisher, block } = unsafe { &*state };
     let zid = engine.session_zid();
     let clock = block.clock.view(EngineHold::as_ref(engine));
     let mut wire = PublishOptions::put();
