@@ -63,16 +63,18 @@ const TIMEOUT_HEADER: u8 = ext_identity(TIMEOUT_EXT_ID, false, EXT_ENC_Z64);
 /// The entries the envelope's chain holds at most: the QoS, the target, the timeout, the stack.
 const ENVELOPE_ENTRIES: usize = 4;
 
-/// A `get`, ready to encode.
+/// A `get`, ready to encode in the form of the session that writes it.
 #[derive(Debug, Clone, Copy)]
 pub struct RequestWriter<'a> {
     parts: GetParts<'a>,
+    form: crate::policy::QueryForm,
 }
 
 impl<'a> RequestWriter<'a> {
-    /// The writer for `parts`: every query a description states, its timestamp stack included.
-    pub const fn new(parts: GetParts<'a>) -> Self {
-        Self { parts }
+    /// The writer for `parts` in `form`, the writing session's: every query a description states,
+    /// its timestamp stack included.
+    pub const fn new(parts: GetParts<'a>, form: crate::policy::QueryForm) -> Self {
+        Self { parts, form }
     }
 
     /// The parts the writer writes, which the network counters read the get by.
@@ -149,7 +151,7 @@ impl<'a> RequestWriter<'a> {
             body: WireexprPartsBody::WireexprLocal(local),
         };
         let mut chain = EntrySlots::new([UNUSED_ENTRY; ENVELOPE_ENTRIES]);
-        for zint in envelope_extensions(&query) {
+        for zint in envelope_extensions(&query, self.form) {
             chain.push(zint.map(|(header, value)| ExtEntryParts {
                 header,
                 body: ExtEntryPartsBody::CodecZenohExtZint(ExtZintParts { value }),
@@ -308,14 +310,16 @@ fn unused_entry() -> Result<QueryExtEntryParts<'static>, CodecError> {
 }
 
 /// The envelope's extensions, in the owned builder's order: the QoS unless it is the default, the
-/// target where the query's dialect carries one, the timeout unless it is zero. Each is a header
-/// and an integer.
-fn envelope_extensions(query: &QueryParts<'_>) -> [Option<(u8, u64)>; 3] {
+/// target where `form` carries one, the timeout unless it is zero. Each is a header and an integer.
+fn envelope_extensions(
+    query: &QueryParts<'_>,
+    form: crate::policy::QueryForm,
+) -> [Option<(u8, u64)>; 3] {
     [
         (query.qos != QosLevel::DEFAULT).then_some((QOS_EXT_HEADER, u64::from(query.qos.raw))),
         query
             .target
-            .filter(|_| query.dialect.requests_carry_target())
+            .filter(|_| form.carries_target())
             .map(|target| (TARGET_HEADER, u64::from(target.wire_byte()))),
         (query.timeout_ms != 0).then_some((TIMEOUT_HEADER, u64::from(query.timeout_ms))),
     ]
@@ -325,6 +329,7 @@ fn envelope_extensions(query: &QueryParts<'_>) -> [Option<(u8, u64)>; 3] {
 mod tests {
     use super::*;
     use crate::declare_ext_qos::QOS_DECLARE;
+    use crate::policy::{QueryForm, RequestTarget};
     use crate::query_mode::{ConsolidationMode, QueryTarget};
     use crate::query_parts::{SOURCE_INFO_RIDES, VALUE_RIDES};
     use crate::reply_stage::EncodingParts;
@@ -334,16 +339,32 @@ mod tests {
     use sce_forge_runtime::codec::SliceSink;
     use wz_codecs::vle::zint_len as vle_len;
 
+    /// The form the tests below write in unless they name one: the one that writes every slot a
+    /// query states, the target among them.
+    const FORM: QueryForm = QueryForm {
+        target: RequestTarget::Carry,
+    };
+
     /// The bytes the owned path writes for `parts`.
     fn owned_bytes(parts: &GetParts<'_>) -> Result<Vec<u8>, CodecError> {
-        let request = parts.owned_request()?;
+        owned_bytes_in(parts, FORM)
+    }
+
+    /// The bytes the owned path writes for `parts` in `form`.
+    fn owned_bytes_in(parts: &GetParts<'_>, form: QueryForm) -> Result<Vec<u8>, CodecError> {
+        let request = parts.owned_request(form)?;
         let view = request.try_as_borrowed().expect("a view");
         Ok(view.encode_to_vec())
     }
 
     /// The bytes the writer writes for `parts`, which its count states, or the refusal both make.
     fn lent_bytes(parts: GetParts<'_>) -> Result<Vec<u8>, CodecError> {
-        let writer = RequestWriter::new(parts);
+        lent_bytes_in(parts, FORM)
+    }
+
+    /// [`lent_bytes`] in `form`.
+    fn lent_bytes_in(parts: GetParts<'_>, form: QueryForm) -> Result<Vec<u8>, CodecError> {
+        let writer = RequestWriter::new(parts, form);
         let mut buffer = alloc::vec![0u8; 4096];
         let mut sink = SliceSink::new(&mut buffer);
         let written = writer.encode(&mut sink);
@@ -473,37 +494,47 @@ mod tests {
         }
     }
 
-    /// A get's target is written in zenoh's dialect and left out in zenoh-pico's, whose Request
-    /// carries none. The CONTROL is a get of no target, written alike in both. Each Request is
-    /// the header, the request id, the key and its chain: with a target, `0x34` and the target's
-    /// byte follow the key. Turned red by a pico get that writes its target, or a zenoh one that
-    /// drops it.
+    /// A get's target is written where the session's form carries it (`request-target` =
+    /// `carry`) and left out where it omits it, zenoh-pico's, whose Request carries none. The
+    /// CONTROL is a get of no target, written alike in both. Each Request is the header, the
+    /// request id, the key and its chain: with a target, `0x34` and the target's byte follow the
+    /// key. Turned red by an omitting form that writes its target, or a carrying one that drops it.
     #[test]
-    fn a_gets_target_is_written_in_zenohs_dialect_alone() {
-        use crate::wire_dialect::WireDialect;
-        let get = |dialect, target| GetParts {
+    fn a_gets_target_is_written_where_the_form_carries_it_alone() {
+        let get = |target| GetParts {
             rid: 7,
             key: WireKey::literal("demo/**").expect("a literal"),
             query: QueryParts {
                 target,
-                dialect,
                 ..QueryParts::PLAIN
             },
         };
-        let plain = lent_bytes(get(WireDialect::Zenoh, None)).expect("written");
+        let omits = QueryForm {
+            target: RequestTarget::Omit,
+        };
         assert_eq!(
-            lent_bytes(get(WireDialect::Pico, None)).expect("written"),
+            omits,
+            QueryForm::DEFAULT,
+            "zenoh-pico's form is the default"
+        );
+        let plain = lent_bytes_in(get(None), FORM).expect("written");
+        assert_eq!(
+            lent_bytes_in(get(None), omits).expect("written"),
             plain,
             "CONTROL: no target is written alike"
         );
         for (target, byte) in [(QueryTarget::All, 1u8), (QueryTarget::AllComplete, 2)] {
-            for dialect in [WireDialect::Zenoh, WireDialect::Pico] {
-                let parts = get(dialect, Some(target));
-                let lent = lent_bytes(parts).expect("written");
-                assert_eq!(lent, owned_bytes(&parts).expect("built"), "{parts:?}");
+            for form in [FORM, omits] {
+                let parts = get(Some(target));
+                let lent = lent_bytes_in(parts, form).expect("written");
+                assert_eq!(
+                    lent,
+                    owned_bytes_in(&parts, form).expect("built"),
+                    "{parts:?}"
+                );
                 let carried = lent.windows(2).any(|pair| pair == [TARGET_HEADER, byte]);
-                assert_eq!(carried, dialect == WireDialect::Zenoh, "{parts:?}");
-                if dialect == WireDialect::Pico {
+                assert_eq!(carried, form.carries_target(), "{parts:?} {form:?}");
+                if !form.carries_target() {
                     assert_eq!(lent, plain, "{parts:?}");
                 }
             }
@@ -629,7 +660,7 @@ mod tests {
             key: WireKey::literal(&past_bound).expect("a literal"),
             query: QueryParts::PLAIN,
         };
-        let writer = RequestWriter::new(parts);
+        let writer = RequestWriter::new(parts, FORM);
         let mut buffer = [0u8; 16];
         let mut sink = SliceSink::new(&mut buffer);
         assert_eq!(
@@ -697,7 +728,7 @@ mod tests {
                 key: WireKey::literal("demo/a").expect("a literal"),
                 query,
             };
-            let writer = RequestWriter::new(parts);
+            let writer = RequestWriter::new(parts, FORM);
             let mut buffer = [0u8; 512];
             let mut sink = SliceSink::new(&mut buffer);
             let lent = writer.encode(&mut sink).err();
@@ -808,7 +839,7 @@ mod tests {
                     query,
                 };
                 let expected = lent_bytes(parts).expect("written");
-                let writer = RequestWriter::new(parts);
+                let writer = RequestWriter::new(parts, FORM);
                 let mut storage = [0u8; 512];
                 let mut slice = crate::tx_buf::SliceTxBuf::new(&mut storage);
                 writer

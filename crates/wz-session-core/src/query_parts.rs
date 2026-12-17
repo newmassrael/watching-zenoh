@@ -397,6 +397,7 @@ impl GetParts<'_> {
     /// where the builder would stop.
     pub fn owned_request(
         &self,
+        form: crate::policy::QueryForm,
     ) -> Result<crate::wire::RequestOwned, sce_forge_runtime::codec::CodecError> {
         let suffix = if self.query.anyke {
             crate::selector_params::anyke_suffix(self.query.parameters)
@@ -413,6 +414,7 @@ impl GetParts<'_> {
             self.key,
             &self.query.metadata(),
             self.query.dialect,
+            form,
         )
     }
 }

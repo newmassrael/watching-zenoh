@@ -6984,7 +6984,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                         wz_session_core::request_build::build_request_query(rid, key)
                     } else {
                         wz_session_core::request_build::build_request_query_with_meta(
-                            rid, key, &meta,
+                            rid,
+                            key,
+                            &meta,
+                            wz_session_core::policy::QueryForm::of(self.policy()),
                         )
                     }
                 })

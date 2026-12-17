@@ -5719,6 +5719,7 @@ fn query_options_qos_reaches_the_request_wire() {
         7,
         wz_session_core::wire_key::WireKey::literal("q/qos").expect("a literal key"),
         &meta,
+        wz_session_core::policy::QueryForm::of(&wz_session_core::policy::SessionPolicy::defaults()),
     )
     .expect("request build")
     .wire();
@@ -5729,6 +5730,7 @@ fn query_options_qos_reaches_the_request_wire() {
             qos: Some(qos),
             ..meta.clone()
         },
+        wz_session_core::policy::QueryForm::of(&wz_session_core::policy::SessionPolicy::defaults()),
     )
     .expect("reference build")
     .wire();
@@ -5745,6 +5747,7 @@ fn query_options_qos_reaches_the_request_wire() {
             qos: None,
             ..meta.clone()
         },
+        wz_session_core::policy::QueryForm::of(&wz_session_core::policy::SessionPolicy::defaults()),
     )
     .expect("no-qos build")
     .wire();
@@ -5938,6 +5941,7 @@ fn expected_query_request_bytes(
         0,
         wz_session_core::wire_key::WireKey::from_parts(mapping_id, keyexpr).expect("a key"),
         &meta,
+        wz_session_core::policy::QueryForm::of(&wz_session_core::policy::SessionPolicy::defaults()),
     )
     .unwrap()
     .try_as_borrowed()

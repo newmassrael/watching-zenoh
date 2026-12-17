@@ -6815,7 +6815,9 @@ mod counted_gets {
         });
         let owned = counted_as(StatMessage::Query, space, |actions| {
             prepare(actions);
-            let request = parts.owned_request().expect("the owned request");
+            let request = parts
+                .owned_request(actions.query_form())
+                .expect("the owned request");
             assert_eq!(actions.dispatch_request(request, true), Ok(()), "{parts:?}");
         });
         [lent, owned]

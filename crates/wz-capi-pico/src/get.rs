@@ -1173,8 +1173,8 @@ impl GetMoved {
                 consolidation: Some(consolidation_from_pico(consolidation, parameters)),
                 // `Z_QUERY_TARGET_BEST_MATCHING` is the default `QueryTarget` leaves unset, and an
                 // unknown value takes the same path. A target set here is the get's own, kept with
-                // it as pico keeps `pq->_target`; its Request carries none in the session's wire
-                // dialect (`WireDialect::requests_carry_target`), as pico's carries none.
+                // it as pico keeps `pq->_target`; its Request carries none where the session's
+                // form omits it (`request-target`, `QueryForm::carries_target`), as pico's carries none.
                 target: match target {
                     Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
                     Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),

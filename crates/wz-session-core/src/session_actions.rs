@@ -17747,6 +17747,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// The form this session writes the Request of each query it asks in: its policy's
+    /// (`request-target`, [`crate::policy::QueryForm::of`]).
+    pub fn query_form(&self) -> crate::policy::QueryForm {
+        crate::policy::QueryForm::of(&self.params.policy)
+    }
+
     /// Send a `get`: written from its borrowed description straight into the slot the link lends
     /// ([`crate::lent_request::RequestWriter`]), with no owned request and nothing allocated, the
     /// bytes the owned builder writes for the same description.
@@ -17792,7 +17798,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.rewrites_originated_keys() {
             return self.send_owned_get(parts);
         }
-        let writer = crate::lent_request::RequestWriter::new(parts);
+        let writer = crate::lent_request::RequestWriter::new(parts, self.query_form());
         let qos = parts.query.qos;
         #[cfg(feature = "transport-stats")]
         let class = self.outbound_get_class(&writer);
@@ -17827,7 +17833,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn send_owned_get(&self, parts: crate::query_parts::GetParts<'_>) -> Result<(), SendWireError> {
         #[cfg(feature = "alloc")]
         {
-            let request = parts.owned_request()?;
+            let request = parts.owned_request(self.query_form())?;
             // A request is dispatched below the egress arm, so the namespace decorates it here,
             // as upstream's `Namespace` decorates every query its face sends
             // (`zenoh/src/net/routing/namespace.rs` @ `fn send_request(&self, msg: &mut Request) {`).

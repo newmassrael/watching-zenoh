@@ -1740,6 +1740,7 @@ mod tests {
                 9,
                 crate::wire_key::WireKey::literal("demo/q").expect("a literal key"),
                 &opts.query_metadata(),
+                crate::policy::QueryForm::DEFAULT,
             )
             .expect("the Request is built");
             assert_eq!(
@@ -1780,6 +1781,7 @@ mod tests {
                 9,
                 crate::wire_key::WireKey::literal("demo/q").expect("a literal key"),
                 &dropped.query_metadata(),
+                crate::policy::QueryForm::DEFAULT,
             )
             .expect("the Request is built");
             assert_eq!(

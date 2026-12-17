@@ -1088,6 +1088,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "request-target": {
+              "description": "Whether the Request of a get carries the target its asker states.",
+              "enum": [
+                "omit",
+                "carry"
+              ],
+              "default": "omit",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "liveliness-interest-keyexprs": {
               "description": "What the Interest of a liveliness subscriber and of a liveliness get asks the peer for besides its tokens.",
               "enum": [

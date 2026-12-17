@@ -1342,7 +1342,7 @@ os_needs = []
 upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos and initial-push-remote. Off, each of those policies holds zenoh-pico's value alone."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote and request-target. Off, each of those policies holds zenoh-pico's value alone."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -12016,6 +12016,38 @@ zenoh-c = "query"
 zenoh = "query"
 
 [[policy]]
+id = "request-target"
+kind = "choice"
+kconfig = "WZ_POLICY_REQUEST_TARGET"
+choices = ["omit", "carry"]
+default = "omit"
+capability = "zenoh-session-rules"
+upstream = "Writes the target the asker of a get states into its Request (`zenoh/src/api/session.rs` @ `ext_target: target,`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the Request carries the target extension or does not.
+wire = "visible"
+since = 2
+help = '''
+Whether the Request of a get carries the target its asker states. `carry` is
+zenoh's: the target extension rides in every Request whose target is not the
+default. `omit`, as zenoh-pico does, keeps the target with the asker and
+writes no target into any Request, so a peer answers every query at its
+default target.
+A build without the zenoh-session-rules capability has only omit.
+'''
+
+[policy.original_default]
+# zenoh-pico writes the default into every Request whatever its options state
+# (`vendor/zenoh-pico/src/protocol/definitions/network.c` @
+# `msg->_body._request._ext_target = Z_QUERY_TARGET_BEST_MATCHING;`), which its
+# encoder leaves out.
+zenoh-pico = "omit"
+zenoh-c = "carry"
+zenoh = "carry"
+
+[[policy]]
 id = "liveliness-interest-keyexprs"
 kind = "choice"
 kconfig = "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS"
@@ -12591,6 +12623,7 @@ initial-push-interest-id = "zero"
 initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
+request-target = "omit"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
@@ -12703,6 +12736,7 @@ initial-push-interest-id = "zero"
 initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
+request-target = "omit"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"

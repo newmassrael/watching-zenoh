@@ -68,6 +68,34 @@ impl ErrForm {
     }
 }
 
+/// How a session writes the Request of a query it asks, read off its policy where the Request is
+/// written: whether the Request carries the target its asker states (`request-target`). The form
+/// is the writing session's, not the query's: every query a session asks goes in one form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QueryForm {
+    /// Whether a Request carries its asker's target.
+    pub target: RequestTarget,
+}
+
+impl QueryForm {
+    /// The form of a session at the build's defaults, zenoh-pico's.
+    pub const DEFAULT: Self = Self {
+        target: <RequestTarget as crate::policy_binding::PolicyValue>::DEFAULT,
+    };
+
+    /// The form `policy` states.
+    pub const fn of(policy: &SessionPolicy) -> Self {
+        Self {
+            target: policy.request_target(),
+        }
+    }
+
+    /// Whether a Request written in this form carries the target its asker states.
+    pub const fn carries_target(self) -> bool {
+        matches!(self.target, RequestTarget::Carry)
+    }
+}
+
 impl SnResolution {
     /// The two-bit code the width has in an InitSyn and a Join (`seq_num_res`): zenoh's
     /// `Resolution` for a frame's sequence number, and zenoh-pico's `Z_SN_RESOLUTION`, which it
@@ -821,7 +849,31 @@ mod tests {
         zenoh_rule!(StaleSnChain, End, Keep);
         zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
+        zenoh_rule!(RequestTarget, Omit, Carry);
         zenoh_rule!(InitialPushRemote, AnyRole, NorthBoundPeer);
+    }
+
+    /// A session's query form is its `request-target`: zenoh-pico's omits the asker's target,
+    /// zenoh's carries it where the build carries the capability. Turned red by a form that reads
+    /// another policy, or a default that carries.
+    #[test]
+    fn a_query_form_carries_the_target_its_policy_states() {
+        let defaults = SessionPolicy::defaults();
+        assert_eq!(QueryForm::of(&defaults).target, defaults.request_target());
+        if !RequestTarget::STATED {
+            assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
+            assert!(
+                !QueryForm::DEFAULT.carries_target(),
+                "zenoh-pico's omits it"
+            );
+        }
+        if RequestTarget::DOMAIN.contains(RequestTarget::Carry) {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_request_target(RequestTarget::Carry)
+                .expect("inside the domain");
+            assert!(QueryForm::of(&policy).carries_target());
+        }
     }
 
     /// Under `congestion-control` only a message whose congestion control is `Drop` may be
@@ -1382,6 +1434,13 @@ mod tests {
                     ReplyErrQos::DataBlock
                 );
             }
+            if !RequestTarget::STATED && !RequestTarget::own_allowance_stated(pico) {
+                assert!(RequestTarget::DOMAIN.contains(RequestTarget::Omit));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).request_target(),
+                    RequestTarget::Omit
+                );
+            }
             if !RetractionNaming::STATED && !RetractionNaming::own_allowance_stated(pico) {
                 assert!(RetractionNaming::DOMAIN.contains(RetractionNaming::Declared));
                 assert_eq!(
@@ -1701,6 +1760,7 @@ mod tests {
         pico!(InitialPushInterestId, InitialPushInterestId::Zero);
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
+        pico!(RequestTarget, RequestTarget::Omit);
         pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(OpenInitialSn, OpenInitialSn::Zero);
         pico!(LinkLease, LinkLease::DiallerAdopts);

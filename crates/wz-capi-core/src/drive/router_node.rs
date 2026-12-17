@@ -297,7 +297,12 @@ impl RouterState {
         let request = if meta.is_empty() {
             build_request_query(rid, key)
         } else {
-            build_request_query_with_meta(rid, key, &meta)
+            build_request_query_with_meta(
+                rid,
+                key,
+                &meta,
+                wz_session_core::policy::QueryForm::of(&self.session_policy),
+            )
         }
         .map_err(|error| format!("the query could not be built: {error:?}"))?;
         // Held before the router is asked: the face's thread reads its commands in the order they

@@ -182,23 +182,31 @@ pub fn build_request_query_with_meta(
     rid: crate::wire_id::RequestId,
     key: WireKey<'_>,
     meta: &crate::metadata::QueryMetadata,
+    form: crate::policy::QueryForm,
 ) -> Result<RequestOwned, CodecError> {
-    build_request_query_written_in(rid, key, meta, crate::wire_dialect::WireDialect::Zenoh)
+    build_request_query_written_in(
+        rid,
+        key,
+        meta,
+        crate::wire_dialect::WireDialect::Zenoh,
+        form,
+    )
 }
 
 /// [`build_request_query_with_meta`], its consolidation written in `dialect`'s numbering
-/// ([`QueryBuilder::written_in`]) and its target only where `dialect` carries one
-/// ([`crate::wire_dialect::WireDialect::requests_carry_target`]).
+/// ([`QueryBuilder::written_in`]) and its target only where `form` carries one
+/// ([`crate::policy::QueryForm::carries_target`]).
 #[cfg(feature = "request-query")]
 pub fn build_request_query_written_in(
     rid: crate::wire_id::RequestId,
     key: WireKey<'_>,
     meta: &crate::metadata::QueryMetadata,
     dialect: crate::wire_dialect::WireDialect,
+    form: crate::policy::QueryForm,
 ) -> Result<RequestOwned, CodecError> {
     let mut builder = RequestQueryBuilder::new(rid, key);
     builder.query = QueryBuilder::from_meta(meta).written_in(dialect);
-    if let Some(target) = meta.target.filter(|_| dialect.requests_carry_target()) {
+    if let Some(target) = meta.target.filter(|_| form.carries_target()) {
         builder = builder.request_target(target);
     }
     if meta.timeout_ms != 0 {
@@ -1467,6 +1475,7 @@ mod tests {
                     42,
                     key(7, Some("tail")),
                     &crate::metadata::QueryMetadata::default(),
+                    crate::policy::QueryForm::DEFAULT,
                 )
                 .unwrap(),
             ),
@@ -1854,6 +1863,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &meta,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -1879,6 +1889,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &empty,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -1927,6 +1938,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &meta,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -1969,6 +1981,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &default_meta,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -1999,6 +2012,7 @@ mod tests {
                 42,
                 crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
                 &single,
+                crate::policy::QueryForm::DEFAULT,
             )
             .unwrap()
             .wire();
@@ -2033,6 +2047,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &meta,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -2065,6 +2080,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &empty,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap()
         .wire();
@@ -2856,6 +2872,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &meta,
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap();
         let exts = built.extensions.as_option().expect("the stack");
@@ -2864,6 +2881,7 @@ mod tests {
             42,
             crate::wire_key::WireKey::from_parts(7, None).expect("a key"),
             &QueryMetadata::default(),
+            crate::policy::QueryForm::DEFAULT,
         )
         .unwrap();
         assert!(none.extensions.is_none());
