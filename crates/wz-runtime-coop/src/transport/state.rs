@@ -58,7 +58,7 @@ use crate::reassembly_rx::{
 #[cfg(feature = "group")]
 use crate::session_drive::LinkWait;
 use crate::session_drive::{
-    place_record_with_router, DynLink, LinkReadiness, LinkRecord, OpenedLink, PumpFields,
+    place_record_with_router, DynLink, LinkReadiness, LinkRecord, MadeHold, OpenedLink, PumpFields,
     SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
@@ -258,8 +258,16 @@ impl TransportRouter for () {
 #[cfg(feature = "group")]
 pub type GroupOf<T> = <T as TransportFaces>::Group;
 
-/// A dial begun over the network of `T`: its link made at once, or the dial under way.
-type BegunOf<T> = BegunDial<<T as TransportFaces>::Links, CountOf<T>>;
+/// A dial begun over the network of `T`: its link made at once, owned as the face's record owns
+/// it, or the dial under way.
+type BegunOf<T> = BegunDial<<T as TransportFaces>::Links, MadeOf<T>, CountOf<T>>;
+
+/// What owns a link a face's dial over the network of `T` made, as the face's record holds it
+/// (`FaceRecord::Made`).
+pub type MadeOf<T> = <<T as TransportFaces>::Face as FaceRecord<CountOf<T>>>::Made;
+
+/// The value a link over the network of `T` is in the place its holder hands its opens.
+pub type BodyOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Body;
 
 /// The session's table of its faces, each place holding the face's record beside its row, which
 /// the supervisor and the transport are handed to read a face by its place.
@@ -665,17 +673,21 @@ impl<T: TransportFaces> TransportState<T> {
     // Always inlined: the dial role and a face added by the program each begin a dial, in the one
     // cold body of the faces' dial, which writes each refusal into its answer once.
     #[inline(always)]
-    pub fn begin_dial(&self, peer: DialPeer<'_>) -> Result<BegunOf<T>, Refusal> {
+    pub fn begin_dial<H: MadeHold<BodyOf<T>, CountOf<T>, Made = MadeOf<T>>>(
+        &self,
+        peer: DialPeer<'_>,
+        hold: &mut H,
+    ) -> Result<BegunOf<T>, Refusal> {
         // Over the stack its endpoint states, where the links hold more than one
         // (`link-settings`).
         #[cfg(feature = "link-settings")]
         {
             self.links
-                .begin_dial_on(peer, self.carrier_of(peer.endpoint()))
+                .begin_dial_on(peer, self.carrier_of(peer.endpoint()), hold)
         }
         #[cfg(not(feature = "link-settings"))]
         {
-            self.links.begin_dial(peer)
+            self.links.begin_dial(peer, hold)
         }
     }
 
