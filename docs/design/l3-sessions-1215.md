@@ -147,3 +147,24 @@ image. By symbol, on nostd, pdef, api and ship, the declaring bodies read +2,093
 +4,289 and the give-back +338, +301, +336 and +801, because `declare_row` took the engine's
 branches in as one more body per order form and deleted none of the same size. Only (a) is kept, on
 its own branch. (b) is designed again from the relation of rows, with the order's forms gone first.
+
+(b1), the first step of (b), takes the order's naming forms away first. The door hands the tables
+one `DeclareOrder` whose key is stated as its caller states it (`KeyStated`: the caller's
+declaration, or the entity's own cut with its hold, its announcement and its key gate), and the
+tables cut and measure the key inside the take (`DeclareOrder::cut`). What a refusal before the
+key step is read at (closed, a rule the build does not read, a kind it keeps no row of) is the
+tables' (`DeclareOrder::refused`), and so is the retraction an entity's kind names
+(`RowAsk::retract`). Deleted: `StatedNaming`, `KeyNaming`, `OwnKey`, the engine's
+`refused_at` and `RowOrder::retraction`. Left for the next steps of (b): `RowOrder`,
+`FilterAsk` and `RowMade`, whose parts the take still reads in the engine (a filter's Interest
+asked by the session's peers, a subscriber hosted by the router, a liveliness subscriber's
+history), and `declare_row` itself, which goes when they do.
+
+The boundary with the declarations' telling (decl-sync, 2026-12-17): the tables' side of rows,
+keys, admission and retraction is this lane's; telling a made row to the links (`replay`,
+`at_once`, `told`, `owed`, `write_retraction`) is decl-sync's, and the seam is one call
+into `told_now`, `retracted` or `owe_face`, whose inside this lane does not change. Read on
+the size ledger's explain of 2026-12-17, the telling bodies inside the declarations' family are
+110 B on the api, 79 on the peer and 82 on the client, and wz is below zenoh-pico in the
+interest-replay family (api 3,209 against 7,301; peer and client 2,477 and 2,509 against 5,173):
+L3-1's bytes are in the tables' side.

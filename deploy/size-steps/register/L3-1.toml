@@ -9,3 +9,5 @@ owner = "l3-decl-1216"
 # The engine's half of the declarations, read 2026-12-15: client 5,983 B, api 12,749 B.
 estimate = [10000, 12749]
 deletes = ["Session::declare_row", "RowOrder", "FilterAsk", "RowMade", "StatedNaming", "Declarations::remove_row"]
+# (b1) b3dc494687: StatedNaming, KeyNaming, OwnKey, refused_at and RowOrder::retraction deleted;
+# its deltas are recorded here once measured.
