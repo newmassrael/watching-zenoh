@@ -115,12 +115,6 @@
   ],
   "rules": [
     {
-      "id": "tls-ring-claim",
-      "where": {"file": "wz-tls-mbedtls/src/wire.rs", "anchor": "locked(|| table.claim())"},
-      "callees": "ByteCells as .*ByteSource>::claim$",
-      "why": "the cell a secure stream's state and rings are kept in comes from the table the image declares (`TlsDial::with_rings`, a `&dyn ByteSource`), claimed under the library's lock (`RingBytes::lent`), as a stream link's buffers come from its byte cells (ip-claim-rx). Made where a dial or the listener's accept makes a stream, which a dial's claim of its slot and the admin node's loop inline; ahead of the rules that name those functions, which it would otherwise be counted under"
-    },
-    {
       "id": "accept-clock",
       "where": {"file": "wz-runtime-coop/src/tls_stream.rs", "anchor": "(self.clock)()"},
       "callees": "^wz_zephyr_admin_node::fixed_admin::clock_ms$",
@@ -983,6 +977,18 @@
       "where": {"function": "^bio_recv$"},
       "callees": "wz_tls_mbedtls::channel::recv_on$",
       "why": "the receive of the io table the Rust side gives the channel (struct wz_tls_io)"
+    },
+    {
+      "id": "tls-io-send-below",
+      "where": {"function": "wz_tls_mbedtls::channel::send_on$"},
+      "callees": "tls_stream::Transport>::send$",
+      "why": "the stream below a channel call is handed (`&dyn Transport`): the `Below` a `TlsStream` makes over its socket for the call (tls_stream.rs), the one transport the images' sessions run over"
+    },
+    {
+      "id": "tls-io-recv-below",
+      "where": {"function": "wz_tls_mbedtls::channel::recv_on$"},
+      "callees": "tls_stream::Transport>::recv$",
+      "why": "the read of the stream below a channel call is handed, as tls-io-send-below"
     },
     {
       "id": "entropy-source",

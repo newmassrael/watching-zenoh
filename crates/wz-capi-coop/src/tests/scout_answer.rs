@@ -110,7 +110,7 @@ fn heard((group, port): (IpAddr, u16), what: u8, budget_ms: u64) -> Option<(What
         on_group: false,
         rx_verdicts: false,
         chains: ScoutingExtRule::Refuse,
-        chain_rules: ChainRules::Pico,
+        chain_rules: ChainRules::PICO,
         wildcard: false,
     };
     let sockets = AskSockets {

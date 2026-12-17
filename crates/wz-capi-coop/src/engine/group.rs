@@ -1275,7 +1275,7 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
         self.rx.lends_until_next_receive()
     }
 
-    fn frame_budget(&self) -> Option<u16> {
+    fn frame_budget(&self) -> u16 {
         self.link.frame_budget()
     }
 
@@ -2858,12 +2858,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         false
     }
 
-    /// Send the group a JOIN ahead of the answer to come, at once, as zenoh-pico pushes one before
-    /// it answers a member's interest (`vendor/zenoh-pico/src/session/interest.c` @
-    /// `// Push a join in case it's a new node`): a member that has not admitted this session yet
-    /// admits it from the JOIN, and so takes the answer behind it. One the socket has no room for
-    /// is asked of the session's next step, which comes before the answer is written again.
-    fn join_ahead(&self) {
+    /// Send the group a JOIN ahead of what a member's Interest is answered with, at once, as
+    /// zenoh-pico pushes one before it reads any Interest but its end, whatever it asks
+    /// (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`):
+    /// a member that has not admitted this session yet admits it from the JOIN, and so takes the
+    /// answer behind it. One the socket has no room for is asked of the session's next step,
+    /// which comes before the answer is written again.
+    pub(super) fn join_ahead(&self) {
         let _ = self.join_or_owe();
     }
 
@@ -2932,19 +2933,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         link.close();
     }
 
-    /// Open the group's batch window (zenoh-pico `zp_batch_start` on its multicast transport).
-    pub(super) fn batch_start(&self) {
-        self.stage().batch_start();
-    }
-
-    /// Write what the group's batch window holds and keep it open (zenoh-pico `zp_batch_flush`).
-    pub(super) fn batch_flush(&self) {
-        self.stage().batch_flush();
-    }
-
-    /// Close the group's batch window and write what it held (zenoh-pico `zp_batch_stop`).
-    pub(super) fn batch_stop(&self) {
-        self.stage().batch_stop();
+    /// `step` on the group's batch window, zenoh-pico's on its multicast transport: opened, what it
+    /// holds written and it kept open, or closed and what it held written.
+    pub(super) fn batch(&self, step: wz_capi_port::BatchStep) {
+        match step {
+            wz_capi_port::BatchStep::Start => self.stage().batch_start(),
+            wz_capi_port::BatchStep::Flush => self.stage().batch_flush(),
+            wz_capi_port::BatchStep::Stop => self.stage().batch_stop(),
+        }
     }
 }
 
@@ -3038,7 +3034,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         f(&MulticastReplySink::new(
             StageReplies(self),
             self.stage().declare_form(),
-            self.stage().reply_err_key(),
+            self.stage().err_form(),
         ));
     }
 
@@ -3586,9 +3582,10 @@ impl<T: GroupTransport> GroupPlace<T> {
     }
 
     /// Stop the session the place holds (`wz_session_core::group_step::GroupStep::stop`): what
-    /// the stage holds back and the Close leave through `host`, the members' chains in `chains`
-    /// end, and the end is left in the join's cells for the face to read. A place that holds no
-    /// session stops nothing. What the session reads of the group's row is `run`'s.
+    /// the stage holds back and, where the session tells its peers, the Close leave through
+    /// `host`, the members' chains in `chains` end, and the end is left in the join's cells for
+    /// the face to read. A place that holds no session stops nothing. What the session reads of
+    /// the group's row is `run`'s.
     // Out of line: the leave of the group and a step that finds the stop asked are this one body.
     #[inline(never)]
     fn stop<X, H>(&mut self, host: &mut H, chains: &mut X, run: RunRow<'_>)
@@ -3602,6 +3599,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         let (Some(transport), Some(step)) = (transport.as_mut(), step.as_mut()) else {
             return;
         };
+        let tells_peers = run.params.tx_queue.tells_its_end;
         // SAFETY: as [`Self::step`]'s; a stop reads nothing, so nothing is handed out under it.
         let dispatcher = unsafe { run.table.handle() };
         let outcome = dispatcher.map_or(MulticastOutcome::Stopped, |mut dispatcher| {
@@ -3617,7 +3615,7 @@ impl<T: GroupTransport> GroupPlace<T> {
             };
             // SAFETY: the stop is made with the session's lock held (`Session::step_group`,
             // `Session::leave_group_row`), and it hands nothing out.
-            step.stop(&mut parts, stats, unsafe { Hold::assume() })
+            step.stop(&mut parts, stats, unsafe { Hold::assume() }, tells_peers)
         });
         chains.let_go_every();
         run.cells.write_end(outcome);
@@ -3736,8 +3734,8 @@ impl<
 
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
     /// the group's send part as a hold of its row's send place lends it, under the session's lock
-    /// taken after that place, as every send on the row takes them: the group's JOIN ahead of it,
-    /// then the rest of the answer owed before, then this one, which is owed whole in the row's cells
+    /// taken after that place, as every send on the row takes them: behind the JOIN the read pushed
+    /// ahead of it (`GroupTx::join_ahead`), the rest of the answer owed before, then this one, which is owed whole in the row's cells
     /// (`RowCells::owed`) and written from there (`Self::answer_owed`). Each answer is written
     /// whole, its `DeclareFinal` last, or stops at the reply the socket refused with no Final sent,
     /// as a member told the Final of an answer that misses a row believes it holds the whole set.
@@ -3753,7 +3751,6 @@ impl<
         tables: &super::CoopTables<Abi>,
         ask: &MemberAsk<'_>,
     ) {
-        tx.join_ahead();
         if !self.answer_owed(tx, tables) {
             tx.count_reply_drop();
             return;
@@ -5252,7 +5249,6 @@ mod place_tests {
     use wz_session_core::link::LostCause;
     use wz_session_core::multicast_dispatch::multicast_chain_key;
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
-    use wz_session_core::multicast_params::GroupJoinRule;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
     use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
@@ -5388,7 +5384,6 @@ mod place_tests {
             compression: false,
             tx_queue: TxQueueConf::of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD),
             link_rx: LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: SessionPolicy::defaults(),
             limits: SessionLimits::BUILD,
@@ -6418,6 +6413,7 @@ mod place_tests {
                 more: true,
                 priority: Priority::DEFAULT,
                 markers: None,
+                first_after_gap: wz_session_core::reassembly_dispatch::FirstAfterGap::Drop,
                 payload: b"part",
             };
             let staged = first_row(members, |row| chains.fragment(row, first, |_| {}));

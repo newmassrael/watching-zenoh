@@ -197,7 +197,7 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             None,
             false,
             sink,
-            wz_session_core::link_restriction::LinkRestriction::Any,
+            wz_session_core::link_restriction::EntityLinks::ANY,
         ) {
             Ok(queryable) => queryable,
             Err(code) => return code,
@@ -255,7 +255,7 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
         None,
         false,
         sink,
-        wz_session_core::link_restriction::LinkRestriction::Any,
+        wz_session_core::link_restriction::EntityLinks::ANY,
     )
 }
 

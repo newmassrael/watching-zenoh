@@ -70,8 +70,8 @@ fn main() {
         out: &to_client,
         inn: &to_server,
     };
-    let mut client = Session::open(Role::Client, &client_id).expect("a client session");
-    let mut server = Session::open(Role::Server, &server_id).expect("a server session");
+    let mut client = Session::<End<'_>>::open(Role::Client, &client_id).expect("a client session");
+    let mut server = Session::<End<'_>>::open(Role::Server, &server_id).expect("a server session");
     let (mut client_done, mut server_done) = (false, false);
     while !(client_done && server_done) {
         client_done = client_done

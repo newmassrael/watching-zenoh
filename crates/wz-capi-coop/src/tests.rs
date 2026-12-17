@@ -619,10 +619,32 @@ fn declaration_kind(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> &'stat
     }
 }
 
+/// The name [`Seen::entity_changes`] gives the declaration `body` where it declares or retracts a
+/// subscriber, a queryable or a token, and `None` for any other.
+#[cfg(feature = "push")]
+fn entity_change(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> Option<&'static str> {
+    use wz_codecs::declare::DeclareViewVariant as V;
+    Some(match body {
+        V::CodecZenohDeclSubscriber(_) => "subscriber",
+        V::CodecZenohUndeclSubscriber(_) => "undeclare-subscriber",
+        V::CodecZenohDeclQueryable(_) => "queryable",
+        V::CodecZenohUndeclQueryable(_) => "undeclare-queryable",
+        V::CodecZenohDeclToken(_) => "token",
+        V::CodecZenohUndeclToken(_) => "undeclare-token",
+        _ => return None,
+    })
+}
+
 /// What reached the router.
 #[derive(Default)]
 struct Seen {
     declares: usize,
+    /// Each declaration and retraction of a subscriber, a queryable or a token the router was told,
+    /// as [`entity_change`] names it, with how many samples the router had received when it
+    /// arrived, in the order they arrived: what a test reads whether a declaration came whole
+    /// behind a put by (`tests::short_writes`).
+    #[cfg(feature = "push")]
+    entity_changes: Vec<(&'static str, usize)>,
     /// Whether the router's session read a Close of its peer, rather than the end of its link
     /// alone.
     #[cfg(feature = "push")]
@@ -1304,6 +1326,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     let mut seen = counted.lock().unwrap();
                     if let Some(declare) = record.declare() {
                         seen.declares += 1;
+                        #[cfg(feature = "push")]
+                        if let Some(kind) = entity_change(&declare.body) {
+                            let heard = seen.samples.len();
+                            seen.entity_changes.push((kind, heard));
+                        }
                         #[cfg(all(
                             feature = "liveliness",
                             any(feature = "push", feature = "listen", wz_initial_final)
@@ -7269,7 +7296,6 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
                         batch_size: 2_048,
                         is_qos: false,
                         compression: false,
-                        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
                     },
                     is_shm: false,
                     declarations: GroupDeclarations::Entities,
@@ -7318,7 +7344,6 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
                 batch_size: 2_048,
                 is_qos: false,
                 compression: false,
-                join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,

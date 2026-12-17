@@ -516,3 +516,154 @@ out of line, and the text is made only where it is told.
 own `@adv` key had become a short body laid out at both its calls, and the publisher and its cache
 came back as one value in a `Result`, taken apart and moved again, with the cache let go of at each
 refusal. LD-7 writes the key by one body and lets the cache go at one way out.
+
+## 12. The doors of the smaller images in one form (2026-12-17)
+
+Status: design of the register's step `left-doors-small`, lane edge-doors. Nothing here is built
+or measured. Readings: the explain documents of `pico-client-coop-nostd` (2026-12-14) and
+`pico-peer-coop` (2026-12-15), zenoh-pico pin `6a881c21dad1`. Every body is counted whole, wz's by
+the module that defines it and zenoh-pico's by its file, and given a job and a family by the rows of
+`deploy/size_ledger.json` `jobs`. So the count crosses the areas, as section 11.1's did: it holds
+zenoh-pico's `_z_open` and its locator openers, which its doors call and wz's doors do themselves.
+The area's own reading is the register's rows: client 30,697 against 19,034, peer 33,942 against
+19,616.
+
+### 12.1 The two sides, paired by family
+
+| family | client wz | client zenoh-pico | peer wz | peer zenoh-pico |
+|---|---:|---:|---:|---:|
+| declare | 3,036 in 11 | 845 in 8 | 2,995 in 9 | 845 in 8 |
+| keyexpr | 5,850 in 47 | 2,329 in 37 | 6,794 in 47 | 2,329 in 37 |
+| pubsub (write, sample) | 5,259 in 54 | 2,362 in 63 | 5,319 in 58 | 2,362 in 63 |
+| session (open, close, config, batch) | 4,610 in 35 | 2,971 in 40 | 7,241 in 31 | 3,380 in 40 |
+| ownership and the rest | 1,463 in 28 | 759 in 26 | 1,694 in 29 | 759 in 26 |
+| payload (bytes, strings, serde, encoding, channels) | 10,770 in 194 | 10,849 in 219 | 10,766 in 191 | 10,916 in 220 |
+| query and get | 0 | 829 in 38 | 0 | 829 in 38 |
+| **total** | **30,988 in 369** | **20,944 in 431** | **34,809 in 365** | **21,420 in 432** |
+
+wz already holds fewer bodies than zenoh-pico (369 against 431). Its excess is the weight of a few
+bodies in four families; payload is at zenoh-pico's bytes, and the client and the peer build no
+query door.
+
+The bodies of each family, largest first (client; the peer's where it differs):
+
+| work | zenoh-pico | wz |
+|---|---|---|
+| declare a publisher, a subscriber, a matching listener | `z_declare_publisher` 223 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_declare_publisher(`), `z_declare_subscriber` 222 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_declare_subscriber(`), `z_publisher_declare_matching_listener` 283 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_publisher_declare_matching_listener(`), five undeclare and background doors 117; the work below them is the session's (`_z_declare_publisher`, `vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_declare_publisher(`; `_z_write_filter_create` 1,054, `vendor/zenoh-pico/src/net/filtering.c` @ `z_result_t _z_write_filter_create(`, called by the door) | `PlainPublisher::declare` 1,211 (`pubsub.rs:2126`), `door::declare_entity` 790 (`door.rs:376`), `z_declare_publisher` 463 (peer 1,750, the publisher's declaration inlined), `matching::declare_on_filter` 212, `write_filter::door_entity` 124, six doors 236 |
+| make, copy, declare and let go of a key | the view and owned makers 44 to 185 each (`z_view_keyexpr_from_substr` 140, `vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_view_keyexpr_from_substr(`; `z_keyexpr_from_substr_autocanonize` 185), `_z_keyexpr_append_suffix` 287, `z_subscriber_keyexpr` 280, `z_declare_keyexpr` (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_declare_keyexpr(`), `z_undeclare_keyexpr` 99; the object is the session's `_z_declared_keyexpr_t` (`vendor/zenoh-pico/include/zenoh-pico/session/keyexpr.h` @ `} _z_declared_keyexpr_t;`) | `lent_of` 1,004 (`keyexpr.rs:298`), `key_from` 670 (peer 908), `z_declare_keyexpr` 646, `kept_with` 552, `store_canonized` 507 (peer 938), `key_compose` 330, `z_undeclare_keyexpr` 220, `judge_canon` 217 (peer 496), `DeclaredKeyexpr::drop` 205, `key_pair` 172, `wire_key_on` 151, `z_keyexpr_clone` 138, `kept_text` 137, `owned_text` 95 |
+| put and delete, on a session and a publisher | `_z_publisher_put_impl` 483 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t _z_publisher_put_impl(`), `_z_publisher_delete_impl` 263, `z_put` 207, `z_delete` 155: each reads its options where they lie and calls `_z_write` (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_write(`) with them | `write_family` 1,049 (`pubsub.rs:4933`), `SendParts::of` 561 (`:3252`) and `SendParts::fold` 351, `PlainPublisher::apply` 249, `PublisherQos::apply` 133, `QosLevels::apply` 99, `read_moved_bytes` 58, the doors 260 |
+| a sample, lent and kept | the loaned sample is the session's `_z_sample_t` (`vendor/zenoh-pico/include/zenoh-pico/net/sample.h` @ `typedef struct _z_sample_t {`), read by field; `z_sample_take` 175; a kept one is `_z_sample_copy` (`vendor/zenoh-pico/src/net/sample.c` @ `z_result_t _z_sample_copy(`) | `SampleParts::write_kept` 966 (`pubsub.rs:648`), the views written on call (`SampleMarshal::encoding_view` 158, `timestamp_view` 154, `attachment_view` 116, `claim` 48, `pubsub.rs:308`), `z_timestamp_new` 318 |
+| open a session | `z_open` 549 (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_open(`), `_z_open` 430 (peer 744, `vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open(`), `_z_open_locators` 447, `_z_open_locators_peer` 367, `_z_open_locators_client` 180, the config's copy and nulls 371 | `place_session` 1,794 (`session.rs:5195`; in the peer inlined into `z_open`, 3,297), `open_request` 936 (peer 1,903, `:1681`), `opened_group` 150 (peer 715, `:198`), `batch_door` 306, `pico_uuid_wire` 265, `place_requested` 115, `declaration_prologue` 148 |
+| ownership and the rest | one macro body per type and closure (`include/zenoh-pico/api/olv_macros.h`), 8 to 47 each | `abi::element_copy_into` 316, `obj_retire` 93, `option_defaults::write_defaults` 121, `refusal::refusal_code` 119, `z_random_fill` 88, `CountIn::let_go` 84, `release_entity_handle` 76, `InCallback` 138 |
+
+### 12.2 The one cause: every value has two forms at the door
+
+In each losing family a value crosses the door twice: the door reads the C object into a value of
+its own, and builds the engine's input from that value, or the reverse on a delivery.
+
+| value | the C object | the door's own form | the engine's form |
+|---|---|---|---|
+| a put's options | `z_put_options_t` and its kin | `SendParts`, read through a table of offsets (`SendFacts`) | `PublishOptions`, filled by `fold` and three `apply` |
+| a sample | `z_loaned_sample_t` | `SampleMarshal`, its views written on the first call of each accessor | `SampleRef` |
+| a key | `z_loaned_keyexpr_t`, four words in three tagged forms (a view, a kept key, a row's loan) | `Lent`, `Covering`, `Declaration` | `KeyHold` parts, `WireKey` |
+| a declaration | the door's arguments | `door::declare_entity` over a row, `PlainPublisher`, the filter's `door_entity` | the engine's declare |
+| an open | `z_owned_config_t` | `OpenRequest` (`open_request`, `place_requested`) | the engine's open plan |
+
+zenoh-pico has one form: the C object is the session's struct, so a door checks its arguments and
+calls the session with pointers to what the caller holds. What wz does beyond zenoh-pico at these
+doors is already a policy of zero size where the build does not ask for it (`DoorLinks`,
+`DoorRetry`, `WriteStatements`: `switch-doors`, `publish-retry`, `publication-options`; a key on
+a set of links: `keyexpr-on-links`), so the excess is the second form itself. The structure takes
+it away: one form for each value, the engine's, laid out as the C object, and no door body between.
+
+### 12.3 The structure
+
+- **D1, one key form.** Every `z_loaned_keyexpr_t` is the same four words, `{ text, len, held,
+  engine }`: the text where it lies (the caller's for a view, the session's key arena or the
+  declaration's row for a kept key), and `held` the address of the declaration's count or 0. A
+  row's loan is the row's own words in that layout, so no tag and no lookup reads a loan: a door
+  reads fields. One body makes a key (`key_make`: judge, canonize where asked, keep the text, take
+  the hold), one gives it back (the drop). Deleted whole: `lent_of`, `Lent`, `Covering`,
+  `ROW_TAG` and `write_row_loan`'s tag, `SessionApi::key_of_loan`, `kept_with`, `extended_from`,
+  `key_compose`'s and `store_canonized`'s own bodies (one `key_make` with the join's parts),
+  `kept_text`, `owned_text`. Target: zenoh-pico's 2,329 B in at most 37 bodies.
+
+  The rules a move of D1 keeps, and the tests that hold them, which every commit of D1 runs by
+  name:
+  1. Every door that makes, declares or sends a key refuses a key not in canon form (owner ruling
+     2026-11-25). `key_make` calls the session core's judgement and the preset's canonizer and
+     keeps no copy of either in a door: `the_owned_constructors_refuse_a_text_not_in_canon_form`,
+     `the_outbound_gate_reads_a_canon_key_and_refuses_the_rest`,
+     `every_canon_refusal_answers_picos_code`.
+  2. A concatenation refuses a seam (`*` meeting `*`) first, then a result not in canon form;
+     folding `key_compose` into `key_make` keeps that order:
+     `a_concatenation_is_taken_only_as_it_is`.
+  3. Whether a copy or an extension still holds the declaration is one condition,
+     `wz_capi_port::still_covered`, which the zenoh-c ABI calls too. Deleting `Covering` moves the
+     call into `key_make`'s choice of the hold (`DeclaredKeyexpr::begins` until that function is
+     on main); the function stays in the port and its judgement does not change:
+     `a_key_covered_in_part_keeps_its_text_and_its_copy_holds_the_row`,
+     `every_kind_of_loan_is_copied_through_one_body`,
+     `a_rows_loan_is_read_as_a_key_and_copied_through_the_same_body`.
+  4. The last holder's drop retracts the declaration, which D1's drop keeps:
+     `a_declaration_lasts_as_long_as_its_last_holder`,
+     `a_keys_loan_names_its_row_and_a_copy_holds_it_past_the_original`.
+- **D2, one write form.** The engine's write takes the door's options struct where it lies,
+  through one `#[repr(C)]` description of the fields a put, a delete and a publisher's put share
+  (the encoding, the levels, the express flag, the timestamp, the attachment), as `_z_write`
+  takes its arguments. `PublishOptions` is built nowhere. Deleted whole: `SendParts` (`of`,
+  `fold`), `SendFacts`, `PlainPublisher::apply`, `PublisherQos::apply`, `QosLevels::apply`, and
+  `write_family`'s two senders folded into one body.
+- **D3, one sample form.** The engine writes a delivered sample once, in the C layout, before the
+  callback, and hands its address; an accessor reads a field. A kept sample is one copy of that
+  record and its bytes into one block, with the payload's share where it lies. Deleted whole: the
+  views written on call (`SampleMarshal::*_view`, `claim`, `bound`) and `SampleParts`' own
+  reading of the marshal.
+- **D4, one open.** The config's entries are read once into the engine's open plan where the
+  plan lies, as `_z_open` reads its locators once. Deleted whole: `open_request`, `OpenRequest`,
+  `place_requested`, `opened_group`'s own reading of the group's endpoints (the plan's rows
+  name it), `pico_uuid_wire` (the plan's zid reader).
+- **D5, one declaration.** A declaration door is zenoh-pico's shape: refuse a null out-parameter,
+  call the engine's one declare with the kind as data, write the handle. The engine's declare makes
+  the write filter, as zenoh-pico's door calls `_z_write_filter_create`. Deleted whole:
+  `PlainPublisher::declare`, `door::declare_entity`, `write_filter::door_entity`,
+  `matching::declare_on_filter`.
+- **D6, the rest.** A copy of an element by its type's facts in the macro's row, as zenoh-pico's
+  `f_copy`; the refusal codes a table. Deleted: `element_copy_into`'s own walk, `refusal_code`'s
+  match.
+
+### 12.4 The size the structure reaches
+
+The target of every family is zenoh-pico's bytes, 1.0 of it; payload keeps its bytes.
+
+| family | client now | client target | peer now | peer target | estimate (each image) |
+|---|---:|---:|---:|---:|---:|
+| keyexpr (D1) | 5,850 | 2,329 | 6,794 | 2,329 | 2,300 to 2,900 |
+| pubsub (D2, D3) | 5,259 | 2,362 | 5,319 | 2,362 | 2,300 to 2,900 |
+| session (D4) | 4,610 | 2,971 | 7,241 | 3,380 | 2,900 to 3,400; peer 3,300 to 4,000 |
+| declare (D5) | 3,036 | 845 | 2,995 | 845 | 850 to 1,300, and 0 to 300 more in the engine for the filter |
+| ownership and the rest (D6) | 1,463 | 759 | 1,694 | 759 | 750 to 1,000 |
+| payload | 10,770 | 10,770 | 10,766 | 10,766 | unchanged |
+| **total** | **30,988** | **20,036** | **34,809** | **20,441** | **client 19,870 to 22,570; peer 20,266 to 23,166** |
+
+Against zenoh-pico's 20,944 (client) and 21,420 (peer): the target reads 0.96 and 0.95 of it, and
+0.996 and 0.993 against its doors without the query family wz does not build. The estimate reads
+0.95 to 1.08 in both: the low end is every family at zenoh-pico's bytes, the high end every family
+at the top of its range. Each estimate is the family's door bodies at zenoh-pico's shape (an
+argument check and one call) plus the reading that stays wz's (`judge_canon`, the key arena's
+keep, the channels' rows), from the bodies of section 12.1.
+
+### 12.5 Steps, the largest first
+
+| step | deletes | estimate (client; peer) | owner and the lane beside |
+|---|---|---:|---|
+| D1 | as 12.3, with KH-2 (`b6346ffdc2`) as its first piece if KH-2 reads 0 or less (`docs/size/steps/key-hold-one-life.md` section 7.5) | -2,900 to -3,500; -3,900 to -4,500 | edge-doors; preset-keyexpr owns `still_covered`, l3-decl the declaration's entry |
+| D4 | as 12.3 | -1,200 to -1,700; -3,200 to -3,900 | open-next and client-l2 own the open; the door's half is here |
+| D5 | as 12.3 | -1,400 to -2,200, net of the engine's filter | the entity machine (E2, E3) and l3-decl own the engine's declare |
+| D2 | as 12.3 | -1,600 to -2,000 | edge-doors |
+| D3 | as 12.3 | -750 to -950 | edge-doors; the one-receive-walk lane hands the sample |
+| D6 | as 12.3 | -450 to -700 | edge-doors |
+
+Each step deletes the old bodies in the commit that adds the new one, and is measured in the three
+images against its base; a step that leaves any image larger is undone, not kept beside a later
+one. Payload has no step: it is at zenoh-pico's bytes.

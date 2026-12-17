@@ -674,15 +674,15 @@ pub trait MulticastLinkDriver: LinkDriver {
     /// multicast link.
     fn group_locators(&self) -> std::io::Result<(String, String)>;
 
-    /// Open-debt item 911 — the most a datagram this link sends may hold, or `None` for a link
-    /// with no bound below the group's batch. The transmit side frames to the lesser of the two,
+    /// The most a datagram this link sends may hold. The transmit side frames to the lesser of it
+    /// and the group's batch,
     /// and fragments past it, while the JOIN goes on advertising the group's batch, as
     /// zenoh-pico sizes its multicast write buffer by `min(link MTU, Z_BATCH_MULTICAST_SIZE)`
     /// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
     /// `uint16_t mtu = (zl->_mtu < Z_BATCH_MULTICAST_SIZE) ? zl->_mtu : Z_BATCH_MULTICAST_SIZE;`)
-    /// and advertises the batch alone. A UDP datagram holds any batch, so UDP says `None`.
-    fn frame_budget(&self) -> Option<u16> {
-        None
+    /// and advertises the batch alone. The provided answer is a UDP link's, the unicast ones'.
+    fn frame_budget(&self) -> u16 {
+        wz_session_core::link::UDP_LINK_MTU as u16
     }
 
     /// A way for a producer to write one datagram to the group from its own thread, without
@@ -1389,6 +1389,11 @@ where
     let mut iter: usize = 0;
     loop {
         if !dispatcher.is_running() {
+            // A member's JOIN that ended the session in a read leaves its link's release owed.
+            if wz_session_core::multicast_dispatch::MISMATCH_ENDS_TRANSPORT {
+                let owed = dispatcher.take_owed_duties();
+                let _ = perform_link_duties(dispatcher, link, owed).await;
+            }
             return MulticastOutcome::Stopped;
         }
         if let Some(limit) = max_iters {
@@ -1534,12 +1539,15 @@ where
                 // group peer held it until its lease expired — a stale route for
                 // up to `lease_ms` where both upstreams free it at once.
                 //
-                // Sent BEFORE `stop()`, matching both upstreams' order: zenoh
-                // pushes the Close onto the link pipeline and only then runs
-                // `delete()` (`multicast/transport.rs:204-229`), pico sends then
-                // clears (`multicast/transport.c:164-171`). After `stop()` the
-                // §3.1 session is Stopped and the link is released, so a send
-                // there would be an emission from a torn-down transport.
+                // Sent BEFORE `stop()`, in zenoh's order: zenoh pushes the Close
+                // onto the link pipeline and only then runs `delete()`
+                // (`io/zenoh-transport/src/multicast/transport.rs` @
+                // `pipeline.push_transport_message(msg, Priority::Background);`).
+                // After `stop()` the session is Stopped and the link is released,
+                // so a send there would be an emission from a torn-down transport.
+                // Only where the session tells its peers (`TxQueueConf::tells_its_end`):
+                // zenoh-pico's close of a group writes nothing, as nothing calls
+                // its `_z_multicast_send_close`.
                 //
                 // Best-effort like the JOIN beacon: UDP multicast has no
                 // acknowledgement, and a failed send has no recovery that a node
@@ -1550,11 +1558,13 @@ where
                 // is finished before the outcome is reported, so the Close is
                 // written first. A compressing group's Close leaves in a batch,
                 // as its JOIN does: its members drop a datagram without one.
-                tx.enqueue_control(|_| {
-                    params.unframed_datagram(
-                        wz_session_core::handshake_encode::encode_multicast_close(),
-                    )
-                });
+                if params.tx_queue.tells_its_end {
+                    tx.enqueue_control(|_| {
+                        params.unframed_datagram(
+                            wz_session_core::handshake_encode::encode_multicast_close(),
+                        )
+                    });
+                }
                 // Drive the transition rather than just returning: its
                 // `release_multicast_link` clears the peer table and closes the
                 // link on the way out, exactly as the link-loss arm above does.
@@ -1781,7 +1791,6 @@ fn router_group_params(
                 req_id_res,
                 batch_size,
             },
-        join_rule,
         max_sessions,
         policy,
         limits,
@@ -1798,7 +1807,6 @@ fn router_group_params(
         compression,
         tx_queue,
         link_rx,
-        join_rule,
         max_sessions,
         policy,
         limits,
@@ -1856,8 +1864,6 @@ pub struct RouterGroupProfile {
     pub link_rx: wz_session_core::session_init_params::LinkRxConf,
     /// What the router's beacon states besides its identity.
     pub beacon: GroupBeacon,
-    /// Whose rule the router judges a member's Join by: its preset's upstream's.
-    pub join_rule: GroupJoinRule,
     /// How many members the router holds on the group at once
     /// (`transport/multicast/max_sessions`), or `None` for no cap of the node's own
     /// ([`MulticastParams::max_sessions`]).
@@ -3044,13 +3050,14 @@ mod tests {
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: wz_session_core::policy::SessionPolicy::of_original(
                 wz_session_core::policy::Original::Zenoh,
             ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         }
+        .under_rule(GroupJoinRule::Pico)
+        .expect("zenoh-pico's rule of the JOIN, which every build holds")
     }
 
     /// A fresh announcer's JOIN datagram (both advertised next SNs = 0) —
@@ -3262,7 +3269,6 @@ mod tests {
                 req_id_res: 0x02,
                 batch_size: 2_048,
             },
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: wz_session_core::policy::SessionPolicy::of_original(
                 wz_session_core::policy::Original::Zenoh,
@@ -3299,14 +3305,19 @@ mod tests {
             ),
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
             beacon,
-            join_rule: GroupJoinRule::Zenoh,
             max_sessions: Some(9),
             policy: wz_session_core::policy::SessionPolicy::of_original(
                 wz_session_core::policy::Original::Zenoh,
             ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         });
-        assert_eq!(group.join_rule, GroupJoinRule::Zenoh);
+        // The rule is the snapshot's, zenoh's own where the build's domain holds it.
+        let rule = if wz_session_core::multicast_dispatch::ZENOH_JOIN_RULE_BUILT {
+            GroupJoinRule::Zenoh
+        } else {
+            GroupJoinRule::Pico
+        };
+        assert_eq!(group.join_rule(), rule);
         assert_eq!(group.max_sessions, Some(9), "the node's member cap");
         assert_eq!(
             (
@@ -3349,7 +3360,6 @@ mod tests {
                     req_id_res: 0x02,
                     batch_size: 2_048,
                 },
-                join_rule: GroupJoinRule::Pico,
                 max_sessions: None,
                 policy,
                 limits: wz_session_core::limits::SessionLimits::BUILD,
@@ -4250,13 +4260,13 @@ mod tests {
         assert_eq!(dispatcher.incompatible_joins(), 1, "the Join was refused");
     }
 
-    /// Under zenoh's rule a member whose re-JOIN changes its batch size keeps its slot: the Join
-    /// is refused and counted, and nothing it changed is taken
-    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `fn handle_join_from_peer(`). Upstream then
-    /// ends its whole transport, which wz does not (`GroupJoinRule`). The same Join under
-    /// zenoh-pico's rule drops the member (the test above).
+    /// Under zenoh's rule a member whose re-JOIN changes its batch size is heard: zenoh reads a
+    /// batch size at a node's admission alone (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `fn handle_join_from_peer(`, which compares no batch size). The same Join under
+    /// zenoh-pico's rule drops the member (the test above). Turned red by a refused or counted
+    /// Join, or a member let go.
     #[tokio::test]
-    async fn a_rejoin_with_another_batch_size_keeps_the_member_under_zenohs_rule() {
+    async fn a_rejoin_with_another_batch_size_is_heard_under_zenohs_rule() {
         let peer_b = [0x01, 0x02, 0x03, 0x04];
         let good = params(&peer_b);
         let mut changed = params(&peer_b);
@@ -4265,10 +4275,15 @@ mod tests {
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let clock = TokioTime::new();
         let (seen, sink) = departure_sink();
-        let ours = MulticastParams {
-            join_rule: GroupJoinRule::Zenoh,
-            ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
-        };
+        let mut ours = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if ours
+            .policy
+            .select_group_join_rule(GroupJoinRule::Zenoh)
+            .is_err()
+        {
+            return;
+        }
 
         let outcome = drive_multicast_session(
             &mut dispatcher,
@@ -4286,7 +4301,64 @@ mod tests {
         assert_eq!(outcome, MulticastOutcome::IterationLimit);
         assert_eq!(dispatcher.active_peers(), 1, "the member keeps its slot");
         assert!(departures(&seen).is_empty(), "and nobody is told it left");
-        assert_eq!(dispatcher.incompatible_joins(), 1, "the Join was refused");
+        assert_eq!(dispatcher.incompatible_joins(), 0, "the Join was heard");
+    }
+
+    /// Under `known-peer-mismatch` = `end-transport` a member's re-JOIN of another lease ends
+    /// the group's session in the read that met it: the loop answers `Stopped`, the link is
+    /// released, and no member's departure is told, as zenoh deletes the transport whose reader
+    /// failed (`io/zenoh-transport/src/multicast/link.rs` @
+    /// `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
+    /// Turned red by a loop that runs on, or one that ends with its link still open.
+    #[tokio::test]
+    async fn known_peer_mismatch_end_transport_ends_the_group_loop() {
+        use wz_session_core::policy::KnownPeerMismatch;
+        // A build whose domain holds `forget-peer` alone ends no session for a JOIN.
+        if !wz_session_core::multicast_dispatch::MISMATCH_ENDS_TRANSPORT {
+            return;
+        }
+        let peer_b = [0x01, 0x02, 0x03, 0x04];
+        let good = params(&peer_b);
+        let mut changed = params(&peer_b);
+        changed.lease_ms = good.lease_ms + 1_000;
+        let mut link = FakeDriver::link_with([(join0(&good), src(2)), (join0(&changed), src(2))]);
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig {
+            known_peer_mismatch: wz_session_core::policy_binding::Bound::select(
+                KnownPeerMismatch::EndTransport,
+            )
+            .expect("inside the domain"),
+            ..MulticastConfig::new(5_000)
+        });
+        let clock = TokioTime::new();
+        let (seen, sink) = departure_sink();
+        let mut ours = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if ours
+            .policy
+            .select_group_join_rule(GroupJoinRule::Zenoh)
+            .is_err()
+        {
+            return;
+        }
+
+        let outcome = drive_multicast_session(
+            &mut dispatcher,
+            MulticastDriveConfig {
+                params: &ours,
+                tick_ms: 5,
+                max_iters: Some(8),
+            },
+            &mut link,
+            &clock,
+            sink,
+            &MulticastTxProducer::new(),
+        )
+        .await;
+        assert_eq!(outcome, MulticastOutcome::Stopped);
+        assert!(!dispatcher.is_running());
+        assert_eq!(dispatcher.active_peers(), 0, "every member released");
+        assert!(departures(&seen).is_empty(), "and none told");
+        assert!(link.driver().is_none(), "the session released its link");
     }
 
     /// A member that announces a batch size not the node's own is never admitted, under either
@@ -4301,10 +4373,10 @@ mod tests {
             let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
             let clock = TokioTime::new();
             let (_seen, sink) = departure_sink();
-            let ours = MulticastParams {
-                join_rule: rule,
-                ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
-            };
+            let mut ours = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+            if ours.policy.select_group_join_rule(rule).is_err() {
+                continue;
+            }
             let outcome = drive_multicast_session(
                 &mut dispatcher,
                 MulticastDriveConfig {
@@ -4344,10 +4416,10 @@ mod tests {
             );
             let clock = TokioTime::new();
             let (_seen, sink) = departure_sink();
-            let ours = MulticastParams {
-                join_rule: rule,
-                ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
-            };
+            let mut ours = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
+            if ours.policy.select_group_join_rule(rule).is_err() {
+                continue;
+            }
             let outcome = drive_multicast_session(
                 &mut dispatcher,
                 MulticastDriveConfig {
@@ -4429,7 +4501,6 @@ mod tests {
         };
         let joined = |cap: Option<usize>| {
             let profile = MulticastParams {
-                join_rule: GroupJoinRule::Pico,
                 max_sessions: cap,
                 ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
             };
@@ -4742,7 +4813,8 @@ mod tests {
             .collect()
     }
 
-    /// A graceful stop puts a Close on the GROUP, byte-exact.
+    /// A graceful stop puts a Close on the GROUP, byte-exact, where the session tells its peers
+    /// (`TxQueueConf::tells_its_end`), and nothing where it does not.
     ///
     /// Asserted as whole bytes rather than "a Close went out" because the two
     /// fields are the whole content of the decision: the reason byte
@@ -4779,6 +4851,14 @@ mod tests {
         );
 
         let closes = closes_sent(&sent);
+        if !params(&[0xAA, 0xBB, 0xCC, 0xDD]).tx_queue.tells_its_end {
+            assert!(
+                closes.is_empty(),
+                "a session that does not tell its peers leaves its group silently; sent = {:?}",
+                sent.sent(),
+            );
+            return;
+        }
         assert_eq!(
             closes.len(),
             1,
@@ -5280,6 +5360,10 @@ mod tests {
     #[cfg(feature = "transport-compression")]
     #[tokio::test]
     async fn a_compressing_groups_member_reads_a_departure_from_its_close() {
+        // A group whose session tells its peers nothing sends no Close to read.
+        if !params(&[0xAA, 0xBB, 0xCC, 0xDD]).tx_queue.tells_its_end {
+            return;
+        }
         for compression in [false, true] {
             let leaving = MulticastParams {
                 compression,
@@ -6031,7 +6115,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
 
         let outcome = drive_multicast_session(
@@ -6149,7 +6233,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
 
         let outcome = drive_multicast_session(
@@ -6265,7 +6349,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ReplyErrKey::default(),
+            wz_session_core::policy::ErrForm::default(),
         );
 
         let outcome = drive_multicast_session(

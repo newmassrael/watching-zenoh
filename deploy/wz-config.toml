@@ -1330,6 +1330,20 @@ abis = ["core", "c"]
 implies = []
 help = "A scouting window of a host that lists no multicast interface asks on one socket bound to the family wildcard, its egress left to the kernel, as zenoh's scout does. Off, as zenoh-pico's scout, such a window has no socket to ask on and finds nobody unless it reads the scouting group's own socket."
 
+[[capability]]
+id = "zenoh-session-rules"
+kconfig = "WZ_CAP_ZENOH_SESSION_RULES"
+os_needs = []
+# zenoh's side of the policies below, one capability for all of them: each is a rule zenoh's
+# session follows and zenoh-pico's does not, and the two originals that follow one follow every
+# one. A build without it has zenoh-pico's side alone, so each is a constant of the build and no
+# rule of zenoh's is linked. The pico ABI does not have it: no session of zenoh-pico's follows one,
+# and a program of that ABI could state none before it.
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = []
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos and initial-push-remote. Off, each of those policies holds zenoh-pico's value alone."
+
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
 # master the device has, which the node reads in place of the system clock. wz's own door, with no
@@ -3604,13 +3618,14 @@ default = "off"
 # OpenSyn. It changes the InitAck a peer reads and is off in that preset all the same, the preset's
 # contract being zenoh-pico's. A behaviour of the session core (its feature of the same name,
 # through wz-capi-coop's and wz-runtime-coop's), decided at the handshake and never on a message;
-# without it every accept is held as the handshake-cookie policy's fixed value holds it, whatever
-# that policy states. The tokio engine's runtime mints whatever is named.
+# without it every accept is held, as the handshake-cookie policy's held values hold it, and a
+# policy that states the stateless value is held as under fixed. The tokio engine's runtime mints
+# whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["peer"]
-help = "The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed whatever that policy states, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked."
+help = "The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed or unchecked, a policy stating stateless being held as fixed, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked."
 
 # Off in a pico build that names nothing, as in the zenoh-pico preset: zenoh-pico reads each
 # handshake message into one buffer of its unicast batch and refuses a stream length that buffer
@@ -9210,7 +9225,9 @@ reason = "No key of upstream's configuration states it: zenoh's quic/ link is qu
 # allows it: a build allows it by name, or by stating it as the policy's value, and one that does
 # and links no package's crate that states the item does not compile.
 #
-# A bool policy whose code a behaviour capability carries names it in `capability`: the capability
+# A policy whose code a behaviour capability carries names it in `capability`: a bool is that
+# capability's one switch, and choices may share a capability, each with its first value alone in a
+# build without it. Of a bool, the capability
 # puts the code in the build and the policy turns it on, its `default` zenoh-pico's as for every
 # policy (docs/design/behaviour-capabilities-as-policies.md). A build without the capability keeps
 # its first value, `off`, alone in the policy's domain and runs it whatever the `default`, as the
@@ -9859,6 +9876,145 @@ to know its traffic. The request-id resolution is not part of this policy.
 zenoh-pico = "bits-32"
 
 [[policy]]
+id = "join-sn-resolution"
+kind = "choice"
+kconfig = "WZ_POLICY_JOIN_SN_RESOLUTION"
+choices = ["own", "default"]
+default = "own"
+capability = "zenoh-session-rules"
+upstream = "States the 32-bit default in every Join whatever width the group's sequence numbers run at (`io/zenoh-transport/src/multicast/link.rs` @ `resolution: Resolution::default(),`), while a member refuses a Join that states another width than the one its configuration names (`io/zenoh-transport/src/multicast/rx.rs` @ `if join.resolution != self.manager.config.resolution {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the Join states one width or the other.
+wire = "visible"
+since = 2
+help = '''
+Which sequence-number width the Join of a multicast group states. `own`, as
+zenoh-pico does, states the width the group's session runs at, the one
+`sn-resolution` or the configuration names. `default`, as zenoh does, states
+the 32-bit default whatever width the session runs at. A member compares the
+width a Join states with its own under either value, so under `default` a
+group whose width is not 32 bits refuses every Join, its own members' as
+zenoh's. The two values write the same Join for a group of 32 bits.
+A build without the zenoh-session-rules capability has only own.
+'''
+
+[policy.original_default]
+# zenoh-pico states the width it runs at, which it builds in
+# (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @
+# `msg._body._join._seq_num_res = Z_SN_RESOLUTION;`).
+zenoh-pico = "own"
+zenoh-c = "default"
+zenoh = "default"
+
+[[policy]]
+id = "open-initial-sn"
+kind = "choice"
+kconfig = "WZ_POLICY_OPEN_INITIAL_SN"
+choices = ["zero", "zid-hash"]
+default = "zero"
+capability = "zenoh-session-rules"
+upstream = "Announces in its OpenSyn and its OpenAck an origin hashed from its own zid and its peer's, the same for every attempt of one pair of nodes (`io/zenoh-transport/src/unicast/establishment/mod.rs` @ `let mut hasher = Shake128::default();`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the Open announces 0 or the hash.
+wire = "visible"
+since = 2
+help = '''
+The first sequence number a unicast session announces in its Open, from which
+its peer reads the frames it sends. `zero`, as zenoh-pico does, announces 0 on
+every link. `zid-hash`, as zenoh does, announces a hash of the session's own
+zid and its peer's projected onto the negotiated ring, so the two ends of a
+session start apart and every attempt of one pair starts at the same number.
+A peer reads the number it is announced under either value. An origin stated
+for the link (`link-settings`) is announced in place of either, and a group
+announces 0 in its Join under both.
+A build without the zenoh-session-rules capability has only zero.
+'''
+
+[policy.original_default]
+# zenoh-pico masks the number it draws with a logical not, which leaves 0, on the link it opens
+# and on the link it accepts (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# `param->_initial_sn_tx = param->_initial_sn_tx & !_z_sn_modulo_mask(param->_seq_num_res);`).
+zenoh-pico = "zero"
+zenoh-c = "zid-hash"
+zenoh = "zid-hash"
+
+[[policy]]
+id = "link-lease"
+kind = "choice"
+kconfig = "WZ_POLICY_LINK_LEASE"
+choices = ["dialler-adopts", "peers"]
+default = "dialler-adopts"
+capability = "zenoh-session-rules"
+upstream = "Ends a unicast link that has been quiet for the lease its peer advertised in its Open, longer or shorter than its own (`io/zenoh-transport/src/unicast/establishment/open.rs` @ `other_lease: open_ack.lease,`, `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `other_lease: open_syn.lease,`), and a group member that has been quiet for the lease its Join advertised (`io/zenoh-transport/src/multicast/transport.rs` @ `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: when a quiet peer's link or membership is ended is what that peer sees of it.
+wire = "visible"
+since = 2
+help = '''
+The lease a quiet peer is let go for. `peers`, as zenoh does, holds each
+unicast link for the lease its peer advertised in its Open and each group member
+for the lease its Join advertised, whether longer or shorter than the node's
+own. `dialler-adopts`, as zenoh-pico does, holds a link the node dialled for
+the smaller of its own lease and the one the OpenAck advertised, a link it
+accepted for its own lease whatever the OpenSyn advertised, and a group member
+for at most the node's own lease. The keepalives of a session that paces them
+by the lease it adopted (zenoh-pico's) are paced by the same lease.
+A build without the zenoh-session-rules capability has only dialler-adopts.
+'''
+
+[policy.original_default]
+# zenoh-pico adopts the smaller lease where it opens a link
+# (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;`),
+# keeps its own where it only listens (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# `param->_lease = Z_TRANSPORT_LEASE;`), adds an accepted peer without the lease its accept
+# computed, and judges a group's members at the least of its own lease and theirs
+# (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+# `return _z_fut_fn_result_wake_up_after(min_lease);`).
+zenoh-pico = "dialler-adopts"
+zenoh-c = "peers"
+zenoh = "peers"
+
+[[policy]]
+id = "droppable"
+kind = "choice"
+kconfig = "WZ_POLICY_DROPPABLE"
+choices = ["congestion-control", "best-effort-or-drop"]
+default = "congestion-control"
+capability = "zenoh-session-rules"
+upstream = "Drops a message for want of room where it is best-effort or its congestion control is drop (`commons/zenoh-protocol/src/network/mod.rs` @ `!self.is_reliable() || self.congestion_control() == CongestionControl::Drop`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: a message dropped is one its peer never reads.
+wire = "visible"
+since = 2
+help = '''
+Which messages a session may drop when the link they would be sent on has no
+room within their wait. `best-effort-or-drop`, as zenoh does, drops a
+best-effort message and one whose congestion control is drop. `congestion-control`,
+as zenoh-pico does, drops only a message whose congestion control is drop, so a
+best-effort message whose congestion control blocks waits for room as a reliable
+one does. A session that drops nothing for room drops nothing under either.
+A build without the zenoh-session-rules capability has only congestion-control.
+'''
+
+[policy.original_default]
+# zenoh-pico decides by the congestion control alone: a blocking message waits for the transmit
+# lock and a dropping one gives up when it is held
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `_Z_INFO("Dropping zenoh message because of congestion control");`).
+zenoh-pico = "congestion-control"
+zenoh-c = "best-effort-or-drop"
+zenoh = "best-effort-or-drop"
+
+[[policy]]
 id = "supervision-after-expiry"
 kind = "choice"
 kconfig = "WZ_POLICY_SUPERVISION_AFTER_EXPIRY"
@@ -10138,6 +10294,81 @@ looked at, whatever the value.
 zenoh-pico = "reject"
 
 [[policy]]
+id = "fragment-first-after-gap"
+kind = "choice"
+kconfig = "WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP"
+choices = ["drop", "restart"]
+default = "drop"
+capability = "zenoh-session-rules"
+upstream = "Starts a new message with a fragment that carries the First marker while a message is open on its channel, the open message dropped, whatever sequence number the fragment carries after the open message's last."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "none"
+since = 2
+help = '''
+What a node does with a fragment that carries the First marker when a message
+is still open on the fragment's channel and the fragment's sequence number does
+not follow the last fragment of that message: the message after a lost final
+fragment, say. Read only where the peers negotiated the fragment markers.
+`drop` drops the open message and the fragment with it, so the message the
+fragment starts is lost too and the next message is read from its own First,
+as zenoh-pico judges a fragment's sequence number before its markers.
+`restart` drops the open message and starts a new one with the fragment, as
+zenoh judges the markers first. A First that does follow the open message's
+last fragment starts a new message under either value, and a fragment that
+carries no marker after a gap is dropped with the open message under both.
+A build without the zenoh-session-rules capability has only drop.
+'''
+
+[policy.original_default]
+# zenoh-pico drops the open message and the fragment on a sequence number that does not follow
+# the last, before it reads the fragment's markers (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `_Z_INFO("Defragmentation buffer dropped because non-consecutive fragments received");`).
+zenoh-pico = "drop"
+# zenoh reads the markers first and clears its buffer on a First
+# (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`).
+zenoh-c = "restart"
+zenoh = "restart"
+
+[[policy]]
+id = "stale-sn-chain"
+kind = "choice"
+kconfig = "WZ_POLICY_STALE_SN_CHAIN"
+choices = ["end", "keep"]
+default = "end"
+capability = "zenoh-session-rules"
+upstream = "Drops a Frame or a Fragment whose sequence number does not follow its channel's last and leaves the message being rejoined on that channel as it was, so the fragment that follows it in order completes it."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "none"
+since = 2
+help = '''
+What a node does with the message it is rejoining from fragments on a channel
+when a Frame or a Fragment arrives on that channel whose sequence number does
+not follow the channel's last: a duplicate, or one older than the last. The
+stale Frame or Fragment is dropped under both values, unicast and in a group.
+`end` drops the message being rejoined with it, as zenoh-pico clears its
+buffer on an out-of-order message, so the fragments that follow it in order are
+dropped until the next First. `keep` leaves the message as it was, as zenoh
+does, and the next fragment in order goes on rejoining it.
+A build without the zenoh-session-rules capability has only end.
+'''
+
+[policy.original_default]
+# zenoh-pico clears the channel's defragmentation buffer where its gate drops a Frame
+# (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `static z_result_t _z_unicast_handle_frame(_z_transport_unicast_t *ztu, uint8_t header, _z_t_msg_frame_t *msg,`)
+# and a Fragment, and its group receive does the same.
+zenoh-pico = "end"
+# zenoh drops either and touches no buffer
+# (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Frame", frame.sn, &mut guard)? {`,
+# `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`).
+zenoh-c = "keep"
+zenoh = "keep"
+
+[[policy]]
 id = "link-tie-order"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_TIE_ORDER"
@@ -10302,18 +10533,23 @@ establishment ends; an answer longer than the hold is not sent again.
 '''
 
 [policy.original_default]
-# zenoh-pico's handshake fails on a message its step does not read
-# (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# zenoh-pico's handshake fails on a message its step does not read where the step awaits an
+# InitAck, an InitSyn or an OpenSyn (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 # `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`). That it then writes no Close is
-# `establishment-failure`.
+# `establishment-failure`. Where its initiator awaits the OpenAck it notes the stray and opens
+# the session anyway, reading the lease and the initial sequence number of an OpenAck out of a
+# message that carries none, and returning success
+# (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# `_Z_ERROR_LOG(_Z_ERR_MESSAGE_UNEXPECTED);`). No value repeats that: what such a session would run under is whatever
+# the stray's own fields happen to read as, so every value fails there, as the other steps do.
 zenoh-pico = "fail"
 
 [[policy]]
 id = "handshake-cookie"
 kind = "choice"
 kconfig = "WZ_POLICY_HANDSHAKE_COOKIE"
-choices = ["stateless", "fixed"]
-default = "fixed"
+choices = ["stateless", "fixed", "unchecked"]
+default = "unchecked"
 upstream = "Puts what an acceptor negotiated into its InitAck cookie, sealed and bound to the handshake, keeps nothing of the accept until the OpenSyn, and admits an OpenSyn only when it echoes that cookie."
 scope = "link"
 binding = "open"
@@ -10329,19 +10565,25 @@ and only an OpenSyn that echoes that cookie is admitted. `fixed` sends the
 session's configured cookie (the session parameters' cookie, empty unless the
 configuration states one), admits an OpenSyn only when its cookie is exactly
 that value (an empty cookie for an empty value), and holds what it negotiated
-on its own side until the OpenSyn, so a peer that echoes no cookie can open. A
-held accept is one handshake in flight, so it is bounded by the bound on
-accepts in their handshake and is let go when the OpenAck goes out or the
-accept times out. Under `fixed` the cookie binds nothing to the handshake: a
-peer that knows the value can open, as one that echoes the cookie can under
-`stateless`.
+on its own side until the OpenSyn, so a peer that echoes no cookie can open.
+`unchecked` is zenoh-pico's: it sends and holds as `fixed` does and admits the
+OpenSyn of the accept it holds whatever cookie that OpenSyn carries. A held
+accept is one handshake in flight, so it is bounded by the bound on accepts in
+their handshake and is let go when the OpenAck goes out or the accept times
+out; under either held value an OpenSyn with no accept held opens nothing.
+Under `fixed` the cookie binds nothing to the handshake: a peer that knows the
+value can open, as one that echoes the cookie can under `stateless`, and under
+`unchecked` any peer whose InitSyn was answered can.
 '''
 
 [policy.original_default]
 # zenoh-pico's acceptor answers with an empty cookie and keeps what it negotiated until the
 # OpenSyn (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-# `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`), as `fixed` does with no cookie configured.
-zenoh-pico = "fixed"
+# `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`), and takes the OpenSyn's lease and initial
+# sequence number without reading its cookie
+# (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# `param->_initial_sn_rx = tmsg._body._open._initial_sn;`).
+zenoh-pico = "unchecked"
 zenoh-c = "stateless"
 zenoh = "stateless"
 
@@ -11128,7 +11370,8 @@ wire = "visible"
 since = 2
 help = '''
 What a session writes on a link it lets go of while it can still write to it:
-its own lease ran out, a send failed, or the peer ended the stream.
+its own lease ran out, a send failed, the peer ended the stream, or the peer
+sent a Close.
 client-sessions: a client writes a Close with the reason EXPIRED before it lets
 the link go, as zenoh-pico's client does, so the peer ends the link at once
 rather than at its own lease; a peer or a router writes nothing, as
@@ -11507,6 +11750,40 @@ only off.
 zenoh-pico = "off"
 
 [[policy]]
+id = "reply-ext-chain"
+kind = "choice"
+kconfig = "WZ_POLICY_REPLY_EXT_CHAIN"
+choices = ["refuse", "read-past"]
+default = "refuse"
+capability = "zenoh-session-rules"
+upstream = "Reads past an extension a Reply carries that is not mandatory, as every other zenoh body's reader does, and refuses the Reply only for a mandatory one."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "none"
+since = 2
+help = '''
+What a node does with a Reply whose own extension chain carries an extension.
+No extension is declared on a Reply. `refuse` refuses the message for any
+extension there, mandatory or not, as zenoh-pico's reader of a Reply does, so
+the query is not handed that reply. `read-past` reads past one that is not
+mandatory, as zenoh does, and refuses the message only for a mandatory one.
+A build without the zenoh-session-rules capability has only refuse.
+'''
+
+[policy.original_default]
+# zenoh-pico's reader of a Reply's chain has no arm but the refusal, whatever the
+# entry's mandatory bit
+# (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+# `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {`).
+zenoh-pico = "refuse"
+# zenoh reads each entry as an unknown extension and refuses only a mandatory one
+# (`commons/zenoh-codec/src/zenoh/reply.rs` @ `let (u, ext) = extension::read(reader, "Reply", ext)?;`,
+# `commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {`).
+zenoh-c = "read-past"
+zenoh = "read-past"
+
+[[policy]]
 id = "outbound-key-canon"
 kind = "bool"
 kconfig = "WZ_POLICY_OUTBOUND_KEY_CANON"
@@ -11726,6 +12003,38 @@ Err and changes nothing a querier reads.
 zenoh-pico = "empty"
 zenoh-c = "query-key"
 zenoh = "query-key"
+
+[[policy]]
+id = "reply-err-qos"
+kind = "choice"
+kconfig = "WZ_POLICY_REPLY_ERR_QOS"
+choices = ["data-block", "query"]
+default = "data-block"
+capability = "zenoh-session-rules"
+upstream = "Sends an Err at the QoS of the query it answers (`zenoh/src/api/builders/reply.rs` @ `ext_qos: self.query.inner.qos.into(),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the Response that carries an Err states the QoS it goes at.
+wire = "visible"
+since = 2
+help = '''
+The QoS a session sends an Err at, in the Response that carries it and on the
+link. `query` is zenoh's: the priority, congestion control and express of the
+query it answers, as a reply goes. `data-block`, as zenoh-pico does, sends
+every Err at the data priority, blocking and not express, whatever the query
+asked: an Err waits for room on a full link rather than being dropped. A reply
+that is not an Err goes at the query's QoS under either value.
+A build without the zenoh-session-rules capability has only data-block.
+'''
+
+[policy.original_default]
+# zenoh-pico makes the QoS of every Err it sends of its own and sends it blocking
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `_z_n_qos_t qos = _z_n_qos_make(false, true, Z_PRIORITY_DEFAULT);`).
+zenoh-pico = "data-block"
+zenoh-c = "query"
+zenoh = "query"
 
 [[policy]]
 id = "liveliness-interest-keyexprs"
@@ -12016,6 +12325,41 @@ zenoh-c = "none"
 zenoh = "none"
 
 [[policy]]
+id = "initial-push-remote"
+kind = "choice"
+kconfig = "WZ_POLICY_INITIAL_PUSH_REMOTE"
+choices = ["any-role", "north-bound-peer"]
+default = "any-role"
+capability = "zenoh-session-rules"
+upstream = "A peer pushes what it declares to a new face and ends the push with the DeclareFinal of the initial interest only where it and the remote meet as two north-bound peers (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`), so a router or a client it meets is told neither."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the push's ids and its DeclareFinal are on the wire or are not.
+wire = "visible"
+since = 2
+help = '''
+Which remotes a peer session pushes its declarations to as it meets them, the
+push the DeclareFinal of the initial interest ends. `any-role`, as zenoh-pico,
+pushes to every peer link it adds, whatever role the remote announced: a router
+and a client too. `north-bound-peer`, as zenoh's peer, pushes only to a peer it
+meets as a north-bound peer. Which of the session's links the push goes to at
+all is its initial-final-every-peer-link policy; a client session pushes to
+none under either value.
+A build without the zenoh-session-rules capability has only any-role.
+'''
+
+[policy.original_default]
+# zenoh-pico pushes to a peer link it opens and to one it accepts without reading the remote's
+# role (`vendor/zenoh-pico/src/transport/manager.c` @
+# `(void)_z_interest_push_declarations_to_peer(`, and
+# `vendor/zenoh-pico/src/transport/unicast/accept.c` @
+# `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
+zenoh-pico = "any-role"
+zenoh-c = "north-bound-peer"
+zenoh = "north-bound-peer"
+
+[[policy]]
 id = "link-refusal"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_REFUSAL"
@@ -12156,6 +12500,74 @@ zenoh-pico = "once-a-lease"
 zenoh-c = "after-last-receipt"
 zenoh = "after-last-receipt"
 
+[[policy]]
+id = "known-peer-mismatch"
+kind = "choice"
+kconfig = "WZ_POLICY_KNOWN_PEER_MISMATCH"
+choices = ["end-transport", "forget-peer"]
+default = "forget-peer"
+upstream = "Ends the whole group transport when a member's JOIN states another version, zid, role, resolution, lease or offer of conduits than the one that admitted it: the JOIN's read fails (`io/zenoh-transport/src/multicast/rx.rs` @ `bail!(\"{}\", e);`), and the link's reader that sees the failure deletes its transport (`io/zenoh-transport/src/multicast/link.rs` @ `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`)."
+scope = "link"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: the other members stop hearing the node, or hear it go on without the member.
+wire = "visible"
+since = 2
+help = '''
+What a group does when a member it admitted sends a JOIN whose terms it can no
+longer read it by: which terms those are is the group's JOIN rule. `end-transport`
+is zenoh's: the group's session ends, its members are released and its link is
+closed, and nothing joins the group again. `forget-peer` is zenoh-pico's: the
+member is let go, its departure told, and the group runs on; the member's next
+JOIN admits it again under the terms it then states. Under zenoh's rule a
+member's JOIN of another batch size is heard either way, as zenoh reads a
+member's batch size only at its admission.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico drops a member whose resolutions or batch size changed and keeps its transport
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+# `_z_transport_peer_multicast_slist_drop_first_filter(ztm->_peers, _z_transport_peer_multicast_eq, entry);`).
+zenoh-pico = "forget-peer"
+zenoh-c = "end-transport"
+zenoh = "end-transport"
+
+[[policy]]
+id = "group-join-rule"
+kind = "choice"
+kconfig = "WZ_POLICY_GROUP_JOIN_RULE"
+choices = ["zenoh", "pico"]
+default = "pico"
+upstream = "Reads a member's JOIN against the JOIN that admitted it, and another id, role, lease or offer of conduits than the admission's fails the read (`io/zenoh-transport/src/multicast/rx.rs` @ `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); a node that offers no per-priority conduits ignores a JOIN that does (`io/zenoh-transport/src/multicast/rx.rs` @ `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); the group sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @ `_ = join(last_join, config.join_interval) => {`)."
+scope = "link"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: the members hear KeepAlives from a group of one rule and none from the other.
+wire = "visible"
+since = 2
+help = '''
+Whose rule a group judges its members' JOINs by. `pico` is zenoh-pico's: a
+member's JOIN gives the member its next sequence numbers and its lease, a member
+whose resolutions or batch size changed is one the group can no longer read, and
+the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh`
+is zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of
+conduits than its admission's is one the group can no longer read, another
+node's JOIN at a member's address replaces the member, a full table turns a new
+node away before its terms are read, a node that offers no per-priority
+conduits ignores a JOIN that does, and the group sends only its JOINs. What
+becomes of a member the group can no longer read is `known-peer-mismatch`.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico takes a member's next sequence numbers from its JOIN
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+# `_z_conduit_sn_list_copy(&entry->_sn_rx_sns, &msg->_next_sn);`).
+zenoh-pico = "pico"
+zenoh-c = "zenoh"
+zenoh = "zenoh"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -12200,6 +12612,10 @@ reply-auto-timestamp = "off"
 subscriber-overload = "block"
 key-set = "open"
 sn-resolution = "bits-32"
+join-sn-resolution = "own"
+open-initial-sn = "zero"
+link-lease = "dialler-adopts"
+droppable = "congestion-control"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"
@@ -12210,13 +12626,16 @@ clock-quality-stamping = "always"
 routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
+fragment-first-after-gap = "drop"
+stale-sn-chain = "end"
+reply-ext-chain = "refuse"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
-handshake-cookie = "fixed"
+handshake-cookie = "unchecked"
 key-wire-form = "declared"
 held-publish-drop = "every-face"
 write-filter-scope = "session"
@@ -12260,7 +12679,9 @@ tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"
 redeclared-key-announce = "again"
 initial-push-interest-id = "zero"
+initial-push-remote = "any-role"
 reply-err-key = "empty"
+reply-err-qos = "data-block"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
@@ -12303,6 +12724,10 @@ reply-auto-timestamp = "off"
 subscriber-overload = "block"
 key-set = "open"
 sn-resolution = "bits-32"
+join-sn-resolution = "own"
+open-initial-sn = "zero"
+link-lease = "dialler-adopts"
+droppable = "congestion-control"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
 replay-reply-shape = "frame-per-sample"
@@ -12313,13 +12738,16 @@ clock-quality-stamping = "always"
 routing-face-drive = "task-per-face"
 routing-table-sharing = "rwlock"
 reassembly-pool-overflow = "reject"
+fragment-first-after-gap = "drop"
+stale-sn-chain = "end"
+reply-ext-chain = "refuse"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
 query-unanswerable-final = "none"
 zid-derivation = "random"
 handshake-stray-message = "fail"
-handshake-cookie = "fixed"
+handshake-cookie = "unchecked"
 key-wire-form = "declared"
 held-publish-drop = "every-face"
 write-filter-scope = "session"
@@ -12363,7 +12791,9 @@ tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"
 redeclared-key-announce = "again"
 initial-push-interest-id = "zero"
+initial-push-remote = "any-role"
 reply-err-key = "empty"
+reply-err-qos = "data-block"
 liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"

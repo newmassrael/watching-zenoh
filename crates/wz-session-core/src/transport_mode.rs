@@ -9,12 +9,15 @@
 //! zenoh models the negotiable transport surface as independent booleans spread
 //! over two structs — `TransportConfigUnicast::{is_qos, shm, is_lowlatency}` and
 //! `TransportLinkUnicastConfig::batch.is_compression`, all four landing
-//! independently at `io/zenoh-transport/src/unicast/establishment/open.rs:681`,
-//! `:685`, `:689`, `:701`. Three of the four genuinely compose. The fourth pair
-//! does not: `io/zenoh-transport/src/unicast/manager.rs:264-265` bails with
-//! `'qos' and 'lowlatency' options are incompatible` when both are set, and
-//! upstream has a dedicated test for that failure
-//! (`io/zenoh-transport/tests/unicast_transport.rs:1534`).
+//! independently when an open completes
+//! (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+//! `is_qos: state.transport.ext_qos.is_qos(),`, and its `shm`, `is_lowlatency` and
+//! `is_compression` beside it). Three of the four genuinely compose. The fourth pair
+//! does not: the manager bails when both are set
+//! (`io/zenoh-transport/src/unicast/manager.rs` @
+//! `bail!("'qos' and 'lowlatency' options are incompatible");`), and upstream has a
+//! dedicated test for that failure (`io/zenoh-transport/tests/unicast_transport.rs` @
+//! `fn transport_unicast_qos_and_lowlatency_failure() {`).
 //!
 //! So upstream the constraint is real but only enforced at RUNTIME, at manager
 //! build, as a string error. zenoh-pico is narrower still: it negotiates no

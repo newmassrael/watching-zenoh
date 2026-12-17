@@ -41,6 +41,7 @@ use crate::{
     fragments_read, member_params, member_sends, params, resolve_policy, ClockSource, LwipLink,
     MemberSocket, MulticastE2eReport, MulticastOutcome, MulticastStage, BATCH_SIZE, KEYEXPR,
     MAX_ITERS, MAX_PEERS, MEMBER_DATAGRAM, MEMBER_PORT, MEMBER_QUEUE, PAYLOAD_LEN, PORT, SELF_ZID,
+    UDP_GROUP_DATAGRAM,
 };
 
 impl MulticastE2eReport {
@@ -206,7 +207,8 @@ where
     let own = own_params(&policy);
     let payload = payload();
     let peer = member_params(&policy);
-    let Some(member_tx) = GroupTransmit::<C>::placed(&statics.member_tx, &peer, None, &peer.limits)
+    let Some(member_tx) =
+        GroupTransmit::<C>::placed(&statics.member_tx, &peer, UDP_GROUP_DATAGRAM, &peer.limits)
     else {
         let _ = link.leave_multicast_group(group);
         return MulticastE2eReport::no_join();
