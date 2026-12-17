@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The kept send chain is built only where a sender comes back for one: listen and group no longer pull tx-kept-chain, reader-never-waits does.
+'''
+changes = '''
+wz-capi-coop feature graph (tx-kept-chain).
+'''
+verification = '''
+Size verdict 94c578e7d0 against 0e010a5642: nostd 0, pdef 0, api 0, ship 0, RAM 0.
+'''
+carry = '''
+none.
+'''
