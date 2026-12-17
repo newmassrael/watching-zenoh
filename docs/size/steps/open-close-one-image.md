@@ -592,9 +592,8 @@ its transport's peer in the locators' walk) and the policy written beside the co
   zenoh-pico does in its locators' walk: the read lane's (`l3-readturn`, its S1 and S4), named
   here and not deleted here.
 - **The lock's let-go** (`CoreGuard`, api 502, client and peer 1,095) is every hold's, not the
-  open's. The family pattern `CoreGuard` is proposed moved out of `open-close` to the family the
-  main session names for the lock's holds (the one-lock design, `docs/design/d6-one-lock.md`,
-  LR-1, LR-6); it is not counted in this replacement's target.
+  open's. The family pattern `CoreGuard` is moved to `platform` (section 7), the family of
+  zenoh-pico's lock and unlock; it is not counted in this replacement's target.
 - **The texts** (`read_endpoint`, `LinkTexts::copied`, `dialled_text`) are WS-2's
   (`ws-text-scout-1216`); step OI-5 deletes only the open's copy of the endpoints.
 - **The doors** hold the rest of `place_session` (3,605 B over every area, 675 in this cell) and `z_open`'s
@@ -623,7 +622,7 @@ replacement is judged when it is finished (owner, 2026-12-17).
 
 | step | change | deletes | test, red when | estimate api / client / peer |
 |---|---|---|---|---|
-| OI-1 | the image a type: every table a field at the build's offset, one take, one refusal | `OpenHold` and its `runtime`, `LentBeside`, the region form's `lend_session`, `arena::admit_region`, `TransportRows::lent_from`, `arena::lent_under`, `image::take_tail`, `HostPages` as `ArenaMemory`, `Written` | an open refused by the memory took one block and gave it back once, and an open refused by its config took none (red when a span is asked after the take); the image's size is the type's (red when a table lies outside it) | 1,800 to 2,600 / 1,200 to 1,700 / 1,400 to 2,000 |
+| OI-1 | the image a type: every table a field at the build's offset, one take, one refusal | `OpenHold` and its `runtime`, `LentBeside`, the region form's `lend_session`, `arena::admit_region`, `TransportRows::lent_from`, `arena::lent_under`, `image::take_tail`, `HostPages` as `ArenaMemory`, `Written`, `HandlePlace::lent_from` | an open refused by the memory took one block and gave it back once, and an open refused by its config took none (red when a span is asked after the take); the image's size is the type's (red when a table lies outside it) | 1,800 to 2,600 / 1,200 to 1,700 / 1,400 to 2,000 |
 | OI-2 | the open writes what the config states, over the zero | the refusals after the take in `Session::assemble` and their drop glue, the writes of zero, `OpenError`'s arms for the lend's refusals | the state after an open reads as the config states and zero elsewhere (red when a field the config does not name is written); the open's refusals are the config's alone | 1,300 to 2,200 / 700 to 1,100 / 1,000 to 1,600 |
 | OI-3 | the close one walk of the image's rows, then one give | `Tickers::take_all` and its second table, `Session::let_go_links`, `Session::end_with_links`, the close's own walk of the faces' watchers (`FacePlane::close`) | a close lets go of each row once, after the lock, the links told Close first (red when a row is let go of under the lock or twice) | 800 to 1,300 / 150 to 300 / 200 to 350 |
 | OI-4 | the zid made once, in its wire form, at the door | `wire_zid`, the open's `session_zid`, `SessionZid::new`'s second check, `lowercase_hex` at the open | a session opened with a configured zid answers it in wire form and in text, made once (red when the open converts it again) | 350 to 500 / 250 to 350 / 250 to 350 |
@@ -636,14 +635,16 @@ peer in proportion).
 
 ## 7. Folds and owners
 
-Proposed for the main session to decide, the rows this replacement carries:
+Decided by the main session (2026-12-17):
 
-- `OL-3d` (the op once: the open and the close, owner `session-open`) and `OL-4a` (fields, not
-  cells: the open's regions and places, owner `session-open`): folded into OI-2 and OI-1.
-- `D5-left` (owner `sized-1210`), `rem-P5` and `rem-P5b` (owner `sessionsback`): their branches
-  are gone; what they state is OI-1 (the open a layout of the build, each table lent once) and OI-3
-  (a Close per face).
-- The family pattern `CoreGuard` moved out of `open-close` (section 4).
+- `OL-3d` (the op once: the open and the close) is folded into OI-2 and OI-3, and `OL-4a` (fields,
+  not cells: the open's regions and places) into OI-1: the same bodies, one owner.
+- `D5-left`, `rem-P5` and `rem-P5b` are landed (`deploy/size-steps/landed.toml`: `6f27e81dfe`,
+  `4b7ba0df89`, `0d9ce17e95`) and reach no cell; what their designs leave of the open is named
+  in OI-1's deletes (`lend_session` of the region form, `HandlePlace::lent_from`).
+- The family pattern `CoreGuard` is moved from `open-close` to `platform`, the family that holds
+  zenoh-pico's lock and unlock (`_z_mutex_lock`, `_z_mutex_unlock`, `z_mutex_take`): what a hold
+  of the lock does as it lets go is the lock's.
 
 ## 8. What this note does not claim
 
