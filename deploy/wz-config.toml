@@ -2804,6 +2804,41 @@ implies = ["key-wire-forms"]
 help = "The on-use value of the key-wire-form policy (wz-own): a key expression is declared to a peer only just before the first message that names a key by it, so one no message names is never sent nor retracted there, and a token, a get and an Interest name their keys whole. Off, a session opened with on-use is refused, and a key expression is declared to every peer when it is declared, as zenoh-pico declares it."
 
 [[capability]]
+id = "keyexpr-declare-on-interest"
+kconfig = "WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST"
+# Off in a build that names nothing and in the zenoh-pico preset: zenoh-pico declares a key
+# expression to every peer when the program declares it (`vendor/zenoh-pico/src/net/primitives.c` @
+# `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`).
+# zenoh tells a face its node stands north of a key expression only where that face asked for key
+# expressions matching it, and names the key whole to it otherwise
+# (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`),
+# and zenoh-c's session is zenoh's: the `south-on-interest` value of the key-declaration-demand
+# policy, which the session core and the cooperative engine carry.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["keyexpr-declare-on-use"]
+help = "The south-on-interest value of the key-declaration-demand policy: a link to a node this one stands north of is told a key expression of this node only once its peer asked for key expressions that match it, as zenoh's and zenoh-c's sessions tell it, and is sent the key whole before that. Off, every link is told every key expression, as zenoh-pico tells it."
+
+[[capability]]
+id = "declaration-sync-lose-link"
+kconfig = "WZ_CAP_DECLARATION_SYNC_LOSE_LINK"
+# Off in a build that names nothing and in every preset: no upstream ends a link because its peer
+# did not finish its first declaration sync in time. zenoh gives up on an Interest its peer has not
+# answered once routing/interests/timeout passes and goes on with the link
+# (`zenoh/src/net/routing/dispatcher/interests.rs` @
+# `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`), and zenoh-pico
+# waits for no answer at all. The `lose-link` value of the declaration-sync-timeout policy is a
+# liveness rule a deployment chooses, which the session core and the cooperative engine carry.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The lose-link value of the declaration-sync-timeout policy: a link whose peer has not ended its initial declarations and sent none of them for DECLARATION_SYNC_FINAL_TIMEOUT_MS since the link came up or since its last one is taken as lost, a link this node dialled to be dialled again and one it accepted to be closed. Off, the node goes on with the link and counts the sync as given up, as zenoh does."
+
+[[capability]]
 id = "shared-key-ids"
 kconfig = "WZ_CAP_SHARED_KEY_IDS"
 # Off by default: a node that names a key by an id it never declared cannot be read by a stock
@@ -6081,6 +6116,39 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds the interests of its peers a session remembers."
 
 [[limit]]
+id = "MAX_INBOUND_KEY_INTERESTS"
+kconfig = "WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS"
+kind = "bound"
+driven = "remote"
+default = 16
+storage = "quota"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
+# Only a link told key expressions as its peer asks for them keeps its peer's key Interests.
+read_by = "keyexpr-declare-on-interest"
+# `wire` is visible: past it a key the peer asked for is named whole on the link.
+wire = "visible"
+help = '''
+The Interests in key expressions that a link to a node this one stands north
+of keeps of its peer under the south-on-interest value of
+key-declaration-demand: one for each publisher, querier and liveliness
+subscriber the peer holds, as a zenoh session asks for key expressions with
+each. The default is MAX_INBOUND_SUB_INTERESTS's, the peer's publishers that
+the session remembers. Past it an Interest is not kept, and the keys it would
+have let the link be told are sent whole.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps nothing of an Interest a peer of its unicast session sends (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so it has no count of them."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds them: a zenoh face keeps each Interest in key expressions its peer asks in a map of its own (`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_key_interests: HashMap<InterestId, Option<Arc<Resource>>>,`)."
+
+[[limit]]
 id = "MAX_PEER_KEYEXPR_ALIASES"
 kconfig = "WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES"
 kind = "bound"
@@ -8554,8 +8622,11 @@ help = '''
 How long, in milliseconds, a node waits for the peer's answer to an interest it
 sent before it counts the interest as unanswered and goes on. It bounds the
 wait of declarations_synced and wait_declarations_stable: a peer that never
-answers an interest does not hold a node unsynced for ever. It is read whether
-or not the declaration-sync-pacing policy is on, and must be at least 1.
+answers an interest does not hold a node unsynced for ever. Under the lose-link
+value of declaration-sync-timeout it is also how long a peer's first sync may
+go with no declaration before its link is taken as lost. It is read whether or
+not the declaration-sync-pacing policy is on, and must be at least 1. A build
+for a zenoh preset takes zenoh's own routing/interests/timeout as its default.
 '''
 
 [limit.pico]
@@ -8564,6 +8635,7 @@ reason = "zenoh-pico has no wait for the answer to an Interest that ends by a ti
 
 [limit.upstream]
 zenoh = "routing/interests/timeout"
+zenoh_build = "default"
 cite = ["`commons/zenoh-config/src/lib.rs` @ `/// The timeout to wait for incoming interests declarations.`", "`zenoh/src/net/routing/dispatcher/tables.rs` @ `Duration::from_millis(unwrap_or_default!(config.routing().interests().timeout()));`", "`zenoh/src/net/routing/dispatcher/interests.rs` @ `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`"]
 
 [[limit]]
@@ -8571,7 +8643,7 @@ id = "DECLARATION_SYNC_INTERVAL_MS"
 kconfig = "WZ_LIMIT_DECLARATION_SYNC_INTERVAL_MS"
 kind = "parameter"
 range = [1, 4294967295]
-default = 10
+default = 1
 storage = "quota"
 scope = "session"
 binding_heap = "live"
@@ -8582,7 +8654,9 @@ help = '''
 How long, in milliseconds, a paced declaration replay waits between two of its
 turns, when the declaration-sync-pacing policy is on. The session keeps being
 served during the wait. Waiting for the declarations to be stable steps by it
-whether or not that policy is on. Must be at least 1.
+whether or not that policy is on. Must be at least 1. The default is that 1: no
+upstream paces its declarations, so the step is the shortest wait a clock that
+counts in milliseconds makes, the step the engines' own looks take.
 '''
 
 [limit.pico]
@@ -10636,6 +10710,81 @@ in a build without that capability is refused.
 zenoh-pico = "declared"
 
 [[policy]]
+id = "declaration-sync-timeout"
+kind = "choice"
+kconfig = "WZ_POLICY_DECLARATION_SYNC_TIMEOUT"
+choices = ["give-up-interest", "lose-link"]
+default = "give-up-interest"
+capability = "declaration-sync-lose-link"
+upstream = "zenoh gives up on an Interest its peer has not answered once routing/interests/timeout passes, ends it as answered and goes on with the link (`zenoh/src/net/routing/dispatcher/interests.rs` @ `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`): `give-up-interest`."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "visible"
+since = 2
+help = '''
+What a node does when the peer of a link has not ended its initial declarations
+DECLARATION_SYNC_FINAL_TIMEOUT_MS after the link came up. `give-up-interest`
+goes on with the link and counts the sync as given up, as zenoh does.
+`lose-link` takes a peer whose first sync made no progress in that time as one
+that is not alive: a link this node dialled is lost and dialled again as the
+session's reconnect says, and a link it accepted is closed with a Close whose
+reason is generic. The time is one with no progress: it is counted from the
+link's establishment, and each declaration of the peer's, its end among them,
+restarts it, so a peer that goes on declaring keeps its link however long its
+sync takes. The sync is awaited where the reliable-gap-reconnect policy awaits
+it: on a link this node accepted and on one it dialled to a peer; a link it
+dialled to a router or a client is settled from its start and never lost this
+way. A build without the declaration-sync-lose-link capability has only
+`give-up-interest`.
+'''
+
+[policy.original_default]
+# zenoh gives an unanswered Interest up and goes on
+# (`zenoh/src/net/routing/dispatcher/interests.rs` @
+# `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`), zenoh-c's
+# session is zenoh's, and zenoh-pico waits for no answer, so ends no link for want of one.
+zenoh-pico = "give-up-interest"
+
+[[policy]]
+id = "key-declaration-demand"
+kind = "choice"
+kconfig = "WZ_POLICY_KEY_DECLARATION_DEMAND"
+choices = ["every-link", "south-on-interest"]
+default = "every-link"
+capability = "keyexpr-declare-on-interest"
+upstream = "zenoh-pico declares a key expression to every peer when the program declares it (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`): `every-link`. zenoh declares one to a face its node stands north of only where that face asked for key expressions matching it, and names the key whole there otherwise (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`): `south-on-interest`."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "visible"
+since = 2
+help = '''
+Which links a key expression the node declares is told to. `every-link` tells
+every link, as zenoh-pico does. `south-on-interest` tells a link to a node this
+one stands north of (a router's link to a peer or a client, a peer's link to a
+client) a key expression only before the first message that names a key by it,
+and only once the peer asked for key expressions matching it (an Interest with
+key expressions in it, current and future or future only), as zenoh's and
+zenoh-c's sessions tell it: until then that link is sent the key whole, and a
+token and a get name theirs whole on it. A link to a node north of this one,
+or beside it, is told every key expression. The Interests of a peer this keeps
+are MAX_INBOUND_KEY_INTERESTS at most, and one past them is not kept. A build
+without the keyexpr-declare-on-interest capability has only `every-link`.
+'''
+
+[policy.original_default]
+# zenoh-pico declares a key expression to every peer when the program declares it
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`);
+# zenoh gates a face it stands north of on that face's key Interests
+# (`zenoh/src/net/routing/dispatcher/resource.rs` @ `|| face.remote_key_interests.values().any(|res| {`),
+# and zenoh-c's session is zenoh's.
+zenoh-pico = "every-link"
+zenoh = "south-on-interest"
+zenoh-c = "south-on-interest"
+
+[[policy]]
 id = "held-publish-drop"
 kind = "choice"
 kconfig = "WZ_POLICY_HELD_PUBLISH_DROP"
@@ -12637,6 +12786,8 @@ zid-derivation = "random"
 handshake-stray-message = "fail"
 handshake-cookie = "unchecked"
 key-wire-form = "declared"
+key-declaration-demand = "every-link"
+declaration-sync-timeout = "give-up-interest"
 held-publish-drop = "every-face"
 write-filter-scope = "session"
 querier-matching-includes = "off"
@@ -12749,6 +12900,8 @@ zid-derivation = "random"
 handshake-stray-message = "fail"
 handshake-cookie = "unchecked"
 key-wire-form = "declared"
+key-declaration-demand = "every-link"
+declaration-sync-timeout = "give-up-interest"
 held-publish-drop = "every-face"
 write-filter-scope = "session"
 querier-matching-includes = "off"

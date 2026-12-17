@@ -197,16 +197,18 @@ impl BoxedLinkDriver for RoomyLink {
 }
 
 /// A blocking sender that waits for its link's room before its send, holding nothing else, is
-/// told to send where the link has room and settled as the send would settle it where the link
-/// has none: the expiry closes the session, and the wait itself writes nothing to the link. Once
+/// told to send where the link has room, and where the link has none is told its wait was spent
+/// and settles nothing: the send it then makes as one whose wait was spent settles the expiry,
+/// once, as every such send does, which closes the session, and the wait writes nothing to the
+/// link. Once
 /// the close is ordered the send answers for itself and the wait asks nothing. The CONTROL is the
-/// link with room, whose session no close is ordered of. Turned red by a wait that answers
-/// `Send` on a congested link (the send would then wait out `wait_before_close` again under
-/// whatever its sender holds), or that leaves the expiry unsettled.
+/// link with room, whose session no close is ordered of. Turned red by a wait that answers room on
+/// a congested link (the send would then wait out `wait_before_close` again under whatever its
+/// sender holds), or by an expiry settled by the wait as well as by the send.
 #[cfg(feature = "codec-push")]
 #[tokio::test]
-async fn a_wait_for_room_ahead_of_a_blocking_send_settles_what_the_send_would() {
-    use wz_session_core::session_actions::WireRoom;
+async fn a_wait_for_room_ahead_of_a_blocking_send_leaves_its_expiry_to_the_spent_send() {
+    use wz_session_core::session_actions::RoomAsk;
     let established = |outbound: Arc<dyn BoxedLinkDriver + Send + Sync>| {
         let actions =
             new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
@@ -228,9 +230,8 @@ async fn a_wait_for_room_ahead_of_a_blocking_send_settles_what_the_send_would() 
     };
 
     let roomy = established(Arc::new(RoomyLink));
-    assert_eq!(
+    assert!(
         roomy.wait_for_wire_room(Priority::DEFAULT),
-        Ok(WireRoom::Send),
         "CONTROL: a link with room is sent to"
     );
     assert!(
@@ -243,23 +244,28 @@ async fn a_wait_for_room_ahead_of_a_blocking_send_settles_what_the_send_would() 
         written: written.clone(),
     }));
     let written_before = written.load(Ordering::SeqCst);
-    assert_eq!(
-        full.wait_for_wire_room(Priority::DEFAULT),
-        Ok(WireRoom::Expired),
-        "a link with no room within the wait is the drop the send would have made"
+    assert!(
+        !full.wait_for_wire_room(Priority::DEFAULT),
+        "a link with no room within the wait is told its wait was spent"
     );
     assert!(
+        !full.congestion_close_ordered(),
+        "the wait settles nothing: the send it is spent for does"
+    );
+    full.set_room_ask(RoomAsk::Spent);
+    full.send_declare_keyexpr(1, "home/k")
+        .expect("the declare is refused by no gate of its own");
+    assert!(
         full.congestion_close_ordered(),
-        "the expiry is settled as the send settles it: the session's close is ordered"
+        "the send whose wait was spent settles the expiry: the session's close is ordered"
     );
     assert_eq!(
         written.load(Ordering::SeqCst),
         written_before,
-        "the wait wrote nothing to the link"
+        "neither the wait nor the spent send wrote to the link"
     );
-    assert_eq!(
+    assert!(
         full.wait_for_wire_room(Priority::DEFAULT),
-        Ok(WireRoom::Send),
         "once the close is ordered the send refuses itself, and the wait asks nothing"
     );
 }

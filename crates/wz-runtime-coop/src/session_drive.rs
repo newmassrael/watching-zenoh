@@ -660,6 +660,15 @@ pub trait LinkWaits: Send + Sync {
     /// still would not when the time is up.
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool;
 
+    /// Whether [`Self::wait_room`] on `on` waits for its room: `false` for a stack whose wait
+    /// for room ends at once whatever the link takes, so a caller that waits until a link drains
+    /// passes the time another way, rather than asking again at once with nothing moved. The
+    /// provided form waits.
+    fn waits_for_room(&self, on: WaitOn) -> bool {
+        let _ = on;
+        true
+    }
+
     /// A wake of this stack's, made once for a session at its open: a handle a wait over the
     /// session's links names beside them ([`WaitOn::Wake`]), and the waker any thread makes it
     /// ready with. `None` for a stack that has none, whose waits a wake beside them bounds at a
@@ -787,6 +796,11 @@ impl LinkWaits for NoWaits {
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         let _ = (on, timeout_us);
         true
+    }
+
+    fn waits_for_room(&self, on: WaitOn) -> bool {
+        let _ = on;
+        false
     }
 }
 

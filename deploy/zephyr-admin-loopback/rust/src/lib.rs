@@ -279,6 +279,7 @@ struct SteppingSocket {
 
 impl StreamSocket for SteppingSocket {
     type Error = ZephyrNetError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     fn ends(&self) -> wz_runtime_coop::stream_link::StreamEnds<'_> {
         self.inner.ends()
