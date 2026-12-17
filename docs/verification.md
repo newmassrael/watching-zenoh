@@ -137,12 +137,22 @@ interpreter's lane, Layer Vmiri, reads it for its units).
 
 ## Layer Vmiri: the interpreter
 
-The units whose unsafe code lends places of an arena (`wz-session-core`'s `key_arena`,
-`bounded` in both backings, the lent records; `wz-capi-coop`'s delivery lane and arena plan) and the
-host lock made in its place (`wz-platform`'s `os` with `std`) run under Miri, selected by test
-name. A test of those modules that opens the host's sockets is marked
-`#[cfg_attr(miri, ignore = "...")]`: the interpreter has no sockets. Leaks are not judged, for
-the reason above.
+Its units are read from the tree, not listed by hand (`scripts/lib/miri_inventory.py`): every
+module of a workspace library whose own non-test code is unsafe (an `unsafe` block, function, impl,
+extern block or trait) has its tests run under Miri, in the fewest features beyond the default that
+build the module and its tests, the modules of one crate whose builds agree in one unit, selected by
+test name. A module whose unsafe code calls the host's C library, an `extern` block's imports, a
+`-sys` crate or inline assembly is left out by rule: the interpreter cannot run a foreign call. The
+units written by hand beside them (`scripts/lib/verify_plan.py`: `wz-session-core`'s arenas and
+lent records, `wz-capi-coop`'s delivery lane and arena plan, the host lock of `wz-platform` and
+`wz-host-sync`) stay, and a module one of them already runs is not run twice. A module of unsafe
+code that has no test, or no build the interpreter can make, is unread; their count is held by
+`miri_inventory.py --check` (Layer C0s), which fails when it rises and when it falls without the
+ceiling falling with it. Each part `<unit>.<crate>` runs alone (`WZ_VMIRI_PART`, listed by
+`python3 scripts/lib/verify_plan.py --parts miri`) and is keyed, as Layer Vasan's are, by what a
+test build of its crate reads; a part fails when a filter it names runs no test. A test that opens
+the host's sockets is marked `#[cfg_attr(miri, ignore = "...")]`: the interpreter has no sockets.
+Leaks are not judged, for the reason above.
 
 Proves: on the runs taken, no undefined behaviour the interpreter detects: an access outside an
 allocation or with a pointer whose provenance does not allow it, a borrow the aliasing model
