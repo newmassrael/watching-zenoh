@@ -1031,7 +1031,7 @@ mod tests {
             stale_heads_are_refused::<AtomicU32>();
         }
 
-        fn stale_heads_are_refused<H: HeadWord + 'static>() {
+        fn stale_heads_are_refused<H: HeadWord + Sync + 'static>() {
             check(|| {
                 let (_span, class) = class_of::<H>(8, 3);
                 let marks: std::sync::Arc<[core::sync::atomic::AtomicBool; 3]> =
