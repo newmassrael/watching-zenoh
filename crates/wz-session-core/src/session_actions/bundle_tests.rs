@@ -13728,8 +13728,9 @@ mod namespace_egress {
     /// subscriber's retraction names its key as held, as upstream's decorator leaves it; under a
     /// `retraction-naming` of `none`, the one value of a build that allows no other, neither
     /// retraction names a key. The CONTROL is the same declaration before the namespace is
-    /// installed. Turned red by `send_owned_declaration`, `dispatch_originated_interest` or
-    /// `retract_queryable` dispatching what they send undecorated.
+    /// installed. A keyexpr's declaration and an answer to an Interest go out under it too.
+    /// Turned red by `dispatch_written` or `dispatch_originated_interest` dispatching what they
+    /// send undecorated.
     #[test]
     fn the_declarations_and_interests_a_namespaced_session_sends_name_their_keys_under_it() {
         use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
@@ -13793,6 +13794,26 @@ mod namespace_egress {
         let from = taken(&link);
         assert_eq!(actions.send_declare_token(4, literal("demo/t")), Ok(()));
         assert!(wrote(&link, from, "myns/demo/t"), "the token");
+        let from = taken(&link);
+        assert_eq!(
+            crate::declare_reply_sink::DeclareReplySink::send_declare_subscriber_reply(
+                &*actions, 8, "demo/r", 9
+            ),
+            Ok(())
+        );
+        assert!(
+            wrote(&link, from, "myns/demo/r"),
+            "the answer to an Interest"
+        );
+        #[cfg(feature = "declare-keyexpr")]
+        {
+            let from = taken(&link);
+            assert_eq!(actions.send_declare_keyexpr(10, "demo/k"), Ok(()));
+            assert!(
+                wrote(&link, from, "myns/demo/k"),
+                "the keyexpr's declaration"
+            );
+        }
         let from = taken(&link);
         assert_eq!(
             actions.send_interest_liveliness_subscriber(5, false, 0, Some("demo/l")),

@@ -232,7 +232,7 @@ impl TokioReplyBacking {
     }
 
     /// A reply backing that asks `gate` of every answer before it pushes it through `producer`,
-    /// as a unicast session's bundle asks its reply gate (`SessionLinkActions::send_declare`).
+    /// as a unicast session's bundle asks its reply gate (`SessionLinkActions::answer_refused`).
     /// Built where the session has either kind of answer to send (`Session::new_multicast`).
     #[cfg(all(
         feature = "access-acl-multicast",
