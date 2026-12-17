@@ -522,7 +522,8 @@ derived from the declaration and never chosen by hand:
      held to one of three targets, which the lane that grades it declares and the row states
      (`target`); a row that states another than its lane declares fails, so no case leaves the
      win target by an edit of its row (`scripts/lib/pico_host_ceiling.py`):
-     - **win** (no `target` key): every case of Layer C1cs but `pico-peer-all`, the crate's
+     - **win** (no `target` key): every case of Layer C1cs but `pico-peer-all` and the extensions
+       told apart from it (rule 12), the crate's
        default (`pico-default`, zenoh-pico's own default build) among them, and the
        like-for-like library of each width. Rules 2 to 5: locked at WIN, or a ratchet under the
        open-debt item of the case.
@@ -536,7 +537,8 @@ derived from the declaration and never chosen by hand:
        reading under it by more passes and prints the tighter row to commit; a reading that is a
        WIN passes and is not locked.
      - **budget** (`pico-api-windows-<width>-with-<door>`, the 34 single-door rows of rule 9): one
-       door over the like-for-like library. No win target: every extension door, at both widths,
+       door over the like-for-like library; and `pico-peer-all-with-<extension>` of Layer C1cs, an
+       extension told apart from the control (rule 12), over the case it is over. No win target: every extension door, at both widths,
        is held to a size budget of its own, the bytes of text it adds over
        `pico-api-windows-<width>` read in the same run (`door_bytes`), proposed with the reasons of
        what its work reasonably costs and approved by the owner. The row states it (`budget`, null
@@ -579,6 +581,29 @@ derived from the declaration and never chosen by hand:
      hold (a LOSS or a TIE, a door over its budget) fails as it would, naming both compilers, and
      prints no row: no row move clears a lock (rules 3 and 10). A ratchet is not refused for its
      compiler, since its tolerance is the spread between hosts (rule 4).
+  12. **The control's extensions told apart (the coordinator under the owner's delegation, ruled
+     2026-12-17).** `host-peer-all` is the superset every library a repository ships subsets, so an
+     extension of the pico ABI joins it when it lands, `link-dtls` and `link-tls-psk` the first that
+     zenoh-pico has no switch of at all. Layer C1cs's `pico-peer-all` is the ratchet against
+     zenoh-pico built as the same build (rule 10), and an extension zenoh-pico lacks counts on wz's
+     side alone: with it inside, the row measures the extension's growth as the control's and
+     refuses the extension, or, moved to let it in, stops refusing the control's own growth by as
+     many bytes. So the two are read apart, as rule 9 reads the release's doors apart:
+     - The control is built without the extensions told apart (`PEER_ALL_APART` of
+       `scripts/lib/capability_cost_gate.py`, its `features_off`), so its row compares the same
+       work on both sides and keeps refusing the control's growth, and it forbids each extension's
+       link, which a symbol of the extension's own names.
+     - Each extension is a case of its own, `pico-peer-all-with-<extension>`, a door (`budget`,
+       rule 10) over the control with the extensions before it in that list, so one that rides on
+       another (`link-dtls` implies `link-tls-psk`) is read over the one it rides on and each row
+       holds its own bytes alone: what it adds over the case it is over, read in the same run
+       (`door_bytes`; a run that builds a door builds that case too). It requires its link's symbol,
+       which is the control's absence check's presence.
+     - Each starts unfilled, with no text budget and no row, and is filled from its first reading;
+       until the owner approves a budget for it, its row is a ratchet at that reading.
+     The extensions the control's reading of 2026-12-08 already holds stay in it: taking one apart
+     is a commit that adds its case and re-reads the control's row lower by its bytes, never a row
+     loosened.
 - **D10. The host performance matrix of the pico ABI is a ratchet and a debt loop (owner,
   2026-11-21).** wz is to be faster than zenoh-pico and than a deployment's own build of a
   library of the pico API, and gates hold it, not a reading taken now and then. The matrix is
