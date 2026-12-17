@@ -17394,7 +17394,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Run `emit`, the send of the interest `ask`, as the reconnect replay's record of it says: an
     /// interest is recorded and sent ([`Self::declare_interest_recorded`]), and a Final takes the
     /// recorded one out and is sent where the peer was told of it.
-    #[cfg(all(feature = "declare-interest", feature = "alloc"))]
+    #[cfg(feature = "declare-interest")]
     #[inline(always)]
     fn record_interest(
         &self,
@@ -17441,7 +17441,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Shared by [`Self::send_interest`] and the sends a session makes through its own seam. Its
     /// matching drop is [`Self::retract_interest_recorded`], and for a get that ended
     /// [`Self::prune_liveliness_get_interest`]. Without `session-reconnect` this is `emit()`.
-    #[cfg(all(feature = "declare-interest", feature = "alloc"))]
+    #[cfg(feature = "declare-interest")]
     pub fn declare_interest_recorded<E: From<SendWireError>>(
         &self,
         interest_id: u64,
