@@ -1,0 +1,130 @@
+# The peer step rebuilt as zenoh-pico's bodies
+
+The peer step is what `pico-peer-coop` holds over `pico-client-coop-nostd`: the listen, the
+faces past the first, and the scout that the peer case builds and the client case does not. wz
+does that work in 207 bodies of its own. zenoh-pico does it in 24, of which 10 are over 250 B.
+Shaving the 207 one at a time has taken back a few hundred bytes a step, while the gap is about
+40 KB. This note states one structure for the whole step instead: one wz body for each zenoh-pico
+body. Every old body goes whole when its replacement lands, and each behaviour zenoh-pico does
+not have folds into one policy, off in the zenoh-pico preset, so that preset builds none of it.
+
+## 1. The reading
+
+| what | source | how read |
+|---|---|---|
+| wz's step | the libraries the size ledger shipped on 2026-12-15 for `pico-peer-coop` and `pico-client-coop-nostd` | `nm -S -C`, text symbols, the two diffed by name: +49,004 B (+64,981 in 207 new and 97 grown bodies, -15,977 in 41 gone and 41 shrunk) |
+| zenoh-pico's step | the reference libraries of the same two cases, the same run (pin `6a881c21dad1`), built apart only by `Z_FEATURE_UNICAST_PEER` and `Z_FEATURE_SCOUTING` | the same diff: +8,514 B text, 24 bodies (84 B of it in bodies under 16 B) |
+
+The body view counts code where it was inlined, on both sides, so a body's bytes include the
+helpers its compiler folded into it. The step is 5.76 times zenoh-pico's.
+
+## 2. The area, paired body by body
+
+Each zenoh-pico body is cited at its definition. The wz bodies were sorted into zenoh-pico's duties
+by name. A row's wz figure is net: what grew, less what the peer case no longer has of the
+client's.
+
+| duty | zenoh-pico body (definition) | pico, B | wz bodies (B, peer over client) | wz, B | times |
+|---|---|---:|---|---:|---:|
+| P1 take a connection and its handshake | `_zp_unicast_accept_task_fn` (`vendor/zenoh-pico/src/transport/unicast/accept.c` @ `_z_fut_fn_result_t _zp_unicast_accept_task_fn(void *ctx, _z_executor_t *executor) {`, line 65); its handshake `_z_unicast_handshake_listen` is in its client build | 552 | `TransportState::listen_row` 1,540, `encode_init_into` 1,052 (less `write_init` 727), `LinkPlan::open_ports` 769, `LinkPlan::port_refused` 712, `project_parts` 566, `address_text::read_socket_addr` 551, `send_open_lent` 475, `EndpointView::link_config` 468, `ExtEntryWire::write_printed_in` 396, `send_init_ack_with_cookie` 383, `Ports::settle` 260, the extension and number writers copied for the sink | 7,654 | 13.9 |
+| P2 read every face | `_zp_unicast_read_task_fn` (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_fut_fn_result_t _zp_unicast_read_task_fn(void *ztu_arg, _z_executor_t *executor) {`, line 379) +1,197; its wait iterator `_z_unicast_wait_iter_next` (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `static bool _z_unicast_wait_iter_next(_z_socket_wait_iter_t *iter) {`, line 149) 59, `get_socket` 28, `set_ready` 24 | 1,308 | `Session::session_turn` 3,136, `Session::look` 1,245, `SessionState::look` 947, `StreamFlow::receive` 799, `DirectFace::step_look` 740, `Session::link_wait` 637, `DirectFace::begin_look` 624, `read_control_in_place` 538, `Session::pump` 491, `poll_on` 446, `PumpRows::hold_face` 191, `Session::row_turn` 157 | 10,711 | 8.2 |
+| P3 lease and keep-alive | `_zp_unicast_lease_task_fn` (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_lease_task_fn(void *ztu_arg, _z_executor_t *executor) {`, line 128) +247; `_zp_unicast_keep_alive_task_fn` (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_keep_alive_task_fn(void *ztu_arg, _z_executor_t *executor) {`, line 172) +179 | 426 | `LinkSupervisor::drain_closes` 542, `LinkSupervisor::tell_end` 540 (less 401), `Session::walk_dues` 456, `Session::let_go_links` 282, `FaceLinks::remove` 177, `Session::end_wait` 133 | 1,487 | 3.5 |
+| P4 dial the other peers | `_z_add_peers` (`vendor/zenoh-pico/src/transport/manager.c` @ `z_result_t _z_add_peers(_z_transport_t *zt, const _z_id_t *session_id, _z_pending_peers_t *pending_peers,`, line 393) 380, `_z_add_peers_impl` (line 300) 286, `_zp_add_peers_task_fn` (line 457) 466 | 1,132 | `Session::dial_besides` 1,209, `Session::open_links` 659, `LinkSupervisor::end_dial` 285 (less 108), `OpenPersistence::listen_next` 235, `LinkSupervisor::put_dial` 141, `LinkPlan::goes_on_without` 131 | 2,571 | 2.3 |
+| P5 open as a peer | `_z_open` (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {`, line 510) +314, `_z_new_transport` (`vendor/zenoh-pico/src/transport/manager.c` @ `z_result_t _z_new_transport(_z_transport_t *zt, const _z_id_t *bs, const _z_string_t *locator, z_whatami_t mode,`, line 200) +270, `_z_open_locators_peer` (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locator,`, line 309) +95 | 679 | `Session::assemble` 3,529 (the client's 2,552 gone), `open::region::lend_session` +1,309, `place_link_session` +509, `place_session` +487, `AddedFaces::push_face` 486, `open_request` +486, drop glue of the rows 444, `SetSource::build` +437, `FaceTable::take` 309, `ChainSlots::take` 254, `RawRows::bind_place` and `detach` 439 | 8,759 | 12.9 |
+| P6 a put to every peer | none in the step: one batch written to every peer's socket by the client build's transmit (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`) | 0 | `LinkLeg::send_as` 2,304, `PlaceState::chain_from` 1,685, `Session::send_on_links` 575, `Session::fan_out_unheld` 522, `TxRoute::send_lent_on` 456, `Session::put_on_links` 365, `leg_of` 226, `decide_alone` 194; the client's `put_on_dial` 2,095 and `TxRoute::write` 1,213 gone | 3,944 | - |
+| P7 what a new peer is told | none in the step: `_z_interest_push_declarations_to_peer` is in the client build | 0 | `dispatch_declare_record` +566 net, `RemoteDeclPeer` methods, `replay::send_change` 242, `OwedSend::send` 264, against the client's inline table's `apply_declared` and `apply_undeclared` | 350 | - |
+| P8 one face for each node | none: each link is a peer of its own (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`) | 0 | `LinkSupervisor::answer_dial` 362, `link_to_node` 334, `seen` 297, `SiteFacts::node` 129, `tell_node` 109 | 1,231 | - |
+| P9 the host lock | none: the case is single-threaded on both sides | 0 | `RawLock::lock_contended` 194, the futex calls 62, the queues' `close` 110 | 423 | - |
+| S1 the scout's window | `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @ `_z_hello_slist_t *_z_scout_inner(const z_what_t what, _z_id_t zid, const _z_string_t *locator, const uint32_t timeout,`, line 341) 2,970 with its static helpers; `_z_scout` (`vendor/zenoh-pico/src/net/primitives.c` @ `void _z_scout(const z_what_t what, const _z_id_t zid, _z_string_t *locator, const uint32_t timeout,`, line 79) 173; its wait iterator (`vendor/zenoh-pico/src/session/scout.c` @ `static bool _z_scout_wait_readable_next(_z_socket_wait_iter_t *iter) {`, line 200) 75, `set_ready` 65, `reset` 35 | 3,318 | `scout_port::open` 1,832, `read_hello` 840, `ScoutMembers::open_asker` 609, `Scouting::step` 487, `parse_multicast_locator` 412, `interfaces_in` 561, `each_interface` 310, `PosixUdpSocket::bind` 355, `scout_frame` 327, `TableHello::read_each` 312, `scout_port::drain` 304, `Scouting::begin` 302, `multicast::leaving_by` 283, `ScoutingCompiled::process_event` 224 | 9,267 | 2.8 |
+| S2 the scout's door | `z_scout` (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_scout(z_moved_config_t *config, z_moved_closure_hello_t *callback, const z_scout_options_t *options) {`, line 810) 533; `_z_scout_process_hello` (`vendor/zenoh-pico/src/session/scout.c` @ `z_result_t _z_scout_process_hello(const _z_s_msg_hello_t *message, _z_hello_slist_t **hellos, bool exit_on_first) {`, line 241) 380; `z_whatami_to_view_string` (line 790) 67; the hello getters 35 | 1,015 | `z_scout` 1,447, `keep_hello` 496, `StringArrayState::copied` 383, `ScoutConfig::read` 289, `config_text` 149, `z_hello_locators` 139, less `z_string_array_clone` 308 | 2,326 | 2.3 |
+| other | | 84 | samples and handlers inlined apart, 281 | 281 | |
+| **the step** | 24 bodies | **8,514** | 207 new bodies, 97 grown, 41 gone, 41 shrunk | **49,004** | **5.76** |
+
+## 3. The structure: one body for each of zenoh-pico's
+
+The client is the table of one row (`docs/size/steps/peer-rows.md` section 9, P13). Each duty the
+peer does for many faces is the client's body called over the rows. A second body written for many
+faces is what goes. No body is specialised for one face beside a general one: that keeps two bodies
+and the difference.
+
+| wz body | stands for | what it does | the bodies it deletes, whole |
+|---|---|---|---|
+| B1 `accept_one` | `_zp_unicast_accept_task_fn` | called by B2 when the listening socket is readable: takes one connection, runs the accepting handshake on it through the session machine's accepting states, and takes a row of the face table for it; a port it cannot listen on refuses the open, as zenoh-pico's open refuses it | `listen_row`, `open_ports`, `port_refused`, `Ports::settle`, `hold_ports_while_handshaking`, the listener's own endpoint reader (`read_socket_addr`, `EndpointView::link_config`, `locator_text::socket_addr`; the dial's reader reads a listen locator too), the copied extension and number writers (the client's writers take the acceptor's records) |
+| B2 `read_pass` | `_zp_unicast_read_task_fn` and its wait iterator | one wait over the rows' sockets and the port, the host's own set (`docs/size/steps/peer-proportion.md` 9.8; `l3-W1`), then the client's read of one face for each ready row | `session_turn`, `Session::look`'s and `SessionState::look`'s many-face arms, `step_look`, `begin_look`, `carry_look`, `link_wait`'s many-face arm, `pump`'s, `poll_on`, `row_turn`, `PumpRows::hold_face` |
+| B3 `lease_pass` | `_zp_unicast_lease_task_fn` and `_zp_unicast_keep_alive_task_fn` | one walk over the rows at the earliest due: a KeepAlive where one is due, the row removed where its lease ran out, by the one removal the client's close calls | `walk_dues`, `drain_closes`, `tell_end`'s per-face form, `let_go_links`, `end_wait`, `FaceLinks::remove`'s second path |
+| B4 `dial_pass` | `_z_add_peers`, `_z_add_peers_impl`, `_zp_add_peers_task_fn` | the client's dial called for each connect endpoint the table does not hold, at the open and again at the retry's due | `dial_besides`, `open_links`' second path, `end_dial`, `put_dial`, `goes_on_without`, `rest_unreached`, `listen_next` |
+| B5 `open` | `_z_open`, `_z_new_transport`, `_z_open_locators_peer` | the client's open over a face table whose row count is data: one assemble, each row's memory taken when the row is (the zenoh-pico preset's storage, `OnUse`, `docs/size/steps/heap-native.md` section 9), then B1's port and B4 | the peer form of `assemble`, `lend_session`'s peer part, `SetSource::build`, the peer forms of `FaceTable::take` and `release`, `RawRows`' lent ids and `ChainSlots::take`, `AddedFaces::push_face` |
+| (none) | the client build's transmit | a put is the client's writer called over the faces it reaches, under one send place | `LinkLeg::send_as`, the peer copy of `PlaceState::chain_from`, `send_on_links`, `fan_out_unheld`, `decide_alone`, `leg_of`, `live_to_publish`, `TxRoute::send_lent_on` |
+| B6 `scout_once` | `_z_scout_inner`, `_z_scout` and its wait iterator | on the caller's thread: one walk of the interfaces opening a socket on each as it is met, the Scout sent on each, one wait over them to the window's end, each Hello decoded once into the caller's list | the scout port (`scout_port::open`, `drain`, `send`, `close`, `Scouting::step`, `begin`, `window`, `Taker::take`), the interface walks past one, `parse_multicast_locator`, the hello table's staging (`read_each`, `stage`) |
+| B7 `z_scout` | `z_scout`, `_z_scout_process_hello` | reads the config once, calls B6, hands the hellos over last first (zenoh-pico's order), a kept hello one block | `keep_hello`'s array of strings (`StringArrayState::copied`), `config_text`, `ScoutConfig::read`'s second reading |
+
+That is seven bodies. zenoh-pico has 13 over 100 B and 11 helpers under 100 B (its wait iterators
+and hello getters), which stay with their callers on both sides. No duty gets more bodies than
+zenoh-pico gives it: its lease and keep-alive tasks are one walk here, its three add-peer bodies
+one, its three open bodies one, and its scout's two bodies and door's two one each.
+
+What zenoh-pico does not do becomes one policy each. In the zenoh-pico preset each is off, so
+that build compiles none of its code:
+
+| policy | what it keeps on | bytes off in this case | where it is |
+|---|---|---:|---|
+| `link-admission` | one face for each node (P8) | 1,231 | a capability today; the node rule's bodies go under it |
+| `face-send-places` | a send place for each face | in P6's 3,944 | a capability today; its off form is the step's precondition, read on this case first |
+| `listen-in-background` | a port listened on again behind the open | in P1's `port_refused` and `listen_next` | a capability today |
+| `scout-group-socket` | the scout's group socket | in S1's `multicast::leaving_by` | a capability today (row K1 of the scout lane) |
+| re-asking windows | the open's lookup asking again (`Windows::again`) | in S1's `Scouting::step` and `begin` | the scout lane's WS-3, a constant of the socket type |
+| `accept-cookie` | a stateless acceptor | 0: already off in this case | a capability today |
+
+The host lock (P9, 423 B) is read before it is claimed. Both cases are single-threaded, so a lock
+that only the peer case links is a dependency to remove, not a policy.
+
+## 4. The estimate
+
+Each new body is estimated at what its zenoh-pico body takes, times the client case's own ratio
+(1.0 to 1.3), plus what wz has to keep:
+
+| body | pico, B | wz after, B | what keeps it over |
+|---|---:|---:|---|
+| B1 `accept_one` | 552 | 1,500 to 2,600 | the accepting handshake's writers, which zenoh-pico's client build compiles and its step does not count (`_z_unicast_handshake_listen`, 655 B there) |
+| B2 `read_pass` | 1,308 | 1,000 to 2,000 | |
+| B3 `lease_pass` | 426 | 400 to 700 | |
+| B4 `dial_pass` | 1,132 | 400 to 1,000 | |
+| B5 `open` | 679 | 700 to 1,500 | |
+| the put over the rows | 0 | 0 to 400 | the walk of the rows the client's put does not need |
+| what a new peer is told | 0 | 0 to 350 | |
+| the node rule, policy off | 0 | 0 | |
+| the host lock | 0 | 0 to 423 | until read |
+| B6 and B7, the scout | 4,333 | 3,600 to 5,400 | the window's SCE machine, one machine for both engines (about 600) |
+| other | 84 | 0 to 281 | |
+| **the step** | **8,514** | **7,600 to 14,654** | |
+
+0.89 to 1.72 times zenoh-pico, 1.31 at the middle. The low end is under 1.0. The middle is over it
+by two items: the acceptor's writers (zenoh-pico counts them in its client case, so this is a
+difference in where the bytes are counted) and the scout window's machine (an SCE rule). 1.0 at
+the middle takes either a counting decision (read the acceptor in both client cases, or out of
+both) or a policy over the scout machine's own bodies. Both are the owner's call, and this note
+does not take them.
+
+## 5. The steps, largest first
+
+Each step deletes the old bodies whole and adds only the body that replaces them. Each step is
+held to two figures: the client's image does not grow, and the peer's falls by at least the low
+end of the step's range. A step that misses its low end is read again before the next one starts.
+
+| step | lands | deletes, whole (old bodies, B) | expected, B | whose rows it is |
+|---|---|---|---:|---|
+| PF-1 | B2 `read_pass` | P2's bodies, 10,711 | -8,700 to -9,700 | the read lane's `l3-W1` (`pp-F5` folded into it): this is its target, not a second count |
+| PF-2 | B5 `open` | P5's bodies, 8,759 | -7,250 to -8,050 | the peer twin on `OnUse` storage (`docs/size/steps/heap-native.md` 10.2) first; then the second assemble |
+| PF-3 | B6 and B7, the scout | S1 and S2, 11,593 | -6,200 to -8,000 | `preset-scout` (the one pass of the sockets, O7c), `ws-text-scout` (WS-2a, WS-3), and this lane's door |
+| PF-4 | B1 `accept_one` | P1's bodies, 7,654 | -5,050 to -6,150 | this lane |
+| PF-5 | the put over the rows | P6's bodies, 3,944 | -3,550 to -3,950 | this lane, after `face-send-places` is read off in this case |
+| PF-6 | B4 `dial_pass` | P4's bodies, 2,571 | -1,550 to -2,150 | this lane (`peer-one-form` O2) |
+| PF-7 | the node rule under `link-admission` | P8's bodies, 1,231 | -1,231 | this lane |
+| PF-8 | B3 `lease_pass` | P3's bodies, 1,487 | -800 to -1,100 | this lane |
+| PF-9 | the lock, what a new peer is told, other | 1,054 | 0 to -1,054 | read first |
+
+Sum: -34,331 to -41,385 of the 49,004. That leaves 7,619 to 14,673, which is section 4's range
+within the rounding of the step ranges.
+
+Steps PF-1 and PF-3 are other lanes' rows. This note gives them their target in this case and
+names the bodies they delete. It does not count their bytes a second time.
