@@ -274,32 +274,97 @@ pub const MOST_SEATS: usize = 1 << 31;
 /// [`MOST_SEATS`] as the queue counts.
 const MOST_SEATS_HELD: u32 = 1 << 31;
 
-/// The seats of the changes held untold, the first held at the front, in the cells lent to the
-/// plane, or, once the owner's cells grew past them, in cells of the heap ([`Order::seats_of_heap`]).
-/// Counted in words of 32 bits beside the plane's flags, so the queue takes no word of padding.
-struct SeatQueue {
+/// The order's flags and its count of the histories being read, in one word: the flags in its top
+/// bits, the count below them. Beside the ring's three counts it fills the word the pointer's
+/// alignment leaves, so the order is its counts and no padding.
+#[derive(Clone, Copy)]
+struct Marks(u32);
+
+impl Marks {
+    /// A change may be held untold since the owner of the places last found none.
+    const OWED: u32 = 1 << 31;
+    /// A hand-out tells the watchers now: the one authority that takes the changes out
+    /// ([`FacePlane::hand_out`]).
+    const TELLING: u32 = 1 << 30;
+    /// The ring's cells are the heap's, which the order lets go of; lent ones are the owner's.
+    const OF_HEAP: u32 = 1 << 29;
+    /// The bits of the count of the histories being read ([`FacePlane::begin_history`]); a count
+    /// at its most stays there, as the count of a word did at the word's.
+    const HISTORIES: u32 = Self::OF_HEAP - 1;
+
+    fn has(self, mark: u32) -> bool {
+        self.0 & mark != 0
+    }
+
+    fn set(&mut self, mark: u32, on: bool) {
+        if on {
+            self.0 |= mark;
+        } else {
+            self.0 &= !mark;
+        }
+    }
+
+    fn histories(self) -> u32 {
+        self.0 & Self::HISTORIES
+    }
+
+    fn begin_history(&mut self) {
+        if self.histories() < Self::HISTORIES {
+            // Below the count's most, so it stays in the count's bits.
+            self.0 = self.0.wrapping_add(1);
+        }
+    }
+
+    fn end_history(&mut self) {
+        if self.histories() > 0 {
+            // Above zero in the count's bits, so the marks above them are not touched.
+            self.0 = self.0.wrapping_sub(1);
+        }
+    }
+}
+
+/// The hand-out of the session's faces' changes: the seats of the changes held untold in the
+/// order they were held, the first at the front, round a ring of cells lent to the plane or, once
+/// the owner's cells grew past them, of the heap; whether a change is owed and whether one is being
+/// told; and how many were taken out.
+struct Order {
     cells: NonNull<MaybeUninit<Seat>>,
     len: u32,
     front: u32,
     held: u32,
+    marks: Marks,
+    /// How many faces that came were refused while the places that would have taken them held
+    /// departures untold ([`FacePlane::refused_for_untold`]).
+    refused_held: u64,
+    /// How many changes were taken out to be told: the number the next one taken is told by.
+    taken: u64,
 }
 
-// SAFETY: the cells are the queue's alone, lent to it or taken of the heap by it, and are reached
+// SAFETY: the cells are the order's alone, lent to it or taken of the heap by it, and are reached
 // only through it, under the plane's lock.
-unsafe impl Send for SeatQueue {}
+unsafe impl Send for Order {}
 
-impl SeatQueue {
-    /// A queue in `cells`, of at most [`MOST_SEATS`] of them.
+impl Order {
+    /// An order owing nothing, its ring in `cells`, of at most [`MOST_SEATS`] of them.
     fn new(cells: SeatCells) -> Self {
         Self {
             cells: cells.at,
             len: u32::try_from(cells.len).map_or(MOST_SEATS_HELD, |len| len.min(MOST_SEATS_HELD)),
             front: 0,
             held: 0,
+            marks: Marks(0),
+            refused_held: 0,
+            taken: 0,
         }
     }
 
-    /// Hold `seat` last. The queue holds a seat for each change of each cell, two at most a cell
+    /// Hold a change of the cell `seat` names; the watchers are then owed it.
+    fn hold(&mut self, seat: Seat) {
+        self.push(seat);
+        self.marks.set(Marks::OWED, true);
+    }
+
+    /// Hold `seat` last. The ring holds a seat for each change of each cell, two at most a cell
     /// ([`SEATS_PER_CELL`]), so it is never full: no change is refused or dropped here.
     fn push(&mut self, seat: Seat) {
         debug_assert!(
@@ -349,11 +414,11 @@ impl SeatQueue {
         Some(seat)
     }
 
-    /// Room for `cells` more cells of the owner's: cells of the heap as many as the queue's and
-    /// theirs, the seats held moved there in their order, and the cells it held let go of where
-    /// they are the heap's (`of_heap`). `false`, the queue as it was, where the heap refuses them
-    /// or they would pass [`MOST_SEATS`].
-    fn grow(&mut self, cells: usize, of_heap: bool) -> bool {
+    /// Room for the changes of `cells` more cells of the owner's: cells of the heap as many as the
+    /// ring's and theirs, the seats held moved there in their order, and the cells it held let go
+    /// of where they are the heap's. `false`, the ring as it was, where the heap refuses them or
+    /// they would pass [`MOST_SEATS`].
+    fn room_for(&mut self, cells: usize) -> bool {
         let Some(len) = cells
             .checked_mul(SEATS_PER_CELL)
             .and_then(|seats| seats.checked_add(self.len as usize))
@@ -372,61 +437,23 @@ impl SeatQueue {
         }
         moved.resize(len as usize, MaybeUninit::uninit());
         let moved = NonNull::from(Box::leak(moved.into_boxed_slice()));
-        if of_heap {
-            // SAFETY: the cells held are the heap's, as the caller says, and are replaced here.
-            unsafe { self.let_go() };
-        }
+        self.let_go();
         self.cells = moved.cast();
         self.len = len;
         self.front = 0;
+        self.marks.set(Marks::OF_HEAP, true);
         true
     }
 
-    /// Let go of the cells the queue holds.
-    ///
-    /// # Safety
-    /// The cells are the heap's, made by [`Self::grow`], and are not reached again.
-    unsafe fn let_go(&mut self) {
-        let cells = core::ptr::slice_from_raw_parts_mut(self.cells.as_ptr(), self.len as usize);
-        // SAFETY: the caller's contract: the box `grow` leaked, of this length, let go of once.
-        drop(unsafe { Box::from_raw(cells) });
-    }
-}
-
-/// The hand-out of the session's faces' changes: whether a change may be held untold since the
-/// owner of the places last found none, the order they were held in, and how many were taken out.
-struct Order {
-    owed: bool,
-    /// The seats of the changes held untold, in the order they were held.
-    seats: SeatQueue,
-    /// Whether the seats' cells are the heap's, which the order lets go of; lent ones are the
-    /// owner's. Beside the other flags, not in the queue, so neither takes a word of padding.
-    seats_of_heap: bool,
-    /// Whether a hand-out tells the watchers now: the one authority that takes the changes out
-    /// ([`FacePlane::hand_out`]).
-    telling: bool,
-    /// How many faces that came were refused while the places that would have taken them held
-    /// departures untold ([`FacePlane::refused_for_untold`]).
-    refused_held: u64,
-    /// How many changes were taken out to be told: the number the next one taken is told by.
-    taken: u64,
-    /// How many histories are being read ([`FacePlane::begin_history`]): while any is, nothing is
-    /// taken out.
-    histories: u32,
-}
-
-impl Order {
-    /// Hold a change of the cell `seat` names; the watchers are then owed it.
-    fn hold(&mut self, seat: Seat) {
-        self.seats.push(seat);
-        self.owed = true;
-    }
-
-    /// Room in the queue for the changes of `cells` more cells ([`SeatQueue::grow`]).
-    fn room_for(&mut self, cells: usize) -> bool {
-        let grown = self.seats.grow(cells, self.seats_of_heap);
-        self.seats_of_heap |= grown;
-        grown
+    /// Let go of the ring's cells where they are the heap's; lent ones are the owner's.
+    fn let_go(&mut self) {
+        if self.marks.has(Marks::OF_HEAP) {
+            self.marks.set(Marks::OF_HEAP, false);
+            let cells = core::ptr::slice_from_raw_parts_mut(self.cells.as_ptr(), self.len as usize);
+            // SAFETY: cells of the heap are the box `room_for` leaked, of this length, and the mark
+            // is taken off as they are let go of, so they are let go of once.
+            drop(unsafe { Box::from_raw(cells) });
+        }
     }
 }
 
@@ -434,16 +461,13 @@ impl Order {
 // lock: one a fault left poisoned is let go of as any other.
 impl Drop for Order {
     fn drop(&mut self) {
-        if self.seats_of_heap {
-            // SAFETY: `grow` made the cells of the heap, and nothing reaches them after this.
-            unsafe { self.seats.let_go() };
-        }
+        self.let_go();
     }
 }
 
 impl Pending for Order {
     fn is_pending(&self) -> bool {
-        self.owed
+        self.marks.has(Marks::OWED)
     }
 }
 
@@ -512,15 +536,7 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
                 limits,
             );
             Queued::init_at(NonNull::new_unchecked(addr_of_mut!((*at).order)), |order| {
-                order.write(Order {
-                    owed: false,
-                    seats: SeatQueue::new(seats),
-                    seats_of_heap: false,
-                    telling: false,
-                    refused_held: 0,
-                    taken: 0,
-                    histories: 0,
-                })
+                order.write(Order::new(seats))
             });
         }
     }
@@ -626,7 +642,7 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
     /// change of the cell it names, which is that change, as a cell's changes are held in its
     /// order. Called under the owner's lock, by the `take` of [`Self::take_next`].
     pub fn next_seat(&self) -> Option<Seat> {
-        self.order.with(|order| order.seats.pop())
+        self.order.with(|order| order.pop())
     }
 
     /// Room in the queue for the changes of `cells` more cells of the owner's, which grew past
@@ -679,14 +695,14 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
                 told.at = order.taken;
                 order.taken = order.taken.wrapping_add(1);
             }
-            None => order.owed = false,
+            None => order.marks.set(Marks::OWED, false),
         });
         change
     }
 
     /// Whether a history is being read, which the hand-out waits for.
     fn paused(&self) -> bool {
-        self.order.with(|order| order.histories > 0)
+        self.order.with(|order| order.marks.histories() > 0)
     }
 
     /// Begin a history of the faces, under the owner's lock, in the span that registers the
@@ -697,7 +713,7 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
     /// and their changes are held in their places meanwhile.
     pub fn begin_history(&self) -> u64 {
         self.order.with(|order| {
-            order.histories = order.histories.saturating_add(1);
+            order.marks.begin_history();
             order.taken
         })
     }
@@ -705,8 +721,7 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
     /// End a history begun with [`Self::begin_history`]; the caller hands out what is owed after,
     /// as a step does.
     pub fn end_history(&self) {
-        self.order
-            .with(|order| order.histories = order.histories.saturating_sub(1));
+        self.order.with(|order| order.marks.end_history());
     }
 
     /// Hand out the changes the owner of the places takes out with `take` (through
@@ -772,9 +787,11 @@ struct Telling<'a, K: LockFamily, L: FaceListeners>(&'a FacePlane<K, L>);
 impl<'a, K: LockFamily, L: FaceListeners> Telling<'a, K, L> {
     /// The hand-out of `plane`, `None` while another caller holds it.
     fn claim(plane: &'a FacePlane<K, L>) -> Option<Self> {
-        let claimed = plane
-            .order
-            .with(|order| !core::mem::replace(&mut order.telling, true));
+        let claimed = plane.order.with(|order| {
+            let free = !order.marks.has(Marks::TELLING);
+            order.marks.set(Marks::TELLING, true);
+            free
+        });
         // Made only when claimed: a guard made and dropped for a refused claim would let go of the
         // hand-out its holder still tells under.
         if claimed {
@@ -787,7 +804,9 @@ impl<'a, K: LockFamily, L: FaceListeners> Telling<'a, K, L> {
 
 impl<K: LockFamily, L: FaceListeners> Drop for Telling<'_, K, L> {
     fn drop(&mut self) {
-        self.0.order.with(|order| order.telling = false);
+        self.0
+            .order
+            .with(|order| order.marks.set(Marks::TELLING, false));
     }
 }
 
@@ -1349,7 +1368,7 @@ mod tests {
         let mut cells = [MaybeUninit::<Seat>::uninit(); SEATS_PER_CELL];
         // SAFETY: the cells outlive the queue, which alone reaches them. The queue is driven
         // with no plane's lock held, so its fault unwinds through no lock.
-        let mut queue = SeatQueue::new(unsafe { SeatCells::lent(NonNull::from(&mut cells[..])) });
+        let mut queue = Order::new(unsafe { SeatCells::lent(NonNull::from(&mut cells[..])) });
         queue.push(seat(0));
         queue.push(seat(0));
         queue.push(seat(1));
@@ -1386,6 +1405,49 @@ mod tests {
             ]
         );
         drop(plane);
+    }
+
+    /// The order is its pointer, the ring's three counts, the word of its marks and its two counts
+    /// of 64 bits, and no word of padding: five words of 64 bits at most on a target of either
+    /// width. Turned red by a mark given a byte of its own beside the counts, or a ring kept in a
+    /// type of its own (each pads to a word more).
+    #[test]
+    fn an_order_takes_its_counts_and_no_padding() {
+        assert!(
+            core::mem::size_of::<Order>() <= 5 * core::mem::size_of::<u64>(),
+            "the order is {} bytes",
+            core::mem::size_of::<Order>()
+        );
+    }
+
+    /// The marks and the count of histories share a word apart: a mark set or taken off leaves
+    /// the count, and a count at its most or at zero stays there and leaves the marks. Turned red
+    /// by a count that carries into a mark or borrows from one.
+    #[test]
+    fn the_marks_and_the_count_of_histories_keep_apart() {
+        let mut marks = Marks(0);
+        marks.set(Marks::OWED, true);
+        marks.set(Marks::OF_HEAP, true);
+        marks.end_history();
+        assert_eq!(marks.histories(), 0, "a count at zero stays there");
+        assert!(marks.has(Marks::OWED) && marks.has(Marks::OF_HEAP));
+        assert!(!marks.has(Marks::TELLING));
+        marks.begin_history();
+        marks.begin_history();
+        marks.set(Marks::TELLING, true);
+        marks.set(Marks::OWED, false);
+        assert_eq!(marks.histories(), 2, "the marks leave the count");
+        assert!(!marks.has(Marks::OWED) && marks.has(Marks::TELLING));
+        let mut most = Marks(Marks::HISTORIES | Marks::TELLING);
+        most.begin_history();
+        assert_eq!(
+            most.histories(),
+            Marks::HISTORIES,
+            "a count at its most stays there"
+        );
+        assert!(most.has(Marks::TELLING) && !most.has(Marks::OF_HEAP));
+        most.end_history();
+        assert_eq!(most.histories(), Marks::HISTORIES - 1);
     }
 
     /// The changes a test's places hold, taken out as an engine's hand-out takes them: the plane
