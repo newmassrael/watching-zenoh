@@ -377,7 +377,6 @@ use wz_session_core::driver_loop::{EventSink, InPlaceRecord};
 use wz_session_core::extbound::multicast_region_and_bound_of;
 use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
-#[cfg(test)]
 use wz_session_core::keyexpr_canon::{into_canon_form, is_canon, KeyexprDialect};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
 use wz_session_core::linkstate_oam::{
@@ -388,6 +387,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::owned_send::OwnedSend;
 use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
+#[cfg(test)]
 use wz_session_core::push_routing_context::read_push_source;
 use wz_session_core::qos::Priority;
 use wz_session_core::query::QueryResponder;
