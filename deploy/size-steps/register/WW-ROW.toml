@@ -5,6 +5,8 @@ status = "not-started"
 families = ["peers", "read-turn", "links", "transport"]
 cases = ["pico-api-coop-nostd"]
 owner = "link-slots"
-estimate = [2150, 2950]
+estimate = [1900, 2800]
+# R2 read by line against api: only the loop's runtime handed to a step and its cap leave the
+# read, so -50 to -150 and not the note's -200 to -400; a row keeps 4 words fewer of RAM.
 deletes = ["LinkSession", "SessionPump", "LinkRx", "ReadColumn", "DirectPlaced", "OnUnit", "SessionDatagramLink::lend", "SessionDatagramLink::recv_with"]
 after = ["WW-L"]

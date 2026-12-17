@@ -123,12 +123,13 @@ the handle in the session's record.
 | step | what it changes | deletes | target api |
 |---|---|---|---:|
 | R1 | the pump keeps its link and its machine: the actions are the ones its machine's binding holds, the clock theirs, the runtime's next timer the context a step is handed | `LinkSession`'s `runtime`, `actions`, `clock` | -100 to -300 |
-| R2 | the read column holds the session and its transport as the row's record: `SessionPump` and the take and serve bodies of `LinkRx` become the record's | `SessionPump` in the direct engine, `LinkRx::stepped` | -200 to -400 |
+| R2 | the read column holds the session and its transport as the row's record (`LinkRecord`): the loop's runtime and its iteration cap stay with `SessionPump`, which only a driver that runs a loop holds | `SessionPump` in the direct engine, and in each row its runtime, its count of iterations and its cap (4 words of RAM) | -50 to -150 |
 | R3 | the face's link written in the row's place and not a cell of the session's table: the row is chosen before the link is opened | the link's cell, `CellOwner`/`CellRef` of a face's link, `RowCell` | -300 to -600 |
 | R4 | the send half a field of the record under the row's send lock, not parts lent through a place | `FaceSite`'s lend of the parts (with WW-R2's change of it) | -500 to -900 |
 | R5 | the session's record names the row by its place in the table it already walks | `DirectPlaced`'s handle | -100 to -300 |
 
-Sum -1,200 to -2,500 B api. Each step lands as it is built, its measured change in the register.
+Sum -1,050 to -2,250 B api. `LinkRx::stepped` outlives R2: it lends the face's Router to a step
+(`reassembly-router`), and where the Router is not lent (api) it is inlined and has no body. Each step lands as it is built, its measured change in the register.
 Every step keeps the tests that read a link's life, its receive and its close green. R1 changes
 `wz-runtime-coop` and the direct engine's making of a pump; it comes first because each later step
 writes the record R1 leaves.
