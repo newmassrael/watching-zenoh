@@ -15,13 +15,13 @@
 //! datagram the link reads; a record that does not open (a forged or a replayed one) is dropped by the session, as
 //! RFC 6347 section 4.1.2.7 has it, and the link reads on.
 
-use alloc::boxed::Box;
 use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use core::net::{IpAddr, SocketAddr};
+use core::ops::Deref;
 
 use wz_runtime_coop::tls_stream::ChannelError;
-use wz_runtime_coop::udp_link::{DatagramLink, DatagramSocket, Received};
+use wz_runtime_coop::udp_link::{DatagramLink, DatagramSocket, Received, SERVICE_WAIT_MS};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::link::{LinkKind, LostCause};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -89,44 +89,52 @@ impl Turns {
 }
 
 /// What the session's transport callbacks reach: the socket below, the peer, the one datagram
-/// the socket delivered that the session has not read, and the clock its timers read.
-struct Below<S: DatagramSocket, C> {
+/// the socket delivered that the session has not read, in `HELD` bytes of room, and the clock its
+/// timers read. A dial's holds none (`HELD` 0): its session reads the socket itself, each datagram
+/// straight into the session's own record buffer, as the library's own sockets are read.
+struct Below<S: DatagramSocket, C, const HELD: usize> {
     socket: S,
     /// Whose turn it is to reach the cells below and the sessions over them.
     turns: Turns,
     /// The peer of the call under way: a dial's one peer, or the peer a port's call is for.
     peer: Cell<SocketAddr>,
     clock: C,
-    inbound: RefCell<Inbound>,
+    inbound: RefCell<Inbound<HELD>>,
     /// The socket's failure the last call met, for the error the session reports as its
     /// transport's.
     failed: Cell<Option<S::Error>>,
 }
 
-impl<S: DatagramSocket, C> Below<S, C> {
-    /// What the sessions over `socket` reach, on the heap, its call first for `peer`.
-    fn boxed(socket: S, peer: SocketAddr, clock: C) -> Box<Self> {
-        Box::new(Self {
+impl<S: DatagramSocket, C, const HELD: usize> Below<S, C, HELD> {
+    /// What the sessions over `socket` reach, its call first for `peer`.
+    fn new(socket: S, peer: SocketAddr, clock: C) -> Self {
+        Self {
             socket,
             turns: Turns::new(),
             peer: Cell::new(peer),
             clock,
             inbound: RefCell::new(Inbound {
-                bytes: [0; DTLS_DATAGRAM_MAX],
+                bytes: [0; HELD],
                 len: 0,
             }),
             failed: Cell::new(None),
-        })
+        }
     }
 }
 
 /// A datagram's bytes and how many of them are held: 0 when none is.
-struct Inbound {
-    bytes: [u8; DTLS_DATAGRAM_MAX],
+struct Inbound<const N: usize> {
+    bytes: [u8; N],
     len: usize,
 }
 
-impl<S: DatagramSocket, C> Transport for Below<S, C> {
+/// What a dial's session reaches: no datagram of its own, as it reads its socket itself.
+type DialBelow<S, C> = Below<S, C, 0>;
+
+/// What a port's sessions reach: the datagram the port read before it knew whose it is.
+type PortBelow<S, C> = Below<S, C, DTLS_DATAGRAM_MAX>;
+
+impl<S: DatagramSocket, C, const HELD: usize> Transport for Below<S, C, HELD> {
     fn send(&self, buf: &[u8]) -> Io {
         match self.socket.send_to(self.peer.get(), buf) {
             Ok(()) => Io::Done(buf.len()),
@@ -141,6 +149,9 @@ impl<S: DatagramSocket, C> Transport for Below<S, C> {
     }
 
     fn recv(&self, buf: &mut [u8]) -> Io {
+        if HELD == 0 {
+            return self.read_socket(buf);
+        }
         let mut inbound = self.inbound.borrow_mut();
         let Some(held) = inbound.bytes.get(..inbound.len) else {
             return Io::Failed;
@@ -157,27 +168,31 @@ impl<S: DatagramSocket, C> Transport for Below<S, C> {
     }
 }
 
-impl<S: DatagramSocket, C: ClockSource> Datagrams for Below<S, C> {
+impl<S: DatagramSocket, C: ClockSource, const HELD: usize> Datagrams for Below<S, C, HELD> {
     fn now_ms(&self) -> u64 {
         self.clock.now_us() / 1000
     }
 }
 
-impl<S: DatagramSocket, C> Below<S, C> {
-    /// Take the socket's next datagram from the peer into the inbound one, when none is held:
-    /// whether one is held after. A datagram cut to the buffer, which no record of a peer of this
-    /// MTU is, or one from another address is dropped.
-    fn fetch(&self) -> Result<bool, S::Error> {
-        let mut inbound = self.inbound.borrow_mut();
-        while inbound.len == 0 {
-            let Some(got) = self.socket.try_recv(&mut inbound.bytes)? else {
-                return Ok(false);
-            };
-            if !got.cut && got.from == self.peer.get() {
-                inbound.len = got.len;
+impl<S: DatagramSocket, C, const HELD: usize> Below<S, C, HELD> {
+    /// Read the socket's next datagram from the peer into `buf`, the session's record buffer: a
+    /// datagram cut to it, which no record of a peer of this MTU is, or one from another address
+    /// is dropped, and `Io::WouldBlock` once the socket holds none. A socket's failure is kept for
+    /// the error the session reports as its transport's.
+    fn read_socket(&self, buf: &mut [u8]) -> Io {
+        loop {
+            match self.socket.try_recv(buf) {
+                Ok(None) => return Io::WouldBlock,
+                Ok(Some(got)) if !got.cut && got.from == self.peer.get() => {
+                    return Io::Done(got.len)
+                }
+                Ok(Some(_)) => {}
+                Err(error) => {
+                    self.failed.set(Some(error));
+                    return Io::Failed;
+                }
             }
         }
-        Ok(true)
     }
 
     /// Take the socket's next datagram, from any address, into the inbound one: the address, or
@@ -208,7 +223,7 @@ impl<S: DatagramSocket, C> Below<S, C> {
     /// Hold `datagram` as the inbound one, in place of any held.
     fn hold(&self, datagram: &[u8]) {
         let mut inbound = self.inbound.borrow_mut();
-        let len = datagram.len().min(DTLS_DATAGRAM_MAX);
+        let len = datagram.len().min(HELD);
         if let (Some(to), Some(from)) = (inbound.bytes.get_mut(..len), datagram.get(..len)) {
             to.copy_from_slice(from);
         }
@@ -239,12 +254,15 @@ const SEALED: DatagramLink = DatagramLink {
 /// A datagram socket whose datagrams leave and arrive as DTLS 1.2 records of one session with one
 /// peer, sealed with a pre-shared key ([`Session::dial_dtls_psk`]).
 pub struct DtlsSocket<S: DatagramSocket, C: ClockSource> {
-    // On the heap, as a port's are: a socket is moved into the place every link of a stack is
-    // held in, and the datagram it holds would make that place a record long.
-    below: Box<Below<S, C>>,
-    session: RefCell<Session<'static, Below<S, C>>>,
+    // Held by value in the place every link of a stack is held in, which a datagram of its own
+    // would make a record long: its session reads the socket itself (`DialBelow`).
+    below: DialBelow<S, C>,
+    session: RefCell<Session<'static, DialBelow<S, C>>>,
     /// When the handshake is given up, on the session's clock in milliseconds.
     deadline_ms: u64,
+    /// How long a waiting read waits for the socket, in milliseconds: [`SERVICE_WAIT_MS`], or
+    /// what the link bounded the socket's reads by (`DatagramSocket::set_receive_timeout`).
+    wait_ms: Cell<c_int>,
 }
 
 impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
@@ -259,12 +277,13 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
         within_ms: u64,
     ) -> Result<Self, LinkOpenError> {
         let session = Session::dial_dtls_psk(psk).map_err(TlsError::link_open)?;
-        let below = Below::boxed(socket, peer, clock);
+        let below = Below::new(socket, peer, clock);
         let deadline_ms = below.now_ms().saturating_add(within_ms);
         let dial = Self {
             below,
             session: RefCell::new(session),
             deadline_ms,
+            wait_ms: Cell::new(SERVICE_WAIT_MS),
         };
         dial.turn()?;
         Ok(dial)
@@ -284,20 +303,15 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
         Ok(false)
     }
 
-    /// One turn of the handshake: the session takes each datagram of the peer the socket holds,
+    /// One turn of the handshake: the session reads each datagram of the peer the socket holds,
     /// and sends what it answers or what its timer says to send again. `Ok(true)` once done.
     fn turn(&self) -> Result<bool, LinkOpenError> {
         let _turn = self.below.turns.take();
-        loop {
-            let turn = self.session.borrow_mut().handshake(&self.below);
-            match turn {
-                Ok(Step::Done(())) => return Ok(true),
-                Ok(Step::Wait(_)) => {}
-                Err(error) => return Err(error.link_open()),
-            }
-            if !self.below.fetch().map_err(|_| LinkOpenError::Refused)? {
-                return Ok(false);
-            }
+        let turn = self.session.borrow_mut().handshake(&self.below);
+        match turn {
+            Ok(Step::Done(())) => Ok(true),
+            Ok(Step::Wait(_)) => Ok(false),
+            Err(error) => Err(error.link_open()),
         }
     }
 
@@ -313,8 +327,8 @@ impl<S: DatagramSocket, C: ClockSource> DtlsSocket<S, C> {
         &self.below.socket
     }
 
-    /// Open the next record the session holds or the inbound datagram carries into `buf`:
-    /// `None` when the session wants another datagram. Called on a turn.
+    /// Open the next record the session holds or the socket's next datagrams carry into `buf`:
+    /// `None` once the socket holds none. Called on a turn.
     fn open(&self, buf: &mut [u8]) -> Result<Option<Received>, DtlsError<S::Error>> {
         let mut session = self.session.borrow_mut();
         match session.read(&self.below, buf) {
@@ -429,8 +443,13 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         self.below.socket.hold_for(timeout_us)
     }
 
+    // The bound a waiting read waits by, which the sealed socket's own wait reads.
     fn set_receive_timeout(&self, ms: c_int) -> bool {
-        self.below.socket.set_receive_timeout(ms)
+        let took = self.below.socket.set_receive_timeout(ms);
+        if took {
+            self.wait_ms.set(ms);
+        }
+        took
     }
 
     fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
@@ -451,56 +470,27 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         }
     }
 
+    // The wait holds no turn: a sender goes on while the read waits for the network, bounded as
+    // the socket's own waiting read is.
     fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
         if let Some(got) = self.try_recv(buf)? {
             return Ok(Some(got));
         }
-        // The wait holds no turn: a sender goes on while the read waits for the network.
-        let mut datagram = [0u8; DTLS_DATAGRAM_MAX];
-        let got = self
-            .below
-            .socket
-            .recv_waiting(&mut datagram)
-            .map_err(DtlsError::Socket)?;
-        let held = match got {
-            Some(got) if !got.cut && got.from == self.below.peer.get() => datagram.get(..got.len),
-            _ => None,
-        };
-        let Some(held) = held else {
-            return Ok(None);
-        };
-        let _turn = self.below.turns.take();
-        self.below.hold(held);
-        self.open(buf)
+        self.below.socket.wait_readable(self.wait_ms.get());
+        self.try_recv(buf)
     }
 
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
         let _turn = self.below.turns.take();
-        loop {
-            if let Some(got) = self.open(buf)? {
-                return Ok(Some(got));
-            }
-            if !self.below.fetch().map_err(DtlsError::Socket)? {
-                return Ok(None);
-            }
-        }
+        self.open(buf)
     }
 
     fn holds_datagram(&self) -> bool {
         let held = {
             let _turn = self.below.turns.take();
-            self.below.holds() || self.session.borrow().pending()
+            self.session.borrow().pending()
         };
         held || self.below.socket.holds_datagram()
-    }
-
-    // A handshake under way sends its lost flight again once its timer falls due, and a dial's
-    // is given up at the time it was given, neither of which a datagram wakes the owner for. The
-    // library cancels its timer once the handshake is done, and the socket names none after.
-    fn step_due_ms(&self) -> Option<u64> {
-        let _turn = self.below.turns.take();
-        let timer = self.session.borrow_mut().timer_ms(&self.below)?;
-        Some(timer.min(self.deadline_ms.saturating_sub(self.below.now_ms())))
     }
 
     const RESOLVES: bool = S::RESOLVES;
@@ -512,11 +502,23 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         S::resolve(name, found)
     }
 
+    // The engine's seams of a stack that keeps timers of its own are the heap profile's, as the
+    // link this socket is under is.
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = S::Waits;
 
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             self.below.socket.input_wait()
+        }
+
+        // A handshake under way sends its lost flight again once its timer falls due, and a
+        // dial's is given up at the time it was given, neither of which a datagram wakes the
+        // owner for. The library cancels its timer once the handshake is done, and the socket
+        // names none after.
+        fn step_due_ms(&self) -> Option<u64> {
+            let _turn = self.below.turns.take();
+            let timer = self.session.borrow_mut().timer_ms(&self.below)?;
+            Some(timer.min(self.deadline_ms.saturating_sub(self.below.now_ms())))
         }
     }
 }
@@ -530,8 +532,7 @@ impl<S: DatagramSocket, C: ClockSource> Drop for DtlsSocket<S, C> {
     }
 }
 
-// SAFETY: every reach of the session's cells and of the datagram the socket holds is made on a
-// turn, which one thread holds at a time with `host-lock` (`Turns`); the socket below and the clock
+// SAFETY: every reach of the session's cells is made on a turn, which one thread holds at a time with `host-lock` (`Turns`); the socket below and the clock
 // are reached from any thread as `S` and `C` are, each `Sync`, a socket's failure crosses as its
 // error does, and a session is `Send` in this build.
 #[cfg(feature = "host-lock")]
@@ -547,7 +548,7 @@ where
 /// the port last heard from the peer.
 struct Peer<S: DatagramSocket, C> {
     at: SocketAddr,
-    session: Session<'static, Below<S, C>>,
+    session: Session<'static, PortBelow<S, C>>,
     open: bool,
     heard_ms: u64,
 }
@@ -568,43 +569,87 @@ type Peers<S, C, const PEERS: usize> = RefCell<[Option<Peer<S, C>>; PEERS]>;
 /// place once its handshake begins: a peer that restarted on its address is not shut out. A
 /// session the peer ended, or one an alert ended, is let go of, and with every peer held the
 /// session heard from longest ago gives way to a new one.
-pub struct DtlsPort<S: DatagramSocket, C: ClockSource, const PEERS: usize> {
-    // The three on the heap: a port is held in the place every link of a stack is, which they
-    // would make a table of sessions long.
-    below: Box<Below<S, C>>,
-    psk: Box<Psk>,
-    cookies: &'static Cookies,
-    peers: Box<Peers<S, C, PEERS>>,
+///
+/// What it serves its peers with is the memory `M` points to ([`PortMemory`]), which whoever
+/// opens the port lends it, so the port is a pointer and a key in the place every link of a stack
+/// is held in, which a table of sessions would make that long. The key its cookies are made with
+/// is the port's own, made with it and destroyed when it goes.
+pub struct DtlsPort<S: DatagramSocket, C: ClockSource, const PEERS: usize, M> {
+    // The peers' sessions go before the key their cookies are made with.
+    memory: M,
+    cookies: Cookies,
+    _memory: core::marker::PhantomData<fn() -> PortMemory<S, C, PEERS>>,
 }
 
-impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS> {
-    /// The port over `socket`, bound already, whose sessions prove `psk` and check the cookies
-    /// `cookies` makes.
-    pub fn new(socket: S, psk: Psk, cookies: &'static Cookies, clock: C) -> Self {
+/// What a [`DtlsPort`] serves its peers with: the socket below and the one datagram it reads
+/// before it knows whose session it is for, the key its sessions prove, and the places of at most
+/// `PEERS` peers' sessions. Made by whoever opens the port: a place an image keeps, lent as a
+/// `&'static`, or a box of a host's heap.
+pub struct PortMemory<S: DatagramSocket, C, const PEERS: usize> {
+    below: PortBelow<S, C>,
+    psk: Psk,
+    peers: Peers<S, C, PEERS>,
+}
+
+impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> PortMemory<S, C, PEERS> {
+    /// The memory of a port over `socket`, bound already, whose sessions prove `psk` and time
+    /// their handshakes on `clock`.
+    pub fn new(socket: S, psk: Psk, clock: C) -> Self {
         let any = SocketAddr::new(IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED), 0);
         Self {
-            below: Below::boxed(socket, any, clock),
-            psk: Box::new(psk),
-            cookies,
-            peers: Box::new(RefCell::new(core::array::from_fn(|_| None))),
+            below: Below::new(socket, any, clock),
+            psk,
+            peers: RefCell::new(core::array::from_fn(|_| None)),
         }
+    }
+}
+
+// SAFETY: the memory's cells are reached by the port it is lent to alone, each on a turn
+// (`Turns`), which one thread holds at a time with `host-lock`; it has no reach of them of its
+// own. The socket below and the clock are reached from any thread as `S` and `C` are, each
+// `Sync`, a socket's failure crosses as its error does, and a session is `Send` in this build.
+#[cfg(feature = "host-lock")]
+unsafe impl<S, C, const PEERS: usize> Sync for PortMemory<S, C, PEERS>
+where
+    S: DatagramSocket + Send + Sync,
+    S::Error: Send,
+    C: ClockSource + Send + Sync,
+{
+}
+
+impl<S, C, const PEERS: usize, M> DtlsPort<S, C, PEERS, M>
+where
+    S: DatagramSocket,
+    C: ClockSource,
+    M: Deref<Target = PortMemory<S, C, PEERS>>,
+{
+    /// The port over `memory`, whose sessions check the cookies of a key the port makes:
+    /// [`TlsError::State`] before the library is started, and the key store's refusal when it has
+    /// no room for the key.
+    pub fn new(memory: M) -> Result<Self, TlsError> {
+        Ok(Self {
+            memory,
+            cookies: Cookies::new()?,
+            _memory: core::marker::PhantomData,
+        })
     }
 
     /// How many peers' sessions the port holds, their handshakes done or under way.
     pub fn sessions(&self) -> usize {
-        let _turn = self.below.turns.take();
-        self.peers.borrow().iter().flatten().count()
+        let _turn = self.memory.below.turns.take();
+        self.memory.peers.borrow().iter().flatten().count()
     }
 
     /// The socket below.
     pub fn below(&self) -> &S {
-        &self.below.socket
+        &self.memory.below.socket
     }
 
     /// The failure of a call into a session: the socket's, when the session's transport failed.
     fn failure(&self, error: TlsError) -> DtlsError<S::Error> {
         match error {
             TlsError::Transport => self
+                .memory
                 .below
                 .failed
                 .take()
@@ -616,7 +661,7 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS
     /// Open the next record a session holds already, of a datagram that carried several, into
     /// `buf`. Called on a turn, as every helper here that reaches a session is.
     fn open_held(&self, buf: &mut [u8]) -> Result<Option<Received>, DtlsError<S::Error>> {
-        let mut peers = self.peers.borrow_mut();
+        let mut peers = self.memory.peers.borrow_mut();
         for place in peers.iter_mut() {
             let Some(peer) = place
                 .as_mut()
@@ -624,7 +669,7 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS
             else {
                 continue;
             };
-            self.below.peer.set(peer.at);
+            self.memory.below.peer.set(peer.at);
             match self.read(peer, buf) {
                 Ok(Some(got)) => return Ok(Some(got)),
                 Ok(None) => {}
@@ -636,13 +681,16 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS
 
     /// Read a record of `peer`'s session into `buf`: `Err(Ended)` once the session ended.
     fn read(&self, peer: &mut Peer<S, C>, buf: &mut [u8]) -> Result<Option<Received>, Ended> {
-        match peer.session.read(&self.below, buf) {
+        match peer.session.read(&self.memory.below, buf) {
             Ok(Step::Done(0)) => Err(Ended),
             Ok(Step::Done(n)) => {
                 if n == buf.len() && peer.session.pending() {
                     let mut rest = [0u8; 64];
                     while peer.session.pending() {
-                        if !matches!(peer.session.read(&self.below, &mut rest), Ok(Step::Done(_))) {
+                        if !matches!(
+                            peer.session.read(&self.memory.below, &mut rest),
+                            Ok(Step::Done(_))
+                        ) {
                             break;
                         }
                     }
@@ -659,10 +707,10 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS
     /// data opened into `buf`, or `None` for a record of a handshake, one dropped, or one that
     /// ended a session.
     fn take(&self, from: SocketAddr, buf: &mut [u8]) -> Option<Received> {
-        self.below.peer.set(from);
-        let now = self.below.now_ms();
-        let hello = self.below.holds_client_hello();
-        let mut peers = self.peers.borrow_mut();
+        self.memory.below.peer.set(from);
+        let now = self.memory.below.now_ms();
+        let hello = self.memory.below.holds_client_hello();
+        let mut peers = self.memory.peers.borrow_mut();
         let held = peers
             .iter()
             .position(|peer| peer.as_ref().is_some_and(|peer| peer.at == from));
@@ -672,7 +720,7 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS
             if !(peer.open && hello) {
                 peer.heard_ms = now;
                 if !peer.open {
-                    match peer.session.handshake(&self.below) {
+                    match peer.session.handshake(&self.memory.below) {
                         Ok(Step::Done(())) => peer.open = true,
                         Ok(Step::Wait(_)) => {}
                         Err(_) => *place = None,
@@ -693,8 +741,8 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS
         }
         let (bytes, len) = transport_id(from);
         let mut session =
-            Session::accept_dtls_psk(&self.psk, self.cookies, bytes.get(..len)?).ok()?;
-        let open = match session.handshake(&*self.below) {
+            Session::accept_dtls_psk(&self.memory.psk, &self.cookies, bytes.get(..len)?).ok()?;
+        let open = match session.handshake(&self.memory.below) {
             Ok(Step::Done(())) => true,
             Ok(Step::Wait(_)) => false,
             Err(_) => return None,
@@ -723,22 +771,27 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS
     }
 }
 
-impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS> {
+impl<S, C, const PEERS: usize, M> DtlsPort<S, C, PEERS, M>
+where
+    S: DatagramSocket,
+    C: ClockSource,
+    M: Deref<Target = PortMemory<S, C, PEERS>>,
+{
     /// Step the handshake of every peer whose retransmission timer fell due, with no datagram of
     /// its own: the session sends its flight again or, once the library's last delay has passed
     /// too, fails the handshake (`vendor/mbedtls/library/ssl_msg.c` @ `"handshake timeout"`), and
     /// the peer's place is freed. Called on a turn, before a read, with no datagram held.
     fn step_due(&self) {
-        let mut peers = self.peers.borrow_mut();
+        let mut peers = self.memory.peers.borrow_mut();
         for place in peers.iter_mut() {
             let Some(peer) = place.as_mut().filter(|peer| !peer.open) else {
                 continue;
             };
-            if peer.session.timer_ms(&self.below) != Some(0) {
+            if peer.session.timer_ms(&self.memory.below) != Some(0) {
                 continue;
             }
-            self.below.peer.set(peer.at);
-            match peer.session.handshake(&self.below) {
+            self.memory.below.peer.set(peer.at);
+            match peer.session.handshake(&self.memory.below) {
                 Ok(Step::Done(())) => peer.open = true,
                 Ok(Step::Wait(_)) => {}
                 Err(_) => *place = None,
@@ -750,19 +803,11 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DtlsPort<S, C, PEERS
 /// A peer's session ended: the peer closed it, or an alert did.
 struct Ended;
 
-// SAFETY: as a sealed socket's: every session of the port's peers and the datagram it holds are
-// reached on a turn, and its key and cookies are read only inside calls the library's lock holds.
-#[cfg(feature = "host-lock")]
-unsafe impl<S, C, const PEERS: usize> Sync for DtlsPort<S, C, PEERS>
+impl<S, C, const PEERS: usize, M> DatagramSocket for DtlsPort<S, C, PEERS, M>
 where
-    S: DatagramSocket + Send + Sync,
-    S::Error: Send,
-    C: ClockSource + Send + Sync,
-{
-}
-
-impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
-    for DtlsPort<S, C, PEERS>
+    S: DatagramSocket,
+    C: ClockSource,
+    M: Deref<Target = PortMemory<S, C, PEERS>>,
 {
     type Error = DtlsError<S::Error>;
 
@@ -781,29 +826,29 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
     }
 
     fn local(&self) -> SocketAddr {
-        self.below.socket.local()
+        self.memory.below.socket.local()
     }
 
     fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
-        self.below.socket.local_toward(peer)
+        self.memory.below.socket.local_toward(peer)
     }
 
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
-        self.below.socket.interfaces_of(address, each)
+        self.memory.below.socket.interfaces_of(address, each)
     }
 
     // A datagram to a peer the port holds no session with, or one whose handshake is under way,
     // has no session to seal it.
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Self::Error> {
-        let _turn = self.below.turns.take();
-        let mut peers = self.peers.borrow_mut();
+        let _turn = self.memory.below.turns.take();
+        let mut peers = self.memory.peers.borrow_mut();
         let peer = peers
             .iter_mut()
             .flatten()
             .find(|peer| peer.open && peer.at == to)
             .ok_or(DtlsError::Unbound)?;
-        self.below.peer.set(to);
-        match peer.session.write(&self.below, bytes) {
+        self.memory.below.peer.set(to);
+        match peer.session.write(&self.memory.below, bytes) {
             Ok(Step::Done(_)) => Ok(()),
             Ok(Step::Wait(_)) => Err(DtlsError::Channel(TlsError::State)),
             Err(error) => Err(self.failure(error)),
@@ -812,12 +857,12 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
 
     fn wait_readable(&self, timeout_ms: c_int) {
         if !self.holds_datagram() {
-            self.below.socket.wait_readable(timeout_ms);
+            self.memory.below.socket.wait_readable(timeout_ms);
         }
     }
 
     fn times_out(&self) -> bool {
-        self.below.socket.times_out()
+        self.memory.below.socket.times_out()
     }
 
     // A hold takes nothing off the socket below, so a sealed socket holds as that one does.
@@ -826,11 +871,11 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
 
     #[cfg(feature = "fragment-pacing")]
     fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
-        self.below.socket.hold_for(timeout_us)
+        self.memory.below.socket.hold_for(timeout_us)
     }
 
     fn set_receive_timeout(&self, ms: c_int) -> bool {
-        self.below.socket.set_receive_timeout(ms)
+        self.memory.below.socket.set_receive_timeout(ms)
     }
 
     fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
@@ -848,6 +893,7 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
         // The wait holds no turn: a reply goes on while the read waits for the network.
         let mut datagram = [0u8; DTLS_DATAGRAM_MAX];
         let got = self
+            .memory
             .below
             .socket
             .recv_waiting(&mut datagram)
@@ -858,22 +904,22 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
         else {
             return Ok(None);
         };
-        let _turn = self.below.turns.take();
-        self.below.hold(held);
+        let _turn = self.memory.below.turns.take();
+        self.memory.below.hold(held);
         let got = self.take(from, buf);
-        self.below.drop_inbound();
+        self.memory.below.drop_inbound();
         Ok(got)
     }
 
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
-        let _turn = self.below.turns.take();
+        let _turn = self.memory.below.turns.take();
         self.step_due();
         if let Some(got) = self.open_held(buf)? {
             return Ok(Some(got));
         }
-        while let Some(from) = self.below.fetch_any().map_err(DtlsError::Socket)? {
+        while let Some(from) = self.memory.below.fetch_any().map_err(DtlsError::Socket)? {
             let got = self.take(from, buf);
-            self.below.drop_inbound();
+            self.memory.below.drop_inbound();
             if got.is_some() {
                 return Ok(got);
             }
@@ -881,50 +927,19 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
         Ok(None)
     }
 
-    // A handshake under way sends its lost flight again once its timer falls due, which no
-    // datagram on the socket wakes the owner for: the earliest of those timers, which the read that
-    // follows runs (`Self::step_due`).
-    fn step_due_ms(&self) -> Option<u64> {
-        let _turn = self.below.turns.take();
-        self.peers
-            .borrow_mut()
-            .iter_mut()
-            .flatten()
-            .filter(|peer| !peer.open)
-            .filter_map(|peer| peer.session.timer_ms(&self.below))
-            .min()
-    }
-
-    // The link over `peer` closed: its session's end is told to the peer (close_notify, which a
-    // session whose handshake is under way has none to send) and its place is freed for another.
-    fn forget_peer(&self, peer: SocketAddr) {
-        let _turn = self.below.turns.take();
-        let mut peers = self.peers.borrow_mut();
-        let Some(place) = peers
-            .iter_mut()
-            .find(|place| place.as_ref().is_some_and(|held| held.at == peer))
-        else {
-            return;
-        };
-        if let Some(held) = place.as_mut() {
-            self.below.peer.set(peer);
-            held.session.close_notify(&self.below);
-        }
-        *place = None;
-    }
-
     fn holds_datagram(&self) -> bool {
         let held = {
-            let _turn = self.below.turns.take();
-            self.below.holds()
+            let _turn = self.memory.below.turns.take();
+            self.memory.below.holds()
                 || self
+                    .memory
                     .peers
                     .borrow()
                     .iter()
                     .flatten()
                     .any(|peer| peer.open && peer.session.pending())
         };
-        held || self.below.socket.holds_datagram()
+        held || self.memory.below.socket.holds_datagram()
     }
 
     const RESOLVES: bool = S::RESOLVES;
@@ -940,7 +955,40 @@ impl<S: DatagramSocket, C: ClockSource, const PEERS: usize> DatagramSocket
         type Waits = S::Waits;
 
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            self.below.socket.input_wait()
+            self.memory.below.socket.input_wait()
+        }
+
+        // A handshake under way sends its lost flight again once its timer falls due, which no
+        // datagram on the socket wakes the owner for: the earliest of those timers, which the read
+        // that follows runs (`Self::step_due`).
+        fn step_due_ms(&self) -> Option<u64> {
+            let _turn = self.memory.below.turns.take();
+            self.memory.peers
+                .borrow_mut()
+                .iter_mut()
+                .flatten()
+                .filter(|peer| !peer.open)
+                .filter_map(|peer| peer.session.timer_ms(&self.memory.below))
+                .min()
+        }
+
+        // The link over `peer` closed: its session's end is told to the peer (close_notify, which
+        // a session whose handshake is under way has none to send) and its place is freed for
+        // another.
+        fn forget_peer(&self, peer: SocketAddr) {
+            let _turn = self.memory.below.turns.take();
+            let mut peers = self.memory.peers.borrow_mut();
+            let Some(place) = peers
+                .iter_mut()
+                .find(|place| place.as_ref().is_some_and(|held| held.at == peer))
+            else {
+                return;
+            };
+            if let Some(held) = place.as_mut() {
+                self.memory.below.peer.set(peer);
+                held.session.close_notify(&self.memory.below);
+            }
+            *place = None;
         }
     }
 }
@@ -1012,6 +1060,11 @@ mod tests {
         }
         fn times_out(&self) -> bool {
             false
+        }
+        // Every bound is taken, and a wait reads it from its caller.
+        const CAN_SET_RECEIVE_TIMEOUT: bool = true;
+        fn set_receive_timeout(&self, _ms: c_int) -> bool {
+            true
         }
         #[cfg(feature = "fragment-pacing")]
         const HOLDS: bool = true;
@@ -1278,7 +1331,7 @@ mod tests {
         assert_eq!(dial.connected(), Err(LinkOpenError::Refused));
     }
 
-    type Port = DtlsPort<Mem, Ticks, 2>;
+    type Port = DtlsPort<Mem, Ticks, 2, Box<PortMemory<Mem, Ticks, 2>>>;
 
     fn crosses<T: Send + Sync>() {}
 
@@ -1292,21 +1345,51 @@ mod tests {
         crosses::<Port>();
     }
 
-    /// A sealed socket and a port of many peers are a few words each, whatever datagram and
-    /// sessions they hold: each is moved into the place every link of a stack is held in, which
-    /// is as long as the longest socket. Turned red by a socket that holds its datagram in itself
-    /// (`DtlsSocket::below` not boxed), or a port its peers' table or its key.
+    /// A sealed socket is its socket, its clock and a few words, holding no datagram, and a port
+    /// of many peers is two words, whatever sessions it serves: each is moved into the place every
+    /// link of a stack is held in, which is as long as the longest socket. Turned red by a dial
+    /// that holds a datagram of its own (`DialBelow`), or a port that holds its peers' table or
+    /// its key in itself and not in the memory it is lent (`PortMemory`).
     #[test]
     fn a_sealed_socket_and_a_port_are_a_few_words() {
-        let words = 6 * core::mem::size_of::<usize>();
-        assert!(core::mem::size_of::<Sealed>() <= words);
-        assert!(core::mem::size_of::<DtlsPort<Mem, Ticks, 32>>() <= words);
+        let word = core::mem::size_of::<usize>();
+        let below = core::mem::size_of::<Mem>() + core::mem::size_of::<Ticks>();
+        assert!(core::mem::size_of::<Sealed>() <= below + 16 * word);
+        type Many = DtlsPort<Mem, Ticks, 32, Box<PortMemory<Mem, Ticks, 32>>>;
+        assert!(core::mem::size_of::<Many>() <= 2 * word);
+        type Kept = DtlsPort<Mem, Ticks, 32, &'static PortMemory<Mem, Ticks, 32>>;
+        assert!(core::mem::size_of::<Kept>() <= 2 * word);
+    }
+
+    /// A dial's waiting read waits on its socket for the bound the link gave it, then reads the
+    /// datagram that came, as its own read does; the CONTROL is the bound it waits before the
+    /// link gives one. Turned red by a waiting read that waits by another bound than the one it
+    /// was given (`DtlsSocket::recv_waiting`, `wait_ms`).
+    #[test]
+    fn a_dials_waiting_read_waits_the_bound_it_was_given() {
+        let _library = library();
+        let (sealed, port, _to_client, _to_server) = meet();
+        let mut buf = [0u8; 2048];
+        let clock = sealed.below().time.clone();
+        let before = clock.now_us();
+        assert_eq!(sealed.recv_waiting(&mut buf), Ok(None));
+        assert_eq!(clock.now_us() - before, 1_000, "CONTROL: the service wait");
+        assert!(sealed.set_receive_timeout(250));
+        let before = clock.now_us();
+        assert_eq!(sealed.recv_waiting(&mut buf), Ok(None));
+        assert_eq!(clock.now_us() - before, 250_000, "the bound it was given");
+        port.send_to(CLIENT, b"after the wait").unwrap();
+        let got = sealed
+            .recv_waiting(&mut buf)
+            .unwrap()
+            .expect("the datagram");
+        assert_eq!(&buf[..got.len], b"after the wait");
     }
 
     /// A port over the server's socket, of the test's key.
     fn port(server: Mem, wall: Ticks) -> Port {
-        let cookies: &'static Cookies = Box::leak(Box::new(Cookies::new().unwrap()));
-        DtlsPort::new(server, Psk::new(&KEY, b"wz-node").unwrap(), cookies, wall)
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        DtlsPort::new(Box::new(PortMemory::new(server, psk, wall))).expect("the port's key")
     }
 
     /// A dial begun without waiting, stepped against the port in turn until its handshake is done.

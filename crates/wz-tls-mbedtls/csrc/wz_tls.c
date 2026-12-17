@@ -560,8 +560,10 @@ struct wz_tls_session {
 	unsigned char peer[WZ_TLS_DTLS_PEER_MAX];
 	size_t peer_len;
 	unsigned cookie_requests;
-	/* The key a server's cookies are made and checked with (`cookie_write`, `cookie_check`). */
-	const struct wz_tls_cookies *cookies;
+	/* The id of the key a server's cookies are made and checked with (`cookie_write`,
+	 * `cookie_check`), copied at the open: a session holds no pointer to the cookies, and one that
+	 * outlives them fails a cookie's MAC, which the key store refuses for a destroyed key. */
+	mbedtls_svc_key_id_t cookie_key;
 #endif
 };
 
@@ -938,7 +940,8 @@ static int cookie_write(void *ctx, unsigned char **p, unsigned char *end,
 	size_t mac_len = 0;
 	psa_status_t st;
 
-	if (s->cookies == NULL || cli_id == NULL || cli_id_len > WZ_TLS_DTLS_PEER_MAX) {
+	if (mbedtls_svc_key_id_is_null(s->cookie_key) || cli_id == NULL ||
+	    cli_id_len > WZ_TLS_DTLS_PEER_MAX) {
 		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
 	}
 	if (end < *p || (size_t)(end - *p) < COOKIE_LEN) {
@@ -946,7 +949,7 @@ static int cookie_write(void *ctx, unsigned char **p, unsigned char *end,
 	}
 	stamp_put(*p, cookie_now_s(s));
 	len = cookie_input(in, *p, cli_id, cli_id_len);
-	st = psa_mac_compute(s->cookies->key, COOKIE_ALG, in, len, *p + 4, COOKIE_MAC_LEN, &mac_len);
+	st = psa_mac_compute(s->cookie_key, COOKIE_ALG, in, len, *p + 4, COOKIE_MAC_LEN, &mac_len);
 	if (st != PSA_SUCCESS || mac_len != COOKIE_MAC_LEN) {
 		return st != PSA_SUCCESS ? (int)st : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 	}
@@ -964,14 +967,15 @@ static int cookie_check(void *ctx, const unsigned char *cookie, size_t clen,
 	unsigned char in[4 + WZ_TLS_DTLS_PEER_MAX];
 	size_t len;
 
-	if (s->cookies == NULL || cli_id == NULL || cli_id_len > WZ_TLS_DTLS_PEER_MAX) {
+	if (mbedtls_svc_key_id_is_null(s->cookie_key) || cli_id == NULL ||
+	    cli_id_len > WZ_TLS_DTLS_PEER_MAX) {
 		return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
 	}
 	if (cookie == NULL || clen != COOKIE_LEN) {
 		return -1;
 	}
 	len = cookie_input(in, cookie, cli_id, cli_id_len);
-	if (psa_mac_verify(s->cookies->key, COOKIE_ALG, in, len, cookie + 4, COOKIE_MAC_LEN) !=
+	if (psa_mac_verify(s->cookie_key, COOKIE_ALG, in, len, cookie + 4, COOKIE_MAC_LEN) !=
 	    PSA_SUCCESS) {
 		return -1;
 	}
@@ -988,7 +992,7 @@ static int dtls_ready(struct wz_tls_session *s, int endpoint, const void *arg)
 	const struct wz_tls_dtls_server *server = arg;
 
 	if (endpoint == MBEDTLS_SSL_IS_SERVER) {
-		s->cookies = server->cookies;
+		s->cookie_key = server->cookies->key;
 		mbedtls_ssl_conf_dtls_cookies(&s->conf, cookie_write, cookie_check, s);
 	}
 	return 0;
