@@ -5012,7 +5012,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         drop_receive(read);
         // No pump reads the link's input from here on, so no wait names it: a face carried over
         // its joined links, or an engine's drop, leaves the wire placed past its pump.
-        self.site.facts().tell_wait(None);
+        self.site.facts().end_wait();
         // A deadline of the pump left behind would have each read's wait end at once while no
         // pump is stepped to move it on.
         self.read.due.pump.clear();
@@ -12716,7 +12716,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *awaits = (us > 0).then_some(us);
             return Some(IdleWait::None);
         }
-        let wait = held.0.idle_wait(room, dues, lent, most_us);
+        // The faces' half off their rows, the session's record read for the rest.
+        let faces = wz_runtime_coop::faces::face_waits(room, self.face_entries(lent));
+        let wait = held.0.idle_wait(faces, dues, lent, most_us);
         // A wait on one group's input, with the session's wake beside it or not, is made in the
         // group's receive, one system call a datagram and no turn of the session between them.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
@@ -12810,6 +12812,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         own.room.put_back(gathered);
         Ok(wz_runtime_coop::session_drive::wait_ms(us))
+    }
+
+    /// What each face the read may turn gives its wait, read off its row with nothing of the
+    /// session held (`row_wait`), a face whose row is `lent` to another read's step passed over.
+    #[inline(always)]
+    fn face_entries<'s>(
+        &'s self,
+        lent: impl RowsLent + 's,
+    ) -> impl Iterator<Item = wz_runtime_coop::faces::FaceEntry> + 's {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let faces = self.direct.walked();
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let faces = core::iter::once(self.direct.dial());
+        faces
+            .filter(move |face| !lent.holds(face.at()))
+            .filter_map(|face| wz_runtime_coop::faces::row_wait(face, face.at()))
     }
 
     /// Whether a face the read may turn holds input its link already took from its stack, as the

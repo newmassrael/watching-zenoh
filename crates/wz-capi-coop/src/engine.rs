@@ -152,8 +152,8 @@ use wz_capi_port::Refusal as Declined;
 use wz_capi_port::{Tick, TickerId};
 use wz_runtime_coop::faces::DialNamed;
 use wz_runtime_coop::faces::{
-    CloseDrain, DialEndpoint, FacePlaces, FaceRecord, FaceSession, IdleWait, LendsSession, Link,
-    LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
+    CloseDrain, DialEndpoint, FacePlaces, FaceRecord, FaceSession, FacesWaited, IdleWait,
+    LendsSession, Link, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
 };
 // The rows of the session's ports, lent by the open or taken on use.
 #[cfg(feature = "listen")]
@@ -13395,11 +13395,12 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// the same way, on a socket whose receive timeout is that long (`Z_CONFIG_SOCKET_TIMEOUT`).
     /// Bounded at nothing, the wait is a look of no time where a step reads only what a wait found
     /// ready, and none elsewhere. `dues` is what is due other than input, read under the same hold
-    /// ([`Self::dues`]). A face whose row is `lent` to a step on another thread is passed over
-    /// (`direct`).
+    /// ([`Self::dues`]). `faces` is the faces' half, read off their rows with nothing of the
+    /// session held (`direct`), each face whose row is `lent` to a step on another thread
+    /// passed over, as a dial of such a face is here.
     fn idle_wait(
         &mut self,
-        room: &mut WaitRoom,
+        faces: FacesWaited<'_>,
         dues: Dues,
         lent: impl RowsLent,
         most_us: u64,
@@ -13619,7 +13620,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn idle_wait(
         &mut self,
-        room: &mut WaitRoom,
+        faces: FacesWaited<'_>,
         dues: Dues,
         lent: impl RowsLent,
         most_us: u64,
@@ -13633,7 +13634,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // found there, so no link waits on the burst for its input to be read.
         #[cfg(feature = "group")]
         if group_took {
-            return IdleWait::None;
+            return faces.none();
         }
         let bound = u64::from(self.engine.config.idle_wait_ms)
             .saturating_mul(1_000)
@@ -13652,7 +13653,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // group as it is.
         #[cfg(not(feature = "listen"))]
         if most_us == 0 {
-            return IdleWait::None;
+            return faces.none();
         }
         // The bounds above are the clock's time read as the wall's, which a clock the program
         // moves is not: its word that the time moved on ends the wait as well.
@@ -13701,7 +13702,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // of every link and port, and each group's after them, since a wait over several is made
         // by the first and a link's names a group's socket to the platform beside its own.
         self.engine.transport.links.idle_wait(
-            room,
+            faces,
             WaitedFaces::beside(&self.faces, lent),
             most_us,
             groups,

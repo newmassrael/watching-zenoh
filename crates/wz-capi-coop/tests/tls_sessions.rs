@@ -145,7 +145,7 @@ fn a_host_holds_more_sessions_than_the_librarys_default_key_store_could() {
                 refused += 1;
             }
         }
-        match listener.accept() {
+        match listener.accepted() {
             Ok(Some(stream)) => {
                 assert_eq!(read_exactly(&stream, 4), b"ping".to_vec());
                 stream.write_all(b"pong").expect("the stream takes bytes");

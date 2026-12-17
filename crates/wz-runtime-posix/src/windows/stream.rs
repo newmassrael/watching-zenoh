@@ -33,7 +33,9 @@ use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::session_drive::LinkProto;
 #[cfg(feature = "stream-socket-buffers")]
 use wz_runtime_coop::stream_link::endpoint_buffers;
-use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{
+    DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::policy::TcpKeepalive;
@@ -496,7 +498,7 @@ impl StreamListen for WindowsTcpListener {
         }
     }
 
-    fn accept(&self) -> Result<Option<WindowsTcpSocket>, LinkOpenError> {
+    fn accept(&self, into: &mut Option<WindowsTcpSocket>) -> Taken {
         match self.posted.accept() {
             Some(Ok(Some(socket))) => {
                 // `AcceptEx` leaves the socket without the listener's context, which the calls
@@ -515,11 +517,11 @@ impl StreamListen for WindowsTcpListener {
                 };
                 if rc != 0 {
                     close_as(socket, "an accepted socket its listener's context refused");
-                    return Ok(None);
+                    return Taken::Nothing;
                 }
-                return Ok(self.taken(socket));
+                return self.taken(socket, into);
             }
-            Some(Ok(None)) => return Ok(None),
+            Some(Ok(None)) => return Taken::Nothing,
             Some(Err(code)) => return accept_refused(code),
             None => {}
         }
@@ -530,47 +532,49 @@ impl StreamListen for WindowsTcpListener {
         if socket == ws::INVALID_SOCKET {
             return accept_refused(last_error());
         }
-        Ok(self.taken(socket))
+        self.taken(socket, into)
     }
 }
 
 impl WindowsTcpListener {
-    /// The stream a connection taken on `socket` is, set up as a dialled one is; `None` where it
-    /// was reset before the set-up, which leaves nothing to take.
-    fn taken(&self, socket: ws::SOCKET) -> Option<WindowsTcpSocket> {
-        // Owned from here, so an early return closes it.
-        let mut stream = WindowsTcpSocket {
+    /// The stream a connection taken on `socket` is, written into `into` and set up there as a
+    /// dialled one is; nothing to take where it was reset before the set-up.
+    fn taken(&self, socket: ws::SOCKET, into: &mut Option<WindowsTcpSocket>) -> Taken {
+        // Owned by the caller's place from here, so a connection that gave up is closed by
+        // emptying the place.
+        let stream = into.insert(WindowsTcpSocket {
             socket,
             local: self.local,
             peer: self.local,
             posted: super::Standing::stream(socket),
-        };
+        });
         // A connection reset between the accept and these calls is one that gave up: nothing to
         // take, and the close is the answer its peer already has. A socket `accept` made inherits
         // the listener's non-blocking mode on Windows and one `AcceptEx` was handed does not, so
         // each is given the mode a dialled one is: its reads do not wait, and a write is tried
         // first.
-        if !keep_from_children(socket)
-            || set_nonblocking(socket, true).is_err()
-            || set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).is_err()
-            || keep_alive(socket, self.keepalive).is_err()
-        {
-            return None;
+        let set = keep_from_children(socket)
+            && set_nonblocking(socket, true).is_ok()
+            && set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).is_ok()
+            && keep_alive(socket, self.keepalive).is_ok();
+        let named = set.then(|| {
+            (
+                name_of(socket, ws::getsockname),
+                name_of(socket, ws::getpeername),
+            )
+        });
+        if let Some((Ok(local), Ok(peer))) = named {
+            stream.local = local;
+            stream.peer = peer;
+            return Taken::Link;
         }
-        let (Ok(local), Ok(peer)) = (
-            name_of(socket, ws::getsockname),
-            name_of(socket, ws::getpeername),
-        ) else {
-            return None;
-        };
-        stream.local = local;
-        stream.peer = peer;
-        Some(stream)
+        *into = None;
+        Taken::Nothing
     }
 }
 
-/// An accept that failed with `code` as the listener's answer.
-fn accept_refused(code: i32) -> Result<Option<WindowsTcpSocket>, LinkOpenError> {
+/// What an accept that failed with `code` came to.
+fn accept_refused(code: i32) -> Taken {
     match code {
         // Nothing waits, or the connection gave up or was lost on the way before it was taken,
         // which leaves nothing to take either.
@@ -582,12 +586,12 @@ fn accept_refused(code: i32) -> Result<Option<WindowsTcpSocket>, LinkOpenError> 
         | ws::WSAENETRESET
         | ws::WSAEHOSTDOWN
         | ws::WSAEHOSTUNREACH
-        | ws::WSAENETUNREACH => Ok(None),
+        | ws::WSAENETUNREACH => Taken::Nothing,
         // No socket or buffer to give it: the connection stays queued and a later call tries
         // again, as a full table is retried.
-        ws::WSAEMFILE | ws::WSAENOBUFS => Err(LinkOpenError::Exhausted),
+        ws::WSAEMFILE | ws::WSAENOBUFS => Taken::NoRoom,
         // The listening socket itself is bad: no later call mends it.
-        _ => Err(LinkOpenError::Unsupported),
+        _ => Taken::Gone,
     }
 }
 
@@ -1133,7 +1137,7 @@ mod tests {
     /// The connection `listener` has waiting, polled until it comes.
     fn accepted(listener: &WindowsTcpListener) -> WindowsTcpSocket {
         for _ in 0..200 {
-            if let Some(socket) = listener.accept().expect("a sound listener") {
+            if let Some(socket) = listener.accepted().expect("a sound listener") {
                 return socket;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1437,7 +1441,7 @@ mod tests {
     fn an_accept_with_no_connection_waiting_answers_at_once() {
         let (listener, _) = listening();
         for _ in 0..3 {
-            assert!(matches!(listener.accept(), Ok(None)));
+            assert!(matches!(listener.accepted(), Ok(None)));
         }
     }
 

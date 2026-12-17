@@ -96,7 +96,7 @@ fn a_handshake_the_arena_has_no_room_for_is_dropped_counted_and_names_a_code() {
         while Instant::now() < deadline {
             // An arena with no room for the session itself is an error the caller is given; one
             // with no room for the handshake is nothing to accept. Both are counted drops.
-            match listener.accept() {
+            match listener.accepted() {
                 Ok(Some(stream)) => {
                     accepted.push(stream);
                     break;

@@ -33,7 +33,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 use crate::session_drive::LinkProto;
 #[cfg(feature = "link-expiry")]
 use crate::stream_link::{ms_until_unix, WallClock};
-use crate::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
+use crate::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken};
 use crate::ClockSource;
 
 /// The zid a peer's key names it by (decision D1).
@@ -1034,14 +1034,15 @@ where
         })
     }
 
-    fn accept(&self) -> Result<Option<Self::Stream>, LinkOpenError> {
-        let mut slot = self
-            .pending
-            .try_borrow_mut()
-            .map_err(|_| LinkOpenError::Unsupported)?;
+    fn accept(&self, into: &mut Option<Self::Stream>) -> Taken {
+        let Ok(mut slot) = self.pending.try_borrow_mut() else {
+            return Taken::Gone;
+        };
         if slot.is_none() {
-            let Some(socket) = self.inner.accept()? else {
-                return Ok(None);
+            let socket = match self.inner.accepted() {
+                Ok(Some(socket)) => socket,
+                Ok(None) => return Taken::Nothing,
+                Err(refused) => return Taken::of(refused),
             };
             match self.policy.open(Role::Server, None) {
                 Ok(channel) => {
@@ -1072,20 +1073,23 @@ where
                             .then_some(<PolicyError<P> as ChannelError>::OUT_OF_MEMORY),
                         Refused::Channel(e) => Some(e),
                     });
-                    return Err(refused.link_open());
+                    return Taken::of(refused.link_open());
                 }
             }
         }
         let Some(mut pending) = slot.take() else {
-            return Ok(None);
+            return Taken::Nothing;
         };
         match pending.stream.open_turn() {
             Ok(Step::Done(())) => match pending.stream.learn_peer() {
-                Ok(()) => Ok(Some(pending.stream)),
+                Ok(()) => {
+                    *into = Some(pending.stream);
+                    Taken::Link
+                }
                 // Done, but the peer is not who the policy needs.
                 Err(e) => {
                     self.drop_pending(pending, Some(e));
-                    Ok(None)
+                    Taken::Nothing
                 }
             },
             // Waiting for the peer's records, or for the room it makes by reading.
@@ -1097,11 +1101,11 @@ where
                     pending.want = want;
                     *slot = Some(pending);
                 }
-                Ok(None)
+                Taken::Nothing
             }
             Err(e) => {
                 self.drop_pending(pending, Some(tls_error(e)));
-                Ok(None)
+                Taken::Nothing
             }
         }
     }
@@ -1536,8 +1540,9 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447)
         }
 
-        fn accept(&self) -> Result<Option<Quiet>, LinkOpenError> {
-            Ok(Some(Quiet::default()))
+        fn accept(&self, into: &mut Option<Quiet>) -> Taken {
+            *into = Some(Quiet::default());
+            Taken::Link
         }
     }
 
@@ -1615,7 +1620,7 @@ mod tests {
         assert_eq!(dialled.expiry_left_ms(), None, "CONTROL: a dial not told");
         let listener = untold.listener(Taking).expect("CONTROL: a listener");
         let taken = listener
-            .accept()
+            .accepted()
             .expect("CONTROL: the accept")
             .expect("CONTROL: a stream");
         assert_eq!(taken.expiry_left_ms(), None, "CONTROL: a listener not told");
@@ -1626,7 +1631,7 @@ mod tests {
         let dialled = told.dial(to).expect("the dial opens");
         assert_eq!(dialled.expiry_left_ms(), Some(1_500));
         let listener = told.listener(Taking).expect("a listener");
-        let taken = listener.accept().expect("the accept").expect("a stream");
+        let taken = listener.accepted().expect("the accept").expect("a stream");
         assert_eq!(taken.expiry_left_ms(), Some(1_500));
 
         let unread = TlsDial::new(Meets, Dates(Err(Fault)))
@@ -1636,7 +1641,7 @@ mod tests {
         let listener = unread.listener(Taking).expect("a listener");
         assert!(
             listener
-                .accept()
+                .accepted()
                 .expect("a dropped connection is not the listener's failure")
                 .is_none(),
             "a connection whose expiry cannot be read is not handed on"

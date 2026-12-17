@@ -44,7 +44,7 @@ use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
     BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, PendingDial, SessionLinks, WaitOn,
 };
-use crate::stream_link::{DialPeer, StreamFlow, StreamListen, StreamSocket};
+use crate::stream_link::{DialPeer, StreamFlow, StreamListen, StreamSocket, Taken};
 
 /// How a stack opens the QUIC connections its `quic/` links run over: a value the stack holds.
 ///
@@ -174,10 +174,11 @@ where
     }
 
     // A connection the session's tables have no buffers or place left for is let go.
-    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Result<bool, LinkOpenError> {
-        match self.listener.accept()? {
-            Some(connection) => self.shape.link::<_, T>(connection, place).map(|()| true),
-            None => Ok(false),
+    fn accept_in(&self, place: &mut dyn BodyPlace<T::Body>) -> Taken {
+        match self.listener.accepted() {
+            Ok(Some(connection)) => Taken::written(self.shape.link::<_, T>(connection, place)),
+            Ok(None) => Taken::Nothing,
+            Err(refused) => Taken::of(refused),
         }
     }
 
