@@ -174,15 +174,20 @@ impl Refusal {
 }
 
 impl Refusal {
-    /// Whether an endpoint refused so is dialled again while the open's retry lasts. Only a link
-    /// the memory had no room for is not, as zenoh-pico's open marks a locator whose open ran out
-    /// of memory failed and tries it no more, and answers with that error over any later one
+    /// Whether an endpoint refused so is dialled again while the open's retry lasts. A link the
+    /// memory had no room for is not, nor one whose handshake this end closed as invalid, for what
+    /// the peer answered: the same peer would answer a second dial the same. So zenoh-pico's open
+    /// marks a locator that failed for either failed and tries it no more, and answers with that
+    /// error over any later one
     /// (`vendor/zenoh-pico/src/transport/manager.c` @
     /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`,
     /// `vendor/zenoh-pico/src/net/session.c` @ `last_non_retryable_ret = ret;`, and
     /// `vendor/zenoh-pico/src/net/session.c` @ `return last_non_retryable_ret;`).
     pub const fn retries(self) -> bool {
-        !matches!(self, Refusal::Link(LinkOpenError::NoMemory))
+        !matches!(
+            self,
+            Refusal::Link(LinkOpenError::NoMemory) | Refusal::HandshakeClosed(CloseReason::Invalid)
+        )
     }
 }
 
@@ -491,16 +496,18 @@ mod tests {
         );
     }
 
-    /// Only a link the memory had no room for is not dialled again, as zenoh-pico's open tries
-    /// no locator again whose open ran out of memory
-    /// (`vendor/zenoh-pico/src/transport/manager.c` @
+    /// A link the memory had no room for and one whose handshake this end closed as invalid are
+    /// not dialled again, as zenoh-pico's open tries no locator again whose open ran out of memory
+    /// or read a message it does not take (`vendor/zenoh-pico/src/transport/manager.c` @
     /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`); every other refusal of
-    /// a link, a stack out of sockets among them, is. Turned red by `Refusal::retries` answering
-    /// otherwise for any of them.
+    /// a link is, a stack out of sockets and a handshake this end gave up among them. Turned red
+    /// by `Refusal::retries` answering otherwise for any of them.
     #[test]
-    fn only_a_link_the_memory_had_no_room_for_is_not_dialled_again() {
+    fn a_link_with_no_memory_or_an_invalid_handshake_is_not_dialled_again() {
         assert!(!Refusal::Link(LinkOpenError::NoMemory).retries());
+        assert!(!Refusal::HandshakeClosed(CloseReason::Invalid).retries());
         for why in [
+            Refusal::HandshakeClosed(CloseReason::Generic),
             Refusal::Link(LinkOpenError::Exhausted),
             Refusal::Link(LinkOpenError::Refused),
             Refusal::Link(LinkOpenError::Unsupported),
