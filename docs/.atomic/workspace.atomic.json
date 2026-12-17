@@ -5596,6 +5596,91 @@
       "carry_forward_bullets": [
         "l3-group: member expiry per member (multicast lease), then G0-f."
       ]
+    },
+    "Round 6064": {
+      "decision_summary": "Record the design for producing generated output at build or landing time so that no lane commits it and merges stop meeting it.",
+      "changes_bullets": [
+        "docs/design/generated-output-at-build.md: inventory of committed generated files, the three merge paths M1-M3, classes a/b/c, decisions Q1-Q4 and the files shared with a consumer."
+      ],
+      "verification_bullets": [
+        "Document only: no code, no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Steps 2 and 3 of the design land as their own items."
+      ]
+    },
+    "Round 6065": {
+      "decision_summary": "Repay the main red in wz-capi-c clippy --all-targets: a let binding of a unit value in a publisher test.",
+      "changes_bullets": [
+        "crates/wz-capi-c/src/publisher.rs: the test calls count.retain(row).expect(..) without binding its unit value."
+      ],
+      "verification_bullets": [
+        "bx cargo clippy -p wz-capi-c --all-targets -D warnings rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6066": {
+      "decision_summary": "Repay the multilink red: a stats build compiled the push-run machinery although the core walk never lends repeats there.",
+      "changes_bullets": [
+        "wz-session-core build.rs states walk_repeats and sets cfg wz_walk_repeats; lends_repeats and its tests read that one cfg.",
+        "wz-capi-coop build.rs turns wz_push_runs on only when the core states walk_repeats=1, as interest_answer does.",
+        "dep_statements gains the Nobody row for the new statement."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop (connectivity,listen,transport-multilink,transport-stats) rc0, and with read-team rc0.",
+        "multilink_join:: 16 passed in the leg form and read-team+stats form; session-counts form rc0.",
+        "dep_statements:: 11 passed; clippy wz-session-core --features transport-stats rc0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "walk red in the listen form: cause not yet found (dial life after an InitAck refusal)."
+      ]
+    },
+    "Round 6067": {
+      "decision_summary": "Replacement WW-L is finished: a link is one StreamFlow that carries the datagram framing as data, opened by one LinkPlace::link.",
+      "changes_bullets": [
+        "Deleted old bodies: DatagramFlow, LinkBody::Datagram, LinkPlace::stream, LinkPlace::datagram, LinkPlace::udp, LinkPlace::peer.",
+        "Main's datagram work is carried onto the one flow."
+      ],
+      "verification_bullets": [
+        "clippy wz-runtime-coop (default, alloc link-interfaces dtls, alloc fragment-pacing), wz-session-core, wz-capi-coop rc0.",
+        "wz-runtime-coop sealing-socket, datagram-sort and dtls_link tests ran=5 passed; capi-coop fragment_pacing:: ran=4 passed.",
+        "Kind: replacement WW-L (finished)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The register row WW-L records its measured bytes and landed status in the next item; WW-U and WW-ROW follow on the link-slots lane."
+      ]
+    },
+    "Round 6068": {
+      "decision_summary": "Session open builds in one body: the region and on-use lend bodies fold into the assembly they alone call.",
+      "changes_bullets": [
+        "region::lend_session and on_use::lend_session are inlined into their one caller; state_parts folds into assemble.",
+        "Deleted old bodies: region::lend_session, on_use::lend_session, the separate state_parts symbol."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop -D warnings rc0; check wz-capi-pico and wz-capi-pico-lib (api features) rc0.",
+        "test wz-capi-coop open: 58+1 passed; static gates rc0.",
+        "Kind: replacement WW-H step (session store one body)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next steps: link width as an associated type, link_cells head into the store, StaticBlocks deleted."
+      ]
     }
   },
   "inventory_entries": {

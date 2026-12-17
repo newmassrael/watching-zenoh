@@ -257,6 +257,7 @@ fn socket_addr(addr: u32, port: u16) -> SocketAddr {
 
 impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatagram<L> {
     type Error = LwipDatagramError;
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     // The heap profile's links over lwIP name no handle a thread outside them could wait on: lwIP
     // runs on the thread that drives them (see the module documentation). Declared where the
@@ -732,7 +733,10 @@ mod tests {
             .open_initiator(Locator::udp(at(7581)))
             .expect("a dial over the loopback");
         let sink = &**opened.sink();
-        assert!(matches!(sink, LinkBody::Datagram(_)), "the datagram body");
+        assert!(
+            matches!(&sink, LinkBody::Flow(flow) if flow.is_datagram()),
+            "the datagram body"
+        );
         assert_eq!(sink.link_rx_capacity(), SESSION_RX_SLOT_SIZE);
 
         for (round, want) in [1, 8, SESSION_RX_SLOT_SIZE, 1_000_000]
