@@ -101,7 +101,7 @@ use wz_session_core::reassembly_dispatch::FacePeers;
 use wz_session_core::reassembly_dispatch::OnePeer;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::round::RowReleases;
-#[cfg(any(feature = "router", feature = "open-plan", feature = "liveliness"))]
+#[cfg(any(feature = "router", feature = "open-plan"))]
 use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::row_callback::{EntityCallback, Finish, Latched, Listener, RowCallback};
 // Every form but the send lock's and one thread's asks whether a put's leg's calls may run on
@@ -110,7 +110,7 @@ use wz_session_core::row_callback::{EntityCallback, Finish, Latched, Listener, R
 use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::own_key::{
-    Asking, DeclareOrder, KeyStated, KeyTold, Made, RefusedAt, RowAsk, Unnamed,
+    Asking, DeclareOrder, DeclareSide, KeyStated, KeyTold, Made, RefusedAt, RowAsk, Unnamed,
 };
 #[cfg(feature = "open-plan")]
 use wz_session_core::session_tables::EntityAsk;
@@ -6631,15 +6631,33 @@ fn built_ask<Abi: EngineCallbacks>(
 /// the session's lock; or a write filter ([`filter_row`]).
 type BuiltRow<'k, 'p, Abi> = RowAsk<'k, 'p, (WireKey, BuiltCallback<Abi>)>;
 
-/// The entity's ask of `entity`, `None` for a write filter's order and for an entity's taken
-/// already.
-#[cfg(any(feature = "router", feature = "open-plan", feature = "liveliness"))]
-fn listener<'a, Abi: EngineCallbacks>(
-    entity: &'a BuiltRow<'_, '_, Abi>,
-) -> Option<&'a BuiltAsk<Abi>> {
-    match entity {
-        RowAsk::Listener(place) => place.as_ref(),
-        RowAsk::WriteFilter { .. } => None,
+/// How the router hosts an entity whose row keeps `facts` once it stands (`Session::host_in_router`):
+/// a subscriber and a queryable by their origin, a token and a liveliness subscriber by none, as
+/// the router holds each; `None` for a kind it hosts not.
+#[cfg(feature = "router")]
+fn hosted_as(
+    facts: wz_session_core::session_tables::own_key::ListenerFacts,
+) -> Option<(Locality, router_role::HostAs)> {
+    match facts.kind {
+        ListenerKind::Samples => Some((facts.origin, router_role::HostAs::Subscriber)),
+        #[cfg(feature = "queryable")]
+        ListenerKind::Queries => Some((
+            facts.origin,
+            router_role::HostAs::Queryable {
+                complete: facts.complete,
+            },
+        )),
+        #[cfg(feature = "liveliness")]
+        ListenerKind::Token => Some((Locality::Any, router_role::HostAs::Token)),
+        #[cfg(feature = "liveliness")]
+        ListenerKind::Tokens => Some((
+            Locality::Any,
+            router_role::HostAs::Liveliness {
+                history: facts.history,
+                heard: Default::default(),
+            },
+        )),
+        _ => None,
     }
 }
 
@@ -6669,19 +6687,10 @@ fn filter_row<'k, C>(
 /// How `wire` names `key` in an Interest, asking for an aggregated answer where `aggregate`.
 fn named_by<'k>(wire: &'k WireKey, key: &'k str, aggregate: bool) -> InterestName<'k> {
     let (mapping_id, suffix) = wire.names_in(key);
-    interest_named(InterestAsk {
-        mapping_id,
-        suffix,
-        aggregate,
-    })
-}
-
-/// The Interest `ask` the port states, named as the tables name it.
-fn interest_named(ask: InterestAsk<'_>) -> InterestName<'_> {
     InterestName {
-        mapping_id: ask.mapping_id,
-        suffix: ask.suffix.and_then(wz_session_core::wire_key::KeyText::new),
-        aggregate: ask.aggregate,
+        mapping_id,
+        suffix: suffix.and_then(wz_session_core::wire_key::KeyText::new),
+        aggregate,
     }
 }
 
@@ -6712,11 +6721,11 @@ impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
 }
 
 /// Run `step` on the session's tables with the ids a key step of the session's own may take
-/// beside them ([`OwnIds`]), and the session's faces, which it reads whether some peer is a
-/// router by where it asks that ([`router_among`]).
+/// beside them ([`OwnIds`]), and what the tables' one declaration reads of the session beside
+/// them ([`TakeSide`]).
 fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks, R>(
     core: &mut EngineState<L, C, Abi>,
-    step: impl FnOnce(&mut CoopTables<Abi>, OwnIds<'_>, &FaceTable<FaceRec<C, L, Abi>>) -> R,
+    step: impl FnOnce(&mut CoopTables<Abi>, OwnIds<'_>, TakeSide<'_, C, L, Abi>) -> R,
 ) -> R {
     let ids = OwnIds {
         #[cfg(feature = "shared-key-ids")]
@@ -6724,7 +6733,50 @@ fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         #[cfg(not(feature = "shared-key-ids"))]
         shared: core::marker::PhantomData,
     };
-    step(tables_mut(&mut core.app), ids, &core.faces)
+    let side = TakeSide {
+        faces: &core.faces,
+        #[cfg(feature = "open-plan")]
+        aggregation: &core.engine.aggregation,
+        #[cfg(feature = "open-plan")]
+        stood: None,
+    };
+    step(tables_mut(&mut core.app), ids, side)
+}
+
+/// What the tables' one declaration reads of the session beside them under its take
+/// ([`DeclareSide`]): whether some peer is a router, off the session's faces, and the aggregate an
+/// entity stands on, which it keeps for the take to declare with the entity
+/// (`Declarations::stand_on_aggregate`).
+struct TakeSide<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
+    faces: &'a FaceTable<FaceRec<C, L, Abi>>,
+    #[cfg(feature = "open-plan")]
+    aggregation: &'a aggregation::Aggregation,
+    /// The aggregate the entity stands on, by the side it stands for.
+    #[cfg(feature = "open-plan")]
+    stood: Option<(aggregation::Side, String)>,
+}
+
+impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> DeclareSide
+    for TakeSide<'_, C, L, Abi>
+{
+    fn router_peer(&self) -> bool {
+        router_among(self.faces)
+    }
+
+    #[cfg(feature = "open-plan")]
+    fn stands_on(&mut self, key: &str, origin: Option<Locality>) -> bool {
+        self.stood = match origin {
+            Some(origin) => self
+                .aggregation
+                .subscriber_aggregate(origin, key)
+                .map(|aggregate| (aggregation::Side::Subscribers, String::from(aggregate))),
+            None => self
+                .aggregation
+                .publisher_aggregate(key)
+                .map(|aggregate| (aggregation::Side::Publishers, String::from(aggregate))),
+        };
+        self.stood.is_some()
+    }
 }
 
 /// Whether some peer of the session is a router, as the facts of the faces in `faces` name it.
@@ -19472,19 +19524,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if matches!(&entity, RowAsk::Listener(place) if place.is_none()) {
             return Err(step_refusal(ask.refused(Unnamed::NotBuilt)));
         }
-        // The plane a write filter counts, which each group is asked of and which an aggregate
-        // of publishers stands for.
-        #[cfg(any(feature = "group", feature = "open-plan"))]
+        // The plane a write filter counts, which each group is asked of.
+        #[cfg(feature = "group")]
         let plane = match &entity {
             RowAsk::WriteFilter { plane, .. } => Some(*plane),
             RowAsk::Listener(_) => None,
         };
-        // A liveliness subscriber's `history`: whether it is handed the tokens the session knows
-        // first, once its row stands (`Self::liveliness_subscriber_declared`).
-        #[cfg(feature = "liveliness")]
-        let subscribed = listener::<Abi>(&entity)
-            .filter(|ask| ask.kind() == ListenerKind::Tokens)
-            .map(|ask| ask.history());
         // A close that has begun takes no new row, though the session is not marked closed until
         // the read task has stopped: the order goes back with the refusal, before anything of the
         // session is taken.
@@ -19510,35 +19555,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
         let mut own_token: Option<u64> = None;
-        // A subscriber's origin, which the router hosts it by once it stands (`Self::host_in_router`).
-        #[cfg(feature = "router")]
-        let hosted = match listener::<Abi>(&entity) {
-            Some(ask) => {
-                match ask.kind() {
-                    ListenerKind::Samples => Some((ask.origin(), router_role::HostAs::Subscriber)),
-                    #[cfg(feature = "queryable")]
-                    ListenerKind::Queries => Some((
-                        ask.origin(),
-                        router_role::HostAs::Queryable {
-                            complete: ask.complete(),
-                        },
-                    )),
-                    // A token and a liveliness subscriber take no origin: the router holds each.
-                    #[cfg(feature = "liveliness")]
-                    ListenerKind::Token => Some((Locality::Any, router_role::HostAs::Token)),
-                    #[cfg(feature = "liveliness")]
-                    ListenerKind::Tokens => Some((
-                        Locality::Any,
-                        router_role::HostAs::Liveliness {
-                            history: ask.history(),
-                            heard: Default::default(),
-                        },
-                    )),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
         // Whether the entity is a subscriber standing on an aggregate, which the router does not
         // host, and the aggregate's row made with it, which it does.
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -19547,63 +19563,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let untold_holder = false;
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
-        // Changed under the take only where an aggregate stands for the entity.
-        #[cfg(feature = "open-plan")]
-        let mut entity = entity;
         let declared = self.planned_whole(
             |core, legs| -> Result<(Made<'k>, KeyView), DeclareRefusal> {
                 // What the row's making reads of the session, read before the tables are taken.
                 let exposed = exposed_by(&core.engine.policy);
-                // The aggregate the entity would stand on, whose declaration is told for it: a
-                // subscriber's by its origin, a publisher's filter where it asks.
-                #[cfg(feature = "open-plan")]
-                let aggregate = match (plane, listener::<Abi>(&entity)) {
-                    (_, Some(samples)) if samples.kind() == ListenerKind::Samples => core
-                        .engine
-                        .aggregation
-                        .subscriber_aggregate(samples.origin(), ask.key)
-                        .map(|aggregate| (aggregation::Side::Subscribers, String::from(aggregate))),
-                    (Some(Plane::Subscribers), _) => core
-                        .engine
-                        .aggregation
-                        .publisher_aggregate(ask.key)
-                        .map(|aggregate| (aggregation::Side::Publishers, String::from(aggregate))),
-                    _ => None,
-                };
+                // The aggregate the entity stands on, whose declaration is told for it, as the
+                // tables read it of the session beside them (`TakeSide::stands_on`).
                 #[cfg(feature = "open-plan")]
                 let mut stands_on: Option<(aggregation::Side, String)> = None;
                 ask.links = core.engine.entity_links(links);
-                #[cfg(feature = "liveliness")]
-                let asks_now = listener::<Abi>(&entity)
-                    .is_some_and(|ask| ask.kind() == ListenerKind::Tokens && !ask.history());
                 // What the tables write as the row beside its key. An entity's ask goes as the door
                 // made it: its row's callback is made of it by `make` where the tables write the row,
-                // and a refusal leaves it in the door's place whole, nothing made. A subscriber an
-                // aggregate includes is told to no peer, the aggregate's row told for it; a
-                // publisher's filter an aggregate includes asks nothing of its own where it would
-                // ask, the aggregate's filter asking for it, once for every publisher under it.
-                #[cfg(feature = "open-plan")]
-                match &mut entity {
-                    RowAsk::Listener(place) => {
-                        if let (Some(aggregate), Some(samples)) = (
-                            aggregate,
-                            place
-                                .as_mut()
-                                .filter(|ask| ask.kind() == ListenerKind::Samples),
-                        ) {
-                            stands_on = Some(aggregate);
-                            samples.make_untold();
-                        }
-                    }
-                    RowAsk::WriteFilter { asks, .. } => {
-                        if let Some(aggregate) =
-                            aggregate.filter(|_| asks.asks(|| core.has_router_peer()))
-                        {
-                            stands_on = Some(aggregate);
-                            *asks = Asking::Never;
-                        }
-                    }
-                }
+                // and a refusal leaves it in the door's place whole, nothing made.
                 // The row's callback of the program's, by its kind: the key it names keeps nothing
                 // the row needs but what the key kept alive, its anchor. The declaration states no
                 // choice about the timestamp, so a subscriber takes the session's
@@ -19642,8 +19613,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // cannot hold or number refuses a write filter, with nothing held, asked or
                 // numbered; its row holds the declaration its key is named by, so the entity keeps
                 // no hold of its key and lends it from the row.
-                let made = match key_step(core, |tables, usable, faces| {
-                    tables.declare(&ask, entity, make, usable, || router_among(faces))
+                let made = match key_step(core, |tables, usable, mut side| {
+                    let made = tables.declare(&ask, entity, make, usable, &mut side);
+                    #[cfg(feature = "open-plan")]
+                    {
+                        stands_on = side.stood;
+                    }
+                    made
                 }) {
                     Ok(made) => made,
                     // The declarations that went as the tables gave back what the step took are
@@ -19664,6 +19640,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let interest = row.table == DeclaredTable::LivelinessSubscribers;
                 #[cfg(not(feature = "liveliness"))]
                 let interest = false;
+                // A liveliness subscriber's `history`: whether it is handed the tokens the session
+                // knows first, once its row stands, or asks at once.
+                #[cfg(feature = "liveliness")]
+                let history = made.listener.is_some_and(|facts| facts.history);
                 // Each link is told it from the row, which names the key as the tables keep it, and
                 // so is each group the session joined. A token is held before it is announced (its
                 // row, which a peer's and a group member's Interest are answered from), so a member
@@ -19747,13 +19727,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     own_token = Some(u64::from(declared.id));
                 }
                 #[cfg(feature = "liveliness")]
-                if let Some(handle) = row.handle().filter(|_| interest && asks_now) {
+                if let Some(handle) = row.handle().filter(|_| interest && !history) {
                     core.ask_liveliness_subscriber(handle, legs);
                 }
                 // One that asks after its history is handed is held told to the faces up now, so no
                 // writer of what a face is owed asks before then (`Self::liveliness_subscriber_declared`).
                 #[cfg(feature = "liveliness")]
-                if interest && !asks_now && CoopTables::<Abi>::TOLD_KEPT {
+                if interest && history && CoopTables::<Abi>::TOLD_KEPT {
                     core.hold_unasked(row);
                 }
                 // A matching listener that counts the session's own entities of its kind may now
@@ -19784,7 +19764,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
         }
         #[cfg(feature = "router")]
-        if let (Some((origin, kind)), false) = (hosted, untold_holder) {
+        if let (Some((origin, kind)), false) = (stepped.listener.and_then(hosted_as), untold_holder)
+        {
             let (row, id) = made;
             self.host_in_router(row, id, ask.key, origin, kind);
         }
@@ -19822,12 +19803,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A token lends no key; a liveliness subscriber is handed its history now, past the
         // lock, and lent its key while it stands.
         #[cfg(feature = "liveliness")]
-        let declared = match (made.0.table == DeclaredTable::Tokens, subscribed) {
-            (true, _) => Declared {
+        let declared = match made.0.table {
+            DeclaredTable::Tokens => Declared {
                 id: declared.id,
                 key: KeyView::ABSENT,
             },
-            (_, Some(history)) => self.liveliness_subscriber_declared(declared, history)?,
+            DeclaredTable::LivelinessSubscribers => self.liveliness_subscriber_declared(
+                declared,
+                stepped.listener.is_some_and(|facts| facts.history),
+            )?,
             _ => declared,
         };
         Ok((declared, stepped))
@@ -23260,11 +23244,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = filter;
         // Its Interest's end names no key: its id alone does.
         let order = self.order_of(keyexpr, KeyStated::Given { retraction: None }, wire, links);
-        // One that asks no Interest is named to the groups as the wire names its key.
-        let (name, asks) = match ask {
-            Some(ask) => (interest_named(ask), Asking::Always),
-            None => (named_by(wire, keyexpr, false), Asking::Never),
+        // Its Interest names the key as the wire does, to the faces and to the groups alike: `ask`
+        // says whether one is asked and whether its answer is aggregated.
+        let asks = match ask {
+            Some(_) => Asking::Always,
+            None => Asking::Never,
         };
+        let aggregate = ask.is_some_and(|ask| ask.aggregate);
+        let name = named_by(wire, keyexpr, aggregate);
         let Some(filter) = filter_row(plane, destination, name, asks, schema) else {
             return Err(Declined::NotBuilt);
         };
