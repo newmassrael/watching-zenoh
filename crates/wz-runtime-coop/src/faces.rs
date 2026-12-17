@@ -46,13 +46,15 @@ use wz_session_core::session_zid::{SessionZid, ZID_MAX};
 use wz_session_core::zid_hex::same_zid;
 
 use crate::atomic::{fence, AtomicU32, Ordering};
-use crate::dial::Begun;
 #[cfg(feature = "dial-in-flight")]
 use crate::dial::HostWalk;
+use crate::dial::{Begun, BegunDial, DialStart};
 use crate::link_cells::{CountKind, FaceHeld, FaceParts, OneTask};
+#[cfg(feature = "dial-in-flight")]
+use crate::session_drive::DialBegun;
 use crate::session_drive::{
-    CloseClock, CloseTurn, LinkReadiness, LinkWait, LinkWaits, OpenedLink, PendingDial,
-    SessionDatagramLink, SessionLinks, SharedPump, WaitOn, LOOK_US,
+    CloseClock, CloseTurn, LinkBody, LinkReadiness, LinkWait, LinkWaits, MadeHold, OpenedLink,
+    PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn, LOOK_US,
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
@@ -320,7 +322,7 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     type Pump: SharedPump<N>;
 
     /// A dial under way of the face's link ([`SessionLinks::Dial`]).
-    type Dial: PendingDial<Self::Pump, N>;
+    type Dial: 'static;
 
     /// The face's row of the session core, which its place holds beside the record: the face's
     /// number and the life of its link lie there.
@@ -347,9 +349,19 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// a setting beside the life's moves, which moves no count of them.
     fn end_retry(&mut self, row: &mut Self::Row);
 
-    /// Hold `opened`, the link the face's dial made, for its handshake: made to the endpoint
+    /// What owns a link the face's dial made, as the face holds it for its handshake: its two
+    /// handles where the link lies in a cell of its own ([`OpenedLink`]), or what owns it in a
+    /// place of the session's (`MadeHold::Made`).
+    type Made;
+
+    /// Hold `made`, the link the face's dial made, for its handshake: made to the endpoint
     /// `named` names apart, or to the session's own its life dials where it names none.
-    fn hold_made(&mut self, opened: OpenedLink<Self::Pump, N>, named: DialNamed);
+    fn hold_made(&mut self, made: Self::Made, named: DialNamed);
+
+    /// Whether the face holds a link its dial made ([`Self::hold_made`]) whose handshake is not
+    /// begun: one made as its dial began reads as the dial made at the face's next read
+    /// ([`LinkSupervisor::read_face`]).
+    fn holds_made(&self) -> bool;
 
     /// `link-loss-count` — what the face's link lost in its life ([`LinkLoss`]), handed as the
     /// face lets the link go ([`LinkSupervisor::put_link`], [`LinkSupervisor::put_dial`]): a
@@ -2726,10 +2738,10 @@ impl<D> Dial<D> {
     /// Ask the dial whether its link is made: the link, the refusal, or `None` while it is still
     /// being made. What a session's driver reads of a dial at each move of its face
     /// ([`LinkSupervisor::read_face`]).
-    pub fn answer<P, N: CountKind>(&mut self) -> Option<Result<OpenedLink<P, N>, LinkOpenError>>
+    pub fn answer<B, N: CountKind>(&mut self) -> DialAnswer<OpenedLink<B::Pump, N>>
     where
-        P: SharedPump<N>,
-        D: PendingDial<P, N>,
+        B: LinkBody<N>,
+        D: PendingDial<B, N>,
     {
         self.pending.poll()
     }
@@ -2745,31 +2757,46 @@ impl<D> Dial<D> {
     /// address of the endpoint the dial reaches, as the first was (`crate::dial::begin`): the one
     /// it names apart, or the session's own to dial in `row` of `texts` ([`Self::endpoint_text`]).
     #[inline(never)]
-    pub fn answer_on<N: CountKind, L, Q: Storage>(
+    pub fn answer_on<N: CountKind, L, Q: Storage, H: MadeHold<L::Body, N>>(
         &mut self,
         links: &L,
+        hold: &mut H,
         row: usize,
         texts: &EndpointTexts<Q>,
-    ) -> DialAnswer<L::Pump, N>
+    ) -> DialAnswer<H::Made>
     where
         L: SessionLinks<N, Dial = D>,
-        D: PendingDial<L::Pump, N>,
+        D: PendingDial<L::Body, N>,
     {
-        let answer = self.pending.poll();
+        let pending = &mut self.pending;
+        let answer = match hold.open(&pending.link_cells(), |place| {
+            match pending.poll_in(place) {
+                None => Ok((false, ())),
+                Some(answer) => answer.map(|()| (true, ())),
+            }
+        }) {
+            Ok((made, ())) => made.map(Ok),
+            Err(why) => Some(Err(why)),
+        };
         #[cfg(feature = "dial-in-flight")]
         if let Some(Err(refused)) = answer {
             let peer = dial_peer(&self.named, row, texts);
-            return match self
-                .walk
-                .pass_on::<N, L>(links, &self.pending, refused, peer)
-            {
+            let (walk, earlier) = (&mut self.walk, &self.pending);
+            let passed = hold.open(&links.link_cells(), |place| {
+                let next = walk.pass_on::<N, L>(links, earlier, refused, peer, place);
+                Ok((matches!(next, Ok(DialBegun::Made)), next))
+            });
+            return match passed {
+                Ok((Some(made), Ok(DialBegun::Made))) => Some(Ok(made)),
                 // The refused dial has handed out all it held, so it is let go of as the next is
                 // put in its place.
-                Ok(next) => {
+                Ok((_, Ok(DialBegun::Pending(next)))) => {
                     self.pending = next;
                     None
                 }
-                Err(last) => Some(Err(last)),
+                // A stack that answers a link made wrote it in the place it asked for.
+                Ok((None, Ok(DialBegun::Made))) => Some(Err(LinkOpenError::Exhausted)),
+                Ok((_, Err(last))) | Err(last) => Some(Err(last)),
             };
         }
         #[cfg(not(feature = "dial-in-flight"))]
@@ -2824,7 +2851,7 @@ fn dial_peer<'a, Q: Storage>(
 
 /// The answer of a face's dial under way: the link it made, the refusal, or `None` while it is
 /// still being made.
-pub type DialAnswer<P, N = OneTask> = Option<Result<OpenedLink<P, N>, LinkOpenError>>;
+pub type DialAnswer<M> = Option<Result<M, LinkOpenError>>;
 
 /// Which links to a node [`LinkSupervisor`]'s scan of the faces answers.
 #[cfg(feature = "listen")]
@@ -3037,10 +3064,11 @@ enum PortState {
 // variants that name a path are as large as the bound; a value of this type is a step's, on the
 // stack, never a table's row, and boxing the large ones would take the heap a fixed build has not.
 #[allow(clippy::large_enum_variant)]
-pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
-    /// A connection, with the endpoint its port is stated for and the port's row in the list the
-    /// session listens on.
-    Link(OpenedLink<P, N>, Option<DialEndpoint>, usize),
+pub enum Accepted<M> {
+    /// A connection, owned as the holder of the place it was written in owns it
+    /// (`MadeHold::Made`), with the endpoint its port is stated for and the port's row in the list
+    /// the session listens on.
+    Link(M, Option<DialEndpoint>, usize),
     /// No connection waits on the port now, no wait found it ready since it last had none, the
     /// stack had nothing left to take one with, or the ports are held
     /// (`LinkSupervisor::hold_ports`).
@@ -3934,20 +3962,28 @@ impl<
     /// endpoint.
     // Always inlined: the dial's one body is `crate::dial::begin`, out of line and cold.
     #[inline(always)]
-    pub fn begin_dial(&self, peer: DialPeer<'_>) -> Result<Begun<L::Dial>, Refusal> {
-        crate::dial::begin::<N, L>(peer, &self.links)
+    pub fn begin_dial<H: MadeHold<L::Body, N, Made = F::Made>>(
+        &self,
+        peer: DialPeer<'_>,
+        hold: &mut H,
+    ) -> Result<BegunDial<L, F::Made, N>, Refusal> {
+        crate::dial::begin_in::<N, L, H>(peer, &self.links, hold)
     }
 
     /// [`Self::begin_dial`] over the stack a link stated to ride `carrier` rides
     /// (`SessionLinks::begin_dial_on`, `link-settings`).
     #[cfg(feature = "link-settings")]
     #[inline(always)]
-    pub fn begin_dial_on(
+    pub fn begin_dial_on<H: MadeHold<L::Body, N, Made = F::Made>>(
         &self,
         peer: DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
-    ) -> Result<Begun<L::Dial>, Refusal> {
-        self.links.begin_dial_on(peer, carrier)
+        hold: &mut H,
+    ) -> Result<BegunDial<L, F::Made, N>, Refusal> {
+        let links = &self.links;
+        crate::dial::held::<N, L, H>(links, hold, |place| {
+            links.begin_dial_on(peer, carrier, place)
+        })
     }
 
     /// Listen on `at`, read from `text`, the port in `row` of the list the session listens on,
@@ -4273,7 +4309,12 @@ impl<
     /// row left free. A port whose open is still under way is asked for no connection; its open
     /// is looked at held or not, so a refusal is answered while the handshakes run.
     #[cfg(feature = "listen")]
-    pub fn accept_at(&mut self, at: usize, found: bool) -> Option<Accepted<L::Pump, N>> {
+    pub fn accept_at<H: MadeHold<L::Body, N>>(
+        &mut self,
+        at: usize,
+        found: bool,
+        hold: &mut H,
+    ) -> Option<Accepted<H::Made>> {
         let mut ports = self.ports.edit();
         let held = ports.held();
         let slot = ports.rows().get_mut(at)?;
@@ -4311,7 +4352,11 @@ impl<
         if (listening.on.is_some() && !found) || listening.asleep() {
             return Some(Accepted::Idle);
         }
-        let accepted = listener.accept();
+        let accepted = hold
+            .open(&listener.link_cells(), |place| {
+                listener.accept_in(place).map(|written| (written, ()))
+            })
+            .map(|(made, ())| made);
         // An accept that set work of the port's own under way (a handshake) leaves no wait the
         // port named to find it: it is asked at every step from this one on, not once a wait
         // gathered anew reads it, which a read on its kept set would not gather. A port whose
@@ -4454,22 +4499,90 @@ impl<
     /// is let go of, and reads as under way. The time the dial is given up at is its face's
     /// life's, read once the ask returned, so a host whose ask blocks (a refused loopback connect
     /// on Windows) does not spend the dial's time on it.
-    pub fn ask_dial<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
+    pub fn ask_dial<
+        P: FacePlaces<F, N, Dial = L::Dial>,
+        Q: Storage,
+        H: MadeHold<L::Body, N, Made = F::Made>,
+    >(
         &mut self,
         faces: &mut P,
         at: usize,
-        begun: Begun<L::Dial>,
+        begun: BegunDial<L, F::Made, N>,
         texts: &EndpointTexts<Q>,
+        hold: &mut H,
     ) -> LinkInput {
+        let pending = match begun.pending {
+            DialStart::UnderWay(pending) => pending,
+            DialStart::Made(opened) => {
+                return if self.hold_dialled(faces, at, opened, DialNamed::default()) {
+                    LinkInput::DialMade
+                } else {
+                    LinkInput::DialPending
+                };
+            }
+        };
         // The dial is written into the place the link it takes the place of is let go of from,
         // and asked there.
         let dialing = Link::Dialing(DialRow(core::marker::PhantomData));
         let Some(place) = self.relink(faces, at, dialing) else {
             return LinkInput::DialPending;
         };
-        *place.dials = Some(Dial::begun(begun));
-        self.answer_dial(place.face, place.row, place.up, place.dials, texts)
-            .unwrap_or(LinkInput::DialPending)
+        *place.dials = Some(Dial::begun(Begun {
+            pending,
+            #[cfg(feature = "dial-in-flight")]
+            walk: begun.walk,
+        }));
+        let answered = self.answer_dial(place.face, place.row, place.up, place.dials, texts, hold);
+        answered.unwrap_or(LinkInput::DialPending)
+    }
+
+    /// Put the dial `begun` of the endpoint `named` names in the face at `at`, in place of the link
+    /// it holds, to be asked at the face's next read ([`Self::put_dial`]): the input the face's
+    /// life takes, the dial under way. A link the stack made as the dial
+    /// began is held by the face, and that read answers the dial made ([`Self::read_face`]), so
+    /// the life is told the made link by the look that carries out what it asks.
+    pub fn put_begun<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &mut self,
+        faces: &mut P,
+        at: usize,
+        named: DialNamed,
+        begun: BegunDial<L, F::Made, N>,
+    ) -> LinkInput {
+        match begun.pending {
+            DialStart::Made(opened) => {
+                self.hold_dialled(faces, at, opened, named);
+                LinkInput::DialPending
+            }
+            DialStart::UnderWay(pending) => {
+                let begun = Begun {
+                    pending,
+                    #[cfg(feature = "dial-in-flight")]
+                    walk: begun.walk,
+                };
+                self.put_dial(faces, at, Dial::named(named, begun));
+                LinkInput::DialPending
+            }
+        }
+    }
+
+    /// The face at `at` holds `opened`, the link its dial made in the call that began it, for its
+    /// handshake, made to the endpoint `named` names apart or to the one its life dials, in place
+    /// of the link it held: whether a face held it. A link for a face past the table is let go of.
+    // Out of line: the dial role's dial and a face added each hold a link made at once here.
+    #[inline(never)]
+    fn hold_dialled<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &mut self,
+        faces: &mut P,
+        at: usize,
+        made: F::Made,
+        named: DialNamed,
+    ) -> bool {
+        let Some(place) = self.relink(faces, at, Link::Idle) else {
+            return false;
+        };
+        Dial::let_go_in(place.dials);
+        place.face.hold_made(made, named);
+        true
     }
 
     /// A face the caller holds, whose handshake completed, holds its link up: the link it holds is
@@ -4516,12 +4629,17 @@ impl<
     // Always inlined: an engine reads its faces in one place, its look at a face's life, which
     // this is the body of.
     #[inline(always)]
-    pub fn read_face<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
+    pub fn read_face<
+        P: FacePlaces<F, N, Dial = L::Dial>,
+        Q: Storage,
+        H: MadeHold<L::Body, N, Made = F::Made>,
+    >(
         &mut self,
         faces: &mut P,
         at: usize,
         now_us: u64,
         texts: &EndpointTexts<Q>,
+        hold: &mut H,
     ) -> FaceRead {
         let role = P::role_at(at);
         let Some(PlaceMut {
@@ -4579,10 +4697,22 @@ impl<
         // A place's row holds a dial only while its face's link is that dial, which has no wire
         // (`Self::put_dial`).
         if read.is_none() {
-            if let Some(input) = self.answer_dial(face, face_row, up, dials, texts) {
+            if let Some(input) = self.answer_dial(face, face_row, up, dials, texts, hold) {
                 return FaceRead {
                     role,
                     input,
+                    closed_by_peer: false,
+                };
+            }
+            // A link made as its dial began, held for its handshake while its life still dials
+            // (`Self::put_begun`), is the dial's answer.
+            let dialing = face
+                .life(face_row)
+                .is_some_and(|life| matches!(life.phase(), LinkPhase::Dialing { .. }));
+            if dialing && face.holds_made() {
+                return FaceRead {
+                    role,
+                    input: LinkInput::DialMade,
                     closed_by_peer: false,
                 };
             }
@@ -4621,13 +4751,14 @@ impl<
     /// no read once a link is made reaches it.
     #[cold]
     #[inline(never)]
-    fn answer_dial<Q: Storage>(
+    fn answer_dial<Q: Storage, H: MadeHold<L::Body, N, Made = F::Made>>(
         &mut self,
         face: &mut F,
         row: &mut F::Row,
         up: &mut FaceUp,
         dials: &mut DialPlace<L::Dial>,
         texts: &EndpointTexts<Q>,
+        hold: &mut H,
     ) -> Option<LinkInput> {
         // The faces lie apart from the links, so that a refused address can begin its host's next
         // on the links while its face is held.
@@ -4635,7 +4766,7 @@ impl<
         // Read before the dial is asked: a face whose row is not there leaves its answer unasked.
         let endpoint_row = face.life(row)?.endpoint_row();
         let dial = dials.as_mut()?;
-        let answer = dial.answer_on::<N, L, Q>(links, endpoint_row, texts)?;
+        let answer = dial.answer_on::<N, L, Q, H>(links, hold, endpoint_row, texts)?;
         // Taken from the dial in hand, not looked up in the row again: a second look would keep
         // a path, never taken, that lets go of the answer.
         let endpoint = dial.take_endpoint(endpoint_row);
@@ -5230,7 +5361,9 @@ mod tests {
 
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc, CellRef};
-    use crate::session_drive::{DynLink, LinkListener, Locator};
+    use crate::session_drive::{
+        BodyPlace, DialBegun, DynLink, HeapBody, InCell, LinkListener, Locator,
+    };
     use crate::{ClockSource, CoopLocalSet, CoopRuntime};
     use wz_session_core::driver_loop::DriverOutcome;
     #[cfg(feature = "listen")]
@@ -5453,7 +5586,13 @@ mod tests {
     impl<L, F, const NP: usize> Supervised<L, F, NP>
     where
         L: SessionLinks,
-        F: FaceRecord<Pump = L::Pump, Dial = L::Dial, Row = (), Told = ()> + TestLife,
+        F: FaceRecord<
+                Pump = L::Pump,
+                Dial = L::Dial,
+                Row = (),
+                Told = (),
+                Made = OpenedLink<L::Pump>,
+            > + TestLife,
     {
         /// The faces, each link's wire read off its record.
         fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
@@ -5547,9 +5686,9 @@ mod tests {
         /// Ask the port in row `at` for a connection as the reader does: as found ready while the
         /// last wait found it and it has not answered that it holds none.
         #[cfg(feature = "listen")]
-        fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump>> {
+        fn accept_at(&mut self, at: usize) -> Option<Accepted<OpenedLink<L::Pump>>> {
             let found = self.found.contains(&at);
-            let accepted = self.links.accept_at(at, found);
+            let accepted = self.links.accept_at(at, found, &mut InCell);
             if found && !matches!(accepted, Some(Accepted::Link(..))) {
                 self.found.retain(|row| *row != at);
             }
@@ -5564,8 +5703,11 @@ mod tests {
             self.links.advance_face_id();
         }
 
-        fn begin_dial(&self, peer: DialPeer<'_>) -> Result<Begun<L::Dial>, Refusal> {
-            self.links.begin_dial(peer)
+        fn begin_dial(
+            &self,
+            peer: DialPeer<'_>,
+        ) -> Result<BegunDial<L, OpenedLink<L::Pump>>, Refusal> {
+            self.links.begin_dial(peer, &mut InCell)
         }
 
         fn place_face(&mut self, at: usize, face: F) -> Result<(), F> {
@@ -5593,7 +5735,9 @@ mod tests {
         }
 
         fn ask_dial(&mut self, at: usize, begun: Begun<L::Dial>) -> LinkInput {
-            self.links.ask_dial(&mut self.table, at, begun, &self.texts)
+            let begun = begun.map(DialStart::UnderWay);
+            self.links
+                .ask_dial(&mut self.table, at, begun, &self.texts, &mut InCell)
         }
 
         /// What the dial under way in the face at `at` came to, as the one reading of the face
@@ -5601,7 +5745,9 @@ mod tests {
         /// the network has not answered.
         fn answer_face_dial(&mut self, _: &(), at: usize) -> Option<LinkInput> {
             self.face_dial(at)?;
-            let read = self.links.read_face(&mut self.table, at, 0, &self.texts);
+            let read = self
+                .links
+                .read_face(&mut self.table, at, 0, &self.texts, &mut InCell);
             matches!(read.input, LinkInput::DialMade | LinkInput::DialRefused).then_some(read.input)
         }
 
@@ -5644,7 +5790,7 @@ mod tests {
 
         fn read_face(&mut self, _: &(), at: usize, now_us: u64) -> FaceRead {
             self.links
-                .read_face(&mut self.table, at, now_us, &self.texts)
+                .read_face(&mut self.table, at, now_us, &self.texts, &mut InCell)
         }
 
         #[cfg(feature = "listen")]
@@ -6143,7 +6289,13 @@ mod tests {
             self.life.end_retry();
         }
 
-        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
+
+        fn holds_made(&self) -> bool {
+            false
+        }
     }
 
     /// A link that reads nothing, holding input or not.
@@ -6167,6 +6319,7 @@ mod tests {
     struct Net;
 
     impl SessionLinks for Net {
+        type Body = HeapBody;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
@@ -6177,11 +6330,19 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -6197,6 +6358,7 @@ mod tests {
 
     #[cfg(feature = "listen")]
     impl SessionLinks for Ports {
+        type Body = HeapBody;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
@@ -6207,11 +6369,19 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -6226,14 +6396,14 @@ mod tests {
     struct Empty(Rc<Cell<u32>>, bool);
 
     #[cfg(feature = "listen")]
-    impl LinkListener<OwnedHeapLink> for Empty {
+    impl LinkListener<HeapBody> for Empty {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
             self.0.set(self.0.get() + 1);
-            Ok(None)
+            Ok(false)
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -6252,6 +6422,7 @@ mod tests {
 
     #[cfg(feature = "listen")]
     impl SessionLinks for LatePorts {
+        type Body = HeapBody;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
@@ -6262,11 +6433,19 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -6281,14 +6460,14 @@ mod tests {
     struct Late(Rc<Cell<u32>>, Rc<Cell<PortOpen>>);
 
     #[cfg(feature = "listen")]
-    impl LinkListener<OwnedHeapLink> for Late {
+    impl LinkListener<HeapBody> for Late {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
             self.0.set(self.0.get() + 1);
-            Ok(None)
+            Ok(false)
         }
 
         fn opening(&self) -> PortOpen {
@@ -6319,13 +6498,13 @@ mod tests {
     /// came under way: how often it was asked.
     struct Busy(Cell<u32>);
 
-    impl LinkListener<OwnedHeapLink> for Busy {
+    impl LinkListener<HeapBody> for Busy {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([0, 0, 0, 0], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
-            Ok(None)
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
+            Ok(false)
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -6342,18 +6521,18 @@ mod tests {
         Option<Rc<Cell<u32>>>,
     );
 
-    impl PendingDial<OwnedHeapLink> for Answer {
-        fn poll(&mut self) -> Option<Result<OpenedLink<OwnedHeapLink>, LinkOpenError>> {
+    impl PendingDial<HeapBody> for Answer {
+        fn poll_in(
+            &mut self,
+            place: &mut dyn BodyPlace<HeapBody>,
+        ) -> Option<Result<(), LinkOpenError>> {
             if let Some(asks) = &self.1 {
                 asks.set(asks.get() + 1);
             }
-            self.0.take()
-        }
-    }
-
-    impl From<OpenedLink<OwnedHeapLink>> for Answer {
-        fn from(opened: OpenedLink<OwnedHeapLink>) -> Self {
-            Answer(Some(Ok(opened)), None)
+            Some(match self.0.take()? {
+                Ok(opened) => HeapBody::write_opened(place, opened),
+                Err(why) => Err(why),
+            })
         }
     }
 
@@ -6420,15 +6599,16 @@ mod tests {
     }
 
     /// `dial`, a dial of the session's first endpoint [`NAMED`] over `hosts`, asked once.
-    fn answered(dial: &mut Dial<Answer>, hosts: &Hosts) -> DialAnswer<OwnedHeapLink> {
-        dial.answer_on::<OneTask, Hosts, OnUse>(hosts, 0, &texts_of(NAMED))
+    fn answered(dial: &mut Dial<Answer>, hosts: &Hosts) -> DialAnswer<OpenedLink<OwnedHeapLink>> {
+        dial.answer_on::<OneTask, Hosts, OnUse, InCell>(hosts, &mut InCell, 0, &texts_of(NAMED))
     }
 
     impl SessionLinks for Hosts {
+        type Body = HeapBody;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
-        type Listener = crate::session_drive::NoListener<OwnedHeapLink>;
+        type Listener = crate::session_drive::NoListener<HeapBody>;
         type Waits = crate::session_drive::NoWaits;
 
         const RESOLVES: bool = true;
@@ -6451,11 +6631,19 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -6463,13 +6651,18 @@ mod tests {
             &self,
             to: Locator,
             peer: crate::stream_link::DialPeer<'_>,
-        ) -> Result<Answer, LinkOpenError> {
+            place: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<DialBegun<Answer>, LinkOpenError> {
             self.peers.borrow_mut().push(peer.endpoint().into());
             self.rows.borrow_mut().push(peer.row());
-            self.begin_initiator(to)
+            self.begin_initiator_in(to, place)
         }
 
-        fn begin_initiator(&self, to: Locator) -> Result<Answer, LinkOpenError> {
+        fn begin_initiator_in(
+            &self,
+            to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<DialBegun<Answer>, LinkOpenError> {
             let at = to.as_ip().expect("an IP locator").at;
             self.dialled.borrow_mut().push(at);
             let says = self
@@ -6478,8 +6671,11 @@ mod tests {
                 .find(|(answered, _)| answered.ip() == at.ip())
                 .map(|(_, says)| *says);
             match says {
-                Some(Says::Refused) => Ok(Answer(Some(Err(LinkOpenError::Refused)), None)),
-                Some(Says::UnderWay) => Ok(Answer(None, None)),
+                Some(Says::Refused) => Ok(DialBegun::Pending(Answer(
+                    Some(Err(LinkOpenError::Refused)),
+                    None,
+                ))),
+                Some(Says::UnderWay) => Ok(DialBegun::Pending(Answer(None, None))),
                 Some(Says::RefusedAtOnce) | None => Err(LinkOpenError::Unsupported),
             }
         }
@@ -6488,7 +6684,21 @@ mod tests {
     /// A named host's dial begun on `hosts` (`crate::dial::begin`): its first address the
     /// network begins, and the rest; or why none began.
     fn named_dial(hosts: &Hosts) -> Result<Dial<Answer>, Refusal> {
-        crate::dial::begin::<OneTask, Hosts>(DialPeer::of(NAMED), hosts).map(Dial::begun)
+        begin_on(hosts, DialPeer::of(NAMED)).map(Dial::begun)
+    }
+
+    /// A dial of `peer` begun on `hosts` (`crate::dial::begin`), whose every dial is under way
+    /// as it begins; or why none began.
+    fn begin_on(hosts: &Hosts, peer: DialPeer<'_>) -> Result<Begun<Answer>, Refusal> {
+        let begun = crate::dial::begin::<OneTask, Hosts>(peer, hosts, &mut MaybeUninit::uninit())?;
+        let DialBegun::Pending(pending) = begun.pending else {
+            panic!("a dial of these hosts is under way as it begins");
+        };
+        Ok(Begun {
+            pending,
+            #[cfg(feature = "dial-in-flight")]
+            walk: begun.walk,
+        })
     }
 
     /// The loopback addresses a name stands for, IPv6 first as a resolver sorts them.
@@ -6540,7 +6750,7 @@ mod tests {
         const TLS: &str = "tls/router.example:7447";
         let (v6, v4) = loopbacks();
         let hosts = Hosts::new(&[(v6, Says::Refused), (v4, Says::UnderWay)]);
-        let begun = crate::dial::begin::<OneTask, Hosts>(DialPeer::in_row(TLS, 1), &hosts);
+        let begun = begin_on(&hosts, DialPeer::in_row(TLS, 1));
         let Ok(begun) = begun else {
             panic!("the first address is begun");
         };
@@ -6549,7 +6759,7 @@ mod tests {
         assert_eq!(texts.write_dial(TLS), Ok(0));
         assert_eq!(texts.write_dial(TLS), Ok(1));
         assert!(dial
-            .answer_on::<OneTask, Hosts, OnUse>(&hosts, 1, &texts)
+            .answer_on::<OneTask, Hosts, OnUse, InCell>(&hosts, &mut InCell, 1, &texts)
             .is_none());
         assert_eq!(*hosts.dialled.borrow(), vec![v6, v4]);
         assert_eq!(*hosts.peers.borrow(), [TLS, TLS]);
@@ -6613,9 +6823,7 @@ mod tests {
 
         let (_, v4) = loopbacks();
         let hosts = Hosts::new(&[(v4, Says::UnderWay)]);
-        let Ok(begun) =
-            crate::dial::begin::<OneTask, Hosts>(DialPeer::of("tcp/127.0.0.1:7447"), &hosts)
-        else {
+        let Ok(begun) = begin_on(&hosts, DialPeer::of("tcp/127.0.0.1:7447")) else {
             panic!("an address is dialled");
         };
         assert!(begun.pending.0.is_none(), "under way at the address");
@@ -6631,8 +6839,7 @@ mod tests {
         assert!(nowhere.dialled.borrow().is_empty());
 
         let hosts = Hosts::new(&[(v4, Says::UnderWay)]);
-        let tls =
-            crate::dial::begin::<OneTask, Hosts>(DialPeer::of("tls/router.example:7447"), &hosts);
+        let tls = begin_on(&hosts, DialPeer::of("tls/router.example:7447"));
         assert!(tls.is_ok(), "a tls/ host is dialled");
         assert_eq!(*hosts.dialled.borrow(), vec![v4]);
         assert_eq!(*hosts.peers.borrow(), ["tls/router.example:7447"]);
@@ -7069,6 +7276,7 @@ mod tests {
 
     #[cfg(all(feature = "listen", feature = "quic", not(feature = "session-slot")))]
     impl SessionLinks for TimedPorts {
+        type Body = HeapBody;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
@@ -7079,11 +7287,19 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -7097,13 +7313,13 @@ mod tests {
     struct TimedPort(Rc<Cell<Option<u64>>>);
 
     #[cfg(all(feature = "listen", feature = "quic", not(feature = "session-slot")))]
-    impl LinkListener<OwnedHeapLink> for TimedPort {
+    impl LinkListener<HeapBody> for TimedPort {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
-            Ok(None)
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
+            Ok(false)
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -7166,6 +7382,7 @@ mod tests {
 
     #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     impl SessionLinks for WakingPorts {
+        type Body = HeapBody;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
@@ -7176,11 +7393,19 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -7203,6 +7428,7 @@ mod tests {
 
     #[cfg(feature = "listen")]
     impl SessionLinks for WorkingPorts {
+        type Body = HeapBody;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
@@ -7213,11 +7439,19 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -7231,16 +7465,16 @@ mod tests {
     struct WorkingPort(Rc<Cell<bool>>, bool, bool);
 
     #[cfg(feature = "listen")]
-    impl LinkListener<OwnedHeapLink> for WorkingPort {
+    impl LinkListener<HeapBody> for WorkingPort {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
             if self.1 {
                 self.0.set(true);
             }
-            Ok(None)
+            Ok(false)
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -7367,6 +7601,7 @@ mod tests {
 
     #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     impl SessionLinks for DormantPorts {
+        type Body = HeapBody;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
@@ -7377,11 +7612,19 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -7395,14 +7638,14 @@ mod tests {
     struct DormantPort(Rc<Cell<u32>>);
 
     #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
-    impl LinkListener<OwnedHeapLink> for DormantPort {
+    impl LinkListener<HeapBody> for DormantPort {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
             self.0.set(self.0.get() + 1);
-            Ok(None)
+            Ok(false)
         }
 
         fn asked_when_ready(&self) -> bool {
@@ -7472,13 +7715,13 @@ mod tests {
     struct WakingPort(Rc<Cell<u32>>);
 
     #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
-    impl LinkListener<OwnedHeapLink> for WakingPort {
+    impl LinkListener<HeapBody> for WakingPort {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
-            Ok(None)
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
+            Ok(false)
         }
 
         fn wake_on_progress(&self, waker: &core::task::Waker) {
@@ -7734,7 +7977,13 @@ mod tests {
             self.life.end_retry();
         }
 
-        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
+
+        fn holds_made(&self) -> bool {
+            false
+        }
     }
 
     /// A face whose link is held as a handle of the record's own kind, not as the link's parts,
@@ -8005,7 +8254,13 @@ mod tests {
             self.life.end_retry();
         }
 
-        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
+
+        fn holds_made(&self) -> bool {
+            false
+        }
     }
 
     /// The waits of a stack each of whose waits finds room, each counted a tick of the close's
@@ -10019,7 +10274,13 @@ mod tests {
             self.life.end_retry();
         }
 
-        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
+
+        fn holds_made(&self) -> bool {
+            false
+        }
     }
 
     /// A link placed again at a face's place is read through the row it was placed from, and the
@@ -10305,7 +10566,13 @@ mod tests {
             self.face.end_retry(row);
         }
 
-        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
+
+        fn holds_made(&self) -> bool {
+            false
+        }
 
         fn life_lost(&mut self, loss: LinkLoss) {
             self.lost += loss.messages_this_life;
@@ -10553,6 +10820,171 @@ mod tests {
 
         let past = faces.read_face(&(), 9, 0);
         assert_eq!(past.input, LinkInput::Tick, "past the table");
+    }
+
+    /// A link that reads nothing and counts the times it is let go of.
+    struct Handed(Rc<Cell<u32>>);
+
+    impl SessionDatagramLink for Handed {
+        fn service(&self) {}
+
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
+        }
+    }
+
+    impl wz_session_core::link::BoxedLinkDriver for Handed {
+        fn send_blocking(
+            &self,
+            _bytes: &[u8],
+            _reliability: wz_session_core::reliability::Reliability,
+        ) -> wz_session_core::link::LinkSendOutcome {
+            wz_session_core::link::LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close(&self, _: wz_session_core::link::CloseWait) {}
+    }
+
+    impl Drop for Handed {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    /// A link made as its dial began, counting in `gone` the times it is let go of.
+    fn made_at_once(gone: &Rc<Cell<u32>>) -> BegunDial<Net, OpenedLink<OwnedHeapLink>> {
+        let opened = HeapBody::made(&Default::default(), |place| {
+            HeapBody::write(place, Handed(gone.clone()))
+        })
+        .expect("the heap has room");
+        Begun::alone(DialStart::Made(opened))
+    }
+
+    /// A test face that keeps the link its dial made, as a session's record keeps it for its
+    /// handshake.
+    struct Keeping {
+        face: TestFace,
+        made: Option<OpenedLink<OwnedHeapLink>>,
+    }
+
+    impl FaceRecord for Keeping {
+        type Placed = TestWire;
+        type Pump = OwnedHeapLink;
+        type Dial = Answer;
+        type Row = ();
+        type Told = ();
+
+        fn id(&self, row: &()) -> Option<FaceId> {
+            self.face.id(row)
+        }
+
+        fn link(&self) -> &TestLink {
+            self.face.link()
+        }
+
+        fn link_mut(&mut self) -> &mut TestLink {
+            self.face.link_mut()
+        }
+
+        fn life<'a>(&'a self, row: &'a ()) -> Option<&'a UnicastLink> {
+            self.face.life(row)
+        }
+
+        fn end_retry(&mut self, row: &mut ()) {
+            self.face.end_retry(row);
+        }
+
+        type Made = OpenedLink<Self::Pump>;
+
+        fn hold_made(&mut self, made: Self::Made, _: DialNamed) {
+            self.made = Some(made);
+        }
+
+        fn holds_made(&self) -> bool {
+            self.made.is_some()
+        }
+    }
+
+    impl TestLife for Keeping {
+        fn test_life(&mut self) -> &mut UnicastLink {
+            &mut self.face.life
+        }
+    }
+
+    /// The dial role's face of a table of two that keeps what its dial made, its life dialing.
+    fn keeping() -> Supervised<Net, Keeping> {
+        let face = TestFace {
+            id: 100,
+            link: Link::Idle,
+            life: life_in(&[LinkInput::Open]),
+        };
+        let made = None;
+        Supervised::new(Net, Keeping { face, made }, 2, 2).expect("the heap holds two waits")
+    }
+
+    /// A link the stack made as its dial began is held by its face in place of the dial it held.
+    /// The dial role's face reads it made at once, as the dial that asked it; a face given it
+    /// (`LinkSupervisor::put_begun`) reads the dial under way, and made at its next read, which
+    /// the look that carries out the life's handshake makes; a link made for a face past the table
+    /// is let go of. Turned red by a link made at once left in the dial's row or a face that keeps
+    /// the dial it held (`LinkSupervisor::hold_dialled`), by a face given one that reads it made
+    /// before its read (`LinkSupervisor::put_begun`), or by a read that does not answer the held
+    /// link made (`LinkSupervisor::read_face`).
+    #[test]
+    fn a_link_made_as_its_dial_begins_is_held_by_its_face_and_read_made() {
+        let mut faces = keeping();
+        faces.put_dial(0, dialing(None));
+        assert!(faces.face_dial(0).is_some(), "a dial under way");
+        let gone = Rc::new(Cell::new(0));
+        let input = faces.links.ask_dial(
+            &mut faces.table,
+            0,
+            made_at_once(&gone),
+            &faces.texts,
+            &mut InCell,
+        );
+        assert_eq!(input, LinkInput::DialMade, "the dial role's dial is made");
+        assert!(
+            faces.face_dial(0).is_none(),
+            "the dial it held is let go of"
+        );
+        let face = faces.face(0).expect("the dial role's face");
+        assert!(matches!(face.face.link, Link::Idle));
+        assert!(face.made.is_some(), "the face holds the link it was handed");
+        assert_eq!(gone.get(), 0);
+
+        let mut faces = keeping();
+        let input = faces.links.put_begun(
+            &mut faces.table,
+            0,
+            DialNamed::default(),
+            made_at_once(&gone),
+        );
+        assert_eq!(
+            input,
+            LinkInput::DialPending,
+            "made at the face's next read"
+        );
+        assert!(faces.face(0).is_some_and(FaceRecord::holds_made));
+        assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::DialMade);
+
+        let under_way = Begun::alone(DialStart::UnderWay(Answer(None, None)));
+        let input = faces
+            .links
+            .put_begun(&mut faces.table, 1, DialNamed::default(), under_way);
+        assert_eq!(input, LinkInput::DialPending);
+
+        let lost = Rc::new(Cell::new(0));
+        let input = faces.links.put_begun(
+            &mut faces.table,
+            9,
+            DialNamed::default(),
+            made_at_once(&lost),
+        );
+        assert_eq!(input, LinkInput::DialPending, "past the table");
+        assert_eq!(lost.get(), 1, "the link made for no face is let go of");
     }
 
     /// The dial role's face whose link was lost reads the departure of that link told once its
@@ -12944,6 +13376,7 @@ mod tests {
 
     #[cfg(feature = "listen")]
     impl SessionLinks for RefusingPorts {
+        type Body = HeapBody;
         type Pump = OwnedHeapLink;
         type Dial = Answer;
         type Group = crate::group_transport::NoGroup;
@@ -12954,11 +13387,19 @@ mod tests {
             crate::session_drive::NoWaits
         }
 
-        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
-        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 
@@ -12972,12 +13413,12 @@ mod tests {
     struct Refusing(LinkOpenError);
 
     #[cfg(feature = "listen")]
-    impl LinkListener<OwnedHeapLink> for Refusing {
+    impl LinkListener<HeapBody> for Refusing {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
         }
 
-        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+        fn accept_in(&self, _: &mut dyn BodyPlace<HeapBody>) -> Result<bool, LinkOpenError> {
             Err(self.0)
         }
     }

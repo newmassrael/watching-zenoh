@@ -1,0 +1,11 @@
+title = "the link written in its row's one place, the cells of the face's link gone"
+design = "docs/size/steps/ww-u-row.md"
+section = "6.1"
+status = "branch"
+branch = "ww-row-r3b2"
+families = ["peers", "links"]
+cases = ["pico-api-coop-nostd"]
+owner = "link-slots"
+estimate = [150, 400]
+deletes = ["PartsMade::held", "LinkCells::_held"]
+after = ["l3-W1-L5", "l3-W1-L6"]

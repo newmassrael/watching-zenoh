@@ -156,14 +156,45 @@ cell: `heap_link`, `placed_behind_tables`, the `cells` of `PlacesStream::place`,
 row (an owned session, a held one, a test) places the body in a cell of its own; `link_cells`
 stays for it and for the ports and groups, which keep their cells.
 
-**The row (R3b).** The direct engine's row holds `MaybeUninit<L::Body>` and whether it is
-written. A dial's row is known when the dial begins (the face's record holds the dial), so the
+**The row (R3b).** The direct engine's row holds `MaybeUninit<L::Body>`; whoever holds the
+link owns it there (the face's record from the dial or the accept, then the placed parts) and
+drops it in place. A dial's row is known when the dial begins (the face's record holds the dial), so the
 place is the row's from `begin_initiator` on, and a dial that fails gives it back at once. A
 listener's link is taken as zenoh-pico's is (`_zp_unicast_accept_task_fn`, `accept.c` 65): into
 the row the face table gives, or, with no row free, into a place of the read's frame and closed
-there, as pico closes `con_socket`. Deleted: `RowCell`, `PartsMade::held`, `LinkCells::_held`,
-the face link's `CellOwner` and `CellRef` (the record and the facts read the row's place), and the
-link cells of the session's arena (`LINK_CELL_BYTES` of each row's link).
+there, as pico closes `con_socket`. Deleted: `PartsMade::held`, `LinkCells::_held`, the row's use
+of `RowCell` (an owned session keeps it, as it keeps its link in a cell of its own), the face
+link's `CellOwner` (the record and the facts read the row's place by references that
+count nothing, made over the place with no cell head), and the link cells of the session's arena
+(`LINK_CELL_BYTES` of each row's link).
+
+**One place a row, and the link before it.** The row has one place for a link's body, so a dial
+or an accept writes it only once the parts of the row's last link went. On one thread they go
+as the link ends, so the place is free at once. Where another thread's send may hold the face's
+send place (`threads`), the parts go when that holder lets go, and one word of the row says
+whether they went (`actions_placed`). The look runs under the session's lock, so where that word
+says they are held it takes the place by a try. A try that finds the place free lets the last
+parts go there, and the dial begins. A try that finds it held leaves the place's tell
+(`NEXT_TELL`, kept in the room the parts leave, step L5 of `l3-W1`) and the life owes its dial:
+the holder wakes the row's reader as it lets go, and the look that wake brings begins the owed
+dial (`Session::dial_left`). A dial is begun only with the place free, so one under way never
+answers into a held place; the owed dial is the one state a held place leaves, and no second path
+is made for the dial. zenoh-pico runs one thread and never meets this case. RAM does not grow: a
+row holds one body. A test holds the wake to its order: a holder takes the place, the dial is not
+begun and the read returns, the holder lets go, and the look that follows begins the dial once.
+
+**A new face never waits.** A face taken off a port, or dialled beside the dial role's, is given
+the face table's first free place whose row's place is free (`Session::row_for`): a row whose
+last link's parts a send still holds is not a free place yet, and is passed over unless the try
+lets them go. A row that owes the parts of a joined link it lost (`Left::JoinedOwed`, step L7a of
+`l3-W1`) is such a row too: one guard (`Session::room_takes_link`) pays them first by a try of
+the joined face's place, for a dial's begin and a taken link's row alike, so the handshake's
+placing never meets owed parts and keeps no wait of its own. With every free row held, the link is refused as one past `max_faces` is, the
+answer it would have had had it come before the last link went: the connection is taken into a
+place of the read's frame and closed there. A dial beside the dial role's is refused the same
+way, so nothing keeps its endpoint's name to begin it later. Tests hold both cases: with one row,
+held, the connection is closed and the row takes the next once let go of; with two, the held row
+is passed over and the second takes the link.
 
 **Bytes (api, explain 2026-12-17).** The link cell's bodies, `link_cells::lent_head` 243,
 `let_go` 166, `heap_head` 120, `hold` 116, `release` 90 and `give_back` 31, stay: the ports'
