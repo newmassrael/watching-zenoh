@@ -2086,6 +2086,19 @@ drop, as before. No signature, type or layout changes.
 A change of meaning, approved by the owner's delegate, 2026-12-18: a slice and a string lie in the program's own struct, so an empty one takes no memory and a loan is the value's own address
 '''
 
+[[revision]]
+revision = 119
+major = 1
+records = ["udp-interface-bind"]
+summary = '''
+z_open of a zenoh-c config whose udp/ endpoint to connect to or listen on names an interface
+(#iface=) opens it, the socket bound to that device by name where the system can, as zenoh's UDP
+link binds it, under the udp-interface-bind policy's device, zenoh-c's own value; it was refused
+as a key the engine does not carry. The same key beside bind is refused by bind, as zenoh refuses
+the two together.
+A change of meaning, approved by the owner's delegate, 2026-12-18: a udp/ iface binds the socket to the device as zenoh's UDP link does, under udp-interface-bind device, zenoh-c's value
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

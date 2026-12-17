@@ -429,6 +429,11 @@ impl DatagramSocket for WindowsUdpSocket {
 
     type Net = ();
 
+    // zenoh-pico's Windows open of a unicast UDP link reads no interface of its endpoint
+    // (`vendor/zenoh-pico/src/link/transport/udp/udp_windows.c` @ `_ZP_UNUSED(iface);`), so a
+    // dial that names one binds as any other and the system routes it.
+    const PASSES_OVER_INTERFACE: bool = true;
+
     fn bind(_net: &(), at: SocketAddr) -> Result<Self, WindowsNetError> {
         Self::bind(at)
     }
@@ -628,6 +633,35 @@ mod tests {
         };
         assert_eq!(rc, 0, "getsockopt answered {}", last_error());
         value
+    }
+
+    /// A dial whose endpoint names a NIC binds as one that names none, absent NIC or not, under
+    /// either `udp-interface-bind`: zenoh-pico's Windows open passes the interface over, and so
+    /// does zenoh on Windows, which binds no socket to a device. Turned red by a Windows socket
+    /// that leaves the dial to bind out of the NIC, which this socket refuses, or that refuses a
+    /// device it cannot bind to.
+    #[test]
+    fn a_dial_naming_a_nic_binds_as_one_that_names_none() {
+        use wz_runtime_coop::udp_link::dial_socket;
+        use wz_session_core::policy::UdpInterfaceBind;
+        const { assert!(<WindowsUdpSocket as DatagramSocket>::PASSES_OVER_INTERFACE) };
+        let node = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let peer = SocketAddr::new(node, 7447);
+        for binding in [UdpInterfaceBind::Address, UdpInterfaceBind::Device] {
+            let named = dial_socket::<WindowsUdpSocket>(
+                &(),
+                node,
+                peer,
+                "udp/127.0.0.1:7447#iface=wz-no-such-if0",
+                binding,
+            )
+            .expect("a socket bound as any dial's");
+            let unnamed =
+                dial_socket::<WindowsUdpSocket>(&(), node, peer, "udp/127.0.0.1:7447", binding)
+                    .expect("CONTROL");
+            assert_eq!(named.local().ip(), unnamed.local().ip(), "{binding:?}");
+            assert_ne!(named.local().port(), 0);
+        }
     }
 
     #[test]

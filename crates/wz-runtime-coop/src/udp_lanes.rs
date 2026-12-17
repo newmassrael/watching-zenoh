@@ -282,6 +282,24 @@ where
         D::bind(net, at).map(Self::Own)
     }
 
+    fn bind_on_interface(
+        net: &S::Net,
+        at: SocketAddr,
+        iface: &str,
+    ) -> Option<Result<Self, S::Error>> {
+        D::bind_on_interface(net, at, iface).map(|bound| bound.map(Self::Own))
+    }
+
+    const PASSES_OVER_INTERFACE: bool = D::PASSES_OVER_INTERFACE;
+
+    // A lane's socket is its port's, bound to its device, if at all, when the port was.
+    fn bind_to_device(&self, iface: &str) -> Result<(), S::Error> {
+        match self {
+            Self::Own(socket) => socket.bind_to_device(iface),
+            Self::Lane { .. } => Ok(()),
+        }
+    }
+
     // A lane's end is the address the node answers its peer from, on the port's port.
     fn local(&self) -> SocketAddr {
         match self {

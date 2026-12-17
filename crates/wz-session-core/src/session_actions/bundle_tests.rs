@@ -2618,6 +2618,7 @@ mod reply_egress_gate {
 /// of message the link's owner sends is asked of it once, a refused one never reaches the link and
 /// an admitted one is written, a key named by an id the link declared while the gate judged it is
 /// read as its literal, and a link with no gate, or with the gate of replies alone, asks it nothing.
+/// A query is among its sends only in a build that writes Query bodies (`send_get_parts`).
 #[cfg(all(
     wz_egress_gate,
     feature = "codec-push",
@@ -2640,6 +2641,7 @@ mod egress_gate {
     use crate::named_key::NamedKey;
     use crate::network_message::NetworkMessage;
     use crate::qos::Priority;
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     use crate::query_parts::{GetParts, QueryParts};
     use crate::send_wire_error::SendWireError;
     use crate::session_actions::{
@@ -2736,11 +2738,13 @@ mod egress_gate {
         let _ = actions.send_undeclare_entity(DeclaredKind::Subscriber, 7, Some((0, key)));
     }
 
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     fn get(actions: &Actions, key: &str) {
         get_on(actions, WireKey::literal(key).expect("a key"));
     }
 
     /// A get sent, or refused by the gate, which tells its sender so.
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     fn get_on(actions: &Actions, key: WireKey<'_>) {
         let sent = actions.send_get_parts(GetParts {
             rid: 3,
@@ -2794,7 +2798,17 @@ mod egress_gate {
     /// Each kind of message the link's owner sends, by the kind the gate is asked it as.
     type Sending = (fn(&Actions, &str), JudgedKind);
 
-    const SENDS: [Sending; 11] = [
+    /// Each send of the build: a get only where it writes Query bodies.
+    fn sends() -> impl Iterator<Item = Sending> {
+        SENDS.into_iter().chain(GETS)
+    }
+
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+    const GETS: [Sending; 1] = [(get, JudgedKind::Request(crate::judged::RequestArm::Query))];
+    #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
+    const GETS: [Sending; 0] = [];
+
+    const SENDS: [Sending; 10] = [
         (put, JudgedKind::Push(DataArm::Put)),
         (owned_put, JudgedKind::Push(DataArm::Put)),
         (literal_put, JudgedKind::Push(DataArm::Put)),
@@ -2814,7 +2828,6 @@ mod egress_gate {
                 undeclare: true,
             },
         ),
-        (get, JudgedKind::Request(crate::judged::RequestArm::Query)),
         (reply, JudgedKind::Response(ReplyArm::Put)),
         (
             answer,
@@ -2839,7 +2852,7 @@ mod egress_gate {
     /// twice, or by a send that hands it another kind or key.
     #[test]
     fn each_send_the_gate_refuses_is_not_written_and_the_same_send_it_admits_is() {
-        for (index, (send, kind)) in SENDS.into_iter().enumerate() {
+        for (index, (send, kind)) in sends().enumerate() {
             let (actions, link) = established_bundle();
             let asked = Asked::default();
             actions.set_egress_gate(Some(gate(&asked)));
@@ -2907,34 +2920,38 @@ mod egress_gate {
     /// A key named by an id the link declared while the gate judged it is handed as the literal
     /// it was declared for, and one named by an id the link never declared is handed unresolved
     /// and refused, as upstream's egress refuses a key its face's mappings do not hold; a
-    /// declaration retracted is forgotten. CONTROL: the same get by a declared id is written.
+    /// declaration retracted is forgotten. CONTROL: the same send by a declared id is written.
+    /// A get is read alike where the build writes Query bodies.
     #[test]
     fn a_key_named_by_an_id_is_read_as_the_literal_the_link_declared_it_for() {
         let (actions, link) = established_bundle();
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
         assert_eq!(actions.send_declare_keyexpr(6, "lab/open/k"), Ok(()));
-        let declared = written(&link);
 
-        get_on(&actions, WireKey::from_parts(6, Some("/x")).expect("a key"));
-        assert!(written(&link) > declared, "CONTROL: a declared id passes");
-        assert_eq!(
-            asked_of(&asked),
-            [(
-                JudgedKind::Request(crate::judged::RequestArm::Query),
-                Some(String::from("lab/open/k/x"))
-            )],
-            "the gate reads the literal the id names"
-        );
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        {
+            let declared = written(&link);
+            get_on(&actions, WireKey::from_parts(6, Some("/x")).expect("a key"));
+            assert!(written(&link) > declared, "CONTROL: a declared id passes");
+            assert_eq!(
+                asked_of(&asked),
+                [(
+                    JudgedKind::Request(crate::judged::RequestArm::Query),
+                    Some(String::from("lab/open/k/x"))
+                )],
+                "the gate reads the literal the id names"
+            );
 
-        let before = written(&link);
-        get_on(&actions, WireKey::from_parts(8, None).expect("a key"));
-        assert_eq!(written(&link), before, "an id never declared is refused");
-        assert_eq!(
-            asked_of(&asked),
-            [(JudgedKind::Request(crate::judged::RequestArm::Query), None)],
-            "handed unresolved"
-        );
+            let before = written(&link);
+            get_on(&actions, WireKey::from_parts(8, None).expect("a key"));
+            assert_eq!(written(&link), before, "an id never declared is refused");
+            assert_eq!(
+                asked_of(&asked),
+                [(JudgedKind::Request(crate::judged::RequestArm::Query), None)],
+                "handed unresolved"
+            );
+        }
 
         // A Push the sender built naming the id itself is read alike.
         let before = written(&link);
@@ -2955,15 +2972,30 @@ mod egress_gate {
             before,
             "a Push on an id never declared is refused"
         );
+        assert_eq!(
+            asked_of(&asked),
+            [(JudgedKind::Push(DataArm::Put), None)],
+            "the Push's id never declared is handed unresolved"
+        );
 
         let _ = actions.send_undeclare_kexpr(6);
         let before = written(&link);
-        get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+        assert_eq!(actions.send_push_aliased(6, None, b"v", true), Ok(()));
         assert_eq!(
             written(&link),
             before,
             "a retracted declaration is forgotten"
         );
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        {
+            let before = written(&link);
+            get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+            assert_eq!(
+                written(&link),
+                before,
+                "a get on a retracted declaration is refused"
+            );
+        }
     }
 
     /// The gate keeps only what the link declared after it was installed: a key declared before is
@@ -2976,16 +3008,26 @@ mod egress_gate {
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
         let before = written(&link);
-        get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+        assert_eq!(actions.send_push_aliased(6, None, b"v", true), Ok(()));
         assert_eq!(
             written(&link),
             before,
-            "the id declared before the gate is refused"
+            "a Push on the id declared before the gate is refused"
         );
-        assert_eq!(
-            asked_of(&asked),
-            [(JudgedKind::Request(crate::judged::RequestArm::Query), None)]
-        );
+        assert_eq!(asked_of(&asked), [(JudgedKind::Push(DataArm::Put), None)]);
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        {
+            get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+            assert_eq!(
+                written(&link),
+                before,
+                "a get on the id declared before the gate is refused"
+            );
+            assert_eq!(
+                asked_of(&asked),
+                [(JudgedKind::Request(crate::judged::RequestArm::Query), None)]
+            );
+        }
     }
 
     /// CONTROL for the tokio session, which installs the gate of replies alone and judges the
@@ -2996,7 +3038,7 @@ mod egress_gate {
     #[test]
     fn a_link_with_no_gate_of_its_own_judges_nothing_but_its_replies() {
         let (actions, link) = established_bundle();
-        for (index, (send, _)) in SENDS.into_iter().enumerate() {
+        for (index, (send, _)) in sends().enumerate() {
             let before = written(&link);
             send(&actions, "lab/secret/a");
             assert!(written(&link) > before, "send {index}: no gate, written");
@@ -3011,6 +3053,7 @@ mod egress_gate {
         });
         actions.set_egress_reply_gate(Some(reply_gate));
         put(&actions, "lab/secret/a");
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         get(&actions, "lab/secret/a");
         declare(&actions, "lab/secret/a");
         assert_eq!(
@@ -3048,6 +3091,7 @@ mod egress_gate {
         let (actions, link) = established_bundle();
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         let query = |key: &str| {
             actions.send_get_parts(GetParts {
                 rid: 3,
@@ -3055,6 +3099,7 @@ mod egress_gate {
                 query: QueryParts::PLAIN,
             })
         };
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         let owned_query = |key: &str| {
             let request =
                 crate::request_build::build_request_query(4, WireKey::literal(key).expect("a key"))
@@ -3068,12 +3113,12 @@ mod egress_gate {
         let snapshot = |key: &str| actions.send_interest_liveliness_get(12, 0, Some(key));
         /// A send of the session that asks its egress gate, by the key it sends on.
         type KeySend<'a> = &'a dyn Fn(&str) -> Result<(), SendWireError>;
-        let sends: [(&str, KeySend<'_>); 3] = [
-            ("query", &query),
-            ("owned query", &owned_query),
-            ("liveliness get", &snapshot),
-        ];
-        for (name, send) in sends {
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        let queries: [(&str, KeySend<'_>); 2] = [("query", &query), ("owned query", &owned_query)];
+        #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
+        let queries: [(&str, KeySend<'_>); 0] = [];
+        let liveliness: KeySend<'_> = &snapshot;
+        for (name, send) in queries.into_iter().chain([("liveliness get", liveliness)]) {
             let before = written(&link);
             assert_eq!(send("lab/open/a"), Ok(()), "CONTROL {name}: admitted");
             assert!(written(&link) > before, "CONTROL {name}: written");
@@ -3123,7 +3168,7 @@ mod egress_gate {
         let none = crate::metadata::PushMetadata::default();
         let parts = crate::session_actions::PushParts {
             kind: crate::sample::SampleKind::Put,
-            value: b"value",
+            value: crate::byte_run::RunRef::of(b"value"),
             meta: &none,
             head: None,
         };
@@ -3210,7 +3255,7 @@ mod egress_gate {
         let none = crate::metadata::PushMetadata::default();
         let parts = PushParts {
             kind: crate::sample::SampleKind::Put,
-            value: b"value",
+            value: crate::byte_run::RunRef::of(b"value"),
             meta: &none,
             head: None,
         };
@@ -3269,7 +3314,7 @@ mod egress_gate {
         let value = alloc::vec![7u8; 70_000];
         let parts = PushParts {
             kind: crate::sample::SampleKind::Put,
-            value: &value,
+            value: crate::byte_run::RunRef::of(&value),
             meta: &none,
             head: None,
         };
@@ -3380,8 +3425,10 @@ mod egress_gate {
     /// of the same parts is under its own (`SessionLinkActions::send_network_message_reserved_chain`),
     /// one that fits a frame and, in a build that fragments, one cut to a chain alike, the gate asked of it once, by the
     /// promise; one the gate refuses is answered so and holds no room. The CONTROL is the promise,
-    /// which writes nothing. Turned red by a send that asks the gate again or writes the put in
-    /// another form, or by a promise that keeps a put the gate refused.
+    /// which writes nothing. A build without the fragmentation cuts no chain: the put no frame
+    /// holds is refused under its room as the owned message is, with nothing written. Turned red
+    /// by a send that asks the gate again or writes the put in another form, by a promise that
+    /// keeps a put the gate refused, or by a long put that answers otherwise than the owned one.
     #[test]
     fn a_put_promised_room_from_its_parts_is_written_as_the_owned_one() {
         use crate::session_actions::{Probed, PushParts, PushPromise};
@@ -3389,16 +3436,16 @@ mod egress_gate {
         // A value past one frame is a chain, which only a build that fragments writes.
         #[cfg(feature = "transport-fragmentation")]
         const LONG: &[u8] = &[0x5a; 70_000];
+        #[cfg(feature = "transport-fragmentation")]
+        const WRITTEN: [&[u8]; 2] = [b"value", LONG];
+        #[cfg(not(feature = "transport-fragmentation"))]
+        const WRITTEN: [&[u8]; 1] = [b"value"];
         let meta = crate::metadata::PushMetadata::default();
         let key = NamedKey::literal("lab/open/a").expect("a key");
-        for value in [
-            &b"value"[..],
-            #[cfg(feature = "transport-fragmentation")]
-            LONG,
-        ] {
+        for value in WRITTEN {
             let parts = PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value,
+                value: crate::byte_run::RunRef::of(value),
                 meta: &meta,
                 head: None,
             };
@@ -3458,6 +3505,42 @@ mod egress_gate {
                 "a put its gate refuses is promised nothing"
             );
         }
+
+        #[cfg(not(feature = "transport-fragmentation"))]
+        {
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: LONG,
+                meta: &meta,
+                head: None,
+            };
+            let (actions, link) = established_bundle();
+            let Some(Ok(PushPromise::Held(mut room))) =
+                actions.promise_push(key, parts, SEND, EgressAsk::Admission)
+            else {
+                panic!("the link promises the long put the room of one frame");
+            };
+            let sent = actions.send_promised_push(key, parts, &mut room);
+
+            let (owned, owned_link) = established_bundle();
+            let push = crate::push_build::build_push_literal("lab/open/a", LONG).expect("a push");
+            let refused = owned
+                .send_network_message_reserved_chain(
+                    NetworkMessage::Push(Box::new(push)),
+                    SEND.reliable,
+                    SEND.express,
+                    SEND.priority,
+                    crate::link::RoomPermit::trivial(),
+                )
+                .expect_err("CONTROL: no frame holds the owned long put");
+            assert!(matches!(refused, SendWireError::Codec(_)), "{refused:?}");
+            assert_eq!(sent, Some(Err(refused)), "refused as the owned one is");
+            assert_eq!(
+                (written(&link), written(&owned_link)),
+                (0, 0),
+                "nothing of either is written"
+            );
+        }
     }
 
     /// A put of more frames than its link promises together is promised the room of its first frame
@@ -3477,7 +3560,7 @@ mod egress_gate {
         let key = NamedKey::literal("lab/open/a").expect("a key");
         let parts_of = |value: &'static [u8]| PushParts {
             kind: crate::sample::SampleKind::Put,
-            value,
+            value: crate::byte_run::RunRef::of(value),
             meta: &meta,
             head: None,
         };
@@ -3561,11 +3644,13 @@ mod egress_gate {
         use crate::named_key::NamedKey;
         use crate::network_message::NetworkMessage;
         use crate::qos::Priority;
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         use crate::query_parts::{GetParts, QueryParts};
         use crate::sample::QosLevel;
         use crate::session_actions::{
             EgressAsk, EgressVerdict, Probed, PushParts, PushPromise, SendAs,
         };
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         use crate::wire_key::WireKey;
 
         /// The QoS the gate gives: a band and a flag no send below names of itself.
@@ -3642,7 +3727,7 @@ mod egress_gate {
             };
             let parts = PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: b"value",
+                value: crate::byte_run::RunRef::of(b"value"),
                 meta: &meta,
                 head: None,
             };
@@ -3657,6 +3742,7 @@ mod egress_gate {
             );
         }
 
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         fn get(actions: &Actions, qos: Option<QosLevel>) {
             assert_eq!(
                 actions.send_get_parts(GetParts {
@@ -3671,15 +3757,20 @@ mod egress_gate {
             );
         }
 
-        const SENDS: [(Sending, &str); 7] = [
+        const SENDS: [(Sending, &str); 6] = [
             (put, "put"),
             (owned_put, "owned put"),
             (offered_put, "offered put"),
             (literal_put, "literal put"),
             (put_with_meta, "put with metadata"),
             (promised_put, "put under a promise of its room"),
-            (get, "get"),
         ];
+
+        /// A get, where the build writes Query bodies.
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+        const GETS: [(Sending, &str); 1] = [(get, "get")];
+        #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
+        const GETS: [(Sending, &str); 0] = [];
 
         /// The frames a new established link is handed by `send` of a message carrying `qos`,
         /// under a gate that answers `verdict` where one is given.
@@ -3708,7 +3799,7 @@ mod egress_gate {
         /// `send_get_parts`), or that sends or drains it on its own band and flag.
         #[test]
         fn a_message_the_gate_gives_a_qos_is_written_as_one_that_carried_it() {
-            for (send, name) in SENDS {
+            for (send, name) in SENDS.into_iter().chain(GETS) {
                 let given = frames(Some(EgressVerdict::AdmitWith(GIVEN)), send, None);
                 assert!(!given.is_empty(), "{name}: the message is written");
                 assert_eq!(
@@ -4693,7 +4784,7 @@ mod lent_frame_refusal {
             };
             let with_head = |head| super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: b"v",
+                value: crate::byte_run::RunRef::of(b"v"),
                 meta: &meta,
                 head,
             };
@@ -4849,7 +4940,7 @@ mod lent_frame_refusal {
             .expect("a declared id");
         let push = super::super::PushParts {
             kind: crate::sample::SampleKind::Put,
-            value: b"v",
+            value: crate::byte_run::RunRef::of(b"v"),
             meta: &meta,
             head: Some(default_head),
         };
@@ -4887,7 +4978,7 @@ mod lent_frame_refusal {
             .expect("a declared id");
         let push = |kind| super::super::PushParts {
             kind,
-            value: b"",
+            value: crate::byte_run::RunRef::of(b""),
             meta: &none,
             head: Some(head),
         };
@@ -8120,10 +8211,11 @@ mod facts_lock {
     }
 
     /// On a link under `on-use` an entity's retraction names its key by a declaration only where
-    /// the link was told it: one it was not is composed whole, and one whose text the session does
-    /// not hold is left out, so the retraction goes by the entity's id. A key named by no
-    /// declaration, and every key of a link under `declared` (the CONTROL), are named as given.
-    /// Turned red by a retraction that names a declaration its peer never heard.
+    /// the link was told it, as the send of its frame tells it: one recorded and not sent is
+    /// composed whole, and one whose text the session does not hold is left out, so the retraction
+    /// goes by the entity's id. A key named by no declaration, and every key of a link under
+    /// `declared` (the CONTROL), are named as given. Turned red by a retraction that names a
+    /// declaration its peer never heard, or by a sent declaration the link does not count told.
     #[cfg(all(
         feature = "keyexpr-declare-on-use",
         feature = "declare-keyexpr",
@@ -8143,7 +8235,7 @@ mod facts_lock {
         let (actions, _link) = bundle();
         actions.enter_established();
         actions.install_link_keys(LinkKeys::of_form(KeyWireForm::OnUse));
-        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        actions.with_facts(|facts| facts.own_keyexprs.sent_declaration(3, "lab/rig"));
         let whole = (!cfg!(feature = "session-keeps-keyexprs")).then_some((0, "lab/rig/a"));
         assert_eq!(
             actions.retraction_key(Some((3, "/a")), &mut KeyexprBuf::new()),
@@ -8158,11 +8250,11 @@ mod facts_lock {
         for given in [None, Some((0, "lab/rig/a"))] {
             assert_eq!(actions.retraction_key(given, &mut KeyexprBuf::new()), given);
         }
-        actions.with_facts(|facts| facts.link_keys.note_told(3));
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
         assert_eq!(
             actions.retraction_key(Some((3, "/a")), &mut KeyexprBuf::new()),
             Some((3, "/a")),
-            "the peer holds the declaration"
+            "the peer holds the declaration its frame carried"
         );
 
         let (actions, _link) = bundle();
@@ -11277,10 +11369,7 @@ mod unicast_transport {
         let push = crate::push_build::build_push_literal("a/1", b"v")
             .expect("a literal put")
             .encode_to_vec();
-        let key = crate::wire_key::WireKey::from_parts(0, Some("a/2")).expect("a literal key");
-        let request = crate::request_build::build_request_query(7, key)
-            .expect("a query")
-            .encode_to_vec();
+        let request = crate::request_build::laid_out::literal(7, "a/2");
         // A reliable `Frame` at SN 1 that carries both.
         let head = [T_MID_FRAME | FLAG_T_FRAME_R, 0x01];
         let datagram = [&head[..], &push, &request].concat();
@@ -12530,7 +12619,7 @@ mod offered_push {
             crate::named_key::NamedKey::literal("demo/offer").expect("a key"),
             PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: b"v",
+                value: crate::byte_run::RunRef::of(b"v"),
                 meta: &none,
                 head: None,
             },
@@ -12710,6 +12799,25 @@ mod room_ask {
         actions
     }
 
+    /// [`session`] whose queue settles an expired blocking message as `keeps` says, whatever the
+    /// build's default: kept (`tx-expiry-keeps-session` on, zenoh-pico's), the message dropped and
+    /// its sender told, or closing, upstream's
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`).
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    fn session_expiring(
+        link: &Arc<RoomLink>,
+        keeps: bool,
+    ) -> Arc<SessionLinkActions<PlainRuntime, StillClock>> {
+        let mut params = params();
+        params.tx_queue.expiry_keeps_session = keeps;
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        actions
+    }
+
     const SEND: super::super::SendAs = super::super::SendAs {
         reliable: true,
         priority: Priority::DEFAULT,
@@ -12867,7 +12975,7 @@ mod room_ask {
         let meta = crate::metadata::PushMetadata::default();
         let parts = super::super::PushParts {
             kind: crate::sample::SampleKind::Put,
-            value: b"v",
+            value: crate::byte_run::RunRef::of(b"v"),
             meta: &meta,
             head: None,
         };
@@ -12916,26 +13024,28 @@ mod room_ask {
     /// (`NoRoom`), left to its owner, and nothing is closed: the owner's own wait bounds it, as a
     /// router closes a face whose held message outlived `wait_before_close`. The CONTROL is the
     /// same put sent once its owner spent the wait (`RoomAsk::Spent`): the cut is the message's
-    /// expiry, which closes the transport as upstream's does. Turned red by a probe's chain that
-    /// asks for its next fragment with a wait, or a probe's cut chain settled as an expiry. A
-    /// put's own congestion control is read where its QoS is (`pubsub-qos`).
+    /// expiry, which closes the transport where the session's queue closes as upstream's does,
+    /// and where it keeps the session (zenoh-pico's) tells the sender `Expired` and closes
+    /// nothing. Each expiry is named on the session, as the build's default is either. Turned red
+    /// by a probe's chain that asks for its next fragment with a wait, or a probe's cut chain
+    /// settled as an expiry. A put's own congestion control is read where its QoS is
+    /// (`pubsub-qos`).
     #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
     #[test]
     fn a_blocking_chain_a_probe_begins_is_cut_without_a_wait_and_left_to_its_owner() {
-        assert_eq!(
-            crate::tx_deadline::TxExpiry::of(&params().tx_queue),
-            crate::tx_deadline::TxExpiry::Closing,
-            "CONTROL: the session's expiry is upstream's"
-        );
         let blocking = crate::sample::QosLevel::from_parts(
             Priority::DEFAULT,
             crate::qos::CongestionControl::Block,
             false,
         );
         let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
-        for ask in [RoomAsk::Tries, RoomAsk::Spent] {
+        for (keeps, ask) in [
+            (false, RoomAsk::Tries),
+            (false, RoomAsk::Spent),
+            (true, RoomAsk::Spent),
+        ] {
             let link = RoomLink::first_only(true);
-            let actions = session(&link);
+            let actions = session_expiring(&link, keeps);
             actions.set_room_ask(ask);
             let (budget, _) = actions
                 .negotiated_tx_limits_for(Reliability::Reliable)
@@ -12960,6 +13070,20 @@ mod room_ask {
                 assert_eq!(sent, Some(Err(SendWireError::NoRoom)));
                 assert!(actions.take_room_refused(), "left to the owner");
                 assert!(!actions.congestion_close_ordered(), "nothing closed");
+            } else if keeps {
+                assert_eq!(
+                    sent,
+                    Some(Err(SendWireError::Expired)),
+                    "a kept expiry tells its sender"
+                );
+                assert!(
+                    actions.take_room_refused(),
+                    "a kept expiry is its sender's, whose link waits for room"
+                );
+                assert!(
+                    !actions.congestion_close_ordered(),
+                    "a kept expiry closes nothing"
+                );
             } else {
                 assert_eq!(sent, Some(Ok(())), "CONTROL");
                 assert!(!actions.take_room_refused(), "CONTROL: not the owner's");
@@ -12976,8 +13100,9 @@ mod room_ask {
     /// put refused as the probe's want of room (`NoRoom`) with nothing closed, and another
     /// sender refused for room while it is kept. When the sender comes back the chain goes on:
     /// with room, its next fragment leaves at the number the first left it; past its wait with
-    /// none, the chain is cut, the message's expiry, which closes the transport as upstream's
-    /// does. The CONTROL is the same put with no sender named, cut at once (the test above).
+    /// none, the chain is cut, the message's expiry, which closes the transport where the queue
+    /// closes as upstream's does and tells the sender `Expired` where it keeps the session. The
+    /// CONTROL is the same put with no sender named, cut at once (the test above).
     /// Turned red by a chain cut while its sender may still come back
     /// (`PushDeadline::keeps_chain`), a kept chain another sender writes behind, or a sender's
     /// return that begins the chain again.
@@ -12993,9 +13118,9 @@ mod room_ask {
             crate::qos::CongestionControl::Block,
             false,
         );
-        for room_comes in [true, false] {
+        for (keeps, room_comes) in [(false, true), (false, false), (true, false)] {
             let link = RoomLink::first_only(false);
-            let actions = session(&link);
+            let actions = session_expiring(&link, keeps);
             actions.set_room_ask(RoomAsk::Tries);
             assert_eq!(actions.set_chain_sender(7), 0, "a session names no sender");
             let (budget, _) = actions
@@ -13042,10 +13167,16 @@ mod room_ask {
                 assert!(!actions.congestion_close_ordered(), "nothing closed");
             } else {
                 actions.set_room_ask(RoomAsk::Spent);
+                let expiry = if keeps {
+                    Err(SendWireError::Expired)
+                } else {
+                    Ok(())
+                };
                 assert_eq!(
                     actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
-                    Some(Ok(())),
-                    "an expiry that closes the transport answers the put as sent"
+                    Some(expiry),
+                    "an expiry that closes the transport answers the put as sent, a kept one \
+                     tells its sender"
                 );
                 let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
                 assert_eq!(
@@ -13053,9 +13184,10 @@ mod room_ask {
                     1 + stop,
                     "nothing more of the chain, then its stop where the build has one"
                 );
-                assert!(
+                assert_eq!(
                     actions.congestion_close_ordered(),
-                    "the expiry closes the transport"
+                    !keeps,
+                    "the expiry closes the transport where the queue does not keep the session"
                 );
             }
         }
@@ -13067,7 +13199,8 @@ mod room_ask {
     /// put refused for want of room with nothing closed, as any named sender's chain is kept. The
     /// same put once there is room goes on with the chain at the number the first fragment left
     /// it; the same put back with its wait spent and still no room is an expiry, which closes the
-    /// transport. The CONTROL is the spent return on a session that drops for room, as one starts:
+    /// transport where the queue closes and tells the sender `Expired` where it keeps the session.
+    /// The CONTROL is the spent return on a session that drops for room, as one starts:
     /// the chain is cut there as a drop, answered sent, and nothing is closed. Turned red by a
     /// dispatch that reads the message's own droppability past the session's word, which makes
     /// the blocking return a drop that closes nothing.
@@ -13084,9 +13217,14 @@ mod room_ask {
             false,
         );
         let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
-        for (drops, room_comes) in [(false, true), (false, false), (true, false)] {
+        for (keeps, drops, room_comes) in [
+            (false, false, true),
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+        ] {
             let link = RoomLink::first_only(false);
-            let actions = session(&link);
+            let actions = session_expiring(&link, keeps);
             actions.set_room_ask(RoomAsk::Tries);
             actions.set_chain_sender(7);
             assert!(
@@ -13123,10 +13261,16 @@ mod room_ask {
                 assert!(!actions.congestion_close_ordered(), "nothing closed");
             } else {
                 actions.set_room_ask(RoomAsk::Spent);
+                let answer = if keeps && !drops {
+                    Err(SendWireError::Expired)
+                } else {
+                    Ok(())
+                };
                 assert_eq!(
                     actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
-                    Some(Ok(())),
-                    "a spent wait answers the put as sent, an expiry or a drop alike"
+                    Some(answer),
+                    "a spent wait answers the put as sent, a closing expiry or a drop alike, and \
+                     tells the sender of a kept expiry"
                 );
                 assert_eq!(
                     link.sent().len(),
@@ -13135,9 +13279,9 @@ mod room_ask {
                 );
                 assert_eq!(
                     actions.congestion_close_ordered(),
-                    !drops,
-                    "a session that drops nothing closes at the expiry; CONTROL: one that drops \
-                     for room cuts the chain and closes nothing"
+                    !drops && !keeps,
+                    "a session that drops nothing closes at the expiry its queue does not keep; \
+                     CONTROL: one that drops for room cuts the chain and closes nothing"
                 );
             }
         }

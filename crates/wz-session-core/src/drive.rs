@@ -4027,10 +4027,10 @@ mod walk_admission_tests {
         }};
     }
 
-    /// A Request, a kind every build of this module reads (`codec-request`).
+    /// A Request, a kind every build of this module reads (`codec-request`), its Query body
+    /// crossed where the build reads none (`request-query` off).
     fn request() -> Vec<u8> {
-        let key = crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
-        wire!(crate::request_build::build_request_query(1, key).expect("request"))
+        crate::request_build::laid_out::literal(1, "demo/q")
     }
 
     /// One record of each kind a session reads, in the order a peer writes them one after another:
@@ -4264,11 +4264,9 @@ mod walk_frame_tests {
     /// handing the record on without `lying_in`).
     #[test]
     fn each_record_of_a_lent_frame_carries_it() {
-        let key = || crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
         let mut payload = alloc::vec::Vec::new();
         for rid in [1, 2] {
-            let request = crate::request_build::build_request_query(rid, key()).expect("request");
-            payload.extend(request.try_as_borrowed().expect("a view").encode_to_vec());
+            payload.extend(crate::request_build::laid_out::literal(rid, "demo/q"));
         }
         let frame = RxBytes::lend(payload);
         let mut host = Frames {
