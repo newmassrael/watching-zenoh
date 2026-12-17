@@ -4700,7 +4700,7 @@ fn a_link_taken_while_a_send_holds_its_rows_place_is_placed_once_the_send_lets_g
 #[cfg(all(wz_place_waits, feature = "std"))]
 #[test]
 fn a_link_whose_picked_place_another_face_took_is_taken_at_the_next_free_one() {
-    let (other, other_endpoint) = listening(|_| {});
+    let (other, other_endpoint) = listening(|config| config.zid = config_zid(0xa2));
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
     let (reached, waits) = std::sync::mpsc::channel();
     let (go, gone) = std::sync::mpsc::channel::<()>();
