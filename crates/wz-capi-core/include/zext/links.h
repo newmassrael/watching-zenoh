@@ -579,6 +579,9 @@ typedef uint8_t zext_dispatch_overload_t;
  * dispatch_events: the most samples waiting at once, at most the build's
  * DELIVERY_LANE_EVENTS; dispatch_callbacks: the most callbacks they owe at
  * once, one a sample; 0 is the session's delivery-lane limit for either.
+ * A sample is charged one callback however many subscribers it reaches,
+ * since they are found when the dispatch task hands it on, so
+ * dispatch_callbacks binds only below dispatch_events.
  * dispatch_overload: ZEXT_DISPATCH_OVERLOAD_BLOCK holds a sample the lane
  * has no room for, the path's links not read until it went in, as above;
  * ZEXT_DISPATCH_OVERLOAD_REJECT refuses it and

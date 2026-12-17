@@ -24,7 +24,7 @@ pub const MAJOR: u16 = 1;
 /// The revision of this face: one more for each change to it, whatever its kind. A package's
 /// crate written against a later revision is refused, since it may rely on a meaning this face
 /// lacks.
-pub const REVISION: u32 = 2;
+pub const REVISION: u32 = 4;
 
 /// A node's id, in the sixteen bytes every spelling of it on the wire reads back to: the bytes a
 /// message carries, the first first, then zeros for the ones it trimmed. All zeros for bytes that
@@ -47,6 +47,74 @@ impl Zid {
 /// How the first of two ids stands to the second.
 pub type ZidOrder = fn(&Zid, &Zid) -> Ordering;
 
+/// The kind of an entity a session retracts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetractedEntity {
+    /// A subscriber.
+    Subscriber,
+    /// A queryable.
+    Queryable,
+    /// A liveliness token.
+    Token,
+}
+
+/// What a session's retraction of an entity names beside the entity's id. Every peer finds the
+/// entity by its id whatever is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetractionName {
+    /// No key: beside an empty key for a subscriber and a queryable, and the id alone for a
+    /// token, as upstream zenoh's session writes them.
+    NoKey,
+    /// The key as the declaring library names the entity's own: the id of the key expression
+    /// declared for it and the rest of the key, or the whole key where none was declared.
+    AsDeclared,
+    /// The whole key as one text, which a peer reads without the declaration. A key the session
+    /// cannot compose within the bound of a key goes by the id alone.
+    Whole,
+}
+
+/// What a session names beside the id of an entity of each kind it retracts.
+pub type RetractionNamer = fn(RetractedEntity) -> RetractionName;
+
+/// A link a session holds to a node, as the session sees it when a link taken off its port from
+/// the same node comes up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldLink {
+    zid: Zid,
+    dialled: bool,
+    established: bool,
+}
+
+impl HeldLink {
+    /// The held link to the node `zid`, which the session `dialled` or took off its port, its
+    /// handshake done where `established`.
+    pub const fn new(zid: Zid, dialled: bool, established: bool) -> Self {
+        Self {
+            zid,
+            dialled,
+            established,
+        }
+    }
+
+    /// The id of the node the link reaches.
+    pub const fn zid(&self) -> &Zid {
+        &self.zid
+    }
+
+    /// Whether the session dialled the link, as opposed to taking it off its port.
+    pub const fn dialled(&self) -> bool {
+        self.dialled
+    }
+
+    /// Whether the link's handshake is done.
+    pub const fn established(&self) -> bool {
+        self.established
+    }
+}
+
+/// Whether a link taken off a port takes the place of a link held to its node.
+pub type TakesOver = fn(HeldLink) -> bool;
+
 /// What a package states to a wz build. Implemented by the `Selected` of a package's crate, and by
 /// the `Selected` of `wz-package-slot` in a build that links none.
 ///
@@ -67,6 +135,24 @@ pub trait Package {
     /// keep. So it is a total order of the ids alone, the same in every node of a deployment: one
     /// that answers `Less` at both ends leaves the two nodes no link.
     const ZID_ORDER: Option<ZidOrder> = None;
+
+    /// What a session whose `retraction-naming` is `package` names beside the id of each
+    /// subscriber, queryable and token it retracts, by the entity's kind. A retraction the declaring
+    /// library hands no key names none whatever it answers, and the retraction of a key expression
+    /// and the end of an Interest name no key in any session.
+    const RETRACTION_NAME: Option<RetractionNamer> = None;
+
+    /// Whether, in a session whose `link-takeover` is `package`, a link taken off its port that
+    /// comes up from a node the session holds links to takes the place of the held link it is
+    /// handed: the node opened a new session, its end of the held one gone with no word that
+    /// reached this end. The session asks it of each held link to the node but one of the same
+    /// session as the new link, ends each it answers `true` for with nothing more written on it,
+    /// and judges the new link against no other once it took a place.
+    ///
+    /// A held link it answers `false` for is judged as `link-admission` and `link-tie-order`
+    /// say. Answering `true` for a link the session dialled ends a link that crossing links would
+    /// have kept.
+    const TAKES_OVER: Option<TakesOver> = None;
 }
 
 /// Whether a build takes a package written against a face's `major` and `revision`.
@@ -110,7 +196,9 @@ pub const fn accept<P: Package>() {
 
 #[cfg(test)]
 mod tests {
-    use super::{accept, acceptance, Acceptance, Package, Zid, MAJOR, REVISION};
+    use super::{
+        accept, acceptance, Acceptance, HeldLink, Package, RetractedEntity, Zid, MAJOR, REVISION,
+    };
 
     // The rule a plugin's descriptor is judged by, from the document it is generated from: the
     // stamp's rule is that one with no layout to compare.
@@ -171,6 +259,35 @@ mod tests {
     #[test]
     fn a_package_of_the_stamp_alone_orders_no_ids() {
         assert!(Current::ZID_ORDER.is_none());
+    }
+
+    /// Nor does it name a retraction's key, which a build that offers a session its naming is
+    /// refused by.
+    #[test]
+    fn a_package_of_the_stamp_alone_names_no_retraction() {
+        assert!(Current::RETRACTION_NAME.is_none());
+        let kinds = [
+            RetractedEntity::Subscriber,
+            RetractedEntity::Queryable,
+            RetractedEntity::Token,
+        ];
+        assert_ne!(kinds[0], kinds[1]);
+        assert_ne!(kinds[1], kinds[2]);
+    }
+
+    /// Nor does it take a held link's place, which a build that offers a session its takeover is
+    /// refused by; and a held link reads back what it was made of.
+    #[test]
+    fn a_package_of_the_stamp_alone_takes_no_held_links_place() {
+        assert!(Current::TAKES_OVER.is_none());
+        let zid = Zid::new([3; 16]);
+        let held = HeldLink::new(zid, true, false);
+        assert_eq!(
+            (*held.zid(), held.dialled(), held.established()),
+            (zid, true, false)
+        );
+        let taken = HeldLink::new(zid, false, true);
+        assert_eq!((taken.dialled(), taken.established()), (false, true));
     }
 
     #[test]

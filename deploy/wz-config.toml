@@ -3348,7 +3348,7 @@ os_needs = []
 upstream_off = ["zenoh-pico", "zenoh", "zenoh-c"]
 abis = ["core", "pico", "c"]
 implies = ["peer"]
-help = "The link-takeover policy's retire-held: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds."
+help = "The act of the link-takeover policy's package: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done where the package's crate answers so, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds."
 
 [[capability]]
 id = "config-limits"
@@ -4009,6 +4009,24 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it."
+
+# A pending get that names the faces owing it a Final, so a face's loss ends its own legs. Off in
+# the zenoh-pico preset: zenoh-pico's pending query counts the Finals it is owed and any Final of
+# it takes one (`vendor/zenoh-pico/src/session/query.c` @ `pen_qry->_remaining_finals--;`), and
+# nothing of a lost peer reaches the count, so a get whose peer went before its Final ends at its
+# deadline. On where zenoh's router ends the queries a closed face owed. A behaviour of the
+# cooperative engine's get (`crates/wz-capi-coop/src/engine/registry.rs` @
+# `pub(super) type GetColumn`), not a door: it changes what a get's row keeps, so a build decides it.
+[[capability]]
+id = "get-legs-by-face"
+kconfig = "WZ_CAP_GET_LEGS_BY_FACE"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
+implies = ["query"]
+help = "A pending get that names the faces owing it a Final (wz-own): a face's loss ends its own legs, the last ending the get, a group's members are counted by the group's face, and a reply or a Final is taken only of a face that owes one. Off, the get counts the Finals it is owed, as zenoh-pico's pending query does: any face's Final takes one, and a get whose face went before its Final ends at its deadline."
 
 [[capability]]
 id = "unheld-token-retraction"
@@ -4814,11 +4832,11 @@ binding_fixed = "build"
 read = "snapshot"
 wire = "none"
 help = '''
-How many callback invocations a delivery lane owes at once. A host that admits
-a sample once for each subscription it reaches owes one callback per sample, so
-this binds only past the event limit and is left larger than it; a host that
-admits a sample once for all its subscriptions owes several. It must be at
-least 1.
+How many callback invocations a delivery lane owes at once. Every lane charges
+a sample one callback, whether it is one subscription's or a path's dispatch
+lane, whose task finds the subscribers a sample reaches as it hands it on, so
+this binds only where it is set below the event limit and is left larger than
+it. It must be at least 1.
 '''
 
 [limit.pico]
@@ -11637,7 +11655,8 @@ zenoh-pico = "off"
 id = "link-takeover"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_TAKEOVER"
-choices = ["keep-held", "retire-held"]
+choices = ["keep-held", "package"]
+package_item = "TAKES_OVER"
 default = "keep-held"
 capability = "link-takeover"
 upstream = "A link taken off a port from a node held already keeps the held one standing until its lease ends it: zenoh hands it to the transport it holds to the node (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`), which refuses an inbound link past its one with MAX_LINKS (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), and zenoh-pico's peer adds it as a peer of its own beside the held one (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`)."
@@ -11655,10 +11674,12 @@ new session, its end of the held one having gone with no word that reached this
 end. `keep-held`, as zenoh-pico, zenoh-c and zenoh, leaves the held link
 standing until its lease ends it: the new link is a face of its own beside it,
 as zenoh-pico's peer keeps each link, or is refused as link-admission says, as
-zenoh refuses an inbound link past its one with MAX_LINKS. `retire-held` has
-the new link take the node's place once its handshake is done: each held link
-goes, its face and what it declared with it, and the new link is kept, before
-the held link's lease could end it. Nothing more is written on the held link, so
+zenoh refuses an inbound link past its one with MAX_LINKS. `package` asks the
+package's crate the build links whether the new link takes the node's place
+(CONFIG_WZ_PACKAGE_SLOT, the item TAKES_OVER); where it answers so, once the
+new link's handshake is done each held link goes, its face and what it declared
+with it, and the new link is kept, before the held link's lease could end it.
+The act is wz's and the decision the package's. Nothing more is written on the held link, so
 no Close of it reaches whatever answers at the held link's address now. Under
 link-admission on, the admission supersedes the held links in place of refusing
 the new one. A link this session dialled to the node is no link to take over:
@@ -12209,7 +12230,8 @@ zenoh-pico = "at-undeclare"
 id = "retraction-naming"
 kind = "choice"
 kconfig = "WZ_POLICY_RETRACTION_NAMING"
-choices = ["none", "declared", "whole"]
+choices = ["none", "declared", "package"]
+package_item = "RETRACTION_NAME"
 default = "declared"
 upstream = "Retracts a liveliness token by its id alone (`zenoh/src/api/session.rs` @ `ext_wire_expr: WireExprType::null(),`), and a subscriber and a queryable by the id beside an empty key, which every peer reads as no key (`zenoh/src/api/session.rs` @ `wire_expr: WireExpr::empty(),`)."
 scope = "session"
@@ -12226,10 +12248,11 @@ zenoh-pico, names the key as the declaring library names the entity's own key:
 the id of the key expression declared for it and the rest of the key, or the
 whole key where none was declared; an entity that library retracts by its id
 alone, as zenoh-pico does a client's subscribers and queryables, is retracted so.
-`whole` names the whole key as one text wherever `declared` names a key, so a
-peer reads it without the declaration. Every peer finds the entity by its id
-under each value, and a key that cannot be composed within the bound of a key
-goes by the id alone. The retraction of a key expression and the end of an
+`package` names what the package's crate the build links answers for the
+entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the
+key as `declared` names it, or the whole key as one text, which a peer reads
+without the declaration. Every peer finds the entity by its id under each value,
+and a key that cannot be composed within the bound of a key goes by the id alone. The retraction of a key expression and the end of an
 Interest carry no key under any value. A session opens at the value its
 document or profile states, else at the build's; a build that keeps one value
 has no other.
@@ -12571,6 +12594,74 @@ The library is built with one value, which no session or document chooses.
 zenoh-pico = "once-a-lease"
 zenoh-c = "after-last-receipt"
 zenoh = "after-last-receipt"
+
+[[policy]]
+id = "known-peer-mismatch"
+kind = "choice"
+kconfig = "WZ_POLICY_KNOWN_PEER_MISMATCH"
+choices = ["end-transport", "forget-peer"]
+default = "forget-peer"
+upstream = "Ends the whole group transport when a member's JOIN states another version, zid, role, resolution, lease or offer of conduits than the one that admitted it: the JOIN's read fails (`io/zenoh-transport/src/multicast/rx.rs` @ `bail!(\"{}\", e);`), and the link's reader that sees the failure deletes its transport (`io/zenoh-transport/src/multicast/link.rs` @ `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`)."
+scope = "link"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: the other members stop hearing the node, or hear it go on without the member.
+wire = "visible"
+since = 2
+help = '''
+What a group does when a member it admitted sends a JOIN whose terms it can no
+longer read it by: which terms those are is the group's JOIN rule. `end-transport`
+is zenoh's: the group's session ends, its members are released and its link is
+closed, and nothing joins the group again. `forget-peer` is zenoh-pico's: the
+member is let go, its departure told, and the group runs on; the member's next
+JOIN admits it again under the terms it then states. Under zenoh's rule a
+member's JOIN of another batch size is heard either way, as zenoh reads a
+member's batch size only at its admission.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico drops a member whose resolutions or batch size changed and keeps its transport
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+# `_z_transport_peer_multicast_slist_drop_first_filter(ztm->_peers, _z_transport_peer_multicast_eq, entry);`).
+zenoh-pico = "forget-peer"
+zenoh-c = "end-transport"
+zenoh = "end-transport"
+
+[[policy]]
+id = "group-join-rule"
+kind = "choice"
+kconfig = "WZ_POLICY_GROUP_JOIN_RULE"
+choices = ["zenoh", "pico"]
+default = "pico"
+upstream = "Reads a member's JOIN against the JOIN that admitted it, and another id, role, lease or offer of conduits than the admission's fails the read (`io/zenoh-transport/src/multicast/rx.rs` @ `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); a node that offers no per-priority conduits ignores a JOIN that does (`io/zenoh-transport/src/multicast/rx.rs` @ `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); the group sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @ `_ = join(last_join, config.join_interval) => {`)."
+scope = "link"
+binding = "build"
+mutability = "fixed"
+# `wire` is visible: the members hear KeepAlives from a group of one rule and none from the other.
+wire = "visible"
+since = 2
+help = '''
+Whose rule a group judges its members' JOINs by. `pico` is zenoh-pico's: a
+member's JOIN gives the member its next sequence numbers and its lease, a member
+whose resolutions or batch size changed is one the group can no longer read, and
+the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh`
+is zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of
+conduits than its admission's is one the group can no longer read, another
+node's JOIN at a member's address replaces the member, a full table turns a new
+node away before its terms are read, a node that offers no per-priority
+conduits ignores a JOIN that does, and the group sends only its JOINs. What
+becomes of a member the group can no longer read is `known-peer-mismatch`.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico takes a member's next sequence numbers from its JOIN
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+# `_z_conduit_sn_list_copy(&entry->_sn_rx_sns, &msg->_next_sn);`).
+zenoh-pico = "pico"
+zenoh-c = "zenoh"
+zenoh = "zenoh"
 
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its

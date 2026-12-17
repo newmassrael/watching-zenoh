@@ -1268,7 +1268,7 @@ config WZ_CAP_LINK_TAKEOVER
 	default n
 	select WZ_CAP_PEER
 	help
-	  The link-takeover policy's retire-held: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds.
+	  The act of the link-takeover policy's package: a link taken off a port from a node the session holds an established link from, taken off a port too, takes that link's place once its handshake is done where the package's crate answers so, the held link's session ended with nothing more written on it. Off, the held link stands until its lease ends it, as zenoh-pico's peer keeps each link and zenoh keeps the link its transport holds.
 	  Exported by: pico, c.
 
 config WZ_CAP_CONFIG_LIMITS
@@ -1553,6 +1553,14 @@ config WZ_CAP_DECLARATION_REFUSAL_EXCLUDES
 	help
 	  A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it.
 	  Exported by: pico.
+
+config WZ_CAP_GET_LEGS_BY_FACE
+	bool "get-legs-by-face"
+	default n
+	select WZ_CAP_QUERY
+	help
+	  A pending get that names the faces owing it a Final (wz-own): a face's loss ends its own legs, the last ending the get, a group's members are counted by the group's face, and a reply or a Final is taken only of a face that owes one. Off, the get counts the Finals it is owed, as zenoh-pico's pending query does: any face's Final takes one, and a get whose face went before its Final ends at its deadline.
+	  Exported by: pico, c.
 
 config WZ_CAP_UNHELD_TOKEN_RETRACTION
 	bool "unheld-token-retraction"

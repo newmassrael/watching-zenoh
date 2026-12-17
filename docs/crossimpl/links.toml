@@ -753,6 +753,7 @@
 "query-reply wz-integration-tests/tests/it/files/wz_zenohd_storage_replication.rs::wz_replica_registers_wildcard_event_from_zenohd_storage_manager" = ""
 "query-reply wz-integration-tests/tests/it/files/wz_zenohd_storage_replication.rs::zenohd_converges_to_wz_replica" = ""
 "query-reply-err wz-integration-tests/tests/it/files/apfull_query_plane_pico_interop.rs::apfull_query_reply_err_decoded_by_a_real_pico_z_get" = ""
+"query-reply-err wz-integration-tests/tests/it/files/reply_err_qos_twice_and_diff.rs::an_err_goes_at_the_qos_its_original_gives_it_on_wz_and_on_the_original" = ""
 "query-reply-err wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_response.rs::layer3_response_err_byte_equivalent" = ""
 "query-reply-err wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_response.rs::layer3_response_err_with_encoding_byte_equivalent" = ""
 "query-selector-parameters wz-integration-tests/tests/it/files/apfull_query_plane_pico_interop.rs::apfull_query_selector_parameters_decoded_by_a_real_pico_queryable" = ""

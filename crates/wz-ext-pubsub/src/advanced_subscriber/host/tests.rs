@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::column::{Ask, AskOn, Column, Entry};
-use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, OrderKind, Refusal, ReplyCallback,
@@ -31,7 +30,7 @@ use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
 use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
-use wz_session_core::session_tables::KEY_LOAN_WORDS;
+use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
@@ -74,7 +73,7 @@ type Recorded<E = Arc<wz_capi_port::PortEngine>> = (
 );
 
 /// One subscription the engine declared: its id, its keyexpr, its key on the wire and its sink.
-type SubscriptionRecord = (SubId, String, WireKey, Arc<RowSink>, Box<IdentifiedLoan>);
+type SubscriptionRecord = (SubId, String, WireKey, Arc<RowSink>, Box<KeyLoan>);
 
 /// A subscription's sink as the script calls it: while its row stands, as an engine hands a sample
 /// to the rows a key reaches, and never once the row is retracted, whose column, and the
@@ -86,13 +85,7 @@ struct RowSink {
 
 /// One liveliness subscription the engine declared: its id, its keyexpr, whether it asked for the
 /// tokens already alive, and its sink.
-type LivelinessRecord = (
-    SubId,
-    String,
-    bool,
-    Arc<LivelinessSink>,
-    Box<IdentifiedLoan>,
-);
+type LivelinessRecord = (SubId, String, bool, Arc<LivelinessSink>, Box<KeyLoan>);
 
 /// One get the engine was asked: where, with what parameters, and its legs, each holding a share
 /// of the get's one callback, as an engine whose legs are queries of their own counts them; the
@@ -449,7 +442,7 @@ impl wz_capi_port::SessionApi for Script {
                         sink,
                         stands: core::sync::atomic::AtomicBool::new(true),
                     }),
-                    Box::new(IdentifiedLoan::new(id)),
+                    Box::new(KeyLoan::zero()),
                 ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
@@ -475,7 +468,7 @@ impl wz_capi_port::SessionApi for Script {
                     key,
                     history,
                     Arc::new(sink),
-                    Box::new(IdentifiedLoan::new(id)),
+                    Box::new(KeyLoan::zero()),
                 ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
@@ -965,18 +958,6 @@ impl wz_capi_port::SessionApi for Script {
         _kind: wz_session_core::key_gate::EntityKind,
     ) -> Result<(), Refusal> {
         Ok(())
-    }
-
-    unsafe fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
-    ) -> wz_capi_port::KeyView {
-        // SAFETY: the caller's: the words are a standing record's box's.
-        match unsafe { IdentifiedLoan::owner_of(words) } {
-            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(EntityRow::by_id(id)),
-            // The script keeps no write filter's words.
-            wz_capi_port::LoanOwner::Filter(_) => wz_capi_port::KeyView::ABSENT,
-        }
     }
 
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {

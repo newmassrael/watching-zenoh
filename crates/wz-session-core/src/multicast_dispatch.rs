@@ -237,6 +237,14 @@ pub struct MulticastConfig {
         crate::policy::LeaseExpiry,
         { <crate::policy::LeaseExpiry as crate::policy_binding::PolicyValue>::HELD },
     >,
+    /// What a member's JOIN of terms it can no longer be read by does (`known-peer-mismatch`,
+    /// [`MulticastDispatcher::meet_join`]): the group's session's where the config is a group
+    /// session's ([`Self::of_group`]), the build's for one built of the lease alone. Held in no
+    /// byte where the build's domain is one value.
+    pub known_peer_mismatch: crate::policy_binding::Bound<
+        crate::policy::KnownPeerMismatch,
+        { <crate::policy::KnownPeerMismatch as crate::policy_binding::PolicyValue>::HELD },
+    >,
     /// Whether a member is held for at most [`Self::lease_ms`] or for the lease its Join
     /// advertised (`link-lease`, [`MulticastDispatcher::member_lease_cap`]): the group's session's
     /// where the config is a group session's ([`Self::of_group`]), the build's for one built of
@@ -265,6 +273,21 @@ pub struct MulticastConfig {
     >,
 }
 
+/// Whether the build's domain of `known-peer-mismatch` holds `end-transport`: only there does a
+/// read end a group's session and owe its link a release
+/// ([`MulticastDispatcher::take_owed_duties`]), so a build without it carries no step that pays
+/// one.
+pub const MISMATCH_ENDS_TRANSPORT: bool =
+    <crate::policy::KnownPeerMismatch as crate::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(crate::policy::KnownPeerMismatch::EndTransport as usize);
+
+/// Whether the build's domain of `group-join-rule` holds `zenoh`: only there is a JOIN judged by
+/// zenoh's rule ([`HeardJoin::judges_rejoin`]), so a build of zenoh-pico's rule alone holds none
+/// of its code.
+pub const ZENOH_JOIN_RULE_BUILT: bool =
+    <crate::policy::GroupJoinRule as crate::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(crate::policy::GroupJoinRule::Zenoh as usize);
+
 impl MulticastConfig {
     /// Construct an explicit config. See the field docs for the no-`Default`
     /// rationale. No cap is stated, so a table holds as many members as it has fixed rows, and
@@ -276,6 +299,7 @@ impl MulticastConfig {
             scope_members: false,
             chain_rules: crate::ext_admit::ChainRules::BUILD,
             lease_expiry: crate::policy_binding::Bound::build_default(),
+            known_peer_mismatch: crate::policy_binding::Bound::build_default(),
             link_lease: crate::policy_binding::Bound::build_default(),
             stale_sn_chain: crate::policy_binding::Bound::build_default(),
             first_after_gap: crate::policy_binding::Bound::build_default(),
@@ -347,6 +371,9 @@ impl MulticastConfig {
                 .chain_rules
                 .reading_replies_by(params.policy.reply_ext_chain()),
             lease_expiry: crate::policy_binding::Bound::inside(params.policy.lease_expiry()),
+            known_peer_mismatch: crate::policy_binding::Bound::inside(
+                params.policy.known_peer_mismatch(),
+            ),
             link_lease: crate::policy_binding::Bound::inside(params.policy.link_lease()),
             stale_sn_chain: crate::policy_binding::Bound::inside(params.policy.stale_sn_chain()),
             first_after_gap: crate::policy_binding::Bound::inside(
@@ -387,12 +414,16 @@ pub enum JoinRefuse {
     /// ([`MulticastDispatcher::member_cap`]): every row of a table that does not grow is live, or
     /// a stated `transport/multicast/max_sessions` is reached.
     PeerTableFull,
-    /// A member's JOIN states another term than the one it was admitted by, under zenoh's rule
-    /// ([`HeardJoin::judges_rejoin`]): the member stands as it was admitted.
+    /// A member's JOIN states terms the member can no longer be read by, and the group's
+    /// `known-peer-mismatch` is `forget-peer`: the member was let go.
     TermsChanged,
-    /// The JOIN states a term the node does not share ([`JoinTerms::Refused`]): no row is taken
-    /// for it, and a member at its address stands or goes as the caller's rule says.
+    /// The JOIN states a term the node does not share ([`JoinTerms::Refused`]) and lets no member
+    /// go: no row is taken for it.
     Unshared,
+    /// A member's JOIN stated terms it can no longer be read by, and the group's
+    /// `known-peer-mismatch` is `end-transport`: the session ended, every member released
+    /// ([`MulticastDispatcher::take_owed_duties`]).
+    EndedTransport,
 }
 
 /// The per-peer baselines a validated JOIN advertises and the Router
@@ -520,7 +551,8 @@ pub struct HeardJoin {
     /// Whether the group follows zenoh's rule (`GroupJoinRule::Zenoh`): a new node at a member's
     /// address replaces it, the cap is met before the terms are read, and a member's later JOIN is
     /// judged against its admission and seeds nothing. Under zenoh-pico's rule a member's JOIN
-    /// re-seeds it.
+    /// re-seeds it. Only a build whose domain of `group-join-rule` holds `zenoh` reads it
+    /// ([`ZENOH_JOIN_RULE_BUILT`]); a caller that states it in another build is in error.
     pub judges_rejoin: bool,
     /// The protocol PATCH level the JOIN's extension chain announced
     /// (`crate::multicast_join::join_patch`), [`crate::extpatch::NO_PATCH`] where it carries none.
@@ -539,8 +571,16 @@ pub enum JoinTerms {
         baseline: JoinBaseline,
         qos_next_sns: Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
     },
-    /// The node does not share them; `lets_go` where its rule lets the member at the JOIN's
-    /// address go for that (`MulticastPeerLostReason::CapabilitiesChanged`).
+    /// Terms a member's JOIN is heard by and no other node is admitted by: under zenoh's rule a
+    /// JOIN of another batch size, which zenoh reads at a node's admission alone
+    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `if join.batch_size != batch_size {`).
+    OfMember {
+        baseline: JoinBaseline,
+        qos_next_sns: Option<[crate::sn::MulticastRxPair; crate::qos::Priority::NUM]>,
+    },
+    /// The node does not share them; `lets_go` where its rule says a member at the JOIN's
+    /// address can no longer be read by them (`MulticastPeerLostReason::CapabilitiesChanged`),
+    /// which the group's `known-peer-mismatch` meets.
     Refused { lets_go: bool },
 }
 
@@ -1032,6 +1072,9 @@ pub struct MulticastDispatcher<
     /// `release_multicast_link`: whether peers, frames and fragments are
     /// admitted and leases swept.
     running: bool,
+    /// The release of the link a member's JOIN ended the session for
+    /// ([`Self::take_owed_duties`]): the receive that met the JOIN holds no link.
+    owed_release: bool,
     /// How many JOINs found no free row in the peer table ([`JoinRefuse::PeerTableFull`]) since this
     /// dispatcher was built. A peer that is turned away announces itself again each join interval,
     /// so this counts beacons and not peers: it says the table is full, which nothing else does.
@@ -1617,6 +1660,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 members: _,
                 config: _,
                 running: _,
+                owed_release: _,
                 join_refusals: _,
                 incompatible_joins: _,
                 #[cfg(feature = "routing-namespace")]
@@ -1654,6 +1698,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).members).write(0);
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).running).write(false);
+            addr_of_mut!((*at).owed_release).write(false);
             addr_of_mut!((*at).join_refusals).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
             #[cfg(feature = "routing-namespace")]
@@ -2036,6 +2081,28 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.session_duties()
     }
 
+    /// End the session for a member's JOIN under `known-peer-mismatch = end-transport`: Running
+    /// -> Stopped, as [`Self::stop`], every member released and none told, as zenoh deletes the
+    /// transport whose reader failed (`io/zenoh-transport/src/multicast/transport.rs` @
+    /// `let _ = self.manager.del_transport_multicast(&self.locator).await;`). The link release it
+    /// asks is owed to the host that holds the link ([`Self::take_owed_duties`]).
+    // Out of line: one JOIN in a group's life takes it.
+    #[inline(never)]
+    fn end_transport(&mut self) {
+        let ended = self.stop();
+        self.owed_release |= ended.release();
+    }
+
+    /// The link duties a session that ended in a receive owes its link's holder: the release of a
+    /// session a member's JOIN ended ([`Self::meet_join`]), once; none otherwise. Owed only where
+    /// [`MISMATCH_ENDS_TRANSPORT`] holds, so a holder asks only there.
+    pub fn take_owed_duties(&mut self) -> MulticastLinkDuties {
+        MulticastLinkDuties {
+            open: false,
+            release: core::mem::take(&mut self.owed_release),
+        }
+    }
+
     /// Tear the multicast session down: Running -> Stopped (§3.3 — no close
     /// handshake), whose `release_multicast_link` empties the peer table here
     /// and asks the host to close its link.
@@ -2097,9 +2164,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// this build does.
     ///
     /// Under zenoh's rule ([`HeardJoin::judges_rejoin`]) three judgements come first and differ:
-    /// another node's JOIN from a member's address, whatever it advertises, lets the member go
-    /// (`MulticastPeerLostReason::Replaced`), which its lease would free only once the address
-    /// falls silent; a JOIN from an address no member holds meets the cap before its terms are read
+    /// another node's JOIN from a member's address, whatever it advertises, is one the member can
+    /// no longer be read by (`MulticastPeerLostReason::Replaced`), whose node is admitted once
+    /// the member is let go; a JOIN from an address no member holds meets the cap before its terms are read
     /// and is counted in [`Self::join_refusals`] when the table already holds as many members as it
     /// may (`io/zenoh-transport/src/multicast/rx.rs` @
     /// `if zread!(self.peers).len() >= self.manager.config.multicast.max_sessions {`, ahead of
@@ -2108,13 +2175,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// (`io/zenoh-transport/src/multicast/rx.rs` @ `|| join.ext_qos.is_some() != peer.is_qos()`):
     /// one that states the member's role and lease and offers conduits per priority as it did is a
     /// message heard from the member, any other is refused and counted
-    /// ([`Self::incompatible_joins`]), the member standing as it was. Its sequence numbers are left
+    /// ([`Self::incompatible_joins`]) and is one the member can no longer be read by. Its
+    /// sequence numbers are left
     /// where the member's frames moved them: a JOIN is sent apart from the frames, so one that
     /// arrives late states numbers behind them.
     ///
-    /// A JOIN of refused terms is counted in [`Self::incompatible_joins`] and lets the member at its
-    /// address go where the caller's rule says so (`JoinTerms::Refused`). Whichever member is let
-    /// go, at most one a JOIN, `on_evict` is handed its row and what the row keeps of its messages
+    /// A JOIN of refused terms is counted in [`Self::incompatible_joins`] and is one the member at
+    /// its address can no longer be read by where the caller's rule says so (`JoinTerms::Refused`).
+    /// The group's `known-peer-mismatch` meets such a member: `forget-peer` lets it go, and the
+    /// JOIN admits nothing but a replacing node; `end-transport` ends the session
+    /// ([`JoinRefuse::EndedTransport`]). Whichever member is let go, at most one a JOIN, `on_evict` is handed its row and what the row keeps of its messages
     /// before the row can be issued again, and its departure is answered in [`JoinMet::left`].
     // Out of line: inlined into the receive's walk, it cost that walk more than the bodies it
     // replaced cost apart.
@@ -2133,28 +2203,78 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             patch,
             now_ms,
         } = join;
+        debug_assert!(
+            ZENOH_JOIN_RULE_BUILT || !judges_rejoin,
+            "zenoh's rule stated in a build without it"
+        );
+        let judges_rejoin = ZENOH_JOIN_RULE_BUILT && judges_rejoin;
         let mut found = self.find_by_src(src);
-        // At most one member is let go a JOIN, the one another node replaced or the one whose terms
-        // changed: one site lets it go, so its row's release is written once.
-        let mut gone = None;
-        if judges_rejoin {
-            let replaced = found.filter(|&idx| {
-                self.peers.get(idx).is_some_and(|peer| {
-                    peer.rx
-                        .zid()
-                        .is_some_and(|held| held.as_slice() != zid.as_slice())
-                })
-            });
-            if let Some(idx) = replaced {
-                gone = Some((idx, MulticastPeerLostReason::Replaced));
-                found = None;
+        let (agreed, admits) = match terms {
+            JoinTerms::Agreed {
+                baseline,
+                qos_next_sns,
+            } => (Some((baseline, qos_next_sns)), true),
+            JoinTerms::OfMember {
+                baseline,
+                qos_next_sns,
+            } => (Some((baseline, qos_next_sns)), false),
+            JoinTerms::Refused { .. } => (None, false),
+        };
+        // The member at the JOIN's address the JOIN says can no longer be read as it was admitted,
+        // and why: another node's JOIN at its address, terms the node does not share where the
+        // rule says they end the member, or under zenoh's rule another role, lease or offer than
+        // the admission's. At most one, so one site meets it and its row's release is written once.
+        let mismatch = found.and_then(|idx| {
+            let peer = self.peers.get(idx)?;
+            if judges_rejoin
+                && peer
+                    .rx
+                    .zid()
+                    .is_some_and(|held| held.as_slice() != zid.as_slice())
+            {
+                return Some((idx, MulticastPeerLostReason::Replaced));
             }
+            let changed = match (terms, agreed) {
+                (JoinTerms::Refused { lets_go }, _) => lets_go,
+                (_, Some((baseline, qos_next_sns))) if judges_rejoin => {
+                    #[cfg(feature = "transport-qos")]
+                    let same_offer = peer.offered_qos == qos_next_sns.is_some();
+                    // A build of one conduit reads no offer, at the admission or here.
+                    #[cfg(not(feature = "transport-qos"))]
+                    let same_offer = qos_next_sns.is_none();
+                    !(same_offer
+                        && peer.rx.whatami() == Some(baseline.whatami)
+                        && peer.rx.lease_ms() == Some(baseline.lease_ms))
+                }
+                _ => false,
+            };
+            changed.then_some((idx, MulticastPeerLostReason::CapabilitiesChanged))
+        });
+        let mut left = None;
+        if let Some((idx, reason)) = mismatch {
+            let replaced = reason == MulticastPeerLostReason::Replaced;
+            if !replaced {
+                self.note_incompatible_join();
+            }
+            if self.config.known_peer_mismatch.get()
+                == crate::policy::KnownPeerMismatch::EndTransport
+            {
+                self.end_transport();
+                return JoinMet {
+                    left: None,
+                    outcome: JoinOutcome::Refused(JoinRefuse::EndedTransport),
+                };
+            }
+            left = self.let_go_row(idx, reason, on_evict);
+            if !replaced {
+                return JoinMet {
+                    left,
+                    outcome: JoinOutcome::Refused(JoinRefuse::TermsChanged),
+                };
+            }
+            found = None;
         }
         // A replaced member left `found` empty, so this lets go no second one.
-        if let (Some(idx), JoinTerms::Refused { lets_go: true }) = (found, &terms) {
-            gone = Some((idx, MulticastPeerLostReason::CapabilitiesChanged));
-        }
-        let left = gone.and_then(|(idx, reason)| self.let_go_row(idx, reason, on_evict));
         if judges_rejoin && found.is_none() && self.running && !self.has_room() {
             self.count_refusal();
             return JoinMet {
@@ -2162,18 +2282,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 outcome: JoinOutcome::Refused(JoinRefuse::PeerTableFull),
             };
         }
-        let (baseline, qos_next_sns) = match terms {
-            JoinTerms::Agreed {
-                baseline,
-                qos_next_sns,
-            } => (baseline, qos_next_sns),
-            JoinTerms::Refused { .. } => {
-                self.note_incompatible_join();
-                return JoinMet {
-                    left,
-                    outcome: JoinOutcome::Refused(JoinRefuse::Unshared),
-                };
-            }
+        // Terms a member's JOIN is heard by admit no node at an address no member holds.
+        let Some((baseline, qos_next_sns)) = agreed.filter(|_| admits || found.is_some()) else {
+            self.note_incompatible_join();
+            return JoinMet {
+                left,
+                outcome: JoinOutcome::Refused(JoinRefuse::Unshared),
+            };
         };
         if !self.running {
             return JoinMet {
@@ -2190,23 +2305,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                         outcome: JoinOutcome::Refreshed,
                     };
                 };
+                // Under zenoh's rule a member's JOIN of its admission's terms is a message heard
+                // from it, and seeds nothing.
                 if judges_rejoin {
-                    #[cfg(feature = "transport-qos")]
-                    let same_offer = peer.offered_qos == qos_next_sns.is_some();
-                    // A build of one conduit reads no offer, at the admission or here.
-                    #[cfg(not(feature = "transport-qos"))]
-                    let same_offer = qos_next_sns.is_none();
-                    let same_terms = same_offer
-                        && peer.rx.whatami() == Some(baseline.whatami)
-                        && peer.rx.lease_ms() == Some(baseline.lease_ms);
-                    let outcome = if same_terms {
-                        peer.rx.heard(now_ms);
-                        JoinOutcome::Refreshed
-                    } else {
-                        self.note_incompatible_join();
-                        JoinOutcome::Refused(JoinRefuse::TermsChanged)
+                    peer.rx.heard(now_ms);
+                    return JoinMet {
+                        left,
+                        outcome: JoinOutcome::Refreshed,
                     };
-                    return JoinMet { left, outcome };
                 }
                 // Known address: a Join is just another inbound message (§3.2
                 // "Active: any msg refresh last_seen"). The FSM stays Active;
@@ -2359,6 +2465,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             members,
             config: held,
             running,
+            owed_release,
             join_refusals,
             incompatible_joins,
             #[cfg(feature = "routing-namespace")]
@@ -2388,6 +2495,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         *held = config;
         *running = false;
+        *owed_release = false;
         *join_refusals = 0;
         *incompatible_joins = 0;
         #[cfg(feature = "routing-namespace")]
@@ -3733,25 +3841,28 @@ mod tests {
     /// member's rejoin, or by a replaced member whose row is not handed over.
     #[test]
     fn another_nodes_join_at_a_members_address_replaces_it_under_zenohs_rule() {
-        let mut d = running_dispatcher::<4>(5_000);
-        let first = d.meet_join(heard(ZID_A, SRC_A, sn0(), true, 0), |_, _| {});
-        assert_eq!(first.outcome, JoinOutcome::Admitted);
-        let row = d.peer_index_by_src(SRC_A);
-        let mut evicted = None;
-        let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |idx, _| {
-            evicted = Some(idx);
-        });
-        assert_eq!(evicted, row, "the replaced member's row is handed over");
-        assert_eq!(
-            met.left.map(|lost| lost.reason),
-            Some(MulticastPeerLostReason::Replaced)
-        );
-        assert_eq!(met.outcome, JoinOutcome::Admitted);
-        assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
-        let other = d.meet_join(heard(ZID_C, SRC_B, sn0(), true, 2), |_, _| {});
-        assert_eq!(other.outcome, JoinOutcome::Admitted);
-        assert_eq!(d.incompatible_joins(), 0);
-        assert_eq!(d.active_peers(), 2);
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if ZENOH_JOIN_RULE_BUILT {
+            let mut d = running_dispatcher::<4>(5_000);
+            let first = d.meet_join(heard(ZID_A, SRC_A, sn0(), true, 0), |_, _| {});
+            assert_eq!(first.outcome, JoinOutcome::Admitted);
+            let row = d.peer_index_by_src(SRC_A);
+            let mut evicted = None;
+            let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |idx, _| {
+                evicted = Some(idx);
+            });
+            assert_eq!(evicted, row, "the replaced member's row is handed over");
+            assert_eq!(
+                met.left.map(|lost| lost.reason),
+                Some(MulticastPeerLostReason::Replaced)
+            );
+            assert_eq!(met.outcome, JoinOutcome::Admitted);
+            assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
+            let other = d.meet_join(heard(ZID_C, SRC_B, sn0(), true, 2), |_, _| {});
+            assert_eq!(other.outcome, JoinOutcome::Admitted);
+            assert_eq!(d.incompatible_joins(), 0);
+            assert_eq!(d.active_peers(), 2);
+        }
 
         let mut d = running_dispatcher::<4>(5_000);
         assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
@@ -3799,7 +3910,7 @@ mod tests {
             gone.left.map(|lost| lost.reason),
             Some(MulticastPeerLostReason::CapabilitiesChanged)
         );
-        assert_eq!(gone.outcome, JoinOutcome::Refused(JoinRefuse::Unshared));
+        assert_eq!(gone.outcome, JoinOutcome::Refused(JoinRefuse::TermsChanged));
         assert_eq!(d.active_peers(), 0);
         let none = d.meet_join(refused(true, SRC_B, 3), |_, _| {
             panic!("no member stands at the address")
@@ -4985,6 +5096,10 @@ mod tests {
     /// running, is not turned away there.
     #[test]
     fn a_new_member_is_turned_away_at_the_cap_before_its_terms() {
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if !ZENOH_JOIN_RULE_BUILT {
+            return;
+        }
         let mut d =
             MulticastDispatcher::<4>::new(MulticastConfig::new(5_000).with_max_sessions(Some(1)));
         let refused = |zid: SessionZid, src: SocketAddr| HeardJoin {
@@ -5788,6 +5903,10 @@ mod tests {
     /// red by a JOIN that seeds the gate, or by one that is not heard.
     #[test]
     fn a_members_join_is_heard_and_moves_no_number_under_zenohs_rule() {
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if !ZENOH_JOIN_RULE_BUILT {
+            return;
+        }
         let (mut d, late) = member_past_its_join();
         assert_eq!(
             d.meet_join(heard(ZID_A, SRC_A, late, true, 4_000), |_, _| {}),
@@ -5813,30 +5932,232 @@ mod tests {
         );
     }
 
-    /// A member's JOIN of another lease is refused and counted under zenoh's rule, not heard.
-    /// Turned red by a refused JOIN that keeps the member alive, or by one not counted.
+    /// zenoh's rule is in a build only where its domain of `group-join-rule` holds it: a session
+    /// of zenoh's own snapshot judges by zenoh-pico's rule in a build of that rule alone, so the
+    /// code of zenoh's is reached by no session there. Turned red by a constant that reads another
+    /// value's place, or a snapshot that reaches a rule the domain leaves out.
     #[test]
-    fn a_members_changed_join_is_refused_and_unheard_under_zenohs_rule() {
-        let (mut d, late) = member_past_its_join();
-        let changed = JoinBaseline {
-            lease_ms: 4_999,
-            ..late
+    fn a_build_judges_zenohs_rule_only_where_its_domain_holds_it() {
+        use crate::policy::{GroupJoinRule, Original, SessionPolicy};
+        use crate::policy_binding::PolicyValue;
+        assert_eq!(
+            ZENOH_JOIN_RULE_BUILT,
+            GroupJoinRule::DOMAIN.contains(GroupJoinRule::Zenoh)
+        );
+        let zenohs = SessionPolicy::of_original(Original::Zenoh).group_join_rule();
+        let expected = if ZENOH_JOIN_RULE_BUILT {
+            GroupJoinRule::Zenoh
+        } else {
+            GroupJoinRule::Pico
         };
-        assert_eq!(d.incompatible_joins(), 0);
-        assert_eq!(d.walk_to(5_000, |_| {}, |_| {}), 0);
+        assert_eq!(zenohs, expected);
         assert_eq!(
-            d.meet_join(heard(ZID_A, SRC_A, changed, true, 6_000), |_, _| {}),
-            JoinMet {
-                left: None,
-                outcome: JoinOutcome::Refused(JoinRefuse::TermsChanged)
+            SessionPolicy::of_original(Original::ZenohPico).group_join_rule(),
+            GroupJoinRule::Pico
+        );
+    }
+
+    /// The group's `known-peer-mismatch`, each value the build's domain holds: a leg of the
+    /// non-default tests builds the domain of both (`WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_*`).
+    mod known_peer_mismatch {
+        use super::*;
+
+        /// A read ends the session only in a build whose domain holds `end-transport`. Turned red
+        /// by a constant that reads another value's place in the domain.
+        #[test]
+        fn a_read_ends_the_session_only_where_the_domain_holds_end_transport() {
+            use crate::policy::KnownPeerMismatch;
+            use crate::policy_binding::PolicyValue;
+            assert_eq!(
+                MISMATCH_ENDS_TRANSPORT,
+                KnownPeerMismatch::DOMAIN.contains(KnownPeerMismatch::EndTransport)
+            );
+        }
+
+        /// A running table under `known-peer-mismatch` = `mismatch`, holding the member at `SRC_A`
+        /// admitted by a JOIN of `sn0()` at 0; `None` where the build's domain leaves the value out
+        /// (a build that serves one upstream alone holds that upstream's value alone).
+        fn member_under(
+            mismatch: crate::policy::KnownPeerMismatch,
+        ) -> Option<MulticastDispatcher<4>> {
+            use crate::policy_binding::PolicyValue;
+            if !crate::policy::KnownPeerMismatch::DOMAIN.contains(mismatch) {
+                return None;
             }
-        );
+            let mut d = running_with::<4>(MulticastConfig {
+                known_peer_mismatch: crate::policy_binding::Bound::select(mismatch)
+                    .expect("inside the domain"),
+                ..MulticastConfig::new(5_000)
+            });
+            assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+            Some(d)
+        }
+
+        /// A member's JOIN of another lease is one it can no longer be read by under zenoh's rule:
+        /// counted, and met by the group's `known-peer-mismatch`. `forget-peer` lets the member go,
+        /// told as `CapabilitiesChanged`, and the group runs on; `end-transport` ends the session,
+        /// every member released and none told, its link's release owed once. Each value the build's
+        /// domain holds is read. Turned red by a changed JOIN that keeps the member, by an end that
+        /// tells a departure or owes no release, or by a forget that ends the session.
+        #[test]
+        fn meets_a_members_changed_join_under_zenohs_rule() {
+            use crate::policy::KnownPeerMismatch;
+            // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+            if !ZENOH_JOIN_RULE_BUILT {
+                return;
+            }
+            let changed = JoinBaseline {
+                lease_ms: 4_999,
+                ..sn0()
+            };
+            let mut read = 0;
+            if let Some(mut d) = member_under(KnownPeerMismatch::ForgetPeer) {
+                read += 1;
+                let row = d.peer_index_by_src(SRC_A);
+                let mut evicted = None;
+                let met = d.meet_join(heard(ZID_A, SRC_A, changed, true, 1), |idx, _| {
+                    evicted = Some(idx)
+                });
+                assert_eq!(evicted, row, "the member's row is handed over first");
+                assert_eq!(
+                    met.left.map(|lost| lost.reason),
+                    Some(MulticastPeerLostReason::CapabilitiesChanged)
+                );
+                assert_eq!(met.outcome, JoinOutcome::Refused(JoinRefuse::TermsChanged));
+                assert_eq!(d.active_peers(), 0);
+                assert_eq!(d.incompatible_joins(), 1);
+                assert!(d.is_running(), "the group runs on");
+                assert_eq!(d.take_owed_duties(), NO_LINK_DUTY);
+            }
+            if let Some(mut d) = member_under(KnownPeerMismatch::EndTransport) {
+                read += 1;
+                let met = d.meet_join(heard(ZID_A, SRC_A, changed, true, 1), |_, _| {
+                    panic!("an ended session tells no member's departure")
+                });
+                assert_eq!(
+                    met,
+                    JoinMet {
+                        left: None,
+                        outcome: JoinOutcome::Refused(JoinRefuse::EndedTransport)
+                    }
+                );
+                assert_eq!(d.incompatible_joins(), 1);
+                assert!(!d.is_running(), "the session ended");
+                assert_eq!(d.active_peers(), 0, "every member released");
+                assert_eq!(d.take_owed_duties(), RELEASE_LINK);
+                assert_eq!(d.take_owed_duties(), NO_LINK_DUTY, "owed once");
+            }
+            assert!(read >= 1, "the build's domain holds a value");
+        }
+
+        /// Under zenoh's rule another node's JOIN at a member's address ends the session under
+        /// `end-transport`, as zenoh's reader fails on a JOIN of another id
+        /// (`io/zenoh-transport/src/multicast/rx.rs` @ `|| join.zid != peer.zid`), and admits that
+        /// node in the member's place under `forget-peer`. Neither is counted incompatible. Each value
+        /// the build's domain holds is read. Turned red by a replacement that survives
+        /// `end-transport`.
+        #[test]
+        fn meets_another_nodes_join_at_a_members_address() {
+            use crate::policy::KnownPeerMismatch;
+            // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+            if !ZENOH_JOIN_RULE_BUILT {
+                return;
+            }
+            let mut read = 0;
+            if let Some(mut d) = member_under(KnownPeerMismatch::EndTransport) {
+                read += 1;
+                let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |_, _| {
+                    panic!("an ended session tells no member's departure")
+                });
+                assert_eq!(
+                    met.outcome,
+                    JoinOutcome::Refused(JoinRefuse::EndedTransport)
+                );
+                assert!(!d.is_running());
+                assert_eq!(d.incompatible_joins(), 0);
+            }
+            if let Some(mut d) = member_under(KnownPeerMismatch::ForgetPeer) {
+                read += 1;
+                let met = d.meet_join(heard(ZID_B, SRC_A, sn0(), true, 1), |_, _| {});
+                assert_eq!(
+                    met.left.map(|lost| lost.reason),
+                    Some(MulticastPeerLostReason::Replaced)
+                );
+                assert_eq!(met.outcome, JoinOutcome::Admitted);
+                assert_eq!(d.peer_zid_by_src(SRC_A), Some(ZID_B.as_slice()));
+                assert_eq!(d.incompatible_joins(), 0);
+            }
+            assert!(read >= 1, "the build's domain holds a value");
+        }
+
+        /// A JOIN of terms the node does not share, which the rule says its member can no longer be
+        /// read by, ends the session under `end-transport` whichever rule judged it, and lets the
+        /// member go under `forget-peer`. Each value the build's domain holds is read. Turned red by
+        /// a refused JOIN that lets its member go under `end-transport`.
+        #[test]
+        fn meets_a_join_of_unshared_terms() {
+            use crate::policy::KnownPeerMismatch;
+            let refused = HeardJoin {
+                terms: JoinTerms::Refused { lets_go: true },
+                ..heard(ZID_A, SRC_A, sn0(), false, 1)
+            };
+            let mut read = 0;
+            if let Some(mut d) = member_under(KnownPeerMismatch::EndTransport) {
+                read += 1;
+                let met = d.meet_join(refused, |_, _| {
+                    panic!("an ended session tells no member's departure")
+                });
+                assert_eq!(
+                    met.outcome,
+                    JoinOutcome::Refused(JoinRefuse::EndedTransport)
+                );
+                assert!(!d.is_running());
+                assert_eq!(d.take_owed_duties(), RELEASE_LINK);
+            }
+            if let Some(mut d) = member_under(KnownPeerMismatch::ForgetPeer) {
+                read += 1;
+                let met = d.meet_join(refused, |_, _| {});
+                assert_eq!(
+                    met.left.map(|lost| lost.reason),
+                    Some(MulticastPeerLostReason::CapabilitiesChanged)
+                );
+                assert_eq!(met.outcome, JoinOutcome::Refused(JoinRefuse::TermsChanged));
+                assert!(d.is_running());
+            }
+            assert!(read >= 1, "the build's domain holds a value");
+        }
+    }
+
+    /// Terms a member's JOIN is heard by (`JoinTerms::OfMember`): the member's JOIN is heard,
+    /// and a JOIN of them from an address no member holds is refused and counted, as zenoh reads
+    /// a batch size at a node's admission alone. Turned red by a member's JOIN of another batch
+    /// size that is refused, or a new node admitted by one.
+    #[test]
+    fn a_join_of_another_batch_size_is_heard_from_a_member_and_admits_no_node() {
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        if !ZENOH_JOIN_RULE_BUILT {
+            return;
+        }
+        let of_member = |zid: SessionZid, src: SocketAddr, now_ms: u64| HeardJoin {
+            terms: JoinTerms::OfMember {
+                baseline: sn0(),
+                qos_next_sns: None,
+            },
+            ..heard(zid, src, sn0(), true, now_ms)
+        };
+        let mut d = running_dispatcher::<4>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        let met = d.meet_join(of_member(ZID_A, SRC_A, 1), |_, _| {
+            panic!("the member is heard")
+        });
+        assert_eq!(met.outcome, JoinOutcome::Refreshed);
+        assert!(d.is_running());
+        let met = d.meet_join(of_member(ZID_B, SRC_B, 2), |_, _| {
+            panic!("no member stands at the address")
+        });
+        assert_eq!(met.outcome, JoinOutcome::Refused(JoinRefuse::Unshared));
+        assert_eq!(d.active_peers(), 1);
         assert_eq!(d.incompatible_joins(), 1);
-        assert_eq!(
-            d.walk_to(10_500, |_| {}, |_| {}),
-            1,
-            "last heard at 1, under the lease of 5,000"
-        );
     }
 
     /// A forward jump on the reliable channel is named as such, for a frame
@@ -7790,7 +8111,6 @@ mod tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: Some(9),
             policy,
             limits: crate::limits::SessionLimits::BUILD,

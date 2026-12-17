@@ -214,6 +214,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
+    ("get-legs-by-face", &["core", "pico", "c"]),
     ("unheld-token-retraction", &["core", "pico"]),
 ];
 
@@ -1167,7 +1168,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "link-takeover",
         "WZ_POLICY_LINK_TAKEOVER",
-        &["keep-held", "retire-held"],
+        &["keep-held", "package"],
         "keep-held",
     ),
     (
@@ -1275,7 +1276,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "retraction-naming",
         "WZ_POLICY_RETRACTION_NAMING",
-        &["none", "declared", "whole"],
+        &["none", "declared", "package"],
         "declared",
     ),
     (
@@ -1337,6 +1338,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_LEASE_EXPIRY",
         &["after-last-receipt", "once-a-lease"],
         "once-a-lease",
+    ),
+    (
+        "known-peer-mismatch",
+        "WZ_POLICY_KNOWN_PEER_MISMATCH",
+        &["end-transport", "forget-peer"],
+        "forget-peer",
+    ),
+    (
+        "group-join-rule",
+        "WZ_POLICY_GROUP_JOIN_RULE",
+        &["zenoh", "pico"],
+        "pico",
     ),
 ];
 
@@ -1525,6 +1538,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh-c", "after-last-receipt"),
     ("WZ_POLICY_LEASE_EXPIRY", "zenoh", "after-last-receipt"),
+    ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh-c", "end-transport"),
+    ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh", "end-transport"),
+    ("WZ_POLICY_GROUP_JOIN_RULE", "zenoh-c", "zenoh"),
+    ("WZ_POLICY_GROUP_JOIN_RULE", "zenoh", "zenoh"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

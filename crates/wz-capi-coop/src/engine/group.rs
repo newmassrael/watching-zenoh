@@ -1275,7 +1275,7 @@ impl<G: GroupTransport, R: GroupReceive> GroupTransport for GroupSide<G, R> {
         self.rx.lends_until_next_receive()
     }
 
-    fn frame_budget(&self) -> Option<u16> {
+    fn frame_budget(&self) -> u16 {
         self.link.frame_budget()
     }
 
@@ -2934,19 +2934,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         link.close();
     }
 
-    /// Open the group's batch window (zenoh-pico `zp_batch_start` on its multicast transport).
-    pub(super) fn batch_start(&self) {
-        self.stage().batch_start();
-    }
-
-    /// Write what the group's batch window holds and keep it open (zenoh-pico `zp_batch_flush`).
-    pub(super) fn batch_flush(&self) {
-        self.stage().batch_flush();
-    }
-
-    /// Close the group's batch window and write what it held (zenoh-pico `zp_batch_stop`).
-    pub(super) fn batch_stop(&self) {
-        self.stage().batch_stop();
+    /// `step` on the group's batch window, zenoh-pico's on its multicast transport: opened, what it
+    /// holds written and it kept open, or closed and what it held written.
+    pub(super) fn batch(&self, step: wz_capi_port::BatchStep) {
+        match step {
+            wz_capi_port::BatchStep::Start => self.stage().batch_start(),
+            wz_capi_port::BatchStep::Flush => self.stage().batch_flush(),
+            wz_capi_port::BatchStep::Stop => self.stage().batch_stop(),
+        }
     }
 }
 
@@ -5255,7 +5250,6 @@ mod place_tests {
     use wz_session_core::link::LostCause;
     use wz_session_core::multicast_dispatch::multicast_chain_key;
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
-    use wz_session_core::multicast_params::GroupJoinRule;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
     use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
@@ -5391,7 +5385,6 @@ mod place_tests {
             compression: false,
             tx_queue: TxQueueConf::of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD),
             link_rx: LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: SessionPolicy::defaults(),
             limits: SessionLimits::BUILD,

@@ -10874,12 +10874,11 @@ mod group_tx_tests {
             compression: true,
             tx_queue: waits(),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
         };
-        let limits = GroupTxLimits::of_group(&params);
+        let limits = GroupTxLimits::of_group(&params, u16::MAX);
         assert_eq!(
             limits.frame_budget, 511,
             "the batch less the compression header"
@@ -12481,7 +12480,7 @@ mod room_ask {
 
     /// A retraction owed for want of room is rebuilt, once the link has room, in the form the
     /// session's `retraction-naming` gives it, as its first send was: beside upstream's empty key
-    /// under `none`, naming the subscriber's key under `declared` and `whole`. Turned red by a
+    /// under `none`, naming the subscriber's key under `declared`. Turned red by a
     /// rebuilt retraction that names the key whatever the session's value (`send_retraction_of`).
     /// A value the build's domain leaves out is refused and judged no further.
     #[cfg(all(
@@ -12497,7 +12496,6 @@ mod room_ask {
         for (value, named) in [
             (RetractionNaming::None, ""),
             (RetractionNaming::Declared, "home/room"),
-            (RetractionNaming::Whole, "home/room"),
         ] {
             let mut params = params();
             let selected = params.policy.select_retraction_naming(value);
@@ -14110,9 +14108,15 @@ mod no_unicast_use {
     use crate::drive::{dispatch_datagram, step_session, DatagramReader, SessionEngine};
     use crate::driver_loop::IterationEvent;
     use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
-    use wz_codecs::wire_const::{
-        FLAG_T_FRAME_R, FLAG_T_JOIN_S, FLAG_T_Z, T_MID_FRAME, T_MID_JOIN, T_MID_OAM,
-    };
+    #[cfg(feature = "codec-join")]
+    use wz_codecs::wire_const::FLAG_T_JOIN_S;
+    use wz_codecs::wire_const::{FLAG_T_FRAME_R, FLAG_T_Z, T_MID_FRAME, T_MID_JOIN, T_MID_OAM};
+
+    /// The S flag of a JOIN's header (`_Z_FLAG_T_JOIN_S`, 1<<6), which only a build with the
+    /// JOIN's codec names: a build without it still writes a JOIN, to see the link end on it
+    /// (`a_join_a_build_cannot_read_ends_the_link`).
+    #[cfg(not(feature = "codec-join"))]
+    const FLAG_T_JOIN_S: u8 = 0x40;
 
     type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
     type Machine = SessionEngine<PlainRuntime, StillClock>;
@@ -15628,7 +15632,8 @@ mod ring_lend {
 
 /// What a retraction of a subscriber, a queryable or a token names beside the entity's id is the
 /// session's `retraction-naming`: `none` the id alone, `declared` the key as the declaring API
-/// handed it, `whole` the whole key as one text. A retraction of a key expression names no key
+/// handed it, and under `package` the package's answer, of which the whole key as one text is
+/// judged here by its form alone. A retraction of a key expression names no key
 /// under any value. The build decides the policy, so a value its domain leaves out is refused and
 /// judged no further; the leg that allows every value (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*`)
 /// judges each.
@@ -15655,14 +15660,13 @@ mod retraction_naming {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
     use std::sync::Mutex;
+    use wz_package_face::RetractionName;
 
     type Actions = SessionLinkActions<PlainRuntime, StillClock>;
 
-    const VALUES: [RetractionNaming; 3] = [
-        RetractionNaming::None,
-        RetractionNaming::Declared,
-        RetractionNaming::Whole,
-    ];
+    /// The values of wz's own: `package`, which no build allows without a package that answers,
+    /// is judged by the forms it answers with ([`RetractionName`]).
+    const VALUES: [RetractionNaming; 2] = [RetractionNaming::None, RetractionNaming::Declared];
     const KINDS: [DeclaredKind; 3] = [
         DeclaredKind::Subscriber,
         DeclaredKind::Queryable,
@@ -15788,15 +15792,11 @@ mod retraction_naming {
 
     /// Each kind's retraction, handed the key as the session's declaration 5 and `/x`, names no
     /// key under `none` (an empty one for a subscriber and a queryable, as upstream's session
-    /// writes them, none at all for a token), `(5, "/x")` under `declared` and `demo/x` whole
-    /// under `whole`, and is none of the other values' bytes. Turned red by a send that names the key whatever
-    /// the session's value (`SessionLinkActions::retraction_names`), or by `whole` composed from
-    /// another declaration's text.
+    /// writes them, none at all for a token) and `(5, "/x")` under `declared`, and is none of the
+    /// other forms' bytes, the whole key among them. Turned red by a send that names the key
+    /// whatever the session's value (`SessionLinkActions::retraction_names`).
     #[test]
     fn each_kinds_retraction_names_its_key_as_the_sessions_policy_says() {
-        // A session that keeps its key expressions as rows of its own composes no whole key from
-        // them, and its retraction goes by the id alone.
-        let whole = (!cfg!(feature = "session-keeps-keyexprs")).then_some((0, "demo/x"));
         for kind in KINDS {
             let id = 7;
             for value in VALUES {
@@ -15813,7 +15813,7 @@ mod retraction_naming {
                         kind.retracted_beside_an_empty_key().then_some((0, ""))
                     }
                     RetractionNaming::Declared => Some((5, "/x")),
-                    RetractionNaming::Whole => whole,
+                    RetractionNaming::Package => unreachable!("not among the values judged"),
                 };
                 let forms = [None, Some((0, "")), Some((5, "/x")), Some((0, "demo/x"))];
                 for each in forms {
@@ -15829,10 +15829,9 @@ mod retraction_naming {
         }
     }
 
-    /// A retraction the declaring API hands no key names none under every value, `whole` among
-    /// them: the session has no key to compose. Under `none` a subscriber's and a queryable's go
-    /// beside the empty key upstream's session writes, and a token's by the id alone. Turned red by
-    /// a `whole` that names a key it was not handed.
+    /// A retraction the declaring API hands no key names none under every value. Under `none` a
+    /// subscriber's and a queryable's go beside the empty key upstream's session writes, and a
+    /// token's by the id alone. Turned red by a `declared` that names a key it was not handed.
     #[test]
     fn a_retraction_handed_no_key_names_none_under_every_value() {
         for kind in KINDS {
@@ -15895,42 +15894,66 @@ mod retraction_naming {
         }
     }
 
-    /// Under `whole`, a key whose declaration the session holds no text of is not composed: the
-    /// retraction goes by the id alone, which the peer retracts by as well. CONTROL: a key handed
-    /// whole (`0`) is named as handed. Turned red by a `whole` that writes the declaration's id
-    /// beside a rest that is not the whole key.
+    /// The whole key a package may answer with is composed from the session's declaration's text
+    /// and the rest: `demo/x` of declaration 5 and `/x`, and a key handed whole as handed. A
+    /// declaration whose text the session does not hold is not composed, and the retraction goes by
+    /// the id alone, which the peer retracts by as well. Turned red by a whole key that writes the
+    /// declaration's id beside a rest, or that is composed from another declaration's text.
     #[test]
-    fn under_whole_a_declaration_of_no_known_text_leaves_the_id_alone() {
-        let Some((actions, link)) = session(RetractionNaming::Whole) else {
-            return;
+    fn the_whole_key_is_composed_from_the_declarations_text() {
+        let (actions, _link) =
+            session(RetractionNaming::DEFAULT).expect("the build's default is in its domain");
+        let whole_of = |named| {
+            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+            actions
+                .retraction_names_as(
+                    RetractionName::Whole,
+                    DeclaredKind::Subscriber,
+                    named,
+                    &mut whole,
+                )
+                .map(|(id, text)| (id, alloc::string::String::from(text)))
         };
-        let form = actions.declare_form();
-        let from = taken(&link);
-        assert_eq!(
-            actions.send_undeclare_entity(DeclaredKind::Subscriber, 3, Some((9, "/x"))),
-            Ok(())
-        );
-        let wrote = written_since(&link, from);
-        for (names, found) in [(None, true), (Some((9, "/x")), false)] {
-            let bytes = retraction(form, DeclaredKind::Subscriber, 3, names);
+        // A session that keeps its key expressions as rows of its own composes no whole key from
+        // them.
+        let composed = (!cfg!(feature = "session-keeps-keyexprs")).then(|| (0, "demo/x".into()));
+        assert_eq!(whole_of(Some((5, "/x"))), composed);
+        assert_eq!(whole_of(Some((9, "/x"))), None);
+        assert_eq!(whole_of(Some((0, "demo/y"))), Some((0, "demo/y".into())));
+        assert_eq!(whole_of(None), None);
+    }
+
+    /// No key and the key as declared, the package's two other answers, are the forms `none` and
+    /// `declared` send: the retraction of each kind under each answer is the one its value writes.
+    /// Turned red by an answer read as another form.
+    #[test]
+    fn the_packages_other_answers_are_wzs_own_forms() {
+        let (actions, _link) =
+            session(RetractionNaming::DEFAULT).expect("the build's default is in its domain");
+        for kind in KINDS {
+            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
             assert_eq!(
-                wrote.windows(bytes.len()).any(|at| at == bytes.as_slice()),
-                found,
-                "{names:?}"
+                actions.retraction_names_as(
+                    RetractionName::NoKey,
+                    kind,
+                    Some((5, "/x")),
+                    &mut whole
+                ),
+                kind.retracted_beside_an_empty_key().then_some((0, "")),
+                "{kind:?}"
+            );
+            let mut whole = crate::wireexpr_resolve::KeyexprBuf::new();
+            assert_eq!(
+                actions.retraction_names_as(
+                    RetractionName::AsDeclared,
+                    kind,
+                    Some((0, "demo/y")),
+                    &mut whole
+                ),
+                Some((0, "demo/y")),
+                "{kind:?}"
             );
         }
-        let from = taken(&link);
-        assert_eq!(
-            actions.send_undeclare_entity(DeclaredKind::Token, 4, Some((0, "demo/y"))),
-            Ok(())
-        );
-        let bytes = retraction(form, DeclaredKind::Token, 4, Some((0, "demo/y")));
-        assert!(
-            written_since(&link, from)
-                .windows(bytes.len())
-                .any(|at| at == bytes.as_slice()),
-            "CONTROL: a key handed whole"
-        );
     }
 
     /// The retraction of a key expression has no place for a key, upstream's or zenoh-pico's, so it

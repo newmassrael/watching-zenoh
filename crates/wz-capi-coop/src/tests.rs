@@ -67,6 +67,43 @@ use wz_session_mcu::app_layer::dispatch_to;
 
 use crate::{CoopConfig, Session};
 
+#[cfg(feature = "link-takeover")]
+std::thread_local! {
+    /// The answer of the package this thread opens its sessions under
+    /// ([`under_takeover_package`]), or none: the build's own.
+    static TAKEOVER_PACKAGE: core::cell::Cell<
+        Option<Option<wz_session_core::link_admission::TakesOver>>,
+    > = const { core::cell::Cell::new(None) };
+}
+
+/// The answer of the package a session this thread opens is under, where a test opens it under one
+/// of its own ([`under_takeover_package`]).
+#[cfg(feature = "link-takeover")]
+pub(crate) fn takeover_package() -> Option<Option<wz_session_core::link_admission::TakesOver>> {
+    TAKEOVER_PACKAGE.with(core::cell::Cell::get)
+}
+
+/// What `opening` returns, each session it opens on this thread under the package `P` as though its
+/// `link-takeover` were `package`: a test's package stands where the build's slot states no
+/// answer, and so where the build's domain cannot hold `package`. The sessions opened after it are
+/// the build's own again.
+#[cfg(all(
+    feature = "link-takeover",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+pub(crate) fn under_takeover_package<P: wz_session_core::package_face::Package, R>(
+    opening: impl FnOnce() -> R,
+) -> R {
+    use wz_session_core::link_admission::takeover_by;
+    use wz_session_core::policy::LinkTakeover;
+    TAKEOVER_PACKAGE.with(|answer| answer.set(Some(takeover_by::<P>(LinkTakeover::Package))));
+    let opened = opening();
+    TAKEOVER_PACKAGE.with(|answer| answer.set(None));
+    opened
+}
+
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
 /// form holds a link, and read as the one type the engine composes of them
@@ -582,10 +619,32 @@ fn declaration_kind(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> &'stat
     }
 }
 
+/// The name [`Seen::entity_changes`] gives the declaration `body` where it declares or retracts a
+/// subscriber, a queryable or a token, and `None` for any other.
+#[cfg(feature = "push")]
+fn entity_change(body: &wz_codecs::declare::DeclareViewVariant<'_>) -> Option<&'static str> {
+    use wz_codecs::declare::DeclareViewVariant as V;
+    Some(match body {
+        V::CodecZenohDeclSubscriber(_) => "subscriber",
+        V::CodecZenohUndeclSubscriber(_) => "undeclare-subscriber",
+        V::CodecZenohDeclQueryable(_) => "queryable",
+        V::CodecZenohUndeclQueryable(_) => "undeclare-queryable",
+        V::CodecZenohDeclToken(_) => "token",
+        V::CodecZenohUndeclToken(_) => "undeclare-token",
+        _ => return None,
+    })
+}
+
 /// What reached the router.
 #[derive(Default)]
 struct Seen {
     declares: usize,
+    /// Each declaration and retraction of a subscriber, a queryable or a token the router was told,
+    /// as [`entity_change`] names it, with how many samples the router had received when it
+    /// arrived, in the order they arrived: what a test reads whether a declaration came whole
+    /// behind a put by (`tests::short_writes`).
+    #[cfg(feature = "push")]
+    entity_changes: Vec<(&'static str, usize)>,
     /// Whether the router's session read a Close of its peer, rather than the end of its link
     /// alone.
     #[cfg(feature = "push")]
@@ -1267,6 +1326,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     let mut seen = counted.lock().unwrap();
                     if let Some(declare) = record.declare() {
                         seen.declares += 1;
+                        #[cfg(feature = "push")]
+                        if let Some(kind) = entity_change(&declare.body) {
+                            let heard = seen.samples.len();
+                            seen.entity_changes.push((kind, heard));
+                        }
                         #[cfg(all(
                             feature = "liveliness",
                             any(feature = "push", feature = "listen", wz_initial_final)
@@ -7232,7 +7296,6 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
                         batch_size: 2_048,
                         is_qos: false,
                         compression: false,
-                        join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
                     },
                     is_shm: false,
                     declarations: GroupDeclarations::Entities,
@@ -7281,7 +7344,6 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
                 batch_size: 2_048,
                 is_qos: false,
                 compression: false,
-                join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,

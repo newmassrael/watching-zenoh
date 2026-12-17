@@ -2100,10 +2100,10 @@ struct SubEntry {
     /// The subscription's row in the plane's half, which the plane's link is told of
     /// (`announce_subscriber_on`); `None` when the plane refused it.
     row: Option<SubscriberRow<TokioRuntime>>,
-    /// The words the ABI keeps beside the entity ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), with its id: in a box of their
-    /// own, so they stay where they are when the entries move and the entry is found by the id
-    /// read back from their address ([`wz_capi_port::IdentifiedLoan`]), and go with the entry.
-    loan: Box<wz_capi_port::IdentifiedLoan>,
+    /// The words the ABI keeps beside the entity
+    /// ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)): in a box of their own, so they stay
+    /// where they are when the entries move, and go with the entry.
+    loan: Box<wz_session_core::session_tables::KeyLoan>,
 }
 
 // The witness that a build without `queryable` keeps no table of the session's queryables: there
@@ -2166,7 +2166,7 @@ struct QblEntry {
     /// The queryable's row in the plane's half; see [`SubEntry::row`].
     row: Option<QueryableRow<TokioRuntime>>,
     /// See [`SubEntry::loan`].
-    loan: Box<wz_capi_port::IdentifiedLoan>,
+    loan: Box<wz_session_core::session_tables::KeyLoan>,
 }
 
 /// The callbacks the session's one table set holds for this engine (`docs/c-abi-l3-tables.md`,
@@ -2361,7 +2361,7 @@ struct LiveSubEntry {
     /// The subscription's row in the plane's half; see [`SubEntry::row`].
     row: Option<LivelinessSubscriberRow<TokioRuntime>>,
     /// See [`SubEntry::loan`].
-    loan: Box<wz_capi_port::IdentifiedLoan>,
+    loan: Box<wz_session_core::session_tables::KeyLoan>,
 }
 
 /// R2932 — a C-joined GROUP, the eighth SSOT. The aggregate carries the group
@@ -6620,7 +6620,7 @@ impl SharedSession {
             wire,
             sink,
             row,
-            loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
+            loan: Box::new(wz_session_core::session_tables::KeyLoan::zero()),
         });
         drop(guard);
         // What the groups already held is told to the subscription now, on this thread and
@@ -7750,7 +7750,7 @@ impl SharedSession {
             #[cfg(feature = "multicast-transport")]
             sink,
             row: Some(row),
-            loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
+            loan: Box::new(wz_session_core::session_tables::KeyLoan::zero()),
         };
         // Open-debt item 913 — and on every group the session joined that its links allow, by
         // the literal.
@@ -8152,7 +8152,7 @@ impl SharedSession {
             cache: None,
             plain: None,
             held,
-            words: Box::new(wz_capi_port::FilterWords::new(id)),
+            words: Box::new(wz_capi_port::FilterWords::new()),
             schema: None,
             links: LinkRestriction::Any,
         });
@@ -8749,33 +8749,6 @@ impl SharedSession {
         wz_capi_port::KeyView::ABSENT
     }
 
-    /// The key of the entity whose entry's box holds the words at `words`, as its declaration lent
-    /// it ([`Self::entity_key`]): the entry found by the id its box keeps beside the words.
-    ///
-    /// # Safety
-    /// `words` are an entry's box's, which stands while its entity does.
-    pub(crate) unsafe fn key_of_loan(
-        &self,
-        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
-    ) -> wz_capi_port::KeyView {
-        // SAFETY: the caller's.
-        match unsafe { wz_capi_port::IdentifiedLoan::owner_of(words) } {
-            wz_capi_port::LoanOwner::Entity(id) => self.entity_key(id),
-            // A publisher's or a querier's words lie in its filter's entry, which lends the key as
-            // the filter's declaration answered it.
-            wz_capi_port::LoanOwner::Filter(id) => {
-                let guard = self.lock();
-                guard
-                    .filters
-                    .iter()
-                    .find(|e| e.id == id)
-                    .map_or(wz_capi_port::KeyView::ABSENT, |entry| {
-                        lent_entry_key(&guard.tables, &entry.keyexpr, [entry.held, None])
-                    })
-            }
-        }
-    }
-
     /// The words the ABI keeps beside the entity `id` names ([`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in its
     /// entry's box: a subscriber's, a liveliness subscriber's or a queryable's, which a door lends
     /// the key of; `None` for a token, whose key no door lends, and an id no list holds.
@@ -9066,7 +9039,7 @@ impl SharedSession {
             #[cfg(feature = "multicast-transport")]
             sink,
             row: Some(row),
-            loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
+            loan: Box::new(wz_session_core::session_tables::KeyLoan::zero()),
         };
         // Open-debt item 913 — and on every group the session joined: a member's query
         // reaches it, and its replies leave on the group.
@@ -9656,12 +9629,11 @@ mod matching_aggregate_tests {
     }
 
     /// Through the engine port a write filter's entry keeps its entity's schema as given, a
-    /// non-UTF-8 one included, and the ABI's words in a box of the entry's: its key loan, read back
-    /// as the filter's key and not as an entity's of the same number, and its facts, zero when
-    /// declared; none of them is answered once the filter is undeclared. The CONTROL is a filter
-    /// declared with no schema. Turned red by a schema kept as other bytes or not kept (`schema`),
-    /// a loan read back as no key or an entity's (`loan`), or words answered past the filter
-    /// (`gone`).
+    /// non-UTF-8 one included, and the ABI's words in a box of the entry's: its key loan, apart from
+    /// another filter's, and its facts, zero when declared; none of them is answered once the filter
+    /// is undeclared. The CONTROL is a filter declared with no schema. Turned red by a schema kept as
+    /// other bytes or not kept (`schema`), a loan shared between filters (`loan`), or words
+    /// answered past the filter (`gone`).
     #[test]
     fn the_port_keeps_a_filters_schema_and_words_in_its_entry() {
         use wz_session_core::session_tables::FILTER_FACTS_WORDS;
@@ -9709,11 +9681,11 @@ mod matching_aggregate_tests {
                 "zero when declared"
             );
         }
-        // SAFETY: the filter's own words, which stand while it does.
-        let key = unsafe { wz_capi_port::SessionApi::key_of_loan(&shared, loan) };
-        // SAFETY: the view names the entry's text, which stands while the entry does.
-        let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
-        assert_eq!(text, b"wz/wf/schema", "loan");
+        assert_ne!(
+            wz_capi_port::SessionApi::filter_key_loan(&shared, plain),
+            Some(loan),
+            "loan"
+        );
         wz_capi_port::SessionApi::undeclare_write_filter(&shared, filter);
         assert_eq!(
             wz_capi_port::SessionApi::filter_key_loan(&shared, filter),
@@ -15155,7 +15127,6 @@ mod send_deferral_tests {
                 )
             },
             link_rx: Default::default(),
-            join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
             max_sessions: None,
             policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             limits: SessionLimits::BUILD,
