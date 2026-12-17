@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement step OI-6, the last of OI: a session opens by one call that reads its config once, in z_open, the plan's door and zext_open alike.
+'''
+changes = '''
+- open_of reads the config once, place_session builds the engine and places the handle in one frame, the group read by the snapshot's policy as main does.
+- Deleted old bodies: requested, open_request, place_requested, open_on_coop, OpenRequest and its drop, endpoint_keys, EntitySets::EMPTY.
+'''
+verification = '''
+- open tests 25, 13 and 16 passed before the merge; check of wz-capi-pico in two forms after it; clippy rc0; static gates rc0.
+- Kind: structural replacement step (register OI-6).
+'''
+carry = '''
+- stack bound of the merged open frame; size measured.
+'''
