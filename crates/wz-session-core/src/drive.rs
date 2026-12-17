@@ -106,9 +106,9 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 /// The one place a failure of the link under a session is told to its machine: the event for a
 /// link this end lets go of, `quiet` being the one that writes nothing (`link.lost`, the
 /// session's own lease's end included, or `peer.close` for a Close its peer sent). `link.failing` where the session's
-/// `loss-close` policy owes the peer a Close and the link can still take one (`writable`): a
-/// client's session under `client-sessions`, as zenoh-pico's client closes its transport with
-/// EXPIRED on every failure of its lease and read tasks
+/// `loss-close` policy owes the peer a Close and the link can still take one (`writable`): any
+/// session under `every-session`, and a client's under `client-sessions`, as zenoh-pico's
+/// client closes its transport with EXPIRED on every failure of its lease and read tasks
 /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
 /// `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`) and its peer lets an expired peer go
 /// with nothing sent; `quiet` otherwise, as zenoh ends a failed link
