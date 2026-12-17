@@ -1848,6 +1848,105 @@ config WZ_POLICY_KEY_WIRE_FORM_ALLOWS_ON_USE
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_DECLARATION_SYNC_TIMEOUT
+	prompt "declaration-sync-timeout"
+	default WZ_POLICY_DECLARATION_SYNC_TIMEOUT_GIVE_UP_INTEREST
+	depends on WZ_CAP_DECLARATION_SYNC_LOSE_LINK
+	help
+	  What a node does when the peer of a link has not ended its initial declarations
+	  DECLARATION_SYNC_FINAL_TIMEOUT_MS after the link came up. `give-up-interest`
+	  goes on with the link and counts the sync as given up, as zenoh does.
+	  `lose-link` takes a peer whose first sync made no progress in that time as one
+	  that is not alive: a link this node dialled is lost and dialled again as the
+	  session's reconnect says, and a link it accepted is closed with a Close whose
+	  reason is generic. The time is one with no progress: it is counted from the
+	  link's establishment, and each declaration of the peer's, its end among them,
+	  restarts it, so a peer that goes on declaring keeps its link however long its
+	  sync takes. The sync is awaited where the reliable-gap-reconnect policy awaits
+	  it: on a link this node accepted and on one it dialled to a peer; a link it
+	  dialled to a router or a client is settled from its start and never lost this
+	  way. A build without the declaration-sync-lose-link capability has only
+	  `give-up-interest`.
+	  Upstream: zenoh gives up on an Interest its peer has not answered once
+	  routing/interests/timeout passes, ends it as answered and goes on with the
+	  link (`zenoh/src/net/routing/dispatcher/interests.rs` @
+	  `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`):
+	  `give-up-interest`.
+
+config WZ_POLICY_DECLARATION_SYNC_TIMEOUT_GIVE_UP_INTEREST
+	bool "give-up-interest"
+
+config WZ_POLICY_DECLARATION_SYNC_TIMEOUT_LOSE_LINK
+	bool "lose-link"
+
+endchoice
+
+config WZ_POLICY_DECLARATION_SYNC_TIMEOUT_ALLOWS_GIVE_UP_INTEREST
+	bool "declaration-sync-timeout allows give-up-interest" if !WZ_POLICY_DECLARATION_SYNC_TIMEOUT_GIVE_UP_INTEREST
+	default y
+	help
+	  Whether `give-up-interest` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARATION_SYNC_TIMEOUT_ALLOWS_LOSE_LINK
+	bool "declaration-sync-timeout allows lose-link" if !WZ_POLICY_DECLARATION_SYNC_TIMEOUT_LOSE_LINK
+	default y
+	depends on WZ_CAP_DECLARATION_SYNC_LOSE_LINK
+	help
+	  Whether `lose-link` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_KEY_DECLARATION_DEMAND
+	prompt "key-declaration-demand"
+	default WZ_POLICY_KEY_DECLARATION_DEMAND_EVERY_LINK
+	depends on WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST
+	help
+	  Which links a key expression the node declares is told to. `every-link` tells
+	  every link, as zenoh-pico does. `south-on-interest` tells a link to a node this
+	  one stands north of (a router's link to a peer or a client, a peer's link to a
+	  client) a key expression only before the first message that names a key by it,
+	  and only once the peer asked for key expressions matching it (an Interest with
+	  key expressions in it, current and future or future only), as zenoh's and
+	  zenoh-c's sessions tell it: until then that link is sent the key whole, and a
+	  token and a get name theirs whole on it. A link to a node north of this one,
+	  or beside it, is told every key expression. The Interests of a peer this keeps
+	  are MAX_INBOUND_KEY_INTERESTS at most, and one past them is not kept. A build
+	  without the keyexpr-declare-on-interest capability has only `every-link`.
+	  Upstream: zenoh-pico declares a key expression to every peer when the program
+	  declares it (`vendor/zenoh-pico/src/net/primitives.c` @
+	  `z_result_t _z_declare_resource(_z_session_t *zn, const _z_string_t *key, uint16_t *out_id) {`):
+	  `every-link`. zenoh declares one to a face its node stands north of only where
+	  that face asked for key expressions matching it, and names the key whole there
+	  otherwise (`zenoh/src/net/routing/dispatcher/resource.rs` @
+	  `|| face.remote_key_interests.values().any(|res| {`): `south-on-interest`.
+
+config WZ_POLICY_KEY_DECLARATION_DEMAND_EVERY_LINK
+	bool "every-link"
+
+config WZ_POLICY_KEY_DECLARATION_DEMAND_SOUTH_ON_INTEREST
+	bool "south-on-interest"
+
+endchoice
+
+config WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_EVERY_LINK
+	bool "key-declaration-demand allows every-link" if !WZ_POLICY_KEY_DECLARATION_DEMAND_EVERY_LINK
+	default y
+	help
+	  Whether `every-link` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_KEY_DECLARATION_DEMAND_ALLOWS_SOUTH_ON_INTEREST
+	bool "key-declaration-demand allows south-on-interest" if !WZ_POLICY_KEY_DECLARATION_DEMAND_SOUTH_ON_INTEREST
+	default y
+	depends on WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST
+	help
+	  Whether `south-on-interest` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_HELD_PUBLISH_DROP
 	prompt "held-publish-drop"
 	default WZ_POLICY_HELD_PUBLISH_DROP_EVERY_FACE
@@ -2800,7 +2899,9 @@ choice WZ_POLICY_LOSS_CLOSE
 	  client-sessions: a client writes a Close with the reason EXPIRED before it lets
 	  the link go, as zenoh-pico's client does, so the peer ends the link at once
 	  rather than at its own lease; a peer or a router writes nothing, as
-	  zenoh-pico's peer. never: no session writes anything, as zenoh's. A link the
+	  zenoh-pico's peer. every-session: every session writes that Close, a peer's
+	  and a router's too, so the node at the other end of any link learns at once
+	  that it ended. never: no session writes anything, as zenoh's. A link the
 	  network reset is let go of with nothing written whatever the value. The Close
 	  is code a build with the lease-expiry-close capability carries; a build
 	  without it writes nothing whatever the value.
@@ -2821,6 +2922,9 @@ config WZ_POLICY_LOSS_CLOSE_CLIENT_SESSIONS
 config WZ_POLICY_LOSS_CLOSE_NEVER
 	bool "never"
 
+config WZ_POLICY_LOSS_CLOSE_EVERY_SESSION
+	bool "every-session"
+
 endchoice
 
 config WZ_POLICY_LOSS_CLOSE_ALLOWS_CLIENT_SESSIONS
@@ -2836,6 +2940,14 @@ config WZ_POLICY_LOSS_CLOSE_ALLOWS_NEVER
 	default y
 	help
 	  Whether `never` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LOSS_CLOSE_ALLOWS_EVERY_SESSION
+	bool "loss-close allows every-session" if !WZ_POLICY_LOSS_CLOSE_EVERY_SESSION
+	default y
+	help
+	  Whether `every-session` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -3508,6 +3620,79 @@ config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD
 	  Whether `discard` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
 
+config WZ_POLICY_KEYEXPR_CANONICAL_ONLY
+	bool "keyexpr-canonical-only"
+	default n
+	help
+	  Whether the functions that make a key of a text taken as it is (the owned
+	  constructors that do not canonize, and the concatenation) refuse a text not in
+	  canon form. On, such a text is refused with Z_EINVAL where the key is made, as
+	  zenoh and zenoh-c refuse it. Off, as zenoh-pico, the key is made of the text as
+	  given: a declaration of it sends that text, and a put or a get of it is sent in
+	  its canon form, or refused with Z_EINVAL where the text has none, which no
+	  router delivers. The library is built with one value, which no session or
+	  document chooses.
+	  Upstream: zenoh makes a key of text only where the text is in canon form,
+	  refusing any other where the key is made
+	  (`commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
+	  `fn try_from(value: &'a str) -> Result<Self, Self::Error> {`).
+
+config WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_OFF
+	bool "keyexpr-canonical-only allows off" if WZ_POLICY_KEYEXPR_CANONICAL_ONLY
+	default y if !WZ_POLICY_KEYEXPR_CANONICAL_ONLY
+	help
+	  Whether `off` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON
+	bool "keyexpr-canonical-only allows on" if !WZ_POLICY_KEYEXPR_CANONICAL_ONLY
+	default y if WZ_POLICY_KEYEXPR_CANONICAL_ONLY
+	help
+	  Whether `on` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+choice WZ_POLICY_ROUTER_DECLARED_KEY
+	prompt "router-declared-key"
+	default WZ_POLICY_ROUTER_DECLARED_KEY_AS_GIVEN
+	help
+	  The text under which a node that routes for others holds a declaration it
+	  received on a key not in canon form, and passes it on to its other links.
+	  `as-given` is zenoh's router: the declaration is held under the text as it
+	  came and passed on under it, so a peer is told what the declarer wrote.
+	  `canon` holds and passes on the key's canon form, so one set of keys is told
+	  under one text and a peer that reads keys in canon form alone reads it. Under
+	  either value a key in canon form is passed on as it came, a text with no canon
+	  form is held nowhere and passed on to nobody, and the inclusion of a held key is
+	  read on its canon form.
+	  Upstream: A router holds a declaration under the resource it builds of the
+	  key's chunks as they came, and passes it on under that resource's key
+	  (`zenoh/src/net/routing/dispatcher/resource.rs` @
+	  `let new = Arc::new(Resource::new(&from, chunk, None));`).
+
+config WZ_POLICY_ROUTER_DECLARED_KEY_AS_GIVEN
+	bool "as-given"
+
+config WZ_POLICY_ROUTER_DECLARED_KEY_CANON
+	bool "canon"
+
+endchoice
+
+config WZ_POLICY_ROUTER_DECLARED_KEY_ALLOWS_AS_GIVEN
+	bool "router-declared-key allows as-given" if !WZ_POLICY_ROUTER_DECLARED_KEY_AS_GIVEN
+	default y
+	help
+	  Whether `as-given` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_ROUTER_DECLARED_KEY_ALLOWS_CANON
+	bool "router-declared-key allows canon" if !WZ_POLICY_ROUTER_DECLARED_KEY_CANON
+	default y
+	help
+	  Whether `canon` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_REDECLARED_KEY_ANNOUNCE
 	prompt "redeclared-key-announce"
 	default WZ_POLICY_REDECLARED_KEY_ANNOUNCE_AGAIN
@@ -3621,6 +3806,127 @@ config WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY
 	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `query` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_REQUEST_TARGET
+	prompt "request-target"
+	default WZ_POLICY_REQUEST_TARGET_OMIT
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether the Request of a get carries the target its asker states. `carry` is
+	  zenoh's: the target extension rides in every Request whose target is not the
+	  default. `omit`, as zenoh-pico does, keeps the target with the asker and
+	  writes no target into any Request, so a peer answers every query at its
+	  default target.
+	  A build without the zenoh-session-rules capability has only omit.
+	  Upstream: Writes the target the asker of a get states into its Request
+	  (`zenoh/src/api/session.rs` @ `ext_target: target,`).
+
+config WZ_POLICY_REQUEST_TARGET_OMIT
+	bool "omit"
+
+config WZ_POLICY_REQUEST_TARGET_CARRY
+	bool "carry"
+
+endchoice
+
+config WZ_POLICY_REQUEST_TARGET_ALLOWS_OMIT
+	bool "request-target allows omit" if !WZ_POLICY_REQUEST_TARGET_OMIT
+	default y
+	help
+	  Whether `omit` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REQUEST_TARGET_ALLOWS_CARRY
+	bool "request-target allows carry" if !WZ_POLICY_REQUEST_TARGET_CARRY
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `carry` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_CONSOLIDATION_NUMBERING
+	prompt "consolidation-numbering"
+	default WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  How the Request of a get numbers the consolidation mode its asker states.
+	  `auto-at-zero` is zenoh's: 0 is the mode left to the default, and `none`,
+	  `monotonic` and `latest` are 1 to 3. `none-at-zero`, as zenoh-pico writes
+	  its own enum, numbers `none`, `monotonic` and `latest` 0 to 2. Neither
+	  writes the field for a mode left to the default. A peer reads the byte in its
+	  own numbering, so the sessions of one deployment state the same.
+	  A build without the zenoh-session-rules capability has only none-at-zero.
+	  Upstream: Numbers the consolidation field of a Query `Auto` 0 and the modes
+	  `None`, `Monotonic` and `Latest` 1 to 3
+	  (`commons/zenoh-codec/src/zenoh/query.rs` @
+	  `ConsolidationMode::Latest => 3,`).
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
+	bool "none-at-zero"
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_AUTO_AT_ZERO
+	bool "auto-at-zero"
+
+endchoice
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_NONE_AT_ZERO
+	bool "consolidation-numbering allows none-at-zero" if !WZ_POLICY_CONSOLIDATION_NUMBERING_NONE_AT_ZERO
+	default y
+	help
+	  Whether `none-at-zero` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONSOLIDATION_NUMBERING_ALLOWS_AUTO_AT_ZERO
+	bool "consolidation-numbering allows auto-at-zero" if !WZ_POLICY_CONSOLIDATION_NUMBERING_AUTO_AT_ZERO
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `auto-at-zero` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_LIVELINESS_INTEREST_QOS
+	prompt "liveliness-interest-qos"
+	default WZ_POLICY_LIVELINESS_INTEREST_QOS_OMIT
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether the Interest of a liveliness subscriber carries the QoS extension.
+	  `carry` is zenoh's: the extension states the control priority every interest
+	  of zenoh's routing goes at, and the session sends it at that priority.
+	  `omit`, as zenoh-pico does, writes no extension into any Interest, which is
+	  then sent and read at the default QoS.
+	  A build without the zenoh-session-rules capability has only omit.
+	  Upstream: Writes the QoS of an interest into the Interest of a liveliness
+	  subscriber (`zenoh/src/api/session.rs` @
+	  `ext_qos: interest::ext::QoSType::INTEREST,`).
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_OMIT
+	bool "omit"
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_CARRY
+	bool "carry"
+
+endchoice
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_OMIT
+	bool "liveliness-interest-qos allows omit" if !WZ_POLICY_LIVELINESS_INTEREST_QOS_OMIT
+	default y
+	help
+	  Whether `omit` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LIVELINESS_INTEREST_QOS_ALLOWS_CARRY
+	bool "liveliness-interest-qos allows carry" if !WZ_POLICY_LIVELINESS_INTEREST_QOS_CARRY
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `carry` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
@@ -4172,17 +4478,16 @@ choice WZ_POLICY_LEASE_EXPIRY
 	prompt "lease-expiry"
 	default WZ_POLICY_LEASE_EXPIRY_ONCE_A_LEASE
 	help
-	  When a link whose peer has gone quiet, or a group member that has, is let go for
-	  its lease. `after-last-receipt` is zenoh's: a message received stamps its time,
-	  the lease counts from the later of the establishment and the last message, and
-	  ends once it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a
-	  lease after the judgment before, the establishment standing for the first one
-	  before (for a group, its first walk of the members), and a judgment keeps a peer
-	  heard since the one before and lets go of one that was not. A message received
-	  stamps its time under either value. So a peer is let go after between one and
-	  two leases of quiet. Either way the lease is the one the two ends adopted, or a
-	  member's capped by the group's; under `once-a-lease` a group judges its members
-	  together, the least of their leases apart.
+	  When a link whose peer has gone quiet is let go for its lease.
+	  `after-last-receipt` is zenoh's: a message received stamps its time, the lease
+	  counts from the later of the establishment and the last message, and ends once
+	  it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a lease after
+	  the judgment before, the establishment standing for the first one before, and a
+	  judgment keeps a peer heard since the one before and lets go of one that was not.
+	  A message received stamps its time under either value. So a peer is let go after
+	  between one and two leases of quiet. Either way the lease is the one the two ends
+	  adopted. A group member is let go a lease after it was last heard under either
+	  value, its lease bounded as `link-lease` says, so no member outlives its own.
 	  The library is built with one value, which no session or document chooses.
 	  Upstream: Ends a link whose peer has sent nothing for the lease since the last
 	  batch it read: a link's reader restarts a tracker on each batch, and the
@@ -4211,5 +4516,227 @@ config WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE
 	help
 	  Whether `once-a-lease` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+choice WZ_POLICY_KNOWN_PEER_MISMATCH
+	prompt "known-peer-mismatch"
+	default WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	help
+	  What a group does when a member it admitted sends a JOIN whose terms it can no
+	  longer read it by: which terms those are is the group's JOIN rule. `end-transport`
+	  is zenoh's: the group's session ends, its members are released and its link is
+	  closed, and nothing joins the group again. `forget-peer` is zenoh-pico's: the
+	  member is let go, its departure told, and the group runs on; the member's next
+	  JOIN admits it again under the terms it then states. Under zenoh's rule a
+	  member's JOIN of another batch size is heard either way, as zenoh reads a
+	  member's batch size only at its admission.
+	  The library is built with one value, which no session or document chooses.
+	  Upstream: Ends the whole group transport when a member's JOIN states another
+	  version, zid, role, resolution, lease or offer of conduits than the one that
+	  admitted it: the JOIN's read fails (`io/zenoh-transport/src/multicast/rx.rs` @
+	  `bail!("{}", e);`), and the link's reader that sees the failure deletes its
+	  transport (`io/zenoh-transport/src/multicast/link.rs` @
+	  `zenoh_runtime::ZRuntime::Net.spawn(async move { c_transport.delete().await });`).
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_END_TRANSPORT
+	bool "end-transport"
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	bool "forget-peer"
+
+endchoice
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT
+	bool "known-peer-mismatch allows end-transport" if !WZ_POLICY_KNOWN_PEER_MISMATCH_END_TRANSPORT
+	default y if WZ_POLICY_KNOWN_PEER_MISMATCH_END_TRANSPORT
+	help
+	  Whether `end-transport` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_FORGET_PEER
+	bool "known-peer-mismatch allows forget-peer" if !WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	default y if WZ_POLICY_KNOWN_PEER_MISMATCH_FORGET_PEER
+	help
+	  Whether `forget-peer` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+choice WZ_POLICY_GROUP_JOIN_RULE
+	prompt "group-join-rule"
+	default WZ_POLICY_GROUP_JOIN_RULE_PICO
+	help
+	  Whose rule a group judges its members' JOINs by. `pico` is zenoh-pico's: a
+	  member's JOIN gives the member its next sequence numbers and its lease, a member
+	  whose resolutions or batch size changed is one the group can no longer read, and
+	  the group sends a KeepAlive in each keep-alive tick it sent nothing in. `zenoh`
+	  is zenoh's: a member's JOIN seeds nothing, another id, role, lease or offer of
+	  conduits than its admission's is one the group can no longer read, another
+	  node's JOIN at a member's address replaces the member, a full table turns a new
+	  node away before its terms are read, a node that offers no per-priority
+	  conduits ignores a JOIN that does, and the group sends only its JOINs. What
+	  becomes of a member the group can no longer read is `known-peer-mismatch`.
+	  The library is built with one value, which no session or document chooses.
+	  Upstream: Reads a member's JOIN against the JOIN that admitted it, and another
+	  id, role, lease or offer of conduits than the admission's fails the read
+	  (`io/zenoh-transport/src/multicast/rx.rs` @
+	  `TransportBody::Join(join) => self.handle_join_from_peer(join, peer)?,`); a
+	  node that offers no per-priority conduits ignores a JOIN that does
+	  (`io/zenoh-transport/src/multicast/rx.rs` @
+	  `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); the
+	  group sends only its JOINs (`io/zenoh-transport/src/multicast/link.rs` @
+	  `_ = join(last_join, config.join_interval) => {`).
+
+config WZ_POLICY_GROUP_JOIN_RULE_ZENOH
+	bool "zenoh"
+
+config WZ_POLICY_GROUP_JOIN_RULE_PICO
+	bool "pico"
+
+endchoice
+
+config WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH
+	bool "group-join-rule allows zenoh" if !WZ_POLICY_GROUP_JOIN_RULE_ZENOH
+	default y if WZ_POLICY_GROUP_JOIN_RULE_ZENOH
+	help
+	  Whether `zenoh` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_PICO
+	bool "group-join-rule allows pico" if !WZ_POLICY_GROUP_JOIN_RULE_PICO
+	default y if WZ_POLICY_GROUP_JOIN_RULE_PICO
+	help
+	  Whether `pico` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+choice WZ_POLICY_PEER_ASKS_PEERS_ENTITIES
+	prompt "peer-asks-peers-entities"
+	default WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_WHEN_A_ROUTER
+	help
+	  Whether a peer session asks the other peers it links to, beside a router, for
+	  their subscribers and queryables: the Interest of a write filter, a matching
+	  listener or a querier. `when-a-router`, as zenoh-pico's peer, asks every peer
+	  it links to once it asks at all, which a zenoh-pico peer does only while a
+	  router is among them. `never`, as zenoh's peer, asks a router and no peer,
+	  whose answer comes from the declarations peers push to each other unasked.
+	  A client is asked nothing under either value, and a router asks nothing.
+	  Upstream: A peer asks for subscribers and queryables only the faces whose
+	  remote holds it south (`zenoh/src/net/routing/hat/peer/interests.rs` @
+	  `.filter(|f| f.remote_bound.is_south())`), never a peer beside it, whose peer
+	  hat answers that question only to a face south of it
+	  (`zenoh/src/net/routing/hat/peer/interests.rs` @
+	  `debug_assert!(ctx.src_face.region.bound().is_south());`). zenoh and zenoh-c
+	  ask another peer `never`.
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_NEVER
+	bool "never"
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_WHEN_A_ROUTER
+	bool "when-a-router"
+
+endchoice
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_ALLOWS_NEVER
+	bool "peer-asks-peers-entities allows never" if !WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_NEVER
+	default y
+	help
+	  Whether `never` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_ALLOWS_WHEN_A_ROUTER
+	bool "peer-asks-peers-entities allows when-a-router" if !WZ_POLICY_PEER_ASKS_PEERS_ENTITIES_WHEN_A_ROUTER
+	default y
+	help
+	  Whether `when-a-router` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS
+	prompt "peer-ends-asks-on-peers"
+	default WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALWAYS
+	help
+	  Whether a peer session ends on the other peers it links to the Interests it
+	  asked them: a liveliness subscriber's, which asks for the tokens to come, and
+	  any other that asks for what is declared later. `always`, as zenoh-pico's
+	  peer, asks them and ends each with its Final. `never`, as zenoh's peer, sends
+	  another peer no Final, and so asks it nothing for what is declared later,
+	  which nothing could then end; the tokens it would have heard come in the
+	  declarations peers push to each other unasked. A router and a client are
+	  asked and told as before under either value.
+	  Upstream: A peer beside another holds no Interest of it to end: its
+	  north-bound peer hat asserts it is not north-bound as it ends one
+	  (`zenoh/src/net/routing/hat/peer/interests.rs` @
+	  `debug_assert!(!self.region().bound().is_north());`), so a peer asks another
+	  nothing it would have to end. zenoh and zenoh-c end an Interest on another
+	  peer `never`.
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_NEVER
+	bool "never"
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALWAYS
+	bool "always"
+
+endchoice
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALLOWS_NEVER
+	bool "peer-ends-asks-on-peers allows never" if !WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_NEVER
+	default y
+	help
+	  Whether `never` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALLOWS_ALWAYS
+	bool "peer-ends-asks-on-peers allows always" if !WZ_POLICY_PEER_ENDS_ASKS_ON_PEERS_ALWAYS
+	default y
+	help
+	  Whether `always` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_KEEP_ALIVE_PACE
+	prompt "keep-alive-pace"
+	default WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	depends on WZ_CAP_KEEP_ALIVE_AFTER_SEND
+	help
+	  When a link sends a KeepAlive to keep its peer's lease of it. tick: at the end
+	  of each keep-alive interval the link sent nothing in, as zenoh-pico does, so a
+	  link that sent just after an interval began is silent for up to two intervals;
+	  that stays within the peer's lease where the lease holds more than two.
+	  after-last-send: one interval after the link last sent anything, as zenoh does,
+	  so the link is never silent for longer than an interval, whatever the lease's
+	  division.
+	  A build without the keep-alive-after-send capability has only tick.
+	  Upstream: zenoh's link writer restarts its keep-alive at each batch it writes
+	  and sends a KeepAlive when it runs out
+	  (`io/zenoh-transport/src/unicast/universal/link.rs` @
+	  `keep_alive_tracker.reset();`), so the line is never silent for longer than an
+	  interval. zenoh-pico's keep-alive task wakes every interval and sends one only
+	  where nothing was sent since its last wake
+	  (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+	  `if (!ztu->_common._transmitted) {`).
+
+config WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	bool "tick"
+
+config WZ_POLICY_KEEP_ALIVE_PACE_AFTER_LAST_SEND
+	bool "after-last-send"
+
+endchoice
+
+config WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_TICK
+	bool "keep-alive-pace allows tick" if !WZ_POLICY_KEEP_ALIVE_PACE_TICK
+	default y
+	help
+	  Whether `tick` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_KEEP_ALIVE_PACE_ALLOWS_AFTER_LAST_SEND
+	bool "keep-alive-pace allows after-last-send" if !WZ_POLICY_KEEP_ALIVE_PACE_AFTER_LAST_SEND
+	default y
+	depends on WZ_CAP_KEEP_ALIVE_AFTER_SEND
+	help
+	  Whether `after-last-send` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
 
 endmenu

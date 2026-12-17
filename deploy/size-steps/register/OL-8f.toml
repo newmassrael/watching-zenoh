@@ -1,0 +1,10 @@
+title = "CONN to its bound: the faces' tell and the link's row"
+design = "docs/size/win-design/sessions-one-layer.md"
+section = "4"
+status = "not-started"
+families = ["rest", "links"]
+cases = ["pico-api-coop-nostd"]
+owner = "ws-conn-1216"
+estimate = [577, 772]
+deletes = ["tell_faces", "link_of_row"]
+after = ["OL-2d"]

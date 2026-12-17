@@ -398,6 +398,8 @@ struct StateParts<Abi: EngineCallbacks> {
 /// `places` are the places of the session's state, placed by the open, whose fields of the plane
 /// and the watches nothing else reaches: each is written once, here; the state neither moves nor
 /// goes back before the owners made here, which the session's state holds and drops before it.
+// Inlined into the lend, its one caller in either form, so the open is one body.
+#[inline(always)]
 unsafe fn state_parts<
     #[cfg(any(
         feature = "queryable",

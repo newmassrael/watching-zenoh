@@ -89,6 +89,7 @@ impl Datagrams {
 
 impl DatagramSocket for Datagrams {
     type Error = Broken;
+    type Carried = crate::erased_socket::Present;
 
     type Waits = NoWaits;
 
@@ -135,6 +136,7 @@ struct Stream(Rc<Wire>);
 
 impl StreamSocket for Stream {
     type Error = Broken;
+    type Carried = crate::erased_socket::Present;
 
     fn lost_cause_of(_error: &Broken) -> LostCause {
         LostCause::OsError(BROKEN_NUMBER)
@@ -189,8 +191,8 @@ impl StreamSocket for Stream {
 
 /// The datagram link over `wire` to `PEER`, written in `place`.
 fn datagram_in<'a>(place: &'a mut MaybeUninit<LinkBody>, wire: &Rc<Wire>) -> &'a mut LinkBody {
-    LinkBody::datagram_in(place, |flow| {
-        DatagramFlow::with_peer_in(
+    LinkBody::flow_in(place, |flow| {
+        StreamFlow::with_peer_in(
             flow,
             Datagrams(Rc::clone(wire)),
             Some(PEER),
@@ -202,7 +204,7 @@ fn datagram_in<'a>(place: &'a mut MaybeUninit<LinkBody>, wire: &Rc<Wire>) -> &'a
 
 /// The stream link over `wire`, written in `place`.
 fn stream_in<'a>(place: &'a mut MaybeUninit<LinkBody>, wire: &Rc<Wire>) -> &'a mut LinkBody {
-    LinkBody::stream_in(place, |flow| {
+    LinkBody::flow_in(place, |flow| {
         StreamFlow::over_in(
             flow,
             Stream(Rc::clone(wire)),
@@ -219,20 +221,21 @@ fn received(link: &LinkBody) -> Option<Vec<u8>> {
     got
 }
 
-/// A datagram link written where it lies is the datagram flow at the place its variant's layout
-/// puts it, and every call reaches that flow: a frame sent goes whole to the peer, a datagram
-/// from the peer is lent whole, one from anyone else is not. Turned red by `datagram_in` writing
-/// the stream's tag, by the flow written anywhere but `align_of` of it into the link, or by a call
-/// the link answers from another flow than its own.
+/// A datagram link written where it lies is the flow at the place its variant's layout puts it,
+/// framed as a datagram socket's, and every call reaches that flow: a frame sent goes whole to the
+/// peer, a datagram from the peer is lent whole, one from anyone else is not. Turned red by
+/// `flow_in` writing another tag, by the flow written anywhere but `align_of` of it into the link,
+/// by a datagram socket's flow not framed as one, or by a call the flow answers as a stream's.
 #[test]
 fn a_datagram_link_written_where_it_lies_answers_as_its_flow() {
     let wire = Rc::new(Wire::default());
     let mut place = MaybeUninit::<LinkBody>::uninit();
     let at = place.as_ptr() as usize;
     let link = datagram_in(&mut place, &wire);
-    let LinkBody::Datagram(flow) = &*link else {
-        panic!("the datagram tag");
+    let LinkBody::Flow(flow) = &*link else {
+        panic!("the flow's tag");
     };
+    assert!(flow.is_datagram(), "framed as a datagram socket's");
     assert_eq!(
         core::ptr::from_ref(flow) as usize - at,
         core::mem::align_of_val(flow),
@@ -299,17 +302,19 @@ fn a_datagram_longer_than_its_links_slots_is_refused_through_the_link() {
 
 /// A stream link written where it lies is the stream flow under zenoh's length: a frame sent is
 /// written behind its length, a batch read behind its length is lent whole even when it arrives a
-/// byte at a time, and a failed read is the link's error and its loss. Turned red by `stream_in`
-/// writing the datagram's tag, or by the link's error read from anywhere but its flow.
+/// byte at a time, and a failed read is the link's error and its loss. Turned red by `flow_in`
+/// writing another tag, by a stream's flow framed as a datagram socket's, or by the link's error
+/// read from anywhere but its flow.
 #[test]
 fn a_stream_link_written_where_it_lies_answers_as_its_flow() {
     let wire = Rc::new(Wire::default());
     let mut place = MaybeUninit::<LinkBody>::uninit();
     let at = place.as_ptr() as usize;
     let link = stream_in(&mut place, &wire);
-    let LinkBody::Stream(flow) = &*link else {
-        panic!("the stream tag");
+    let LinkBody::Flow(flow) = &*link else {
+        panic!("the flow's tag");
     };
+    assert!(!flow.is_datagram(), "framed as a stream's");
     assert_eq!(
         core::ptr::from_ref(flow) as usize - at,
         core::mem::align_of_val(flow)
@@ -410,30 +415,29 @@ fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivia
     unsafe { place.assume_init_drop() };
 }
 
-/// The flows of a body that holds datagram links alone.
-struct DatagramsAlone;
+/// A place of the tests' sockets that states it carries datagram sockets alone.
+#[repr(transparent)]
+struct DatagramsOnly(Tested);
 
-impl Flows for DatagramsAlone {
-    const DATAGRAM: bool = true;
-    const STREAM: bool = false;
+impl PlacedSockets for DatagramsOnly {
+    type Datagrams = crate::erased_socket::Present;
+    type Streams = crate::erased_socket::Absent;
 }
 
-/// The flows of a body that holds stream links alone.
-struct StreamsAlone;
+/// A place of the tests' sockets that states it carries streams alone.
+#[repr(transparent)]
+struct StreamsOnly(Tested);
 
-impl Flows for StreamsAlone {
-    const DATAGRAM: bool = false;
-    const STREAM: bool = true;
+impl PlacedSockets for StreamsOnly {
+    type Datagrams = crate::erased_socket::Absent;
+    type Streams = crate::erased_socket::Present;
 }
 
-/// A body of flows `K`.
-type BodyOf<K> = super::LinkBody<Tested, Cell<bool>, NoLink, K>;
-
-/// The stream flow over `wire`, made in `place`.
-fn stream_flow_in<'a>(
-    place: &'a mut MaybeUninit<StreamFlow<Tested>>,
+/// The stream flow over `wire`, made in `place` over the sockets of `P`.
+fn stream_flow_in<'a, P: PlacedSockets>(
+    place: &'a mut MaybeUninit<StreamFlow<P>>,
     wire: &Rc<Wire>,
-) -> &'a mut StreamFlow<Tested> {
+) -> &'a mut StreamFlow<P> {
     StreamFlow::over_in(
         place,
         Stream(Rc::clone(wire)),
@@ -442,12 +446,12 @@ fn stream_flow_in<'a>(
     )
 }
 
-/// The datagram flow over `wire` to `PEER`, made in `place`.
-fn datagram_flow_in<'a>(
-    place: &'a mut MaybeUninit<DatagramFlow<Tested>>,
+/// The datagram flow over `wire` to `PEER`, made in `place` over the sockets of `P`.
+fn datagram_flow_in<'a, P: PlacedSockets>(
+    place: &'a mut MaybeUninit<StreamFlow<P>>,
     wire: &Rc<Wire>,
-) -> &'a mut DatagramFlow<Tested> {
-    DatagramFlow::with_peer_in(
+) -> &'a mut StreamFlow<P> {
+    StreamFlow::with_peer_in(
         place,
         Datagrams(Rc::clone(wire)),
         Some(PEER),
@@ -456,86 +460,95 @@ fn datagram_flow_in<'a>(
     )
 }
 
-/// A body that holds no stream link makes none, in place or by value, and its maker is not run,
-/// while its datagram link is made and answers as any body's (CONTROL). Turned red by
-/// `try_stream_in` or `Held::stream` reading another fact than `K::STREAM`, or by a
-/// refused `try_stream_in` that runs `make`.
+/// A place that carries no stream refuses a stream link made over it, where it is made: the
+/// flow's reads take the place's word that every link over it is a datagram socket's. Turned
+/// red by a maker (`StreamFlow::erased_in`) that makes it, which those reads would read as a
+/// datagram socket's.
 #[test]
-fn a_body_that_holds_no_stream_link_makes_none() {
+#[should_panic(expected = "a link of a flow its place carries none of")]
+fn a_place_that_carries_no_stream_refuses_a_stream_link() {
     let wire = Rc::new(Wire::default());
-    let mut place = MaybeUninit::<BodyOf<DatagramsAlone>>::uninit();
-    let made = BodyOf::<DatagramsAlone>::try_stream_in(&mut place, |_| {
-        unreachable!("the maker of a refused link is not run")
-    });
-    assert!(made.is_none(), "no stream link");
-    let flow = StreamFlow::<Tested>::over(
-        Stream(Rc::clone(&wire)),
-        RxRegion::own(vec![0u8; 64]),
-        TxRegion::heap(2, 32),
-    );
-    assert!(Held::<_, DatagramsAlone>::stream(flow).is_none());
+    let mut place = MaybeUninit::<StreamFlow<DatagramsOnly>>::uninit();
+    stream_flow_in(&mut place, &wire);
+}
 
-    let link =
-        BodyOf::<DatagramsAlone>::try_datagram_in(&mut place, |flow| datagram_flow_in(flow, &wire))
-            .expect("CONTROL: its datagram link is made");
+/// [`a_place_that_carries_no_stream_refuses_a_stream_link`] of a datagram link over a place that
+/// carries no datagram socket. Turned red by a maker that makes it.
+#[test]
+#[should_panic(expected = "a link of a flow its place carries none of")]
+fn a_place_that_carries_no_datagram_socket_refuses_a_datagram_link() {
+    let wire = Rc::new(Wire::default());
+    let mut place = MaybeUninit::<StreamFlow<StreamsOnly>>::uninit();
+    datagram_flow_in(&mut place, &wire);
+}
+
+/// A link over a place that carries one flow alone is made and answers as that flow, through the
+/// body: a datagram link over a place of datagram sockets sends to its peer, lends its peer's
+/// datagram and reads none of a stranger's; a stream link over a place of streams frames its
+/// batches by their length. Turned red by a read of the place's word (`StreamFlow::datagram`)
+/// that answers a datagram link as a stream's, or a stream link as a datagram socket's.
+#[test]
+fn a_link_over_a_place_of_one_flow_answers_as_that_flow() {
+    let wire = Rc::new(Wire::default());
+    let mut place = MaybeUninit::<super::LinkBody<DatagramsOnly>>::uninit();
+    let link = super::LinkBody::flow_in(&mut place, |flow| datagram_flow_in(flow, &wire));
+    assert!(!link.batch_length_prefixed(), "a datagram is its own frame");
     assert_eq!(
         link.send_blocking(b"abc", Reliability::BestEffort),
-        LinkSendOutcome::Sent,
-        "CONTROL: and sends"
+        LinkSendOutcome::Sent
     );
     assert_eq!(*wire.sent.borrow(), [(PEER, b"abc".to_vec())]);
-    // SAFETY: `try_datagram_in` wrote the link whole in `place`, dropped once, here.
-    unsafe { place.assume_init_drop() };
-}
-
-/// [`a_body_that_holds_no_stream_link_makes_none`] of the datagram flow. Turned red by
-/// `try_datagram_in` or `Held::datagram` reading another fact than `K::DATAGRAM`.
-#[test]
-fn a_body_that_holds_no_datagram_link_makes_none() {
-    let wire = Rc::new(Wire::default());
-    let mut place = MaybeUninit::<BodyOf<StreamsAlone>>::uninit();
-    let made = BodyOf::<StreamsAlone>::try_datagram_in(&mut place, |_| {
-        unreachable!("the maker of a refused link is not run")
-    });
-    assert!(made.is_none(), "no datagram link");
-    let flow = DatagramFlow::<Tested>::initiator_in(
-        Datagrams(Rc::clone(&wire)),
-        PEER,
-        RxRegion::own(vec![0u8; 64]),
-        TxRegion::heap(2, 32),
+    wire.datagrams
+        .borrow_mut()
+        .push_back((b"stray".to_vec(), OTHER));
+    wire.datagrams
+        .borrow_mut()
+        .push_back((b"xyz".to_vec(), PEER));
+    let mut got = None;
+    link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
+    assert_eq!(
+        got.as_deref(),
+        Some(&b"xyz"[..]),
+        "the peer's, not the stray"
     );
-    assert!(Held::<_, StreamsAlone>::datagram(flow).is_none());
+    // SAFETY: `flow_in` wrote the link whole in `place`, dropped once, here.
+    unsafe { place.assume_init_drop() };
 
-    let link =
-        BodyOf::<StreamsAlone>::try_stream_in(&mut place, |flow| stream_flow_in(flow, &wire))
-            .expect("CONTROL: its stream link is made");
+    let mut place = MaybeUninit::<super::LinkBody<StreamsOnly>>::uninit();
+    let link = super::LinkBody::flow_in(&mut place, |flow| stream_flow_in(flow, &wire));
     assert!(
         link.batch_length_prefixed(),
-        "CONTROL: and answers as a stream"
+        "zenoh's length frames each batch"
     );
-    // SAFETY: `try_stream_in` wrote the link whole in `place`, dropped once, here.
+    assert_eq!(
+        link.send_blocking(b"abc", Reliability::Reliable),
+        LinkSendOutcome::Sent
+    );
+    assert_eq!(*wire.written.borrow(), [3, 0, b'a', b'b', b'c']);
+    // SAFETY: `flow_in` wrote the link whole in `place`, dropped once, here.
     unsafe { place.assume_init_drop() };
 }
 
-/// A flow made by value is the link of its kind: the datagram flow the datagram variant, the
-/// stream flow the stream variant. Turned red by a `From` that puts a flow under the other tag.
+/// A flow made by value is the link of its kind: the flow variant, framed as a datagram socket's
+/// for a datagram socket and as a stream's for a stream. Turned red by a `From` that puts a flow
+/// under another tag, or a maker that frames a flow as the other's.
 #[test]
 fn a_flow_made_by_value_is_the_link_of_its_kind() {
     let wire = Rc::new(Wire::default());
-    let datagram: LinkBody = LinkBody::from(DatagramFlow::initiator_in(
+    let datagram: LinkBody = LinkBody::from(StreamFlow::initiator_in(
         Datagrams(Rc::clone(&wire)),
         PEER,
         RxRegion::own(vec![0u8; 64]),
         TxRegion::heap(2, 32),
     ));
-    assert!(matches!(datagram, LinkBody::Datagram(_)));
+    assert!(matches!(&datagram, LinkBody::Flow(flow) if flow.is_datagram()));
     let stream: LinkBody = LinkBody::from(StreamFlow::over(
         Stream(Rc::clone(&wire)),
         RxRegion::own(vec![0u8; 64]),
         TxRegion::heap(2, 32),
     ));
-    assert!(matches!(stream, LinkBody::Stream(_)));
-    stream.close_blocking();
+    assert!(matches!(&stream, LinkBody::Flow(flow) if !flow.is_datagram()));
+    stream.close(wz_session_core::link::CloseWait::Room);
     assert!(
         wire.shut.get(),
         "the stream link's close reaches its stream"
@@ -646,4 +659,33 @@ fn a_stream_link_answers_the_tcp_connection_its_stream_read() {
         stream.assume_init_drop();
         datagram.assume_init_drop();
     }
+}
+
+/// The room a link of the heap profile took on a 64-bit host while each body laid out both
+/// flows, whatever its place carried: `size_of` of the body over each place of the test below,
+/// read off the two-flow body. A build that paces its fragments keeps their queue in the link as well
+/// (`fragment-pacing`), which the size was read without.
+#[cfg(all(target_pointer_width = "64", not(feature = "fragment-pacing")))]
+const TWO_FLOW_BODY: usize = 448;
+
+/// A link is no larger than the two-flow body was, over a place of datagram sockets alone, of
+/// streams alone and of both: the one flow lays out the state of the kinds its place carries and
+/// no more. Turned red by a flow that lays out a kind's state for a place that carries none of
+/// it, or one whose datagram link carries a stream's state beside its own.
+#[cfg(all(target_pointer_width = "64", not(feature = "fragment-pacing")))]
+#[test]
+fn a_link_is_no_larger_than_the_two_flow_body() {
+    use crate::erased_socket::{OneDatagram, OneStream, StackSockets};
+    use core::mem::size_of;
+
+    let datagrams = size_of::<super::LinkBody<OneDatagram<Datagrams>>>();
+    let streams = size_of::<super::LinkBody<OneStream<Stream>>>();
+    let both =
+        size_of::<super::LinkBody<StackSockets<Datagrams, Stream, crate::stream_link::NoStream>>>();
+    assert!(
+        datagrams <= TWO_FLOW_BODY,
+        "datagram sockets alone: {datagrams}"
+    );
+    assert!(streams <= TWO_FLOW_BODY, "streams alone: {streams}");
+    assert!(both <= TWO_FLOW_BODY, "both: {both}");
 }

@@ -3,7 +3,7 @@
 
 use core::ptr::NonNull;
 
-use wz_session_core::chunks::{ChunkClass, ChunkPlan};
+use wz_heap::chunks::{ChunkClass, ChunkPlan};
 use wz_session_core::sample::{EncodingRef, SampleKind};
 
 use super::*;

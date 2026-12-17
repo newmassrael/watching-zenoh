@@ -1374,8 +1374,11 @@
 
 # The groups joined on the host's own sockets (`host_group::`, compiled with `group-host`):
 # only a `udp/` endpoint that names a multicast group is joined, and the session's two link
-# policies reach its sockets. The group a real host joins is `#[ignore]`d and Layer M's.
+# policies reach its sockets. The group a real host joins is `#[ignore]`d and Layer M's. zenoh's
+# `group-join-rule` is allowed (`WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on`), so a group opened
+# under zenoh's rule of the JOIN is judged here.
 "wz-capi-coop:host_group:::ca30cd31" = "wz-capi-coop|hook|host_group::|"
+"wz-capi-coop:host_group:::ca30cd31 @env:WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on" = ""
 "wz-capi-coop:host_group:::ca30cd31 group-host" = ""
 
 # A write filter answered link by link (`filter-links`) and the set of an entity and of a write
@@ -1830,6 +1833,15 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
 
+# A listening peer under the `south-on-interest` value of `key-declaration-demand` (the
+# `keyexpr-declare-on-interest` capability) against a client and a router that dialled it: which
+# key expressions each is told, when, and which keys go whole, beside `every-link`; the client's
+# Interest is the stand-in's under `listen` and `interest-answer`. NOT YET MEASURED.
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a" = "wz-capi-coop|hook|tests::declare_on_interest::|"
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a interest-answer" = ""
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a keyexpr-declare-on-interest" = ""
+"wz-capi-coop:tests::declare_on_interest:::a6b8099a listen" = ""
+
 # A session whose link declares a key expression at its first use (`on-use`, the
 # `keyexpr-declare-on-use` capability) against the router's stand-in: what is declared, when, and
 # what is retracted, beside `declared`; a token's key is read with `liveliness`. NOT YET MEASURED.
@@ -2060,8 +2072,11 @@
 # The multicast groups a session joins (`tests::group::`), compiled with `group` beside
 # `app-transport`, whose links over a transport the program supplies are what the module's
 # members join their group over: two members learn each other by their JOINs, a put crosses
-# the group and a close leaves it, and a group the stack does not join fails the open.
+# the group and a close leaves it, and a group the stack does not join fails the open. zenoh's
+# `group-join-rule` is allowed (`WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on`), which the default
+# build leaves out, so a zenoh group's quiet keep-alive is judged here.
 "wz-capi-coop:tests::group:::65bc6508" = "wz-capi-coop|hook|tests::group::|"
+"wz-capi-coop:tests::group:::65bc6508 @env:WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on" = ""
 "wz-capi-coop:tests::group:::65bc6508 app-transport" = ""
 "wz-capi-coop:tests::group:::65bc6508 group" = ""
 
@@ -2984,6 +2999,12 @@
 "wz-capi-coop:tests::redial_heap:::277e4e1f" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::277e4e1f host-pages" = ""
 
+# A face's loss told to its watchers with nothing of the heap taken, and a lost link dialled again
+# with nothing taken (`tests::redial_heap::`, `connectivity`): the build that watches its faces,
+# which the host-pages and link-settings rows do not compile those tests in.
+"wz-capi-coop:tests::redial_heap:::53dc657c" = "wz-capi-coop|hook|tests::redial_heap::|"
+"wz-capi-coop:tests::redial_heap:::53dc657c connectivity" = ""
+
 # What a link states apart from the session's (`link-settings`): an origin past the session's
 # ring is refused at the open, before anything is dialled (`tests::redial_heap::`).
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
@@ -3280,6 +3301,12 @@
 "wz-capi-coop:tests::south_bound:::fe17ec2e gossip" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e router" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""
+
+# A peer that never ends its initial declarations under each value of `declaration-sync-timeout`
+# (`declaration-sync-lose-link`), over a link accepted and one dialled. NOT YET MEASURED.
+"wz-capi-coop:tests::sync_timeout:::5576e5dd" = "wz-capi-coop|hook|tests::sync_timeout::|"
+"wz-capi-coop:tests::sync_timeout:::5576e5dd declaration-sync-lose-link" = ""
+"wz-capi-coop:tests::sync_timeout:::5576e5dd listen" = ""
 
 # The session's node clock the open builds from its config's ask and keeps in the engine's place
 # (`node-clock`, which gates `NodeClockAsk` and `Session::node_clock`): an ask stamps over
@@ -3634,6 +3661,7 @@
 "wz-capi-pico:*:24b1f6a5 handshake-sieve" = ""
 "wz-capi-pico:*:24b1f6a5 interest-answer" = ""
 "wz-capi-pico:*:24b1f6a5 interest-future" = ""
+"wz-capi-pico:*:24b1f6a5 keep-alive-after-send" = ""
 "wz-capi-pico:*:24b1f6a5 link-admission" = ""
 "wz-capi-pico:*:24b1f6a5 link-takeover" = ""
 "wz-capi-pico:*:24b1f6a5 listen-in-background" = ""
@@ -5218,6 +5246,12 @@
 "wz-capi-pico:link_facts::world_tests:::d1afda0c time-base" = ""
 "wz-capi-pico:link_peer:::59875b29" = "wz-capi-pico|hook|link_peer::|"
 "wz-capi-pico:link_peer:::59875b29 link-peer" = ""
+
+# The link a face reports where the build carries wz's own `dtls/` link: pico has no link of that
+# kind, so it keeps the registry's answers (`connectivity`, which compiles `link_properties`).
+"wz-capi-pico:link_properties:::6eaadac3" = "wz-capi-pico|hook|link_properties::|"
+"wz-capi-pico:link_properties:::6eaadac3 connectivity" = ""
+"wz-capi-pico:link_properties:::6eaadac3 link-dtls" = ""
 "wz-capi-pico:link_reads:::381637ad" = "wz-capi-pico|hook|link_reads::|"
 "wz-capi-pico:link_reads:::381637ad keyexpr-on-links" = ""
 "wz-capi-pico:link_reads:::381637ad link-set-reads" = ""
@@ -6966,8 +7000,12 @@
 # of the hosted run of d7dc86a826 named all three unclaimed.
 # Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the session's
-# tests of a retraction the declaring ABI hands a key judge `declared` here.
+# tests of a retraction the declaring ABI hands a key judge `declared` here. `end-transport` of
+# `known-peer-mismatch` is allowed too, so the group loop's test of a JOIN that ends it runs here,
+# and zenoh's `group-join-rule`, so the group loop's tests of zenoh's rule of the JOIN run here.
 "wz-runtime-tokio:*:50964007" = "wz-runtime-tokio|lane||"
+"wz-runtime-tokio:*:50964007 @env:WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on" = ""
+"wz-runtime-tokio:*:50964007 @env:WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT=on" = ""
 "wz-runtime-tokio:*:50964007 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
 "wz-runtime-tokio:*:50964007 access-acl" = ""
 "wz-runtime-tokio:*:50964007 access-acl-multicast" = ""
@@ -7449,8 +7487,14 @@
 
 # Both of wz's own values of `retraction-naming` are allowed (`WZ_POLICY_RETRACTION_NAMING_ALLOWS_*=on`):
 # the build decides it and the default build holds upstream's `none` alone, so the bundle's
-# tests of what a retraction names judge `declared` here.
+# tests of what a retraction names judge `declared` here. `end-transport` of
+# `known-peer-mismatch` is allowed too (`WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT=on`),
+# which the default build leaves out, so the group's tests judge a JOIN that ends the session here.
+# zenoh's `group-join-rule` is allowed (`WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on`), which the
+# default build leaves out, so the group's tests of zenoh's rule of the JOIN run here.
 "wz-session-core:*:991a4e99" = "wz-session-core|hook||"
+"wz-session-core:*:991a4e99 @env:WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on" = ""
+"wz-session-core:*:991a4e99 @env:WZ_POLICY_KNOWN_PEER_MISMATCH_ALLOWS_END_TRANSPORT=on" = ""
 "wz-session-core:*:991a4e99 @env:WZ_POLICY_RETRACTION_NAMING_ALLOWS_DECLARED=on" = ""
 "wz-session-core:*:991a4e99 attachment-bytes" = ""
 "wz-session-core:*:991a4e99 clock-quality" = ""
@@ -7706,6 +7750,14 @@
 "wz-session-core:decl_sink:::30a94b8c" = "wz-session-core|hook|decl_sink::|"
 "wz-session-core:decl_sink:::30a94b8c declarations-synced-event" = ""
 
+# The deadline of a peer's first sync under `lose-link` (`declaration-sync-lose-link`).
+# NOT YET MEASURED.
+"wz-session-core:declaration_sync::tests:::a6e2b0f8" = "wz-session-core|hook|declaration_sync::tests::|"
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 carries-declaration-sync-lose-link" = ""
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 declaration-sync-lose-link" = ""
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 session-unicast" = ""
+"wz-session-core:declaration_sync::tests:::a6e2b0f8 storage-profile" = ""
+
 # A build that drops a retraction of a token it does not hold, as zenoh-pico's session does: the
 # session core without `unheld-token-retraction`, which its defaults turn on.
 "wz-session-core:declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it:b67b1758" = "wz-session-core|hook|declare::liveliness_subscriber::tests::an_undecl_token_for_an_unknown_id_tells_nothing_where_the_build_drops_it|"
@@ -7815,6 +7867,12 @@
 "wz-session-core:face::tests::a_gathered_face_says_what_its_link_said_beyond_its_row:0cdccddd" = "wz-session-core|hook|face::tests::a_gathered_face_says_what_its_link_said_beyond_its_row|"
 "wz-session-core:face::tests::a_gathered_face_says_what_its_link_said_beyond_its_row:0cdccddd told-link-facts" = ""
 "wz-session-core:face::tests::a_gathered_face_says_what_its_link_said_beyond_its_row:0cdccddd transport-multilink" = ""
+
+# A program's listeners of the faces in rows of the face plane (`face-listener-rows`, which the
+# zenoh-pico ABI's connectivity names): told in pico's order, narrowed, held to each plane's share
+# and let go of by an undeclaration from inside a call (`face_listener_rows::tests::`).
+"wz-session-core:face_listener_rows::tests:::ee502be6" = "wz-session-core|hook|face_listener_rows::tests::|"
+"wz-session-core:face_listener_rows::tests:::ee502be6 face-listener-rows" = ""
 
 # A put read while it is kept again, under the model checker's sampled schedules and stores
 # (`wz-host-sync`'s `model`, through this crate's `model`); `codec-push` builds the prepared puts.
@@ -8697,6 +8755,20 @@
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 keyexpr-declare-on-use" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 storage-profile" = ""
+
+# A link's keep-alive paced after its last send (`keep-alive-pace`'s `after-last-send`, which
+# `carries-keep-alive-after-send` puts in the domain): the judge that reads the last send and
+# the send that stamps it, and the tick's judge beside it in the same build.
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb" = "wz-session-core|hook|session_actions::bundle_tests::keep_alive_pace::|"
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb carries-keep-alive-after-send" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb session-unicast" = ""
+
+# The keep-alive's after-last-send refused by a build without `carries-keep-alive-after-send`,
+# whose domain holds tick alone.
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a" = "wz-session-core|hook|session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability|"
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a" = "wz-session-core|hook|session_actions::bundle_tests::lease_expiry::|"
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a codec-close" = ""
 "wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a session-unicast" = ""
@@ -9169,6 +9241,13 @@
 "wz-session-core:shared_key_ids:::42d6c4ac codec-response" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac pubsub-put" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac shared-key-ids" = ""
+
+# The key-wire forms where the build carries `south-on-interest` (`shared_key_ids::forms_tests`,
+# `keyexpr-declare-on-interest` and its carrier): a link told a declaration at its first use is
+# told one to a node south of it only as that node asked. NOT YET MEASURED.
+"wz-session-core:shared_key_ids::forms_tests:::3f0f7ec0" = "wz-session-core|hook|shared_key_ids::forms_tests::|"
+"wz-session-core:shared_key_ids::forms_tests:::3f0f7ec0 carries-keyexpr-declare-on-interest" = ""
+"wz-session-core:shared_key_ids::forms_tests:::3f0f7ec0 keyexpr-declare-on-interest" = ""
 
 # The key-wire forms where the build carries `on-use` (`shared_key_ids::forms_tests`,
 # `keyexpr-declare-on-use`): a link told a declaration at its first use retracts only what it was
@@ -9675,7 +9754,10 @@
 # `codec-push` the items; the row above is the slot profile, where none of this is built. A
 # group's fragments paced by its driver (`fragment-pacing`, `driver::tests::`) ride it, a refusal
 # waited out in the host's hold.
+# zenoh's `group-join-rule` is allowed (`WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on`), which the
+# default build leaves out, so the pump of a group that keeps no keep-alive tick is judged here.
 "wz-session-mcu:group_drive:::d0e3933f" = "wz-session-mcu|hook|group_drive::|"
+"wz-session-mcu:group_drive:::d0e3933f @env:WZ_POLICY_GROUP_JOIN_RULE_ALLOWS_ZENOH=on" = ""
 "wz-session-mcu:group_drive:::d0e3933f codec-push" = ""
 "wz-session-mcu:group_drive:::d0e3933f fragment-pacing" = ""
 "wz-session-mcu:group_drive:::d0e3933f transport-multicast" = ""

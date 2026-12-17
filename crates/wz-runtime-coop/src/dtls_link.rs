@@ -11,7 +11,7 @@
 //! the socket a port listens on, which keeps a session of each peer and hands every datagram up
 //! opened, from the address it came from. The rest is here, written once: a dial asked again until
 //! its handshake is done, its link placed by the stack the DTLS links wrap as one of its datagram
-//! links ([`PlacesDatagram`]), and a port the wrapped stack listens with over the host's socket
+//! links ([`PlacesStream`]), and a port the wrapped stack listens with over the host's socket
 //! ([`ListensOver`]), its peers told apart as a `udp/` port's are. What a link over such a socket
 //! reports and the frame one record carries are the socket's to state
 //! ([`DatagramSocket::LINK`]).
@@ -23,7 +23,7 @@ use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::erased_socket::HoldsSocket;
-use crate::ip_link::{ListensOver, PlacesDatagram, PlacesStream, WrappedShape};
+use crate::ip_link::{ListensOver, PlacesStream, WrappedShape};
 use crate::ip_stack::HoldsDatagram;
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
@@ -68,7 +68,7 @@ pub struct DtlsDial<O: DtlsOpen, T, N: CountKind = OneTask> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O: DtlsOpen, T: PlacesDatagram<N>, N: CountKind> PendingDial<T::Pump, N> for DtlsDial<O, T, N>
+impl<O: DtlsOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Pump, N> for DtlsDial<O, T, N>
 where
     <N as CountKind>::Flag: HoldsSocket<O::Session>,
 {
@@ -87,6 +87,18 @@ where
             }
         }
     }
+
+    // The handshake reads the dial's own socket and keeps a timer for its lost flights, so the
+    // dial wakes its owner by both and is asked at no pace of its own.
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.session.as_ref()?.input_wait()
+    }
+
+    fn step_due_ms(&self) -> Option<u64> {
+        self.session.as_ref()?.step_due_ms()
+    }
+
+    const NAMES_ANSWER: bool = true;
 }
 
 /// A dial of [`DtlsLinks`]: the stack's, or a DTLS one.
@@ -104,7 +116,7 @@ where
     D: PendingDial<T::Pump, N>,
     O: DtlsOpen,
     <N as CountKind>::Flag: HoldsSocket<O::Session>,
-    T: PlacesDatagram<N>,
+    T: PlacesStream<N>,
     N: CountKind,
 {
     fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
@@ -128,8 +140,22 @@ where
         }
     }
 
-    // The stack's own dials name none.
-    const NAMES_ANSWER: bool = <D as PendingDial<T::Pump, N>>::NAMES_ANSWER;
+    fn input_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Links(dial) => dial.input_wait(),
+            Self::Dtls(dial) => dial.input_wait(),
+        }
+    }
+
+    fn step_due_ms(&self) -> Option<u64> {
+        match self {
+            Self::Links(dial) => dial.step_due_ms(),
+            Self::Dtls(dial) => dial.step_due_ms(),
+        }
+    }
+
+    // A DTLS dial names the input and the timer of its handshake.
+    const NAMES_ANSWER: bool = true;
 }
 
 /// A link made at once is the stack's: a DTLS link is made by its handshake.
@@ -148,7 +174,7 @@ where
 /// The links of the stack `S` and DTLS links beside them, over the sessions `O` makes: a
 /// `dtls/` locator is dialled and listened on here, any other is the stack's. DTLS links take
 /// their buffers and cells from what the session lends the stack, are placed by the stack as its
-/// own datagram links ([`PlacesDatagram`]), and a port's peers are told apart by the stack's port
+/// own datagram links ([`PlacesStream`]), and a port's peers are told apart by the stack's port
 /// ([`ListensOver`]). `N` is how the sessions they serve count the handles on a link, as `S`'s
 /// sessions do.
 pub struct DtlsLinks<S, O, N: CountKind = OneTask> {

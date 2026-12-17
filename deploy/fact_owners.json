@@ -338,6 +338,7 @@
       "what": "what the network stack holds for the links an effect opens: sockets, accepts, resolved addresses, joined groups, interfaces, secure channels",
       "modules": [
         "wz-runtime-coop::udp_link",
+        "wz-runtime-coop::stream_link::paced",
         "wz-runtime-coop::ws_link",
         "wz-runtime-coop::dial",
         "wz-runtime-coop::group_transport",
@@ -1031,15 +1032,6 @@
       ]
     },
     {
-      "module": "wz-capi-pico::connectivity",
-      "fact": "face-reports",
-      "to": "docs/c-abi-architecture.md section 5 step 5",
-      "sites": [
-        "Connectivity.kept",
-        "Table.rows"
-      ]
-    },
-    {
       "module": "wz-capi-port",
       "fact": "entities",
       "to": "docs/c-abi-architecture.md section 4",
@@ -1152,6 +1144,8 @@
     "wz-capi-coop::engine::router_role::RoutedTokens.subscribers",
     "wz-capi-coop::engine::router_role::RoutedTokensGet.told",
     "wz-capi-coop::engine::router_role::RouterRole.advertised",
+    "wz-capi-pico::connectivity::Connectivity.kept",
+    "wz-capi-pico::connectivity::Table.rows",
     "wz-runtime-coop::link_region::RxBytes::Pool.pool",
     "wz-runtime-coop::link_storage::LinkTables.rx",
     "wz-runtime-coop::link_storage::LinkTables.tx"

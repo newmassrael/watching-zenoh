@@ -208,7 +208,7 @@ config WZ_CAP_ZENOH_SESSION_RULES
 	bool "zenoh-session-rules"
 	default n
 	help
-	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos and initial-push-remote. Off, each of those policies holds zenoh-pico's value alone.
+	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target, consolidation-numbering and liveliness-interest-qos. Off, each of those policies holds zenoh-pico's value alone.
 	  Exported by: c.
 
 config WZ_CAP_CLOCK_SOURCE
@@ -418,6 +418,13 @@ config WZ_CAP_RECONNECT_PACE
 	default n
 	help
 	  The reconnect policy's values past as-mode. Off, a session dials a lost endpoint again as zenoh-pico's mode does: a client at once and every reconnect-interval-ms, a peer never.
+	  Exported by: pico, c.
+
+config WZ_CAP_KEEP_ALIVE_AFTER_SEND
+	bool "keep-alive-after-send"
+	default n
+	help
+	  The keep-alive-pace policy's after-last-send. Off, a link sends its keep-alive at the end of each interval it was silent in, as zenoh-pico does, and a send stamps no time.
 	  Exported by: pico, c.
 
 config WZ_CAP_PEER_CLOSE_FINAL
@@ -674,7 +681,7 @@ config WZ_CAP_LINK_DTLS
 	select WZ_CAP_LINK_TLS_PSK
 	select WZ_CAP_UDP_LISTEN
 	help
-	  A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open. Linux and QNX only.
+	  A dtls/ endpoint to dial and to listen on: DTLS 1.2 (RFC 6347) over UDP, each batch one record of at most 1024 bytes, unreliable, sealed with the endpoint's pre-shared key (its psk and psk_identity keys, read as a tls/ endpoint's are). A listener answers a first hello with a cookie the peer returns. An endpoint that states no key, half of one, or one beside mutual TLS or a certificate or key refuses the open.
 	  Exported by: pico.
 
 config WZ_CAP_TRANSPORT_TLS
@@ -995,6 +1002,21 @@ config WZ_CAP_KEYEXPR_DECLARE_ON_USE
 	select WZ_CAP_KEY_WIRE_FORMS
 	help
 	  The on-use value of the key-wire-form policy (wz-own): a key expression is declared to a peer only just before the first message that names a key by it, so one no message names is never sent nor retracted there, and a token, a get and an Interest name their keys whole. Off, a session opened with on-use is refused, and a key expression is declared to every peer when it is declared, as zenoh-pico declares it.
+	  Exported by: pico.
+
+config WZ_CAP_KEYEXPR_DECLARE_ON_INTEREST
+	bool "keyexpr-declare-on-interest"
+	default n
+	select WZ_CAP_KEYEXPR_DECLARE_ON_USE
+	help
+	  The south-on-interest value of the key-declaration-demand policy: a link to a node this one stands north of is told a key expression of this node only once its peer asked for key expressions that match it, as zenoh's and zenoh-c's sessions tell it, and is sent the key whole before that. Off, every link is told every key expression, as zenoh-pico tells it.
+	  Exported by: pico.
+
+config WZ_CAP_DECLARATION_SYNC_LOSE_LINK
+	bool "declaration-sync-lose-link"
+	default n
+	help
+	  The lose-link value of the declaration-sync-timeout policy: a link whose peer has not ended its initial declarations and sent none of them for DECLARATION_SYNC_FINAL_TIMEOUT_MS since the link came up or since its last one is taken as lost, a link this node dialled to be dialled again and one it accepted to be closed. Off, the node goes on with the link and counts the sync as given up, as zenoh does.
 	  Exported by: pico.
 
 config WZ_CAP_SHARED_KEY_IDS

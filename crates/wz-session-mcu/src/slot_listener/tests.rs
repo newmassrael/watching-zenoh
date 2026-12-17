@@ -44,6 +44,7 @@ impl Queue {
 
 impl DatagramSocket for Queue {
     type Error = ();
+    type Carried = wz_runtime_coop::erased_socket::Present;
 
     type Net = ();
 

@@ -160,6 +160,7 @@ pub struct PipeStream<F: Fifo> {
 
 impl<F: Fifo> StreamSocket for PipeStream<F> {
     type Error = F::Error;
+    type Carried = crate::erased_socket::Present;
 
     const WRITES_NOW: bool = true;
 
@@ -630,6 +631,30 @@ where
         match self {
             Self::Links(dial) => dial.answer_wait(),
             Self::Unixpipe(dial) => dial.answer_wait(),
+        }
+    }
+
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    fn input_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Links(dial) => dial.input_wait(),
+            Self::Unixpipe(dial) => dial.input_wait(),
+        }
+    }
+
+    #[cfg(all(
+        feature = "dtls",
+        feature = "udp-listen",
+        not(feature = "session-slot")
+    ))]
+    fn step_due_ms(&self) -> Option<u64> {
+        match self {
+            Self::Links(dial) => dial.step_due_ms(),
+            Self::Unixpipe(dial) => dial.step_due_ms(),
         }
     }
 

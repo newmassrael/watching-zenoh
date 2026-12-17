@@ -708,7 +708,8 @@ fn socket_addr<const IPV6: bool>(
     let rest = parts.address;
     // The address is a socket address's text, as zenoh resolves a locator's address
     // (`io/zenoh-link-commons/src/lib.rs` @ `pub async fn get_ip_addrs(`): `a.b.c.d:port`, or an
-    // IPv6 address in brackets, `[x:y::z]:port` with a numeric `%scope` inside them, which is
+    // IPv6 address in brackets, `[x:y::z]:port` with a `%scope` inside them, a number or, where
+    // the build reads the host's interfaces, a name, which is
     // the text zenoh-pico takes the host out of too (`vendor/zenoh-pico/src/link/endpoint.c` @
     // `char *_z_endpoint_parse_host(`). A name the node has no resolver for is refused.
     //
@@ -1259,8 +1260,9 @@ mod tests {
     }
 
     /// An IPv6 address is read in the brackets zenoh writes it in, with a numeric scope inside
-    /// them, on every scheme; the same address without brackets, an empty pair, a named scope and
-    /// a bracketed IPv4 address are not a socket address's text and are refused.
+    /// them, on every scheme; the same address without brackets, an empty pair, a scope that names
+    /// no interface of the host and a bracketed IPv4 address are not a socket address's text and
+    /// are refused.
     #[test]
     fn udp_tcp_or_tls_to_a_bracketed_ipv6_address_is_dialable() {
         use core::net::{Ipv6Addr, SocketAddrV6};
@@ -1292,7 +1294,7 @@ mod tests {
             ("tcp/[]:7447", DialRefused::BadAddress),
             ("tcp/[::1]", DialRefused::BadAddress),
             ("tcp/[::1]:0", DialRefused::BadAddress),
-            ("tcp/[fe80::1%eth0]:7447", DialRefused::BadAddress),
+            ("tcp/[fe80::1%wz-no-such-if0]:7447", DialRefused::BadAddress),
             ("tcp/[127.0.0.1]:7447", DialRefused::BadAddress),
             ("tcp/[::1]:7447?=eth0", MALFORMED_METADATA),
             ("udp/[::1]:7447#iface=eth0", DialRefused::Unsupported),

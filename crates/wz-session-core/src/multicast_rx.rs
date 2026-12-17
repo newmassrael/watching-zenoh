@@ -52,7 +52,7 @@ use crate::multicast_dispatch::{HeardJoin, JoinOutcome, JoinTerms};
 use crate::multicast_dispatch::{MulticastDispatcher, TableGrowth, TableRef};
 #[cfg(feature = "transport-qos")]
 use crate::multicast_join::join_qos;
-use crate::multicast_join::{judge_join, JoinMismatch};
+use crate::multicast_join::{join_batch_shared, judge_join, JoinMismatch};
 use crate::multicast_params::{GroupJoinRule, MulticastParams};
 use crate::multicast_peer_arrived::MulticastPeerArrived;
 use crate::multicast_peer_lost::MulticastPeerId;
@@ -123,21 +123,22 @@ fn multicast_message_len(msg: &[u8]) -> Option<usize> {
 /// past it. A group acts on neither handshake message, as zenoh-pico's multicast receive reads
 /// each and does nothing with it (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
 /// `case _Z_MID_T_INIT:`). Read where it lies by the session's reader of a control message
-/// (`inbound::read_control`), the read its links take each of these messages with, which answers
-/// the extent and the refusals of the owned decode: a build that has that reader compiles no
-/// second read of a transport message for its groups. `0`, an extent that reader cannot know, is
+/// (`inbound::read_control`), the read its links take each of these messages with: a build that
+/// has that reader compiles no second read of a transport message for its groups. A message whose
+/// chain the session refuses has no extent, so the walk ends there, as upstream's read of a batch
+/// ends at a message it cannot decode. `0`, an extent that reader cannot know, is
 /// the owned decode's `0` too.
 #[cfg(feature = "session-unicast")]
 fn control_message_len(msg: &[u8]) -> Option<usize> {
-    // Only the extent is asked; the verdict on the message's chain is not read.
     crate::inbound::read_control(crate::ext_admit::ChainRules::BUILD, msg)
         .ok()
         .map(|(_, used)| used)
 }
 
 /// `control_message_len` of a build without the session's reader of a control message: a Close,
-/// a KeepAlive and an OAM by their views (`inbound::control_extent`), so that no owned decode
-/// copies an OAM's body to learn its length, and any other message by the owned decode.
+/// a KeepAlive and an OAM by their views read as a participant reads them
+/// (`inbound::control_extent`), so that no owned decode copies an OAM's body to learn its length,
+/// and any other message by the owned decode.
 #[cfg(not(feature = "session-unicast"))]
 fn control_message_len(msg: &[u8]) -> Option<usize> {
     match crate::inbound::control_extent(msg) {
@@ -579,28 +580,31 @@ where
                     #[cfg(not(feature = "transport-qos"))]
                     let qos_next_sns = None;
                     let judged = judge_join(&join, params, qos_next_sns.is_some());
-                    let pico = params.join_rule == GroupJoinRule::Pico;
+                    let pico = params.join_rule() == GroupJoinRule::Pico;
                     // The role the judge admitted it by, which its arrival names.
                     let whatami = judged.as_ref().ok().map(|baseline| baseline.whatami);
+                    let batch_shared = join_batch_shared(&join, params);
                     let terms = match judged {
-                        Ok(baseline) => JoinTerms::Agreed {
+                        Ok(baseline) if batch_shared => JoinTerms::Agreed {
                             baseline,
                             qos_next_sns,
                         },
-                        // What becomes of an ALREADY-ADMITTED address is the rule's
-                        // (`GroupJoinRule`). zenoh-pico drops a member whose resolutions or
-                        // batch size changed and ignores a Join of another version
+                        Ok(_) if pico => JoinTerms::Refused { lets_go: true },
+                        Ok(baseline) => JoinTerms::OfMember {
+                            baseline,
+                            qos_next_sns,
+                        },
+                        // Which terms an ALREADY-ADMITTED address can no longer be read by is
+                        // the rule's (`GroupJoinRule`); what then becomes of it is the group's
+                        // `known-peer-mismatch`. zenoh-pico reads a member's resolutions and
+                        // batch size and ignores a Join of another version
                         // (`src/transport/multicast/rx.c` @
                         // `if (msg->_version != Z_PROTO_VERSION) {` returns before the member
-                        // is looked at). zenoh refuses the Join and keeps the member here;
-                        // upstream then ends its whole transport (see `GroupJoinRule`), which
-                        // wz does not.
+                        // is looked at); zenoh reads every term it admitted the member by
+                        // (`io/zenoh-transport/src/multicast/rx.rs` @
+                        // `|| join.resolution != peer.resolution`).
                         Err(mismatch) => JoinTerms::Refused {
-                            lets_go: pico
-                                && matches!(
-                                    mismatch,
-                                    JoinMismatch::Resolution | JoinMismatch::BatchSize
-                                ),
+                            lets_go: !pico || mismatch == JoinMismatch::Resolution,
                         },
                     };
                     let heard = HeardJoin {
@@ -620,9 +624,11 @@ where
                         patch: crate::multicast_join::join_patch(&view),
                         now_ms,
                     };
-                    let met = dispatcher
-                        .exclusive(on_event.hold())
-                        .meet_join(heard, &mut *on_evict);
+                    let met = dispatcher.exclusive(on_event.hold()).meet_join_seated(
+                        heard,
+                        &mut *on_evict,
+                        || on_event.room_for_member(),
+                    );
                     if let Some(lost) = met.left {
                         on_event.event(IterationEvent::MulticastPeerLost(lost));
                     }
@@ -720,18 +726,14 @@ where
 {
     let rules = dispatcher.get(on_event.hold()).chain_rules();
     match crate::inbound::parse_frame_in_place(rules, datagram.bytes) {
-        Some(Ok((head, payload_at)))
-            if head.ext_admission() == crate::ext_admit::ExtAdmission::Admissible =>
-        {
-            member_frame_in_place::<F, R, Grow, MAX_PEERS, LENT, W>(
-                dispatcher,
-                datagram,
-                (head, payload_at),
-                walk,
-                on_event,
-                stats,
-            )
-        }
+        Some(Ok((head, payload_at))) => member_frame_in_place::<F, R, Grow, MAX_PEERS, LENT, W>(
+            dispatcher,
+            datagram,
+            (head, payload_at),
+            walk,
+            on_event,
+            stats,
+        ),
         _ => FrameRead::ended(MulticastRxNext::Done, datagram.bytes),
     }
 }
@@ -1197,25 +1199,23 @@ fn reassembling_tail<
         }
         MulticastRxNext::Fragment => {
             // A walk that lends stages the fragment from where its datagram lies and lends the
-            // records of a completed chain; one whose own chain a participant must refuse is
-            // dropped whole, as zenoh's decode of a fragment refuses it.
+            // records of a completed chain; one whose own chain a participant must refuse reads as
+            // refused and is dropped whole, as zenoh's decode of a fragment refuses it.
             if LENT {
                 let rules = dispatcher.get(on_event.hold()).chain_rules();
                 if let Some(Ok(fragment)) = crate::inbound::parse_fragment_in_place(rules, msg) {
-                    if fragment.0.ext_admission() == crate::ext_admit::ExtAdmission::Admissible {
-                        stage_member_fragment::<_, MAX_PEERS, _, _, _, _>(
-                            dispatcher,
-                            reasm,
-                            GroupDatagram {
-                                bytes: msg,
-                                src,
-                                now_ms,
-                            },
-                            fragment,
-                            on_event,
-                            stats,
-                        );
-                    }
+                    stage_member_fragment::<_, MAX_PEERS, _, _, _, _>(
+                        dispatcher,
+                        reasm,
+                        GroupDatagram {
+                            bytes: msg,
+                            src,
+                            now_ms,
+                        },
+                        fragment,
+                        on_event,
+                        stats,
+                    );
                 }
             }
         }
@@ -1754,7 +1754,6 @@ mod batch_walk_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -2474,8 +2473,9 @@ mod batch_walk_tests {
         ];
 
         for (rule, dropped) in [(GroupJoinRule::Pico, true), (GroupJoinRule::Zenoh, false)] {
-            let mut local = params(&[0x11; 4]);
-            local.join_rule = rule;
+            let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                continue;
+            };
             let mut d = running::<4>();
             let mut r: ReassemblyDispatcher<4, 4096> =
                 ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
@@ -2673,8 +2673,9 @@ mod batch_walk_tests {
     #[test]
     fn a_late_join_hands_a_members_frame_on_again_under_picos_rule_only() {
         for (rule, again) in [(GroupJoinRule::Pico, 1), (GroupJoinRule::Zenoh, 0)] {
-            let mut local = params(&[0x11; 4]);
-            local.join_rule = rule;
+            let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                continue;
+            };
             let mut d = running::<4>();
             let join = peer_join(&[0x22; 4]);
 
@@ -2698,9 +2699,10 @@ mod batch_walk_tests {
     }
 
     /// A member's JOIN that states another role or lease than it was admitted under is refused
-    /// under zenoh's rule: it is counted, and the member stands as it was admitted. Under
-    /// zenoh-pico's rule what it states is taken. Turned red by a Zenoh rule that takes either of
-    /// the two, or that refuses a JOIN and does not count it.
+    /// under zenoh's rule: it is counted, and the member it can no longer be read by is let go
+    /// under the group's `forget-peer`, told as `CapabilitiesChanged`. Under zenoh-pico's rule
+    /// what it states is taken. Turned red by a Zenoh rule that takes either of the two, keeps
+    /// the member, or refuses a JOIN and does not count it.
     #[test]
     fn a_members_join_that_changes_its_terms_is_refused_under_zenohs_rule_only() {
         fn join_as(whatami: WhatAmI, lease_ms: u64) -> Vec<u8> {
@@ -2721,24 +2723,35 @@ mod batch_walk_tests {
         fn stands(mut d: MulticastDispatcher<4>) -> (WhatAmI, bool) {
             let member = d.members().next().expect("the member stands");
             d.sweep(2);
-            let lost = d.walk_to(2_010, |_| {}, |_| {}) != 0;
+            let lost = d.sweep_with(2_010, |_| {}, |_| {}) != 0;
             (member.whatami, lost)
         }
         let as_admitted = (WhatAmI::Peer, false);
         for rule in [GroupJoinRule::Pico, GroupJoinRule::Zenoh] {
             for (what, changed) in &changed {
-                let mut local = params(&[0x11; 4]);
-                local.join_rule = rule;
+                let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                    continue;
+                };
                 let mut d = running::<4>();
                 assert_eq!(heard_of(&mut d, &local, &admitted, 1).arrived, 1);
-                assert_eq!(heard_of(&mut d, &local, changed, 2), Heard::default());
+                let heard = heard_of(&mut d, &local, changed, 2);
                 let refused = rule == GroupJoinRule::Zenoh;
                 assert_eq!(
                     d.incompatible_joins(),
                     u32::from(refused),
                     "{rule:?}, {what}"
                 );
-                assert_eq!(stands(d) == as_admitted, refused, "{rule:?}, {what}");
+                if refused {
+                    assert_eq!(
+                        heard.lost,
+                        [MulticastPeerLostReason::CapabilitiesChanged],
+                        "{what}"
+                    );
+                    assert_eq!(d.active_peers(), 0, "{what}: the member was let go");
+                } else {
+                    assert_eq!(heard, Heard::default(), "{what}");
+                    assert_ne!(stands(d), as_admitted, "{what}: what it stated is taken");
+                }
             }
         }
     }
@@ -2756,8 +2769,10 @@ mod batch_walk_tests {
     fn another_nodes_join_takes_the_place_of_the_member_at_its_address_under_zenohs_rule() {
         use crate::driver_loop::RecordKind;
 
-        let mut local = params(&[0x11; 4]);
-        local.join_rule = GroupJoinRule::Zenoh;
+        // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+        let Some(local) = params(&[0x11; 4]).under_rule(GroupJoinRule::Zenoh) else {
+            return;
+        };
         let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000).scoping_members());
         assert!(d.create().open());
         assert!(!d.notify_link_ready().release());
@@ -2847,8 +2862,10 @@ mod batch_walk_tests {
             )
         };
         for admitted in [false, true] {
-            let mut local = params(&[0x11; 4]);
-            local.join_rule = GroupJoinRule::Zenoh;
+            // zenoh's rule is judged only in a build whose domain of `group-join-rule` holds it.
+            let Some(mut local) = params(&[0x11; 4]).under_rule(GroupJoinRule::Zenoh) else {
+                return;
+            };
             local.is_qos = true;
             let mut d = running::<4>();
             assert_eq!(
@@ -2859,6 +2876,34 @@ mod batch_walk_tests {
             assert_eq!(d.incompatible_joins(), 0, "CONTROL: the same offer");
             heard_of(&mut d, &local, &join_offering(!admitted), 3);
             assert_eq!(d.incompatible_joins(), 1, "admitted with {admitted}");
+        }
+    }
+
+    /// Under zenoh's rule a member's JOIN of another batch size is heard: neither counted nor a
+    /// reason to let the member go, as zenoh reads a batch size at a node's admission alone. Under
+    /// zenoh-pico's rule the member is let go. Turned red by a Zenoh rule that refuses it.
+    #[test]
+    fn a_members_join_of_another_batch_size_is_heard_under_zenohs_rule_only() {
+        let join_of_batch = |batch_size: u16| {
+            let mut p = params(&[0x22; 4]);
+            p.batch_size = batch_size;
+            encode_join(
+                &p,
+                &MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res)),
+            )
+        };
+        for rule in [GroupJoinRule::Zenoh, GroupJoinRule::Pico] {
+            let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                continue;
+            };
+            let ours = local.batch_size;
+            let mut d = running::<4>();
+            assert_eq!(heard_of(&mut d, &local, &join_of_batch(ours), 1).arrived, 1);
+            let heard = heard_of(&mut d, &local, &join_of_batch(ours / 2), 2);
+            let zenoh = rule == GroupJoinRule::Zenoh;
+            assert_eq!(heard.lost.is_empty(), zenoh, "{rule:?}");
+            assert_eq!(d.active_peers(), usize::from(zenoh), "{rule:?}");
+            assert_eq!(d.incompatible_joins(), u32::from(!zenoh), "{rule:?}");
         }
     }
 
@@ -3811,7 +3856,6 @@ mod held_table_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -3950,14 +3994,13 @@ mod held_table_tests {
 /// The walk of a group datagram steps over a Close, a KeepAlive, a transport OAM, an Init and an
 /// Open by the reader `control_message_len` names (the session's reader of a control message, or
 /// in a build without it the view of each of the first three), as far as the owned decode reads
-/// it, and stops where that decode refuses.
+/// it, and stops where that decode refuses or where the session refuses the message's chain.
 #[cfg(test)]
 mod control_extent_tests {
     use super::multicast_message_len;
     #[cfg(not(feature = "session-unicast"))]
     use crate::inbound::control_extent;
     use crate::inbound::parse_inbound_consuming;
-    #[cfg(any(feature = "codec-keep-alive", feature = "alloc"))]
     use crate::wire_const::FLAG_T_Z;
     #[cfg(feature = "codec-keep-alive")]
     use crate::wire_const::T_MID_KEEP_ALIVE;
@@ -3992,8 +4035,29 @@ mod control_extent_tests {
         #[cfg(feature = "codec-keep-alive")]
         {
             steps_as_decoded(&[T_MID_KEEP_ALIVE, NEXT]);
-            steps_as_decoded(&[T_MID_KEEP_ALIVE | FLAG_T_Z, 0x1F, NEXT]);
+            steps_as_decoded(&[T_MID_KEEP_ALIVE | FLAG_T_Z, 0x0F, NEXT]);
         }
+    }
+
+    /// `unit`, which an observer reads to `len`, is refused by the session for its chain: the
+    /// walk ends there.
+    fn ends_where_the_session_refuses(unit: &[u8], len: usize) {
+        let owned = parse_inbound_consuming(unit).ok().map(|(_, used)| used);
+        assert_eq!(owned, Some(len), "{unit:02x?}: an observer reads it whole");
+        #[cfg(not(feature = "session-unicast"))]
+        assert!(matches!(control_extent(unit), Some(Err(_))), "{unit:02x?}");
+        assert_eq!(multicast_message_len(unit), None, "{unit:02x?}");
+    }
+
+    /// A Close and a KeepAlive whose chain carries an unknown mandatory entry, which every set of
+    /// rules a session reads by refuses, end the walk of their unit, as upstream's read of a batch
+    /// ends at a message it cannot decode, though an observer reads them whole. Turned red by a
+    /// step that reads past a chain as an observer does.
+    #[test]
+    fn a_close_and_a_keep_alive_the_session_refuses_end_the_walk() {
+        ends_where_the_session_refuses(&[T_MID_CLOSE | FLAG_T_Z, 0x00, 0x1F, NEXT], 3);
+        #[cfg(feature = "codec-keep-alive")]
+        ends_where_the_session_refuses(&[T_MID_KEEP_ALIVE | FLAG_T_Z, 0x1F, NEXT], 2);
     }
 
     /// A Close whose chain carries a byte-string extension is stepped over where it lies, as far as
@@ -4149,7 +4213,6 @@ mod counted_lent_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -4268,7 +4331,6 @@ mod gated_lent_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -4383,7 +4445,6 @@ mod namespaced_lent_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -4497,7 +4558,6 @@ mod declared_lent_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,

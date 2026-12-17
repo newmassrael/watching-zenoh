@@ -15,8 +15,12 @@
 
 #[cfg(all(
     feature = "alloc",
-    feature = "codec-push",
-    not(feature = "transport-tx-lend")
+    not(feature = "transport-tx-lend"),
+    any(
+        feature = "codec-push",
+        all(feature = "codec-declare", wz_data_send),
+        feature = "codec-response-final"
+    )
 ))]
 use alloc::vec::Vec;
 
@@ -29,7 +33,14 @@ use alloc::vec::Vec;
 use crate::qos::Priority;
 
 /// The bytes `body` encodes to, or `None` when its encoder refuses the message.
-#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[cfg(all(
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        all(feature = "codec-declare", wz_data_send),
+        feature = "codec-response-final"
+    )
+))]
 fn encoded_size(body: &crate::frame_encode::BodyEncoder<'_>) -> Option<usize> {
     #[cfg(feature = "transport-tx-lend")]
     let size = crate::tx_buf::encoded_len(body);
@@ -69,11 +80,7 @@ pub fn multicast_tx_interest<R>(
 /// a message lent for the call: framed as the owned reply is, which carries no `ext_qos` and is
 /// read as a session of `form` reads an unstamped Declare. `None` when its writer refuses it (a
 /// keyexpr past the protocol's bound), with `f` not called.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-push",
-    feature = "liveliness-token"
-))]
+#[cfg(all(feature = "alloc", feature = "liveliness-token"))]
 pub fn multicast_tx_token_reply<R>(
     form: crate::policy::DeclareQosExt,
     token_id: u64,
@@ -95,10 +102,9 @@ pub fn multicast_tx_token_reply<R>(
 /// A declaration that answers a member's interest, as the arguments of the writer that makes it
 /// ([`crate::lent_control`]): what a group's dispatch hands its reply backing
 /// ([`MulticastReply::Declaration`](crate::multicast_reply_sink::MulticastReply::Declaration)).
-/// A backing that keeps its replies encoded where they wait writes it from these
-/// (`multicast_tx_declaration_reply`); one that queues owned items builds the owned `Declare`
-/// ([`Self::owned`]). The two are the same bytes, which the `lent_control` tests hold writer by
-/// writer.
+/// Every backing writes it from these (`multicast_tx_declaration_reply`): one that sends at once
+/// where it is written, one that queues it as the bytes written
+/// (`owned_send::OwnedSend::written`).
 #[cfg(all(
     feature = "alloc",
     any(feature = "liveliness-token", feature = "declare-subscriber")
@@ -148,64 +154,6 @@ pub enum DeclarationReply<'a> {
         /// The keyexpr, literal.
         keyexpr: &'a str,
     },
-}
-
-#[cfg(all(
-    feature = "alloc",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-impl DeclarationReply<'_> {
-    /// The owned `Declare` of the reply as a session of `form` writes it, as a backing that queues
-    /// owned items keeps it: `None` for a keyexpr past the protocol's bound, which the wire cannot
-    /// carry.
-    pub fn owned(
-        self,
-        form: crate::policy::DeclareQosExt,
-    ) -> Option<crate::transport_profile::owned::DeclareOwned> {
-        use crate::declare_build as build;
-        match self {
-            Self::Final { interest_id } => {
-                Some(build::build_declare_final_reply(form, interest_id))
-            }
-            #[cfg(feature = "declare-subscriber")]
-            Self::Subscriber {
-                interest_id,
-                subscriber_id,
-                keyexpr,
-            } => build::build_declare_subscriber_reply_with_id(
-                form,
-                interest_id,
-                subscriber_id,
-                keyexpr,
-            )
-            .ok(),
-            #[cfg(feature = "declare-queryable")]
-            Self::Queryable {
-                interest_id,
-                queryable_id,
-                keyexpr,
-                complete,
-            } => build::build_declare_queryable_reply_with_id(
-                form,
-                interest_id,
-                queryable_id,
-                keyexpr,
-                crate::queryable_info::QueryableInfo::local(complete),
-            )
-            .ok(),
-            #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            Self::UndeclareSubscriber { subscriber_id } => {
-                Some(build::build_undeclare_subscriber(form, subscriber_id))
-            }
-            Self::Keyexpr {
-                interest_id,
-                mapping_id,
-                keyexpr,
-            } => {
-                build::build_declare_kexpr_reply(form, interest_id, mapping_id.get(), keyexpr).ok()
-            }
-        }
-    }
 }
 
 /// A declaration a group sends, as the arguments of the writer that makes it
@@ -267,7 +215,7 @@ pub enum GroupDeclare<'a> {
     },
 }
 
-#[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
+#[cfg(all(feature = "alloc", feature = "codec-declare", wz_data_send))]
 impl<'a> GroupDeclare<'a> {
     /// The declaration as the arguments of the one writer a link writes its declarations with
     /// too ([`crate::lent_control::LentDeclaration`]), so the encoder of each kind is compiled
@@ -412,7 +360,7 @@ impl<'a> GroupDeclare<'a> {
 /// framed and counted as its owned `Declare` is, on the band its own `ext_qos` names. `None`
 /// when its writer refuses it (a keyexpr past the protocol's bound) or this build has no plane of
 /// its kind, with `f` not called.
-#[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
+#[cfg(all(feature = "alloc", feature = "codec-declare", wz_data_send))]
 pub fn multicast_tx_declaration<R>(
     form: crate::policy::DeclareQosExt,
     declaration: GroupDeclare<'_>,
@@ -431,11 +379,10 @@ pub fn multicast_tx_declaration<R>(
 }
 
 /// `f` handed `reply`, written in `form` from its parts by the writer of its kind, as a message
-/// lent for the call: framed and counted as its owned `Declare` ([`DeclarationReply::owned`]) is. `None`
-/// when its writer refuses it (a keyexpr past the protocol's bound), with `f` not called.
+/// lent for the call: framed and counted as a declaration of its own `ext_qos`. `None` when its
+/// writer refuses it (a keyexpr past the protocol's bound), with `f` not called.
 #[cfg(all(
     feature = "alloc",
-    feature = "codec-push",
     any(feature = "liveliness-token", feature = "declare-subscriber")
 ))]
 pub fn multicast_tx_declaration_reply<R>(
@@ -450,11 +397,7 @@ pub fn multicast_tx_declaration_reply<R>(
 /// writer writes it ([`crate::lent_control::ResponseFinalOf`]), as a message lent for the call:
 /// framed and counted as the owned final of the same numbers is, on the band `qos` names
 /// and the reliable channel. `None` when its writer refuses it, with `f` not called.
-#[cfg(all(
-    feature = "alloc",
-    feature = "codec-push",
-    feature = "codec-response-final"
-))]
+#[cfg(all(feature = "alloc", feature = "codec-response-final"))]
 pub fn multicast_tx_response_final<R>(
     request_id: crate::wire_id::RequestId,
     qos: crate::sample::QosLevel,
@@ -474,7 +417,7 @@ pub fn multicast_tx_response_final<R>(
 /// ([`crate::lent_response::ResponseWriter`]), as a message lent for the call: framed and counted
 /// as the owned `Response` the same parts build is, on the band their `qos` names and the reliable
 /// channel. `None` when its writer refuses it, with `f` not called.
-#[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-response"))]
+#[cfg(all(feature = "alloc", feature = "codec-response"))]
 pub fn multicast_tx_reply_parts<R>(
     parts: crate::reply_stage::ReplyParts<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
@@ -650,8 +593,8 @@ pub fn multicast_tx_publication<R>(
     )))
 }
 
-/// How many datagrams a push of `send` can take on a group of `params`, never fewer than it
-/// takes: one for a message that fits one frame, its fragment count for one that does not,
+/// How many datagrams a push of `send` can take on a group of `params` over a link whose
+/// datagram carries `datagram` bytes, never fewer than it takes: one for a message that fits one frame, its fragment count for one that does not,
 /// measured over the body the push encodes and the frame budget it cuts by
 /// (`chain_frames`). Without `transport-fragmentation` no
 /// message is cut, so every message counts one. What a sender that reserves the room of a whole
@@ -661,6 +604,7 @@ pub fn multicast_tx_publication<R>(
 pub fn multicast_tx_frames(
     send: &crate::owned_send::OwnedSend,
     params: &crate::multicast_params::MulticastParams,
+    datagram: u16,
 ) -> usize {
     #[cfg(feature = "transport-fragmentation")]
     {
@@ -678,14 +622,14 @@ pub fn multicast_tx_frames(
             };
             // A body the codec cannot write is refused by the push itself; one frame is asked.
             body_len.map_or(1, |len| {
-                crate::frame_encode::chain_frames(len, params.frame_budget())
+                crate::frame_encode::chain_frames(len, params.frame_budget(datagram))
             })
         })
         .unwrap_or(1)
     }
     #[cfg(not(feature = "transport-fragmentation"))]
     {
-        let _ = (send, params);
+        let _ = (send, params, datagram);
         1
     }
 }
@@ -926,7 +870,6 @@ mod qos_framing_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -953,11 +896,11 @@ mod qos_framing_tests {
         .expect("a declaration");
         assert!(message.conduit.reliable);
         assert_eq!(
-            GroupTxLimits::of_group(&params(true)).conduit_of(message.conduit.priority),
+            GroupTxLimits::of_group(&params(true), 1_450).conduit_of(message.conduit.priority),
             Priority::Control
         );
         assert_eq!(
-            GroupTxLimits::of_group(&params(false)).conduit_of(message.conduit.priority),
+            GroupTxLimits::of_group(&params(false), 1_450).conduit_of(message.conduit.priority),
             Priority::DEFAULT
         );
     }
@@ -973,7 +916,7 @@ mod push_tests {
     use crate::session_init_params::TxQueueConf;
     #[cfg(feature = "transport-fragmentation")]
     use crate::sn::{mask_from_res, MulticastTxConduits};
-    use crate::transport_tx::Conduit;
+    use crate::transport_tx::{Conduit, GroupTxLimits};
     use crate::WhatAmI;
     use alloc::vec::Vec;
 
@@ -993,7 +936,6 @@ mod push_tests {
                 &crate::limits::SessionLimits::BUILD,
             ),
             link_rx: crate::session_init_params::LinkRxConf::default(),
-            join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
@@ -1216,11 +1158,15 @@ mod push_tests {
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_message_is_counted_no_fewer_datagrams_than_it_is_sent_as() {
-        assert_eq!(multicast_tx_frames(&put(true, b"x"), &params(2_048)), 1);
+        assert_eq!(
+            multicast_tx_frames(&put(true, b"x"), &params(2_048), 1_450),
+            1
+        );
 
-        let narrow = params(64);
-        let counted = multicast_tx_frames(&put(true, &[0x5a; 400]), &narrow);
-        let mut tx_sn = MulticastTxConduits::new(mask_from_res(narrow.seq_num_res));
+        // Cut by the link's datagram, which carries less than the group's batch.
+        let group = params(2_048);
+        let counted = multicast_tx_frames(&put(true, &[0x5a; 400]), &group, 64);
+        let mut tx_sn = MulticastTxConduits::new(mask_from_res(group.seq_num_res));
         let sn = tx_sn.mint(Priority::DEFAULT, true);
         let frame = crate::frame_encode::encode_frame_with_push_qos(
             crate::sn::to_wire(sn),
@@ -1232,12 +1178,15 @@ mod push_tests {
             frame,
             sn,
             true,
-            narrow.frame_budget(),
+            group.frame_budget(64),
             &mut tx_sn,
             None,
         )
         .len();
-        assert!(sent >= 2, "400 bytes at a batch of 64 is a chain: {sent}");
+        assert!(
+            sent >= 2,
+            "400 bytes at a datagram of 64 is a chain: {sent}"
+        );
         assert!(counted >= sent, "counted {counted}, sent {sent}");
     }
 
@@ -1246,9 +1195,12 @@ mod push_tests {
     #[cfg(not(feature = "transport-fragmentation"))]
     #[test]
     fn without_fragmentation_every_push_is_counted_one_datagram() {
-        assert_eq!(multicast_tx_frames(&put(true, b"x"), &params(2_048)), 1);
         assert_eq!(
-            multicast_tx_frames(&put(true, &[0x5a; 400]), &params(64)),
+            multicast_tx_frames(&put(true, b"x"), &params(2_048), 1_450),
+            1
+        );
+        assert_eq!(
+            multicast_tx_frames(&put(true, &[0x5a; 400]), &params(64), 1_450),
             1
         );
     }
@@ -1294,13 +1246,13 @@ mod push_tests {
     /// counted inside it; a plain group frames to the whole batch.
     #[test]
     fn a_compressing_group_frames_one_byte_under_its_batch() {
-        assert_eq!(params(2_048).frame_budget(), 2_048);
+        assert_eq!(params(2_048).frame_budget(u16::MAX), 2_048);
         let squeezing = |batch_size| MulticastParams {
             compression: true,
             ..params(batch_size)
         };
-        assert_eq!(squeezing(2_048).frame_budget(), 2_047);
-        assert_eq!(squeezing(0).frame_budget(), 0);
+        assert_eq!(squeezing(2_048).frame_budget(u16::MAX), 2_047);
+        assert_eq!(squeezing(0).frame_budget(u16::MAX), 0);
         #[cfg(feature = "transport-compression")]
         assert_eq!(
             MulticastParams::BATCH_HEADER_BYTES,
@@ -1308,24 +1260,26 @@ mod push_tests {
         );
     }
 
-    /// A link that carries less than the group's batch has the group framed to it, and one that
-    /// carries the whole batch, or names no budget, leaves the parameters as they are. Turned red
-    /// by a budget taken when it is the larger.
+    /// A group is framed to the datagram of a link that carries less than its batch, the
+    /// `BatchHeader` of a compressing one inside it, and to its own batch over a link that carries
+    /// as much or more. Turned red by a datagram taken when it is the larger, or a batch taken
+    /// when it is.
     #[test]
-    fn a_group_is_framed_to_the_budget_of_a_link_that_carries_less() {
+    fn a_group_is_framed_to_the_datagram_of_a_link_that_carries_less() {
         let group = params(2_048);
-        assert_eq!(
-            group.framed_to(Some(1_498)).map(|framed| framed.batch_size),
-            Some(1_498)
-        );
-        assert_eq!(
-            group.framed_to(Some(1_498)).map(|framed| framed.lease_ms),
-            Some(group.lease_ms),
-            "the rest of the group's parameters stay"
-        );
-        assert_eq!(group.framed_to(Some(2_048)), None);
-        assert_eq!(group.framed_to(Some(9_000)), None);
-        assert_eq!(group.framed_to(None), None);
+        for (datagram, batch) in [(1_450, 1_450), (2_048, 2_048), (9_000, 2_048)] {
+            assert_eq!(group.batch_on(datagram), batch, "{datagram}");
+            assert_eq!(
+                GroupTxLimits::of_group(&group, datagram).frame_budget,
+                usize::from(batch),
+                "{datagram}"
+            );
+        }
+        let squeezing = MulticastParams {
+            compression: true,
+            ..params(2_048)
+        };
+        assert_eq!(squeezing.frame_budget(1_450), 1_449);
     }
 }
 
@@ -1341,6 +1295,58 @@ mod group_declarations_written_from_parts {
     use super::*;
     use crate::declare_form::{GroupDeclaration, GroupKey};
     use alloc::vec::Vec;
+
+    /// The owned `Declare` the owned builders build for `reply` in `form`, the oracle its writer
+    /// is held to: `None` for a keyexpr past the protocol's bound.
+    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
+    fn owned_answer(
+        reply: DeclarationReply<'_>,
+        form: crate::policy::DeclareQosExt,
+    ) -> Option<crate::transport_profile::owned::DeclareOwned> {
+        use crate::declare_build as build;
+        match reply {
+            DeclarationReply::Final { interest_id } => {
+                Some(build::build_declare_final_reply(form, interest_id))
+            }
+            #[cfg(feature = "declare-subscriber")]
+            DeclarationReply::Subscriber {
+                interest_id,
+                subscriber_id,
+                keyexpr,
+            } => build::build_declare_subscriber_reply_with_id(
+                form,
+                interest_id,
+                subscriber_id,
+                keyexpr,
+            )
+            .ok(),
+            #[cfg(feature = "declare-queryable")]
+            DeclarationReply::Queryable {
+                interest_id,
+                queryable_id,
+                keyexpr,
+                complete,
+            } => build::build_declare_queryable_reply_with_id(
+                form,
+                interest_id,
+                queryable_id,
+                keyexpr,
+                crate::queryable_info::QueryableInfo::local(complete),
+            )
+            .ok(),
+            #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+            DeclarationReply::UndeclareSubscriber { subscriber_id } => {
+                Some(build::build_undeclare_subscriber(form, subscriber_id))
+            }
+            DeclarationReply::Keyexpr {
+                interest_id,
+                mapping_id,
+                keyexpr,
+            } => {
+                build::build_declare_kexpr_reply(form, interest_id, mapping_id.get(), keyexpr).ok()
+            }
+        }
+    }
 
     /// The bytes `body` writes.
     fn written(body: &crate::frame_encode::BodyEncoder<'_>) -> Vec<u8> {
@@ -1721,9 +1727,8 @@ mod group_declarations_written_from_parts {
         let long = "k".repeat(300);
         let mut compared = 0usize;
         for reply in answers(&long) {
-            let owned = reply
-                .owned(crate::policy::DeclareQosExt::Stamped)
-                .expect("an owned reply");
+            let owned =
+                owned_answer(reply, crate::policy::DeclareQosExt::Stamped).expect("an owned reply");
             let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
             let (bytes, framing) =
                 multicast_tx_declaration_reply(crate::policy::DeclareQosExt::Stamped, reply, |m| {
@@ -1775,9 +1780,7 @@ mod group_declarations_written_from_parts {
             keyexpr: &past,
         };
         assert!(
-            refused
-                .owned(crate::policy::DeclareQosExt::Stamped)
-                .is_none(),
+            owned_answer(refused, crate::policy::DeclareQosExt::Stamped).is_none(),
             "the owned form refuses it too"
         );
         let mut called = false;
@@ -2106,7 +2109,8 @@ mod lent_get_tallies {
             crate::declare_ext_qos::QOS_DECLARE,
         ];
         let tally_of = |parts: GetParts<'_>| {
-            let writer = crate::lent_request::RequestWriter::new(parts);
+            let writer =
+                crate::lent_request::RequestWriter::new(parts, crate::policy::QueryForm::DEFAULT);
             multicast_tx_request(&writer, parts.query.qos, |m| *m.count.class())
                 .expect("written from its parts")
         };
@@ -2128,7 +2132,11 @@ mod lent_get_tallies {
                         let owned = crate::owned_send::with_send(
                             &crate::owned_send::OwnedSend::reliable(
                                 crate::network_message::NetworkMessage::Request(
-                                    alloc::boxed::Box::new(parts.owned_request().expect("built")),
+                                    alloc::boxed::Box::new(
+                                        parts
+                                            .owned_request(crate::policy::QueryForm::DEFAULT)
+                                            .expect("built"),
+                                    ),
                                 ),
                             ),
                             crate::policy::DeclareQosExt::Stamped,

@@ -37,6 +37,7 @@ struct Pipe(Rc<Wire>);
 
 impl StreamSocket for Pipe {
     type Error = core::convert::Infallible;
+    type Carried = crate::erased_socket::Present;
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
@@ -365,7 +366,7 @@ fn the_link_ends_on_a_close_a_text_message_or_a_frame_masked_the_wrong_way() {
 #[test]
 fn a_closing_link_writes_a_close_frame() {
     let (link, wire) = open(WsFraming::server());
-    link.close_blocking(0);
+    link.close(wz_session_core::link::CloseWait::Room);
     assert_eq!(wire.written(), [0x88, 0x02, 0x03, 0xE8]);
 }
 
