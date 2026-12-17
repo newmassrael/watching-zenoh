@@ -1844,6 +1844,75 @@ no such count, and a group's member, answer ZEXT_LINK_LOST_MESSAGES_UNREAD. A pr
 it is written up to dispatch_lost.
 '''
 
+[[revision]]
+revision = 109
+major = 1
+records = ["entity-link-sets", "link-slot-rows", "named-link-sets"]
+summary = '''
+The set of links an entity declared with no set takes is the entity's, not its key's.
+`zext_config_set_link_sets` lends a config its sets of links, numbered from 1 in the order they are
+lent (at most 255), and each entity row of the closed key set names its set by that number in
+`zext_key_set_entity_t::link_set`, the byte that was reserved; 0 names none, and the entity is
+declared on every link, as zenoh-pico declares it. An entity declared by a call that states no
+set takes the set its own row names, the row of its kind on exactly its key, so a publisher on a
+pattern and a publisher on a key the pattern includes keep sets of their own. A configuration
+document states the same sets as `zext/link-sets`, a list of `{ links }`. `z_open` refuses with
+`_Z_ERR_CONFIG_INVALID_VALUE` a config that states sets or an entity naming one whose session
+resolves `entity-link-restriction` off, an entity naming a set past its sets, and sets with no
+closed key set; `zext_config_set_key_set` of a build without `entity-link-table` refuses a row
+that names a set with `ZEXT_ERR_UNSUPPORTED`. `zext_config_set_entity_links`,
+`zext_entity_links_row_t`, `zext_pfn_config_set_entity_links_t` and the document member
+`zext/entity-links` are gone.
+A break, approved by the owner's delegate, 2026-12-15: A table chosen by the first row whose key expression includes an entity's key cannot give two
+entities whose keys overlap sets of their own: a publisher on a pattern takes a row's set, and a
+publisher on a key the pattern includes takes the same row's set too. The set is a property of the
+entity, and the closed key set already holds one row for each entity a program declares, so the
+row names its set by number and the declaration reads that number with no search by key. A build
+composed from a fixed program names the same numbers in the same rows. Two ways of choosing would
+answer differently for one entity, so the table by key goes.
+
+A session numbers its links by the row each came from, in ranges the build's limits size: the link
+to the endpoint in row `r` of the connect list is slot `r`, the port in row `n` of the listen list
+slot `MAX_STATIC_CONNECT + n`, and the group in row `k` of the session's groups slot
+`MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + k`; a build whose three limits sum past the 64 slots
+does not compile. A link that walked the connect list is the slot of the row it reached, named as
+it comes up, so two links to two endpoints of one list are two slots. `zext/links.h` states the
+slots as `ZEXT_LINK_SLOT_DIAL(r)`, `ZEXT_LINK_SLOT_LISTENER(n)` and `ZEXT_LINK_SLOT_GROUP(k)` over
+the `ZEXT_LIMIT_*` a rendered zenoh-pico `config.h` defines. A slot past the three ranges names no
+link of the session's and is free for a table of peers; a session that dials no row numbers no
+connect row.
+A break, approved by the owner's delegate, 2026-12-16: One slot for every dialled link could not tell two endpoints of one connect list apart, so an
+entity could not pick one of them, and fixed ranges (a port slot `n + 1`, a group slot `32 + k`)
+left most slots to rows no build holds. Ranges sized by the limits the build already has give each
+row its own slot and keep the kind of a link readable off its number; a program that names slots
+through the macros keeps its meaning when a limit moves, and a composer reads the same constants.
+
+In a build with `named-link-sets`, a set of a configuration document's `zext/link-sets` may name
+group rows by their ids, `{ groups: [ "<id>", ... ] }`, beside the slots of `links` or in their
+place, and bear a name of its own, `{ name: "<name>" }`, which no other set of the list bears; both
+follow the rule of a link's name. `z_open` turns each id into the slot of the group its row joins,
+in the order the session joins its groups (the group the listen key names, the rows of
+`zext/groups`, then the rows `zext_config_group` adds), and refuses with
+`_Z_ERR_CONFIG_INVALID_VALUE` a set that names an id no row has. A session reads its sets by
+number as before. A build without the capability refuses `name` and `groups` as members a set
+does not have.
+'''
+
+[[revision]]
+revision = 110
+major = 1
+records = ["link-dtls", "link-tls-psk"]
+summary = '''
+A capability a build may carry: link-dtls, a dtls/ endpoint to dial and listen on, the session's
+batches as the datagrams of a DTLS 1.2 session over UDP sealed with the pre-shared key its locator
+states as psk and psk_identity. Off, as in every preset, a dtls/ endpoint is a scheme the build has
+no link for.
+
+A capability a build may carry: link-tls-psk, a tls/ endpoint whose link is made of a pre-shared
+key (RFC 4279) its locator states as psk and psk_identity, in place of certificates. Off, as in
+every preset, the two keys are keys the link does not know.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3432,3 +3501,18 @@ since = 106
 id = 170
 name = "link-takeover"
 since = 107
+
+[[capability]]
+id = 171
+name = "named-link-sets"
+since = 109
+
+[[capability]]
+id = 172
+name = "link-dtls"
+since = 110
+
+[[capability]]
+id = 173
+name = "link-tls-psk"
+since = 110

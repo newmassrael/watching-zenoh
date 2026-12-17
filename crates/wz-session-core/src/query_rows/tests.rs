@@ -111,37 +111,27 @@ fn keeping(rows: usize, kept: usize) -> FinalHolds<Lent, Kept<OnUse>> {
     )
 }
 
-/// A query a program keeps past its callback holds its Final until its last keep is let go of,
-/// and what its replies are built from is kept until then: a later keep answers the first keep's
-/// answer, not its own, and a keep given back after the last takes no hold of another's. The
-/// CONTROL is the release before the last, which lets go of a keep and nothing else. Turned red by
-/// a release that sends the Final before the last keep, a later keep that keeps its own answer,
-/// or a keep given back twice that lets go of the callback's hold.
+/// A query a program keeps holds its Final until its last keep is let go of, and a keep given back
+/// after the last takes no hold of another's. A keep is taken only while a call or the dispatch
+/// holds the query: none before its row, and none once keeps alone hold it, as its callbacks have
+/// returned. The CONTROL is the release before the last, which lets go of a keep and nothing else.
+/// Turned red by a release that sends the Final before the last keep, a keep taken once only keeps
+/// hold the query, or a keep given back twice that lets go of the callback's hold.
 #[test]
-fn a_kept_query_holds_its_final_and_its_answer_until_its_last_keep() {
+fn a_kept_query_holds_its_final_until_its_last_keep() {
     let mut holds = keeping(1, 1);
-    let first = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
-    let other = (ReplyKeyExpr::MatchingQuery, QosLevel::DEFAULT);
-    assert_eq!(holds.keep(1, 7, first), None, "no row holds the query");
+    assert_eq!(holds.keep(1, 7), Some(false), "no row holds the query");
     assert!(holds.arrive(1, 7, 0));
     assert!(holds.admit(1, 7), "the callback's hold");
-    assert_eq!(holds.kept_answer(1, 7), None, "not kept yet");
+    assert!(!holds.is_kept(1, 7), "not kept yet");
     assert_eq!(
         holds.release_kept(1, 7),
         None,
         "a query not kept lets go of nothing"
     );
-    assert_eq!(holds.keep(1, 7, first), Some(first), "the first keep");
-    assert_eq!(
-        holds.keep(1, 7, other),
-        Some(first),
-        "a keep of a kept query"
-    );
-    assert_eq!(
-        holds.kept_answer(1, 7),
-        Some(first),
-        "a reply reads the first keep's answer"
-    );
+    assert_eq!(holds.keep(1, 7), Some(true), "the first keep");
+    assert_eq!(holds.keep(1, 7), Some(true), "a keep of a kept query");
+    assert!(holds.is_kept(1, 7));
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert!(
         holds.end_arrival(1, 7).is_none(),
@@ -153,11 +143,7 @@ fn a_kept_query_holds_its_final_and_its_answer_until_its_last_keep() {
         None,
         "CONTROL: the call holds it still"
     );
-    assert_eq!(
-        holds.kept_answer(1, 7),
-        None,
-        "the answer went with the last keep"
-    );
+    assert!(!holds.is_kept(1, 7), "the last keep went");
     assert_eq!(holds.release_kept(1, 7), None, "a keep given back twice");
     assert_eq!(
         holds.release(1, 7),
@@ -167,14 +153,140 @@ fn a_kept_query_holds_its_final_and_its_answer_until_its_last_keep() {
     assert!(holds.is_empty(), "the row went with the last hold");
 }
 
-/// A row the column of kept answers has no cell for is refused at its arrival, as one the table
-/// has no room for, so no keep of a query lacks room for its answer; a keep past the count takes
-/// nothing, and a table that keeps no answer refuses every keep. The CONTROL is the first row,
-/// whose cell the column holds. Turned red by a `put_row` that keeps a row with no cell, or a keep
-/// that takes a hold past the count.
+/// A keep is taken while the dispatch or a call holds its query, and not once keeps alone hold it:
+/// the dispatch's hold admits one with no call held, a call's admits one after the dispatch let
+/// go, and with the call's hold given back the query kept already takes no keep more. The CONTROL
+/// is the keep while the call holds it. Turned red by a keep that reads only the calls' holds, or
+/// one that counts a program's keeps as a call's.
 #[test]
-fn a_row_with_no_cell_for_its_answer_is_refused_and_a_keep_past_the_count_takes_nothing() {
-    let answer = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
+fn a_keep_is_taken_while_its_callbacks_may_run_and_not_after() {
+    let mut holds = keeping(1, 1);
+    assert!(holds.arrive(1, 7, 0));
+    assert_eq!(holds.keep(1, 7), Some(true), "the dispatch holds it");
+    assert!(holds.admit(1, 7), "a call's hold");
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert_eq!(
+        holds.end_arrival(1, 7),
+        None,
+        "the keep and the call hold it"
+    );
+    assert_eq!(holds.keep(1, 7), Some(true), "CONTROL: a call holds it");
+    assert_eq!(
+        holds.release(1, 7),
+        None,
+        "the call returned; two keeps hold it"
+    );
+    assert_eq!(
+        holds.keep(1, 7),
+        Some(false),
+        "keeps alone hold it: its callbacks returned"
+    );
+    assert_eq!(holds.release_kept(1, 7), None);
+    assert_eq!(holds.release_kept(1, 7), Some(QosLevel::DEFAULT));
+    assert!(holds.is_empty());
+}
+
+/// What a reply is built from is kept in the query's row as its queryables are about to be asked,
+/// and read the same by every thread: the replies its parameters accept, its QoS and its place,
+/// with whether a call or its dispatch holds it. The mark of a raised hold on the link's replies is
+/// set by a reply of a call and read once by the call's end. The CONTROL is the row before its
+/// answer is written, which reads the defaults. Turned red by a record that is not the row's, a
+/// mark read twice, or a turn that reads a keep as a call.
+#[test]
+fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
+    let mut holds = keeping(2, 2);
+    let qos = QosLevel { raw: 0x2d };
+    assert_eq!(holds.answer_of(1, 7), None, "no row holds the query");
+    assert!(holds.arrive(1, 7, 3));
+    assert_eq!(
+        holds.answer_of(1, 7),
+        Some(RowAnswer {
+            accept: ReplyKeyExpr::MatchingQuery,
+            qos: QosLevel::DEFAULT,
+            at: 3,
+            in_call: true,
+            raised: false,
+        }),
+        "CONTROL: what a row holds before its answer is written"
+    );
+    assert_eq!(holds.answering(1, 7, ReplyKeyExpr::Any, qos), Some(3));
+    assert_eq!(
+        holds.answering(2, 7, ReplyKeyExpr::Any, qos),
+        None,
+        "another link's"
+    );
+    holds.calling(1, 7);
+    assert!(holds.raise(1, 7), "a call of the query runs");
+    let answer = holds.answer_of(1, 7).expect("the row");
+    assert_eq!(
+        (answer.accept, answer.qos, answer.in_call, answer.raised),
+        (ReplyKeyExpr::Any, qos, true, true)
+    );
+    assert!(holds.take_raised(1, 7), "the call's end reads the mark");
+    assert!(!holds.take_raised(1, 7), "once");
+    assert_eq!(
+        holds.answer_of(2, 7),
+        None,
+        "a row of another generation names nothing"
+    );
+    assert_eq!(holds.answer_of(1, 8), None, "nor one of another request id");
+    assert_eq!(holds.keep(1, 7), Some(true));
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert_eq!(holds.end_arrival(1, 7), None, "the keep holds it");
+    let kept = holds.answer_of(1, 7).expect("the kept row");
+    assert!(!kept.in_call, "a keep alone is no call");
+    assert_eq!(
+        (kept.accept, kept.qos),
+        (ReplyKeyExpr::Any, qos),
+        "kept with its row"
+    );
+}
+
+/// A hold a reply raised on its link's replies is marked in its query's row only while a call of
+/// the query runs, so the end of that call lets it go; one raised while none runs (after the
+/// call whose row the reply came by returned, between the calls of the query, or after the last)
+/// marks nothing and is let go of by its own reply. The CONTROL is a raise while a call runs,
+/// marked for that call's end. Turned red by a raise that marks the row while no call runs, which
+/// no call's end lets go of, or which the next call's end lets go of instead.
+#[test]
+fn a_raised_hold_is_marked_only_while_a_call_of_its_query_runs() {
+    let mut holds = keeping(2, 2);
+    assert!(holds.arrive(1, 7, 3));
+    assert!(!holds.raise(1, 7), "no call of the query runs yet");
+    assert!(
+        !holds.answer_of(1, 7).expect("the row").raised,
+        "no call of the query runs: the raise marks nothing"
+    );
+    assert!(
+        !holds.take_raised(1, 7),
+        "and leaves nothing for the end of a later call"
+    );
+    holds.calling(1, 7);
+    assert!(holds.raise(1, 7), "CONTROL: a call runs, whose end lets go");
+    assert!(holds.answer_of(1, 7).expect("the row").raised);
+    assert!(holds.take_raised(1, 7), "the call's end takes its mark");
+    assert!(
+        !holds.raise(1, 7),
+        "the call returned: a reply by its row lets go of its own hold"
+    );
+    holds.calling(1, 7);
+    assert!(
+        !holds.take_raised(1, 7),
+        "the next call's end finds no hold of the earlier reply"
+    );
+    holds.calling(2, 7);
+    assert!(
+        !holds.raise(2, 7),
+        "a row of another generation names nothing"
+    );
+}
+
+/// A row the column of keeps has no cell for is refused at its arrival, as one the table has no
+/// room for; a keep past the count takes nothing, and a table that keeps no query refuses every
+/// keep. The CONTROL is the first row, whose cell the column holds. Turned red by a `put_row` that
+/// keeps a row with no cell, or a keep that takes a hold past the count.
+#[test]
+fn a_row_with_no_cell_for_its_keeps_is_refused_and_a_keep_past_the_count_takes_nothing() {
     let mut holds = keeping(2, 1);
     assert!(
         holds.arrive(1, 7, 0),
@@ -188,41 +300,31 @@ fn a_row_with_no_cell_for_its_answer_is_refused_and_a_keep_past_the_count_takes_
     );
     assert_eq!(holds.refused(), 1, "and was counted");
     assert!(holds.admit(1, 7));
-    assert_eq!(holds.keep(1, 7, answer), Some(answer));
+    assert_eq!(holds.keep(1, 7), Some(true));
     if let Some(hold) = holds.row(1, 7) {
         hold.holds = u16::MAX;
     }
-    assert_eq!(holds.keep(1, 7, answer), None, "no count past the bound");
+    assert_eq!(holds.keep(1, 7), None, "no count past the bound");
     let mut none = holds_of_none();
     assert!(none.arrive(1, 7, 0) && none.admit(1, 7));
-    assert_eq!(
-        none.keep(1, 7, answer),
-        None,
-        "a table that keeps no answer"
-    );
+    assert_eq!(none.keep(1, 7), None, "a table that keeps no query");
 }
 
-/// A kept answer stays with its query's row as the rows before it go, by its arrival's end or by
-/// its Final leaving its link, and a row put after them starts with no answer kept: the column has
-/// a cell at each row's place, as many as the rows. The CONTROL is the query no program keeps,
-/// which reads no answer. Turned red by a row taken without its cell, a cell taken at another
-/// place than its row's, or a row put without a cell.
+/// A row's keeps stay with its row as the rows before it go, by its arrival's end or by its Final
+/// leaving its link, and a row put after them starts kept by nothing: the column has a cell at
+/// each row's place, as many as the rows. The CONTROL is the query no program keeps. Turned red by
+/// a row taken without its cell, a cell taken at another place than its row's, or a row put
+/// without a cell.
 #[test]
-fn a_kept_answer_stays_with_its_row_as_the_rows_before_it_go() {
-    let first = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
-    let second = (ReplyKeyExpr::MatchingQuery, QosLevel::DEFAULT);
+fn a_rows_keeps_stay_with_it_as_the_rows_before_it_go() {
     let mut holds = keeping(4, 4);
     for (rid, at) in [(7, 1), (8, 2), (9, 3)] {
         assert!(holds.arrive(1, rid, at));
         assert!(holds.admit(1, rid), "the callback's hold");
     }
-    assert_eq!(holds.keep(1, 8, first), Some(first));
-    assert_eq!(holds.keep(1, 9, second), Some(second));
-    assert_eq!(
-        holds.kept_answer(1, 7),
-        None,
-        "CONTROL: a query no program keeps"
-    );
+    assert_eq!(holds.keep(1, 8), Some(true));
+    assert_eq!(holds.keep(1, 9), Some(true));
+    assert!(!holds.is_kept(1, 7), "CONTROL: a query no program keeps");
     let aligned = |holds: &FinalHolds<Lent, Kept<OnUse>>| holds.kept.rows.len() == holds.len();
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert_eq!(holds.end_arrival(1, 7), None, "the call holds the Final");
@@ -232,19 +334,13 @@ fn a_kept_answer_stays_with_its_row_as_the_rows_before_it_go() {
         "the first row goes"
     );
     assert!(aligned(&holds), "its cell went with it");
-    assert_eq!(
-        holds.kept_answer(1, 8),
-        Some(first),
-        "the answers moved down with their rows"
+    assert!(
+        holds.is_kept(1, 8) && holds.is_kept(1, 9),
+        "the keeps moved down with their rows"
     );
-    assert_eq!(holds.kept_answer(1, 9), Some(second));
     assert!(holds.arrive(1, 10, 4));
     assert!(aligned(&holds), "a row put with its cell");
-    assert_eq!(
-        holds.kept_answer(1, 10),
-        None,
-        "a new row's cell keeps no answer"
-    );
+    assert!(!holds.is_kept(1, 10), "a new row's cell keeps nothing");
     assert_eq!(
         holds.release_kept(1, 8),
         None,
@@ -262,30 +358,27 @@ fn a_kept_answer_stays_with_its_row_as_the_rows_before_it_go() {
         "the link took it and the row goes"
     );
     assert!(aligned(&holds), "its cell went with it");
-    assert_eq!(
-        holds.kept_answer(1, 9),
-        Some(second),
-        "the last answer moved down with its row"
-    );
-    assert_eq!(holds.kept_answer(1, 10), None);
+    assert!(holds.is_kept(1, 9), "the last keep moved down with its row");
+    assert!(!holds.is_kept(1, 10));
 }
 
-/// A cell of the column of kept answers is four bytes: the column is the one reservation for kept
-/// queries, a cell for each row. Turned red by a cell that names its query again (its link's
-/// generation or its request id) rather than being found at its row's place.
+/// A cell of the column of keeps is two bytes: the column is the one reservation for kept queries,
+/// a cell for each row, and what a reply is built from lies in the row. Turned red by a cell that
+/// keeps a reply's answer again, or names its query (its link's generation or its request id)
+/// rather than being found at its row's place.
 #[test]
-fn a_cell_of_the_kept_answers_is_four_bytes() {
-    assert_eq!(core::mem::size_of::<KeptRow>(), 4);
+fn a_cell_of_the_keeps_is_two_bytes() {
+    assert_eq!(core::mem::size_of::<KeptRow>(), 2);
 }
 
-/// [`holds`] of one row, its engine keeping no answer.
+/// [`holds`] of one row, its engine keeping no query.
 fn holds_of_none() -> FinalHolds<Lent> {
     holds(1)
 }
 
 /// A row of the queries a session answers is sixteen bytes, whatever the target's word: a
 /// table of `MAX_PENDING_FINALS` of them is the session's one reservation for its queries.
-/// Turned red by a column that widens the row (a word-wide count or place, or the kept answer).
+/// Turned red by a column that widens the row (a word-wide count or place, or a mark of its own).
 #[test]
 fn a_row_of_the_queries_answered_is_sixteen_bytes() {
     assert_eq!(core::mem::size_of::<FinalHold>(), 16);
@@ -649,7 +742,6 @@ fn a_final_owed_in_picos_dialect_carries_no_qos_of_its_query() {
 /// after the row went, or leaves the table keeping Finals.
 #[test]
 fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
-    let answer = (ReplyKeyExpr::Any, QosLevel::DEFAULT);
     let mut holds = keeping(2, 2);
     assert!(holds.arrive(1, 7, 3));
     assert!(holds.admit(1, 7), "the callback's hold");
@@ -663,7 +755,7 @@ fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
         (None, None),
         "a query no row holds has no place"
     );
-    assert_eq!(holds.keep(1, 7, answer), Some(answer));
+    assert_eq!(holds.keep(1, 7), Some(true));
     holds.owe(1, 7, QosLevel::DEFAULT);
     assert_eq!(
         holds.end_arrival(1, 7),
@@ -680,11 +772,7 @@ fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
         (Some(3), None),
         "a turn that holds nothing lets go of nothing"
     );
-    assert_eq!(
-        holds.kept_answer(1, 7),
-        None,
-        "the answer went with the keep"
-    );
+    assert!(!holds.is_kept(1, 7), "the keep went");
     assert_eq!(
         holds.end_turn(1, 7, Some(false), true),
         (Some(3), Some(QosLevel::DEFAULT)),

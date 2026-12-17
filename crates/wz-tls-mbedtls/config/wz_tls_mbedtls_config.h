@@ -20,7 +20,43 @@
 #define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
 
 /* The one suite the channel offers and takes. */
+#if !defined(WZ_TLS_PSK)
 #define MBEDTLS_SSL_CIPHERSUITES MBEDTLS_TLS1_3_AES_128_GCM_SHA256
+#endif
+
+/* Pre-shared keys (`psk` feature of the crate, which defines WZ_TLS_PSK): RFC 4279's key exchange
+ * is TLS 1.2's, so that version is built beside 1.3, with the one suite a session of a pre-shared
+ * key offers and takes (TLS_PSK_WITH_AES_128_GCM_SHA256, RFC 5487). Each session states its own
+ * version and suite (`csrc/wz_tls.c`): a certificate session stays TLS 1.3 alone, and a
+ * pre-shared key session TLS 1.2 alone. */
+#if defined(WZ_TLS_PSK)
+#define MBEDTLS_SSL_PROTO_TLS1_2
+#define MBEDTLS_KEY_EXCHANGE_PSK_ENABLED
+/* The master secret bound to the whole handshake (RFC 7627), as the library's default does. */
+#define MBEDTLS_SSL_EXTENDED_MASTER_SECRET
+/* No session offers this key exchange's suites (the list below has none), but a TLS 1.2 client
+ * hello of a build that verifies certificates always carries signature_algorithms
+ * (`library/ssl_client.c` @ `write_sig_alg_ext = write_sig_alg_ext || propose_tls12;`), and
+ * the library counts a TLS 1.2 scheme in it only where a TLS 1.2 key exchange of certificates is
+ * built (`library/ssl_misc.h` @ `static inline int mbedtls_ssl_tls12_sig_alg_is_supported(`):
+ * without one the hello holds none and the dial fails with MBEDTLS_ERR_SSL_INTERNAL_ERROR. The
+ * ECDSA one is the build's own signature (the TLS 1.3 sessions' P-256), so it brings no algorithm
+ * of its own. */
+#define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
+#define MBEDTLS_SSL_CIPHERSUITES MBEDTLS_TLS1_3_AES_128_GCM_SHA256, \
+	MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256
+#endif
+
+/* Datagram sessions (`dtls` feature of the crate, which defines WZ_TLS_DTLS beside WZ_TLS_PSK):
+ * DTLS 1.2 (RFC 6347), the datagram form of the TLS 1.2 above, with the cookie exchange a server
+ * holds every client hello to (section 4.2.1, `MBEDTLS_SSL_DTLS_HELLO_VERIFY` and the cookies of
+ * `MBEDTLS_SSL_COOKIE_C`) and the window that discards a record received twice (section 4.1.2.6). */
+#if defined(WZ_TLS_DTLS)
+#define MBEDTLS_SSL_PROTO_DTLS
+#define MBEDTLS_SSL_DTLS_HELLO_VERIFY
+#define MBEDTLS_SSL_COOKIE_C
+#define MBEDTLS_SSL_DTLS_ANTI_REPLAY
+#endif
 
 /* The host name a dial names goes into its hello (RFC 6066 section 3), as zenoh-pico's dial sends it
  * over the stock configuration, which defines this: without it the name is still checked against

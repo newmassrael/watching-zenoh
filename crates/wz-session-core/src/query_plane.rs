@@ -65,7 +65,7 @@ use crate::session_tables::Presence;
 use crate::wire_id::RequestId;
 
 pub use crate::query_rows::{
-    FinalHold, FinalHolds, HeldFinals, Kept, KeptAnswer, KeptAnswers, KeptRow, KeptRows, NoKeeps,
+    FinalHold, FinalHolds, HeldFinals, Kept, KeptAnswers, KeptRow, KeptRows, NoKeeps, RowAnswer,
     UnsentFinal, OWN_PLACE,
 };
 

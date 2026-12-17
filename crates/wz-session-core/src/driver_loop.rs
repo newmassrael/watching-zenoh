@@ -217,28 +217,32 @@ pub enum DriverLoopOutcome {
     /// level.
     #[cfg(feature = "codec-init-body")]
     InitRegionRejected,
-    /// A handshake message (an Init or an Open) arrived in a handshake step that awaits another
-    /// one, or the OpenSyn an acceptor awaits arrived with a cookie it refuses, and the session's
+    /// A message the link's step does not take arrived before the session is open
+    /// ([`crate::link_step`]: a handshake message of another step, data, a KeepAlive), or the OpenSyn an acceptor awaits arrived with a cookie it refuses, and the session's
     /// `handshake-stray-message` is `fail`: the attempt ends with `framing.error` and so a
     /// Close(INVALID), as upstream's establishment ends on any message but the one it reads next
     /// and its acceptor on an unknown cookie.
-    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     HandshakeStrayRejected,
     /// The same message under `handshake-stray-message = ignore` (or `ignore-and-replay`, for a
-    /// message that repeats no answered step): dropped before it is admitted or merged, and the
-    /// step goes on waiting for its own message under the deadline it had.
-    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    /// message that repeats no answered step), or an InitAck wider than the offer, which `fail`
+    /// answers by its own name: dropped before it is admitted or merged, and the step goes on
+    /// waiting for its own message under the deadline it had. An open session under either value
+    /// drops a late handshake message by this name too.
     HandshakeStrayIgnored,
     /// Under `handshake-stray-message = ignore-and-replay`, the peer repeated the step this
     /// side's last establishment answer answered, and the held answer went out again as it was
     /// first sent; the step goes on waiting under the deadline it had.
-    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     HandshakeStrayReplayed,
     /// The same repeat, with no answer held to send again (it was longer than the
     /// `HELD_ANSWER_MAX` a `session-slot` build holds, or the link took no slot for it): the
     /// message is dropped as under `ignore`, and this names that the replay did not happen.
-    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     HandshakeStrayNotReplayed,
+    /// An Init carried this node's own zid, so the link would join the node to itself: the
+    /// dispatcher has injected `FramingError`, and the session closes with `CloseReason::Invalid`
+    /// before it answers the Init. Either side refuses it, whatever `handshake-stray-message` says:
+    /// the peer is the node itself, so no later message of it would be another.
+    #[cfg(feature = "codec-init-body")]
+    InitOfOwnZid,
     /// An InitSyn announced a protocol version other than
     /// [`wz_codecs::wire_const::PROTOCOL_VERSION`], carried here.
     ///
@@ -1111,6 +1115,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             )
         ),
         any(
+            // A walk's lent record (`lent_in_place`), under its function's and its arm's gates.
             all(
                 feature = "codec-frame",
                 any(feature = "session-unicast", wz_group_frames),
@@ -1122,21 +1127,15 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                     all(feature = "codec-response-final", feature = "rx-response")
                 )
             ),
+            // A group member's retraction (`multicast_member_scope`), under that module's gate.
             all(
-                feature = "codec-frame",
                 feature = "session-multicast",
                 feature = "alloc",
                 feature = "codec-declare",
-                feature = "codec-join",
-                feature = "codec-close"
-            ),
-            all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "session-unicast",
                 feature = "codec-frame",
                 feature = "codec-join",
-                feature = "codec-close"
+                feature = "codec-close",
+                feature = "storage-profile"
             ),
             test
         )
