@@ -853,6 +853,9 @@ pub mod replay_subscriber;
 pub mod query_values;
 pub mod reply_keyexpr;
 pub mod result;
+// The kinds the codes are the numbers of, the port's: named at the crate's root, where the result
+// module reads them in this library and in the additional one that compiles the same file.
+use wz_capi_port::result_kind;
 // The miss an advanced subscriber tells of and the miss closure, in every build: zenoh-pico defines
 // the closure whatever `Z_FEATURE_ADVANCED_SUBSCRIPTION` is.
 pub mod sample_miss;

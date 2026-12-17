@@ -84,6 +84,7 @@ use crate::abi::{
     z_owned_string_t, z_sample_kind_t, Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use crate::ffi::{guard_val, guarded};
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::session::{session_handle, EngineHold, ZENOH_UDP_MTU};
@@ -2073,18 +2074,12 @@ fn passes(filter: TransportFilter, snapshot: &FaceSnapshot) -> bool {
 pub unsafe extern "C" fn z_link_events_listener_options_default(
     this_: *mut z_link_events_listener_options_t,
 ) {
-    guard_val((), || {
-        if !this_.is_null() {
-            // SAFETY: the caller's contract.
-            unsafe {
-                *this_ = z_link_events_listener_options_t {
-                    history: false,
-                    transport: std::ptr::null_mut(),
-                }
-            };
-        }
-    });
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &LINK_EVENTS_DEFAULTS) };
 }
+
+/// The defaults [`z_link_events_listener_options_default`] writes: no history, any transport.
+static LINK_EVENTS_DEFAULTS: Defaults = Defaults::of::<z_link_events_listener_options_t>(&[]);
 
 /// Default transport-events listener options (zenoh-c
 /// `z_transport_events_listener_options_default`).
@@ -2095,13 +2090,13 @@ pub unsafe extern "C" fn z_link_events_listener_options_default(
 pub unsafe extern "C" fn z_transport_events_listener_options_default(
     this_: *mut z_transport_events_listener_options_t,
 ) {
-    guard_val((), || {
-        if !this_.is_null() {
-            // SAFETY: the caller's contract.
-            unsafe { *this_ = z_transport_events_listener_options_t { history: false } };
-        }
-    });
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &TRANSPORT_EVENTS_DEFAULTS) };
 }
+
+/// The defaults [`z_transport_events_listener_options_default`] writes: no history.
+static TRANSPORT_EVENTS_DEFAULTS: Defaults =
+    Defaults::of::<z_transport_events_listener_options_t>(&[]);
 
 /// Default `z_info_links` options (zenoh-c `z_info_links_options_default`).
 ///
@@ -2109,17 +2104,12 @@ pub unsafe extern "C" fn z_transport_events_listener_options_default(
 /// `this_` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_info_links_options_default(this_: *mut z_info_links_options_t) {
-    guard_val((), || {
-        if !this_.is_null() {
-            // SAFETY: the caller's contract.
-            unsafe {
-                *this_ = z_info_links_options_t {
-                    transport: std::ptr::null_mut(),
-                }
-            };
-        }
-    });
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &INFO_LINKS_DEFAULTS) };
 }
+
+/// The defaults [`z_info_links_options_default`] writes: any transport.
+static INFO_LINKS_DEFAULTS: Defaults = Defaults::of::<z_info_links_options_t>(&[]);
 
 /// Install a link-events listener, shared by the owned and background forms.
 ///

@@ -49,6 +49,8 @@ use crate::abi::{
 use crate::bytes::{BytesState, Outbound, Payload};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::{keyexpr_str, KeyexprState};
+use crate::option_defaults::{image, preset, write_defaults, Defaults};
+use crate::publisher::{ZC_LOCALITY_ANY, Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DATA};
 use crate::reply_keyexpr::{parameters_has_anyke, reply_keyexpr_is_covered};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::session::{session_handle, SessionHandle};
@@ -888,17 +890,15 @@ const _: () = {
 /// `this_` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_queryable_options_default(this_: *mut z_queryable_options_t) {
-    if this_.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract. `ZC_LOCALITY_DEFAULT` is 0 (`Any`).
-    unsafe {
-        *this_ = z_queryable_options_t {
-            complete: false,
-            allowed_origin: 0,
-        }
-    };
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &QUERYABLE_DEFAULTS) };
 }
+
+/// The defaults [`z_queryable_options_default`] writes: not complete, any origin.
+static QUERYABLE_DEFAULTS: Defaults = Defaults::of::<z_queryable_options_t>(image!(&[preset!(
+    z_queryable_options_t,
+    allowed_origin: c_int = ZC_LOCALITY_ANY
+)]));
 
 /// Both fields of a `z_queryable_options_t`, resolved, with upstream's defaults
 /// standing in for a NULL pointer.
@@ -1516,30 +1516,25 @@ pub struct z_query_reply_options_t {
 /// `this_` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_options_default(this_: *mut z_query_reply_options_t) {
-    if this_.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract. Every default is zero / null except the
-    // enums, whose defaults are also 0 in upstream's tables.
-    unsafe {
-        *this_ = z_query_reply_options_t {
-            encoding: std::ptr::null_mut(),
-            congestion_control: 0,
-            priority: 5,
-            is_express: false,
-            timestamp: std::ptr::null_mut(),
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            source_info: std::ptr::null_mut(),
-            attachment: std::ptr::null_mut(),
-        }
-    };
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &REPLY_DEFAULTS) };
 }
+
+/// The defaults [`z_query_reply_options_default`] writes: a reply's levels, BLOCK and data
+/// priority, over null pointers and no express.
+static REPLY_DEFAULTS: Defaults = Defaults::of::<z_query_reply_options_t>(image!(&[
+    preset!(
+        z_query_reply_options_t,
+        congestion_control: c_int = Z_CONGESTION_CONTROL_BLOCK
+    ),
+    preset!(z_query_reply_options_t, priority: c_int = Z_PRIORITY_DATA),
+]));
 
 /// Reply to a query (zenoh-c `z_query_reply`), consuming the payload.
 ///
 /// The `reply ⊆ query` contract is enforced here rather than trusted: a reply
-/// whose keyexpr the query does not cover is rejected with `Z_EINVAL` instead of
-/// being put on the wire for a peer to drop. Routed through the same
+/// whose keyexpr the query does not cover is rejected with `Z_EGENERIC`, as zenoh-c
+/// rejects it, instead of being put on the wire for a peer to drop. Routed through the same
 /// intersection SSOT the RECEIVE side uses.
 ///
 /// # Safety
@@ -1595,7 +1590,12 @@ pub unsafe extern "C" fn z_query_reply(
             return Z_ENULL;
         };
         if !reply_keyexpr_is_covered(&marshal.keyexpr, ke, marshal.anyke) {
-            return Z_EINVAL;
+            // zenoh's reply bails for a key outside the query's
+            // (`zenoh/src/api/queryable.rs` @
+            // `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`),
+            // which zenoh-c answers `Z_EGENERIC` as every failed reply
+            // (`zenoh-c/src/queryable.rs` @ `if let Err(e) = reply.wait() {`).
+            return crate::result::Z_EGENERIC;
         }
         // R2947 — `is_express`, read only when options were given, as upstream
         // applies it only inside its `if let Some(options)`.
@@ -1650,23 +1650,19 @@ pub struct z_query_reply_del_options_t {
 pub unsafe extern "C" fn z_query_reply_del_options_default(
     this_: *mut z_query_reply_del_options_t,
 ) {
-    if this_.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract. The scalar defaults are the Put reply's,
-    // read from the same place: `z_query_reply_options_default` above.
-    unsafe {
-        *this_ = z_query_reply_del_options_t {
-            congestion_control: 0,
-            priority: 5,
-            is_express: false,
-            timestamp: std::ptr::null_mut(),
-            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            source_info: std::ptr::null_mut(),
-            attachment: std::ptr::null_mut(),
-        }
-    };
+    // SAFETY: the caller's contract.
+    unsafe { write_defaults(this_.cast(), &REPLY_DEL_DEFAULTS) };
 }
+
+/// The defaults [`z_query_reply_del_options_default`] writes: the levels of a put reply
+/// ([`z_query_reply_options_default`]) over null pointers and no express.
+static REPLY_DEL_DEFAULTS: Defaults = Defaults::of::<z_query_reply_del_options_t>(image!(&[
+    preset!(
+        z_query_reply_del_options_t,
+        congestion_control: c_int = Z_CONGESTION_CONTROL_BLOCK
+    ),
+    preset!(z_query_reply_del_options_t, priority: c_int = Z_PRIORITY_DATA),
+]));
 
 /// zenoh-c `z_query_reply_err_options_t` (`zenoh_commons.h:1086-1091`) — 8
 /// bytes, one field.
@@ -1690,16 +1686,12 @@ pub struct z_query_reply_err_options_t {
 pub unsafe extern "C" fn z_query_reply_err_options_default(
     this_: *mut z_query_reply_err_options_t,
 ) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe {
-        *this_ = z_query_reply_err_options_t {
-            encoding: std::ptr::null_mut(),
-        }
-    };
+    unsafe { write_defaults(this_.cast(), &REPLY_ERR_DEFAULTS) };
 }
+
+/// The defaults [`z_query_reply_err_options_default`] writes: a null encoding.
+static REPLY_ERR_DEFAULTS: Defaults = Defaults::of::<z_query_reply_err_options_t>(&[]);
 
 /// Answer a query with an application-level ERROR (zenoh-c
 /// `z_query_reply_err`).
@@ -1812,7 +1804,12 @@ pub unsafe extern "C" fn z_query_reply_del(
             return Z_ENULL;
         };
         if !reply_keyexpr_is_covered(&marshal.keyexpr, ke, marshal.anyke) {
-            return Z_EINVAL;
+            // zenoh's reply bails for a key outside the query's
+            // (`zenoh/src/api/queryable.rs` @
+            // `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`),
+            // which zenoh-c answers `Z_EGENERIC` as every failed reply
+            // (`zenoh-c/src/queryable.rs` @ `if let Err(e) = reply.wait() {`).
+            return crate::result::Z_EGENERIC;
         }
         // R2947 — `is_express`, read only when options were given, as upstream
         // applies it only inside its `if let Some(options)`.
@@ -2378,6 +2375,47 @@ mod tests {
         QueryRef {
             source_info,
             ..QueryRef::new(11, "demo/**", wz_session_core::sample::QosLevel::DEFAULT)
+        }
+    }
+
+    /// A reply on a key the query's key does not intersect is refused with `Z_EGENERIC`, a Put and
+    /// a Del alike, as zenoh-c refuses it (`zenoh-c/src/queryable.rs` @
+    /// `if let Err(e) = reply.wait() {`). Turned red by a refusal answered with another code.
+    #[test]
+    fn a_reply_outside_the_querys_key_is_refused_as_zenoh_c_refuses_it() {
+        let view = QueryRef::new(11, "demo/**", wz_session_core::sample::QosLevel::DEFAULT);
+        let mut marshal = QueryMarshal::new(&view);
+        marshal.bind();
+        let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
+        // SAFETY: `loaned` aims at a live, bound marshal on this frame; the key and the payload
+        // are locals, the payload moved into the one call that consumes it.
+        unsafe {
+            let mut key: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(
+                crate::keyexpr::z_view_keyexpr_from_str(&mut key, c"other/thing".as_ptr()),
+                Z_OK
+            );
+            let key = crate::keyexpr::z_view_keyexpr_loan(&key);
+            let mut payload: crate::abi::z_owned_bytes_t = core::mem::zeroed();
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_str(&mut payload, c"v".as_ptr()),
+                Z_OK
+            );
+            assert_eq!(
+                z_query_reply(
+                    loaned,
+                    key,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast(),
+                    core::ptr::null_mut()
+                ),
+                crate::result::Z_EGENERIC,
+                "a Put"
+            );
+            assert_eq!(
+                z_query_reply_del(loaned, key, core::ptr::null_mut()),
+                crate::result::Z_EGENERIC,
+                "a Del"
+            );
         }
     }
 

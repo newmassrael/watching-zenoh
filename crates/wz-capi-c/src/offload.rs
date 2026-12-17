@@ -280,12 +280,18 @@ const STATED_NOTHING: wz_capi_c_offload_options_t = wz_capi_c_offload_options_t 
 pub unsafe extern "C" fn wz_capi_c_offload_options_default(
     this_: *mut wz_capi_c_offload_options_t,
 ) {
-    if this_.is_null() {
-        return;
-    }
     // SAFETY: the caller's contract.
-    unsafe { *this_ = STATED_NOTHING };
+    unsafe { crate::option_defaults::write_defaults(this_.cast(), &OFFLOAD_DEFAULTS) };
 }
+
+/// The defaults [`wz_capi_c_offload_options_default`] writes: [`STATED_NOTHING`].
+static OFFLOAD_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::of::<wz_capi_c_offload_options_t>(
+        crate::option_defaults::image!(&[crate::option_defaults::preset!(
+            wz_capi_c_offload_options_t,
+            overload: u8 = STATED_NOTHING.overload
+        )]),
+    );
 
 /// `z_declare_subscriber` whose callback runs off the receive path, behind a lane of its own, with
 /// the answer `offload` states to a full lane (NULL for the default statement, `reject`). A value
