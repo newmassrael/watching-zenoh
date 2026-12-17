@@ -476,6 +476,16 @@ fn a_place_owing_a_departure_refuses_a_face_until_it_is_told() {
     });
 }
 
+/// The session's policies, with `link-lease` at `peers`: a listener takes the lease each peer's
+/// Open states, as zenoh holds each peer for the lease it advertised.
+fn leasing_peers(config: &CoopConfig) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(config);
+    policy
+        .select_link_lease(wz_session_core::policy::LinkLease::Peers)
+        .expect("policy-selection keeps every value in the test build's domain");
+    policy
+}
+
 /// The session's policies, with `link-refusal` at `value`.
 fn refusing(
     config: &CoopConfig,
@@ -3526,10 +3536,11 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
 }
 
 /// A face's own deadlines are served by its look and its step, not by the session's bookkeeping:
-/// a listener whose one client holds it to a short lease sends that client a keep-alive at each
-/// third of the lease, and runs its bookkeeping at none of the eight KeepAlives counted after the
-/// bring-up's. CONTROL: the bookkeeping ran as the client's face came up, and the client's link
-/// is still up after them. Turned red by a ledger due by a face's own deadline
+/// a listener whose one client holds it to a short lease (its policy `link-lease` at `peers`,
+/// which takes the lease the client's Open states: under `dialler-adopts` the listener keeps its
+/// own) sends that client a keep-alive at each third of the lease, and runs its bookkeeping at none
+/// of the eight KeepAlives counted after the bring-up's. CONTROL: the bookkeeping ran as the
+/// client's face came up, and the client's link is still up after them. Turned red by a ledger due by a face's own deadline
 /// (`Timing::settle_ledger`), which the look reads before its step moves it, or by a keep-alive's
 /// verdict dispatched to the face's tables (`DirectSink`), which counts as a write of them: either
 /// has each keep-alive's look run the bookkeeping. Run under each seed of `SEEDS`, both sessions
@@ -3539,10 +3550,16 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
     let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| {
-            config.idle_wait_ms = 10_000;
-            config.lease_ms = 60_000;
-        });
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.idle_wait_ms = 10_000;
+                config.lease_ms = 60_000;
+            },
+            leasing_peers,
+        );
+        let listener = sim.hand(listener);
         let before_up = listener.services();
         let client = sim.open_handed(
             host(3),
@@ -4156,8 +4173,9 @@ fn a_row_its_link_left_holds_no_receive_and_the_next_is_written_where_it_lay() {
 }
 
 /// The earliest due over the rows moves when a row goes: of two faces due at different times, the
-/// earlier one's going leaves its row due never, and the read, once the bound that row left has
-/// passed, waits for the later one. CONTROL: the faces are due apart, the earlier first, once the
+/// earlier one's going leaves its row due never once its link is let go of (its face stops
+/// standing as the peer's Close is read, before the link drains), and the read, once the bound
+/// that row left has passed, waits for the later one. CONTROL: the faces are due apart, the earlier first, once the
 /// step after each face's coming up read its link's due (a due re-armed is due at once, read by
 /// the next step), and the read waits no later than it. Turned red by a link let go of with its
 /// row's entries armed
@@ -4172,6 +4190,11 @@ fn the_earliest_due_moves_when_a_row_goes() {
         let (listener, endpoint) = world_listening(&sim, |_| {});
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         sim.turns_until("CONTROL: the first face", || listener.faces_up() == 1);
+        // A link paces its keep-alive after its last send, and a client's first tick after its
+        // establishment sends: moved past here, so the first face is due by what it sent before the
+        // gap and not again as the second comes.
+        sim.advance_ms(1);
+        sim.turns_to_rest();
         sim.advance_ms(GAP_MS);
         let second = world_client(&sim, &endpoint, 5, 0xc2);
         sim.turns_until("CONTROL: the second face, its due read by its step", || {
@@ -4189,7 +4212,12 @@ fn the_earliest_due_moves_when_a_row_goes() {
             "CONTROL: the read waits no later than the earlier face: {waited} > {first_due}"
         );
         drop(first);
-        sim.turns_until("the first face to go", || listener.faces_up() == 1);
+        sim.turns_until("the first face to go and its link let go of", || {
+            listener.faces_up() == 1
+                && listener
+                    .row_receive(1)
+                    .is_some_and(|(pump, _)| pump.is_none())
+        });
         assert_eq!(
             listener.row_dues()[1],
             u64::MAX,
