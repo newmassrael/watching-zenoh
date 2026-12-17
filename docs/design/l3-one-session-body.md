@@ -97,8 +97,10 @@ buffer, a ring and a lock it never uses, once for each member.
    buffer, the transport step decodes and dispatches (a call to the existing dispatch, not an
    inline), and the life takes what the link brought (`life.step(input)`) and its effect is done
    on the row there, with no record carried to a second body;
-3. the dues of the table in one walk: lease, keep-alive, the open's handshake deadlines, the
-   periodic jobs, the dials owed.
+3. each row whose due came, turned by its own step: its lease, its keep-alive, its open's
+   handshake deadline, its dial owed; the session's row holds the periodic jobs. No walk of
+   every row: the table's earliest due bounds the wait of step 1, and only the rows it names
+   are turned.
 
 The life is the SCE link machine; with the switches that hold what the reference lacks off by
 default it is `Handshaking -> Up -> Closed` plus the reopen the reference makes. Its effects are
@@ -120,10 +122,11 @@ back whole.
 |---|---|
 | `pump`, `pump_wait`, `pass_on_kept`, `turn_rows`, `walk_rows`, `end_pass`, `KeptWaits`, `PumpRows` and `LentOnceRows` holds | `read_once` steps 1 and 2 |
 | `link_wait`, `idle_wait`, `put_wait`, `dues` | `read_once` step 1 (W) |
-| `row_turn`, `kept_turn`, `walk`, `step_look`, `begin_look` | `read_once` step 2, one row |
+| `row_turn` | stays: the face row's one step, the client's (a table of one row) and the peer's |
+| `kept_turn`, `walk`, `step_look`, `begin_look` | `read_once` step 2, one row (`row_turn`) |
 | `Session::look`, `carry_look`, `after_look`, `LinkTurn`, the duty outbox, `SessionState::look` and `DirectIo` | `life.step` and its effect on the row |
 | `session_turn`, `serve_session`, `accept_links`, `take_link`, `accept_at`, `listen_again` | a listener row's turn, and step 3 |
-| `TransportTimers::read_due`, `walk_dues`, `left_dues`, `next_due_ms`, `run_due_tickers`, `take_next_due` | step 3 |
+| `TransportTimers::read_due`, `walk_dues`, `left_dues`, `next_due_ms`, `run_due_tickers`, `take_next_due` | each row's due, turned by the row's step (step 3) |
 | the session core's `FaceTable<FacePlace>`, the engine's `DirectRows` (`PumpRows<FaceSlots<DirectFace>>`, `FaceSite`), the registry's `FaceTable<FaceRec>`, `LinkSupervisor`'s face methods, `face_link_at` | `FaceTable<Row>` |
 | `place_link_session`, `push_face`, `faces_full`, `remove_face`, `drain_closes`, `end_links`, `dial_besides`, `open_ports`, `port_refused`, `listen_row` | `FaceTable`'s add and remove, and `open_row(endpoint, role)` |
 | `assemble`, `lend_session`, `engine_of`, `open_links` | `open` |
@@ -152,7 +155,7 @@ Each family's new bodies are held at or under the reference's family: read-turn 
 | S2 | W: the one interest set, edges only | the §7 window stop and the 64KB buffer reproduction, the reader-never-waits tests |
 | S3 | `read_once` with the life's effects on the row; `look`/`carry_look`/`session_turn` deleted | the listen, kept and close tests; the reference's API tests |
 | S4 | `open` and `close` as one each | the open and close tests; the reference's open tests |
-| S5 | the dues in one walk | the lease and keep-alive tests |
+| S5 | the dues as each row's own, turned by its step; no walk of every row | the lease and keep-alive tests |
 
 Each step deletes the bodies it replaces in its own commit and is read against the table of
 section 1. S3 lands first, as one step with the old bodies deleted (section 7): the bytes are
@@ -369,3 +372,28 @@ lock layers; what it adds is one swap and, rarely, one ring.
    `seen` deleted in the same step.
 2. The kept set deleted: the standing set is what it kept.
 3. The walk of every row replaced by the ready and due rows.
+
+## 10. The peer case's read step
+
+`docs/size/steps/peer-as-pico.md` names this section's work PF-1, its body B2 `read_pass`. The two
+documents count the same bodies at the same steps:
+
+| step | lands | deletes, whole |
+|---|---|---|
+| 0 | the standing wait set (section 9), the wait reading it | the gathering: `Session::link_wait`'s many-face arm, `LinkSupervisor::idle_wait`, `LinkSupervisor::seen`, `Session::tell_found`, `WaitRoom::put_back`, `pump_wait`'s second way |
+| 1 | one look a row, at its due or where its step moved its life (8.4, step 1) | `Session::look`'s and `SessionState::look`'s many-face arms, `first`, `step_look`, `begin_look`, `carry_look` |
+| 2 | the standing set as what the kept set kept | `KeptWaits`, `Session::pass_on_kept`, `kept_face`, `kept_turn`, `QuietPass`, `ReadyRun`, `turn_rows`' second way |
+| 3 | the ready and the due rows turned, no other | `Session::walk_rows`' walk of every row, the `told`, `back` and `kept_found` of `end_pass` and `session_turn` |
+
+PF-1 is the sum of the four; each lands alone, the bodies it replaces deleted in it, and is judged
+by the four images not growing.
+
+- `row_turn` stays: it is the face row's one step, the client's (a table of one row) and the
+  peer's, and the read for each ready row calls it.
+- The room entry of a link that owes a write stays (9.1, 9.2): a send never waits inside its
+  stack's send, so one mechanism serves every preset, and its bytes are in PF-1's estimate.
+- `session_turn`'s accepting is the listener row's step (8.4, step A), counted in PF-4
+  (`accept_one`), not here.
+- The lease and the keep-alive are each row's due, turned by the row's step in the same read
+  (8.4, step B): no walk of every row stands beside the read, and PF-8's bodies fold into it.
+- A group's row is a kind of its own under `group`, which the peer case does not build.
