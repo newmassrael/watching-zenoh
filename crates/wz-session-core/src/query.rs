@@ -8961,6 +8961,33 @@ mod local_matching_tests {
              is not simply refusing everything",
         );
     }
+
+    /// A complete queryable declared on a key not in canon form, as a session holds the text its
+    /// program gave, covers a querier's key as its canon form does: the three keys whose inclusion
+    /// the matcher reads apart from their form's. Turned red by `any_local_queryable` reading
+    /// inclusion on the text as held.
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double",
+        feature = "keyexpr-dollar-star",
+        feature = "keyexpr-includes"
+    ))]
+    #[test]
+    fn a_complete_queryable_held_as_given_covers_what_its_canon_form_covers() {
+        for (held, asked) in [("**/*", "a/**"), ("a/$*", "a/*"), ("a/$*/b", "a/*/b")] {
+            let mut reg = QueryableRegistry::new();
+            reg.register_sink(
+                held,
+                Locality::Any,
+                /*complete=*/ true,
+                crate::query_sink::BoxedQuerySink::new(
+                    |_q: &QueryRef<'_>, _r: &mut dyn ReplyOut| {},
+                ),
+            )
+            .expect("register on the alloc backing never exceeds capacity");
+            assert!(reg.has_local_matching(asked, true), "{held} covers {asked}");
+        }
+    }
 }
 
 // ── R3045 — a query whose VALUE is a list of slices after a shared-memory marker ──

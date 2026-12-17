@@ -805,3 +805,53 @@ fn a_router_answers_what_each_pico_library_sends_of_a_key_not_in_canon_form() {
         );
     }
 }
+
+/// An owned key of `lib` made by `z_keyexpr_from_str` of `text`, as both libraries take a text
+/// not in canon form, and the answer `z_keyexpr_includes` gives of `superset` over `subset`.
+unsafe fn includes(lib: &PicoLib, superset: &str, subset: &str) -> bool {
+    let keys: Vec<Box<Slot>> = [superset, subset]
+        .into_iter()
+        .map(|text| {
+            let text = CString::new(text).unwrap();
+            let mut owned = Box::new(Slot::zeroed());
+            assert_eq!(
+                (lib.z_keyexpr_from_str)(owned.ptr(), text.as_ptr()),
+                Z_OK,
+                "{text:?} is taken as given"
+            );
+            owned
+        })
+        .collect();
+    let answer = (lib.z_keyexpr_includes)(
+        (lib.z_keyexpr_loan)(keys[0].as_const()),
+        (lib.z_keyexpr_loan)(keys[1].as_const()),
+    );
+    for mut key in keys {
+        (lib.z_keyexpr_drop)((lib.z_keyexpr_move)(key.ptr()));
+    }
+    answer
+}
+
+/// The three keys not in canon form whose inclusion the matcher reads apart from their canon
+/// form's, asked of each library's `z_keyexpr_includes`: each covers its subset as its canon form
+/// does, and wz answers so.
+#[test]
+#[ignore = "binary-dep (the CMake-built libzenohpico.so); Layer E runs via --ignored"]
+fn a_key_not_in_canon_form_includes_what_its_canon_form_includes() {
+    let libraries = [
+        ("wz", PicoLib::open()),
+        ("zenoh-pico", PicoLib::open_at(&zenoh_pico_shared_library())),
+    ];
+    for (superset, subset) in [("**/*", "a/**"), ("a/$*", "a/*"), ("a/$*/b", "a/*/b")] {
+        for (library, lib) in &libraries {
+            // SAFETY: the keys are made, lent and dropped by the library's own exports.
+            let answer = unsafe { includes(lib, superset, subset) };
+            println!("includes {library}: {superset} over {subset} = {answer}");
+        }
+        // SAFETY: as above.
+        assert!(
+            unsafe { includes(&libraries[0].1, superset, subset) },
+            "wz: {superset} covers {subset} as its canon form does"
+        );
+    }
+}
