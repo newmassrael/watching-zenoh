@@ -3633,10 +3633,14 @@ pub(crate) struct Takes {
     /// wait for it (`Session::send_owed_at`).
     #[cfg(wz_owes_answers)]
     pub(crate) owed_place_waits: core::sync::atomic::AtomicUsize,
-    /// The Requests refused for want of a row whose Final the read kept in its face's send place or
-    /// dropped, each counted once that is done (`Session::keep_refused_final`).
+    /// The Requests refused for want of a row whose Final the read kept in its face's mark or
+    /// dropped, each counted once what the reader owes was sent after it (`DirectSink::keep_refused`).
     #[cfg(wz_owes_answers)]
     pub(crate) refusals_answered: core::sync::atomic::AtomicUsize,
+    /// The tells of reads that found the session's send lock held, each taken by the holder that
+    /// let it go (`SendTell`).
+    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    pub(crate) send_tells: core::sync::atomic::AtomicUsize,
     /// The leaves of a group's session, each of which waited for the group's row's send place for
     /// its stop's own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
@@ -7181,6 +7185,38 @@ struct SendHeld<'a> {
     _rank: RankHeld,
     #[cfg(all(debug_assertions, feature = "std"))]
     _here: SendHere,
+    /// Dropped after the guard, so the lock is let go of before the tell is read.
+    #[cfg(wz_owes_answers)]
+    _tell: SendTell<'a>,
+}
+
+/// What a hold of the session's send lock does as it lets go, after the lock: a read that found
+/// the lock held left its tell on the table's first row and returned
+/// (`Session::try_send_for_read`), and is woken here, the tell taken by one holder alone.
+#[cfg(all(wz_send_lock, wz_owes_answers))]
+struct SendTell<'a> {
+    marks: &'a wz_session_core::face_read::FaceMarks<direct::ReadWord>,
+    wake: Option<&'a core::task::Waker>,
+    #[cfg(test)]
+    taken: &'a core::sync::atomic::AtomicUsize,
+}
+
+#[cfg(all(wz_send_lock, wz_owes_answers))]
+impl Drop for SendTell<'_> {
+    fn drop(&mut self) {
+        // I15: the let go of the lock before this and the read of the tell after it are a store
+        // and a load of two words, as the read's tell and its second try are: with a fence on
+        // each side, as `FaceSite::leave` and `FaceSite::after_let_go` pair (I13), either the read
+        // takes the lock or this holder finds its tell.
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if self.marks.take_send_tell() {
+            #[cfg(test)]
+            self.taken.fetch_add(1, Ordering::SeqCst);
+            if let Some(wake) = self.wake {
+                wake.wake_by_ref();
+            }
+        }
+    }
 }
 
 /// A debug build's mark of a send lock the calling thread holds, by the lock's address: a take of
@@ -17521,6 +17557,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held()
     }
 
+    /// Try the session's send lock as a read does (`Self::try_send_for_read`), while this thread
+    /// holds it (`held`) or not, letting go of whatever was taken: whether the read took it, and
+    /// how many reads' tells the lets go took.
+    #[cfg(all(test, feature = "std", wz_send_lock, wz_owes_answers))]
+    pub(crate) fn read_beside_the_send_lock(&self, held: bool) -> (bool, usize) {
+        let before = self.takes.send_tells.load(Ordering::SeqCst);
+        let holder = held.then(|| self.send_held());
+        let took = self.try_send_for_read().is_some();
+        drop(holder);
+        let taken = self.takes.send_tells.load(Ordering::SeqCst) - before;
+        (took, taken)
+    }
+
     /// Run `with` while the caller's thread holds the session's lock: what a test of the one-lock
     /// form holds the session with, to see the read task's step wait for it.
     #[cfg(all(test, wz_one_lock))]
@@ -18025,11 +18074,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _rank: rank,
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: here,
+            #[cfg(wz_owes_answers)]
+            _tell: self.send_tell(),
         }
     }
 
+    /// What a hold of the send lock tells as it lets go (`SendTell`).
+    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    fn send_tell(&self) -> SendTell<'_> {
+        SendTell {
+            marks: self.tell_marks(),
+            wake: self.reader_wake.as_ref(),
+            #[cfg(test)]
+            taken: &self.takes.send_tells,
+        }
+    }
+
+    /// The session's send lock for the read, which waits on no send: `None` while another send
+    /// holds it, a tell left on the table's first row for its holder, who wakes the session's
+    /// reader as it lets go (`SendTell`, I15).
+    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    fn try_send_for_read(&self) -> Option<SendHeld<'_>> {
+        if let Some(held) = self.try_send_held() {
+            return Some(held);
+        }
+        self.tell_marks().leave_send_tell();
+        // I15: the tell before this and the try after it are a store and a load of two words, as
+        // the holder's let go and its read of the tell are: a fence on each side.
+        core::sync::atomic::fence(Ordering::SeqCst);
+        // A lock taken here keeps the tell, which its own let go takes and wakes the reader with:
+        // a pass more, and no tell of another read lost.
+        self.try_send_held()
+    }
+
     /// The session's send lock, `None` without waiting while another send holds it.
-    #[cfg(all(feature = "push", wz_send_lock))]
+    #[cfg(all(wz_send_lock, any(feature = "push", wz_owes_answers)))]
     fn try_send_held(&self) -> Option<SendHeld<'_>> {
         let guard = self.send_lock.try_lock()?;
         Some(SendHeld {
@@ -18037,6 +18116,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _rank: crate::form::rank_tried(HoldRank::SendPlace).naming(&self.send_lock),
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: SendHere::enter(&self.send_lock),
+            #[cfg(wz_owes_answers)]
+            _tell: self.send_tell(),
         })
     }
 
@@ -21678,7 +21759,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         ask: wz_session_core::session_actions::RoomAsk| {
             if let Some(at) = owed_at.get() {
                 let once = wz_session_core::session_actions::RoomAsk::Tries;
-                took.set(self.write_owed(at, Some(on), ask, once, None, &of_link));
+                took.set(self.write_owed(at, Some(on), ask, once, false, &of_link));
             }
         };
         let end = |actions: &LinkActions<C, SinkOf<L>>| {

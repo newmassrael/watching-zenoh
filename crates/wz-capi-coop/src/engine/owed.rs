@@ -6,7 +6,8 @@
 //! reader waits for no room, so what it cannot write now is held here, the Requests that link
 //! sends meanwhile are kept undispatched (`parked`), and the link is waited on for its room as
 //! well as its input until all of it left (`Session::send_answers_owed`). The Finals of the
-//! Requests refused wait in their face's send place (`direct::RowSend`), a few a face. Whether a face owes either is its own mark ([`OwesMark`]), the one owner of that fact:
+//! Requests refused wait in their face's mark, a few a face, kept there by the read with no lock
+//! and no wait. Whether a face owes either is its own mark ([`OwesMark`]), the one owner of that fact:
 //! the store names no place it holds for beyond its replies' heads, a look for the faces that owe
 //! walks the marks, and the store counts the marked faces, so that look costs nothing while none
 //! is.
@@ -21,6 +22,8 @@
 //! had no place for.
 
 use crate::atomic::{AtomicUsize, Ordering};
+#[cfg(wz_owes_answers)]
+use core::cell::UnsafeCell;
 #[cfg(wz_owes_answers)]
 use core::mem::MaybeUninit;
 #[cfg(wz_owes_answers)]
@@ -164,19 +167,42 @@ impl Held {
 /// What a face owes, one word read with no lock by what looks for the faces that owe (the read's
 /// own stop and its turn, the senders' walk of the places): the one owner of each fact it holds,
 /// so neither the store nor the session keeps a place of its own to find them by. The low bit
-/// (`FINAL`) marks the Final of a refused Request its send place keeps (`direct::RowSend`), set
-/// and cleared under that place; the next (`REPLIES`) marks replies the store holds for the
+/// (`FINAL`) marks the Finals of refused Requests the mark keeps beside its word, set by the read
+/// that keeps one and cleared by the sender that sends the last (`Self::keep_refused`); the next
+/// (`REPLIES`) marks replies the store holds for the
 /// face, set and cleared under the store's lock; the third (`TOLD`) marks changes of the
 /// declarations its link had no room for, set and cleared by their one writer
 /// (`Session::note_owing`); the fourth (`ROW`) marks a Final left in its query's row, set by
 /// whoever left it there and taken by the sender of the place's answers, which sets it again for
 /// one it leaves; the fifth (`KEPT`) marks Requests the read keeps undispatched (`parked`), set
-/// and cleared by the face's read. The bits above them count the Finals marked, so a clear made
-/// with what was seen before the place was held (`Self::clear_final`) never clears a mark made
-/// after it, whose Final lies in another link's parts.
-pub(super) struct OwesMark(AtomicUsize);
+/// and cleared by the face's read. The bits above them say where the Finals kept beside the word
+/// begin and end, which of them are written, and how many a group's read dropped for want of room.
+pub(super) struct OwesMark {
+    word: AtomicUsize,
+    /// The Finals of the Requests the face's reads refused for want of a row, in the order
+    /// refused, from the word's head to its tail: written by the read that refused one, with no
+    /// lock and no wait, and read by the sender of the face's answers under its send place
+    /// (`Session::send_owed_at`), so no read waits for that place to keep one.
+    #[cfg(wz_owes_answers)]
+    refused: [UnsafeCell<MaybeUninit<UnsentFinal>>; REFUSED_FINALS],
+}
 
-/// The bit of a face's mark set while its send place keeps a refused Request's Final.
+// SAFETY: a slot of `refused` is written only by the read that reserved it, between its
+// reservation and its ready bit, and read only by the sender of the face's answers, which holds
+// the face's send place, between that bit and the head's move past it: every access is ordered by
+// the word (`OwesMark::keep_refused`, `OwesMark::first_refused`, `OwesMark::pop_refused`).
+#[cfg(wz_owes_answers)]
+unsafe impl Sync for OwesMark {}
+
+/// How many Finals of refused Requests a face's mark keeps while its link or group has no room
+/// for them, or another send holds its send place (docs/design/reader-stops-for-room.md, section
+/// "The bounds"). A link's read stops once it keeps one (`Session::reads_stop_for_room`), so a
+/// link keeps one, or one a link that joined its face: a group's read never stops for room, and
+/// past these its congestion drops them as it drops a reply.
+#[cfg(wz_owes_answers)]
+pub(super) const REFUSED_FINALS: usize = 4;
+
+/// The bit of a face's mark set while it keeps a refused Request's Final.
 #[cfg(wz_owes_answers)]
 const FINAL: usize = 1;
 /// The bit of a face's mark set while the store holds a reply for the face.
@@ -197,12 +223,31 @@ const KEPT: usize = 16;
 /// Every bit that says the face owes answers.
 #[cfg(wz_owes_answers)]
 const OWES: usize = FINAL | REPLIES | ROW;
-/// Where the count of the Finals marked starts: past every bit of a debt.
+/// Where the place of the first Final kept starts in the word, and the place past the last: each
+/// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const COUNT_SHIFT: u32 = 5;
-/// The bits of the debts, below the count.
+const HEAD_SHIFT: u32 = 5;
 #[cfg(wz_owes_answers)]
-const DEBTS: usize = (1 << COUNT_SHIFT) - 1;
+const TAIL_SHIFT: u32 = 8;
+/// The bits of one place's count.
+#[cfg(wz_owes_answers)]
+const RING_BITS: usize = 0b111;
+/// Where the bits start that say which kept Finals are written, one a slot.
+#[cfg(wz_owes_answers)]
+const READY_SHIFT: u32 = 11;
+/// Where the count starts of the Finals a group's read dropped for want of a slot, which the
+/// sender of the group's answers counts as its congestion's drops.
+#[cfg(wz_owes_answers)]
+const DROPS_SHIFT: u32 = READY_SHIFT + REFUSED_FINALS as u32;
+
+// The places count to twice the slots, the ready bits are one a slot, and every field lies apart
+// from the debts' bits and from each other.
+#[cfg(wz_owes_answers)]
+const _: () = {
+    assert!(RING_BITS + 1 == 2 * REFUSED_FINALS);
+    assert!(HEAD_SHIFT >= 5 && TAIL_SHIFT >= HEAD_SHIFT + 3 && READY_SHIFT >= TAIL_SHIFT + 3);
+    assert!(DROPS_SHIFT + 4 <= usize::BITS);
+};
 
 /// What a face's mark said when it was read ([`OwesMark::word`]): a read of the face asks it of
 /// each debt, so what it owes is read once and not once a question.
@@ -217,7 +262,7 @@ impl Debts {
         self.0 & OWES != 0
     }
 
-    /// Whether the face's send place kept a refused Request's Final it had not sent: what stops
+    /// Whether the face kept a refused Request's Final it had not sent: what stops
     /// the read of a link until it is sent (`Session::reads_stop_for_room`).
     #[cfg(wz_owes_answers)]
     #[inline(always)]
@@ -243,21 +288,25 @@ impl Debts {
 impl OwesMark {
     /// Nothing owed.
     pub(super) const fn new() -> Self {
-        Self(AtomicUsize::new(0))
+        Self {
+            word: AtomicUsize::new(0),
+            #[cfg(wz_owes_answers)]
+            refused: [const { UnsafeCell::new(MaybeUninit::uninit()) }; REFUSED_FINALS],
+        }
     }
 
     /// Every debt of the face, read once.
     #[inline(always)]
     pub(super) fn word(&self) -> Debts {
-        Debts(self.0.load(Ordering::Acquire))
+        Debts(self.word.load(Ordering::Acquire))
     }
 
     /// Say the read may keep Requests of the face's link undispatched: by the read, after the
     /// store took one.
     #[cfg(wz_owes_answers)]
     pub(super) fn keep_requests(&self) {
-        if self.0.load(Ordering::Acquire) & KEPT == 0 {
-            self.0.fetch_or(KEPT, Ordering::AcqRel);
+        if self.word.load(Ordering::Acquire) & KEPT == 0 {
+            self.word.fetch_or(KEPT, Ordering::AcqRel);
         }
     }
 
@@ -266,7 +315,7 @@ impl OwesMark {
     /// it again, so none is left with the bit clear. Whether one is held.
     #[cfg(wz_owes_answers)]
     pub(super) fn kept_none(&self, holds: impl FnOnce() -> bool) -> bool {
-        self.0.fetch_and(!KEPT, Ordering::AcqRel);
+        self.word.fetch_and(!KEPT, Ordering::AcqRel);
         let held = holds();
         if held {
             self.keep_requests();
@@ -274,24 +323,24 @@ impl OwesMark {
         held
     }
 
-    /// Whether the face owes answers: a Final its place keeps, one its last link's parts took
-    /// with them, which the next holder of the place settles, or a reply the store holds.
+    /// Whether the face owes answers: a refused Request's Final it keeps, a Final left in its
+    /// query's row, or a reply the store holds.
     #[cfg(wz_owes_answers)]
     pub(super) fn owes(&self) -> bool {
-        self.0.load(Ordering::Acquire) & OWES != 0
+        self.word.load(Ordering::Acquire) & OWES != 0
     }
 
     /// Whether the store holds a reply for the face: what a send to it asks before it looks in
     /// the store.
     #[cfg(wz_owes_answers)]
     pub(super) fn holds_replies(&self) -> bool {
-        self.0.load(Ordering::Acquire) & REPLIES != 0
+        self.word.load(Ordering::Acquire) & REPLIES != 0
     }
 
     /// Whether the face is owed changes of the declarations its link had no room for.
     #[cfg(not(wz_told_at_once))]
     pub(super) fn owes_told(&self) -> bool {
-        self.0.load(Ordering::Acquire) & TOLD != 0
+        self.word.load(Ordering::Acquire) & TOLD != 0
     }
 
     /// Say whether the face is owed changes of the declarations, by their one writer after the
@@ -300,18 +349,12 @@ impl OwesMark {
     #[cfg(not(wz_told_at_once))]
     pub(super) fn tell_told(&self, owes: bool) -> bool {
         if owes {
-            return self.0.fetch_or(TOLD, Ordering::AcqRel) & TOLD == 0;
+            return self.word.fetch_or(TOLD, Ordering::AcqRel) & TOLD == 0;
         }
         if self.owes_told() {
-            self.0.fetch_and(!TOLD, Ordering::AcqRel);
+            self.word.fetch_and(!TOLD, Ordering::AcqRel);
         }
         false
-    }
-
-    /// The mark as it is now, for a later `Self::clear_final` of it.
-    #[cfg(wz_owes_answers)]
-    pub(super) fn seen(&self) -> usize {
-        self.0.load(Ordering::Acquire)
     }
 
     /// The word of a mark that says a refused Request's Final is kept, and nothing else.
@@ -322,40 +365,120 @@ impl OwesMark {
     /// says, and back.
     #[cfg(all(test, feature = "std", wz_owes_answers))]
     pub(super) fn replace(&self, word: usize) -> usize {
-        self.0.swap(word, Ordering::AcqRel)
+        self.word.swap(word, Ordering::AcqRel)
     }
 
-    /// Mark a Final kept, by the holder of the face's send place as it puts one there, the other
-    /// debts' bits kept as they are: the mark before.
+    /// Keep `to`, the Final of a Request a read of the face refused for want of a row, with no
+    /// lock and no wait: `Ok` with the word before, which held `FINAL` where it kept another, or
+    /// `Err` with the word, nothing kept, where every slot is taken. Made by the read that refused
+    /// the Request; reads of several links of one face may keep theirs at once, each in a slot of
+    /// its own.
     #[cfg(wz_owes_answers)]
-    fn set_final(&self) -> usize {
-        let made = self
-            .0
+    fn keep_refused(&self, to: UnsentFinal) -> Result<usize, usize> {
+        // Reserved first: the slot past the tail is this read's from here, as no other read
+        // reserves it and the sender reads it only once its ready bit is set.
+        let was = self
+            .word
             .try_update(Ordering::AcqRel, Ordering::Acquire, |was| {
-                Some(
-                    ((((was >> COUNT_SHIFT).wrapping_add(1)) << COUNT_SHIFT) | (was & DEBTS))
-                        | FINAL,
-                )
-            });
-        // The closure never refuses, so both arms hold the mark before it.
-        let (Ok(was) | Err(was)) = made;
-        was
+                let (head, tail) = (ring_at(was, HEAD_SHIFT), ring_at(was, TAIL_SHIFT));
+                (tail.wrapping_sub(head) & RING_BITS < REFUSED_FINALS)
+                    .then(|| with_ring_at(was, TAIL_SHIFT, tail.wrapping_add(1)) | FINAL)
+            })?;
+        let slot = ring_at(was, TAIL_SHIFT) % REFUSED_FINALS;
+        if let Some(cell) = self.refused.get(slot) {
+            // SAFETY: the slot was reserved above and is written by this read alone; the sender
+            // that read what it held last moved the head past it before the reservation, which
+            // read that move (`Self::pop_refused`).
+            unsafe { (*cell.get()).write(to) };
+        }
+        // Released after the write, so the sender that reads the bit reads the Final whole.
+        self.word
+            .fetch_or(1 << (READY_SHIFT as usize + slot), Ordering::Release);
+        Ok(was)
     }
 
-    /// Clear the Final's mark if it is still the one `seen` names, whatever the store did with
-    /// the replies' since: the mark before, where this call cleared it.
+    /// The first Final kept, written whole, for the sender of the face's answers, under the face's
+    /// send place: `None` where none is kept, and where the first is still being written, which
+    /// its read has the face's answers sent after (`DirectSink::keep_refused`).
     #[cfg(wz_owes_answers)]
-    fn clear_final(&self, seen: usize) -> Option<usize> {
-        if seen & FINAL == 0 {
+    pub(super) fn first_refused(&self) -> Option<UnsentFinal> {
+        let word = self.word.load(Ordering::Acquire);
+        let head = ring_at(word, HEAD_SHIFT);
+        if head == ring_at(word, TAIL_SHIFT) {
             return None;
         }
-        self.0
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
-                (now & FINAL != 0 && now >> COUNT_SHIFT == seen >> COUNT_SHIFT)
-                    .then_some(now & !FINAL)
-            })
-            .ok()
+        let slot = head % REFUSED_FINALS;
+        if word & (1 << (READY_SHIFT as usize + slot)) == 0 {
+            return None;
+        }
+        let cell = self.refused.get(slot)?;
+        // SAFETY: the ready bit, read with `Acquire`, was set with `Release` after the slot was
+        // written whole, and no read writes it again before the head moves past it, which only
+        // the holder of the face's send place does (`Self::pop_refused`).
+        Some(unsafe { (*cell.get()).assume_init_read() })
     }
+
+    /// Let go of the first Final kept, sent or gone, by the sender that read it
+    /// (`Self::first_refused`) under the face's send place: the word before, where this let go
+    /// of the last and cleared `FINAL`.
+    #[cfg(wz_owes_answers)]
+    fn pop_refused(&self) -> Option<usize> {
+        // Released, so the read that reserves the slot next writes it after this sender read it.
+        let made = self
+            .word
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |was| {
+                let (head, tail) = (ring_at(was, HEAD_SHIFT), ring_at(was, TAIL_SHIFT));
+                if head == tail {
+                    return None;
+                }
+                let ready = 1 << (READY_SHIFT as usize + head % REFUSED_FINALS);
+                let next = head.wrapping_add(1) & RING_BITS;
+                let now = with_ring_at(was & !ready, HEAD_SHIFT, next);
+                Some(if next == tail { now & !FINAL } else { now })
+            })
+            .ok()?;
+        let emptied =
+            ring_at(made, HEAD_SHIFT).wrapping_add(1) & RING_BITS == ring_at(made, TAIL_SHIFT);
+        emptied.then_some(made)
+    }
+
+    /// Count a refused Request's Final a group's read had no slot for, for the sender of the
+    /// group's answers to count as its congestion's drop (`Self::take_drops`).
+    #[cfg(wz_owes_answers)]
+    fn count_drop(&self) {
+        let _ = self
+            .word
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |was| {
+                (was >> DROPS_SHIFT != usize::MAX >> DROPS_SHIFT)
+                    .then(|| was.wrapping_add(1 << DROPS_SHIFT))
+            });
+    }
+
+    /// Take the count of the Finals the group's read dropped (`Self::count_drop`), by the sender
+    /// of the group's answers under its send place.
+    #[cfg(all(wz_owes_answers, any(test, feature = "group")))]
+    pub(super) fn take_drops(&self) -> usize {
+        if self.word.load(Ordering::Acquire) >> DROPS_SHIFT == 0 {
+            return 0;
+        }
+        self.word
+            .fetch_and((1 << DROPS_SHIFT) - 1, Ordering::AcqRel)
+            >> DROPS_SHIFT
+    }
+}
+
+/// The count of the field at `shift` of a mark's word.
+#[cfg(wz_owes_answers)]
+#[inline(always)]
+const fn ring_at(word: usize, shift: u32) -> usize {
+    (word >> shift) & RING_BITS
+}
+
+/// `word` with the field at `shift` set to `to`, counted modulo the places.
+#[cfg(wz_owes_answers)]
+#[inline(always)]
+const fn with_ring_at(word: usize, shift: u32, to: usize) -> usize {
+    (word & !(RING_BITS << shift)) | ((to & RING_BITS) << shift)
 }
 
 /// The answers the session's reader owes its links, and how many faces are marked as owing
@@ -443,33 +566,51 @@ impl OwedAnswers {
         *head = Some(HeldHead { to, written });
         held.count = count.saturating_add(1);
         held.used = used.saturating_add(written.len);
-        self.marking(|| mark.0.fetch_or(REPLIES, Ordering::AcqRel));
+        self.marking(|| mark.word.fetch_or(REPLIES, Ordering::AcqRel));
         true
     }
 
-    /// Set `mark`, the mark of a face whose send place its caller holds and has just put a refused
-    /// Request's Final in: whether the mark of a Final was set already, by a Final the place's last
-    /// link's parts took with them, which the caller counts as lost.
-    pub(super) fn mark_refused(&self, mark: &OwesMark) -> bool {
-        self.marking(|| mark.set_final()) & FINAL != 0
+    /// Keep `to`, the Final of a Request a read of `mark`'s face refused for want of a row, in the
+    /// mark, with no lock and no wait ([`OwesMark::keep_refused`]), the face counted as owing.
+    /// One the mark has no slot for is a group's (`dropped`), dropped and counted as its
+    /// congestion drops a reply by the next sender of its answers ([`OwesMark::take_drops`]), or
+    /// a link's, whose read stops once it keeps one, so a fault of that stop: counted
+    /// ([`Self::unheld`]) and the session kept.
+    pub(super) fn keep_refused(&self, mark: &OwesMark, to: UnsentFinal, dropped: bool) {
+        let mut kept = false;
+        self.marking(|| match mark.keep_refused(to) {
+            Ok(was) => {
+                kept = true;
+                was
+            }
+            // Every slot taken holds `FINAL`, so the count just made is taken back.
+            Err(was) => was,
+        });
+        if kept {
+            return;
+        }
+        if dropped {
+            mark.count_drop();
+        } else {
+            debug_assert!(dropped, "a link's read keeps one refused Final at a time");
+            self.count_unheld();
+        }
     }
 
-    /// Clear the Final's mark of `mark` as it was `seen` ([`OwesMark::seen`]), its Final sent or
-    /// gone: whether this call cleared it, which a clear by another holder that saw the same mark,
-    /// or a mark set since, keeps from happening twice.
-    pub(super) fn unmark_refused(&self, mark: &OwesMark, seen: usize) -> bool {
-        let Some(was) = mark.clear_final(seen) else {
-            return false;
-        };
-        self.unmarked(was, FINAL);
-        true
+    /// Let go of the first Final `mark` keeps ([`OwesMark::first_refused`]), sent or gone, by
+    /// the sender of its face's answers under the face's send place: the face is counted no more
+    /// where that was the last thing it owed.
+    pub(super) fn pop_refused(&self, mark: &OwesMark) {
+        if let Some(was) = mark.pop_refused() {
+            self.unmarked(was, FINAL);
+        }
     }
 
     /// Mark `mark`'s face as owed a Final left in its query's row, by whoever left it there,
     /// after it did (`FinalHolds::keeping_finals`), counted as owing as the other answers' bits are.
     pub(super) fn mark_row(&self, mark: &OwesMark) {
-        if mark.0.load(Ordering::Acquire) & ROW == 0 {
-            self.marking(|| mark.0.fetch_or(ROW, Ordering::AcqRel));
+        if mark.word.load(Ordering::Acquire) & ROW == 0 {
+            self.marking(|| mark.word.fetch_or(ROW, Ordering::AcqRel));
         }
     }
 
@@ -478,10 +619,10 @@ impl OwedAnswers {
     /// left after the take marks the face again, and the sender marks it again for one it leaves
     /// (`Self::mark_row`).
     pub(super) fn take_row(&self, mark: &OwesMark) -> bool {
-        if mark.0.load(Ordering::Acquire) & ROW == 0 {
+        if mark.word.load(Ordering::Acquire) & ROW == 0 {
             return false;
         }
-        let was = mark.0.fetch_and(!ROW, Ordering::AcqRel);
+        let was = mark.word.fetch_and(!ROW, Ordering::AcqRel);
         if was & ROW == 0 {
             return false;
         }
@@ -535,7 +676,7 @@ impl OwedAnswers {
         if sent != Sent::NoRoom {
             held.release(index, start);
             if held.oldest_at(at).is_none() {
-                self.unmarked(mark.0.fetch_and(!REPLIES, Ordering::AcqRel), REPLIES);
+                self.unmarked(mark.word.fetch_and(!REPLIES, Ordering::AcqRel), REPLIES);
             }
         }
         Some(sent)
@@ -785,59 +926,51 @@ mod tests {
         assert_eq!(owed.unheld(), 1);
     }
 
-    /// The faces marked as owing are counted once each, whether a Final, replies or both make the
-    /// mark: a face is counted when its first bit is set and let go of when its last is cleared. A
-    /// mark of a Final set again over one whose Final was lost is told so and counted once, and a
-    /// clear made with a mark seen before it was set again clears nothing, while a change of the
-    /// replies' bit since the sight does not stop it. The CONTROL is the store before any mark,
-    /// which looks for none. Turned red by a count that does not follow the marks (`marking` or
-    /// `unmarked` dropped), a lost Final read from the replies' bit (`mark_refused` reading
-    /// `OWES` for `FINAL`), or a clear by a stale sight (`set_final` leaving the count alone, or
-    /// `clear_final` comparing the whole word).
+    /// How many faces the store counts as owing.
+    fn owing(owed: &OwedAnswers) -> usize {
+        owed.owing.load(Ordering::SeqCst)
+    }
+
+    /// The faces marked as owing are counted once each, whether kept Finals, replies or both make
+    /// the mark: a face is counted when its first debt is kept and let go of when its last goes.
+    /// The CONTROL is the store before any mark, and a let go of a Final no mark keeps. Turned red
+    /// by a count that does not follow the marks (`marking` or `unmarked` dropped), a face
+    /// counted again for its second Final (`keep_refused` not taking its count back), or let go
+    /// of while a Final is still kept (`pop_refused` clearing `FINAL` before the last).
     #[test]
     fn the_faces_marked_as_owing_are_counted_once_each() {
         let owed = store();
         let (one, two) = (OwesMark::new(), OwesMark::new());
-        assert!(!owed.owing_any(), "CONTROL: no face is marked");
-        assert!(
-            !owed.unmark_refused(&one, one.seen()),
-            "CONTROL: nothing to clear"
-        );
-        assert!(!owed.mark_refused(&one), "a first mark names no lost Final");
-        assert!(!owed.mark_refused(&two));
-        assert!(one.owes() && two.owes());
-        let seen = one.seen();
-        assert!(owed.unmark_refused(&one, seen));
-        assert!(!owed.unmark_refused(&one, seen), "cleared once");
-        assert!(!one.owes());
-        assert!(owed.owing_any(), "the other face is still marked");
-        let stale = two.seen();
-        assert!(
-            owed.mark_refused(&two),
-            "set again over a Final its place let go of"
-        );
-        assert!(
-            !owed.unmark_refused(&two, stale),
-            "a sight from before the mark was set again clears nothing"
-        );
-        assert!(owed.unmark_refused(&two, two.seen()));
-        assert!(!owed.owing_any(), "every mark cleared");
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        let seen = {
-            assert!(!owed.mark_refused(&one));
-            one.seen()
-        };
+        assert!(!owed.owing_any(), "CONTROL: no face is marked");
+        owed.pop_refused(&one);
+        assert!(
+            !one.owes() && owing(&owed) == 0,
+            "CONTROL: a let go of nothing counts nothing"
+        );
+        owed.keep_refused(&one, to, false);
+        owed.keep_refused(&two, to, false);
+        assert!(one.owes() && two.owes());
+        assert_eq!(owing(&owed), 2);
+        owed.keep_refused(&one, to, true);
+        assert_eq!(owing(&owed), 2, "a second Final of a face counts it once");
+        owed.pop_refused(&one);
+        assert!(one.owes(), "one Final is still kept");
+        owed.pop_refused(&one);
+        assert!(!one.owes());
+        assert_eq!(owing(&owed), 1, "the other face is still marked");
+        owed.pop_refused(&two);
+        assert!(!owed.owing_any(), "every mark cleared");
+        owed.keep_refused(&one, to, false);
         assert!(owed.hold(to, &one, reply(1, 0)));
-        assert!(
-            !owed.mark_refused(&two) && owed.unmark_refused(&two, two.seen()),
-            "a face marked for its Final alone"
+        assert_eq!(
+            owing(&owed),
+            1,
+            "a face owing a Final and a reply is counted once"
         );
+        owed.pop_refused(&one);
         assert!(
-            owed.unmark_refused(&one, seen),
-            "a reply held since the sight leaves the Final's clear standing"
-        );
-        assert!(
-            one.holds_replies() && owed.owing_any(),
+            one.holds_replies() && owing(&owed) == 1,
             "the face still owes its reply, counted once"
         );
         assert_eq!(
@@ -845,23 +978,65 @@ mod tests {
             Some(Sent::Took)
         );
         assert!(!one.owes() && !owed.owing_any(), "the last bit cleared");
-        assert!(owed.hold(to, &one, reply(1, 0)));
-        assert!(!owed.mark_refused(&one), "a reply's bit is no lost Final");
-        assert!(owed.unmark_refused(&one, one.seen()));
-        assert!(
-            one.holds_replies() && owed.owing_any(),
-            "the reply still held keeps its face counted"
-        );
         assert_eq!(owed.unheld(), 0, "a mark counts no answer");
         owed.count_unheld();
         assert_eq!(owed.unheld(), 1);
+    }
+
+    /// The Finals a mark keeps leave in the order they were kept, across more than twice its slots
+    /// so the head and the tail wrap; a group's Final past its slots is dropped and counted once
+    /// for its sender to take, nothing kept in its place, and the take leaves no count behind.
+    /// The CONTROL is a new mark, which keeps none and has dropped none. Turned red by a ring that
+    /// hands its Finals out of order or loses one at the wrap (`RING_BITS` the slots and not
+    /// twice them), a full mark that keeps one more over its first (the room's test), or a drop
+    /// counted as a Final no row had a place for (`count_unheld` for a group's).
+    #[test]
+    fn the_finals_a_mark_keeps_leave_in_order_and_a_groups_past_its_slots_are_counted_drops() {
+        let owed = store();
+        let mark = OwesMark::new();
+        let final_of = |rid| UnsentFinal::of(1, rid, 3, QosLevel::DEFAULT);
+        assert_eq!(mark.first_refused(), None, "CONTROL: none kept");
+        assert_eq!(mark.take_drops(), 0, "CONTROL: none dropped");
+        let mut next = 0;
+        let mut out = 0;
+        for round in 0..5 {
+            let keep = 1 + round % REFUSED_FINALS;
+            for _ in 0..keep {
+                next += 1;
+                owed.keep_refused(&mark, final_of(next), true);
+            }
+            for _ in 0..keep {
+                out += 1;
+                assert_eq!(
+                    mark.first_refused().map(|of| of.rid()),
+                    Some(out),
+                    "round {round}: the Finals leave in the order kept"
+                );
+                owed.pop_refused(&mark);
+            }
+            assert_eq!(mark.first_refused(), None, "round {round}: all left");
+            assert!(!mark.owes() && !owed.owing_any());
+        }
+        assert!(next > 2 * REFUSED_FINALS as u32, "the ring wrapped");
+        for rid in 1..=REFUSED_FINALS as u32 + 1 {
+            owed.keep_refused(&mark, final_of(100 + rid), true);
+        }
+        assert_eq!(mark.take_drops(), 1, "the one past the slots is dropped");
+        assert_eq!(mark.take_drops(), 0, "and taken once");
+        assert_eq!(owed.unheld(), 0, "a group's drop is no Final unheld");
+        for rid in 1..=REFUSED_FINALS as u32 {
+            assert_eq!(mark.first_refused().map(|of| of.rid()), Some(100 + rid));
+            owed.pop_refused(&mark);
+        }
+        assert_eq!(mark.first_refused(), None, "the dropped one was never kept");
+        assert!(!owed.owing_any());
     }
 
     /// A face owed changes of the declarations is no face owed answers: it is neither read as
     /// owing them nor counted, and the marks of its Finals and replies, set and cleared, leave its
     /// debt of the declarations as it was. The CONTROL is the debt set on a mark of nothing else.
     /// Turned red by `TOLD` in `OWES`, or by a Final's mark that drops the other debts' bits
-    /// (`set_final` keeping `REPLIES` alone).
+    /// (`keep_refused` storing the word whole).
     #[cfg(not(wz_told_at_once))]
     #[test]
     fn a_debt_of_the_declarations_is_no_answer_owed_and_outlives_the_answers_marks() {
@@ -872,12 +1047,12 @@ mod tests {
             "CONTROL: the debt is set"
         );
         assert!(!mark.owes() && !owed.owing_any(), "no answer is owed");
-        assert!(!owed.mark_refused(&mark));
+        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT), false);
         assert!(
             mark.word().holds_final() && mark.owes_told(),
             "a Final's mark keeps it"
         );
-        assert!(owed.unmark_refused(&mark, mark.seen()));
+        owed.pop_refused(&mark);
         assert!(
             !mark.owes() && !owed.owing_any() && mark.owes_told(),
             "the Final's clear keeps it and counts the face no more"
@@ -896,10 +1071,10 @@ mod tests {
 
     /// A Final left in its query's row marks its face as owing answers, counted once whatever
     /// else it owes, and its mark is taken once: a mark made after the take stands, and the
-    /// marks of the Finals kept in the place clear none of it. The CONTROL is a new mark, which
+    /// marks of the Finals kept in the mark clear none of it. The CONTROL is a new mark, which
     /// owes nothing. Turned red by `ROW` left out of `OWES` (the face not read as owing, and
     /// not counted), a take that clears a bit but `ROW` or counts the face off while it owes a
-    /// Final, or `set_final` dropping the debts' bits below the count.
+    /// Final, or `keep_refused` dropping the debts' bits.
     #[test]
     fn a_final_left_in_a_row_is_owed_counted_once_and_taken_once() {
         let owed = store();
@@ -914,7 +1089,7 @@ mod tests {
         assert!(!owed.take_row(&mark), "once");
         assert!(!mark.owes() && !owed.owing_any(), "the face counted once");
         owed.mark_row(&mark);
-        assert!(!owed.mark_refused(&mark), "a row's mark is no lost Final");
+        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT), false);
         assert!(mark.word().holds_final() && mark.word().owes());
         assert!(owed.take_row(&mark));
         assert!(
@@ -922,7 +1097,7 @@ mod tests {
             "the Final's mark stands past the row's take"
         );
         owed.mark_row(&mark);
-        assert!(owed.unmark_refused(&mark, mark.seen()));
+        owed.pop_refused(&mark);
         assert!(
             mark.owes() && owed.owing_any(),
             "the row's mark stands past the Final's clear"
@@ -934,7 +1109,7 @@ mod tests {
     /// A Request the read keeps is no answer owed: its bit is neither read as owing nor counted,
     /// is kept by the marks of the answers, and is cleared only where the store holds none of the
     /// face's, asked after the clear. The CONTROL is a new mark. Turned red by `KEPT` in `OWES`,
-    /// by `kept_none` clearing the bit with a Request still held, or by `set_final` dropping it.
+    /// by `kept_none` clearing the bit with a Request still held, or by `keep_refused` dropping it.
     #[test]
     fn a_request_kept_is_no_answer_owed_and_is_cleared_once_none_is_held() {
         let owed = store();
@@ -944,8 +1119,8 @@ mod tests {
         mark.keep_requests();
         assert!(mark.word().keeps_requests());
         assert!(!mark.owes() && !mark.word().owes() && !owed.owing_any());
-        assert!(!owed.mark_refused(&mark));
-        assert!(owed.unmark_refused(&mark, mark.seen()));
+        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT), false);
+        owed.pop_refused(&mark);
         assert!(mark.word().keeps_requests(), "the Final's marks keep it");
         assert!(
             mark.kept_none(|| true),

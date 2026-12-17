@@ -124,7 +124,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     /// # Safety
     ///
     /// As [`FaceSite::hold_send`].
-    #[cfg(any(wz_owes_answers, feature = "group"))]
+    #[cfg(any(feature = "group", all(wz_owes_answers, not(wz_place_waits))))]
     #[inline(always)]
     pub(super) unsafe fn hold_send_under<'h>(
         &'h self,
@@ -139,7 +139,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     /// # Safety
     ///
     /// As [`FaceSite::try_hold_send`].
-    #[cfg(feature = "group")]
+    #[cfg(any(feature = "group", all(wz_owes_answers, wz_place_waits)))]
     #[inline(always)]
     pub(super) unsafe fn try_hold_send_under<'h>(
         &'h self,
@@ -204,12 +204,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     Session<L, C, Abi>
 {
     /// Take what a face's send place is taken after, to send through it ([`PlaceTurn`]).
-    #[cfg(any(wz_owes_answers, feature = "group"))]
+    #[cfg(any(feature = "group", all(wz_owes_answers, not(wz_place_waits))))]
     pub(in crate::engine) fn place_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
         self.turn_of(
             #[cfg(wz_send_lock)]
             Some(self.send_held()),
         )
+    }
+
+    /// [`Self::place_turn`] for the read, which waits on no send: `None` while another send holds
+    /// the session's send lock, whose holder is told to wake the session's reader as it lets go
+    /// (`Session::try_send_for_read`).
+    #[cfg(all(wz_owes_answers, wz_place_waits))]
+    pub(in crate::engine) fn try_place_turn(&self) -> Option<PlaceTurn<'_, L, C, Abi>> {
+        Some(self.turn_of(
+            #[cfg(wz_send_lock)]
+            Some(self.try_send_for_read()?),
+        ))
     }
 
     #[cfg(any(wz_owes_answers, feature = "group"))]
@@ -234,6 +245,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     PlaceTurn<'_, L, C, Abi>
 {
     /// What the place is taken with.
+    #[cfg(feature = "group")]
     #[inline(always)]
     pub(in crate::engine) fn key(&self) -> PlaceKey<'_> {
         #[cfg(wz_one_lock)]

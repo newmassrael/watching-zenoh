@@ -58,8 +58,8 @@ pub(super) trait QueryFace {
     /// Let go of the hold [`Self::hold_answers`] raised, when `raised`, and send what it held.
     fn release_answers(&self, raised: bool);
     /// Leave `to`, the Final of the Request the step refused for want of a row, on the reader's
-    /// stack, for the face's send place to keep once the session's lock is let go of
-    /// (`Session::keep_refused_final`).
+    /// stack, for the face's mark to keep once the session's lock is let go of
+    /// (`DirectSink::keep_refused`).
     #[cfg(feature = "queryable")]
     fn leave_refused(&self, to: wz_session_core::query_plane::UnsentFinal);
 }
@@ -188,8 +188,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `z_result_t ret = _Z_RC_IS_NULL(&query) ? _Z_ERR_SYSTEM_OUT_OF_MEMORY : _Z_RES_OK;`), a
     /// difference this engine decides (`docs/upstream-parity.md` section 7). Where the build keeps Finals in
     /// their rows the Final is left to the read's step, which, once the session's lock is let go
-    /// of, has the send place of the face it came by keep it with what the reader owes the face's
-    /// link (`Session::keep_refused_final`). Elsewhere it is sent as a Final no row holds is,
+    /// of, has the mark of the face it came by keep it with what the reader owes the face's link
+    /// (`DirectSink::keep_refused`). Elsewhere it is sent as a Final no row holds is,
     /// at once.
     pub(super) fn answer_refused(&self, records: &dyn QueryFace, arriving: &Arriving<'_, Abi>) {
         let Some((rid, qos)) = arriving.refused else {
