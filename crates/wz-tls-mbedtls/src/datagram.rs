@@ -494,6 +494,15 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         held || self.below.socket.holds_datagram()
     }
 
+    // A handshake under way sends its lost flight again once its timer falls due, and a dial's
+    // is given up at the time it was given, neither of which a datagram wakes the owner for. The
+    // library cancels its timer once the handshake is done, and the socket names none after.
+    fn step_due_ms(&self) -> Option<u64> {
+        let _turn = self.below.turns.take();
+        let timer = self.session.borrow_mut().timer_ms(&self.below)?;
+        Some(timer.min(self.deadline_ms.saturating_sub(self.below.now_ms())))
+    }
+
     const RESOLVES: bool = S::RESOLVES;
 
     fn resolve(
@@ -1103,6 +1112,37 @@ mod tests {
             Ok(Some(Received::whole(4, CLIENT)))
         );
         assert_eq!(&buf[..4], b"next");
+    }
+
+    /// A dial names when its handshake's timer falls due, no later than the time it was given,
+    /// `Some(0)` once the timer has fallen due, and nothing once its handshake is done. Turned red
+    /// by a dial that names no time, or one past its own deadline (`DtlsSocket::step_due_ms`).
+    #[test]
+    fn a_dial_names_its_timer_until_its_handshake_is_done() {
+        let _library = library();
+        let (client, _server, _to_client, _to_server) = pair();
+        let time = client.time.clone();
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, time.clone(), 3_000).unwrap();
+        let due = dial.step_due_ms().expect("the hello's timer runs");
+        assert!(
+            (1..=1_000).contains(&due),
+            "the library's first delay: {due}"
+        );
+        time.0.fetch_add(due * 1_000, Ordering::Relaxed);
+        assert_eq!(dial.step_due_ms(), Some(0), "fallen due");
+
+        let (client, _server, _to_client, _to_server) = pair();
+        let time = client.time.clone();
+        let short = DtlsSocket::begin_dial(client, SERVER, &psk, time, 300).unwrap();
+        assert_eq!(
+            short.step_due_ms(),
+            Some(300),
+            "the time it was given comes first"
+        );
+
+        let (sealed, _port, _to_client, _to_server) = meet();
+        assert_eq!(sealed.step_due_ms(), None, "a handshake done runs no timer");
     }
 
     /// A dial no peer answers sends its hello again only once its timer has fallen due on its

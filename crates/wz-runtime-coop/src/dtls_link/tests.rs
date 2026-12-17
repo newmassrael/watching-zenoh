@@ -39,7 +39,7 @@ const SYN: &[u8] = &[0x01, 0x09];
 /// A session of the test, as the host's socket of a dial or of a port: it reads `inbound`, each
 /// datagram from the address queued with it, and queues what it sends on `out` with the address it
 /// goes to; its handshake takes `looks` looks, refused at the end when `refused`; its own layer is
-/// next due when `due` says.
+/// next due when `due` says; a wait finds its input by `wait`.
 struct Session {
     local: SocketAddr,
     inbound: Wire,
@@ -47,6 +47,7 @@ struct Session {
     looks: Cell<u32>,
     refused: bool,
     due: Rc<Cell<Option<u64>>>,
+    wait: Option<WaitOn>,
 }
 
 impl DatagramSocket for Session {
@@ -101,6 +102,10 @@ impl DatagramSocket for Session {
     fn step_due_ms(&self) -> Option<u64> {
         self.due.get()
     }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.wait
+    }
 }
 
 /// The host's DTLS stack, as the test keeps it: the endpoint each dial was asked for, the
@@ -116,6 +121,9 @@ struct Host {
     from_port: Wire,
     refuse: Cell<bool>,
     due: Rc<Cell<Option<u64>>>,
+    /// What a wait finds a dial's input by, and when a dial's session is next due.
+    dial_wait: Cell<Option<WaitOn>>,
+    dial_due: Rc<Cell<Option<u64>>>,
 }
 
 #[derive(Clone, Default)]
@@ -138,7 +146,8 @@ impl DtlsOpen for TestOpen {
             out: Rc::clone(&self.0.from_dialler),
             looks: Cell::new(1),
             refused: self.0.refuse.get(),
-            due: Rc::default(),
+            due: Rc::clone(&self.0.dial_due),
+            wait: self.0.dial_wait.get(),
         })
     }
 
@@ -162,6 +171,7 @@ impl DtlsOpen for TestOpen {
             looks: Cell::new(0),
             refused: false,
             due: Rc::clone(&self.0.due),
+            wait: None,
         })
     }
 }
@@ -243,6 +253,35 @@ fn a_dial_makes_a_dtls_link_once_its_handshake_is_done() {
         .pump()
         .recv_with(&mut |batch| got.extend_from_slice(batch)));
     assert_eq!(got, b"xyz");
+}
+
+/// A `dtls/` dial names the input of its session's socket and its session's timer as its own,
+/// by which it wakes its owner. The CONTROL is a dial over a socket that names no input, which
+/// names none. Turned red by a dial that names neither (`DtlsDial::input_wait`,
+/// `DtlsDial::step_due_ms`), or a stack that hides them (`DtlsLinksDial`).
+#[test]
+fn a_dtls_dial_names_its_sockets_input_and_its_sessions_timer() {
+    let open = TestOpen::default();
+    let links = links(&open);
+    let peer = || DialPeer::of("dtls/192.0.2.1:7447");
+    let quiet = links
+        .begin_initiator_for(Locator::dtls(AT), peer())
+        .expect("a dial");
+    assert_eq!(
+        quiet.input_wait(),
+        None,
+        "CONTROL: a socket that names none"
+    );
+    assert_eq!(quiet.step_due_ms(), None);
+    open.0.dial_wait.set(Some(WaitOn::Socket(5)));
+    open.0.dial_due.set(Some(40));
+    let dial = links
+        .begin_initiator_for(Locator::dtls(AT), peer())
+        .expect("a dial");
+    assert_eq!(dial.input_wait(), Some(WaitOn::Socket(5)));
+    assert_eq!(dial.step_due_ms(), Some(40));
+    open.0.dial_due.set(Some(0));
+    assert_eq!(dial.step_due_ms(), Some(0), "read as it stands");
 }
 
 /// A handshake the peer refuses refuses the dial and makes no link; a `dtls/` open that would
