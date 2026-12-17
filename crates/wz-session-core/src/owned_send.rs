@@ -25,14 +25,66 @@ pub struct OwnedSend {
     pub priority: Priority,
 }
 
-/// What an owned send carries: a message, or the bytes of a Push a router relays, encoded once for
-/// every face and group of its fan-out ([`crate::encoded_push::EncodedPush`]), which every
-/// transport frames as they are.
+/// What an owned send carries: a message, the bytes of a Push a router relays, encoded once for
+/// every face and group of its fan-out ([`crate::encoded_push::EncodedPush`]), or a message
+/// written where it was made ([`Written`]); the bytes of either are framed as they are.
 #[derive(Debug)]
 enum Payload {
     Message(NetworkMessage),
     #[cfg(feature = "codec-push")]
     Relayed(alloc::boxed::Box<crate::encoded_push::EncodedPush>),
+    #[cfg(all(wz_data_send, feature = "codec-frame"))]
+    Written(alloc::boxed::Box<Written>),
+}
+
+/// A message written once by the writer of its kind from where its parts lay, and what its
+/// transport is told of it: what a backing that keeps a group's replies until its loop sends them
+/// holds, so that no owned record of the reply is built to be encoded later. Boxed in the send, so
+/// a send is no larger for it.
+#[cfg(all(wz_data_send, feature = "codec-frame"))]
+struct Written {
+    outbound: crate::transport_tx::Outbound,
+    count: crate::transport_tx::TxCount,
+    body: alloc::vec::Vec<u8>,
+}
+
+#[cfg(all(wz_data_send, feature = "codec-frame"))]
+impl core::fmt::Debug for Written {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Written")
+            .field("outbound", &self.outbound)
+            .field("len", &self.body.len())
+            .finish()
+    }
+}
+
+#[cfg(all(wz_data_send, feature = "codec-frame"))]
+impl Written {
+    /// `f` handed the message as it was written: its bytes as they are, bounded by their length,
+    /// counted and framed as the message they were written from.
+    fn lend<R>(&self, f: impl FnOnce(OutboundMessage<'_>) -> R) -> R {
+        let body = |sink: &mut crate::tx_buf::TxSink<'_>| {
+            sce_forge_runtime::codec::SceSink::write_bytes(sink, &self.body)
+        };
+        f(OutboundMessage {
+            outbound: crate::transport_tx::Outbound {
+                size: size_hint(|| self.body.len()),
+                ..self.outbound
+            },
+            count: self.count,
+            body: &body,
+        })
+    }
+
+    /// The message the bytes were written from, read back as one message held whole; the codec's
+    /// refusal of bytes that are not exactly one message.
+    fn read_back(&self) -> Result<NetworkMessage, sce_forge_runtime::codec::CodecError> {
+        let mut messages = crate::network_message::parse_frame_payload(&self.body)?;
+        match (messages.pop(), messages.is_empty()) {
+            (Some(message), true) => Ok(message),
+            _ => Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange),
+        }
+    }
 }
 
 impl OwnedSend {
@@ -76,27 +128,63 @@ impl OwnedSend {
         }
     }
 
-    /// The message sent, `None` for a relayed Push, which is bytes.
+    /// `message` written once by its own writer into bytes the send holds, sent as they are from
+    /// then on, on the band and the channel its conduit names: what a backing that keeps a group's
+    /// replies until its loop sends them queues of a reply written where it lies
+    /// (`MulticastReply::written`). The codec's refusal of a message its writer cannot write.
+    #[cfg(all(wz_data_send, feature = "codec-frame"))]
+    pub fn written(
+        message: &OutboundMessage<'_>,
+    ) -> Result<Self, sce_forge_runtime::codec::CodecError> {
+        let mut body = alloc::vec::Vec::new();
+        crate::tx_buf::over_vec(&mut body, |buf| {
+            message
+                .body
+                .write_body(&mut crate::tx_buf::TxSink::new(buf))
+        })?;
+        let crate::transport_tx::Conduit {
+            priority, reliable, ..
+        } = message.outbound.conduit;
+        Ok(Self {
+            payload: Payload::Written(alloc::boxed::Box::new(Written {
+                outbound: message.outbound,
+                count: message.count,
+                body,
+            })),
+            reliable,
+            priority,
+        })
+    }
+
+    /// The message sent, `None` for one held as bytes: a relayed Push, or a message written where
+    /// it was made ([`Self::written`]), which [`Self::into_message`] and [`Self::message_mut`]
+    /// read back.
     pub fn message(&self) -> Option<&NetworkMessage> {
         match &self.payload {
             Payload::Message(message) => Some(message),
             #[cfg(feature = "codec-push")]
             Payload::Relayed(_) => None,
+            #[cfg(all(wz_data_send, feature = "codec-frame"))]
+            Payload::Written(_) => None,
         }
     }
 
-    /// The message sent, taken out of the send, `None` for a relayed Push.
+    /// The message sent, taken out of the send: a written one read back as the message it was
+    /// written from. `None` for a relayed Push, and for written bytes that do not read back.
     pub fn into_message(self) -> Option<NetworkMessage> {
         match self.payload {
             Payload::Message(message) => Some(message),
             #[cfg(feature = "codec-push")]
             Payload::Relayed(_) => None,
+            #[cfg(all(wz_data_send, feature = "codec-frame"))]
+            Payload::Written(written) => written.read_back().ok(),
         }
     }
 
-    /// The message sent, to be rewritten (a group's egress namespace): a relayed Push is read back
-    /// as the owned message first, and is sent as that message from then on. The codec's refusal
-    /// of bytes that do not read back.
+    /// The message sent, to be rewritten or read whole (a group's egress namespace, the egress
+    /// rules of a governed group): a relayed Push or a written message is read back as the owned
+    /// message first, and is sent as that message from then on. The codec's refusal of bytes that
+    /// do not read back.
     pub fn message_mut(
         &mut self,
     ) -> Result<&mut NetworkMessage, sce_forge_runtime::codec::CodecError> {
@@ -105,17 +193,27 @@ impl OwnedSend {
             let owned = push.to_push()?;
             self.payload = Payload::Message(NetworkMessage::Push(alloc::boxed::Box::new(owned)));
         }
+        #[cfg(all(wz_data_send, feature = "codec-frame"))]
+        if let Payload::Written(written) = &self.payload {
+            self.payload = Payload::Message(written.read_back()?);
+        }
         match &mut self.payload {
             Payload::Message(message) => Ok(message),
-            // Read back above: no relayed Push is left to be answered for.
+            // Read back above: no bytes are left to be answered for.
             #[cfg(feature = "codec-push")]
             Payload::Relayed(_) => Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange),
+            #[cfg(all(wz_data_send, feature = "codec-frame"))]
+            Payload::Written(_) => Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange),
         }
     }
 
-    /// Whether the message answers what a peer asked ([`NetworkMessage::is_reply`]); a relayed
-    /// Push answers nothing.
+    /// Whether the message answers what a peer asked ([`NetworkMessage::is_reply`]), a written
+    /// one read off the message it was written from; a relayed Push answers nothing.
     pub fn is_reply(&self) -> bool {
+        #[cfg(all(wz_data_send, feature = "codec-frame"))]
+        if let Payload::Written(written) = &self.payload {
+            return written.read_back().is_ok_and(|message| message.is_reply());
+        }
         self.message().is_some_and(NetworkMessage::is_reply)
     }
 }
@@ -326,13 +424,16 @@ pub fn with_send<R>(
     let _ = send.priority;
     #[cfg(not(feature = "codec-declare"))]
     let _ = form;
-    // A relayed Push exists only where a Push is framed; elsewhere the payload is one message.
-    #[cfg(feature = "codec-push")]
+    // Bytes are held only where a frame is read (a Push relayed, a message written where it was
+    // made); elsewhere the payload is one message.
+    #[cfg(feature = "codec-frame")]
     let message = match &send.payload {
         Payload::Message(message) => message,
+        #[cfg(feature = "codec-push")]
         Payload::Relayed(push) => return Some(relayed(push, send.priority, send.reliable, f)),
+        Payload::Written(written) => return Some(written.lend(f)),
     };
-    #[cfg(not(feature = "codec-push"))]
+    #[cfg(not(feature = "codec-frame"))]
     let Payload::Message(message) = &send.payload;
     match message {
         #[cfg(feature = "codec-push")]
@@ -413,6 +514,55 @@ mod tests {
             crate::response_final_build::build_response_final(7, crate::sample::QosLevel::DEFAULT),
         ))
         .is_reply());
+    }
+
+    /// A message written where it was made is sent as the bytes it was written to, framed as the
+    /// message itself is, holds no message a reader could take for one, and is read back whole as
+    /// the message it was written from, its reply read off that message. Turned red by a written
+    /// send framed with another outbound or body than its message's (`Written::lend`), one that
+    /// reads back as another message (`Written::read_back`), or one sent on another channel.
+    #[cfg(feature = "declare-final")]
+    #[test]
+    fn a_written_message_is_sent_as_written_and_read_back_whole() {
+        use crate::tx_buf::TxSink;
+        let read = |message: OutboundMessage<'_>| {
+            let mut bytes = alloc::vec::Vec::new();
+            message
+                .body
+                .write_body(&mut TxSink::new(&mut bytes))
+                .expect("the message encodes");
+            (message.outbound, bytes)
+        };
+        let answer = crate::declare_build::build_declare_final_reply(DeclareQosExt::Stamped, 7);
+        let owned = OwnedSend::reliable(NetworkMessage::Declare(alloc::boxed::Box::new(
+            answer.clone(),
+        )));
+        let expected = with_send(&owned, DeclareQosExt::Stamped, read).expect("framed");
+        let write = || {
+            with_send(&owned, DeclareQosExt::Stamped, |message| {
+                OwnedSend::written(&message)
+            })
+            .expect("framed")
+            .expect("written")
+        };
+        let written = write();
+        assert!(written.message().is_none(), "a written send is bytes");
+        assert!(written.reliable);
+        assert!(written.is_reply(), "the final of an interest's answer");
+        assert_eq!(
+            with_send(&written, DeclareQosExt::Stamped, read),
+            Some(expected)
+        );
+        match written.into_message() {
+            Some(NetworkMessage::Declare(declare)) => assert_eq!(*declare, answer),
+            _ => panic!("read back as the declaration it was written from"),
+        }
+        let mut rewritten = write();
+        assert!(rewritten.message_mut().is_ok());
+        assert!(
+            matches!(rewritten.message(), Some(NetworkMessage::Declare(declare)) if **declare == answer),
+            "read back once, and held whole from then on"
+        );
     }
 
     /// A Declare of the `implied` form carries no `ext_qos` and is sent as the declaration it
