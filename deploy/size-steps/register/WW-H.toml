@@ -1,0 +1,9 @@
+title = "one store of blocks: every fixed place a chunk of one table, one count head"
+design = "docs/size/win-design/win-wire.md"
+section = "7"
+status = "not-started"
+families = ["heap", "open-close"]
+cases = ["pico-api-coop-nostd"]
+owner = "unowned"
+estimate = [2800, 4300]
+deletes = ["CountedByteCells", "LentByteCells", "HeapByteCells", "link_cells::CellHead", "object_slot::Lender", "process_pool::Reserved", "image::take_block", "image::take_tail"]

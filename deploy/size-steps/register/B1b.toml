@@ -1,0 +1,8 @@
+title = "the window's loop shared by its two hosts through a helper"
+design = "docs/size/steps/b1-read-turn.md"
+section = "7"
+status = "withdrawn"
+families = ["scouting"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+owner = "size"
+measured = ["pico-peer-coop=+296", "pico-api-coop-nostd=+303"]

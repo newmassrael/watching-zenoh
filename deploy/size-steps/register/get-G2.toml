@@ -1,0 +1,9 @@
+title = "settle_leg the one write of a leg's column"
+design = "docs/size/steps/get-one-life.md"
+section = "8"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [150, 350]
+measured = ["pico-api-coop-nostd=-722"]
+after = ["get-G1"]

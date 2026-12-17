@@ -91,7 +91,7 @@
   <sce:feature name="declare-token" requires="codec-declare rx-control"/>
   <sce:feature name="declare-undeclare" requires="codec-declare"/>
   <sce:feature name="deferred-fire" requires="alloc"/>
-  <sce:feature name="dissect" requires="alloc codec-close codec-declare codec-fragment codec-frame codec-init-body codec-join codec-keep-alive codec-open-body codec-push codec-request codec-response codec-response-final"/>
+  <sce:feature name="dissect" requires="alloc codec-close codec-declare codec-fragment codec-frame codec-init-body codec-join codec-keep-alive codec-open-body codec-push codec-request codec-response codec-response-final request-query"/>
   <sce:feature name="dissect-serde" requires="dissect"/>
   <sce:feature name="e2e-sender-demux"/>
   <sce:feature name="e2e-supervision"/>
@@ -181,8 +181,8 @@
   <sce:feature name="pubsub-ts-stack" requires="alloc"/>
   <sce:feature name="query-attachment" requires="attachment-bytes"/>
   <sce:feature name="query-consolidation" requires="query-get"/>
-  <sce:feature name="query-get" requires="rx-response"/>
-  <sce:feature name="query-queryable" requires="codec-request codec-response rx-request"/>
+  <sce:feature name="query-get" requires="request-query rx-response"/>
+  <sce:feature name="query-queryable" requires="codec-response request-query rx-request"/>
   <sce:feature name="query-replies-with-final"/>
   <sce:feature name="query-reply" requires="codec-response"/>
   <sce:feature name="query-reply-err"/>
@@ -196,6 +196,7 @@
   <sce:feature name="reply-egress-gate" requires="alloc"/>
   <sce:feature name="reply-source-info"/>
   <sce:feature name="request-put-del" requires="rx-request"/>
+  <sce:feature name="request-query" requires="codec-request"/>
   <sce:feature name="resource-snapshot"/>
   <sce:feature name="rest-puts"/>
   <sce:feature name="retry-schedule" requires="session-unicast"/>

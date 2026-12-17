@@ -1830,7 +1830,7 @@ pub fn multicast_frame_or_fragments(
     any(
         feature = "codec-push",
         feature = "codec-declare",
-        feature = "codec-request",
+        feature = "request-query",
         feature = "codec-response",
         feature = "codec-response-final"
     )
@@ -1843,7 +1843,7 @@ mod tests {
     // encode_frame_with_push round-trip test (codec-push).
     #[cfg(feature = "codec-push")]
     use crate::inbound::{parse_inbound, InboundFrame};
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     use crate::request_build::build_request_query;
     #[cfg(feature = "codec-response")]
     use crate::response_build::build_response_reply;
@@ -1858,7 +1858,7 @@ mod tests {
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-declare",
-        feature = "codec-request",
+        feature = "request-query",
         feature = "codec-response",
         feature = "codec-response-final"
     ))]
@@ -1988,7 +1988,7 @@ mod tests {
                 wz_codecs::declare::DeclareWire::measure(&declare).len()
             );
         }
-        #[cfg(feature = "codec-request")]
+        #[cfg(feature = "request-query")]
         {
             let request = build_request_query(
                 42,
@@ -2475,7 +2475,7 @@ mod tests {
         assert_eq!(&frame[2..], want.as_slice());
     }
 
-    #[cfg(feature = "codec-request")]
+    #[cfg(feature = "request-query")]
     #[test]
     fn encode_frame_with_request_wraps_request_in_frame_envelope() {
         let request = build_request_query(

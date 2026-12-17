@@ -1,0 +1,431 @@
+# The reading of pico-api-coop-nostd and its rows: written by size_register_gate.py --refresh, never by hand.
+
+commit = "59a1f16e3d"
+date = "2026-12-15"
+pin = "6a881c21dad1"
+
+[[row]]
+area = "codec"
+family = "codec"
+wz = 60004
+pico = 36707
+
+[[row]]
+area = "doors"
+family = "doors"
+wz = 106039
+pico = 74440
+
+[[row]]
+area = "driver"
+family = "admin"
+wz = 129
+pico = 0
+
+[[row]]
+area = "driver"
+family = "advanced"
+wz = 488
+pico = 124
+
+[[row]]
+area = "driver"
+family = "declare"
+wz = 356
+pico = 0
+
+[[row]]
+area = "driver"
+family = "inbound"
+wz = 602
+pico = 0
+
+[[row]]
+area = "driver"
+family = "interest-replay"
+wz = 208
+pico = 0
+
+[[row]]
+area = "driver"
+family = "interfaces"
+wz = 947
+pico = 388
+
+[[row]]
+area = "driver"
+family = "lease"
+wz = 226
+pico = 358
+
+[[row]]
+area = "driver"
+family = "links"
+wz = 8930
+pico = 6409
+
+[[row]]
+area = "driver"
+family = "liveliness"
+wz = 33
+pico = 0
+
+[[row]]
+area = "driver"
+family = "matching"
+wz = 45
+pico = 0
+
+[[row]]
+area = "driver"
+family = "multicast"
+wz = 8921
+pico = 4159
+
+[[row]]
+area = "driver"
+family = "open-close"
+wz = 1253
+pico = 235
+
+[[row]]
+area = "driver"
+family = "peers"
+wz = 3271
+pico = 605
+
+[[row]]
+area = "driver"
+family = "platform"
+wz = 1862
+pico = 4309
+
+[[row]]
+area = "driver"
+family = "publish-tx"
+wz = 1409
+pico = 254
+
+[[row]]
+area = "driver"
+family = "query"
+wz = 686
+pico = 457
+
+[[row]]
+area = "driver"
+family = "read-turn"
+wz = 5691
+pico = 953
+
+[[row]]
+area = "driver"
+family = "residue"
+wz = 478
+pico = 0
+
+[[row]]
+area = "driver"
+family = "rest"
+wz = 4664
+pico = 4048
+
+[[row]]
+area = "driver"
+family = "scouting"
+wz = 450
+pico = 4
+
+[[row]]
+area = "driver"
+family = "tasks"
+wz = 863
+pico = 5
+
+[[row]]
+area = "driver"
+family = "text"
+wz = 795
+pico = 3751
+
+[[row]]
+area = "driver"
+family = "transport"
+wz = 950
+pico = 27
+
+[[row]]
+area = "heap"
+family = "heap"
+wz = 5915
+pico = 1521
+
+[[row]]
+area = "keyexpr"
+family = "keyexpr"
+wz = 8431
+pico = 14302
+
+[[row]]
+area = "language"
+family = "language"
+wz = 32597
+pico = 64731
+
+[[row]]
+area = "sessions"
+family = "admin"
+wz = 844
+pico = 988
+
+[[row]]
+area = "sessions"
+family = "advanced"
+wz = 3296
+pico = 900
+
+[[row]]
+area = "sessions"
+family = "declare"
+wz = 30712
+pico = 5544
+
+[[row]]
+area = "sessions"
+family = "inbound"
+wz = 8915
+pico = 2759
+
+[[row]]
+area = "sessions"
+family = "interest-replay"
+wz = 5455
+pico = 8092
+
+[[row]]
+area = "sessions"
+family = "lease"
+wz = 1742
+pico = 79
+
+[[row]]
+area = "sessions"
+family = "links"
+wz = 1080
+pico = 129
+
+[[row]]
+area = "sessions"
+family = "liveliness"
+wz = 2399
+pico = 4400
+
+[[row]]
+area = "sessions"
+family = "matching"
+wz = 4318
+pico = 3227
+
+[[row]]
+area = "sessions"
+family = "multicast"
+wz = 21811
+pico = 83
+
+[[row]]
+area = "sessions"
+family = "open-close"
+wz = 11507
+pico = 3143
+
+[[row]]
+area = "sessions"
+family = "payload"
+wz = 915
+pico = 1873
+
+[[row]]
+area = "sessions"
+family = "peers"
+wz = 10325
+pico = 2924
+
+[[row]]
+area = "sessions"
+family = "platform"
+wz = 323
+pico = 158
+
+[[row]]
+area = "sessions"
+family = "publish-tx"
+wz = 18187
+pico = 534
+
+[[row]]
+area = "sessions"
+family = "query"
+wz = 23676
+pico = 15454
+
+[[row]]
+area = "sessions"
+family = "read-turn"
+wz = 18561
+pico = 3
+
+[[row]]
+area = "sessions"
+family = "residue"
+wz = 687
+pico = 0
+
+[[row]]
+area = "sessions"
+family = "rest"
+wz = 17288
+pico = 1080
+
+[[row]]
+area = "sessions"
+family = "scouting"
+wz = 2044
+pico = 2597
+
+[[row]]
+area = "sessions"
+family = "tasks"
+wz = 1304
+pico = 1327
+
+[[row]]
+area = "sessions"
+family = "text"
+wz = 4020
+pico = 0
+
+[[row]]
+area = "sessions"
+family = "transport"
+wz = 2439
+pico = 157
+
+[[row]]
+area = "transport"
+family = "admin"
+wz = 0
+pico = 162
+
+[[row]]
+area = "transport"
+family = "advanced"
+wz = 211
+pico = 0
+
+[[row]]
+area = "transport"
+family = "declare"
+wz = 465
+pico = 233
+
+[[row]]
+area = "transport"
+family = "inbound"
+wz = 1844
+pico = 0
+
+[[row]]
+area = "transport"
+family = "interest-replay"
+wz = 1268
+pico = 0
+
+[[row]]
+area = "transport"
+family = "lease"
+wz = 1287
+pico = 1397
+
+[[row]]
+area = "transport"
+family = "links"
+wz = 314
+pico = 10
+
+[[row]]
+area = "transport"
+family = "liveliness"
+wz = 60
+pico = 0
+
+[[row]]
+area = "transport"
+family = "multicast"
+wz = 4178
+pico = 7378
+
+[[row]]
+area = "transport"
+family = "open-close"
+wz = 386
+pico = 274
+
+[[row]]
+area = "transport"
+family = "peers"
+wz = 5968
+pico = 4145
+
+[[row]]
+area = "transport"
+family = "platform"
+wz = 650
+pico = 0
+
+[[row]]
+area = "transport"
+family = "publish-tx"
+wz = 3568
+pico = 3807
+
+[[row]]
+area = "transport"
+family = "query"
+wz = 1275
+pico = 124
+
+[[row]]
+area = "transport"
+family = "read-turn"
+wz = 5078
+pico = 2620
+
+[[row]]
+area = "transport"
+family = "residue"
+wz = 16
+pico = 0
+
+[[row]]
+area = "transport"
+family = "rest"
+wz = 4291
+pico = 400
+
+[[row]]
+area = "transport"
+family = "scouting"
+wz = 137
+pico = 0
+
+[[row]]
+area = "transport"
+family = "text"
+wz = 421
+pico = 37
+
+[[row]]
+area = "transport"
+family = "transport"
+wz = 9314
+pico = 7075

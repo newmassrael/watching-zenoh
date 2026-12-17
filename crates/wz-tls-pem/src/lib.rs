@@ -4,9 +4,11 @@
 //! The PEM bytes a TLS config key names, resolved from a file path or a base64 token.
 //!
 //! The edge that holds the key spellings resolves "path or base64" once and hands PEM BYTES
-//! inward, so no layer below it carries key-encoding knowledge. [`pem_of_file`] and
-//! [`pem_of_base64`] are that resolution, and they are the only one: the tokio engine's rustls
-//! configs and the cooperative engine's Mbed TLS channel both take what they return.
+//! inward, so no layer below it carries key-encoding knowledge. [`pem_of_file`] and, with the
+//! `base64` feature, `pem_of_base64` are that resolution: the tokio engine's rustls configs and
+//! the cooperative engine's channels take what they return. A build whose channel is Mbed TLS
+//! decodes a base64 token by that library's decoder, as zenoh-pico's link does, and leaves
+//! `base64` off, so its image carries one decoder.
 //!
 //! Reading the file is the host's. The crate is `no_std` with `alloc` without its `std`
 //! feature, because the pico C library's cooperative engine links no `std`
@@ -27,6 +29,7 @@ pub enum PemError {
     /// building a certless config.
     Empty,
     /// The token is not standard (RFC 4648) base64 once its surrounding whitespace is trimmed.
+    #[cfg(feature = "base64")]
     Base64(base64::DecodeError),
 }
 
@@ -34,6 +37,7 @@ impl core::fmt::Display for PemError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             PemError::Empty => f.write_str("TLS PEM file is empty"),
+            #[cfg(feature = "base64")]
             PemError::Base64(err) => write!(f, "TLS PEM token is not base64: {err}"),
         }
     }
@@ -62,6 +66,7 @@ pub fn pem_of_file(bytes: Vec<u8>) -> Result<Vec<u8>, PemError> {
 /// Surrounding whitespace is trimmed first (a base64 blob from a file or env var commonly
 /// carries a trailing newline, which the strict STANDARD engine would otherwise reject);
 /// internal non-alphabet bytes still error.
+#[cfg(feature = "base64")]
 pub fn pem_of_base64(b64: &str) -> Result<Vec<u8>, PemError> {
     use base64::{engine::general_purpose, Engine};
     general_purpose::STANDARD

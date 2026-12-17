@@ -351,7 +351,7 @@ impl<'a> ExtEntryBytes<'a> for wz_codecs::ext_entry::ExtEntryView<'a> {
     }
 }
 
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 mod query {
     use super::{
         ExtEntryBytes, ExtEntryOwned, ExtEntryOwnedVariant, ExtEntryStorage, ExtEntryView,
@@ -626,14 +626,14 @@ mod query {
     }
 }
 
-#[cfg(feature = "codec-request")]
+#[cfg(feature = "request-query")]
 pub use query::query_ext_from_generic;
-#[cfg(all(feature = "codec-request", feature = "alloc"))]
+#[cfg(all(feature = "request-query", feature = "alloc"))]
 pub use query::{query_value_payload_len, query_view_value_len};
 
 /// A generic entry moved into a Query's chain: the value read as its fields, every other identity
 /// a body read by its encoding, and the entries no Query entry can hold refused.
-#[cfg(all(test, feature = "codec-request", feature = "alloc"))]
+#[cfg(all(test, feature = "request-query", feature = "alloc"))]
 mod query_entry_tests {
     use super::{query_ext_from_generic, ExtEntryView};
     use crate::ext_header::body_eid;

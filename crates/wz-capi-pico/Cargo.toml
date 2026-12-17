@@ -1779,6 +1779,7 @@ transport-link-unixpipe = ["wz-capi-coop?/unixpipe-host"]
 # no link for.
 transport-link-quic = [
     "dep:wz-tls-pem",
+    "wz-tls-pem/base64",
     "wz-capi-coop?/quic",
     "tls-material-at-link",
     "tls-empty-roots-refused",
@@ -1800,7 +1801,7 @@ host-std = ["os-host", "wz-cdylib-runtime/host-std"]
 # links no `std`. It reads the
 # host's wall clock for the certificates' dates, so a Zephyr image is refused it by name
 # (`src/lib.rs`), and beside `tls-mbedtls` it is refused: a library has one `tls/` link.
-transport-link-tls = ["dep:wz-tls-pem", "wz-capi-coop?/tls-rustls", "link-tls"]
+transport-link-tls = ["dep:wz-tls-pem", "wz-tls-pem/base64", "wz-capi-coop?/tls-rustls", "link-tls"]
 # The `tls/` link, dial and accept, as zenoh-pico's `Z_FEATURE_LINK_TLS` names it: the capability that
 # switch maps to (`deploy/wz-config.toml`). It carries no code: a secure channel provides the link
 # and turns it on, `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls),
@@ -1818,7 +1819,9 @@ tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # so a default build takes it with `--features tls-mbedtls`; beside `transport-link-tls` (rustls)
 # it is refused: a library has one `tls/` link.
 # The PEM files the keys name are read by the host layer (`src/os`, as zenoh-pico's Mbed TLS reads
-# them) and resolved by `wz-tls-pem` without `std`, so the library links none. It is a capability
+# them) and resolved by `wz-tls-pem` without `std`, so the library links none; a base64 value is
+# decoded by Mbed TLS's own decoder, as zenoh-pico's link decodes it, and `wz-tls-pem`'s `base64`
+# stays off, so the library links that one decoder. It is a capability
 # (`deploy/wz-config.toml`), which also declares the TLS memory doors in `zext.h`; the weak forward
 # is the one every capability carries and turns nothing on.
 tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tls"]
@@ -2311,6 +2314,12 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).
 wz-codecs = { path = "../wz-codecs", default-features = false }
+# The record the generated table of pico's links returns (`src/link_properties.rs`,
+# `sources/algorithms/pico_link_properties.scxml`) implements `::sce_forge_runtime::portable::MapKey`, so
+# a record of it could key a map (SCE ADR 0108), and names the crate by its path, so it is declared
+# direct. Already in every build's graph through the session core, which depends on it
+# unconditionally; no feature named, as the core names the ones it needs.
+sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
 # The advanced plane's rules (the `@adv` grammar, the cache, the publisher's composite, the
 # subscriber's machine and its host over the port) and the node's time its publisher stamps from,
 # which no engine owns: named where they live, so the plane runs over the engine port

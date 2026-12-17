@@ -1,0 +1,14 @@
+title = "the legs of a get's issue owed and taken back as one column each"
+design = "docs/design/f5-get-one-row.md"
+section = "4"
+status = "branch"
+branch = "sz-f6"
+change = "Ie8d7568af8a8c42385d277fbfd043cabb58249f1"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-get"
+estimate = [200, 400]
+# owe +188, take_links +188, DirectSink::request +170, take +121, answer +118, get_on +6,
+# settle_leg -183: F5-2r takes it back.
+measured = ["pico-api-coop-nostd=+608"]
+after = ["F5-1"]

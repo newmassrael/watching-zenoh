@@ -1,0 +1,10 @@
+title = "a group's look in the order of a face's: its send place before the session's lock"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+branch = "gk3d-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+measured = ["pico-api-coop-nostd=-215"]
+after = ["GK2"]
+deletes = ["lead_group_row"]

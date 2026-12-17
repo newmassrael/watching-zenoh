@@ -1,0 +1,8 @@
+title = "the region and the image in static storage laid out by the build (RAM)"
+design = "docs/size/steps/mcu-heap-over-pico.md"
+section = "4"
+branch = "mcuram-1210"
+families = []
+cases = ["*"]
+owner = "mcuram"
+after = ["heap-J1"]

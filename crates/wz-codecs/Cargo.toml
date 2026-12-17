@@ -50,7 +50,7 @@ path = "src/lib.rs"
 # pair (R311a4 wz facade exposes the forwards; R311a2/3 gate the
 # session_glue use sites; until then `--no-default-features` at
 # wz-runtime-tokio level breaks compile, which is intended).
-default = ["alloc", "codec-init-body", "codec-open-body", "codec-keep-alive", "codec-close", "codec-scout", "codec-hello", "codec-join", "codec-response-final", "codec-fragment", "codec-frame", "codec-push", "codec-declare", "codec-request", "request-put-del", "codec-response", "codec-serial", "codec-linkstate"]
+default = ["alloc", "codec-init-body", "codec-open-body", "codec-keep-alive", "codec-close", "codec-scout", "codec-hello", "codec-join", "codec-response-final", "codec-fragment", "codec-frame", "codec-push", "codec-declare", "codec-request", "request-put-del", "request-query", "codec-response", "codec-serial", "codec-linkstate"]
 alloc = ["sce-forge-runtime/alloc", "sce-portable-bytes/alloc"]
 codec-init-body = []
 codec-open-body = []
@@ -166,6 +166,12 @@ codec-request = []
 # match the variants) and an image of the zenoh preset leaves it off, where a Put or Del tag under a
 # Request is refused with `CodecError::VariantArmNotBuilt` and the two body decoders are not linked.
 request-put-del = []
+# `request-query` compiles the Query arm and the catch-all of the Request body
+# (`sources/codecs/request.scxml`, SCE ADR 0072 as amended on 2026-12-15). On by default; a node that
+# neither answers nor asks a query leaves it off, and its Request decoder then crosses a Query body
+# by its framing alone (`RequestVariant::Crossed`, the tag and the body's bytes), so the Query
+# readers are not linked and a batch still reaches the record after the crossed one.
+request-query = ["codec-request"]
 # R311k — `codec-response` gates the SCXML codegen for the response
 # envelope + Reply + Err inner bodies and the matching `pub mod`
 # blocks. wz-runtime-tokio session_glue.rs Response/ResponseVariant/

@@ -1,0 +1,9 @@
+title = "a get's request sent after its take by the put's walk of the faces"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.4"
+status = "branch"
+branch = "perfget-own"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "perfget"
+estimate = [700, 1300]

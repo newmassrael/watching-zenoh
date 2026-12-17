@@ -1,0 +1,13 @@
+title = "a find, a handle's step and a hold's let-go one body each, called where no message passes"
+design = "docs/design/d6-one-lock.md"
+section = "14.4"
+status = "branch"
+branch = "size-lr-1214"
+change = "I2a70c799fb567cc10fbb82a15b9284ec1764d364"
+families = ["read-turn", "inbound", "transport", "query", "declare", "open-close"]
+cases = ["pico-api-coop-nostd"]
+owner = "a27f"
+# The ceiling, every cold copy a call of 20 B; of 12 B it is 10,032.
+estimate = [1100, 5600]
+# LR-1 to LR-3 and LR-5 by one verdict; LR-4 and a link's claim were on its base.
+measured = ["pico-api-coop-nostd=-5144"]
