@@ -13057,9 +13057,9 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
 
 /// Callbacks the tests can tell apart, of tables whose gets count the Finals they are owed
 /// ([`crate::get_legs::FinalCount`]), as zenoh-pico's pending query does.
-enum Counted {}
+enum FinalsCounted {}
 
-impl RowCallbacks for Counted {
+impl RowCallbacks for FinalsCounted {
     type Subscriber = u32;
     type Queryable = u32;
     type LivelinessSubscriber = u32;
@@ -13083,7 +13083,7 @@ impl RowCallbacks for Counted {
 #[test]
 fn a_counted_get_ends_at_its_last_final_whichever_face_sends_it() {
     use crate::get_legs::LegOwes;
-    let mut tables = of_build::<Counted>();
+    let mut tables = of_build::<FinalsCounted>();
     let get = tables
         .begin_get(
             PendingGetAsk {
