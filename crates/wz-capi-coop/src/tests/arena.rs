@@ -213,10 +213,14 @@ pub(super) fn plan_into<
     #[cfg(not(wz_on_use))]
     let runtime = tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?;
     #[cfg(not(wz_on_use))]
-    let holds = crate::Session::<L, C>::open_holds(
-        <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
-        runtime,
-    );
+    let holds = crate::engine::OpenHolds {
+        links_in_place:
+            !<L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINKS_TAKE_CELLS,
+        ..crate::Session::<L, C>::open_holds(
+            <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
+            runtime,
+        )
+    };
     #[cfg(wz_on_use)]
     let holds = crate::Session::<L, C>::open_holds();
     #[cfg(feature = "lookup-walk")]
@@ -3438,6 +3442,8 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
 
         // The plan lays the links' cells out by the world's links, as an open over them does.
         const LINK_CELL_BYTES: usize = <SimLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+
+        const LINKS_TAKE_CELLS: bool = <SimLinks as SessionLinks<LinkCount>>::LINKS_TAKE_CELLS;
 
         fn link_cell_bytes(&self) -> usize {
             self.0.link_cell_bytes()

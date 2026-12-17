@@ -389,6 +389,8 @@ impl SessionLinks<LinkCount> for Refusals {
     // lent and of nothing else: a link of the host's opened in none would be refused.
     const LINK_CELL_BYTES: usize = <HostLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
 
+    const LINKS_TAKE_CELLS: bool = <HostLinks as SessionLinks<LinkCount>>::LINKS_TAKE_CELLS;
+
     fn link_cell_bytes(&self) -> usize {
         self.inner.link_cell_bytes()
     }

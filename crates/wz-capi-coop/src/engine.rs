@@ -10871,6 +10871,10 @@ pub(crate) struct OpenHolds {
     /// take their memory on use makes each link's parts on the heap, and its plan lays out no cell.
     #[cfg(not(wz_on_use))]
     pub(crate) cells: usize,
+    /// Whether each link is written whole in its face's row and takes no cell, so the cells are
+    /// the ports' alone (`SessionLinks::LINKS_TAKE_CELLS`).
+    #[cfg(not(wz_on_use))]
+    pub(crate) links_in_place: bool,
     /// The bytes of the faces' rooms, where the arena holds them: a session whose tables take their
     /// memory on use holds them in an allocation of their own, and its plan lays out no place.
     #[cfg(not(wz_on_use))]
@@ -10985,7 +10989,7 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     holds: &OpenHolds,
 ) -> Result<(), ArenaRefused> {
     #[cfg(not(wz_on_use))]
-    plan.lay_cells(holds.cells);
+    plan.lay_cells(holds.cells, holds.links_in_place);
     // The rooms of a session whose tables take their memory on use lie in an allocation of their
     // own (`state_places::RoomsPlace`) and take no place of the arena.
     #[cfg(not(wz_on_use))]
@@ -14932,7 +14936,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(ArenaRefused::TooLarge);
         };
         #[cfg(not(wz_on_use))]
-        let holds = Self::open_holds(driver, runtime);
+        let holds = OpenHolds {
+            links_in_place: !<S as SessionLinks<LinkCount>>::LINKS_TAKE_CELLS,
+            ..Self::open_holds(driver, runtime)
+        };
         #[cfg(wz_on_use)]
         let holds = Self::open_holds();
         // A region laid out for the links of `S` holds their queues where `S` keeps them.
@@ -15026,6 +15033,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         OpenHolds {
             #[cfg(not(wz_on_use))]
             cells: driver,
+            // Told by the open of the links it is handed (`Self::from_config`) or of the stack a
+            // region is laid out for (`Self::open_region_over`); a cell for each link until then.
+            #[cfg(not(wz_on_use))]
+            links_in_place: false,
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
             places: Self::PLACE_ROWS,
@@ -15057,7 +15068,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// handed.
     fn by_region<'r>(region: &'r ShapeRegion, #[cfg(not(wz_on_use))] links: &L) -> OpenFrom<'r> {
         #[cfg(not(wz_on_use))]
-        debug_assert_eq!(region.cell_bytes(), link_cells(links));
+        debug_assert_eq!(
+            region.cell_bytes(),
+            region.cells_for(link_cells(links), !links.links_take_cells())
+        );
         OpenFrom::Region(region)
     }
 
@@ -15072,10 +15086,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         shape: crate::arena::PlanShape,
     ) -> Result<OpenFrom<'h>, OpenError> {
         #[cfg(not(wz_on_use))]
-        let holds = Self::open_holds(
-            links.link_cell_bytes(),
-            tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?,
-        );
+        let holds = OpenHolds {
+            links_in_place: !links.links_take_cells(),
+            ..Self::open_holds(
+                links.link_cell_bytes(),
+                tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?,
+            )
+        };
         #[cfg(wz_on_use)]
         let holds = Self::open_holds();
         #[cfg(all(feature = "app-transport", not(wz_on_use)))]

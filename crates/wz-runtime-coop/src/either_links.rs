@@ -624,6 +624,8 @@ where
     const LINK_CELL_BYTES: usize =
         crate::link_cells::larger_cell(A::LINK_CELL_BYTES, B::LINK_CELL_BYTES);
 
+    const LINKS_TAKE_CELLS: bool = A::LINKS_TAKE_CELLS || B::LINKS_TAKE_CELLS;
+
     #[cfg(feature = "app-link")]
     const PROGRAM_QUEUES: bool = A::PROGRAM_QUEUES || B::PROGRAM_QUEUES;
 
@@ -745,6 +747,15 @@ where
                 both.system.link_cell_bytes(),
                 both.program.link_cell_bytes(),
             ),
+        }
+    }
+
+    fn links_take_cells(&self) -> bool {
+        match self {
+            Self::Left(links) => links.links_take_cells(),
+            Self::Right(links) => links.links_take_cells(),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => both.system.links_take_cells() || both.program.links_take_cells(),
         }
     }
 
@@ -1366,6 +1377,8 @@ mod tests {
             Ok(DialBegun::Pending(FirstDial(true)))
         }
         const LINK_CELL_BYTES: usize = 64;
+        // Its links are written on the heap, beside no cell of a session's table.
+        const LINKS_TAKE_CELLS: bool = false;
     }
 
     impl First {
@@ -1584,6 +1597,19 @@ mod tests {
             [left().link_cell_bytes(), right().link_cell_bytes()],
             [64, 128]
         );
+    }
+
+    /// Each value answers whether its chosen stack's links take a cell of the session's table, and
+    /// the type that they do where either stack's do, so a table laid out by the type alone holds
+    /// a cell for each link of either. Turned red by a value or a constant read off one stack only.
+    #[test]
+    fn whether_links_take_cells_is_the_chosen_stacks() {
+        assert_eq!(
+            [left().links_take_cells(), right().links_take_cells()],
+            [false, true]
+        );
+        assert!(<EitherLinks<First, Second<true>> as SessionLinks>::LINKS_TAKE_CELLS);
+        assert!(<EitherLinks<Second<true>, First> as SessionLinks>::LINKS_TAKE_CELLS);
     }
 
     /// The type's cells are the larger of its two stacks', so a cell laid out by the type alone

@@ -191,6 +191,9 @@ where
         ),
     };
 
+    // A link of these is written in its holder's place as the wrapped stack writes its own.
+    const LINKS_TAKE_CELLS: bool = S::LINKS_TAKE_CELLS;
+
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.cells = cells;
         self.links.lend_cells(cells);
