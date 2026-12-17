@@ -682,7 +682,58 @@ Decided by the main session (2026-12-17):
   zenoh-pico's lock and unlock (`_z_mutex_lock`, `_z_mutex_unlock`, `z_mutex_take`): what a hold
   of the lock does as it lets go is the lock's.
 
-## 8. What this note does not claim
+## 8. OI-R: the region a generated type (a candidate)
+
+What is left of the cell after OI-1 to OI-6 that zenoh-pico does not have is mostly the region's
+placement: the plan read at the open and the tables lent over it. A candidate to take it, read on
+2026-12-17 and not yet a step:
+
+**Is it possible?** In the three cases the limits and the shapes are fixed when the build is
+compiled: each forbids `config-limits` (`scripts/lib/capability_cost_gate.py`, `CONFIG_LIMITS`),
+so `wz_preset_regions` holds (`crates/wz-capi-pico/build.rs`) and every session opens by a region
+laid out in a const (`PRESET`, `preset_over`, `open_regions_over`). In `wz-capi-pico` the engine's
+types are concrete (`HostLinks`, the host's clock, `PicoCallbacks`), so a struct of a shape with each
+table a field of `[Row; N]`, `N` a const expression of concrete consts (the shape's rows under the
+build's limits, as `ArenaRegion::of` counts them), compiles on stable Rust: no
+`generic_const_exprs`, and no generator is needed. `build.rs` or SCE would only be needed to write
+the struct for each shape the build holds. The engine in `wz-capi-coop` is generic, so it would
+reach the tables through a trait the generated struct implements.
+
+**The bytes it could take** **L** (explain reports of 2026-12-17; owners of `assemble` and the out-of-line
+bodies of the lend):
+
+| case | the lend inlined in `assemble` (`arena`, `open::region`, `bounded`, `placed_rows`) | the placer's bodies (`Placer::place`, `place_rows`, `cells_record`, `short`) | `TransportRows::lent_from`, `admit_region` | total |
+|---|---:|---:|---:|---:|
+| api-coop-nostd | 1,619 | 452 | 251 + 191 | about 2,500 |
+| client-coop-nostd | 927 | 462 | 206 | about 1,600 |
+| peer-coop | 1,588 | 462 | 206 | about 2,250 |
+
+zenoh-pico has no body for this: its session is one struct whose fields the compiler places,
+each list a pointer that takes its rows of the heap at its first element. That cost falls in the
+heap and the tables' families, not in this cell.
+
+**What decides it is the number of shapes.** A client build holds one shape, so its typed region
+is one struct. The open takes each table at a constant offset and makes nothing over a plan, and
+the zero the image is taken in is each table empty (`ZeroEmpty`). Estimate **R**: client -1,000 to
+-1,300 (the 1,600 above less the field writes left).
+
+An api build holds a region for each kind it opens (up to nine, `REGION_KINDS`) under each
+`held-publish-drop` layout its `config-policy` allows (`HELD_PUBLISH_DROP_LAYOUTS`), and the
+open finds the kind from the config at run time. There are two ways to reach the typed regions:
+
+- **Generic over the region type:** one copy of the lend for each shape, a net loss past two
+  shapes.
+- **Through one table of offsets for each shape:** this is the plan read as constants. It takes
+  the placer's refusals and bump (`cells_record`, `place_rows`, `short`, `lent_from`), not the
+  reading. Estimate **R**: api -400 to -900; peer between the two, by its shapes.
+
+**Judgment.** OI-R is worth a step for the builds of one shape (the client, the MCU images), where
+it is the ultimate structure. For the api build it is a diet of the placer unless the build lays
+one region for every kind, as zenoh-pico has one session struct. Taking that region at its
+largest costs RAM for each session, and that is the owner's call (MCU RAM ruling). It is to be
+measured after OI-1, whose lend it replaces, on one shape first.
+
+## 9. What this note does not claim
 
 No figure past section 5 until a step is measured. It does not change what a caller sees: no wire
 byte, no C return, no callback's order. It does not take the links' open (`open_links` and its
