@@ -360,18 +360,18 @@ mod tests {
 
     /// A laid arena's vacant span lies at the offset its plan gave it and holds nothing until it is
     /// filled, the span before it left as it was. Turned red by a span made anywhere but its
-    /// offset, or one written before it is filled.
+    /// offset.
     #[test]
     fn a_laid_vacant_span_lies_at_its_offset_and_holds_nothing_until_filled() {
         let mut memory = [Block {
-            _bytes: [0xA5; ARENA_ALIGN],
+            _bytes: [0; ARENA_ALIGN],
         }; 2];
         let drops = Cell::new(0);
         let bytes = core::mem::size_of_val(&memory);
         let base = NonNull::from(&mut memory).cast::<u8>();
-        // SAFETY: the blocks are aligned to `ARENA_ALIGN`, hold `bytes` bytes and outlive the
+        // SAFETY: the blocks are aligned to `ARENA_ALIGN`, hold `bytes` zero bytes and outlive the
         // arena and the value placed in it, which nothing else uses.
-        let arena = unsafe { Arena::over(base, bytes) };
+        let arena = unsafe { Arena::over_zeroed(base, bytes) };
         let second = At::laid(ARENA_ALIGN).expect("an offset on the alignment");
         // SAFETY: the one span asked lies inside the arena, apart from any other.
         let laid = unsafe { Laid::over(&arena) };
@@ -387,7 +387,7 @@ mod tests {
         drop(placed);
         assert_eq!(drops.get(), 1, "dropped once, by its owner");
         assert!(
-            memory[0]._bytes.iter().all(|&b| b == 0xA5),
+            memory[0]._bytes.iter().all(|&b| b == 0),
             "the span before it is left as it was"
         );
     }

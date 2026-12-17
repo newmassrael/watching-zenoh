@@ -342,16 +342,16 @@ mod tests {
 
         #[repr(C, align(16))]
         struct Memory([u8; 512]);
-        let mut memory = Memory([0xA5; 512]);
+        let mut memory = Memory([0; 512]);
         let rows = KindRows::NONE.with(EntityKind::Publisher, 2);
         let session = PlaceRow::session(Layout::new::<[u64; 3]>());
         let none = PlaceRow::row_of(EntityKind::Querier, Layout::new::<[u64; 2]>());
         let publishers = PlaceRow::row_of(EntityKind::Publisher, Layout::new::<[u64; 2]>());
         let end = At::START.past_cells(24, 1).past_cells(16, 2);
         assert!(end.offset() <= 512, "CONTROL: the tables fit the memory");
-        // SAFETY: the memory is aligned as an arena's spans start, 512 bytes long, used by nothing
-        // else, and outlives the arena and its tables, dropped at the end of the test.
-        let arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 512) };
+        // SAFETY: the memory is aligned as an arena's spans start, 512 zero bytes long, used by
+        // nothing else, and outlives the arena and its tables, dropped at the end of the test.
+        let arena = unsafe { Arena::over_zeroed(NonNull::from(&mut memory).cast::<u8>(), 512) };
         // SAFETY: the cursor lays the three tables apart, inside the arena's bytes.
         let laid = unsafe { Laid::over(&arena) };
         let mut at = At::START;

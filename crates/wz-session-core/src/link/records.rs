@@ -1105,6 +1105,14 @@ mod tests {
         unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) }
     }
 
+    /// [`arena_of`] said zero, as a laid arena's memory is (`Laid::over`): its region is.
+    fn zeroed_arena_of(bytes: usize) -> Arena {
+        let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
+        let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
+        // SAFETY: as `arena_of`'s, its region made of zero blocks.
+        unsafe { Arena::over_zeroed(NonNull::from(region).cast::<u8>(), bytes) }
+    }
+
     /// A table of `count` buffers of `size` bytes, lent from an arena of its own.
     fn table(size: usize, count: usize) -> LentByteCells {
         let bytes = Arena::byte_cells_bytes(size, count).expect("a test's table fits");
@@ -1564,7 +1572,7 @@ mod tests {
             cells_at,
         };
         let bytes = cells_at.past_cells(32, 3).offset();
-        let arena = arena_of(bytes);
+        let arena = zeroed_arena_of(bytes);
         // SAFETY: the offsets lay the three tables apart, inside the arena's bytes.
         let laid = unsafe { Laid::over(&arena) };
         let records: LinkRecords = rows.laid(&laid);
@@ -1575,7 +1583,7 @@ mod tests {
         let (_rx, tx) = records.tables.claim().expect("a link's buffers");
         assert_eq!((tx.slots(), tx.slot_len()), (2, 8));
 
-        let arena = arena_of(cells_at.offset());
+        let arena = zeroed_arena_of(cells_at.offset());
         // SAFETY: the offsets lay the two tables apart, inside the arena's bytes.
         let laid = unsafe { Laid::over(&arena) };
         let none = LinkRows {
@@ -1607,7 +1615,7 @@ mod tests {
             tx_at,
             cells_at: At::START,
         };
-        let arena = arena_of(tx_at.past_cells(48, 1).offset());
+        let arena = zeroed_arena_of(tx_at.past_cells(48, 1).offset());
         // SAFETY: the offsets lay the two tables apart, inside the arena's bytes.
         let laid = unsafe { Laid::over(&arena) };
         let records: LinkRecords = rows.laid(&laid);

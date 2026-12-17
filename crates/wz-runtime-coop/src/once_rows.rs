@@ -692,9 +692,8 @@ mod tests {
     }
 
     /// Rows made in a laid arena lie at their offset, in the span a lend of the same rows takes,
-    /// read empty over memory that held other bytes, and make a table of each of them; the bytes
-    /// before their offset are left as they were. Turned red by rows made anywhere but their
-    /// offset, of a span other than the lend's, or a span not zeroed.
+    /// read empty over the arena's zeros, and make a table of each of them. Turned red by rows made
+    /// anywhere but their offset, or of a span other than the lend's.
     #[test]
     fn placed_rows_lie_at_their_offset_in_the_lends_span_read_empty() {
         type Rows<'d> = LentOnceRows<Counted<'d>, 4>;
@@ -702,19 +701,14 @@ mod tests {
         let _rows = Rows::unmade(&mut lent, 3).expect("the arena holds the rows");
         let span = lent.high_water();
         let at = At::START.past(ARENA_ALIGN);
-        let (arena, base) = arena_over(at.offset() + span, 0x5a, false);
+        let (arena, base) = arena_over(at.offset() + span, 0, true);
         // SAFETY: the one table asked lies at its offset, inside the arena's bytes.
         let laid = unsafe { Laid::over(&arena) };
         let unmade = Rows::placed(&laid, at, 3);
-        // SAFETY: the arena's bytes, the first span of which no row lies in.
-        let bytes = unsafe { core::slice::from_raw_parts(base.as_ptr(), at.offset() + span) };
-        assert!(
-            bytes[..at.offset()].iter().all(|&b| b == 0x5a),
-            "the bytes before the rows are left"
-        );
-        assert!(
-            bytes[at.offset()..].iter().all(|&b| b == 0),
-            "CONTROL: the lend's span, zeroed whole"
+        assert_eq!(
+            unmade.at.as_ptr().cast::<u8>(),
+            base.as_ptr().wrapping_add(at.offset()),
+            "the rows lie at their offset"
         );
         let table = unmade.rows();
         assert_eq!(table.len(), 3);

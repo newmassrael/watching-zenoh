@@ -6617,10 +6617,10 @@ mod place_tests {
             let bytes = bytes.saturating_add(256);
             let region: &'static mut [Block] =
                 alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
-            // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
-            // leaked, so nothing else uses it and it outlives every table lent from it.
+            // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` zero bytes, and
+            // is leaked, so nothing else uses it and it outlives every table lent from it.
             let mut arena =
-                unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+                unsafe { Arena::over_zeroed(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
             #[cfg(not(feature = "grow-with-peers"))]
             let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(
                 arena

@@ -3273,6 +3273,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[inline(never)]
     const fn put_table(&mut self, entries: ArenaPart, count: usize, entry_bytes: usize) -> At {
         let at = self.next_at();
+        // What a table of cells is made without (`Laid`): a count its record's links hold and a
+        // size its record's word holds, refused here, once, as the plan is laid out.
+        if count > wz_session_core::byte_cells::MOST_CELLS || entry_bytes > u32::MAX as usize {
+            self.refuse(ArenaRefused::TooLarge);
+        }
         self.reserve(Arena::span(LentByteCells::head_bytes(count)));
         self.put(entries, count, entry_bytes);
         at
@@ -6197,9 +6202,11 @@ mod tests {
     /// Random plans lay each row out where the rows before it end, on an arena's alignment, and
     /// a lender's step past a row (`At::past_rows`, `At::past_cells`) is the span the plan
     /// reserved for it, so no two tables overlap and the last ends at the bytes reserved; each
-    /// table made at its offset in the arena the plan reserves lies there, inside it. Turned red
-    /// by an offset that is not the bytes before it, a step that is not the row's span, or a
-    /// reservation no offset accounts for.
+    /// table made at its offset in the arena the plan reserves lies there, inside it, and a table
+    /// of cells, made of its shape alone over the arena's zeros, lends each of its cells once, every
+    /// one inside its row's span. Turned red by an offset that is not the bytes before it, a step
+    /// that is not the row's span, a reservation no offset accounts for, or an arena whose zeros
+    /// are not every cell free.
     #[cfg(not(wz_on_use))]
     #[test]
     fn random_plans_lay_each_table_apart_inside_what_they_reserve() {
@@ -6247,6 +6254,19 @@ mod tests {
                     if count > 0 {
                         assert_eq!(table.size(), bytes, "each of its row's bytes");
                     }
+                    let held: alloc::vec::Vec<_> =
+                        (0..count).map_while(|_| table.claim()).collect();
+                    assert_eq!(held.len(), count, "every cell is free");
+                    assert!(table.claim().is_none(), "none past the count");
+                    let past = at.past_cells(bytes, count).offset();
+                    for cell in &held {
+                        let from =
+                            (cell.raw().0 as usize).wrapping_sub(arena.start.as_ptr() as usize);
+                        assert!(
+                            from >= at.offset() && from + bytes <= past,
+                            "a cell inside its row's span"
+                        );
+                    }
                     continue;
                 }
                 let span = laid.span(at, count * bytes);
@@ -6255,6 +6275,36 @@ mod tests {
                 assert!(from + count * bytes <= arena.bytes(), "inside the arena");
             }
         }
+    }
+
+    /// A plan refuses, as it is laid out, a table of cells a record cannot hold: more cells than
+    /// its links name, or cells larger than its word, so no open makes one without the tests a
+    /// record's laying held (`Laid`). CONTROL: the most cells a record names, each of a word's
+    /// bytes, settle. Turned red by a plan that lays such a table out.
+    #[test]
+    fn a_plan_refuses_a_table_of_cells_no_record_holds() {
+        use wz_session_core::byte_cells::MOST_CELLS;
+        let mut most = empty_plan();
+        most.put_table(ArenaPart::LinkTransmitSlots, MOST_CELLS, 1);
+        assert_eq!(most.settled(), Ok(()), "CONTROL: the most cells");
+        let mut many = empty_plan();
+        many.put_table(ArenaPart::LinkTransmitSlots, MOST_CELLS + 1, 1);
+        assert_eq!(
+            many.settled(),
+            Err(ArenaRefused::TooLarge),
+            "past the links"
+        );
+        let mut large = empty_plan();
+        large.put_table(
+            ArenaPart::LinkTransmitSlots,
+            1,
+            (u32::MAX as usize).saturating_add(1),
+        );
+        assert_eq!(
+            large.settled(),
+            Err(ArenaRefused::TooLarge),
+            "past the word"
+        );
     }
 
     /// Where a plan laid the row of `part` out: the spans of the rows before it.

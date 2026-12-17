@@ -404,8 +404,9 @@ impl ImageTail {
         self.at
     }
 
-    /// The arena over the tail's bytes, lending them as the memory gave them (`Arena::over_zeroed`)
-    /// where it gave them zero, and the count of the block that keeps them.
+    /// The arena over the tail's bytes, every one zero (`Arena::over_zeroed`): as the memory gave
+    /// them where it gave them zero, written zero here, once and whole, where it did not, so every
+    /// table the plan laid out in it is empty in its zeros and its open writes none of them.
     pub(crate) fn into_arena(self) -> (Arena, KeptHold) {
         let Self {
             at,
@@ -414,13 +415,13 @@ impl ImageTail {
             hold,
         } = self;
         // SAFETY: the tail is `bytes` bytes of the block at `at`, aligned to `ARENA_ALIGN`, used
-        // by nothing else and standing while the count handed back with the arena is held.
+        // by nothing else and standing while the count handed back with the arena is held; where
+        // the memory did not give them zero they are written zero first.
         let arena = unsafe {
-            if zeroed {
-                Arena::over_zeroed(at, bytes)
-            } else {
-                Arena::over(at, bytes)
+            if !zeroed {
+                at.as_ptr().write_bytes(0, bytes);
             }
+            Arena::over_zeroed(at, bytes)
         };
         (arena, hold)
     }
@@ -785,8 +786,9 @@ mod tests {
     }
 
     /// An arena after an image of a memory said zero lends its tables' cells as the memory gave
-    /// them, writing a table's record alone, and the image's state is not written either. Turned red by an arena over the tail as memory not said zero
-    /// (`Arena::over`), whose tables are written as they are lent.
+    /// them, writing a table's record alone, and the image's state is not written either. Turned
+    /// red by an arena that zeroes memory said zero as it is taken (`ImageTail::into_arena`), or
+    /// whose tables are written as they are made.
     #[cfg(not(wz_on_use))]
     #[test]
     fn an_arena_of_zeroed_memory_is_written_by_none_of_its_take_or_its_lend() {
@@ -817,5 +819,38 @@ mod tests {
         );
         drop((taken, arena, hold));
         assert_eq!(SAID_ZERO.counts(), (1, 1));
+    }
+
+    /// An arena after an image of a memory not said zero is written zero, whole, as it is taken,
+    /// so a table its plan laid out is empty in those zeros: made by its shape alone, every cell
+    /// free and none past its count. CONTROL: the take left the arena as the memory wrote it.
+    /// Turned red by an arena over the tail as the memory gave it (`ImageTail::into_arena`),
+    /// whose table's links are the memory's marks, so its cells are not free.
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn an_arena_of_memory_not_said_zero_is_zeroed_whole_as_it_is_taken() {
+        static NOT_ZERO: Marking = Marking::new(false);
+        let (taken, _rows, tail) =
+            rowed::<State, Engine>(40, 4096, &NOT_ZERO).expect("the memory answers");
+        let at = tail.at();
+        assert!(
+            tail_bytes(at, 4096).iter().all(|byte| *byte == MARK),
+            "CONTROL: the take wrote the arena"
+        );
+        let (arena, hold) = tail.into_arena();
+        assert!(
+            tail_bytes(at, 4096).iter().all(|byte| *byte == 0),
+            "the arena is zero"
+        );
+        // SAFETY: the one table made lies at the arena's start, inside its 4096 bytes.
+        let laid = unsafe { wz_session_core::bounded::Laid::over(&arena) };
+        let cells = laid.byte_cells(wz_session_core::bounded::At::START, 1024, 3);
+        assert_eq!((cells.capacity(), cells.in_use()), (3, 0));
+        let held = [cells.claim(), cells.claim(), cells.claim()];
+        assert!(held.iter().all(Option::is_some), "every cell is free");
+        assert!(cells.claim().is_none(), "none past the count");
+        drop(held);
+        drop((taken, arena, hold));
+        assert_eq!(NOT_ZERO.counts(), (1, 1));
     }
 }

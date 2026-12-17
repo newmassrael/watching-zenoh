@@ -14126,9 +14126,10 @@ mod tests {
         let mut memory = Memory([0; 1024]);
         let at = || Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
         {
-            // SAFETY: the memory is aligned as an arena's spans start, 1024 bytes long, used by
+            // SAFETY: the memory is aligned as an arena's spans start, 1024 zero bytes long, used by
             // nothing else, and outlives the arena and the supervisor, dropped at this block's end.
-            let arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), bytes) };
+            let arena =
+                unsafe { Arena::over_zeroed(NonNull::from(&mut memory).cast::<u8>(), bytes) };
             // SAFETY: the one table asked lies at the arena's start, inside its bytes.
             let laid = unsafe { Laid::over(&arena) };
             let ports = ListenRows::<Empty, Lent>::placed(&laid, At::START, 2);
