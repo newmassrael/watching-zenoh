@@ -2915,7 +2915,7 @@ fn session_zid(
     config: &CoopConfig<Counted>,
     policy: &SessionPolicy,
     endpoints: &OpenEndpoints<'_>,
-    entropy: &mut SessionEntropy<SharedCount>,
+    entropy: &mut dyn EntropySource,
 ) -> Result<SessionZid, OpenError> {
     match (&config.zid, policy.zid_derivation()) {
         (Some(zid), _) => Ok(wire_form(*zid)),
@@ -15267,20 +15267,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             )?,
         };
         // What the open asks of its config and of the heap that reads nothing of its image, asked
-        // before the image is taken: a refusal here has taken nothing to let go of.
+        // before the image is taken: a refusal here has taken nothing to let go of. The zid is
+        // the first, as zenoh-pico's `z_open` decides and checks its zid before it allocates its
+        // session or reads a locator (`vendor/zenoh-pico/src/api/api.c` @
+        // `_z_id_t zid = _z_session_get_zid(cfg);`): drawn of the source itself, before the source
+        // takes its cell of the heap, and of the texts to listen on as the open writes them below.
+        let mut entropy = entropy;
+        let wire = session_zid(&config, &policy, &endpoints, &mut entropy)?;
         // A heap with no room for the source's cell is memory the open cannot be given.
         // Where reads lead and follow each other, faces are stepped side by side and each link
         // draws as its handshake asks, under its own read slot: the source keeps a lock of its
         // own. Elsewhere one reader draws, under the session's lock or in the seat, and the
         // source is held as the session's lock kind holds its values.
         #[cfg(not(wz_leaders))]
-        let mut entropy = SessionEntropy::<SharedCount>::try_held_by::<SessionLock>(entropy)
+        let entropy = SessionEntropy::<SharedCount>::try_held_by::<SessionLock>(entropy)
             .map_err(heap_refused)?;
         #[cfg(wz_leaders)]
-        let mut entropy =
-            SessionEntropy::<SharedCount>::try_locked(entropy).map_err(heap_refused)?;
-        // The zid reads the texts to listen on as the open writes them into their rows below.
-        let wire = session_zid(&config, &policy, &endpoints, &mut entropy)?;
+        let entropy = SessionEntropy::<SharedCount>::try_locked(entropy).map_err(heap_refused)?;
         // The keys every group's index of its members hashes under, drawn once of the session's
         // one source, after its zid, where the groups' tables keep an index; a build whose tables
         // keep none draws nothing for them and opens as it did before they had keys.

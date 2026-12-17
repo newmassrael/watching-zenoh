@@ -3386,6 +3386,68 @@ fn an_open_refused_at_its_drawn_zid_takes_no_memory() {
     });
 }
 
+/// The zid is the first of the open's refusals of what it is handed, as zenoh-pico's `z_open`
+/// checks its zid before it allocates its session or reads a locator
+/// (`vendor/zenoh-pico/src/api/api.c` @ `_z_id_t zid = _z_session_get_zid(cfg);`): a source that
+/// gives nothing, for a config that states no zid, is refused as such over a memory that holds
+/// nothing and a text longer than a row. Turned red by the zid drawn after the image is taken or
+/// after the texts are written.
+#[test]
+fn an_open_refuses_its_zid_before_its_memory_and_its_texts() {
+    use crate::arena::{OpenStorage, PlanFrom};
+    use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
+    use wz_session_core::policy::ZidDerivation;
+
+    struct Dry;
+    impl EntropySource for Dry {
+        fn try_fill_bytes(&mut self, _buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            Err(EntropyUnavailable)
+        }
+    }
+
+    /// A memory that holds nothing: every reserve refused.
+    struct NoRoom;
+    impl ArenaMemory for NoRoom {
+        fn reserve(&self, _layout: core::alloc::Layout) -> Option<core::ptr::NonNull<u8>> {
+            None
+        }
+
+        unsafe fn release(&self, _base: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {
+            unreachable!("a memory that reserves nothing is given nothing back")
+        }
+    }
+    static NO_ROOM: NoRoom = NoRoom;
+
+    let long = format!("tcp/127.0.0.1:{}", "7".repeat(caps::MAX_LOCATOR_LEN));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_zid_derivation(ZidDerivation::Random)
+            .expect("a host build allows every value of the zid derivation");
+        let open = |memory: &'static dyn ArenaMemory| {
+            sim.try_open_made_in(
+                Dry,
+                || CoopConfig {
+                    zid: None,
+                    endpoints: vec![long.clone()],
+                    ..client_config()
+                },
+                policy,
+                OpenStorage {
+                    memory,
+                    plan: PlanFrom::config(),
+                },
+            )
+            .err()
+        };
+        assert_eq!(open(&NO_ROOM), Some(OpenError::EntropyUnavailable));
+        let recorded = Recorded::leaked();
+        assert_eq!(open(recorded), Some(OpenError::EntropyUnavailable));
+        recorded.never_taken();
+    });
+}
+
 /// An open refused at its last refusal, the heap's book of its udp ports (links whose book the heap
 /// refuses), once its runtime was made of the place it read out of its lend, its ports were handed
 /// to its links and its rooms, faces and admission were made beside the lend, lets go of the lend
