@@ -19884,6 +19884,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
         self.inner.note_end(cause, peer_close);
     }
 
+    /// Have the due of the link this binding drives read anew at its next step
+    /// (`LinkState::rearm`).
+    #[inline]
+    pub(crate) fn rearm_due(&self) {
+        self.link().rearm();
+    }
+
     /// The four `set_close_reason_*` actions: stage the reason the link's
     /// Close frame will carry, where `send_close_frame_with_reason` reads it.
     // Out of line: each of the actions inlined it whole.

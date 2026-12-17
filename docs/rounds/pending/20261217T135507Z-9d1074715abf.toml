@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Fix: a link's due is read anew when its session machine moves state, since each state has its own deadline.
+'''
+changes = '''
+- drive::step_session rearms the link's due when the state moves (SessionActionsBinding::rearm_due); an event that keeps the state rearms nothing.
+- A refused InitAck took the session from Opening to Closing with Opening's 10 s due still held, so a listen build waited for its 5 s life deadline.
+- New test: link_stamps a_step_that_moves_the_machine_has_the_timers_read_again.
+'''
+verification = '''
+- session-core link_stamps 22 passed; capi-coop walk_lookup 8 passed with listen and 7 without; clippy session-core two forms rc0; static and deterministic gates rc0.
+- Kind: defect fix (walk listen red).
+'''
+carry = '''
+- Closing on EOF and the decl-watch red in one tip; runtime-tokio E0271.
+'''
