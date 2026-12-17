@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The capture crate builds with dissect on again: the judge transfer-start fields import Vec in the no_std module, and the test helper reading them is gated on dissect (repays the red from b0e5193b13).
+'''
+changes = '''
+crates/wz-capture/src/e2e_plane.rs
+'''
+verification = '''
+clippy -p wz-capture --features dissect --all-targets -D warnings rc0; default form --all-targets rc0.
+'''
+carry = '''
+none
+'''
