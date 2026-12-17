@@ -4950,6 +4950,21 @@
       "carry_forward_bullets": [
         "The first sequence number as an agreed ring and one zid-0 judgment follow as the lane's next item; the link_stamps test is the reds lane's."
       ]
+    },
+    "Round 6021": {
+      "decision_summary": "A face's room is kept inline where one face holds it, and the side's room is gated on the paths that compose it; the arena counts no face-table row for a group's members.",
+      "changes_bullets": [
+        "wz-session-core room storage and gating; wz arena row count for group members; size readings of the peer case by layer."
+      ],
+      "verification_bullets": [
+        "Size verdict against ffd7551167: nostd 0, pdef 0, api -149, ship -240, RAM 0 in all four; the arena count fix bbbcfa1767 carries its own test."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The pool allocator step of PF-2 (option C) follows on its own branch."
+      ]
     }
   },
   "inventory_entries": {
