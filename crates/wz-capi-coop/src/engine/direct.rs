@@ -5425,18 +5425,15 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// (`Self::owed_since_us`): each send of what it owes is then made past its wait.
     #[cfg(wz_owes_answers)]
     owed_spent: AtomicBool,
-    /// Whether the face owes its link answers the reader had no room for: the Final of a Request
-    /// its read refused for want of a row, which its send place keeps (`RowSend::refused`), or
-    /// replies the store holds for it (`owed::OwedAnswers`). The one owner of that fact, read with
-    /// no lock by the looks that find the faces owing.
-    #[cfg(wz_owes_answers)]
+    /// What the face owes, one word (`owed::OwesMark`): answers its link had no room for, the
+    /// Final of a Request its read refused for want of a row, which its send place keeps
+    /// (`RowSend::refused`), or replies the store holds for it (`owed::OwedAnswers`); and changes
+    /// of the declarations its link had no room for, where the tables keep what each face was
+    /// told, written by the take that leaves it so (`Session::note_owing`). Read with no lock by
+    /// the looks that find the faces owing, by the read of the face, which writes what it owes
+    /// once its link has room, and by a send made after a take, which writes it first.
+    #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
     owes: owed::OwesMark,
-    /// Whether the face is owed changes of the declarations its link had no room for, where the
-    /// tables keep what each face was told: written by the take that leaves it so
-    /// (`Session::note_owing`), read with no lock by the read of the face, which writes them once
-    /// its link has room, and by a send made after a take, which writes them first.
-    #[cfg(not(wz_told_at_once))]
-    told_owed: AtomicBool,
     /// The read half of the face's row: when the face is next due, written by the holder of its
     /// read slot, and where the table holds rows past the dial role's the marks a walk of the
     /// rows reads, each read with no lock: a read of several faces waits for the earliest of them
@@ -5881,11 +5878,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     }
 
     /// Whether the face is owed changes of the declarations its link had no room for
-    /// (`Self::told_owed`), read with no lock.
+    /// (`owed::OwesMark::owes_told`), read with no lock.
     #[cfg(not(wz_told_at_once))]
     #[inline(always)]
     pub(super) fn owes_told(&self) -> bool {
-        self.told_owed.load(Ordering::Acquire)
+        self.owes.owes_told()
     }
 
     /// The face's read slot, the first of a session's locks (`HoldRank::ReadSlot`), held until
@@ -6083,10 +6080,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).owed_since_us).write(AtomicU64::new(0));
             #[cfg(wz_owes_answers)]
             addr_of_mut!((*at).owed_spent).write(AtomicBool::new(false));
-            #[cfg(wz_owes_answers)]
+            #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
             addr_of_mut!((*at).owes).write(owed::OwesMark::new());
-            #[cfg(not(wz_told_at_once))]
-            addr_of_mut!((*at).told_owed).write(AtomicBool::new(false));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).legs));
             #[cfg(wz_runtime_room_promises)]
@@ -12871,7 +12866,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the face at place `at` is owed changes of the declarations its link had no room
-    /// for (`DirectFace::told_owed`), read with no lock.
+    /// for (`DirectFace::owes_told`), read with no lock.
     ///
     /// Its readers: a plan's write (`wz_plans`), every send path of a build whose faces share one
     /// send place under the session's lock, and the test that holds the reads by face to the reads
@@ -12890,39 +12885,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.direct.get(at).is_some_and(DirectFace::owes_told)
     }
 
-    /// Note on each face whether it is owed changes of the declarations still, after a take that
-    /// wrote what its link had room for (`Replays::owing_faces`): a face found owing anew has its
-    /// read due, which writes what it owes once its link has room. The faces left owing.
+    /// Note on each face, in its word, whether it is owed changes of the declarations still,
+    /// after a take that wrote what its link had room for (`Replays::owing_faces`): the one
+    /// writer of that bit (`owed::OwesMark::tell_told`), under the session's lock, after the
+    /// tables were written. A face found owing anew has its read due, which writes what it owes
+    /// once its link has room; one whose write ended with nothing owed is noted so here. The
+    /// faces left owing.
     #[cfg(not(wz_told_at_once))]
     pub(super) fn note_owing(&self, core: &mut EngineState<L, C, Abi>) -> super::ToldFaces {
         let owing = core.owing_faces();
-        let noted = core.engine.noted_owing;
-        if owing != noted {
-            let mut either = owing;
-            either.join(&noted);
-            let mut now_noted = owing;
-            let mut now_us = None;
-            for at in either.places() {
-                let Some(face) = self.direct.get(at) else {
-                    now_noted.clear(at);
-                    continue;
-                };
-                let owes = owing.has(at);
-                if face.told_owed.swap(owes, Ordering::AcqRel) != owes && owes {
-                    let now_us = *now_us.get_or_insert_with(|| core.now_us());
-                    self.arm_pump_earlier(face, now_us);
-                }
-            }
-            core.engine.noted_owing = now_noted;
-        }
-        #[cfg(test)]
+        let mut now_us = None;
         for at in 0..self.direct.len() {
-            if let Some(face) = self.direct.get(at) {
-                assert_eq!(
-                    face.told_owed.load(Ordering::Acquire),
-                    owing.has(at),
-                    "the face at {at} is noted other than it owes"
-                );
+            let Some(face) = self.direct.get(at) else {
+                continue;
+            };
+            if face.owes.tell_told(owing.has(at)) {
+                #[cfg(test)]
+                self.takes.told_wakes.fetch_add(1, Ordering::Relaxed);
+                let now_us = *now_us.get_or_insert_with(|| core.now_us());
+                self.arm_pump_earlier(face, now_us);
             }
         }
         owing
@@ -15995,10 +15976,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(not(wz_told_at_once))]
                 {
-                    let was = face.told_owed.swap(owing, Ordering::AcqRel);
+                    let was = face.owes_told();
+                    let _ = face.owes.tell_told(owing);
                     ask(face.owes_told(), self.told_owes(face.row));
                     ask(face.owes_told(), owing);
-                    face.told_owed.store(was, Ordering::Release);
+                    let _ = face.owes.tell_told(was);
                 }
             }
         }
@@ -16013,6 +15995,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             past_owes |= self.told_owes(past);
         }
         (asked, agreed, past_owes)
+    }
+
+    /// Take the debt of the declarations off the first face a read turns, as a read's take of the
+    /// face's word does, have the tables owe that face, and note the faces owing
+    /// (`Self::note_owing`) twice: whether the first set the face's bit again, how many reads the
+    /// two woke, and whether, once the tables owe the face nothing, the next note clears its bit.
+    /// `None` where no face is turned or the session is gone.
+    #[cfg(all(test, feature = "std", not(wz_told_at_once)))]
+    pub(crate) fn told_noted_after_a_take(&self) -> Option<(bool, usize, bool)> {
+        let face = self.turned().next()?;
+        let at = face.row;
+        let mut live = self.live()?;
+        let core = &mut live.0;
+        let _ = self.note_owing(core);
+        let _ = face.owes.tell_told(false);
+        tables_mut(&mut core.app).owe_face(at);
+        let before = self.takes.told_wakes.load(Ordering::SeqCst);
+        let _ = self.note_owing(core);
+        let set = face.owes_told();
+        let _ = self.note_owing(core);
+        let woke = self.takes.told_wakes.load(Ordering::SeqCst) - before;
+        tables_mut(&mut core.app).owes_nothing(at);
+        let _ = self.note_owing(core);
+        Some((set, woke, !face.owes_told()))
     }
 
     /// Stand the face at place `at` as one whose link the reader owes a refused Request's Final

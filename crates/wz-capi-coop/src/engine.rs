@@ -273,7 +273,7 @@ use {
 #[cfg(feature = "queryable")]
 mod query;
 
-#[cfg(wz_owes_answers)]
+#[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 mod owed;
 #[cfg(wz_owes_answers)]
 mod parked;
@@ -3674,6 +3674,10 @@ pub(crate) struct Takes {
     /// operation decides (`Session::tell_faces_owed`).
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     pub(crate) owed_walks: core::sync::atomic::AtomicUsize,
+    /// The faces' reads a note of the faces owed changes of the declarations woke, each as its
+    /// face came to owe anew (`Session::note_owing`).
+    #[cfg(not(wz_told_at_once))]
+    pub(crate) told_wakes: core::sync::atomic::AtomicUsize,
     /// The writers of a plan, and of a get's request after its take, that waited for a face's send
     /// place another sender held (`direct`'s `Session::write_leg`, waiting, and
     /// `Session::own_after_take`), counted as each began its wait.
@@ -7923,11 +7927,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// `None` before the first, and from a publish under a hold or a write that asks the next
     /// let-go to publish ([`Self::republish`]) until the let-go that writes.
     let_go_at: core::cell::Cell<Option<LetGoInputs>>,
-    /// The faces whose row says they are owed changes of the declarations
-    /// (`DirectFace::told_owed`), as the last note of them left it (`Session::note_owing`), the
-    /// one writer of those words: a note reaches only the faces whose word it changes.
-    #[cfg(not(wz_told_at_once))]
-    noted_owing: ToldFaces,
     /// How many let-goes wrote the verdicts and the due, which the tests count.
     #[cfg(all(test, feature = "std"))]
     let_go_runs: core::cell::Cell<usize>,
@@ -15647,8 +15646,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.verdicts_at).write(core::cell::Cell::new(None));
             addr_of_mut!((*at).engine.plans_at).write(core::cell::Cell::new(None));
             addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));
-            #[cfg(not(wz_told_at_once))]
-            addr_of_mut!((*at).engine.noted_owing).write(ToldFaces::NONE);
             #[cfg(all(test, feature = "std"))]
             addr_of_mut!((*at).engine.let_go_runs).write(core::cell::Cell::new(0));
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -15802,8 +15799,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         verdicts_at: _,
                         plans_at: _,
                         let_go_at: _,
-                        #[cfg(not(wz_told_at_once))]
-                            noted_owing: _,
                         #[cfg(all(test, feature = "std"))]
                             let_go_runs: _,
                         #[cfg(feature = "listen")]
@@ -17851,9 +17846,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The faces written what they are owed through `legs`, before a decision and after it
     /// ([`Self::planned_told`]), those whose links had no room for it noted (`Self::note_owing`)
     /// and standing behind what the operation sends of its own (`Legs::stand_behind`). Whether a
-    /// link refused the declaration the operation fails whole. Where no face may be owed anything
-    /// and none is noted as left owing, nothing is to write, to note or to stand behind, and no
-    /// face is walked: every send asks this twice.
+    /// link refused the declaration the operation fails whole. Where no face may be owed anything,
+    /// nothing is to write, to note or to stand behind, and no face is walked: every send asks
+    /// this twice. No face's word says it owes then, as each write of the tables' marks is noted
+    /// on the faces before the session's lock is let go of (`Session::note_owing`).
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     #[inline(never)]
     fn tell_faces_owed(
@@ -17863,11 +17859,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         // The operation's own message is held back from a face noted as left owing alone, and the
         // faces it stands behind were noted as they were named, so none of either is left here.
-        if tables(&core.app).owes_no_face() && core.engine.noted_owing.is_empty() {
+        if tables(&core.app).owes_no_face() {
             #[cfg(test)]
             assert!(
-                core.owing_faces().is_empty() && legs.take_held_own().is_empty(),
-                "a face is owed what neither its mark nor its note names"
+                core.owing_faces().is_empty()
+                    && legs.take_held_own().is_empty()
+                    && (0..self.direct.len())
+                        .filter_map(|at| self.direct.get(at))
+                        .all(|face| !face.owes_told()),
+                "a face is owed what its mark does not name, or its word says it owes"
             );
             return false;
         }

@@ -2429,6 +2429,29 @@ fn the_walk_reads_what_a_face_owes_as_a_look_by_its_place_does() {
     });
 }
 
+/// A debt of the declarations noted right after the face's word was taken, as its read takes
+/// it, sets the face's bit again and wakes its read once, and the note after the tables owe the
+/// face nothing clears the bit. CONTROL: the face the tables are made to owe is noted as owing.
+/// Turned red by a note that wakes a read for a bit it finds set (`OwesMark::tell_told`
+/// answering a set bit as new), by one that leaves a debt made past a take unset, or by a note
+/// that never clears the bit of a face owed nothing (`Session::note_owing` setting alone).
+#[cfg(not(wz_told_at_once))]
+#[test]
+fn a_debt_noted_past_the_reads_take_wakes_the_read_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        let (set, woke, cleared) = engine
+            .told_noted_after_a_take()
+            .expect("a face is turned on a live session");
+        assert!(set, "CONTROL: the face is noted as owing (seed {seed:#x})");
+        assert_eq!(woke, 1, "its read is woken once (seed {seed:#x})");
+        assert!(cleared, "a face owed nothing is noted so (seed {seed:#x})");
+    });
+}
+
 /// A client reads its one face through a table of one row: the read slots' table holds the dial
 /// role's row alone, and each read turns that row once, through the one turn body every build
 /// turns a face through. Turned red by a client read that turns its face in a body of its own

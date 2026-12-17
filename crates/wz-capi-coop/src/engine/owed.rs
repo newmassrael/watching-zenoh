@@ -21,17 +21,23 @@
 //! had no place for.
 
 use crate::atomic::{AtomicUsize, Ordering};
+#[cfg(wz_owes_answers)]
 use core::mem::MaybeUninit;
+#[cfg(wz_owes_answers)]
 use core::ptr::addr_of_mut;
 
+#[cfg(wz_owes_answers)]
 use wz_session_core::caps;
+#[cfg(wz_owes_answers)]
 use wz_session_core::query_plane::UnsentFinal;
+#[cfg(wz_owes_answers)]
 use wz_session_core::session_actions::WrittenReply;
 
 /// The bytes every reply held shares, storage only the build can size, so its length reads the
 /// build's bounds: the most one held reply takes as its link is handed it, a payload of
 /// `MAX_REPLY_PAYLOAD_BYTES` and the head beside it, its key, its encoding's schema, and the rest
 /// of the message's fields and their extensions' headers.
+#[cfg(wz_owes_answers)]
 type HeldBytes = [u8; {
     // The bounds named in the length's own block, where a reader of limits sees them size the
     // array and nothing else.
@@ -43,6 +49,7 @@ type HeldBytes = [u8; {
 
 /// The bytes the replies held share where `pending` replies may be held at once, each at most
 /// `one_reply` bytes: one reply's, none where none may be held.
+#[cfg(wz_owes_answers)]
 const fn held_bytes(pending: usize, one_reply: usize) -> usize {
     if pending == 0 {
         0
@@ -53,6 +60,7 @@ const fn held_bytes(pending: usize, one_reply: usize) -> usize {
 
 /// What one held reply is beside its bytes: where it goes, and what its writer said of it, its
 /// length among it.
+#[cfg(wz_owes_answers)]
 #[derive(Clone, Copy)]
 struct HeldHead {
     to: UnsentFinal,
@@ -60,6 +68,7 @@ struct HeldHead {
 }
 
 /// What a send of one owed answer came to.
+#[cfg(wz_owes_answers)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Sent {
     /// The link took it.
@@ -74,6 +83,7 @@ pub(super) enum Sent {
 /// `count` heads naming them and their bytes laid end to end in that order from the start of
 /// `bytes`, `used` of it; a reply let go of moves those after it down, so the free bytes are
 /// always the tail.
+#[cfg(wz_owes_answers)]
 struct Held {
     heads: [Option<HeldHead>; caps::MAX_PENDING_REPLIES],
     count: usize,
@@ -87,6 +97,7 @@ struct Held {
     expired: u64,
 }
 
+#[cfg(wz_owes_answers)]
 impl Held {
     /// The heads of the replies held, in the order they came.
     fn held(&self) -> impl Iterator<Item = &HeldHead> {
@@ -150,24 +161,37 @@ impl Held {
     }
 }
 
-/// Whether a face's place owes its link answers the reader had no room for, read with no lock by
-/// what looks for the faces that owe (the read's own stop, the senders' walk of the places): the
-/// one owner of that fact, so the store keeps no place of its own to find them by. The low bit
-/// ([`FINAL`]) marks the Final of a refused Request its send place keeps (`direct::RowSend`), set
-/// and cleared under that place; the next ([`REPLIES`]) marks replies the store holds for the
-/// face, set and cleared under the store's lock. The bits above them count the Finals marked, so a
-/// clear made with what was seen before the place was held ([`Self::clear_final`]) never clears
-/// a mark made after it, whose Final lies in another link's parts.
+/// What a face owes, one word read with no lock by what looks for the faces that owe (the read's
+/// own stop and its turn, the senders' walk of the places): the one owner of each fact it holds,
+/// so neither the store nor the session keeps a place of its own to find them by. The low bit
+/// (`FINAL`) marks the Final of a refused Request its send place keeps (`direct::RowSend`), set
+/// and cleared under that place; the next (`REPLIES`) marks replies the store holds for the
+/// face, set and cleared under the store's lock; the third (`TOLD`) marks changes of the
+/// declarations its link had no room for, set and cleared by their one writer
+/// (`Session::note_owing`). The bits above them count the Finals marked, so a clear made with what
+/// was seen before the place was held (`Self::clear_final`) never clears a mark made after it,
+/// whose Final lies in another link's parts.
 pub(super) struct OwesMark(AtomicUsize);
 
 /// The bit of a face's mark set while its send place keeps a refused Request's Final.
+#[cfg(wz_owes_answers)]
 const FINAL: usize = 1;
 /// The bit of a face's mark set while the store holds a reply for the face.
+#[cfg(wz_owes_answers)]
 const REPLIES: usize = 2;
-/// Every bit that says the face owes something.
+/// The bit of a face's mark set while the face is owed changes of the declarations. Apart from
+/// `OWES`: a debt of the declarations keeps no Request of the face's link undispatched.
+#[cfg(not(wz_told_at_once))]
+const TOLD: usize = 4;
+/// Every bit that says the face owes answers.
+#[cfg(wz_owes_answers)]
 const OWES: usize = FINAL | REPLIES;
-/// Where the count of the Finals marked starts.
-const COUNT_SHIFT: u32 = 2;
+/// Where the count of the Finals marked starts: past every bit of a debt.
+#[cfg(wz_owes_answers)]
+const COUNT_SHIFT: u32 = 3;
+/// The bits of the debts, below the count.
+#[cfg(wz_owes_answers)]
+const DEBTS: usize = (1 << COUNT_SHIFT) - 1;
 
 impl OwesMark {
     /// Nothing owed.
@@ -175,48 +199,73 @@ impl OwesMark {
         Self(AtomicUsize::new(0))
     }
 
-    /// Whether the face owes anything: a Final its place keeps, one its last link's parts took
+    /// Whether the face owes answers: a Final its place keeps, one its last link's parts took
     /// with them, which the next holder of the place settles, or a reply the store holds.
+    #[cfg(wz_owes_answers)]
     pub(super) fn owes(&self) -> bool {
         self.0.load(Ordering::Acquire) & OWES != 0
     }
 
     /// Whether the face's send place keeps a refused Request's Final it has not sent: what stops
     /// the read of a link until it is sent (`Session::reads_stop_for_room`).
+    #[cfg(wz_owes_answers)]
     pub(super) fn holds_final(&self) -> bool {
         self.0.load(Ordering::Acquire) & FINAL != 0
     }
 
     /// Whether the store holds a reply for the face: what a send to it asks before it looks in
     /// the store.
+    #[cfg(wz_owes_answers)]
     pub(super) fn holds_replies(&self) -> bool {
         self.0.load(Ordering::Acquire) & REPLIES != 0
     }
 
-    /// The mark as it is now, for a later [`Self::clear_final`] of it.
+    /// Whether the face is owed changes of the declarations its link had no room for.
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn owes_told(&self) -> bool {
+        self.0.load(Ordering::Acquire) & TOLD != 0
+    }
+
+    /// Say whether the face is owed changes of the declarations, by their one writer after the
+    /// tables were written (`Session::note_owing`): whether this set the bit anew, the one change
+    /// its writer wakes the face's read for. A clear writes only a word that holds the bit.
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn tell_told(&self, owes: bool) -> bool {
+        if owes {
+            return self.0.fetch_or(TOLD, Ordering::AcqRel) & TOLD == 0;
+        }
+        if self.owes_told() {
+            self.0.fetch_and(!TOLD, Ordering::AcqRel);
+        }
+        false
+    }
+
+    /// The mark as it is now, for a later `Self::clear_final` of it.
+    #[cfg(wz_owes_answers)]
     pub(super) fn seen(&self) -> usize {
         self.0.load(Ordering::Acquire)
     }
 
     /// The word of a mark that says a refused Request's Final is kept, and nothing else.
-    #[cfg(all(test, feature = "std", feature = "queryable"))]
+    #[cfg(all(test, feature = "std", wz_owes_answers))]
     pub(super) const KEPT_FINAL: usize = FINAL;
 
     /// Put `word` in the mark, answering the word it held: a test stands a face in what a mark
     /// says, and back.
-    #[cfg(all(test, feature = "std", feature = "queryable"))]
+    #[cfg(all(test, feature = "std", wz_owes_answers))]
     pub(super) fn replace(&self, word: usize) -> usize {
         self.0.swap(word, Ordering::AcqRel)
     }
 
-    /// Mark a Final kept, by the holder of the face's send place as it puts one there: the mark
-    /// before.
+    /// Mark a Final kept, by the holder of the face's send place as it puts one there, the other
+    /// debts' bits kept as they are: the mark before.
+    #[cfg(wz_owes_answers)]
     fn set_final(&self) -> usize {
         let made = self
             .0
             .try_update(Ordering::AcqRel, Ordering::Acquire, |was| {
                 Some(
-                    ((((was >> COUNT_SHIFT).wrapping_add(1)) << COUNT_SHIFT) | (was & REPLIES))
+                    ((((was >> COUNT_SHIFT).wrapping_add(1)) << COUNT_SHIFT) | (was & DEBTS))
                         | FINAL,
                 )
             });
@@ -227,6 +276,7 @@ impl OwesMark {
 
     /// Clear the Final's mark if it is still the one `seen` names, whatever the store did with
     /// the replies' since: the mark before, where this call cleared it.
+    #[cfg(wz_owes_answers)]
     fn clear_final(&self, seen: usize) -> Option<usize> {
         if seen & FINAL == 0 {
             return None;
@@ -242,11 +292,13 @@ impl OwesMark {
 
 /// The answers the session's reader owes its links, and how many faces are marked as owing
 /// ([`OwesMark`]), read with no lock.
+#[cfg(wz_owes_answers)]
 pub(super) struct OwedAnswers {
     held: wz_platform::os::Mutex<Held>,
     owing: AtomicUsize,
 }
 
+#[cfg(wz_owes_answers)]
 impl OwedAnswers {
     /// No answer owed, made in `at` field by field, so the store is never whole in a frame.
     ///
@@ -426,7 +478,7 @@ impl OwedAnswers {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, wz_owes_answers))]
 mod tests {
     use super::*;
     use wz_session_core::sample::QosLevel;
@@ -711,5 +763,69 @@ mod tests {
         assert_eq!(owed.unheld(), 0, "a mark counts no answer");
         owed.count_unheld();
         assert_eq!(owed.unheld(), 1);
+    }
+
+    /// A face owed changes of the declarations is no face owed answers: it is neither read as
+    /// owing them nor counted, and the marks of its Finals and replies, set and cleared, leave its
+    /// debt of the declarations as it was. The CONTROL is the debt set on a mark of nothing else.
+    /// Turned red by `TOLD` in `OWES`, or by a Final's mark that drops the other debts' bits
+    /// (`set_final` keeping `REPLIES` alone).
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_debt_of_the_declarations_is_no_answer_owed_and_outlives_the_answers_marks() {
+        let owed = store();
+        let mark = OwesMark::new();
+        assert!(
+            mark.tell_told(true) && mark.owes_told(),
+            "CONTROL: the debt is set"
+        );
+        assert!(!mark.owes() && !owed.owing_any(), "no answer is owed");
+        assert!(!owed.mark_refused(&mark));
+        assert!(
+            mark.holds_final() && mark.owes_told(),
+            "a Final's mark keeps it"
+        );
+        assert!(owed.unmark_refused(&mark, mark.seen()));
+        assert!(
+            !mark.owes() && !owed.owing_any() && mark.owes_told(),
+            "the Final's clear keeps it and counts the face no more"
+        );
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        assert!(owed.hold(to, &mark, reply(1, 0)));
+        assert_eq!(
+            owed.send_first_at(3, &mark, &to, |_, _| Sent::Took),
+            Some(Sent::Took)
+        );
+        assert!(
+            !mark.owes() && !owed.owing_any() && mark.owes_told(),
+            "the replies' clear keeps it"
+        );
+    }
+}
+
+#[cfg(all(test, not(wz_told_at_once)))]
+mod told_tests {
+    use super::OwesMark;
+
+    /// A debt of the declarations wakes the face's read once, as its bit is set anew: noted again
+    /// while set it wakes nothing, and noted right after a clear (the read's take of the word) it
+    /// wakes the read again, so no debt made past a take waits unseen. The CONTROL is a new mark,
+    /// which owes nothing. Turned red by `tell_told` answering a set bit as new (a wake each
+    /// note), or a set after a clear as old (a debt left with no read due).
+    #[test]
+    fn a_debt_of_the_declarations_wakes_the_read_once_and_again_after_a_take() {
+        let mark = OwesMark::new();
+        assert!(!mark.owes_told(), "CONTROL: a new mark owes nothing");
+        assert!(mark.tell_told(true), "a first debt wakes the read");
+        assert!(!mark.tell_told(true), "a debt noted again wakes nothing");
+        assert!(mark.owes_told());
+        assert!(!mark.tell_told(false), "a clear wakes nothing");
+        assert!(!mark.owes_told(), "cleared");
+        assert!(!mark.tell_told(false), "a clear of nothing writes nothing");
+        assert!(
+            mark.tell_told(true),
+            "a debt noted past the take wakes the read again"
+        );
+        assert!(mark.owes_told());
     }
 }
