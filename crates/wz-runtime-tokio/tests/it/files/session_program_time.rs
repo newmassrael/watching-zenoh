@@ -26,9 +26,10 @@ use std::time::{Duration, Instant};
 use wz_runtime_core::{TimeSource, TimeoutElapsed};
 use wz_runtime_tokio::retry_period::RetryPolicy;
 use wz_runtime_tokio::runtime_impl::{timeout_on, TokioTime};
+use wz_runtime_tokio::session_fsm_unicast::SessionFsmUnicastMachine;
 use wz_runtime_tokio::session_glue::{
     drive_session_until_terminal, new_session_actions, new_session_engine, BoxedLinkDriver,
-    DriverOutcome, IterationEvent, LeaseCheckOutcome, SessionLinkActions,
+    DriverOutcome, IterationEvent, LeaseCheckOutcome, SessionActionsBinding, SessionLinkActions,
 };
 use wz_runtime_tokio::session_open::{open_within_on, OpenError};
 use wz_runtime_tokio::startup_phase::{drive_phase_on, PhaseBudget, PhasePolicy};
