@@ -10691,8 +10691,8 @@ mod tests {
         }
     }
 
-    /// Under the `link-admission` policy off, two nodes that dial each other at once keep, at each
-    /// end, the link the lower zid dialled, judged once both links are up: the link that comes up
+    /// Under the `link-admission` policy off and `crossing-links` `tie-by-zid`, two nodes that
+    /// dial each other at once keep, at each end, the link the lower zid dialled, judged once both links are up: the link that comes up
     /// first is kept whatever the zids say and ends nothing, and the second is judged as it comes
     /// up, so the end state is the same in either order. Where the session's zid is the lower one
     /// the dial role's link is kept: up second, it ends the taken face's link; up first, the taken
@@ -10723,6 +10723,7 @@ mod tests {
             let mut faces = supervisor(Link::Placed(wire(&local, dial, false, true)), 2);
             faces.links.tie_links_by(local_zid, order);
             faces.links.admit_links(false);
+            faces.links.cross_links_by(CrossingLinks::TieByZid);
             let taken = TestFace {
                 life: idle_life(),
                 id: 1,
@@ -11327,7 +11328,8 @@ mod tests {
     /// one: a face of its own in a build without the link admission, or in one told the session
     /// admits nothing (its `link-admission` policy off), as zenoh-pico's peer keeps each link it
     /// dials; with the admission, as told nothing, the second is refused, the link up first kept.
-    /// The CONTROL is a crossing link, which the rule ends in both builds and under both values.
+    /// The CONTROL is a crossing link, which the rule ends in both builds and under both values
+    /// where the session's `crossing-links` is `tie-by-zid`, as told here.
     /// Turned red by a rule that judges a second link that went the same way without the
     /// admission or under the policy off, or not with the admission told nothing.
     #[cfg(feature = "listen")]
@@ -11352,6 +11354,7 @@ mod tests {
             if let Some(admits) = admits {
                 faces.links.admit_links(admits);
             }
+            faces.links.cross_links_by(CrossingLinks::TieByZid);
             let face = TestFace {
                 life: idle_life(),
                 id: 1,
