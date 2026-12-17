@@ -765,6 +765,19 @@ mod tests {
     /// wrote, and each owned item as it is.
     struct Recorded(RefCell<Vec<OwnedSend>>);
 
+    /// The bytes `send` is sent as by a session whose Declares are stamped.
+    fn sent_bytes(send: &OwnedSend) -> Vec<u8> {
+        crate::owned_send::with_send(send, crate::policy::DeclareQosExt::Stamped, |message| {
+            let mut bytes = Vec::new();
+            message
+                .body
+                .write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
+                .expect("the message encodes");
+            bytes
+        })
+        .expect("framed")
+    }
+
     impl MulticastReplyEnqueue for &Recorded {
         fn enqueue(&self, item: OwnedSend) {
             self.0.borrow_mut().push(item);
@@ -1119,8 +1132,8 @@ mod tests {
     }
 
     /// A backing that queues what its replies were written to is handed, for each answer to an
-    /// interest, a send that reads back as the reply the builder of its kind builds, and nothing for
-    /// a keyexpr past the protocol's bound; the final of a query's replies reads back as the final.
+    /// interest, a send of the bytes the builder of its kind builds, which reads back, and nothing
+    /// for a keyexpr past the protocol's bound; the final of a query's replies is sent as the final.
     /// Turned red by a `MulticastReply::written` that writes another reply than the builder of its
     /// kind, queues a refused reply, or writes another message for a final.
     #[test]
@@ -1185,15 +1198,18 @@ mod tests {
                 crate::sample::QosLevel::DEFAULT,
             )),
         ]);
-        let read_back: Vec<_> = recorded
-            .0
-            .into_inner()
+        let recorded = recorded.0.into_inner();
+        let sent: Vec<_> = recorded.iter().map(sent_bytes).collect();
+        let built: Vec<_> = expected
             .into_iter()
-            .map(|send| send.into_message().expect("written sends read back"))
+            .map(|message| sent_bytes(&OwnedSend::reliable(message)))
             .collect();
-        assert_eq!(
-            alloc::format!("{read_back:?}"),
-            alloc::format!("{expected:?}")
+        assert_eq!(sent, built);
+        assert!(
+            recorded
+                .into_iter()
+                .all(|send| send.into_message().is_some()),
+            "written sends read back"
         );
     }
 
@@ -1353,10 +1369,12 @@ mod tests {
         ];
         let mut judged = 0usize;
         for reply in replies {
-            let sent: NetworkMessage = reply
+            let written = reply
                 .written()
-                .and_then(OwnedSend::into_message)
-                .expect("the reply is written and reads back");
+                .unwrap_or_else(|| panic!("reply {judged} is written"));
+            let sent: NetworkMessage = written
+                .into_message()
+                .unwrap_or_else(|| panic!("reply {judged} reads back"));
             let expected = JudgedFacts::of_message(&sent, true);
             assert_eq!(
                 reply.judged(|facts| *facts == expected),
@@ -1393,8 +1411,14 @@ mod tests {
             .expect("an owned reply");
         let items = recorded.0.into_inner();
         assert_eq!(items.len(), 1, "the refused reply queues nothing");
+        assert_eq!(
+            items.iter().map(sent_bytes).collect::<Vec<_>>(),
+            [sent_bytes(&OwnedSend::reliable(NetworkMessage::Declare(
+                alloc::boxed::Box::new(expected)
+            )))]
+        );
         match items.into_iter().next().and_then(OwnedSend::into_message) {
-            Some(NetworkMessage::Declare(declare)) => assert_eq!(*declare, expected),
+            Some(NetworkMessage::Declare(declare)) => assert!(declare.interest_id.is_some()),
             _ => panic!("the answer is a declaration reply"),
         }
     }
