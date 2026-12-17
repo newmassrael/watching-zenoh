@@ -1029,6 +1029,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."miri_inventory.py"]
+mem_mb = 512
+where = "local"
+
+[tool."miri_inventory.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."nda_scan_selftest.py"]
 mem_mb = 512
 where = "local"

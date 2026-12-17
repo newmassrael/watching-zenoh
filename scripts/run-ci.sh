@@ -6464,6 +6464,10 @@ layer_c0s_test_lane_discipline() {
     _runci_leg lane_feature_membership_gate --after lane_feature_membership_gate.selftest -- bash scripts/wz-verify.sh lane_feature_membership_gate
     _runci_leg nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --selftest
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
+    # The modules of unsafe code the interpreter reads none of may only fall (Layer Vmiri's units
+    # are made from the same reading).
+    _runci_leg miri_inventory.selftest -- python3 scripts/lib/miri_inventory.py --selftest
+    _runci_leg miri_inventory --after miri_inventory.selftest -- python3 scripts/lib/miri_inventory.py --check
     _runci_leg leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --selftest
     _runci_leg leg_filter_gate --after leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --check
     _runci_leg lock_form_gate.selftest -- python3 scripts/lib/lock_form_gate.py --selftest
@@ -31060,8 +31064,9 @@ layer_fzl_fuzz_lint() {
 #          library built as the release is, under ThreadSanitizer; any report fails, and so does a part
 #          that ran nothing.
 #   Vasan  the same under AddressSanitizer.
-#   Vmiri  the units whose unsafe code lends places of an arena, and the host lock made in its
-#          place, under the Miri interpreter; any undefined behaviour it finds fails.
+#   Vmiri  the tests of every module of the libraries whose own code is unsafe, as
+#          scripts/lib/miri_inventory.py makes them units, and the units written beside them, under
+#          the Miri interpreter; any undefined behaviour it finds fails.
 #
 # Opt-in, as Layers S and Cmut are: each builds its crates again under its own flags and runs for
 # tens of minutes, so a full sweep skips them unless asked (`--layer <id>` or
@@ -31130,6 +31135,20 @@ layer_vmiri_interpreter() {
         _runci_skip not-asked "Layer Vmiri SKIP (opt-in verification lane; --layer Vmiri or WZ_RUN_LAYER_VERIFY=1)"
         return 0
     fi
+    # One part of it alone, as a unit of the gate runs it (`verify_plan.py --parts miri`): a unit's
+    # tests, whose crate and build scripts/verify.sh holds to the lane's.
+    local part="${WZ_VMIRI_PART:-}"
+    case "$part" in
+    "") ;;
+    ?*.?*)
+        bash scripts/verify.sh miri "${part%%.*}/${part#*.}"
+        return
+        ;;
+    *)
+        echo "  Layer Vmiri FAIL: \`$part\` is no part of it (python3 scripts/lib/verify_plan.py --parts miri lists them)" >&2
+        return 1
+        ;;
+    esac
     _runci_legs_open Vmiri || return 1
     _runci_leg verify_plan.selftest -- python3 scripts/lib/verify_plan.py --selftest
     _runci_leg interpret --after verify_plan.selftest -- bash scripts/verify.sh miri

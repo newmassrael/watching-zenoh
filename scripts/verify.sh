@@ -28,7 +28,8 @@
 #
 #   bash scripts/verify.sh asan tests library/wz-capi-pico -- files::coop_sends_overlap::
 #
-# A unit whose filters match no test fails, as any unit that runs none does.
+# A unit whose filters match no test fails, as any unit that runs none does, and so does a unit one of
+# whose filters no test passed under.
 #
 # Layers Vcov, Vtsan, Vasan and Vmiri of scripts/run-ci.sh run these; Vcov then holds the export to
 # deploy/coverage_floor.json (scripts/wz-verify.sh coverage_floor_gate).
@@ -214,20 +215,27 @@ test_lane() {
     local -a ue=()
     shift
     mkdir -p "$out_home/$lane"
+    local -a filters=()
     for line in "${unit_lines[@]}"; do
         IFS='|' read -r id crate cargo_args test_args unit_env harness <<<"$line"
         # The tests named take the place of the unit's own filters; its harness arguments stay.
         if ((${#picked[@]})); then
             test_args="${picked[*]}"
         fi
+        read -r -a filters <<<"$test_args"
         test_args="$test_args${harness:+ $harness}"
         # What the unit's build is run with besides its arguments (`Unit.env`), none for most.
         read -r -a ue <<<"$unit_env"
-        if run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" \
+        if ! run_unit "$out_home/$lane/$id-$crate.log" "$lane $id $crate" "$crate" "$cargo_args" "$test_args" \
             env "${ue[@]}" "$@"; then
-            ran=$((ran + 1))
-        else
             fail=1
+        # Each filter is held to a test that passed under it: one whose tests the build left out,
+        # or the interpreter ignores, reads nothing while the unit passes on the others'.
+        elif ((${#filters[@]})) && ! python3 "$plan_py" --filtered "$out_home/$lane/$id-$crate.log" "${filters[@]}"; then
+            echo "verify.sh: FAIL $lane $id $crate -- a filter it names ran no test; log $out_home/$lane/$id-$crate.log" >&2
+            fail=1
+        else
+            ran=$((ran + 1))
         fi
     done
     echo "verify.sh: $lane -- $ran of ${#unit_lines[@]} unit(s) passed"
