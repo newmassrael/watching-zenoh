@@ -2220,23 +2220,35 @@ fn router_stamp(zid: u8) -> wz_session_core::sample::TimestampHint {
     wz_session_core::sample::TimestampHint::new(0x6000_0000_0000_0001, &[zid; 4]).unwrap()
 }
 
-/// The defaults with the values of the `fixed-keys` profile over them, the snapshot a document
-/// that names it opens a session with. The test build keeps every value of every policy in its
-/// domain (`policy-selection`, a dev-dependency), so each statement is selected.
-/// Read by the tests of the profile's key ids and of its write filter, both of a listening build.
+/// The values a node selects when every node of its deployment holds one dictionary of key ids
+/// and the others send no declarations: keys named by the dictionary, a zid headed by the node's
+/// own address and ordering crossing dials by its bytes, the replay paced, a query on an id
+/// nobody declared answered at once, and a write filter that asks no peer.
 #[cfg(all(feature = "shared-key-ids", feature = "listen"))]
-fn fixed_keys_policy() -> wz_session_core::policy::SessionPolicy {
+const SHARED_DICTIONARY_VALUES: [(&str, &str); 7] = [
+    ("key-wire-form", "shared"),
+    ("handshake-cookie", "fixed"),
+    ("link-tie-order", "zid-bytes"),
+    ("declaration-sync-pacing", "on"),
+    ("query-unanswerable-final", "empty-final"),
+    ("zid-derivation", "address-ports"),
+    ("write-filter-scope", "off"),
+];
+
+/// The defaults with [`SHARED_DICTIONARY_VALUES`] over them. The test build keeps every value of
+/// every policy in its domain (`policy-selection`, a dev-dependency), so each value is selected.
+/// Read by the tests of the dictionary's key ids and of the write filter, both of a listening build.
+#[cfg(all(feature = "shared-key-ids", feature = "listen"))]
+fn shared_dictionary_policy() -> wz_session_core::policy::SessionPolicy {
     use wz_session_core::policy::POLICIES;
-    use wz_session_core::policy_document::Profile;
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
-    let profile = Profile::find("fixed-keys").expect("the build declares the fixed-keys profile");
-    for statement in profile.statements {
+    for (id, value) in SHARED_DICTIONARY_VALUES {
         let entry = POLICIES
             .iter()
-            .find(|entry| entry.id() == statement.policy)
-            .expect("a profile states declared policies");
+            .find(|entry| entry.id() == id)
+            .expect("each value names a declared policy");
         entry
-            .select(&mut policy, statement.value)
+            .select(&mut policy, value)
             .expect("policy-selection keeps every value in the test build's domain");
     }
     policy
@@ -8077,6 +8089,9 @@ mod listen_host;
     )
 ))]
 mod gap_after_sync;
+// The pacing of a UDP link's fragments (`datagram-fragment-pacing`) on the simulated network.
+#[cfg(all(feature = "fragment-pacing", feature = "push"))]
+mod fragment_pacing;
 // A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
 // The driver polls the host's descriptors itself (`poll(2)`), as a POSIX program's executor does.
 #[cfg(all(

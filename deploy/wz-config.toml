@@ -7464,7 +7464,7 @@ id = "TX_NO_PROGRESS_WINDOW_US"
 kconfig = "WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US"
 kind = "parameter"
 range = [1, 5000000]
-default = 1000000
+default = 5000000
 storage = "quota"
 scope = "session"
 binding_heap = "live"
@@ -7476,6 +7476,9 @@ How long, in microseconds, a blocking message may wait with no progress
 when the tx-no-progress-deadline policy is on: no fragment of it going out.
 It is read only when that policy is on, and must be at least 1 and no more
 than the total wait before the session is closed, which is set as before.
+By default it is that whole wait, upstream's wait_before_close, so a
+session that states no window gives a message up when upstream would; the
+shorter stretch a deployment allows is a value it states.
 '''
 
 [limit.pico]
@@ -7484,8 +7487,8 @@ reason = "zenoh-pico has no bound on a write that makes no progress: it waits on
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration states it: zenoh bounds only the whole wait of a blocking message (transport/link/tx/queue/congestion_control/block/wait_before_close), not a stretch with no fragment sent."
-cite = ["`commons/zenoh-config/src/lib.rs` @ `/// The maximum time in microseconds to wait for an available batch before closing the transport session`"]
+reason = "No key of upstream's configuration states it: zenoh bounds only the whole wait of a blocking message (transport/link/tx/queue/congestion_control/block/wait_before_close), not a stretch with no fragment sent. The default is that whole wait's default, so the window adds no bound a session does not state."
+cite = ["`commons/zenoh-config/src/lib.rs` @ `/// The maximum time in microseconds to wait for an available batch before closing the transport session`", "`commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`"]
 
 [[limit]]
 id = "TX_EXPIRY_CLOSE_AFTER"
@@ -7525,8 +7528,8 @@ reason = "No key of upstream's configuration states it: the count serves the tx-
 id = "DATAGRAM_FRAGMENT_BURST"
 kconfig = "WZ_LIMIT_DATAGRAM_FRAGMENT_BURST"
 kind = "parameter"
-range = [1, 4294967295]
-default = 8
+range = [0, 4294967295]
+default = 0
 storage = "quota"
 scope = "link"
 binding_heap = "live"
@@ -7536,7 +7539,10 @@ wire = "timing"
 help = '''
 How many fragments of a message a UDP link's writer writes in a row when the
 datagram-fragment-pacing policy is on, before the next one waits for
-DATAGRAM_FRAGMENT_GAP_US. At least 1. It is read only when that policy is on.
+DATAGRAM_FRAGMENT_GAP_US. It is read only when that policy is on. wz states no
+value of its own: the burst is the deployment's, stated by the package that
+turns the policy on. 0, the default, states none, and an open whose policy is
+on with it at 0 is refused by this name.
 '''
 
 [limit.pico]
@@ -7551,8 +7557,8 @@ reason = "No key of upstream's configuration states it: the datagram-fragment-pa
 id = "DATAGRAM_FRAGMENT_GAP_US"
 kconfig = "WZ_LIMIT_DATAGRAM_FRAGMENT_GAP_US"
 kind = "parameter"
-range = [1, 1000000]
-default = 1000
+range = [0, 1000000]
+default = 0
 storage = "quota"
 scope = "link"
 binding_heap = "live"
@@ -7562,10 +7568,13 @@ wire = "timing"
 help = '''
 How long, in microseconds, must pass after the last fragment was written
 before a UDP link's writer writes another one past the burst, when the
-datagram-fragment-pacing policy is on. At least 1 and at most 1000000 (one
-second): a longer wait would hold a message's fragments past the time a peer
-keeps a partly received message. The tokio engine rounds it up to its timer's
-millisecond. It is read only when that policy is on.
+datagram-fragment-pacing policy is on. At most 1000000 (one second): a longer
+wait would hold a message's fragments past the time a peer keeps a partly
+received message. The tokio engine rounds it up to its timer's millisecond. It
+is read only when that policy is on. wz states no value of its own: the gap is
+the deployment's, stated by the package that turns the policy on. 0, the
+default, states none, and an open whose policy is on with it at 0 is refused by
+this name.
 '''
 
 [limit.pico]
@@ -9284,7 +9293,13 @@ in the link's writer and not in the sender: a sender is held only as long as
 the link's queue is full, as it is without the policy. QUIC datagrams and
 WebSocket are not paced, since their transport paces itself or is a stream.
 The tokio engine's timer has a resolution of one millisecond, so a gap is
-rounded up to it. Only the tokio engine reads this policy.
+rounded up to it. The cooperative engine paces in a build with its
+fragment-pacing feature, its time told to the link and its gap waited out in
+the socket's own measured hold; an open refuses the policy by name in a build
+without the feature, in one that sends only from lent slots, and over a stack
+whose datagram sockets or groups cannot hold a waiting sender. wz states
+neither number: a package that turns the policy on states both, and an open
+under the policy with either left at 0 is refused by that limit's name.
 '''
 
 [policy.original_default]
@@ -12055,113 +12070,6 @@ handshake-cookie = "fixed"
 key-wire-form = "declared"
 held-publish-drop = "every-face"
 write-filter-scope = "session"
-querier-matching-includes = "off"
-aggregate-filter-match = "equals"
-multicast-declarations = "off"
-local-subscriber = "off"
-local-queryable = "off"
-advanced-source-retention = "off"
-advanced-node-clock = "off"
-advanced-time-grammar = "off"
-scout-group-socket = "off"
-scout-wildcard-ask = "off"
-scout-rx-verdicts = "off"
-scouting-ext-read-past = "off"
-tx-fragment-credit = "off"
-tx-held-wait = "off"
-dial-in-flight = "off"
-dial-address-reader = "off"
-handshake-sieve = "off"
-interest-future = "off"
-interest-answer = "off"
-listen-in-background = "off"
-lookup-after-loss = "on"
-reconnect = "as-mode"
-peer-close-is-final = "off"
-loss-close = "client-sessions"
-accept-pending-close = "off"
-concurrent-reads = "off"
-query-replies-with-final = "off"
-multicast-send-hold = "off"
-govern-multicast = "off"
-reassembly-router = "off"
-link-admission = "off"
-link-takeover = "keep-held"
-handshake-regions = "off"
-ext-body-rules = "off"
-outbound-key-canon = "off"
-tls-material-at-link = "off"
-tls-empty-roots-refused = "on"
-declare-qos-ext = "implied"
-redeclared-key-announce = "again"
-initial-push-interest-id = "zero"
-reply-err-key = "empty"
-liveliness-interest-keyexprs = "ask"
-declared-key-announce = "at-declare"
-declared-key-retire = "at-undeclare"
-link-refusal = "fin"
-establishment-failure = "fin"
-link-activation = "at-open"
-retraction-naming = "declared"
-entity-key-declaration = "zenoh-pico"
-close-tells-peers = "off"
-initial-final-every-peer-link = "off"
-congestion-control-check = "off"
-
-# `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
-# and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
-[[profile]]
-id = "fixed-keys"
-help = '''
-For a deployment whose nodes share one dictionary of key ids and send no
-declarations: keys go on the wire by their id, a peer that echoes no handshake
-cookie can open, a node's zid starts with its own address and decides crossing
-dials by it, the write filter asks no peer, a query on an id nobody declared is
-answered at once, and a reconnect replays this node's declarations in turns.
-Every other policy is at its default, as in standard. A document that
-names it also states the key ids and the node's own address.
-'''
-
-[profile.policies]
-multicast-loopback = "os-default"
-tcp-keepalive = "on"
-tx-no-progress-deadline = "off"
-tx-expiry-keeps-session = "on"
-declaration-sync-pacing = "on"
-declaration-sync-final-in-burst = "off"
-datagram-fragment-pacing = "off"
-multicast-link-requires-iface = "on"
-reliable-gap-reconnect = "off"
-entity-link-restriction = "off"
-targeted-query = "off"
-targeted-publication = "off"
-publisher-admission-retry = "off"
-multi-route-atomic-tx = "off"
-entity-timestamp-opt-in = "off"
-reply-auto-timestamp = "off"
-subscriber-overload = "block"
-key-set = "open"
-sn-resolution = "bits-32"
-supervision-after-expiry = "latch"
-e2e-supervision-notify = "status-only"
-replay-reply-shape = "frame-per-sample"
-replay-serve-holds-sends = "off"
-replay-live-before-answer = "deliver"
-event-ring-full = "overwrite-oldest"
-clock-quality-stamping = "always"
-routing-face-drive = "task-per-face"
-routing-table-sharing = "rwlock"
-reassembly-pool-overflow = "reject"
-link-tie-order = "zid-bytes"
-crossing-links = "keep-each"
-group-tx-coalesce = "off"
-query-unanswerable-final = "empty-final"
-zid-derivation = "address-ports"
-handshake-stray-message = "fail"
-handshake-cookie = "fixed"
-key-wire-form = "shared"
-held-publish-drop = "every-face"
-write-filter-scope = "off"
 querier-matching-includes = "off"
 aggregate-filter-match = "equals"
 multicast-declarations = "off"

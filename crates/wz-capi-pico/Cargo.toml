@@ -2229,6 +2229,11 @@ workspace = true
 [dependencies]
 # The ABI stamp this artifact carries as an ELF note (`src/revision.rs`).
 wz-abi-stamp = { path = "../wz-abi-stamp" }
+# The face a package implements and the place its crate takes in this build
+# (docs/design/package-extension-points.md, section 2): the tree's slot, which a build that links a
+# package patches on its command line, and the face to judge the stamp with (`src/lib.rs`).
+wz-package-face = { path = "../wz-package-face" }
+wz-package-slot = { path = "../wz-package-slot" }
 # The cooperative engine (`os-host`, `os-zephyr`), over the host's sockets and clock
 # (`wz-runtime-posix`). On a host its runtime's critical sections take no lock: the engine reaches
 # each runtime only under the session's lock (the engine selects the runtime's

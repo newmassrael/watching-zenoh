@@ -931,9 +931,11 @@
 "wz-capi-coop:*:b233b309 wz-session-core/rx-lent-only" = ""
 
 # The declaration watch in the same form: a round of one thread tells a catch-up a declaration a
-# round with the links held, which the watch's tests prove only where they run in it.
+# round with the links held, which the watch's tests prove only where they run in it. The
+# pacing of a UDP link's fragments (`fragment-pacing`, `tests::fragment_pacing::`) rides it.
 "wz-capi-coop:*:b95a81a2" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:b95a81a2 -default" = ""
+"wz-capi-coop:*:b95a81a2 fragment-pacing" = ""
 "wz-capi-coop:*:b95a81a2 liveliness" = ""
 "wz-capi-coop:*:b95a81a2 push" = ""
 "wz-capi-coop:*:b95a81a2 query" = ""
@@ -6183,8 +6185,10 @@
 # A link's buffers its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md): a stream
 # link's shaped queue and receive pool (`stream_link::`); the lanes of batches and their order are
 # the session core's leg of `link::lanes::`. No filter, so the crate's every test runs in the form.
+# A datagram link's pacing of its fragments (`fragment-pacing`, `udp_link::tests::paced::`) rides it.
 "wz-runtime-coop:*:9cd0d689" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:9cd0d689 alloc" = ""
+"wz-runtime-coop:*:9cd0d689 fragment-pacing" = ""
 "wz-runtime-coop:*:9cd0d689 link-pipeline" = ""
 "wz-runtime-coop:*:9cd0d689 session-unicast" = ""
 
@@ -8009,6 +8013,10 @@
 "wz-session-core:named_key::tests:::08f80a50 transport-fragmentation" = ""
 "wz-session-core:named_key::tests:::08f80a50 transport-keepalive" = ""
 "wz-session-core:named_key::tests:::08f80a50 tx-lend-only" = ""
+"wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de" = "wz-session-core|hook|network_message::record_walk_tests::a_push_is_skipped|"
+"wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de codec-frame" = ""
+"wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de codec-push" = ""
+"wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de rx-control" = ""
 
 # The group session's core with the three declaration planes and no Put body op
 # (`session-multicast` and the peer-declare registries, without `pubsub-put` or
@@ -9510,15 +9518,20 @@
 # The group pump and its queue on the heap profile (`group_drive::`): a datagram the socket
 # has no room for kept for the next step with the beacon behind it, the queue bounded by its
 # lanes, and the most urgent lane written first. `transport-multicast` builds the module and
-# `codec-push` the items; the row above is the slot profile, where none of this is built.
+# `codec-push` the items; the row above is the slot profile, where none of this is built. A
+# group's fragments paced by its driver (`fragment-pacing`, `driver::tests::`) ride it, a refusal
+# waited out in the host's hold.
 "wz-session-mcu:group_drive:::d0e3933f" = "wz-session-mcu|hook|group_drive::|"
 "wz-session-mcu:group_drive:::d0e3933f codec-push" = ""
+"wz-session-mcu:group_drive:::d0e3933f fragment-pacing" = ""
 "wz-session-mcu:group_drive:::d0e3933f transport-multicast" = ""
 
 # And with `multicast-send-hold`: the datagram the socket has no room for is held for the
-# next step, where the row above drops it and says so (`group_drive::driver::tests::`).
+# next step, where the row above drops it and says so (`group_drive::driver::tests::`). A paced
+# fragment kept there for its gap, its due told to the holder, rides it (`fragment-pacing`).
 "wz-session-mcu:group_drive:::fd0b0502" = "wz-session-mcu|hook|group_drive::|"
 "wz-session-mcu:group_drive:::fd0b0502 codec-push" = ""
+"wz-session-mcu:group_drive:::fd0b0502 fragment-pacing" = ""
 "wz-session-mcu:group_drive:::fd0b0502 multicast-send-hold" = ""
 "wz-session-mcu:group_drive:::fd0b0502 transport-multicast" = ""
 

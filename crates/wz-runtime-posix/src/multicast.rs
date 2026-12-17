@@ -1985,6 +1985,12 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupTransport for HostGroupTrans
         }
     }
 
+    // A sleep of the host, which a paced group's sender waits out its gap with.
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        crate::hold_for(timeout_us)
+    }
+
     fn wait_for_room(&self, timeout_us: u64) -> bool {
         match &self.write {
             Some(socket) => socket.wait_writable(timeout_us),

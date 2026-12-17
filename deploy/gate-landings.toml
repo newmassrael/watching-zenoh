@@ -52,6 +52,7 @@
 "opcount_ratchet.py" = "5995"
 "opcount_waits.py" = "5995"
 "out_source_hash_gate.py" = "5038"
+"package_face_gate.py" = "6004"
 "package_row_text.py" = "5555"
 "pe_facts.py" = "5641"
 "perf_landings.py" = "5338"

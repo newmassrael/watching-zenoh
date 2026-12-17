@@ -1627,6 +1627,32 @@ mod no_progress_tests {
         );
     }
 
+    /// A build that states no `TX_NO_PROGRESS_WINDOW_US` gives the window the whole wait a
+    /// blocking message has (upstream's `wait_before_close`), so a session with the policy on and
+    /// no window of its own gives a message up no sooner than one with it off: a shorter stretch
+    /// is a value a deployment states. A build whose domain leaves `on` out skips it.
+    #[test]
+    fn with_no_window_stated_the_policy_gives_a_message_up_at_the_whole_wait() {
+        use crate::policy::TxNoProgressDeadline;
+        if option_env!("WZ_LIMIT_TX_NO_PROGRESS_WINDOW_US").is_some() {
+            return;
+        }
+        let mut on = SessionPolicy::defaults();
+        if on
+            .select_tx_no_progress_deadline(TxNoProgressDeadline::On)
+            .is_err()
+        {
+            return;
+        }
+        for queue in [
+            TxQueueConf::of_snapshot(&on, &SessionLimits::defaults()),
+            TxQueueConf::pico_of_snapshot(&on, &SessionLimits::defaults()),
+        ] {
+            assert_eq!(queue.wait_before_close_us, WAIT_BEFORE_CLOSE_US);
+            assert_eq!(queue.no_progress_us, Some(WAIT_BEFORE_CLOSE_US));
+        }
+    }
+
     /// `PICO_TX_QUEUE_SIZE` with nothing stated: the pico queue holds the build's size for every
     /// priority, the queue it held while it read the build's constant.
     #[test]

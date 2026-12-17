@@ -358,6 +358,15 @@ secure-stream = []
 # memory (`session-slot`) carries no part of it.
 link-expiry = ["session-unicast", "secure-stream"]
 
+# The fragments of a datagram link paced as the `datagram-fragment-pacing` policy says
+# (`DATAGRAM_FRAGMENT_BURST`, `DATAGRAM_FRAGMENT_GAP_US`): the link keeps a fragment that is
+# not due yet in its ring, behind which every later frame waits, and writes it once its session
+# tells it a time at or past its due (`wz-session-core`'s `fragment-pacing`); a sender waits
+# only while that ring is full, in place by the socket's own measured hold
+# (`udp_link::DatagramSocket::hold_for`). Off by default: a build without it paces nothing and
+# its links carry none of it.
+fragment-pacing = ["session-unicast", "wz-session-core/fragment-pacing"]
+
 # A session whose close tells each link's peer with a Close, over stream links whose ring holds one
 # record (`wz_session_core::tx_ring::RING_RECORDS`): the link keeps a Close sent while the stream
 # holds part of a frame, and its close writes it in that record once the frame is written
