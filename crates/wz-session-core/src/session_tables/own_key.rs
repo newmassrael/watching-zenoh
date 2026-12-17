@@ -17,6 +17,7 @@ use crate::declare_form::RetractionKey;
 use crate::key_gate::{EntityKind, CLOSED_BUILT};
 use crate::limit_binding::Quota;
 use crate::link_restriction::RowLinks;
+use crate::locality::Locality;
 use crate::policy::EntityKeyDeclaration;
 use crate::registry_error::RegisterError;
 use crate::row_callback::ListenerKind;
@@ -482,6 +483,44 @@ pub enum RowAsk<'k, 's, C> {
     },
 }
 
+/// What the one declaration reads of the session beside its tables, from its caller, which holds
+/// the faces and the aggregates ([`SessionTables::declare`]).
+pub trait DeclareSide {
+    /// Whether some peer of the session is a router.
+    fn router_peer(&self) -> bool;
+
+    /// Whether an aggregate of the caller's stands for the entity on `key`, which is then told to
+    /// no peer and asks nothing of its own, the aggregate's row told for it: a subscriber that
+    /// hears `origin`, or a publisher's write filter for `None`. The caller keeps the aggregate
+    /// it answers yes for, to declare it with the entity. None stands where the caller keeps no
+    /// aggregates.
+    fn stands_on(&mut self, _key: &str, _origin: Option<Locality>) -> bool {
+        false
+    }
+}
+
+impl<R: Fn() -> bool> DeclareSide for R {
+    fn router_peer(&self) -> bool {
+        self()
+    }
+}
+
+/// What an entity's row keeps beside its callback, as its declaration answers it
+/// ([`Made::listener`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListenerFacts {
+    /// The entity's kind.
+    pub kind: ListenerKind,
+    /// The origins a subscriber hears or a queryable answers; any for a token and a liveliness
+    /// subscriber.
+    pub origin: Locality,
+    /// Whether a queryable answers for the whole of its key.
+    pub complete: bool,
+    /// Whether a liveliness subscriber asks for the tokens alive, or a queryable answers for a
+    /// history cache.
+    pub history: bool,
+}
+
 /// When a write filter asks the session's faces its Interest ([`RowAsk::WriteFilter`]), where
 /// the session's `write-filter-scope` asks any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -576,6 +615,8 @@ pub struct Made<'k> {
     /// session's faces are asked it or not; `None` for an entity of another kind, and for every
     /// filter under `write-filter-scope = off`, which asks no one.
     pub interest: Option<InterestName<'k>>,
+    /// What an entity's row keeps beside its callback, `None` for a write filter.
+    pub listener: Option<ListenerFacts>,
 }
 
 /// A declaration refused ([`SessionTables::declare`]): the step that refused, and the key
@@ -639,6 +680,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// admitted by the closed key gate in its role, the entity's own declaration found or made
     /// ([`Self::declare_own`]), and the entity's id where it is `numbered` apart. Refused, what
     /// it took up to the refusal stays written to `step`, for the one declaration to give back.
+    // Out of line: the one declaration's step and its row are two bodies, the step's read apart.
+    #[inline(never)]
     fn name_key(
         &mut self,
         order: &DeclareOrder<'_>,
@@ -704,8 +747,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// with it are answered for the caller to tell their retractions, the one a full table evicted
     /// on the way first; an entity's order stays in the caller's place as the door made it, for
     /// the caller to let go of where it holds no lock. A write filter asks the faces its Interest
-    /// as its rule says ([`Asking`]), `router_peer` read only where the rule asks it, and is
-    /// answered with the name each group is asked by ([`Made::interest`]).
+    /// as its rule says ([`Asking`]), whether a router is a peer read of `side` only where the
+    /// rule asks it, and is answered with the name each group is asked by ([`Made::interest`]);
+    /// an entity is answered with what its row keeps beside its callback ([`Made::listener`]).
+    /// `side` says which entity an aggregate of its own stands for ([`DeclareSide::stands_on`]).
     // Out of line, every kind's declaration this one body: what it takes is written where it
     // keeps it, and what it answers is by value.
     #[inline(never)]
@@ -715,7 +760,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         entity: RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         usable: impl KeyIdRule,
-        router_peer: impl FnOnce() -> bool,
+        side: &mut impl DeclareSide,
     ) -> Result<Made<'k>, NotDeclared> {
         let retract = entity.retract().map_err(|why| NotDeclared {
             at: order.refused(why),
@@ -731,10 +776,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .key_form_at(declared, order.retraction(retract, step.own))
             .owning(self.own_at(own, handed));
         let mut interest = None;
+        let mut listener = None;
         let written = match entity {
             // Taken out of the caller's place once the table admits the row, and left there when
-            // the table refuses it.
+            // the table refuses it. A subscriber an aggregate includes is told to no peer.
             RowAsk::Listener(place) => {
+                listener = place.as_ref().map(|ask| ListenerFacts {
+                    kind: ask.kind(),
+                    origin: ask.origin(),
+                    complete: ask.complete(),
+                    history: ask.history(),
+                });
+                #[cfg(feature = "declaration-aggregation")]
+                if let Some(samples) = place
+                    .as_mut()
+                    .filter(|ask| ask.kind() == ListenerKind::Samples)
+                {
+                    if side.stands_on(order.key, Some(samples.origin())) {
+                        samples.make_untold();
+                    }
+                }
                 self.declare_listener_on(order.key, form, place, make, order.links)
             }
             // A write filter counts the session's own entities only where the session delivers
@@ -756,7 +817,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     schema,
                 };
                 interest = (!rules.filters_ask_none()).then(|| order.interest_name(step.own, name));
-                let asked = interest.filter(|_| asks.asks(router_peer));
+                // A publisher's filter an aggregate includes asks nothing of its own where it would
+                // ask: the aggregate's filter asks for it, once for every publisher under it.
+                #[cfg(feature = "declaration-aggregation")]
+                let asks = match asks.asks(|| side.router_peer()) {
+                    true if matches!(plane, Plane::Subscribers)
+                        && side.stands_on(order.key, None) =>
+                    {
+                        Asking::Never
+                    }
+                    true => Asking::Always,
+                    false => Asking::Never,
+                };
+                let asked = interest.filter(|_| asks.asks(|| side.router_peer()));
                 self.put_entity_filter(filter, asked, form, order.links)
                     .map_err(|why| (why, (None, None)))
             }
@@ -772,6 +845,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     id: step.entity,
                     told: step.told,
                     interest,
+                    listener,
                 })
             }
             Err((why, kept)) => {

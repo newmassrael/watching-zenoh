@@ -14669,15 +14669,15 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
     ask: Asked<'k>,
     entity: Entity<'k, '_, F>,
 ) -> Result<own_key::Made<'k>, StepRefused<F>> {
-    declare_routed(tables, ask, entity, || false)
+    declare_routed(tables, ask, entity, &mut || false)
 }
 
-/// [`declare_in`], whether some peer of the session is a router read by `router_peer`.
+/// [`declare_in`], what the declaration reads beside the tables read of `side`.
 fn declare_routed<'k, F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     ask: Asked<'k>,
     entity: Entity<'k, '_, F>,
-    router_peer: impl FnOnce() -> bool,
+    side: &mut impl own_key::DeclareSide,
 ) -> Result<own_key::Made<'k>, StepRefused<F>> {
     let mut back = None;
     let entity = match entity {
@@ -14694,7 +14694,7 @@ fn declare_routed<'k, F: RowCallbacks, P: Storage>(
             .expect("a kind the tables keep")
     };
     tables
-        .declare(&ask.ask(), entity, make, |_| true, router_peer)
+        .declare(&ask.ask(), entity, make, |_| true, side)
         .map_err(|refused| StepRefused {
             at: refused.at,
             gone: refused.gone,
@@ -14938,7 +14938,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             RowAsk::<OrderOf<Calls>>::Listener(&mut None),
             |_| unreachable!("no row is made of no order"),
             |_| true,
-            || false,
+            &mut || false,
         )
         .map(|_| ())
         .expect_err("a kind with no row");
@@ -15395,10 +15395,14 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
                 asks,
                 schema: None,
             });
-            let made = declare_routed(tables, given(key), filter, move || {
+            let made = declare_routed(tables, given(key), filter, &mut move || {
                 router.expect("the router is read for the rule that asks it alone")
             })
             .expect("a filter with room");
+            assert_eq!(
+                made.listener, None,
+                "a write filter keeps no listener's facts"
+            );
             let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
             let faces = tables
                 .write_filters()
@@ -15443,6 +15447,16 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
     )
     .expect("a subscriber with room");
     assert_eq!(made.interest, None, "a subscriber asks no group");
+    assert_eq!(
+        made.listener
+            .map(|facts| (facts.kind, facts.origin, facts.history)),
+        Some((
+            crate::row_callback::ListenerKind::Samples,
+            Locality::Any,
+            false
+        )),
+        "what its row keeps beside its callback"
+    );
 
     let mut policy = upstream_policy();
     policy
@@ -15450,9 +15464,121 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_answers_its_groups_name() {
         .expect("the test build's domain holds every value");
     tables.rule(&policy);
     assert_eq!(
-        declared(&mut tables, "demo/r/o", Asking::WhileRouterPeer, None),
+        declared(&mut tables, "demo/r/o", Asking::Always, None),
         (false, None),
         "write-filter-scope off asks no one"
+    );
+}
+
+/// A subscriber an aggregate of the caller's stands for is told to no peer, and a publisher's
+/// filter one stands for asks the faces nothing of its own, its groups asked all the same; a
+/// subscriber none stands for is told, and the caller is not asked of a querier's filter nor of a
+/// filter that would not ask. Turned red by an aggregate the row does not read, or one asked of
+/// where no aggregate is kept (`DeclareSide::stands_on` in `SessionTables::declare`).
+#[cfg(feature = "declaration-aggregation")]
+#[test]
+fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{Asking, DeclareSide, KeyStated};
+    struct Aggregates {
+        under: &'static str,
+        asked: Vec<(std::string::String, Option<Locality>)>,
+    }
+    impl DeclareSide for Aggregates {
+        fn router_peer(&self) -> bool {
+            false
+        }
+        fn stands_on(&mut self, key: &str, origin: Option<Locality>) -> bool {
+            self.asked.push((key.into(), origin));
+            key.starts_with(self.under)
+        }
+    }
+    let mut tables = of_build::<Calls>();
+    let mut side = Aggregates {
+        under: "demo/agg/",
+        asked: Vec::new(),
+    };
+    let given = |key| Asked {
+        key,
+        stated: KeyStated::Given { retraction: None },
+        given: KeyexprRef::default(),
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        links: RowLinks::ANY,
+        restricted: false,
+    };
+    let mut untold = |side: &mut Aggregates, key| {
+        let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Remote, 1));
+        let made = declare_routed(&mut tables, given(key), subscriber, side).expect("room");
+        let handle: SubscriberHandle = made.entity.row.handle().unwrap();
+        tables.subscriber(handle).unwrap().untold()
+    };
+    assert!(
+        untold(&mut side, "demo/agg/s"),
+        "one an aggregate stands for"
+    );
+    assert!(!untold(&mut side, "demo/plain/s"), "one none stands for");
+    let mut faces_asked = |side: &mut Aggregates, key, plane, asks| {
+        let filter = Entity::Filter(own_key::RowAsk::WriteFilter {
+            plane,
+            count_local: false,
+            count_peers: true,
+            name: InterestName::whole(key),
+            asks,
+            schema: None,
+        });
+        let made = declare_routed(&mut tables, given(key), filter, side).expect("room");
+        assert!(made.interest.is_some(), "{key}: its groups are asked");
+        let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
+        tables
+            .write_filters()
+            .get(handle)
+            .unwrap()
+            .interest()
+            .is_some()
+    };
+    let publishers = Plane::Subscribers;
+    let queriers = Plane::Queryables {
+        complete_required: false,
+    };
+    assert!(!faces_asked(
+        &mut side,
+        "demo/agg/p",
+        publishers,
+        Asking::Always
+    ));
+    assert!(faces_asked(
+        &mut side,
+        "demo/plain/p",
+        publishers,
+        Asking::Always
+    ));
+    assert!(faces_asked(
+        &mut side,
+        "demo/agg/q",
+        queriers,
+        Asking::Always
+    ));
+    assert!(!faces_asked(
+        &mut side,
+        "demo/agg/n",
+        publishers,
+        Asking::Never
+    ));
+    assert_eq!(
+        side.asked,
+        [
+            (
+                std::string::String::from("demo/agg/s"),
+                Some(Locality::Remote)
+            ),
+            (
+                std::string::String::from("demo/plain/s"),
+                Some(Locality::Remote)
+            ),
+            (std::string::String::from("demo/agg/p"), None),
+            (std::string::String::from("demo/plain/p"), None),
+        ]
     );
 }
 

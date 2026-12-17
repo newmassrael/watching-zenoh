@@ -183,6 +183,17 @@ read off the row's table once it stands. `order_of` is one out-of-line body for 
 Left of (b): the router's hosting, the liveliness subscriber's history and the aggregates, which
 the take still reads off the entity's ask.
 
+(b5) takes the take's reads of the entity's order away: the declaration answers what the row
+keeps beside its callback (`Made::listener`: kind, origin, completeness, history), which the
+router's hosting (`hosted_as`) and the liveliness subscriber's history read once the row stands,
+and the tables ask the session beside them (`DeclareSide`, the engine's `TakeSide`) whether a
+router is a peer and which aggregate an entity stands on, marking the subscriber untold or the
+publisher's filter unasked themselves. Deleted: the engine's `listener` read, its `hosted`,
+`subscribed` and `asks_now` reads and its aggregate lookup under the take. `name_key` is
+out of line again, a body apart from the row's. A write filter declared on a caller's key names
+its Interest as the wire names the key, to the faces and to the groups alike: the order's ask
+says only whether one is asked and whether its answer is aggregated.
+
 The boundary with the declarations' telling (decl-sync, 2026-12-17): the tables' side of rows,
 keys, admission and retraction is this lane's; telling a made row to the links (`replay`,
 `at_once`, `told`, `owed`, `write_retraction`) is decl-sync's, and the seam is one call
