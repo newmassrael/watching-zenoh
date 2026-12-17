@@ -3045,7 +3045,7 @@ mod egress_gate {
         let none = crate::metadata::PushMetadata::default();
         let parts = crate::session_actions::PushParts {
             kind: crate::sample::SampleKind::Put,
-            value: b"value",
+            value: crate::byte_run::RunRef::of(b"value"),
             meta: &none,
             head: None,
         };
@@ -3134,7 +3134,7 @@ mod egress_gate {
         let none = crate::metadata::PushMetadata::default();
         let parts = PushParts {
             kind: crate::sample::SampleKind::Put,
-            value: b"value",
+            value: crate::byte_run::RunRef::of(b"value"),
             meta: &none,
             head: None,
         };
@@ -3193,7 +3193,7 @@ mod egress_gate {
         let value = alloc::vec![7u8; 70_000];
         let parts = PushParts {
             kind: crate::sample::SampleKind::Put,
-            value: &value,
+            value: crate::byte_run::RunRef::of(&value),
             meta: &none,
             head: None,
         };
@@ -3318,7 +3318,7 @@ mod egress_gate {
         for value in [&b"value"[..], LONG] {
             let parts = PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value,
+                value: crate::byte_run::RunRef::of(value),
                 meta: &meta,
                 head: None,
             };
@@ -3398,7 +3398,7 @@ mod egress_gate {
         let key = NamedKey::literal("lab/open/a").expect("a key");
         let parts_of = |value: &'static [u8]| PushParts {
             kind: crate::sample::SampleKind::Put,
-            value,
+            value: crate::byte_run::RunRef::of(value),
             meta: &meta,
             head: None,
         };
@@ -3566,7 +3566,7 @@ mod egress_gate {
             };
             let parts = PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: b"value",
+                value: crate::byte_run::RunRef::of(b"value"),
                 meta: &meta,
                 head: None,
             };
@@ -4629,7 +4629,7 @@ mod lent_frame_refusal {
             };
             let with_head = |head| super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: b"v",
+                value: crate::byte_run::RunRef::of(b"v"),
                 meta: &meta,
                 head,
             };
@@ -4698,7 +4698,7 @@ mod lent_frame_refusal {
         const LONG: &[u8] = &[0x5a; 70_000];
         let parts = |value: &'static [u8]| super::super::PushParts {
             kind: crate::sample::SampleKind::Put,
-            value,
+            value: crate::byte_run::RunRef::of(value),
             meta: &meta,
             head,
         };
@@ -4797,7 +4797,7 @@ mod lent_frame_refusal {
             .expect("a declared id");
         let push = super::super::PushParts {
             kind: crate::sample::SampleKind::Put,
-            value: b"v",
+            value: crate::byte_run::RunRef::of(b"v"),
             meta: &meta,
             head: Some(default_head),
         };
@@ -4836,7 +4836,7 @@ mod lent_frame_refusal {
             .expect("a declared id");
         let push = |kind| super::super::PushParts {
             kind,
-            value: b"",
+            value: crate::byte_run::RunRef::of(b""),
             meta: &none,
             head: Some(head),
         };
@@ -12120,7 +12120,7 @@ mod offered_push {
             crate::named_key::NamedKey::literal("demo/offer").expect("a key"),
             PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: b"v",
+                value: crate::byte_run::RunRef::of(b"v"),
                 meta: &none,
                 head: None,
             },
@@ -12459,7 +12459,7 @@ mod room_ask {
         let meta = crate::metadata::PushMetadata::default();
         let parts = super::super::PushParts {
             kind: crate::sample::SampleKind::Put,
-            value: b"v",
+            value: crate::byte_run::RunRef::of(b"v"),
             meta: &meta,
             head: None,
         };
@@ -16053,7 +16053,7 @@ mod ring_lend {
                 (1024, crate::sn::mask_from_res(2)),
                 RoomWait::Drop { wait_us: 0 },
             )),
-            (&head(), value),
+            (&head(), &crate::byte_run::RunRef::of(value)),
         )
     }
 
@@ -16062,7 +16062,8 @@ mod ring_lend {
     fn pushed(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8]) -> bool {
         use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
         let put = head();
-        let write = |sink: &mut crate::tx_buf::TxSink<'_>| put.write(sink, value);
+        let value = crate::byte_run::RunRef::of(value);
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| put.write(sink, &value);
         let pushed = group.route().push(
             ConduitTake::Wait,
             PushOn {
@@ -16174,7 +16175,8 @@ mod ring_lend {
                 (false, 128),
                 (true, 300),
             ] {
-                let value = std::vec![0xA5u8; len];
+                let bytes = std::vec![0xA5u8; len];
+                let value = crate::byte_run::RunRef::of(&bytes);
                 let mut wanted = [0u8; 400];
                 let mut wanted = SliceTxBuf::new(&mut wanted);
                 let mut sink = TxSink::over(&mut wanted);

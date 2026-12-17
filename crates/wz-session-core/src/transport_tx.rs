@@ -2361,7 +2361,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         &self,
         lane: (Priority, bool),
         at_rest: Option<((usize, crate::sn::Sn), crate::link::RoomWait)>,
-        put: (&crate::lent_push::PutHead, &[u8]),
+        put: (&crate::lent_push::PutHead, &crate::byte_run::RunRef<'_>),
     ) -> Option<crate::tx_deadline::PushOutcome> {
         let conduits = &self.tx.conduits;
         #[cfg(feature = "transport-batching")]
@@ -2407,7 +2407,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         lane: (Priority, bool),
         (budget, sn_mask): (usize, crate::sn::Sn),
         ask: crate::link::RoomWait,
-        put: (&crate::lent_push::PutHead, &[u8]),
+        put: (&crate::lent_push::PutHead, &crate::byte_run::RunRef<'_>),
     ) -> Option<crate::tx_deadline::PushOutcome> {
         // A compressed batch is copied out of its bytes before it leaves.
         #[cfg(feature = "transport-compression")]
@@ -3645,7 +3645,10 @@ where
 #[cfg(wz_rest_puts)]
 struct RestPut<'p> {
     frame: crate::send_place::RestFrame,
-    put: (&'p crate::lent_push::PutHead, &'p [u8]),
+    put: (
+        &'p crate::lent_push::PutHead,
+        &'p crate::byte_run::RunRef<'p>,
+    ),
 }
 
 #[cfg(wz_rest_puts)]

@@ -2894,8 +2894,9 @@ pub struct WrittenReply {
 pub struct PushParts<'a> {
     /// A Put or a Del.
     pub kind: crate::sample::SampleKind,
-    /// The payload; a Del carries none.
-    pub value: &'a [u8],
+    /// The payload, where it lies: one slice, or the pieces a program put it in; a Del carries
+    /// none.
+    pub value: crate::byte_run::RunRef<'a>,
     /// What the publisher gave the publication beside its payload.
     pub meta: &'a crate::metadata::PushMetadata<'a>,
     /// The Put's head its publisher's plain way wrote, which a plain Put on the key it names is
@@ -3013,7 +3014,7 @@ pub enum PushPromise {
 fn write_push_form(
     sink: &mut crate::tx_buf::TxSink<'_>,
     (mapping_id, suffix): (crate::wire_id::ExprId, Option<&str>),
-    value: &[u8],
+    value: &crate::byte_run::RunRef<'_>,
     qos: crate::sample::QosLevel,
     form: PushForm<'_>,
 ) -> Result<(), sce_forge_runtime::codec::CodecError> {
@@ -13040,7 +13041,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let qos = push_qos(parts.meta.qos);
             let named = (key.wire().id(), key.wire().suffix());
             let write = |sink: &mut crate::tx_buf::TxSink<'_>| {
-                write_push_form(sink, named, parts.value, qos, form)
+                write_push_form(sink, named, &parts.value, qos, form)
             };
             self.frames_of_body(as_encoder(&write), send.reliable)
         };
@@ -13094,7 +13095,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let sent = self.send_push_at(
             self.promised_stage(&room.frames),
             key,
-            parts.value,
+            &parts.value,
             parts.meta.qos,
             form,
             room.send,
@@ -14212,7 +14213,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         stage: DispatchStage,
         key: crate::named_key::NamedKey<'_>,
-        value: &[u8],
+        value: &crate::byte_run::RunRef<'_>,
         qos: Option<crate::sample::QosLevel>,
         form: PushForm<'_>,
         send: SendAs,
@@ -14286,6 +14287,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         qos: Option<crate::sample::QosLevel>,
         send: SendAs,
     ) -> Option<Result<(), SendWireError>> {
+        let value = crate::byte_run::RunRef::of(value);
         #[cfg(wz_egress_gate)]
         let meta = crate::metadata::PushMetadata {
             qos,
@@ -14310,8 +14312,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(wz_egress_gate)]
         let qos = parts.meta.qos;
-        self.send_push_at(DispatchStage::Fresh, key, value, qos, PushForm::Plain, send)
-            .map(|sent| sent.map(|_| ()))
+        self.send_push_at(
+            DispatchStage::Fresh,
+            key,
+            &value,
+            qos,
+            PushForm::Plain,
+            send,
+        )
+        .map(|sent| sent.map(|_| ()))
     }
 
     /// `parts` and `send` as the link's egress gate leaves the publication they hold on `key`,
@@ -14435,7 +14444,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             PushAsk::Spent => DispatchStage::Spent,
         };
         loop {
-            let sent = self.send_push_at(stage, key, parts.value, parts.meta.qos, form, send)?;
+            let sent = self.send_push_at(stage, key, &parts.value, parts.meta.qos, form, send)?;
             let own = match sent {
                 #[cfg(feature = "transport-fragmentation")]
                 Ok(Dispatched::Chain) => how == PushAsk::Pass,
@@ -14521,13 +14530,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let Some(head) = self.one_step_head(key, &parts) else {
             return false;
         };
-        let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, parts.value);
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, &parts.value);
         let priority = self.conduit_priority(send.priority);
         let joined = self
             .route()
             .join(priority, send.reliable, as_encoder(&write));
         if joined {
-            self.pushed_in_one_step(key, parts.value, priority, send.reliable);
+            self.pushed_in_one_step(key, &parts.value, priority, send.reliable);
         }
         joined
     }
@@ -14581,8 +14590,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let priority = self.conduit_priority(send.priority);
             let pushed =
                 self.route()
-                    .one_step((priority, send.reliable), at_rest, (head, parts.value))?;
-            self.pushed_in_one_step(key, parts.value, priority, send.reliable);
+                    .one_step((priority, send.reliable), at_rest, (head, &parts.value))?;
+            self.pushed_in_one_step(key, &parts.value, priority, send.reliable);
             Some(self.answer_loss(pushed == crate::tx_deadline::PushOutcome::Lost))
         }
     }
@@ -14674,7 +14683,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn pushed_in_one_step(
         &self,
         key: crate::named_key::NamedKey<'_>,
-        value: &[u8],
+        value: &crate::byte_run::RunRef<'_>,
         priority: Priority,
         reliable: bool,
     ) {
@@ -14700,7 +14709,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn count_one_step_push(
         &self,
         key: crate::named_key::NamedKey<'_>,
-        value: &[u8],
+        value: &crate::byte_run::RunRef<'_>,
         priority: Priority,
         reliable: bool,
     ) {

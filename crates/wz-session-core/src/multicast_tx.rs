@@ -567,12 +567,13 @@ pub fn multicast_tx_publication<R>(
     #[cfg(not(feature = "pubsub-qos"))]
     let qos = crate::sample::QosLevel::DEFAULT;
     let crate::declare_form::GroupKey { mapping_id, suffix } = key;
+    let run = crate::byte_run::RunRef::of(value);
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| {
-        crate::lent_push::write_publication(sink, mapping_id, suffix, kind, value, meta)
+        crate::lent_push::write_publication(sink, mapping_id, suffix, kind, &run, meta)
     };
     // A publication with no body field has its length worked out from its parts, so its writer
     // runs once, into the frame; one a field rides is counted by a run of the writer.
-    let size = match crate::lent_push::publication_len(mapping_id, suffix, kind, value, meta) {
+    let size = match crate::lent_push::publication_len(mapping_id, suffix, kind, &run, meta) {
         Some(len) => (len > 0).then_some(len),
         None => encoded_size(&body),
     }

@@ -293,6 +293,31 @@ impl<'a> RunRef<'a> {
     }
 }
 
+/// A byte string as the codec's run within its bound `MAX`: a run in one slice lent through the
+/// bytes `held` keeps for it, and one past its first slice walked where it lies, slice by slice,
+/// with nothing copied together (`FrameRun::walked`). `LengthOutOfRange` past the bound, in either
+/// form. The one body a reply's and a put's byte strings are made the codec's fields through.
+#[cfg(all(
+    feature = "storage-profile",
+    any(
+        feature = "codec-response",
+        all(feature = "codec-push", feature = "alloc")
+    )
+))]
+pub(crate) fn frame_run<'r, const MAX: usize>(
+    run: &'r RunRef<'r>,
+    held: &'r mut Option<sce_forge_runtime::codec::Bytes<'r, MAX>>,
+) -> Result<
+    sce_forge_runtime::codec::Bounded<sce_forge_runtime::codec::FrameRun<'r>, MAX>,
+    sce_forge_runtime::codec::CodecError,
+> {
+    use sce_forge_runtime::codec::{Bounded, CodecError, FrameRun};
+    match run.flat() {
+        Some(bytes) => Ok(Bounded::lent(held.insert(crate::codec_owned::sent(bytes)?))),
+        None => Bounded::new(FrameRun::walked(run)).ok_or(CodecError::LengthOutOfRange),
+    }
+}
+
 /// A run is what the codec writes slice by slice where it lies (`FrameRun::walked`): its slices
 /// in order, the first and then those along its chain.
 impl sce_forge_runtime::table::RunWalk for RunRef<'_> {
@@ -412,6 +437,22 @@ pub fn laid_in_chunks<'s>(span: &'s mut [u8], room: usize, bytes: &[u8]) -> Opti
     ))
 }
 
+/// The slices of a payload of several pieces, as a program's table of them hands them: the walker
+/// the tests of every reader of a run lay a run of pieces with ([`Rest::walked`]).
+#[cfg(test)]
+pub(crate) struct Pieces<'p>(pub(crate) &'p [&'p [u8]]);
+
+#[cfg(test)]
+impl RunWalk for Pieces<'_> {
+    fn len(&self) -> usize {
+        self.0.iter().map(|piece| piece.len()).sum()
+    }
+
+    fn each(&self, f: &mut dyn FnMut(&[u8])) {
+        self.0.iter().for_each(|piece| f(piece));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,19 +482,6 @@ mod tests {
         let mut slices = std::vec::Vec::new();
         run.each(&mut |slice| slices.push(slice.to_vec()));
         slices
-    }
-
-    /// The slices of a payload of several pieces, as a program's table of them hands them.
-    struct Pieces<'p>(&'p [&'p [u8]]);
-
-    impl RunWalk for Pieces<'_> {
-        fn len(&self) -> usize {
-            self.0.iter().map(|piece| piece.len()).sum()
-        }
-
-        fn each(&self, f: &mut dyn FnMut(&[u8])) {
-            self.0.iter().for_each(|piece| f(piece));
-        }
     }
 
     /// A run of a first slice and a walker's rest answers the length of both, hands the first
