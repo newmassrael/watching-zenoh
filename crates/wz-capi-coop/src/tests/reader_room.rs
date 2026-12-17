@@ -1154,7 +1154,8 @@ fn aggregate_stopped_for_room(
     );
     let config = CoopConfig {
         whatami: wz_session_core::WhatAmI::Peer,
-        zid: config_zid(0xc3),
+        // Not the stand-in's (`ROUTER_ZID`): an Init of the node's own zid is refused.
+        zid: config_zid(0xc5),
         tx_queue: queue(true),
         endpoints: vec![format!("tcp/{STAND_IN_AT}")],
         ..sim.config()
