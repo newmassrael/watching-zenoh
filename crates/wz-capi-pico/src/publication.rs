@@ -1497,12 +1497,8 @@ impl WriteStatements {
         #[cfg(feature = "publication-fallback")]
         if !members.link_report.is_null() {
             // SAFETY: the caller's.
-            self.link_report = Some(unsafe {
-                crate::link_report::ReportOut::of(
-                    members.link_report,
-                    crate::link_report::ReportOf::Write,
-                )
-            }?);
+            self.link_report =
+                Some(unsafe { crate::link_report::ReportOut::of(members.link_report) }?);
         }
         // A list is answered by what each of its links made of the write, which its report counts
         // whether or not the program handed one.
@@ -1865,6 +1861,11 @@ unsafe fn write_stated(
             }
         }
         (Some(members), WriteSource::Publisher(_)) => retry_shaped(members.retry),
+        // An advanced publisher writes through its publisher, whose retry is shaped as a plain
+        // one's. No door here hands one in (its doors call `write_family` themselves), but the
+        // source is one type for every write.
+        #[cfg(feature = "advanced")]
+        (Some(members), WriteSource::Advanced(_)) => retry_shaped(members.retry),
     };
     // SAFETY: the caller's.
     let code = unsafe { crate::pubsub::write_family(source, payload, write, retry, stated) };

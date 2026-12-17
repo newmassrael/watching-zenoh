@@ -1,0 +1,14 @@
+title = "L3: the open's input read off the life"
+design = "docs/design/read-life-by-events.md"
+section = "4"
+status = "branch"
+branch = "l3-w3-1217"
+change = "I89e399e4304911ab88438f43135cbb68de6591e6"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+# A middle step of the replacement, read at 694b98496f against 2d3a3f0a1b: pdef -48, ship -80,
+# RAM 0 in every image; nostd grew by Session::look +63 less open_links -6 and row_turn -6, and
+# is to shrink by the replacement whole.
+measured = ["pico-api-coop-nostd=-48", "pico-client-coop-nostd=+64"]
+deletes = ["LookOf", "Session::face_look"]

@@ -887,6 +887,20 @@ packages = [".:wz-capi-pico-lib"]
 decl = ["vendor/picolibc-malloc/**"]
 
 [[lane]]
+id = "C1ls"
+fn = "layer_c1ls_landing_sizes"
+class = "E"
+# Never measured: postsubmit until a run on main measures it under the unit budget.
+tier = "postsubmit"
+cadence = "change"
+reason = "its images are linked with the machine's C start files and linker driver, and the DLL's profile is resolved with kconfiglib, which provision-kconfiglib.sh installs; the key holds neither, and each reading names them in its fingerprint"
+# landing_size.py read builds the three cases of the cost gate (the artifact crate of wz-capi-pico)
+# and links the release DLL of the profile below with the cargo configuration below
+# (docs/design/size-per-landing.md).
+packages = [".:wz-capi-pico-lib"]
+decl = ["configs/profiles/host-peer-ext-admin.conf", "crates/.cargo/capi-nostd.toml"]
+
+[[lane]]
 id = "C1uw"
 fn = "layer_c1uw_unwind_frames_in_the_debug_file"
 class = "E"

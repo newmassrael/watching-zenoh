@@ -326,10 +326,7 @@ mod world_tests {
     use crate::qos::{
         z_congestion_control_t, Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP,
     };
-    use crate::result::{
-        ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
-        Z_ERR_TRANSPORT_TX_FAILED,
-    };
+    use crate::result::{ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED};
     use crate::session::{engine_held, session_handle};
     use crate::session_step::{zext_session_step, zext_session_step_report_t};
     use crate::sim_world::{Node, World, FRAME};
@@ -423,7 +420,7 @@ mod world_tests {
             0,
             "the open returned before the link was up"
         );
-        assert_eq!(put(&driven), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        assert_eq!(put(&driven), Z_ERR_TRANSPORT_TX_FAILED);
         assert_eq!(writes_not_sent(&driven), 1, "the refused put is counted");
         world.turns_until("the driven session's link to come up", || {
             faces_up(&driven) == 1
@@ -442,7 +439,7 @@ mod world_tests {
         let world = World::new();
         let listening = world.listening();
         let driven = world.driven();
-        assert_eq!(put(&driven), Z_ERR_TRANSPORT_NOT_AVAILABLE);
+        assert_eq!(put(&driven), Z_ERR_TRANSPORT_TX_FAILED);
         let mut report = zext_session_step_report_t::default();
         // SAFETY: the test's session, on its drive thread, and a report of this frame.
         let stepped = unsafe { zext_session_step(z_session_loan(driven.place()), 0, &mut report) };
@@ -659,7 +656,7 @@ mod world_tests {
             let listening = world.listening_late();
             assert_eq!(
                 put(&listening),
-                Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                Z_ERR_TRANSPORT_TX_FAILED,
                 "CONTROL: a put with the listener under way"
             );
             assert_eq!(

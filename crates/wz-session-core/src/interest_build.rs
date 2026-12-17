@@ -634,6 +634,19 @@ pub(crate) const fn interest_header(current: bool, future: bool) -> u8 {
     wire_const::N_MID_INTEREST | c_flag | f_flag
 }
 
+/// Whether an Interest of outer `header` asks once: for what is declared now (CURRENT) and for
+/// nothing declared later. Compiled with the owned send (`owned_send`), the set within which
+/// every framing of an Interest is.
+#[cfg(all(
+    wz_data_send,
+    feature = "alloc",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
+pub(crate) const fn asked_once(header: u8) -> bool {
+    header & (interest_header(true, true) ^ interest_header(false, false))
+        == (interest_header(true, false) ^ interest_header(false, false))
+}
+
 /// The `InterestBody` header of every builder in this module and of the lent
 /// writers: `<kinds> | R | N | M | A`, `KE` among the kinds. `keyexpr` is `None` for an
 /// unrestricted interest (no wireexpr: `R`, `N` and `M` all clear) and

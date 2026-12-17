@@ -30,6 +30,8 @@
 //! The CMake build selects this profile with `CONFIG_WZ_FIXED_MEMORY` for the client node
 //! (`CONFIG_WZ_ROLE_CLIENT`), the same switch the lwIP admin node has.
 
+use core::num::NonZeroU32;
+
 #[cfg(feature = "tls")]
 use wz::runtime_zephyr::glue::log_args;
 use wz::runtime_zephyr::glue::{log, log_parts, stack_usage, yield_us};
@@ -39,6 +41,8 @@ use wz::runtime_zephyr::net::{board_zid_fixed, ZephyrStack};
 use wz::runtime_zephyr::stack::StackWatch;
 use wz::runtime_zephyr::{ZephyrClock, ZephyrEntropy};
 use wz_runtime_coop::session_drive::{pump_task_cell_bytes, NoAccept, SlotStack};
+#[cfg(not(feature = "tls"))]
+use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_coop::{CoopRuntime, CoopTime};
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::session_slot::SessionSlots;
@@ -107,13 +111,15 @@ const DOCS: usize = 2;
 const ADDRESS_WAIT_MS: u32 = 30_000;
 
 /// The most the node's link sleeps when its session has nothing due sooner
-/// (`CONFIG_WZ_IDLE_WAIT_MS`, handed to cargo as `WZ_IDLE_WAIT_MS`); 0 keeps the tick. The node
-/// holds ONE session and its loop waits on nothing else, which is what lets its link sleep.
-const IDLE_WAIT_MS: u32 = match parse_decimal(match option_env!("WZ_IDLE_WAIT_MS") {
+/// (`CONFIG_WZ_IDLE_WAIT_MS`, handed to cargo as `WZ_IDLE_WAIT_MS`); none, for 0 or a build
+/// given no value, keeps the tick. The node holds ONE session and its loop waits on nothing else,
+/// which is what lets its link sleep. A wait the build may not give is an `Option`, so no image
+/// compares a number it was handed as a constant.
+const IDLE_WAIT_MS: Option<NonZeroU32> = match parse_decimal(match option_env!("WZ_IDLE_WAIT_MS") {
     Some(text) => text,
     None => "0",
 }) {
-    Some(value) => value,
+    Some(value) => NonZeroU32::new(value),
     None => panic!("WZ_IDLE_WAIT_MS is not a decimal number"),
 };
 
@@ -156,10 +162,12 @@ const IDLE_SLEEP: u32 = {
 };
 
 pub(crate) type Clock = ZephyrClock<TICK_HZ>;
-#[cfg(not(feature = "tls"))]
+#[cfg(not(any(feature = "tls", feature = "dtls")))]
 type Stack = ZephyrStack;
 #[cfg(feature = "tls")]
 type Stack = crate::fixed_tls::Stack;
+#[cfg(feature = "dtls")]
+type Stack = crate::fixed_dtls::Stack;
 
 /// The table of session slots this image places, as the node's storage holds it: one type for the
 /// assertion below and the probe.
@@ -283,8 +291,8 @@ const DOCUMENTS: [Document; DOCS] = [
 struct ZephyrPort {
     stack_watch: StackWatch,
     next_stack_check_ms: u64,
-    /// The channel's arena peak the last `tls arena` line said (the secure-channel client only).
-    #[cfg(feature = "tls")]
+    /// The channel's arena peak the last `tls arena` line said (a client whose link is sealed).
+    #[cfg(any(feature = "tls", feature = "dtls"))]
     arena_reported: usize,
 }
 
@@ -317,8 +325,10 @@ impl NodePort for ZephyrPort {
             ]);
         }
         // The channel's arena, read the same way: a line when its peak grows.
-        #[cfg(feature = "tls")]
-        if let Some((peak, size)) = crate::fixed_tls::arena_peak_growth(&mut self.arena_reported) {
+        #[cfg(any(feature = "tls", feature = "dtls"))]
+        if let Some((peak, size)) =
+            crate::channel_arena::arena_peak_growth(&mut self.arena_reported)
+        {
             log_parts(&[
                 Str("tls arena: peak "),
                 U64(peak as u64),
@@ -342,7 +352,7 @@ pub fn run() -> i32 {
     let mut port = ZephyrPort {
         stack_watch: StackWatch::new(),
         next_stack_check_ms: 0,
-        #[cfg(feature = "tls")]
+        #[cfg(any(feature = "tls", feature = "dtls"))]
         arena_reported: 0,
     };
     // Driven where `start` handed it back: moved out of the `Result`, the node was a second copy in
@@ -397,12 +407,7 @@ fn start(port: &mut ZephyrPort) -> Result<impl NodeLoop<ZephyrPort>, i32> {
 
     let policy = crate::resolve_policy();
     #[cfg(not(feature = "tls"))]
-    let stack = Stack::new(
-        address,
-        &storage.rx,
-        &storage.tx,
-        wz_runtime_coop::stream_link::NoDial,
-    );
+    let stack = ZephyrStack::new(address, &storage.rx, &storage.tx, NoDial);
     #[cfg(feature = "tls")]
     let stack = crate::fixed_tls::stack(
         address,
@@ -411,10 +416,19 @@ fn start(port: &mut ZephyrPort) -> Result<impl NodeLoop<ZephyrPort>, i32> {
         channel,
         wz::runtime_zephyr::stream::ZephyrTcpDial::DEFAULT.keeping_alive(policy.tcp_keepalive()),
     );
-    let stack = if IDLE_WAIT_MS > 0 {
-        stack.with_idle_wait_ms(IDLE_WAIT_MS)
-    } else {
-        stack
+    let stack = match IDLE_WAIT_MS {
+        Some(ms) => stack.with_idle_wait_ms(ms.get()),
+        None => stack,
+    };
+    // Over `dtls/` the same stack dials its router through a session of the build's key, the
+    // channel library started first.
+    #[cfg(feature = "dtls")]
+    let stack = match crate::fixed_dtls::stack(stack, address) {
+        Ok(stack) => stack,
+        Err(why) => {
+            log(why);
+            return Err(2);
+        }
     };
     // A node that asks has its getter's layer and application; one that only answers has neither.
     #[cfg(not(feature = "get"))]

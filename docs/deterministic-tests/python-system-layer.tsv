@@ -44,6 +44,7 @@ scripts/lib/kit_size_delta.py	pending	process	census 2026-11-28: reached before 
 scripts/lib/land_flow_stats.py	system	process	its subject is a landing's commits as git holds them: the selftest commits a fixture repository it makes and reads its history back through git
 scripts/lib/kconfig_fragment.py	system	process	its subject is git's text merge as a merge driver is handed it: the selftest has git merge-file merge the three copies of a fragment it writes, the markers at the size asked for, and judges the rows of each conflict it leaves
 scripts/lib/land_preflight.py	system	process	its subject is git's merge as the landing queue's integrator makes it (merge-tree, the merge drivers, gate 0m's re-merge): the selftest merges branches of a fixture repository it makes onto its main and onto a queue of its items
+scripts/lib/landing_size.py	system	process	its subject is a landing as git holds it: the selftest commits a fixture repository with an item merged onto its main and reads what the landing brought back through git, its Change-Ids, the landed rows it adds and the steps it carries
 scripts/lib/lane_decline_read.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/lane_digest.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
 scripts/lib/lane_input_closure.py	pending	clock,process	census 2026-11-28: reached before the gate

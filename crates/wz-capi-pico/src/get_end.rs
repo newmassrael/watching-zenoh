@@ -499,7 +499,7 @@ pub unsafe extern "C" fn zext_get(
         // Read once nothing else refused the options, so a get refused for them writes no count.
         #[cfg(feature = "link-report")]
         let report = if refused == Z_OK && !asked.report.is_null() {
-            crate::link_report::ReportOut::of(asked.report, crate::link_report::ReportOf::Get)
+            crate::link_report::ReportOut::of(asked.report)
                 .map_err(|code| refused = code)
                 .ok()
         } else {

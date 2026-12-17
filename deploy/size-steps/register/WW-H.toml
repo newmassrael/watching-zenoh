@@ -3,9 +3,10 @@ design = "docs/size/steps/one-store-of-chunks.md"
 section = "9"
 status = "withdrawn"
 families = ["heap", "open-close"]
-cases = ["pico-api-coop-nostd"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "session-open-s1c-1216"
 estimate = [2800, 4300]
+measured = ["pico-api-coop-nostd=+496", "pico-client-coop-nostd=+240"]
 deletes = ["CountedByteCells", "LentByteCells", "HeapByteCells", "link_cells::CellHead", "image::take_block", "image::take_tail"]
 after = ["WW-H1"]
-reason = "closed at step 4: a merge of the pool into the shared class deletes about 300 of the 1,170 bytes of chunks and costs RAM a link a chunk (owner, 2026-12-17); steps 1 to 4 are WW-H1 and WW-H2, the heap cell's next replacement WW-P"
+reason = "closed at step 4: a merge of the pool into the shared class deletes about 300 of the 1,170 bytes of chunks and costs RAM a link a chunk (owner, 2026-12-17); steps 1 to 4 are WW-H1 and WW-H2, the heap cell's next replacement WW-P; read whole on 49e90ef42c against dd18a6457f (section 10) the four steps grow nostd and api (pdef -88, ship -584), so the replacement fails its verdict and WW-H3 carries the debt"

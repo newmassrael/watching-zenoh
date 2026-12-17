@@ -36,6 +36,7 @@ use wz_session_core::sample::{SourceInfo, TimestampHint};
 
 use super::{Overflow, SampleBody};
 use crate::sample_head::{read_head, write_head, HeadIn, SampleHead, HEAD_BYTES as OWN_HEAD_BYTES};
+use crate::walked::WalkedSample;
 
 /// A queue, at the start of the chunk its table lent it: its samples, oldest first, and how many
 /// puts it admitted that are not yet kept or withdrawn.
@@ -706,6 +707,38 @@ pub(crate) fn read_record(
         attachment: run(after_payload, head.attachment.unwrap_or(0)),
         head,
     })
+}
+
+impl RecordRuns<'_> {
+    /// The record as a sample over its parts, each lent where it lies along its chain: the one
+    /// form a held-back sample is handed on in and a cached one answered from. A record that
+    /// keeps no key reads as a sample of an empty one.
+    // Out of line: the hold-back's drain, its walk of a chain and a cache's answer each lay a
+    // record as a sample, field by field.
+    #[inline(never)]
+    pub(crate) fn sample(&self) -> WalkedSample<'_> {
+        let head = &self.head;
+        WalkedSample {
+            lent: None,
+            #[cfg(feature = "advanced-recovery")]
+            keyexpr: self.keyexpr.run(),
+            #[cfg(not(feature = "advanced-recovery"))]
+            keyexpr: RunRef::EMPTY,
+            payload: self.payload.run(),
+            kind: head.kind,
+            encoding: head
+                .encoding
+                .map(|packed_id| (packed_id, head.schema.map(|_| self.schema.run()))),
+            attachment: head.attachment.map(|_| self.attachment.run()),
+            source_info: head.source_info.as_ref(),
+            timestamp: head
+                .timestamp
+                .as_ref()
+                .map(|stamp| (stamp.time, stamp.zid_prefix())),
+            qos: head.qos,
+            reliability: head.reliability,
+        }
+    }
 }
 
 #[cfg(test)]

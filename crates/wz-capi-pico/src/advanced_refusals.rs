@@ -22,7 +22,7 @@ use crate::advanced::{
     ze_owned_advanced_publisher_t, ze_owned_advanced_subscriber_t, ze_owned_closure_miss_t,
     ze_owned_sample_miss_listener_t, ze_sample_miss_listener_drop, ze_sample_miss_listener_move,
 };
-use crate::result::{Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE};
+use crate::result::{Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED};
 use crate::session::{engine_held, session_handle};
 use crate::sim_world::{Node, World};
 use crate::{
@@ -184,11 +184,11 @@ fn both_heard(world: &World, both: &Both, heard: &AtomicUsize) {
 }
 
 /// An advanced put and an advanced delete answer what the plain publisher's answer: refused for
-/// want of a transport (`Z_ERR_TRANSPORT_NOT_AVAILABLE`) while the dial of a session the
+/// want of a transport (`Z_ERR_TRANSPORT_TX_FAILED`) while the dial of a session the
 /// application drives is under way, taken once the link is up (the CONTROL), and refused as closed
 /// (`Z_ERR_SESSION_CLOSED`) once the session is. An advanced declaration on the closed session
 /// answers what the plain one answers too. Turned red by an advanced write or declaration that
-/// answers one code for every refusal (`Block::publish`, `Block::begin`).
+/// answers one code for every refusal (`advanced_block::send_on_advanced`, `Block::begin`).
 #[test]
 fn an_advanced_call_answers_what_the_plain_one_answers_around_its_link() {
     let world = World::new();
@@ -199,7 +199,7 @@ fn an_advanced_call_answers_what_the_plain_one_answers_around_its_link() {
     let (both, declared) = declare(&driven);
     assert_eq!(declared, (Z_OK, Z_OK), "a declaration waits for the link");
 
-    let unlinked = (Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_NOT_AVAILABLE);
+    let unlinked = (Z_ERR_TRANSPORT_TX_FAILED, Z_ERR_TRANSPORT_TX_FAILED);
     assert_eq!(both.put(b"v"), unlinked, "a put before the link is up");
     assert_eq!(both.delete(), unlinked, "a delete before the link is up");
 
