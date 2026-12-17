@@ -606,9 +606,8 @@ impl Round {
             | Round::PublicationTargets
             | Round::PublicationReachedTargets
             | Round::GetToPeer
-            | Round::KeyexprOnLinks
-            | Round::EntityLinkTable => Stage::Stated,
-            Round::KeySetClosed => Stage::KeySet,
+            | Round::KeyexprOnLinks => Stage::Stated,
+            Round::KeySetClosed | Round::EntityLinkTable => Stage::KeySet,
             Round::SessionStep => Stage::Stepped,
             Round::ConfigDrive => Stage::Driven,
             Round::ObjectPoolRegion => Stage::Region,
@@ -753,7 +752,8 @@ impl Round {
             }
             Round::EntityLinkTable => cfg!(all(
                 feature = "config-policy",
-                feature = "entity-link-table"
+                feature = "entity-link-table",
+                feature = "key-set-closed"
             )),
             Round::KeySetClosed => cfg!(all(feature = "config-policy", feature = "key-set-closed")),
             Round::SessionStep => cfg!(feature = "session-step"),
@@ -5699,6 +5699,12 @@ impl Open {
                 )
             ))]
             Open::Stated(stated) => stated.run(round),
+            #[cfg(all(
+                feature = "config-policy",
+                feature = "key-set-closed",
+                feature = "entity-link-table"
+            ))]
+            Open::KeySet(pair) if round == Round::EntityLinkTable => declared_by_the_table(pair),
             #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
             Open::KeySet(pair) => pair_put_and_hear(pair),
             #[cfg(feature = "session-step")]
@@ -7536,9 +7542,13 @@ fn uncounted(f: impl FnOnce()) {
 // ---------------------------------------------------------------------------------------------
 // The pairs whose configs state what their sessions are opened with.
 
-/// The key a declaration the dialling session's link table gives a set to is made on, which the
-/// table's one row includes. Synthetic.
-#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
+/// The key of the dialling session's subscriber whose row of the key set pair's closed set names
+/// the set of the dialled link. Synthetic.
+#[cfg(all(
+    feature = "config-policy",
+    feature = "entity-link-table",
+    feature = "key-set-closed"
+))]
 const TABLE_KEY: &CStr = c"noheap/table/sub";
 
 /// The dialling session's link to the listener: the first it dials, its slot 0.
@@ -7552,24 +7562,18 @@ const TABLE_KEY: &CStr = c"noheap/table/sub";
 ))]
 const DIALLED_LINK: u64 = 1;
 
-/// The link table of the stated pair's sessions: an entity on a key under `noheap/table` is
-/// declared on the dialled link. A static wrapper, since a config borrows its rows for as long as
-/// a session opened from it stands.
-#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
-struct TableRows([wz_capi_pico::link_table::zext_entity_links_row_t; 1]);
-
-// SAFETY: the rows are never written, and their keys point to static text.
-#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
-unsafe impl Sync for TableRows {}
-
-#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
-static TABLE_ROWS: TableRows = TableRows([wz_capi_pico::link_table::zext_entity_links_row_t {
-    keyexpr: c"noheap/table/**".as_ptr(),
-    reserved_keyexpr: [0; 8 - std::mem::size_of::<*const std::ffi::c_char>()],
-    links: wz_capi_pico::link_sets::zext_link_set_t {
+/// The sets of links of the key set pair's sessions: set 1, the dialled link, which the row of the
+/// subscriber on `TABLE_KEY` names. Static, since a config borrows its sets for as long as a
+/// session opened from it stands.
+#[cfg(all(
+    feature = "config-policy",
+    feature = "entity-link-table",
+    feature = "key-set-closed"
+))]
+static LINK_SETS: [wz_capi_pico::link_sets::zext_link_set_t; 1] =
+    [wz_capi_pico::link_sets::zext_link_set_t {
         slots: DIALLED_LINK,
-    },
-}]);
+    }];
 
 /// State `policy` `value` on a config.
 #[cfg(all(
@@ -7646,16 +7650,6 @@ unsafe fn state_statements(config: &mut wz_capi_pico::z_owned_config_t) {
     state_policy(config, c"targeted-publication", c"on");
     #[cfg(feature = "get-to-peer")]
     state_policy(config, c"targeted-query", c"on");
-    #[cfg(feature = "entity-link-table")]
-    assert_eq!(
-        wz_capi_pico::link_table::zext_config_set_entity_links(
-            wz_capi_pico::z_config_loan_mut(config),
-            TABLE_ROWS.0.as_ptr(),
-            TABLE_ROWS.0.len()
-        ),
-        Z_OK,
-        "the config holds the link table"
-    );
 }
 
 /// Two sessions over the program's pipe whose policies take what the wz doors of a put, a get and
@@ -7743,10 +7737,6 @@ impl Stated {
             Round::KeyexprOnLinks => {
                 #[cfg(feature = "keyexpr-on-links")]
                 self.keyexpr_on_links();
-            }
-            Round::EntityLinkTable => {
-                #[cfg(feature = "entity-link-table")]
-                self.declared_by_the_table();
             }
             other => unreachable!("{other:?} runs on its own stage's pair"),
         }
@@ -7925,58 +7915,49 @@ impl Stated {
             "a key expression declared on a link is undeclared"
         );
     }
-
-    /// Declare a subscriber stating no set on a key the link table gives a set to, and
-    /// undeclare it.
-    #[cfg(feature = "entity-link-table")]
-    unsafe fn declared_by_the_table(&self) {
-        let mut closure = pipe_pair::sample_closure(&self.pair.counts);
-        let mut subscriber: wz_capi_pico::z_owned_subscriber_t = std::mem::zeroed();
-        assert_eq!(
-            pipe_pair::declare_subscriber(
-                self.pair.dialler(),
-                TABLE_KEY,
-                &mut closure,
-                &mut subscriber
-            ),
-            Z_OK,
-            "a subscriber the table gives a set to is declared"
-        );
-        assert_eq!(
-            wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber)),
-            Z_OK
-        );
-    }
 }
 
 /// The keys of the closed set the key set pair's sessions are handed, sorted by bytes:
-/// `ASK_KEY` then `DATA_KEY`, each ending where `KEY_SET_ENDS` says.
+/// `ASK_KEY`, `DATA_KEY` then `TABLE_KEY`, each ending where `KEY_SET_ENDS` says.
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_TEXT: &[u8] = b"faults/askfaults/data";
+static KEY_SET_TEXT: &[u8] = b"faults/askfaults/datanoheap/table/sub";
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_ENDS: [u16; 2] = [10, 21];
-/// The set's entities, by kind and then key: the listener's subscriber on `DATA_KEY` and its
-/// queryable on `ASK_KEY`.
+static KEY_SET_ENDS: [u16; 3] = [10, 21, 37];
+/// The set of links the row of the subscriber on `TABLE_KEY` names: set 1 of `LINK_SETS`, and
+/// none in a build without the table, which refuses a row that names one.
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_ENTITIES: [wz_capi_pico::key_set::zext_key_set_entity_t; 2] = [
+const TABLE_SET: u8 = if cfg!(feature = "entity-link-table") {
+    1
+} else {
+    0
+};
+/// The set's entities, by kind and then key: the listener's subscriber on `DATA_KEY`, the
+/// dialler's on `TABLE_KEY` and the listener's queryable on `ASK_KEY`.
+#[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+static KEY_SET_ENTITIES: [wz_capi_pico::key_set::zext_key_set_entity_t; 3] = [
     wz_capi_pico::key_set::zext_key_set_entity_t {
         kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_SUBSCRIBER,
-        reserved: 0,
+        link_set: 0,
         key: 1,
     },
     wz_capi_pico::key_set::zext_key_set_entity_t {
+        kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_SUBSCRIBER,
+        link_set: TABLE_SET,
+        key: 2,
+    },
+    wz_capi_pico::key_set::zext_key_set_entity_t {
         kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_QUERYABLE,
-        reserved: 0,
+        link_set: 0,
         key: 0,
     },
 ];
 /// Where each cell's entities start in `KEY_SET_MEMBERS`, a cell a key's and a kind's in the
 /// order publisher, subscriber, queryable, querier, token: the queryable of the first key and the
-/// subscriber of the second.
+/// subscriber of each of the other two.
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_OFFSETS: [u16; 11] = [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2];
+static KEY_SET_OFFSETS: [u16; 16] = [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3];
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
-static KEY_SET_MEMBERS: [u16; 2] = [1, 0];
+static KEY_SET_MEMBERS: [u16; 3] = [2, 0, 1];
 
 /// Close a config's key set and hand it the set of the pair's two keys.
 #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
@@ -8000,6 +7981,40 @@ unsafe fn state_key_set(config: &mut wz_capi_pico::z_owned_config_t) {
         zext_config_set_key_set(wz_capi_pico::z_config_loan_mut(config), &set),
         Z_OK,
         "the config holds the key set"
+    );
+    #[cfg(feature = "entity-link-table")]
+    {
+        state_policy(config, c"entity-link-restriction", c"on");
+        assert_eq!(
+            wz_capi_pico::link_table::zext_config_set_link_sets(
+                wz_capi_pico::z_config_loan_mut(config),
+                LINK_SETS.as_ptr(),
+                LINK_SETS.len()
+            ),
+            Z_OK,
+            "the config holds the sets the key set names"
+        );
+    }
+}
+
+/// Declare a subscriber stating no set on the key whose row of the key set names a set, on the
+/// pair's dialler, and undeclare it.
+#[cfg(all(
+    feature = "config-policy",
+    feature = "entity-link-table",
+    feature = "key-set-closed"
+))]
+unsafe fn declared_by_the_table(pair: &Pair) {
+    let mut closure = pipe_pair::sample_closure(&pair.counts);
+    let mut subscriber: wz_capi_pico::z_owned_subscriber_t = std::mem::zeroed();
+    assert_eq!(
+        pipe_pair::declare_subscriber(pair.dialler(), TABLE_KEY, &mut closure, &mut subscriber),
+        Z_OK,
+        "a subscriber whose row names a set is declared"
+    );
+    assert_eq!(
+        wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber)),
+        Z_OK
     );
 }
 

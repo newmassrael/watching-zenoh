@@ -515,9 +515,12 @@ ARM_READS = {
         "crates/**/Cargo.toml",
         "crates/.cargo/*.toml",
         ".github/actions/pico-windows-package/action.yml",
+        "crates/wz-app-frame/catalog/synthetic.json5",
+        "crates/wz-capi-c/include/wz_capi_c.h",
         "crates/wz-capi-c/src/lib.rs",
+        "crates/wz-capi-core/include/**",
         "crates/wz-capi-core/src/lib.rs",
-        "crates/wz-capi-pico/examples/c/*.c",
+        "crates/wz-capi-pico/examples/c/*",
         "crates/wz-capi-pico/link/*",
         "crates/wz-capi-pico/package/**",
         "crates/wz-capi-pico/src/lib.rs",
@@ -529,8 +532,11 @@ ARM_READS = {
         "crates/wz-msvc-runtime/src/symbols.rs",
         "crates/wz-tls-mbedtls/build.rs",
         "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+        "deploy/message-catalog.schema.json",
+        "deploy/no_heap_ratchet.json",
         "deploy/pico_host_ceiling.json",
-        "docs/abi/capi-pico/register.toml",
+        "deploy/wz-config.schema.json",
+        "docs/abi/*/register.toml",
         "scripts/host-bench/windows/size_ceiling.ps1",
         "scripts/lib/ucrt_apiset_exports.json",
         "vendor/zenoh-pico",
@@ -4572,22 +4578,27 @@ def toolchain_selection(options: list[str]) -> tuple[list[str], str | None]:
     return rest, named
 
 
-def rustup_run(release: str, words: list[str]) -> tuple[int, str]:
-    """The exit status and the output of `words` run by the toolchain `release`, which rustup is kept from
-    installing."""
+def rustup_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The environment `environ` with rustup kept from installing a toolchain, a component or a target."""
+    return {**environ, "RUSTUP_AUTO_INSTALL": "0"}
+
+
+def rustup_run(release: str, words: list[str], environ: Mapping[str, str]) -> tuple[int, str]:
+    """The exit status and the output of `words` run by the toolchain `release` in the environment
+    `environ` its caller runs under, which rustup is kept from installing (`rustup_env`)."""
     try:
         done = subprocess.run(["rustup", "run", release, *words], cwd=CRATES, encoding="utf-8", errors="replace",
-                              env={**os.environ, "RUSTUP_AUTO_INSTALL": "0"},
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                              env=rustup_env(environ), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except FileNotFoundError as err:
         raise Refusal(f"no rustup is found, which `{TOOLCHAIN_OPTION}` is run by") from err
     return done.returncode, done.stdout
 
 
 def toolchain_refusal(release: str, arches: list[str],
-                      runs: Callable[[str, list[str]], tuple[int, str]] = rustup_run) -> str | None:
+                      runs: Callable[[str, list[str]], tuple[int, str]]) -> str | None:
     """Why the toolchain `release` cannot build a package of each width of `arches`, or None: it is not
-    installed, is not that release, or lacks a width's standard library."""
+    installed, is not that release, or lacks a width's standard library. `runs` runs a toolchain's
+    command (`rustup_run` in the environment of the build that asks)."""
     targets = [ARCHES[arch][0] for arch in arches]
     install = (f"rustup toolchain install {release} --profile minimal "
                + " ".join(f"--target {target}" for target in targets))
@@ -10184,6 +10195,8 @@ def selftest() -> int:
         linked = toolchain_refusal("1.97.1", ["x64"], lambda _release, _words: (0, "release: 1.97.0\n"))
         expect(f"a toolchain of that name that is another release is refused ({linked})",
                linked == "the toolchain is rustc 1.97.0, and the build asks for 1.97.1")
+        expect("a toolchain's command runs in the environment it is handed, rustup kept from installing",
+               rustup_env({"PATH": "p", "RUSTUP_AUTO_INSTALL": "1"}) == {"PATH": "p", "RUSTUP_AUTO_INSTALL": "0"})
     with tempfile.TemporaryDirectory() as tmp:
         try:
             ordered_link("x86_64-pc-windows-msvc", RUN_TEXT_LIST, pathlib.Path(tmp) / "none.map", pathlib.Path(tmp))
@@ -12654,7 +12667,8 @@ def main(argv: list[str]) -> int:
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
             arches, forms = build_selection(options, RELEASE_FORMS if argv[3] == "--preset" else tuple(FORMS))
             if rust_toolchain is not None:
-                refused = toolchain_refusal(rust_toolchain, arches)
+                refused = toolchain_refusal(rust_toolchain, arches,
+                                            functools.partial(rustup_run, environ=os.environ))
                 if refused:
                     raise Refusal(refused)
                 # Every command of the build is one of this process's, and rustup takes this variable

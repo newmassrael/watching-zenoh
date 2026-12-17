@@ -19,10 +19,12 @@
 //! # What names a link
 //!
 //! A link is named by a [`crate::link_restriction::LinkSlot`]: a small number the engine
-//! derives from how the link came to be. Each listener of a session is one slot and the
-//! dialling role is one slot, so the faces a listener accepts share its slot, and a restriction
-//! naming the slot names all of them and the ones that arrive later. The numbering is the
-//! engine's (it is stated where the engine derives it), and the restriction only holds the set.
+//! derives from how the link came to be. Each endpoint the session dials (its connect row), each
+//! listener and each group is one slot, so the faces a listener accepts share its slot, and a
+//! restriction naming the slot names all of them and the ones that arrive later. The three
+//! ranges follow one another, each as wide as the build's limit on its rows
+//! ([`DIAL_SLOTS`], [`LISTENER_SLOTS`], [`GROUP_SLOTS`]), so a slot's number says what kind of
+//! link it is; the restriction only holds the set.
 //!
 //! # The default is no restriction
 //!
@@ -58,6 +60,13 @@ impl LinkSlot {
         self.0
     }
 
+    /// The slot of connect row `row`: the endpoint in that place of the session's connect list,
+    /// in the order the config writes them, whichever of them the link reached. `None` past
+    /// [`DIAL_SLOTS`].
+    pub const fn dial(row: usize) -> Option<Self> {
+        Self::in_range(DIAL_SLOTS, row)
+    }
+
     /// The slot of listener row `row`: its place among the unicast entries of the session's
     /// listen list, in the order the config writes them. `None` past [`LISTENER_SLOTS`].
     pub const fn listener(row: usize) -> Option<Self> {
@@ -72,12 +81,14 @@ impl LinkSlot {
 
     /// The kind of link the slot numbers, read off its range.
     pub const fn kind(self) -> SlotKind {
-        if self.0 == DIAL_SLOT.0 {
-            SlotKind::Dial
+        if self.0 < DIAL_SLOTS.end {
+            SlotKind::Dial(self.0)
         } else if self.0 < LISTENER_SLOTS.end {
             SlotKind::Listener(self.0.wrapping_sub(LISTENER_SLOTS.start))
-        } else {
+        } else if self.0 < GROUP_SLOTS.end {
             SlotKind::Group(self.0.wrapping_sub(GROUP_SLOTS.start))
+        } else {
+            SlotKind::Unnumbered
         }
     }
 
@@ -94,26 +105,50 @@ impl LinkSlot {
     }
 }
 
-/// The slot of the dialling role: one slot for every link the session dials.
-pub const DIAL_SLOT: LinkSlot = LinkSlot(0);
+/// The slots of the endpoints the session dials: connect row `r` is slot `r`
+/// ([`LinkSlot::dial`]), one for each of the build's `MAX_STATIC_CONNECT` rows.
+pub const DIAL_SLOTS: core::ops::Range<u8> = 0..LISTENER_BASE;
 
-/// The slots of the listeners: listener row `r` is slot `1 + r` ([`LinkSlot::listener`]).
-pub const LISTENER_SLOTS: core::ops::Range<u8> = 1..32;
+/// The slots of the listeners: listener row `r` is slot `MAX_STATIC_CONNECT + r`
+/// ([`LinkSlot::listener`]), one for each of the build's `MAX_ADMIN_LOCATORS` listen rows.
+pub const LISTENER_SLOTS: core::ops::Range<u8> = LISTENER_BASE..GROUP_BASE;
 
-/// The slots of the multicast groups: group `k` is slot `32 + k` ([`LinkSlot::group`]). A range
-/// of their own, so a slot's number says what kind of link it is and the listeners' numbering
-/// never moves with the count of the groups.
-pub const GROUP_SLOTS: core::ops::Range<u8> = 32..LINK_SLOTS;
+/// The slots of the multicast groups: group `k` is slot `MAX_STATIC_CONNECT +
+/// MAX_ADMIN_LOCATORS + k` ([`LinkSlot::group`]), one for each of the build's
+/// `MAX_SESSION_GROUPS`. The slots past them name none of the session's own links; a table of
+/// peers may give them to nodes.
+pub const GROUP_SLOTS: core::ops::Range<u8> = GROUP_BASE..GROUP_END;
+
+const LISTENER_BASE: u8 = slot_bound(crate::caps::MAX_STATIC_CONNECT);
+const GROUP_BASE: u8 =
+    slot_bound(crate::caps::MAX_STATIC_CONNECT.saturating_add(crate::caps::MAX_ADMIN_LOCATORS));
+const GROUP_END: u8 = slot_bound(
+    crate::caps::MAX_STATIC_CONNECT
+        .saturating_add(crate::caps::MAX_ADMIN_LOCATORS)
+        .saturating_add(crate::caps::MAX_SESSION_GROUPS),
+);
+
+/// `end` as the end of a range of slots. A build whose rows of the three kinds need more slots
+/// than a set holds does not compile: a row past the slots would name no link, unseen.
+const fn slot_bound(end: usize) -> u8 {
+    assert!(
+        end <= LINK_SLOTS as usize,
+        "MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + MAX_SESSION_GROUPS is past the 64 link slots"
+    );
+    end as u8
+}
 
 /// What kind of link a slot numbers ([`LinkSlot::kind`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKind {
-    /// The dialling role.
-    Dial,
+    /// The endpoint of this connect row.
+    Dial(u8),
     /// The listener of this row.
     Listener(u8),
     /// The group of this index.
     Group(u8),
+    /// No link of the session's own: a slot past [`GROUP_SLOTS`].
+    Unnumbered,
 }
 
 /// Why a restriction could not be built.
@@ -858,7 +893,7 @@ pub enum PeerSlotError {
     Reserved,
     /// Two rows name one node.
     ZidTwice,
-    /// A row's slot is one the session numbers a link of its own by (the dial role's, a port's or
+    /// A row's slot is one the session numbers a link of its own by (a connect row's, a port's or
     /// a group's), so a set naming it would name two kinds of link.
     SlotTaken(u8),
 }
@@ -1260,26 +1295,52 @@ mod tests {
         assert_eq!(LinkSlot::new(LINK_SLOTS - 1).map(LinkSlot::get), Some(63));
     }
 
+    /// The connect rows come first, then the listen rows, then the groups, each range as wide as
+    /// the build's limit on its rows, and a row past its limit names no slot. Turned red by a
+    /// range of a fixed width, by a dial role of one slot, or by a kind read off the wrong range.
     #[test]
-    fn the_slot_space_is_split_into_the_dial_role_the_listeners_and_the_groups() {
-        assert_eq!(DIAL_SLOT.get(), 0);
-        assert_eq!(DIAL_SLOT.kind(), SlotKind::Dial);
-        assert_eq!(LinkSlot::listener(0).map(LinkSlot::get), Some(1));
-        assert_eq!(LinkSlot::listener(30).map(LinkSlot::get), Some(31));
-        assert_eq!(LinkSlot::listener(31), None, "past the listener slots");
-        assert_eq!(LinkSlot::group(0).map(LinkSlot::get), Some(32));
-        assert_eq!(LinkSlot::group(31).map(LinkSlot::get), Some(63));
-        assert_eq!(LinkSlot::group(32), None, "past the group slots");
-        for row in 0..31usize {
-            let slot = LinkSlot::listener(row).expect("a listener slot");
-            assert_eq!(slot.kind(), SlotKind::Listener(row as u8), "row {row}");
-        }
-        for index in 0..32usize {
-            let slot = LinkSlot::group(index).expect("a group slot");
-            assert_eq!(slot.kind(), SlotKind::Group(index as u8), "group {index}");
-        }
+    fn the_slot_space_is_split_by_the_builds_limits_on_each_kind_of_row() {
+        use crate::caps::{MAX_ADMIN_LOCATORS, MAX_SESSION_GROUPS, MAX_STATIC_CONNECT};
+        let at = |n: usize| u8::try_from(n).expect("a slot");
+        assert_eq!(DIAL_SLOTS.start, 0);
+        assert_eq!(usize::from(DIAL_SLOTS.end), MAX_STATIC_CONNECT);
+        assert_eq!(DIAL_SLOTS.end, LISTENER_SLOTS.start);
         assert_eq!(LISTENER_SLOTS.end, GROUP_SLOTS.start);
-        assert_eq!(GROUP_SLOTS.end, LINK_SLOTS);
+        assert_eq!(LISTENER_SLOTS.len(), MAX_ADMIN_LOCATORS);
+        assert_eq!(GROUP_SLOTS.len(), MAX_SESSION_GROUPS);
+        for row in 0..MAX_STATIC_CONNECT {
+            let slot = LinkSlot::dial(row).expect("a dial slot");
+            assert_eq!(slot.get(), at(row), "connect row {row}");
+            assert_eq!(slot.kind(), SlotKind::Dial(at(row)), "connect row {row}");
+        }
+        assert_eq!(
+            LinkSlot::dial(MAX_STATIC_CONNECT),
+            None,
+            "past the connect rows"
+        );
+        for row in 0..MAX_ADMIN_LOCATORS {
+            let slot = LinkSlot::listener(row).expect("a listener slot");
+            assert_eq!(slot.get(), at(MAX_STATIC_CONNECT + row), "listen row {row}");
+            assert_eq!(slot.kind(), SlotKind::Listener(at(row)), "listen row {row}");
+        }
+        assert_eq!(
+            LinkSlot::listener(MAX_ADMIN_LOCATORS),
+            None,
+            "past the listen rows"
+        );
+        for index in 0..MAX_SESSION_GROUPS {
+            let slot = LinkSlot::group(index).expect("a group slot");
+            assert_eq!(
+                slot.get(),
+                at(MAX_STATIC_CONNECT + MAX_ADMIN_LOCATORS + index),
+                "group {index}"
+            );
+            assert_eq!(slot.kind(), SlotKind::Group(at(index)), "group {index}");
+        }
+        assert_eq!(LinkSlot::group(MAX_SESSION_GROUPS), None, "past the groups");
+        if let Some(past) = LinkSlot::new(GROUP_SLOTS.end) {
+            assert_eq!(past.kind(), SlotKind::Unnumbered);
+        }
     }
 
     #[test]
@@ -1312,11 +1373,11 @@ mod tests {
         let slot = |n| LinkSlot::new(n).expect("a slot");
         let mut names = LinkNames::<4>::new();
         assert!(names.is_empty());
-        names.insert(name("uplink"), DIAL_SLOT).expect("first");
+        names.insert(name("uplink"), slot(0)).expect("first");
         names.insert(name("site"), slot(1)).expect("second");
         names.insert(name("cell"), slot(32)).expect("third");
         assert_eq!(names.len(), 3);
-        assert_eq!(names.slot_of("uplink"), Some(DIAL_SLOT));
+        assert_eq!(names.slot_of("uplink"), Some(slot(0)));
         assert_eq!(names.slot_of("site"), Some(slot(1)));
         assert_eq!(names.slot_of("cell"), Some(slot(32)));
         assert_eq!(names.slot_of("Cell"), None, "compared byte for byte");

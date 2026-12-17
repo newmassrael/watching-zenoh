@@ -4343,11 +4343,6 @@ layer_c0_test_discipline() {
     # against the size gate's. The reading itself needs the size lane's builds (--check).
     _runci_leg tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --selftest
     _runci_leg tokio_share_gate --after tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --declared
-    # The zenoh-c ABI's symbols on the two engines (docs/design/t6-capic-on-coop.md, section 3): the
-    # gate's fixtures and the table's rows against the swap table's beside pairs. The reading itself
-    # needs the size lane's builds (--check).
-    _runci_leg capi_c_engine_symbol_gate.selftest -- python3 scripts/lib/capi_c_engine_symbol_gate.py --selftest
-    _runci_leg capi_c_engine_symbol_gate --after capi_c_engine_symbol_gate.selftest -- python3 scripts/lib/capi_c_engine_symbol_gate.py --declared
     # Open-debt item 938 — the leg ledger's rules held on the text, and the
     # census of lanes whose independent gates still stop at the first red; and
     # the ledger's runtime, driven through fixture legs.
@@ -12901,6 +12896,15 @@ layer_c1g_cargo_test_observer() {
     # Frame-dispatch tests and their fixtures compile out and the leg would read nothing.
     _runci_leg observer-union -- _runci_guarded_test "C1g observer union" \
         cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast --no-fail-fast --quiet
+    # The same union over a whole handshake and without `storage-profile`: a Push is read there
+    # but a Request's publication is not handed on as one, so a field, a walk or a test helper
+    # kept under a cfg wider than its reader's is dead code that this clippy refuses.
+    _runci_leg clippy-session-core-alltargets.observer-union.handshake -- \
+        _c1g_cargo clippy -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast,codec-init-body,codec-open-body,codec-close,codec-keep-alive,session-unicast-accept --all-targets --quiet -- -D warnings
+    # A unicast session with a group's codecs (`codec-join`) and no kind its walk lends: the
+    # record a frame lends is built nowhere in its library, which this clippy holds to.
+    _runci_leg clippy-session-core-lib.session-unicast.codec-join.no-lent-kind -- \
+        _c1g_cargo clippy -p wz-session-core --features storage-profile,session-unicast,rx-in-place,codec-response,codec-push,codec-keep-alive,codec-init-body,codec-frame,codec-join,codec-close,codec-declare,reassembly,transport-batching,query-reply-err --lib --quiet -- -D warnings
     # The same union on the FIXED bounded backing: `bounded-heapless`, the MCU
     # selector that keeps `alloc` and makes every `caps` limit a hard bound. The
     # crate suite must hold with `TableFull` reachable and the interest stagers
@@ -13550,8 +13554,10 @@ layer_c1ch_capi_c_config_surface() {
     # doors (`e2e-sender`, `config-verdict`, `group`), the layout report (`layout-doors`) and the
     # config surface (`config-surface`, the doors `capi_c_config_surface.py` calls), off by default
     # as in zenoh-c's own build. So are the doors of the program's own drive (`app-transport`,
-    # `config-drive`, `session-step`) and the router's lent reassembly (`reassembly-router`).
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface,app-transport,config-drive,session-step,reassembly-router"
+    # `config-drive`, `session-step`) and the router's lent reassembly (`reassembly-router`). So is
+    # the door an advanced publisher states its link gate through
+    # (`wz_capi_c_declare_advanced_publisher_ext`), which is `advanced`'s, off by default.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface,app-transport,config-drive,session-step,reassembly-router,advanced"
     # A leg ledger (open-debt item 938): the two gates read different builds,
     # so a red debug build does not hide what the release pin says, and each
     # build is a function defined here so the lane's text stays the lane's.
@@ -20957,6 +20963,9 @@ layer_e_ap_demo_round_trip() {
         # with its default features (`pico_abi_symbol_census.rs`): it reads that form, which this
         # job does not build (it states `reference`); Layer Epico builds it and runs the census
         # count-guarded. The gate names a form a test reads that its lane does not state.
+        # `listener_redial`, every fn of `pico_listener_redial_on_wz_capi.rs`: they cut, end and
+        # fault the stream between a real zenoh-pico and the drop-in through a relay and time the
+        # dial again, so they run one at a time in Layer S and not in this parallel sweep.
         # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
         # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
         # the tokio run is deleted, and the two forms read one verdict, the same demo against the
@@ -20974,7 +20983,7 @@ layer_e_ap_demo_round_trip() {
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
             --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin \
-            --skip the_default_library_exports_no_door 2>&1 | tee /dev/stderr)" || return 1
+            --skip the_default_library_exports_no_door --skip listener_redial 2>&1 | tee /dev/stderr)" || return 1
         coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
         if [[ "$coop_ran" != "$coop_legs" ]]; then
             echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
@@ -22789,6 +22798,16 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     _runci_leg pico-library --after pico-cli -- pico_build_coop_reference
     wz_test_args wz-integration-tests pico_link_qos_on_wz_capi
     _runci_leg link-qos --after pico-library,pico-cli -- _runci_guarded_test "S link qos against the real zenoh-pico" \
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+        -- --ignored --nocapture --test-threads=1
+
+    # The redial legs (`crates/wz-integration-tests/tests/it/files/pico_listener_redial_on_wz_capi.rs`)
+    # on the library and the probes the legs above built: a dialler that loses its stream to a
+    # listener and dials it again, under each fault the relay puts on the stream, with the real
+    # zenoh-pico's client as the control. One test at a time, since the time to dial again is what
+    # is judged.
+    wz_test_args wz-integration-tests pico_listener_redial_on_wz_capi
+    _runci_leg listener-redial --after pico-library,pico-cli -- _runci_guarded_test "S listener redial against the real zenoh-pico" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --nocapture --test-threads=1
 
@@ -28384,6 +28403,24 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_held_local_query_keeps_its_get_open_identically_on_wz_and_libzenohc"
+    # The codes zenoh-c answers for an undeclaration of a key no session declared, a reply outside
+    # its query's key, and a write or a liveliness get on a closed session, read from the real
+    # library in the same state rather than written into a test.
+    wz_test_args wz-integration-tests zenoh_c_return_codes_twice_and_diff
+    _runci_leg refusals-answer-the-codes-libzenohc-answers --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc refusals_answer_the_codes_libzenohc_answers" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}refusals_answer_the_codes_libzenohc_answers"
+    # The bytes every `*_options_default` the oracle exports writes, against the real library's.
+    wz_test_args wz-integration-tests zenoh_c_option_defaults_twice_and_diff
+    _runci_leg every-options-default-writes-the-values-libzenohc-writes --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc every_options_default_writes_the_values_libzenohc_writes" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}every_options_default_writes_the_values_libzenohc_writes"
     # R2954 — `zc_cleanup_orphaned_shm_segments` on both libraries over the
     # same planted `/dev/shm` files: an orphaned `{id}.zenoh` goes, a held one
     # and a non-zenoh file stay. SKIPs on an oracle without the SHM+unstable

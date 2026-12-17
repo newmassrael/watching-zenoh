@@ -905,6 +905,16 @@ impl<
         on_flow!(self, flow => flow.lends_until_next_receive())
     }
 
+    // A stream's bytes are its link's alone to read.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    fn wake_on_input(&self, waker: &core::task::Waker) {
+        match self {
+            LinkBody::Datagram(flow) => flow.wake_on_input(waker),
+            LinkBody::Stream(_) => {}
+            LinkBody::Added(link) => link.wake_on_input(waker),
+        }
+    }
+
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn input_wait(&self) -> Option<WaitOn> {
         on_flow!(self, flow => flow.input_wait())

@@ -45,19 +45,15 @@ pub(in crate::engine) fn of_publish(opts: &PublishOptions<'_>) -> LinkRestrictio
 /// `publish-fallback` and a report of the sends link by link, each where another crate of the
 /// graph builds the session core's feature of that name. The first statement refused, in
 /// the order [`StatementNotHonoured::of_publish`] names them. A build that reads none of the
-/// statements refuses every statement by that order.
+/// statements refuses every statement by that order; which builds read one is `build.rs`'s to say
+/// (`wz_publish_statements`), from the fact that a write's legs fill its report where they do.
 pub(in crate::engine) fn refused_of_publish(
     opts: &PublishOptions<'_>,
     refuses_links: impl FnOnce() -> bool,
     refuses_retry: impl FnOnce() -> bool,
     refuses_atomic: impl FnOnce() -> bool,
 ) -> Result<(), StatementNotHonoured> {
-    #[cfg(any(
-        feature = "link-sets",
-        feature = "admission-retry",
-        feature = "publish-target",
-        feature = "atomic-tx"
-    ))]
+    #[cfg(wz_publish_statements)]
     {
         #[cfg(feature = "link-sets")]
         let links_refused = opts.links.is_restricted() && refuses_links();
@@ -83,12 +79,7 @@ pub(in crate::engine) fn refused_of_publish(
         StatementNotHonoured::of_nodes(opts)?;
         refused_of_fallback_or_report(opts)
     }
-    #[cfg(not(any(
-        feature = "link-sets",
-        feature = "admission-retry",
-        feature = "publish-target",
-        feature = "atomic-tx"
-    )))]
+    #[cfg(not(wz_publish_statements))]
     {
         let _ = (refuses_links, refuses_retry, refuses_atomic);
         StatementNotHonoured::of_publish(opts)
@@ -100,12 +91,7 @@ pub(in crate::engine) fn refused_of_publish(
 /// its face alone, refused as the address it widens, as a query's is in a build that joins no
 /// group; the report where no leg of the write notes its face or its group ([`reports_sends`]). A
 /// build that reads no statement refuses both with the target they state ([`refused_of_publish`]).
-#[cfg(any(
-    feature = "link-sets",
-    feature = "admission-retry",
-    feature = "publish-target",
-    feature = "atomic-tx"
-))]
+#[cfg(wz_publish_statements)]
 fn refused_of_fallback_or_report(opts: &PublishOptions<'_>) -> Result<(), StatementNotHonoured> {
     if cfg!(not(feature = "publish-fallback"))
         && opts.node_fallback() != wz_session_core::peer_target::NodeFallback::Nothing
@@ -126,12 +112,7 @@ fn refused_of_fallback_or_report(opts: &PublishOptions<'_>) -> Result<(), Statem
 /// leg that holds the session and knows no face's place apart. A retry's passes note each face, and
 /// are reported for a publish to the nodes of a list that are reached, which is answered node by
 /// node; of any other publish a retry's report stays refused.
-#[cfg(any(
-    feature = "link-sets",
-    feature = "admission-retry",
-    feature = "publish-target",
-    feature = "atomic-tx"
-))]
+#[cfg(wz_publish_statements)]
 fn reports_sends(opts: &PublishOptions<'_>) -> bool {
     #[cfg(feature = "publish-targets")]
     let (to_a_set, to_a_list) = match opts.target_nodes() {
@@ -156,8 +137,11 @@ mod tests {
     /// or one dropped for a put that states none.
     #[test]
     fn a_put_goes_by_its_own_set_else_by_its_publishers() {
-        let dial = of_set(LinkRestriction::only([0]).expect("one slot"));
-        let port = of_set(LinkRestriction::only([1]).expect("one slot"));
+        let slot = |link: Option<wz_session_core::link_restriction::LinkSlot>| {
+            of_set(LinkRestriction::only([link.expect("a slot of the build").get()]).expect("one"))
+        };
+        let dial = slot(wz_session_core::link_restriction::LinkSlot::dial(0));
+        let port = slot(wz_session_core::link_restriction::LinkSlot::listener(0));
         let any = of_set(LinkRestriction::Any);
         assert_eq!(of_put(any, port), port, "the publisher's set");
         assert_eq!(of_put(dial, port), dial, "the put's own set");
@@ -325,38 +309,50 @@ mod fallback_tests {
         );
     }
 
-    /// A report of a publish's sends link by link passes where each face's leg is sent apart or
-    /// under the send lock, and is refused by its name in every other form, and beside the
-    /// all-or-none form, a set of nodes or a retry, but for a retry to a list of nodes, whose
-    /// passes are reported. Turned red by a report let through to be left empty, or one refused
-    /// where the legs fill it.
-    #[cfg(all(feature = "link-report", feature = "publish-target"))]
+    /// A caller's report with room for no entry.
+    #[cfg(feature = "link-report")]
+    #[derive(Debug)]
+    struct Nothing;
+
+    #[cfg(feature = "link-report")]
+    impl wz_session_core::link_report::LinkReport for Nothing {
+        fn note(
+            &self,
+            _: Option<wz_session_core::link_restriction::LinkSlot>,
+            _: Option<&wz_session_core::session_zid::SessionZid>,
+            _: wz_session_core::link_report::LinkOutcome,
+        ) -> Option<usize> {
+            None
+        }
+        fn settle(&self, _: usize, _: wz_session_core::link_report::LinkOutcome) {}
+    }
+
+    /// A report of a publish's sends passes in exactly the builds whose legs fill one
+    /// (`wz_write_reports`), whatever other statement the build reads, and is refused by its name
+    /// in every other. Turned red by a door that names the builds it lets a report through in by a
+    /// list of its own, or by a report let through to be left empty.
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn a_publishs_report_passes_in_exactly_the_builds_whose_legs_fill_one() {
+        let stated = PublishOptions::put().with_link_report(&Nothing);
+        assert_eq!(
+            refused_of_publish(&stated, || true, || true, || true),
+            if cfg!(wz_write_reports) {
+                Ok(())
+            } else {
+                Err(StatementNotHonoured::LinkReport)
+            }
+        );
+    }
+
+    /// A report is refused by its name beside the all-or-none form, a set of nodes or a retry the
+    /// session carries out, but for a retry to a list of nodes, whose passes are reported. Turned
+    /// red by a report let through to be left empty beside one of them, or a list's refused where
+    /// the legs fill it.
+    #[cfg(all(feature = "link-report", wz_publish_statements))]
     #[test]
     fn a_publishs_report_is_refused_where_no_leg_notes_its_link() {
-        use wz_session_core::link_report::{LinkOutcome, LinkReport};
-        use wz_session_core::link_restriction::LinkSlot;
-        use wz_session_core::session_zid::SessionZid;
-
-        #[derive(Debug)]
-        struct Nothing;
-        impl LinkReport for Nothing {
-            fn note(
-                &self,
-                _: Option<LinkSlot>,
-                _: Option<&SessionZid>,
-                _: LinkOutcome,
-            ) -> Option<usize> {
-                None
-            }
-            fn settle(&self, _: usize, _: LinkOutcome) {}
-        }
         let stated = PublishOptions::put().with_link_report(&Nothing);
-        let answer = refused_of_publish(&stated, || false, || false, || false);
-        if cfg!(wz_write_reports) {
-            assert_eq!(answer, Ok(()));
-        } else {
-            assert_eq!(answer, Err(StatementNotHonoured::LinkReport));
-        }
         let retried = stated.clone().with_admission_retry(
             wz_session_core::admission_retry::AdmissionRetry::new(2, 5_000)
                 .expect("a further pass"),

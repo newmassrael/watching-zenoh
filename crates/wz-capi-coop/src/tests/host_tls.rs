@@ -320,3 +320,61 @@ fn a_dial_told_to_close_at_expiry_ends_its_tls_link_when_the_listeners_chain_doe
     );
     put_until_heard(&kept, "lab/kept", b"after", &at_lab);
 }
+
+/// The material of a `tls/` link whose two ends prove `key`, named by `wz-node`.
+#[cfg(feature = "link-tls-psk")]
+fn psk_material(key: &[u8]) -> CapiTlsConfig {
+    CapiTlsConfig {
+        psk: wz_platform::tls_material::PskMaterial::of(wz_platform::tls_material::TlsPsk {
+            key: key.to_vec(),
+            identity: b"wz-node".to_vec(),
+        }),
+        ..CapiTlsConfig::default()
+    }
+}
+
+/// Two sessions whose `tls/` link is made of one pre-shared key, and no certificate, open and
+/// carry a put. Turned red by a listener of such material left unmade (`HostTls::listen_of`) or a
+/// dial refused for its want of roots (`HostTls::dial_of`).
+#[cfg(feature = "link-tls-psk")]
+#[test]
+fn a_tls_link_of_a_pre_shared_key_carries_a_put() {
+    let material = psk_material(b"0123456789abcdef0123456789abcdef");
+    let (_listener, _endpoint, client, at_lab) = listener_and_client(&material);
+    put_until_heard(&client, "lab/psk", b"psk", &at_lab);
+}
+
+/// A dial of the listener's own key completes its handshake, and one of another key is refused.
+/// Turned red by a dial that completes without proving the listener's key.
+#[cfg(feature = "link-tls-psk")]
+#[test]
+fn a_dial_of_another_pre_shared_key_is_refused() {
+    use wz_runtime_coop::stream_link::StreamDial;
+
+    let own = psk_material(b"0123456789abcdef0123456789abcdef");
+    let listener = Stepped::new(open_on(
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa2),
+            listen: vec!["tls/127.0.0.1:0".to_owned()],
+            lease_ms: 60_000,
+            ..client_config()
+        },
+        &own,
+    ));
+    let endpoint = listener.listening().pop().expect("one port is bound");
+    let at: std::net::SocketAddr = endpoint
+        .strip_prefix("tls/")
+        .and_then(|at| at.split(['?', '#']).next())
+        .and_then(|at| at.parse().ok())
+        .expect("a tls/ endpoint of an address");
+    let dial_of = |material: &CapiTlsConfig| {
+        let tls: HostTls<host::TcpDial, host::Clock> =
+            HostTls::from_config(host::TcpDial::DEFAULT, material, 10_000, &host::Clock)
+                .expect("the material makes a dial");
+        tls.dial(at).map(drop)
+    };
+    assert_eq!(dial_of(&own), Ok(()), "CONTROL: the listener's own key");
+    let other = psk_material(b"fedcba9876543210fedcba9876543210");
+    assert!(dial_of(&other).is_err(), "another key");
+}

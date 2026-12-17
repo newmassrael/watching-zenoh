@@ -83,7 +83,7 @@
  * here would only ever be a copy. (The envelope carries one more key for a
  * document that declares planes -- see the paragraph on planes below.) The names are "census",
  * "fields", "summary", "readable_surfaces", "selector_diagnose", "selector_bind",
- * "declarations_diagnose", "keyexpr_diagnose", "keyexpr_relate", "declarations_match", "declarations_from_proto", "proto_message", "proto_message_list", "e2e_wrap", "e2e_open", "proto_encode", "transport_build", "transport_layout", "session_table", "transfers", "selection", "retention" and "health" — one per function group, because a consumer calls the
+ * "declarations_diagnose", "keyexpr_diagnose", "keyexpr_relate", "declarations_match", "declarations_from_proto", "declarations_from_proto_many", "proto_message", "proto_message_list", "e2e_wrap", "e2e_open", "proto_encode", "transport_build", "transport_layout", "session_table", "transfers", "selection", "retention" and "health" — one per function group, because a consumer calls the
  * function it wants and a single library-wide number would tell a reader of the
  * census that a document it never calls had moved.
  *
@@ -481,7 +481,8 @@
  *                "header":[{"name":"mark","offset":0,"bytes":2,"value":N},...],
  *                "chunk_bytes":N,"crc_stated":N,"crc_computed":N,"crc_error":false,
  *                "stream":[{"name":"origin","value":N}],
- *                "transfer":N,"whole_bytes":N,"chunk_offset":N,
+ *                "transfer":N,"begun":{"at":AT},
+ *                "whole_bytes":N,"chunk_offset":N,
  *                "unjoined":null,"place":"continuing",
  *                "missing_ranges":[[from,to],...],"out_of_order":false,
  *                "overlap":false,
@@ -515,6 +516,31 @@
  * the counter is judged once per joined message. A transfer that never
  * completes yields no message. `segment` and everything in it can change in an
  * issued row (see the list of revisable cells).
+ *
+ * WHERE ITS TRANSFER BEGAN, since revision 103 (row-facts 44). A number is used
+ * again, so two transfers of one stream can have the same `transfer`; `begun`
+ * tells them apart. It is `null` on a piece that joined none (its `unjoined`
+ * says why), and on every other the same value on every piece of one transfer,
+ * the `begun` a row of the transfers document has:
+ *
+ *     AT is   {"packet":P,"record":R,"time_ns":T}   the first piece of it seen:
+ *             the packet that completed that piece's row, the piece's place in
+ *             the row's batch, from 0, and the capture's instant for it
+ *             (`null` without one)
+ *             {"packet":P,"record":R,"time_ns":T,"seq":S}   from a live handle,
+ *             whose rows have numbers: a reading of one file numbers none, so
+ *             the two kinds of document agree on the first three
+ *             null   where it is not known
+ *
+ * A transfer whose first piece the capture never held begins at the first it
+ * did, and `missing_ranges` says what was before it. Where this reader itself
+ * did not have every row before that piece (a ceiling let go of one no walk had
+ * read, or its bytes were not to be had) and the piece is not the front of its
+ * message, the transfer may have begun there, and `at` is `null`: compare such a
+ * piece with nothing. `seq` is the number the row had; it stands when the handle
+ * has let go of the row, as a `request_seq` does not. Two transfers of one
+ * number that began in two Frames of one packet, each with another between them,
+ * have one `at` from a file.
  *
  * WHAT ENDED A TRANSFER, and a query's final, at field-document revision 66.
  * Every ended transfer says what ended it:
@@ -555,6 +581,7 @@
  *                "channel":"pieces","class":"piece",
  *                "id_count":N,"id_sender":N,
  *                "roles":[{"role":"id","value":N,"called":null},...],
+ *                "begun":{"at":AT},"transfer_row":N,
  *                "answered_as":null,"offer_seen":true,
  *                "target_keyexpr":"demo/pose","target_cause":null,
  *                "fault":null,"place":"continuing",
@@ -604,6 +631,19 @@
  * `target_keyexpr` is the key the transfer's message is read under as far as
  * the rows up to this one say, or `null` with its `target_cause` as in `joined`
  * below; both are `null` where the protocol names no targets.
+ *
+ * Since revision 103 (row-facts 44) it says which transfer the message is of.
+ * `begun` is where that transfer began, in the shape a `segment`'s has: the
+ * `begun` of its row in the transfers document (wz_dissect_pcap_transfers,
+ * wz_dissect_live_transfers_since), value for value, on every message of it
+ * whichever side sent it. `offer_seen` `false` says what went before is not
+ * known. `transfer_row` is the `transfer_row` of that row: join on it and not on
+ * the number and the place between two ends. It is `null` once the table has let
+ * the row go (its `let_go` counts those), and `begun` stands; a row written
+ * while the table had it keeps the number, which then names a row the table
+ * tells `gone`. Both are `null` on a message of no transfer: a payload that is
+ * none of the channel's, and one that names another sender than its offer did or
+ * answers nothing seen.
  *
  * A transfer is told by the flow its messages travelled, the direction its
  * sender's did, the protocol and the number. `joined` is the message, on the
@@ -1388,7 +1428,8 @@
  * entries); to every integer of a `segment` block (keys that exist from field
  * document 59 and take the rule from their first appearance: a header field of
  * a declared segment profile is up to eight bytes wide) and of a
- * `transfer_message` block (from field document 100, likewise); to the `expected_sn`
+ * `transfer_message` block (from field document 100, likewise), but for the
+ * `transfer_row` and, of a `begun`, all but the `time_ns`, which count; to the `expected_sn`
  * and `received_sn` of a row's `chain` (keys that exist from field document 62
  * and take the rule from their first appearance: a sequence number is as wide
  * as the session's ring); to the `first_sn`, `last_sn` and `keyexpr_id` of a
@@ -1993,7 +2034,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":102,"key":"kind","values":[...],
+ *     {"name":"fields","revision":103,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -2435,7 +2476,7 @@ extern "C" {
  * define, calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 72
+#define WZ_DISSECT_ABI_REVISION 73
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -4234,9 +4275,9 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * says of each message which transfer it is of; this says of each transfer
  * what became of it:
  *
- *     {"document":{"name":"transfers","revision":4},"ok":true,
+ *     {"document":{"name":"transfers","revision":5},"ok":true,
  *      "transfers":[{"flow":{...},"sender_end":"a","protocol":"handover-a",
- *         "id":N,"state":"released","begun":{"at":AT},"last":{"at":AT},
+ *         "id":N,"transfer_row":N,"state":"released","begun":{"at":AT},"last":{"at":AT},
  *         "offer":SAID,"offer_seen":true,
  *         "receivers":[{"receiver":N,"offer_seen":true,
  *                       "ended_as":"released","reopened":0,
@@ -4258,6 +4299,10 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * whose sender is at `sender_end` (`a`, the flow's `low` end, or `b`). Rows
  * stand in the order the transfers began. An `id` is `null` for a protocol
  * whose messages state none, and a number used again is another row.
+ * `transfer_row` (since revision 5) is the name the field document's
+ * `transfer_message` blocks give this row, for the same capture under the same
+ * declarations: the row's place, from 1, in the order the transfers began, those
+ * let go of counted. `begun` is the same value there.
  *
  * WHAT WAS SAID AND WHAT IS JUDGED are kept apart. `offer`, `receivers`, `end`
  * and `abort` are the messages' own words: `at` is where the last of them
@@ -5883,7 +5928,9 @@ typedef struct wz_dissect_proto_file {
  * (the field document's `typed`, `type` and `typed_value`). The name lines
  * name what the schema names already, and keep naming the fields of a rule you
  * rewrite to a bare `protobuf`. Two texts this function wrote for two keys of one
- * schema concatenate into one valid text.
+ * schema concatenate into one valid text, which carries the files twice; for many
+ * keys of one schema, wz_dissect_declarations_from_proto_many below reads the
+ * files once and carries them once.
  *
  * A person who owns the .proto file should not type those lines, and a program
  * that lets them choose the file must not read .proto itself: that is a second
@@ -6042,6 +6089,93 @@ int wz_dissect_declarations_from_proto(const char *key_pattern,
                                        const wz_dissect_proto_file *files,
                                        size_t file_count, size_t root_file,
                                        char **out);
+
+/* One pair wz_dissect_declarations_from_proto_many declares: a key pattern and
+ * the message its payloads carry. Two pointers, and like wz_dissect_proto_file it
+ * is raw memory a consumer fills by OFFSET, so a change to it is a new struct and
+ * a new function. Both are read during the call and neither is retained. */
+typedef struct wz_dissect_proto_binding {
+    /* NUL-terminated UTF-8: a key expression as its author means it, not
+     * declaration text. The characters that dialect reserves are quoted for
+     * you. */
+    const char *key_pattern;
+    /* NUL-terminated UTF-8: the message's full name, package included. */
+    const char *root_message;
+} wz_dissect_proto_binding;
+
+/* (ABI 73) -- ONE DECLARATION TEXT FOR MANY KEYS OF ONE .proto SCHEMA.
+ *
+ * The function above answers for one key, and its answer carries every file the
+ * root file reaches. A message database that binds hundreds of keys to the
+ * messages of one schema would have the schema compiled once a key and its text
+ * handed back once a key. This one takes the schema once and the pairs as a list:
+ * the files are compiled ONCE, however many pairs there are, and the text holds
+ * each file once.
+ *
+ * THE TEXT is the dialect wz_dissect_declarations_from_proto writes, and goes
+ * unchanged wherever that text goes:
+ *
+ *     #@a.proto="syntax ..."         each file read, once, as one JSON string
+ *     demo/a=protobuf@pkg.A          the first pair's rule
+ *     demo/a:1=value                 and its names
+ *     demo/b=protobuf@pkg.B          the second pair's rule
+ *     demo/b:1=label                 and its names
+ *
+ * It is what the texts of the pairs concatenate to, without the file lines that
+ * repeat, so a payload reads under it as it reads under its own pair's text.
+ * `files`, `file_count` and `root_file` are read as that function reads them, a
+ * root message is looked up among the messages of the files that were read, and
+ * everything it says of what is read, what is refused and how a field is named
+ * holds here. The bound of 16384 lines is each PAIR's, the file lines counted, so
+ * a pair is refused for its size exactly when it would be refused alone.
+ *
+ * THE ORDER OF THE LIST IS THE ORDER OF THE RULES, and the first rule that covers
+ * a key reads it. Two different patterns that overlap (one key and a wildcard that
+ * covers it) are both declared: list the narrower one first. The SAME pattern twice is not two
+ * rules: the first pair that can be declared declares it, and a later pair with
+ * that pattern is refused, whatever message it names, because its rule could never
+ * be used.
+ *
+ * A PAIR IS REFUSED ALONE. It gets a row in `refused`, nothing of it is in the
+ * text, and the other pairs are declared as if it had not been listed. Refused so
+ * are a root message that is not defined, is not a message, contains itself or
+ * reaches a group or an extend block; a key pattern that is empty, is no key
+ * expression, holds a line break or is declared by an earlier pair; and a pair
+ * over the bounds. What no pair can be declared without refuses the whole call: a
+ * file that does not compile, an import that is not in the list, a file name a
+ * declaration line cannot carry.
+ *
+ * THE VERDICT. Returns WZ_DISSECT_OK for any well-formed arguments and writes
+ *
+ *     {"document":{"name":"declarations_from_proto_many","revision":1},
+ *      "ok":true,"declarations":"#@a.proto=\"...\"\ndemo/a=protobuf@pkg.A\n
+ *      demo/a:1=value\n","installed":3,
+ *      "refused":[{"pair":1,"file":"a.proto","line":9,"column":3,
+ *                  "reason":"...","message":"a.proto: line 9: ..."}]}
+ *
+ * or, when the schema is refused,
+ *
+ *     {"document":{...},"ok":false,"file":"a.proto","line":3,"column":9,
+ *      "reason":"...","message":"a.proto: line 3: ..."}
+ *
+ * SO `ok` IS NOT "every pair was declared": it says the schema was read, and
+ * `refused` says which pairs were not declared, in the order of the list. `pair`
+ * is the index in `bindings`, from 0. The other keys of a row are the ones a
+ * refusal of wz_dissect_declarations_from_proto has, with the same words, present
+ * where they apply and absent where they do not, never null: a key pattern's
+ * refusal has no `file`, and a root message that is not defined has a `file` and
+ * no `line`. `installed` is the count wz_dissect_declarations_diagnose reports
+ * for the text. When no pair was declared, an empty list among them, the text is
+ * empty and `installed` is 0: a file no rule reads declares nothing.
+ *
+ * Returns WZ_DISSECT_ERR_INVALID_ARG, and no string, for what
+ * wz_dissect_declarations_from_proto returns it for; a pair whose `key_pattern` or
+ * `root_message` is null or not UTF-8 is the caller's bug too, and is not a row.
+ * `bindings` may be null only when `binding_count` is zero. */
+int wz_dissect_declarations_from_proto_many(
+    const wz_dissect_proto_binding *bindings, size_t binding_count,
+    const wz_dissect_proto_file *files, size_t file_count, size_t root_file,
+    char **out);
 
 /* (ABI 34) -- WHICH FORMAT RULE OF A DECLARATION TEXT COVERS A KEY, by the
  * decoder's own judgement.
@@ -7492,7 +7626,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * The document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":102,"key":"state",
+ *     "value_families":[{"name":"fields","revision":103,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -9247,7 +9381,7 @@ int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
  * `window.through_seq` the last document gave you; where `window.whole` is
  * true, replace what you hold.
  *
- *     {"document":{"name":"transfers","revision":4},"ok":true,
+ *     {"document":{"name":"transfers","revision":5},"ok":true,
  *      "window":{"after_seq":C,"through_seq":T,"whole":false},
  *      "transfers":[{"row_id":R,"change_seq":S,"flow":{...},"list_id":L,
  *                    ...},...],
@@ -9256,7 +9390,13 @@ int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
  *
  * Each row has the `list_id` of its flow's list and each AT the `seq` of its
  * row, the numbers this handle's other documents give them; a `seq` is
- * `null` once the handle has let go of that row. A step reads only what
+ * `null` once the handle has let go of that row, but for the `seq` of `begun`,
+ * which since revision 5 stands: `begun` is what tells a transfer from another
+ * of its number, here and in the field documents' rows. Join a field document's
+ * row on `transfer_row`; `row_id` is for this table's own changes. Where a
+ * later packet changes the order the messages are read in, the numbers can
+ * move, and both sides are told: the row here again, the field document's under
+ * `revised`. A step reads only what
  * arrived since the last: the handle judges the messages once for a
  * declaration text, for this document and its field documents alike. Another
  * text is another table, written whole.
@@ -9455,6 +9595,15 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  *                                              trimmed: the same
  *     /above_transport/carried[]/closes and    the same, for a final or a
  *     /above_transport/carried[]/answers       response that arrived in fragments
+ *     /carried[]/segment and                   a message split over samples some
+ *     /carried[]/transfer_message (and under   of which were trimmed: here it is
+ *     /above_transport/carried[]), each its    of the transfer they began and
+ *     whole subtree                            `begun` says where; there the
+ *                                              first held begins it, `begun.at`
+ *                                              is `null` unless a transfer begins
+ *                                              with such a message, and
+ *                                              `transfer_row` is `null` on every
+ *                                              row once a list was trimmed
  *
  * and /carried[]/e2e, whose counters this function keeps across a trim like the rest
  * (see WHAT A CALL COSTS): a slot's verdict depends on the frames of its slot

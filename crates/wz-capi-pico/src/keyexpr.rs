@@ -1335,6 +1335,12 @@ pub(crate) unsafe fn declare_keyexpr_on(
         zs,
         keyexpr,
         crate::session::OnClosed::Declare,
+        // A key is no entity, so no set is read off a row.
+        #[cfg(feature = "entity-link-table")]
+        (
+            None,
+            &mut wz_session_core::link_restriction::LinkRestriction::Any,
+        ),
     ) {
         Ok(read) => read,
         Err(code) => return code,
@@ -1353,13 +1359,17 @@ pub(crate) unsafe fn declare_keyexpr_on(
 /// moved value on every path, including the error paths — pico's `z_move`
 /// contract.
 ///
-/// Upstream's three answers, in its order: `Z_EINVAL` for a key that
-/// carries no declaration, `Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION` for one
-/// another session made, and otherwise the retraction — which happens only when
-/// this key is the LAST holder (`strong_count == 1`), because an entity
-/// declared on the same key shares the declaration and still needs it. Here
-/// that last-holder rule is the refcount's own: dropping the key retracts
-/// exactly when nothing else holds the declaration.
+/// Upstream's three answers, in its order (`vendor/zenoh-pico/src/api/api.c` @
+/// `z_result_t z_undeclare_keyexpr(const z_loaned_session_t *zs, z_moved_keyexpr_t *keyexpr) {`):
+/// `Z_EINVAL` for a key that carries no declaration, before the session is
+/// looked at; `Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION` for one the session
+/// did not make, a loan of no session (a dropped one) included; and otherwise
+/// the retraction — which happens only when this key is the LAST holder
+/// (`strong_count == 1`), because an entity declared on the same key shares
+/// the declaration and still needs it. Here that last-holder rule is the
+/// refcount's own: dropping the key retracts exactly when nothing else holds
+/// the declaration. A null session pointer, which zenoh-pico reads through,
+/// answers `Z_ERR_NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn z_undeclare_keyexpr(
     zs: *const z_loaned_session_t,
@@ -1377,15 +1387,15 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
         let Some(key) = key else {
             return Z_EINVAL;
         };
-        let Some(state) = session_handle(zs) else {
-            return Z_ERR_NULL;
-        };
         if key.covers == 0 {
-            Z_EINVAL
-        } else if !key.declared_on(engine_ref(state)) {
-            Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION
-        } else {
-            Z_OK
+            return Z_EINVAL;
+        }
+        if zs.is_null() {
+            return Z_ERR_NULL;
+        }
+        match session_handle(zs) {
+            Some(state) if key.declared_on(engine_ref(state)) => Z_OK,
+            _ => Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION,
         }
         // `key` drops here, retracting the declaration if it was the last
         // holder.
@@ -1896,16 +1906,6 @@ pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) ->
     )
 }
 
-// zenoh-pico's key expression canon statuses that a refused key is answered with, by its public
-// names (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
-// `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`). The library's own codes keep out of -8 to -1
-// for them (`zext/errors.h`).
-const Z_KEYEXPR_CANON_EMPTY_CHUNK: ZResult = -4;
-const Z_KEYEXPR_CANON_STARS_IN_CHUNK: ZResult = -5;
-const Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR: ZResult = -6;
-const Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK: ZResult = -7;
-const Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR: ZResult = -8;
-
 /// wz's typed canon error as pico's `zp_keyexpr_canon_status_t`
 /// (`api/constants.h:90-100`).
 ///
@@ -1922,6 +1922,11 @@ const Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR: ZResult = -8;
 /// in `pico_pure_function_oracle.rs`, which compares the two libraries' EXPORTS
 /// rather than wz's Rust function.
 fn pico_canon_status(err: &wz_session_core::keyexpr_canon::KeyexprCanonError) -> ZResult {
+    use crate::result::{
+        Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK, Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR,
+        Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR, Z_KEYEXPR_CANON_EMPTY_CHUNK,
+        Z_KEYEXPR_CANON_STARS_IN_CHUNK,
+    };
     use wz_session_core::keyexpr_canon::KeyexprCanonError as E;
     match err {
         E::EmptyChunk => Z_KEYEXPR_CANON_EMPTY_CHUNK,
@@ -3342,6 +3347,55 @@ mod arena_key_tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
         (session, engine)
+    }
+
+    /// An undeclare reads the key before the session, as zenoh-pico's does: a key that carries no
+    /// declaration answers `Z_EINVAL` whatever the session, a null session included; a declared
+    /// key undeclared through a loan of no session (the one its session's drop emptied) answers
+    /// that the session did not make it. The CONTROL is the declared key's undeclare on its own
+    /// session. Turned red by an undeclare that resolves the session first (`Z_ERR_NULL` for
+    /// both).
+    #[test]
+    fn an_undeclare_reads_the_key_before_the_session() {
+        // SAFETY: every pointer is to a live value of this frame; each owned key starts zeroed
+        // and is moved into one call that consumes it.
+        unsafe {
+            let (mut session, engine) = listening();
+            let text = c"demo/undeclare/order";
+            let mut view: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
+            let mut plain: z_owned_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_keyexpr_from_str(&mut plain, text.as_ptr()), Z_OK);
+            assert_eq!(
+                z_undeclare_keyexpr(core::ptr::null(), z_keyexpr_move(&mut plain)),
+                Z_EINVAL,
+                "a key with no declaration, on a null session"
+            );
+            let [mut own, mut kept] = [(); 2].map(|()| {
+                let mut declared: z_owned_keyexpr_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_keyexpr(
+                        z_session_loan(&session),
+                        &mut declared,
+                        z_view_keyexpr_loan(&view)
+                    ),
+                    Z_OK
+                );
+                declared
+            });
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&session), z_keyexpr_move(&mut own)),
+                Z_OK,
+                "CONTROL: a declared key on its own session"
+            );
+            z_session_drop(z_session_move(&mut session));
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&session), z_keyexpr_move(&mut kept)),
+                Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION,
+                "a declared key through a loan of no session"
+            );
+            drop(engine);
+        }
     }
 
     /// Close and let go of a session [`listening`] opened.
