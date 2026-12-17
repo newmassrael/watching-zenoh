@@ -62,7 +62,6 @@ wz-capi-coop:engine::direct::parts_size_tests:::65bc6508 0  # wz-capi-coop --fea
 wz-capi-coop:engine::filter_scope::query_tests:::81d94584 0  # wz-capi-coop --features <5> engine::filter_scope::query_tests::
 wz-capi-coop:engine::filter_scope::tests:::d050a176 0  # wz-capi-coop --features <1> engine::filter_scope::tests::
 wz-capi-coop:engine::group:::65bc6508 0  # wz-capi-coop --features <2> engine::group::
-wz-capi-coop:engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table:05532f95 0  # wz-capi-coop --features <2> engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table
 wz-capi-coop:engine::link_report:::303df9f3 0  # wz-capi-coop --features <2> engine::link_report::
 wz-capi-coop:engine::link_report:::c26276dc 0  # wz-capi-coop --features <4> engine::link_report::
 wz-capi-coop:engine::link_sets::publish_refusals:::966b73c0 0  # wz-capi-coop --features <2> engine::link_sets::publish_refusals::
@@ -239,8 +238,6 @@ wz-capi-pico:--test-target=it:80ccec16 35  # wz-capi-pico --features <45> --test
 wz-capi-pico:--test-target=it:a031b592 8  # wz-capi-pico --features <1> --test-target=it
 wz-capi-pico:--test-target=it:a33780ce 17  # carried from wz-capi-pico:--test-target=it:1237d70e (the leg before it was renamed)
 wz-capi-pico:--test=admin_space_roundtrip:176f90eb 2  # wz-capi-pico --features <5> --test=admin_space_roundtrip
-wz-capi-pico:--test=app_transport_doors:9041f9a6 3  # wz-capi-pico --features <2> --test=app_transport_doors
-wz-capi-pico:--test=app_transport_doors:a410078b 3  # wz-capi-pico --features <3> --test=app_transport_doors
 wz-capi-pico:--test=batch_size_per_session:6775da02 0  # wz-capi-pico --features <2> --test=batch_size_per_session
 wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa 0  # wz-capi-pico --features <4> --test=client_publisher_reaches_a_peer
 wz-capi-pico:--test=clock_source_stamps:34b17403 16  # carried from wz-capi-pico:--test=clock_source_stamps:92db6b12 (the leg before it was renamed)
