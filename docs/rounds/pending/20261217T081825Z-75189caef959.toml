@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Record the WW-U and WW-ROW reading from the image: the pulled receive saves little on its own, so WW-U folds into WW-ROW, where a link is one record that is the transport row.
+'''
+changes = '''
+- docs/size/steps/ww-u-row.md: the read path from socket to unit read body by body with DWARF inline splits, against pico, for api, client and peer.
+- deploy/size-steps/register WW-U, WW-ROW, WW-RL: owner link-slots, design this note, estimates from the reading; size_register.toml names the document.
+'''
+verification = '''
+- Document and register only: size_register_gate passes for this commit; no image moves.
+- Kind: replacement WW-ROW design.
+'''
+carry = '''
+- WW-ROW steps are written after reading the image with WW-L landed.
+'''
