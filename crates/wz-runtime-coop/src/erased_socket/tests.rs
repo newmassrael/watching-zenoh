@@ -714,10 +714,12 @@ fn a_socket_of_another_type_is_refused_where_its_place_names_one() {
 #[test]
 fn a_holder_of_either_flow_is_read_through_its_sockets_flow() {
     type Both = StackSockets<Port, Probe, Other>;
-    assert!(!SideOf::<Fixed, AnySide>::HELD_TABLE);
-    assert!(!SideOf::<Both, AnySide>::HELD_TABLE);
-    assert!(SideOf::<Place, AnySide>::HELD_TABLE);
-    assert!(SideOf::<Fixed, StreamSide>::HELD_TABLE && SideOf::<Both, StreamSide>::HELD_TABLE);
+    const {
+        assert!(!SideOf::<Fixed, AnySide>::HELD_TABLE);
+        assert!(!SideOf::<Both, AnySide>::HELD_TABLE);
+        assert!(SideOf::<Place, AnySide>::HELD_TABLE);
+        assert!(SideOf::<Fixed, StreamSide>::HELD_TABLE && SideOf::<Both, StreamSide>::HELD_TABLE);
+    }
 
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
