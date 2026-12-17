@@ -518,10 +518,10 @@ fn send_token_retraction<R: SessionRuntime, T: TimeSource>(
     );
     let declare = match named {
         Some((mapping_id, suffix)) => {
-            crate::declare_build::build_undeclare_token_on_wire(form, id, mapping_id, suffix)
+            crate::owned_declare::build_undeclare_token_on_wire(form, id, mapping_id, suffix)
                 .expect("the ext body rides the alloc carrier, which is unbounded")
         }
-        None => crate::declare_build::build_undeclare_token(form, id),
+        None => crate::owned_declare::build_undeclare_token(form, id),
     };
     // R2544b — through the UPGRADED handle, not the holder's weak one. Upgrading once in the
     // teardown and reusing it here is what keeps the emit and the prune on the SAME session:

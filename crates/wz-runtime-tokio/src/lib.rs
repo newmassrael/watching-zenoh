@@ -127,7 +127,7 @@ pub mod link_interfaces;
 
 // The owned declaration builders this engine still sends by, until its exit removes them.
 #[cfg(feature = "codec-declare")]
-pub mod declare_build;
+pub mod owned_declare;
 
 #[cfg(feature = "transport-unicast")]
 pub mod session_glue;

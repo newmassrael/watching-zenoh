@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::declare_build::build_declare_subscriber;
+use crate::owned_declare::build_declare_subscriber;
 #[cfg(feature = "access-acl")]
 use wz_access_control::{
     AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, Permission, SubjectSelector,

@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_runtime_tokio::accept_loop::{FaceForwarder, FaceId};
-use wz_runtime_tokio::declare_build::build_declare_subscriber;
+use wz_runtime_tokio::owned_declare::build_declare_subscriber;
 use wz_runtime_tokio::router_forward::{router_clock, TokioRouter};
 use wz_runtime_tokio::routing_policy::Zid;
 use wz_runtime_tokio::session_glue::{
