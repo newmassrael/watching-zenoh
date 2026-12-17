@@ -140,3 +140,63 @@ There is no lease pass of its own: each row's due is read within PF-1's one read
 bodies are PF-1's and not this lane's. Steps PF-1 and PF-3 are other lanes' rows. This note gives them their target in this case and
 names the bodies they delete. It does not count their bytes a second time, and neither lane's
 note counts this lane's steps.
+
+## 6. PF-2's form decision, prepared
+
+PF-2 as section 3 writes it (B5, one assemble) leaves one storage for a session whose faces come and
+go: `OnUse`. That drops the form that listens with no heap, the at-open (D12) form of `listen` and
+`group`. It is a form decision and the owner's to make, so PF-2 waits for it. This section is what
+the decision moves, read at `0e010a5642`.
+
+**The switch.** `crates/wz-capi-coop/build.rs` `table_policy` names `OnUse` where `listen` or
+`group` is set, as it does for `tables-on-use`. From then `wz_face_spans`, which is set only for
+the region policy with faces beside the dial role's, is never set. Its sites go whole, and so do
+the items that read `not(wz_on_use)` beside `listen` or `group`. D12 stays the form of a session
+that only dials.
+
+**The cfg map** (sites, by file):
+
+| cfg | sites | files |
+|---|---:|---|
+| `wz_face_spans` | 82 | `engine/registry.rs` 30, `engine/registry/sets.rs` 22, `engine/registry/placed.rs` 15, `arena.rs` 8, `engine/registry/described.rs` 8, `engine/open/region.rs` 5, `tests/arena.rs` 5, `engine.rs` 4, `lib.rs` 3, `engine/direct.rs` 2, `engine/query.rs` 2, `build.rs` 2, `engine/decl_watch.rs` 1, `engine/transport.rs` 1, `tests/face_routers.rs` 1 |
+| `not(wz_on_use)` with `listen` or `group` | 33 | `tests/arena.rs` 10, `arena.rs` 6, `engine.rs` 6, `engine/direct.rs` 5, `engine/replay.rs` 4, `engine/open.rs` 1, and the rest |
+
+**The bodies that go, whole:** `open::region::lend_session`'s parts for faces beside the dial
+role's (its sets, `write_face_table`), `SetSource::reserved`, `build`, `places_at`,
+`span_start`, `pool_counts` and `peered`, and `SetSource`'s span fields; `Registry::reserved`,
+`face_places`, `peer_looks`, the span form of `remove_face`; `described::set_peer_bytes` and
+`ROW_LINES`; the plan's `lay_face_rows`, `lay_port_rows`, `lay_group_rows`, `group_rx_from` and
+`group_rows`, and the hold rows (`face_row`, `port_rows`, `group_row`); the direct faces'
+`FaceSlots` and `UnmadeFaceSlots` over `LentOnceRows`, `with_dial_row`, `DIRECT_FACE_BYTES` and
+`make_every_face`; the `Lent` forms of `FaceTable::take` and `release`, `RawRows`' lent ids
+(`bind_place`, `detach`) and `ChainSlots::take`, where no reader is left; the leaked planes
+(`decl_watch::leaked`, `query::leaked_plane`, `leaked_holds`) that only this form reads.
+
+**Each image.** Measured: the bodies the list names, read off the libraries of section 1. Not
+measured: what the on-use open adds to a session that listens. The on-use client read +3,702 over
+its D12 twin at its first reading and +4,600 at `9026cc8cb8` (`scripts/lib/capability_cost_gate.py`,
+the two cases' notes), so the peer pays at least that. A face's set is built at its attach
+(`FaceTables::rowless_in`, `count_rows`); its cost is not measured.
+
+| image | bodies that go, measured | estimate, net |
+|---|---:|---:|
+| `pico-peer-coop` | 4,523 in 10 bodies of the list; P5's 8,759 in all | -2,000 to -5,000 |
+| `pico-api-coop-nostd` | 5,885 in 11 bodies of the list | -1,300 to -5,500 |
+| `pico-client-coop-nostd`, `pico-client-coop-nostd-on-use` | none (they dial only) | 0 |
+| `capic-*`, the zenoh-family images (`runtime-plan` with `listen`) | not in the reading | read first, by the main session |
+
+The low ends are the high ends less the on-use client's +4,600 again, for a peer's sets.
+
+**The tests that move to the on-use form.** They do not change. They build the other storage, so
+they run again in its lane:
+
+- `wz-capi-c`: 768 tests in 114 files (`peer` names `listen` and `udp-listen`);
+- `wz-zenoh`'s cooperative engine (`src/api/session/coop_engine`): 60 tests in 16 files;
+- `wz-tls-mbedtls`: its 9 integration targets, 44 tests (its dev-dependency names `listen` and
+  `runtime-plan`), `arena_exhaustion` among them.
+
+**The tests that go or are rewritten in `wz-capi-coop`:** `engine/registry.rs` `mod tests` and
+`test_faces`; `registry/placed.rs` `a_head_whose_faces_come_and_go_keeps_no_place_of_a_face`;
+`engine/direct.rs` `keep_final_tests`; `engine/replay.rs`'s three group-and-link tests; and
+`tests/arena.rs`'s region tests of `listen`, `udp-listen` and `group`. Their on-use twins
+(`tests/on_use_listen.rs`, R1b's) stand.
