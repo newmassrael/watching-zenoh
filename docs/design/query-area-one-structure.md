@@ -109,6 +109,21 @@ the table, so `finish` reads them without the session's hold and gives the chain
 release. A call never runs under the hold, which wz keeps, and the end takes two holds whatever
 number of replies it hands, where it now takes two per reply.
 
+**Q2 as built.** The take is `SessionTables::take_get`, one get under each hold the engine's loop
+(`retire_gets_by`) takes, its ender read as a filter (`next_to_end`). It hands back a `TakenGet`:
+the row by value where no call of it runs, the timeout it owes, its held chain lent whole
+(`HeldView::lend_chain`, given back in one release under the next hold) and whether another get
+follows, so a walk that finds none left takes no hold to learn it. Deleted: `GetEndWalk`,
+`GetEndStep`, `RetiredGet`, `get_end_step`, `lend_held`, `HeldLent`, `HeldView::lend_next` and
+`give_back`. Where the design differs:
+
+- a get a call of which runs as it is taken (a reply's call on another thread) still hands what it
+  held and its timeout, through one call begun before its retirement (`TakenGet::call`); its row
+  stays where it lies until that call ends;
+- the claims a hold takes of the gets it ended (`take_ended_gets`, `note_ended_gets`,
+  `hand_ended_gets`) stay: they are the filter's data, so the thread that ended a get hands it out;
+- `time_out_gets` keeps its own walk, which marks the gets its deadline ended for the next claim.
+
 ## 4. Size
 
 | job | zenoh-pico | wz now | wz after | by |
