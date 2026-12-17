@@ -23,8 +23,6 @@
 //! - with `admin-space`, the session's ADMIN SPACE, which pico also keeps in the
 //!   session (`_admin_space_queryable_id`) and clears with it.
 
-#[cfg(feature = "admin-space")]
-use crate::prelude::String;
 use core::ptr::{addr_of_mut, NonNull};
 #[cfg(feature = "advanced")]
 use wz_node_time::node_clock::NodeHlcRef;
