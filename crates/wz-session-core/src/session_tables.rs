@@ -2450,12 +2450,10 @@ pub struct PendingGetRow<Key, Cb, L> {
     /// How the get's caller is told that its deadline ended it: a byte of the room the deadline's
     /// alignment leaves beside the row's other small columns.
     told: crate::reply_sink::DeadlineTold,
-    /// Which bound it counts against, where the table holds more than one kind.
-    #[cfg(feature = "liveliness-get")]
-    kind: GetKind,
     /// The Interest id a liveliness snapshot is asked under, which every answer of a peer names: an
     /// id of the session's one count of entities, which its other Interests take theirs from, so no
-    /// Interest of the session standing on a link carries it; 0 for a query, which none carries.
+    /// Interest of the session standing on a link carries it; 0 for a query, which none carries. So
+    /// it also says which kind the get is, and which bound it counts against.
     #[cfg(feature = "liveliness-get")]
     interest: crate::wire_id::InterestId,
     /// The replies it holds back, a chain of the rows of the tables' hold: a column of the gets'
@@ -2553,9 +2551,10 @@ impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, 
     /// Whether it is a get of `kind`: a Response answers a query's row, an alive token a
     /// snapshot's. A build with no liveliness get begins queries alone.
     pub fn is_of(&self, kind: GetKind) -> bool {
+        // No entity id is 0, so a snapshot's row holds a nonzero id.
         #[cfg(feature = "liveliness-get")]
         {
-            self.kind == kind
+            (self.interest != 0) == (kind == GetKind::Snapshot)
         }
         #[cfg(not(feature = "liveliness-get"))]
         {
@@ -7014,7 +7013,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn kind_has_room(&self, kind: GetKind) -> bool {
         let held = self
             .kept_pending_get_rows()
-            .filter(|(_, row)| row.kind == kind)
+            .filter(|(_, row)| row.is_of(kind))
             .count();
         held < self.get_bounds.of_kind(kind)
     }
@@ -7084,8 +7083,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             until: deadline,
             end: GetEnd::Standing,
             told,
-            #[cfg(feature = "liveliness-get")]
-            kind,
             #[cfg(feature = "liveliness-get")]
             interest,
             #[cfg(feature = "storage-profile")]
