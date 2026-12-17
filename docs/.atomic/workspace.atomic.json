@@ -7486,6 +7486,40 @@
       "carry_forward_bullets": [
         "C1bf lane first run judges the links; profile is not compared by the gate."
       ]
+    },
+    "Round 6173": {
+      "decision_summary": "Repay the three capi T listen reds on main.",
+      "changes_bullets": [
+        "A session reads at its open whether it waits for its writes (waits_written), so a non-client session answers batch_written without taking the session.",
+        "Tests: keep-alive opens its listener as a leasing peer; earliest_due waits until the link is let go and spaces the first face past the shared due."
+      ],
+      "verification_bullets": [
+        "capi-coop T form listen tests 44 passed, default form flush 5 passed; static gates rc0; clippy after item 2616.",
+        "Kind: defect fix."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "025be1cb33 bytes."
+      ]
+    },
+    "Round 6174": {
+      "decision_summary": "Replacement L3 read turn step K2: the rows a wait found are one bit per face row, stepped off a set of rows with no search.",
+      "changes_bullets": [
+        "found faces are FaceSlots<FACE_SLOT_WORDS> (the DroppedOn body); LinkWait.face widens to u16 so every face row is named; KeptWaits::serve hands a row and refuses nothing.",
+        "Deleted old bodies: direct::ReadyRun and its helpers, QUIET_RUN and the overflow branches, serve's WaitOn hand and run refusal."
+      ],
+      "verification_bullets": [
+        "capi T kept 41, quiet 10, owner 33; runtime-coop wait 69; NT-L listen 8 passed; clippy seven forms rc0; static gates rc0.",
+        "Kind: structural replacement L3 read turn, step K2."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "K3 after K2 is measured; ended_session kept-query red (owned by reds)."
+      ]
     }
   },
   "inventory_entries": {
