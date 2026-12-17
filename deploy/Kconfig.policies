@@ -383,7 +383,8 @@ config WZ_POLICY_RELIABLE_GAP_RECONNECT_ALLOWS_UNTIL_DECLARATIONS_SYNCED_WHEN_BE
 
 config WZ_POLICY_ENTITY_LINK_RESTRICTION
 	bool "entity-link-restriction"
-	default n
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_SWITCH_DOORS
 	help
 	  Whether an entity may be declared with a set of links it is limited to. Off, the
 	  call that states a set is refused and every entity uses every link, which is
@@ -394,7 +395,8 @@ config WZ_POLICY_ENTITY_LINK_RESTRICTION
 	  the dialling role is one and each listener is one, and the faces a listener
 	  accepts share its slot. A set is never empty. A restricted entity does not use
 	  a link that has no slot, and a link that comes up later is used if its slot
-	  is named.
+	  is named. A build without the switch-doors capability, whose engine keeps no
+	  set, has only off.
 	  Upstream: Lets every entity use every link of the session: a put reaches every
 	  link that wants it, a declaration is made to every link, a query goes to every
 	  link.
@@ -410,6 +412,7 @@ config WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_OFF
 config WZ_POLICY_ENTITY_LINK_RESTRICTION_ALLOWS_ON
 	bool "entity-link-restriction allows on" if !WZ_POLICY_ENTITY_LINK_RESTRICTION
 	default y
+	depends on WZ_CAP_SWITCH_DOORS
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

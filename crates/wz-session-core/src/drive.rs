@@ -1633,7 +1633,9 @@ pub struct FragmentUnit<'u> {
 #[cfg(feature = "reassembly")]
 impl FragmentUnit<'_> {
     /// What a stage that cannot be reached answers of the fragment: the rest of the datagram passed
-    /// over, the Router it would be staged in held elsewhere.
+    /// over, the Router it would be staged in held elsewhere. Only a lent Router can be found not
+    /// lent, and a Router is lent only in a build with `alloc` (`crate::unicast_rx::RouterLend`).
+    #[cfg(feature = "alloc")]
     pub(crate) fn unreached(&self) -> UnitRead {
         (DatagramPath::RouterHeld, self.unit.len(), false)
     }

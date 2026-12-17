@@ -295,8 +295,9 @@ mod tests {
         }
 
         /// The listener's token is pending while no link is up and active, told on the listener's
-        /// port (slot 1), once the dialler's link is; its token limited to slot 0, which names no
-        /// link of the listener, stays pending; the dialler's token is active on slot 0; and once the
+        /// port (its listen row's slot), once the dialler's link is; its token limited to the first
+        /// connect row's slot, which names no link of the listener, stays pending; the dialler's
+        /// token is active on its connect row's slot; and once the
         /// listener's session is closed its token reads closed. Turned red by a link counted that
         /// the token's set does not admit, a token read active before its link's replay reached it
         /// (`Replay::has_told`), or a closed session read as a refusal.
@@ -325,8 +326,8 @@ mod tests {
                 });
                 assert_eq!(
                     token_reads(&on_port).told.slots,
-                    1 << 1,
-                    "the port is slot 1"
+                    1 << wz_session_core::link_restriction::LISTENER_SLOTS.start,
+                    "the port is its listen row's slot"
                 );
                 assert_eq!(
                     token_reads(&on_dial).phase,
@@ -338,8 +339,8 @@ mod tests {
                 });
                 assert_eq!(
                     token_reads(&dialled).told.slots,
-                    1,
-                    "the dialled link is slot 0"
+                    1 << wz_session_core::link_restriction::DIAL_SLOTS.start,
+                    "the dialled link is its connect row's slot"
                 );
                 assert_eq!(world.close(&mut listener), Z_OK);
                 let closed = token_reads(&on_port);

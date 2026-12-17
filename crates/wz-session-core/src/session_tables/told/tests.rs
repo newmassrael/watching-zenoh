@@ -5,7 +5,8 @@ use super::*;
 use crate::built_tables::{of_build, Built};
 use crate::locality::Locality;
 use crate::session_tables::{
-    kind, Declared, KeyForm, KeyexprDeclared, Plane, Present, TableRows, Unpublished, Watching,
+    kind, Declared, KeyForm, KeyGoes, KeyexprDeclared, Plane, Present, TableRows, Unpublished,
+    Watching,
 };
 
 /// Callbacks of tables that keep what each face was told: one word of faces.
@@ -403,7 +404,9 @@ fn a_told_keys_retraction_is_owed_to_its_faces_and_it_goes_once_they_took_it() {
     let key = declare_key(&mut tables, "demo/key");
     tell_all(&mut tables, 0);
     tell_all(&mut tables, 1);
-    let gone = tables.let_go_of_keyexpr(key.handle).expect("the last hold");
+    let gone = tables
+        .let_go_of_keyexpr(key.handle, KeyGoes::AsRuled)
+        .expect("the last hold");
     assert_eq!(
         (gone.handle, gone.id, gone.told),
         (key.handle, key.id, true)
@@ -696,7 +699,7 @@ fn a_key_declarations_slot_kept_for_its_retraction_is_refused_as_owed() {
         "CONTROL"
     );
     tell_all(&mut tables, 3);
-    tables.undeclare_keyexpr(key.handle);
+    tables.let_go_of_keyexpr(key.handle, KeyGoes::WithRow);
     assert_eq!(
         tables.declare_keyexpr("demo/j").err(),
         Some(RegisterError::RetractionsOwed)
@@ -746,7 +749,9 @@ fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
         .undeclare_write_filter_quietly(filter.handle)
         .expect("a declared filter");
     let sub_gone = retract(&mut tables, &sub);
-    let key_gone = tables.let_go_of_keyexpr(key.handle).expect("the last hold");
+    let key_gone = tables
+        .let_go_of_keyexpr(key.handle, KeyGoes::AsRuled)
+        .expect("the last hold");
     assert!(key_gone.told);
     assert_gone_index(&tables, "three retractions made");
     let filter_gone = Owed::Retraction(DeclaredRow::of(filter.handle));

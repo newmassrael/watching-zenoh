@@ -82,6 +82,79 @@ use crate::payload::formats::{
 use crate::segment_chain::{Carrier, KeyRef, SegmentLedger};
 use crate::segment_profile::SegmentProfile;
 use crate::transfer_ledger::{self, TransferLedger, TransferMessage};
+use record_key::RecordKey;
+
+/// The key a judgement is kept under.
+pub(crate) mod record_key {
+    use core::cmp::Ordering;
+
+    /// The record that carried a sample: its list, its row's produced-index and
+    /// its place in the row's batch, ordered in that order, so the records of a
+    /// list are one run of keys and its oldest rows begin it.
+    ///
+    /// The parts are private to this module: whoever holds keys can only
+    /// compare them, so a test that counts the comparisons counts every entry
+    /// the judgements look at, whichever way they look.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct RecordKey {
+        list: usize,
+        produced: u64,
+        record: u32,
+    }
+
+    impl RecordKey {
+        pub(super) const fn new(list: usize, produced: u64, record: u32) -> Self {
+            Self {
+                list,
+                produced,
+                record,
+            }
+        }
+    }
+
+    impl Ord for RecordKey {
+        fn cmp(&self, other: &Self) -> Ordering {
+            #[cfg(all(test, feature = "dissect"))]
+            compared::one_more();
+            (self.list, self.produced, self.record).cmp(&(other.list, other.produced, other.record))
+        }
+    }
+
+    impl PartialOrd for RecordKey {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl PartialEq for RecordKey {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other) == Ordering::Equal
+        }
+    }
+
+    impl Eq for RecordKey {}
+
+    /// How many keys this thread has compared.
+    #[cfg(all(test, feature = "dissect"))]
+    pub(crate) mod compared {
+        use core::cell::Cell;
+
+        std::thread_local! {
+            static COMPARED: Cell<u64> = const { Cell::new(0) };
+        }
+
+        pub(super) fn one_more() {
+            COMPARED.set(COMPARED.get() + 1);
+        }
+
+        /// The comparisons `work` made.
+        pub(crate) fn during(work: impl FnOnce()) -> u64 {
+            let before = COMPARED.get();
+            work();
+            COMPARED.get() - before
+        }
+    }
+}
 
 /// What judging a sample end to end needs of a declaration text, owned: see
 /// the module's note. Made by
@@ -262,7 +335,7 @@ pub struct E2eJudgements {
     /// Whether a profile rule binds any key. With none, every sample reads
     /// `none` and nothing is kept.
     judges_frames: bool,
-    kept: SortedChunks<(usize, u64, u32), Judged>,
+    kept: SortedChunks<RecordKey, Judged>,
 }
 
 /// The judgements a judge keeps, shared with the readers of one call.
@@ -277,7 +350,7 @@ impl E2eJudgements {
     /// What was judged of the record at place `record` of the row `produced` of
     /// the list at `list`, when the judge met it.
     pub(crate) fn get(&self, list: usize, produced: u64, record: u32) -> Option<&Judged> {
-        self.kept.get(&(list, produced, record))
+        self.kept.get(&RecordKey::new(list, produced, record))
     }
 
     /// The words of that record's sample; `none` when no profile rule binds
@@ -311,17 +384,19 @@ impl E2eJudgements {
     }
 
     fn keep(&mut self, sample: &Sample<'_>, judged: Judged) {
-        let _ = self
-            .kept
-            .insert((sample.list, sample.produced, sample.record), judged);
+        let _ = self.kept.insert(
+            RecordKey::new(sample.list, sample.produced, sample.record),
+            judged,
+        );
     }
 
     /// Let go of the judgements of the rows of the list at `list` older than
     /// `first_held`, which no reader can ask for again.
     #[cfg(feature = "dissect")]
     fn forget_before(&mut self, list: usize, first_held: u64) {
-        self.kept
-            .retain(|&(at, produced, _), _| at != list || produced >= first_held);
+        let from = RecordKey::new(list, 0, 0);
+        let to = RecordKey::new(list, first_held, 0);
+        let _ = self.kept.remove_range(&from..&to);
     }
 }
 
@@ -412,20 +487,16 @@ impl E2eJudging {
     }
 
     /// Let go of the judgements of the rows no list of `dissection` holds any
-    /// more, once they outnumber what the lists hold by a margin, so a call
-    /// does not pass over every judgement for the sake of a few rows.
+    /// more. It costs the lists and the judgements that go, never the ones that
+    /// stay, so it is done at every call and what is kept is what can be asked
+    /// for.
     #[cfg(feature = "dissect")]
     pub(crate) fn forget_not_held(&mut self, dissection: &crate::Dissection) {
-        let held: usize = dissection
-            .message_lists_with_origin()
-            .map(|(_, _, list)| list.len())
-            .sum();
-        if self.kept.len() <= 4 * held + 1024 {
-            return;
-        }
-        let kept = Arc::make_mut(&mut self.kept);
         for (at, (_, _, list)) in dissection.message_lists_with_origin().enumerate() {
-            kept.forget_before(at, list.produced() - list.len() as u64);
+            let first_held = list.produced() - list.len() as u64;
+            if first_held > 0 {
+                Arc::make_mut(&mut self.kept).forget_before(at, first_held);
+            }
         }
     }
 
