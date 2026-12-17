@@ -87,7 +87,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 
     /// [`FaceSite::fill`].
-    #[cfg(not(wz_place_waits))]
+    #[cfg(any(not(wz_place_waits), feature = "group"))]
     #[inline(always)]
     pub(super) fn fill_under(
         &self,
@@ -95,17 +95,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         make: impl FnOnce() -> FaceHeld<DirectParts<L, C, Abi>>,
     ) {
         self.0.fill(make);
-    }
-
-    /// [`FaceSite::hold`].
-    #[cfg(feature = "group")]
-    #[inline(always)]
-    pub(super) fn hold_under(
-        &self,
-        _key: PlaceKey<'_>,
-        parts: FaceHeld<DirectParts<L, C, Abi>>,
-    ) -> Option<FaceHeld<DirectParts<L, C, Abi>>> {
-        self.0.hold(parts)
     }
 
     /// [`FaceSite::try_lend`].

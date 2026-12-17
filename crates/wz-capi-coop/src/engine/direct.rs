@@ -5635,13 +5635,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 
     /// Give the group's row's send place, empty, the parts of the join's send part `tx`: with the
     /// session let go of and the row's read slot held, in the order a link's parts are placed, so
-    /// a send that holds the place waits for the session, never for that slot.
-    fn place_group_tx(&self, key: PlaceKey<'_>, tx: GroupTxOf<L, C>) {
+    /// a send that holds the place waits for the session, never for that slot. `seated` reads the
+    /// part under the same hold, before the place holds it: what a holder of the place writes
+    /// before it takes the place is read there, and what it writes after finds the part placed.
+    fn place_group_tx(
+        &self,
+        key: PlaceKey<'_>,
+        tx: GroupTxOf<L, C>,
+        seated: impl FnOnce(&GroupTxOf<L, C>),
+    ) {
         let carried = OnThisThread(tx);
-        drop(self.site.hold_under(
-            key,
-            FaceHeld::gather(move || DirectParts::group(carried.get())),
-        ));
+        self.site.fill_under(key, move || {
+            seated(&carried.0);
+            FaceHeld::gather(move || DirectParts::group(carried.get()))
+        });
     }
 
     /// Give the group's row's send place the send part `tx` where it holds none yet, as its parts
@@ -5650,7 +5657,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     #[cfg(wz_one_lock)]
     fn seat_group_tx(&self, key: PlaceKey<'_>, tx: GroupTxOf<L, C>) {
         if self.group_place(key).is_none() {
-            self.place_group_tx(key, tx);
+            // The session's lock is the place's here, under which the caller read the window.
+            self.place_group_tx(key, tx, |_| ());
         }
     }
 }
@@ -10866,19 +10874,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // through its row, whichever join the row holds (`group::GroupFace::send_part`).
         #[cfg(not(wz_one_lock))]
         {
-            let mut row = row;
             if let Some(tx) = joined {
-                if row.is_none() {
-                    {
-                        let turn = self.place_turn();
-                        face.place_group_tx(turn.key(), tx);
-                    }
-                    row = self.group_row_place(face);
-                }
-                if let Some(tx) = row.as_mut().and_then(|hold| hold.tx()) {
-                    self.open_group_window(tx);
+                if row.is_some() {
+                    // The look holds the place, and the part placed before reaches this join
+                    // through the row, as `tx` does.
+                    self.open_group_window(&tx);
+                } else {
+                    let turn = self.place_turn();
+                    face.place_group_tx(turn.key(), tx, |tx| self.open_group_window(tx));
                 }
             }
+            drop(row);
         }
         #[cfg(wz_one_lock)]
         let _ = joined;
