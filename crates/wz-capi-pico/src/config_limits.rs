@@ -375,10 +375,10 @@ mod tests {
         }
     }
 
-    /// A name that is no limit of a session nor a held value, any other runtime limit included,
-    /// a name one letter short or long of a limit's, an item with no count and a count that is
-    /// no number are refused. Turned red by a door that skips what it does not know, or a name
-    /// found by its prefix.
+    /// A name that is no limit of a session nor a held value, any other runtime limit included and
+    /// a held value no pool keeps (a writer lies in its own struct), a name one letter short or
+    /// long of a limit's, an item with no count and a count that is no number are refused. Turned
+    /// red by a door that skips what it does not know, or a name found by its prefix.
     #[test]
     fn what_is_no_session_limit_or_no_count_is_refused() {
         for text in [
@@ -389,6 +389,7 @@ mod tests {
             "NO_SUCH_LIMIT=1",
             "HELD_SESSIONS=1",
             "HELD_CONFIGS=1",
+            "HELD_WRITERS=1",
             "MAX_SUBSCRIPTIONS",
             "MAX_SUBSCRIPTIONS=many",
             "MAX_SUBSCRIPTIONS=-1",

@@ -206,6 +206,7 @@ async fn a_handshake_held_to_its_stated_bound_waits_past_two_seconds() {
             link,
             fixture_session_init_params(),
             SessionOffer::universal(),
+            wz_runtime_tokio::session_glue::MadeIn::default(),
             |_actions| Ok(()),
             TokioTime::new(),
             None,
@@ -383,6 +384,7 @@ async fn first_frame_after_the_init_ack(
         link,
         fixture_session_init_params(),
         SessionOffer::universal(),
+        wz_runtime_tokio::session_glue::MadeIn::default(),
         move |actions| {
             actions.expect_peer_zid(expected);
             Ok(())

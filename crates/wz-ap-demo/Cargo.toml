@@ -526,8 +526,8 @@ udp-reliable = ["wz/transport-link-udp-reliable"]
 # wz facade's `routing-namespace`. The mirror of `ws`/`tls`/`quic`: NOT in
 # `default` (preset-ap-client omits it), so the footprint baseline and every
 # other lane build are unchanged; only run-ci Layer Z builds wz-ap-demo with it.
-# It enables the `--namespace <prefix>` CLI that installs `set_namespace` on the
-# opened client session, so outbound keyexprs are prefixed `<prefix>/<key>` on
+# It enables the `--namespace <prefix>` CLI that opens the client session in
+# that namespace, so outbound keyexprs are prefixed `<prefix>/<key>` on
 # the wire — the plumbing the routing-namespace cross-impl leg 18 exercises
 # against a zenohd router + a zenoh-pico `<prefix>/**` subscriber.
 namespace = ["wz/routing-namespace"]

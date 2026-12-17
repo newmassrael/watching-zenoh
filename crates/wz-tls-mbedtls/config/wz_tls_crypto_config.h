@@ -5,8 +5,8 @@
  * (docs/session-lifecycle-intent.md), as the pinned source is built on the profiles that are not
  * Zephyr. It states the same choices the kit image states in Kconfig
  * (`deploy/zephyr-tls-fit/prj.conf`): P-256 keys in the PSA key store, ECDSA and ECDH over them,
- * the TLS 1.3 key schedule (HKDF over HMAC-SHA-256) and AES-128-GCM records, a DRBG over the
- * platform's entropy, and every allocation from one static arena. Nothing else is built.
+ * the TLS 1.3 key schedule (HKDF over HMAC-SHA-256) and AES-128-GCM records, the operating
+ * system's random generator, and every allocation from one static arena. Nothing else is built.
  */
 
 #ifndef WZ_TLS_CRYPTO_CONFIG_H
@@ -69,26 +69,37 @@
 #define PSA_WANT_ALG_ECB_NO_PADDING             1
 #endif
 
-/* TLS 1.2's key schedule for a pre-shared key (`psk` feature of the crate, which defines
- * WZ_TLS_PSK): the master secret derived from the key (RFC 4279, 2) and the keys of the records
- * from the master secret, each by TLS 1.2's PRF over HMAC-SHA-256 (RFC 5246, 5). */
-#if defined(WZ_TLS_PSK)
+/* TLS 1.2's key schedule for a pre-shared key, which a session of a key on TLS 1.2 runs (a
+ * datagram one, or a stream one of the legacy suite: WZ_TLS_TLS12_PSK, `wz_tls_mbedtls_config.h`):
+ * the master secret derived from the key (RFC 4279, 2) and the keys of the records from the
+ * master secret, each by TLS 1.2's PRF over HMAC-SHA-256 (RFC 5246, 5). A stream session of a key
+ * is otherwise TLS 1.3, whose schedule is the HKDF above. */
+#if defined(WZ_TLS_TLS12_PSK)
 #define PSA_WANT_ALG_TLS12_PRF                  1
 #define PSA_WANT_ALG_TLS12_PSK_TO_MS            1
 #endif
 
-/* PSA Crypto itself, with its random generator: a CTR_DRBG seeded from the platform's entropy
- * (the operating system's on a host, as the kit's is its TRNG). On Windows the library's own
- * source calls `BCryptGenRandom`, which loads `bcrypt.dll`; there the channel's C side supplies the
- * source instead (`mbedtls_platform_get_entropy` in `csrc/wz_tls.c`): the process's generator,
- * `ProcessPrng`, that the library's other randomness draws from with no layer between. */
+/* PSA Crypto itself, its random bytes the operating system's generator's, read for each request
+ * (`MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG`, `mbedtls_psa_external_get_random` in `csrc/wz_tls.c`).
+ * Every target this file is built for is a host that has one, as the library's own source refuses
+ * any other (`vendor/tf-psa-crypto/platform/platform_util.c` @
+ * `"The built-in entropy sources only work on Unix and Windows. "`). That generator is seeded and
+ * reseeded by the kernel, so a DRBG of the library's in front of it would be a second generator
+ * over the first, and a DRBG's state lives in the process, which a fork copies into the child,
+ * where the kernel's does not: no DRBG and no entropy module are built. The generator is reached
+ * through the library's own source of the platform's (`getrandom` on Linux, else its device); on
+ * Windows, where that source calls `BCryptGenRandom` and so loads `bcrypt.dll`, through the
+ * channel's (`mbedtls_platform_get_entropy` in `csrc/wz_tls.c`): the process's generator,
+ * `ProcessPrng`, that the library's other randomness draws from with no layer between. An MCU
+ * image configures its own generator by Kconfig, a DRBG over the entropy its TRNG's driver
+ * injects (`RNG_SOURCE`, `src/lib.rs`). */
 #define MBEDTLS_PSA_CRYPTO_C
+#define MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG
 #if defined(_WIN32)
 #define MBEDTLS_PSA_DRIVER_GET_ENTROPY
 #else
 #define MBEDTLS_PSA_BUILTIN_GET_ENTROPY
 #endif
-#define MBEDTLS_CTR_DRBG_C
 
 /* The key and certificate encodings the channel reads and writes. */
 #define MBEDTLS_ASN1_PARSE_C

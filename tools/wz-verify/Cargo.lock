@@ -544,8 +544,10 @@ dependencies = [
 name = "wz-verify"
 version = "0.1.0"
 dependencies = [
+ "proc-macro2",
  "regex",
  "serde_json",
+ "syn 2.0.119",
  "toml",
  "wz-corpus",
  "wz-home-path",

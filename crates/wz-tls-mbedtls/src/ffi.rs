@@ -24,6 +24,15 @@ pub const IO_FAILED: c_int = -2;
 pub const CLIENT: c_int = 0;
 pub const SERVER: c_int = 1;
 
+pub const BY_ZID: c_int = 0;
+pub const BY_CHAIN: c_int = 1;
+#[cfg(feature = "psk")]
+pub const BY_PSK: c_int = 2;
+
+pub const STREAM: c_int = 0;
+#[cfg(feature = "dtls")]
+pub const DATAGRAMS: c_int = 1;
+
 /// PSA's "insufficient memory", which Mbed TLS also returns for a failed allocation
 /// (`MBEDTLS_ERR_SSL_ALLOC_FAILED` is defined as it).
 pub const PSA_ERROR_INSUFFICIENT_MEMORY: c_int = -141;
@@ -111,6 +120,24 @@ pub struct ServerName {
     pub check: c_int,
 }
 
+/// `struct wz_tls_opening`, its fields under the same features as the C side's
+/// (`WZ_TLS_PSK` and `WZ_TLS_DTLS` are defined by them, `build.rs`).
+#[repr(C)]
+pub struct Opening {
+    pub role: c_int,
+    pub transport: c_int,
+    pub answer: c_int,
+    pub own: *const Identity,
+    pub trust: *const Trust,
+    pub name: *const ServerName,
+    #[cfg(feature = "psk")]
+    pub psk: *const PskRef,
+    #[cfg(feature = "dtls")]
+    pub server: *const DtlsServer,
+    #[cfg(feature = "dtls")]
+    pub now_ms: Option<NowMs>,
+}
+
 /// Every call into the C side is made through [`crate::lock::locked`]: the library keeps one
 /// arena and one PSA key store in process-wide state, so with `host-lock` no two calls overlap, on
 /// whatever thread. Each declaration below is both the foreign function (in `raw`) and the
@@ -172,41 +199,11 @@ locked_calls! {
     fn wz_tls_trust_free(trust: *mut Trust);
     fn wz_tls_trust_set_now(trust: *mut Trust, check_dates: c_int, now: i64);
 
-    fn wz_tls_session_open_chain(
-        out: *mut *mut Session,
-        role: c_int,
-        own: *const Identity,
-        trust: *const Trust,
-        name: *const ServerName,
-        io: *const Io,
-    ) -> c_int;
-
-    fn wz_tls_session_open(
-        out: *mut *mut Session,
-        role: c_int,
-        own: *const Identity,
-        io: *const Io,
-    ) -> c_int;
-    #[cfg(feature = "psk")]
-    fn wz_tls_session_open_psk(
-        out: *mut *mut Session,
-        role: c_int,
-        psk: *const PskRef,
-        io: *const Io,
-    ) -> c_int;
+    fn wz_tls_session_open(out: *mut *mut Session, how: *const Opening, io: *const Io) -> c_int;
     #[cfg(feature = "dtls")]
     fn wz_tls_cookies_new(out: *mut *mut Cookies) -> c_int;
     #[cfg(feature = "dtls")]
     fn wz_tls_cookies_free(cookies: *mut Cookies);
-    #[cfg(feature = "dtls")]
-    fn wz_tls_dtls_open_psk(
-        out: *mut *mut Session,
-        role: c_int,
-        psk: *const PskRef,
-        server: *const DtlsServer,
-        io: *const Io,
-        now_ms: NowMs,
-    ) -> c_int;
     #[cfg(feature = "dtls")]
     fn wz_tls_dtls_timer_ms(s: *const Session) -> i64;
     #[cfg(feature = "dtls")]

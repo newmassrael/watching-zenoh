@@ -24,7 +24,7 @@ use core::mem::{ManuallyDrop, MaybeUninit};
 use wz_session_core::bounded::Static;
 use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Storage};
 #[cfg(feature = "listen")]
-use wz_session_core::bounded::{Arena, LendRefused, TableLender};
+use wz_session_core::bounded::{Arena, Placer};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::face_table::{self, FacePlace as CoreFacePlace, FaceTable, FaceUp};
@@ -3014,7 +3014,7 @@ impl<T> ListenRows<T, OnUse> {
 }
 
 /// The bytes the rows of `rows` ports, each of `row_bytes`, take in an arena, as
-/// [`ListenRows::lent`] lends them: what a plan that knows a row's bytes and not its type lays
+/// [`ListenRows::placed`] places them: what a plan that knows a row's bytes and not its type lays
 /// out. `None` past the address space.
 #[cfg(feature = "listen")]
 pub const fn lent_port_bytes(rows: usize, row_bytes: usize) -> Option<usize> {
@@ -3032,12 +3032,11 @@ impl<T> ListenRows<T, Lent> {
         lent_port_bytes(rows, Self::ROW_BYTES)
     }
 
-    /// The rows of `rows` ports, lent by `arena` as [`Self::lent_bytes`] counts them: refused
-    /// past what the arena has left.
-    pub fn lent(arena: &mut Arena, rows: usize) -> Result<Self, LendRefused> {
-        let mut lend = TableLender::new(arena);
-        let ports = lend.table(rows);
-        lend.finish().map(|()| Self(ports))
+    /// The rows of `rows` ports, placed by `lend` with the other tables of its set as
+    /// [`Self::lent_bytes`] counts them: rows of none once a table of the set was short, which the
+    /// set's one refusal answers ([`Placer::whole`]).
+    pub fn placed(lend: &mut Placer<'_>, rows: usize) -> Self {
+        Self(lend.table(rows))
     }
 }
 
@@ -3396,11 +3395,77 @@ type CorePlace<F, D, N> =
     CoreFacePlace<<F as FaceRecord<N>>::Row, <F as FaceRecord<N>>::Told, TablePlace<F, D>>;
 
 /// The faces the session core's table holds beside one of its places, each read off its record
-/// column.
-pub type BesideFaces<'a, F, D, N, S> = core::iter::FilterMap<
-    face_table::Beside<'a, CorePlace<F, D, N>, S>,
-    fn(&'a CorePlace<F, D, N>) -> Option<&'a F>,
->;
+/// column ([`FacePlaces::split_face`]).
+pub struct BesideFaces<'a, F: FaceRecord<N>, D, N: CountKind, S> {
+    beside: face_table::Beside<'a, CorePlace<F, D, N>, S>,
+}
+
+impl<F: FaceRecord<N>, D, N: CountKind, S> Clone for BesideFaces<'_, F, D, N, S> {
+    fn clone(&self) -> Self {
+        Self {
+            beside: self.beside.clone(),
+        }
+    }
+}
+
+impl<'a, F, D, N, S> Iterator for BesideFaces<'a, F, D, N, S>
+where
+    F: FaceRecord<N>,
+    N: CountKind,
+    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+{
+    type Item = &'a F;
+
+    // Out of line, as `Placed::next` is.
+    #[inline(never)]
+    fn next(&mut self) -> Option<&'a F> {
+        self.beside.find_map(face_of)
+    }
+}
+
+/// The held places of the session core's table that hold a face, each read with the rest of its
+/// place ([`FacePlaces::placed`]).
+struct Placed<'a, F: FaceRecord<N>, D, N: CountKind, S> {
+    held: face_table::Held<'a, CorePlace<F, D, N>, S>,
+}
+
+impl<'a, F, D, N, S> Iterator for Placed<'a, F, D, N, S>
+where
+    F: FaceRecord<N>,
+    N: CountKind,
+    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+{
+    type Item = (usize, PlaceRef<'a, F, D, N>);
+
+    // Out of line: every walk of the faces steps through this one body, which passes over a place
+    // that holds no face, so no caller carries a filter of its own over the table's walk.
+    #[inline(never)]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.held
+            .find_map(|(at, place)| Some((at, place_ref(place)?)))
+    }
+}
+
+/// [`Placed`], to change each face and the rest of its place ([`FacePlaces::placed_mut`]).
+struct PlacedMut<'a, F: FaceRecord<N>, D, N: CountKind, S> {
+    held: face_table::HeldMut<'a, CorePlace<F, D, N>, S>,
+}
+
+impl<'a, F, D, N, S> Iterator for PlacedMut<'a, F, D, N, S>
+where
+    F: FaceRecord<N>,
+    N: CountKind,
+    S: face_table::PlaceStore<CorePlace<F, D, N>>,
+{
+    type Item = (usize, PlaceMut<'a, F, D, N>);
+
+    // Out of line, as `Placed::next` is.
+    #[inline(never)]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.held
+            .find_map(|(at, place)| Some((at, place_mut(place)?)))
+    }
+}
 
 /// A held face of a place of the session core's table, read: `None` while the place holds a row
 /// and no face.
@@ -3481,8 +3546,9 @@ where
         F: 'a,
         D: 'a,
     {
-        self.held_places()
-            .filter_map(|(at, place)| Some((at, place_ref(place)?)))
+        Placed {
+            held: self.held_places(),
+        }
     }
 
     fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, PlaceMut<'a, F, D, N>)>
@@ -3490,8 +3556,9 @@ where
         F: 'a,
         D: 'a,
     {
-        self.held_places_mut()
-            .filter_map(|(at, place)| Some((at, place_mut(place)?)))
+        PlacedMut {
+            held: self.held_places_mut(),
+        }
     }
 
     fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>> {
@@ -3527,8 +3594,7 @@ where
     fn split_face<'a>(&'a mut self, at: usize) -> Option<(&'a mut F, Self::Beside<'a>)> {
         let (place, beside) = FaceTable::split_mut(self, at)?;
         let face = place.record.get_mut()?;
-        let read: fn(&'a CorePlace<F, D, N>) -> Option<&'a F> = face_of;
-        Some((face, beside.filter_map(read)))
+        Some((face, BesideFaces { beside }))
     }
 }
 
@@ -13701,8 +13767,8 @@ mod tests {
     /// The ports' rows a session's open lends are the arena's, as many as it lent and of the bytes
     /// its plan lays out for them (`ListenRows::lent_bytes`): a port past them is refused, the
     /// stack not asked, and the ports listened on stay; an arena short of those bytes refuses the
-    /// lend. CONTROL: each port the rows hold is listened on. Turned red by tables lent other than
-    /// as the plan counts them (`ListenRows::lent`, `lent_port_bytes`), or a supervisor of lent
+    /// set they are placed in. CONTROL: each port the rows hold is listened on. Turned red by tables lent other than
+    /// as the plan counts them (`ListenRows::placed`, `lent_port_bytes`), or a supervisor of lent
     /// rows that keeps a port past them.
     #[cfg(feature = "listen")]
     #[test]
@@ -13723,8 +13789,9 @@ mod tests {
             // SAFETY: the memory is aligned as an arena's spans start, 1024 bytes long, used by
             // nothing else, and outlives the arena and the supervisor, dropped at this block's end.
             let mut arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 1024) };
-            let ports =
-                ListenRows::<Empty, Lent>::lent(&mut arena, 2).expect("the memory holds them");
+            let mut lend = Placer::over(&mut arena);
+            let ports = ListenRows::<Empty, Lent>::placed(&mut lend, 2);
+            assert_eq!(lend.whole(), Ok(()), "the memory holds them");
             assert_eq!(
                 arena.high_water(),
                 bytes,
@@ -13752,8 +13819,10 @@ mod tests {
         // SAFETY: as above, the supervisor of the first lend dropped; the arena is one byte short
         // of the rows.
         let mut short = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), bytes - 1) };
+        let mut lend = Placer::over(&mut short);
+        let _ = ListenRows::<Empty, Lent>::placed(&mut lend, 2);
         assert!(
-            ListenRows::<Empty, Lent>::lent(&mut short, 2).is_err(),
+            lend.whole().is_err(),
             "an arena short of the rows refuses them"
         );
     }
@@ -14507,6 +14576,51 @@ mod tests {
         assert!(
             FacePlaces::vacant(&mut table, 1).is_some(),
             "CONTROL: a taken face's free place is lent"
+        );
+    }
+
+    /// The walks of the faces hand out each place that holds a face, in place order, and pass over
+    /// a place the session holds with no face in it: to read, to change and beside a split face.
+    ///
+    /// # Control
+    ///
+    /// Place 2 is held and holds no face; a walk that handed out a place by its kind alone
+    /// (`Placed::next`, `PlacedMut::next`, `BesideFaces::next`) reds each list.
+    #[test]
+    fn the_walks_of_the_faces_pass_over_a_place_with_no_face() {
+        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 4);
+        for (at, id) in [(1, 11), (3, 13)] {
+            let put = FacePlaces::vacant(&mut table, at).map(|place| place.put(face_numbered(id)));
+            assert!(put.is_some(), "place {at} is free");
+        }
+        assert_eq!(
+            FacePlaces::kind(&table, 2),
+            Some(face_table::FaceKind::Taken),
+            "CONTROL: place 2 is held"
+        );
+        let read: Vec<(usize, FaceId)> = FacePlaces::placed(&table)
+            .map(|(at, place)| (at, place.face.id))
+            .collect();
+        assert_eq!(read, [(0, 10), (1, 11), (3, 13)], "to read");
+        let changed: Vec<usize> = FacePlaces::placed_mut(&mut table)
+            .map(|(at, place)| {
+                place.face.id += 100;
+                at
+            })
+            .collect();
+        assert_eq!(changed, [0, 1, 3], "to change");
+        assert_eq!(
+            FacePlaces::faces(&table)
+                .map(|face| face.id)
+                .collect::<Vec<_>>(),
+            [110, 111, 113],
+            "each changed once"
+        );
+        let (_, beside) = FacePlaces::split_face(&mut table, 3).expect("place 3 holds a face");
+        assert_eq!(
+            beside.map(|other| other.id).collect::<Vec<_>>(),
+            [110, 111],
+            "beside a split face"
         );
     }
 

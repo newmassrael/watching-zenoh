@@ -2063,6 +2063,14 @@ impl TransportRows {
         self.group_rx.0
     }
 
+    /// The rows of the ports the plan counts, one for each endpoint the session listens on
+    /// (`ArenaPlan::lay_port_rows`): what the open's lend takes them by, before any endpoint's
+    /// text is written in its row.
+    #[cfg(feature = "listen")]
+    pub(crate) const fn port_rows(&self) -> usize {
+        self.endpoint_rows.1
+    }
+
     /// The groups' buffers where the tables take their memory on use: each group's own, as long
     /// as the buffer the arena would lend it (`Self::group_rx_from`), a burst of the plan's group
     /// batch;

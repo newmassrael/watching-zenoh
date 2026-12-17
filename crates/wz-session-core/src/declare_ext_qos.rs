@@ -3,7 +3,7 @@
 
 //! Declare-envelope `ext_qos` — the QoS class zenoh stamps on the Declare
 //! network message, and the SSOT for the one extension every
-//! `declare_build` envelope of a `stamped` session carries.
+//! Declare envelope a `stamped` session writes carries.
 //!
 //! zenoh types the field as `pub type QoS = zextz64!(0x1, false)`
 //! (`commons/zenoh-protocol/src/network/declare.rs:67`) — extension id `0x1`,
@@ -158,14 +158,13 @@ impl DeclareForm {
 
 /// The Declare ENVELOPE header a writer of `form` emits: `N_MID_DECLARE`, with the `Z`
 /// chain bit exactly when `form` stamps the `ext_qos` of [`QOS_DECLARE`]. The bit and the
-/// chain are two halves of one fact, so they are named together here and the owned builders
-/// (`declare_build`) and the borrowed writers (`lent_control`) both read this one function: a
-/// writer that set one without the other would emit a header promising extensions that are not
-/// there, which the peer reads as a truncated message rather than as a missing field. Here and
-/// not in `declare_build` because that module builds owned records and so needs the heap,
-/// while the writers do not.
+/// chain are two halves of one fact, so they are named together here, and the one writer of a
+/// declaration (`lent_control`) and the leaving engine's owned builders both read this one
+/// function: a writer that set one without the other would emit a header promising extensions
+/// that are not there, which the peer reads as a truncated message rather than as a missing
+/// field.
 #[cfg(feature = "codec-declare")]
-pub(crate) const fn declare_envelope_header(form: DeclareQosExt) -> u8 {
+pub const fn declare_envelope_header(form: DeclareQosExt) -> u8 {
     match written_form(form) {
         DeclareQosExt::Stamped => {
             wz_codecs::wire_const::N_MID_DECLARE | crate::ext_nodeid::MESSAGE_FLAG_Z
@@ -196,8 +195,8 @@ pub fn qos_ext<S: ExtEntryStorage>(qos: QosLevel) -> ExtEntryOwned<S> {
     }
 }
 
-/// The Declare envelope's extension chain as every
-/// `declare_build` builder of `form` emits it: under `stamped` exactly one entry,
+/// The Declare envelope's extension chain as an owned builder of `form` (the leaving engine's)
+/// emits it: under `stamped` exactly one entry,
 /// the `ext_qos` carrying [`QOS_DECLARE`], and under `implied` none. The single place
 /// the "what does a freshly built Declare carry" question is answered, so a new builder
 /// cannot forget it by copying a stale literal.
@@ -631,7 +630,6 @@ mod overwrite_tests {
 #[cfg(all(test, feature = "alloc", feature = "codec-declare"))]
 mod tests {
     use super::*;
-    use crate::declare_build::{build_declare_kexpr, build_declare_subscriber};
     use crate::declare_routing_context::set_declare_source;
     use crate::ext_nodeid::{EXT_FLAG_M, EXT_FLAG_Z, MESSAGE_FLAG_Z};
 
@@ -662,9 +660,35 @@ mod tests {
         assert_eq!(QOS_EXT_HEADER & EXT_FLAG_Z, 0, "terminal entry");
     }
 
+    /// The declaration of the keyexpr `suffix` as `id`, as the session's one writer writes it in
+    /// `form`.
+    #[cfg(any(
+        feature = "declare-keyexpr",
+        feature = "declare-relay",
+        feature = "session-multicast"
+    ))]
+    fn written_keyexpr(
+        form: DeclareQosExt,
+        id: crate::wire_id::ExprId,
+        suffix: &str,
+    ) -> DeclareOwned {
+        crate::lent_control::LentDeclaration::Keyexpr {
+            mapping_id: core::num::NonZero::new(id).expect("a keyexpr id"),
+            suffix,
+        }
+        .written_as(form)
+        .read_back()
+        .expect("written")
+    }
+
+    #[cfg(any(
+        feature = "declare-keyexpr",
+        feature = "declare-relay",
+        feature = "session-multicast"
+    ))]
     #[test]
-    fn a_built_declare_carries_the_declare_qos() {
-        let d = build_declare_kexpr(DeclareQosExt::Stamped, 3, "demo/example").expect("build");
+    fn a_written_declare_carries_the_declare_qos() {
+        let d = written_keyexpr(DeclareQosExt::Stamped, 3, "demo/example");
         assert_eq!(read_declare_qos(&d, DeclareQosExt::Stamped), QOS_DECLARE);
         assert_eq!(
             d.header & MESSAGE_FLAG_Z,
@@ -673,16 +697,21 @@ mod tests {
         );
     }
 
-    /// A session of the `implied` form builds a Declare with no `ext_qos` and no `Z` bit, as
+    /// A session of the `implied` form writes a Declare with no `ext_qos` and no `Z` bit, as
     /// zenoh-pico writes one, and reads a Declare that carries none at the declare QoS, where a
     /// `stamped` session reads it at the default as zenoh does; a stamped Declare reads the same
     /// in both forms, and what the wire carries (`carried_declare_qos`) is the default. A build
     /// whose domain holds only `stamped` stamps whatever form it is asked. Turned red by a reader
-    /// that ignores the form (`read_declare_qos_in`) or a builder that stamps under `implied`.
+    /// that ignores the form (`read_declare_qos_in`) or a writer that stamps under `implied`.
+    #[cfg(any(
+        feature = "declare-keyexpr",
+        feature = "declare-relay",
+        feature = "session-multicast"
+    ))]
     #[test]
     fn an_unstamped_declare_is_read_by_the_sessions_form() {
-        let stamped = build_declare_kexpr(DeclareQosExt::Stamped, 3, "demo/k").expect("build");
-        let implied = build_declare_kexpr(DeclareQosExt::Implied, 3, "demo/k").expect("build");
+        let stamped = written_keyexpr(DeclareQosExt::Stamped, 3, "demo/k");
+        let implied = written_keyexpr(DeclareQosExt::Implied, 3, "demo/k");
         assert_eq!(
             read_declare_qos(&stamped, DeclareQosExt::Implied),
             QOS_DECLARE
@@ -739,7 +768,7 @@ mod tests {
 
     #[test]
     fn setting_the_default_removes_the_ext_and_clears_the_header_bit() {
-        let mut d = build_declare_kexpr(DeclareQosExt::Stamped, 3, "demo/example").expect("build");
+        let mut d = fx::stamped(fx::declare(fx::decl_kexpr(3, "demo/example")));
         set_declare_qos(&mut d, QosLevel::DEFAULT).unwrap();
         assert!(d.extensions.is_none(), "omit-on-DEFAULT drops the sole ext");
         assert_eq!(d.header & MESSAGE_FLAG_Z, 0);
@@ -751,12 +780,11 @@ mod tests {
         );
     }
 
-    /// The production chain order: qos is stamped by the builder, nodeid is
+    /// The production chain order: qos is stamped by the writer, nodeid is
     /// appended by the forward seam, and zenoh writes them in that order.
     #[test]
     fn qos_precedes_nodeid_in_the_production_chain() {
-        let mut d = build_declare_subscriber(DeclareQosExt::Stamped, 0, 0, Some("demo/sub"))
-            .expect("build");
+        let mut d = fx::stamped(fx::declare(fx::decl_subscriber(0, 0, Some("demo/sub"))));
         set_declare_source(&mut d, 7).unwrap();
         let exts = d.extensions.as_option().expect("chain present");
         assert_eq!(exts.len(), 2);
@@ -770,11 +798,16 @@ mod tests {
     /// Derived from `zenoh-codec/src/network/declare.rs` (header, then exts,
     /// then body) and `zenoh-pico`'s `_z_msg_ext_encode_zint` (header byte then
     /// a VLE value) — the same derivation the ext_nodeid golden uses.
+    #[cfg(any(
+        feature = "declare-keyexpr",
+        feature = "declare-relay",
+        feature = "session-multicast"
+    ))]
     #[test]
     fn declare_kexpr_with_qos_matches_the_zenoh_golden_bytes() {
         use wz_codecs_test_support::TestWire;
 
-        let d = build_declare_kexpr(DeclareQosExt::Stamped, 3, "demo/example").expect("build");
+        let d = written_keyexpr(DeclareQosExt::Stamped, 3, "demo/example");
         let mut expected = alloc::vec![
             0x9E, // Declare header: N_MID_DECLARE 0x1E | Z 0x80 (ext chain)
             0x21, // ext_qos header: id 0x01 | ENC_Z64 0x20 (terminal, no M)
@@ -797,8 +830,7 @@ mod tests {
         use wz_codecs::lent::Declare;
         use wz_codecs_test_support::TestWire;
 
-        let d = build_declare_subscriber(DeclareQosExt::Stamped, 9, 0, Some("demo/sub"))
-            .expect("build");
+        let d = fx::stamped(fx::declare(fx::decl_subscriber(9, 0, Some("demo/sub"))));
         let bytes = d.wire();
         let mut cursor = SceCursor::new(&bytes);
         let decoded = Declare::decode(&mut cursor)

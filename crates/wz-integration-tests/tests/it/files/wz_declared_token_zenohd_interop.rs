@@ -253,7 +253,7 @@ fn tokens_arrive(run: &Run) -> (Duration, bool) {
     }
 }
 
-// wz-proves: none -- the declared node of the fixed-memory profile has no catalog atom: its token is the slot profile's own declaration (wz_session_core::lent_control::declare_token), and the catalog's liveliness atoms name the heap runtime's
+// wz-proves: none -- the declared node of the fixed-memory profile has no catalog atom: its token is the slot profile's own declaration (wz_session_core::lent_control::LentDeclaration::Token), and the catalog's liveliness atoms name the heap runtime's
 #[test]
 #[ignore = "binary-dep e2e (the packaged slot-beacon, which Layer Z makes, + zenohd and the stock liveliness examples); runs via --ignored"]
 fn zenohd_sees_the_four_tokens_appear_and_drop_with_the_nodes_session() {

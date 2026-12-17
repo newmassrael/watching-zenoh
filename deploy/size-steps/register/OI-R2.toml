@@ -1,0 +1,10 @@
+title = "the regions of a build of several shapes read as constant offsets, no bump and no refusal"
+design = "docs/size/steps/open-close-one-image.md"
+section = "8"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+estimate = [400, 900]
+deletes = ["Placer::cells_record", "Placer::short", "TransportRows::lent_from"]
+after = ["OI-1"]

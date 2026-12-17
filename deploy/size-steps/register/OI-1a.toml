@@ -1,0 +1,10 @@
+title = "the open's refusals that read nothing of its image asked before the take, the zid first"
+design = "docs/size/steps/open-close-one-image.md"
+section = "6.1"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# On main as change I7f5f4d83ed7f8907ced8e5c3fad48e4f9ac33211; filed with its measure.
+# The api case's estimate.
+estimate = [0, 150]

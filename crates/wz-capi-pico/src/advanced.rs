@@ -64,6 +64,7 @@ use wz_session_core::bounded::ZeroOption;
 #[cfg(feature = "entity-link-table")]
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
+use wz_session_core::policy::HeldPayloadPieces;
 use wz_session_core::WhatAmI;
 
 use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
@@ -1300,17 +1301,31 @@ unsafe fn hand_adv_sample(context: *mut c_void, sample: Delivery<'_>) {
         &*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(context.cast::<AdvSubState>())
     };
     let walked = sample.walked();
-    // A sample a part of which lies across several of the subscriber's chunks is handed from a
-    // copy of it laid whole in one block of the payload pools, held for the call: a C sample is
-    // read in one slice a part. Not handed when the pools have no room for the copy.
-    match walked.flat() {
-        Some(view) => crate::pubsub::hand_sample(&kept.sample.closure, &view),
-        None => {
-            let _ = crate::bytes::lend_area(walked.whole_len(), |room| {
-                crate::pubsub::hand_sample(&kept.sample.closure, &walked.copy_whole(room));
-            });
-        }
+    if let Some(view) = walked.lent() {
+        crate::pubsub::hand_sample(&kept.sample.closure, view);
+        return;
     }
+    // A held or recovered sample is read where its parts lie, each lent in one slice where it lies
+    // in one, a payload across several of the subscriber's chunks lent as the chain of its pieces
+    // or laid whole as `held-payload-pieces` says, every other such part laid whole, as a C sample's
+    // key, attachment and schema are each read in one slice. Not handed when the payload pools
+    // have no room for what is laid.
+    let [keyexpr, payload, attachment, schema] = walked.parts();
+    let whole = crate::session::opening_policy().held_payload_pieces() == HeldPayloadPieces::Whole;
+    let _ = crate::bytes::lend_runs(
+        &payload,
+        [&keyexpr, &attachment, &schema],
+        whole,
+        &mut |payload, [keyexpr, attachment, schema]| {
+            let view = walked.view_over(
+                keyexpr,
+                payload.flat().unwrap_or_default(),
+                attachment,
+                schema,
+            );
+            crate::pubsub::hand_sample_over(&kept.sample.closure, &view, payload);
+        },
+    );
 }
 
 /// The host let go of the sample callback, after its last call: the C closure is taken out of the

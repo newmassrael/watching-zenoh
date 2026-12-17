@@ -461,6 +461,18 @@ config WZ_LIMIT_HELD_LARGE_PAYLOAD_BLOCKS
 	  block, or one no free block of a pool that holds it takes, is refused with
 	  _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 
+config WZ_LIMIT_PAYLOAD_CHAIN_PIECES
+	int "PAYLOAD_CHAIN_PIECES"
+	range 1 4096
+	default 16
+	help
+	  The pieces a payload of a program of the pico C ABI is made of at most, as
+	  zenoh-pico's payload is a vector of slices: a writer's append moves the pieces
+	  of the payload it is given in, and a write after an append opens a piece of its
+	  own. The table of a payload of more than one piece takes a block of the payload
+	  pools. An append or a write that would make one more is refused with
+	  _Z_ERR_SYSTEM_OUT_OF_MEMORY, the payload left as it was.
+
 config WZ_LIMIT_HELD_ENCODINGS
 	int "HELD_ENCODINGS"
 	default 16
@@ -475,19 +487,6 @@ config WZ_LIMIT_HELD_ENCODINGS
 	  publisher's for as long as the publisher stands. An encoding of no schema is
 	  its well-known constant and takes none, and the schema of a sample, reply or
 	  query a program keeps lies in the payloads' area. One more is refused with
-	  _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
-
-config WZ_LIMIT_HELD_WRITERS
-	int "HELD_WRITERS"
-	default 16
-	help
-	  The bytes writers and serializers (z_owned_bytes_writer_t,
-	  ze_owned_serializer_t) a program of the pico C ABI holds at once: the most
-	  slots of the pool of writers the library reserves at its first open, the
-	  count that open's config states (ZEXT_CONFIG_LIMITS_KEY) and this value
-	  where it states none. A writer takes one from z_bytes_writer_empty or
-	  ze_serializer_empty until it is finished into a payload or dropped; the
-	  bytes it writes lie in the payload blocks. One more is refused with
 	  _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 
 config WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES

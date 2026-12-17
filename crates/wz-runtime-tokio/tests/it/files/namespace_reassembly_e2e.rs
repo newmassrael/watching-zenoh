@@ -29,7 +29,8 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::{PublishOptions, TokioSession};
 use wz_runtime_tokio::session_glue::drive_session_until_terminal;
 use wz_runtime_tokio::session_open::{
-    accept_and_open_session, connect_and_open_session, DialConfig, DialedLink, DEFAULT_OPEN_TICK_MS,
+    accept_and_open_session_with_namespace, connect_and_open_session_with_namespace, DialConfig,
+    DialedLink, DEFAULT_OPEN_TICK_MS,
 };
 use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
@@ -67,9 +68,11 @@ async fn oversize_namespaced_put_fragments_and_reassembled_path_strips() {
         let mut params = fixture_session_init_params();
         params.zid = [0x02; 4].into();
         params.batch_size = BATCH_SIZE;
-        accept_and_open_session(
+        // Both participants share ONE namespace.
+        accept_and_open_session_with_namespace(
             DialedLink::Tcp(stream),
             params,
+            ns("myns"),
             TokioTime::new(),
             Some(ITER_CAP),
             DEFAULT_OPEN_TICK_MS,
@@ -82,9 +85,10 @@ async fn oversize_namespaced_put_fragments_and_reassembled_path_strips() {
         let mut params = fixture_session_init_params();
         params.zid = [0x01; 4].into();
         params.batch_size = BATCH_SIZE;
-        connect_and_open_session(
+        connect_and_open_session_with_namespace(
             locator,
             params,
+            ns("myns"),
             &DialConfig::default(),
             TokioTime::new(),
             Some(ITER_CAP),
@@ -94,10 +98,6 @@ async fn oversize_namespaced_put_fragments_and_reassembled_path_strips() {
         .expect("initiator reaches Established")
     };
     let (mut opened_acc, mut opened_init) = tokio::join!(acc_open, init_open);
-
-    // Both participants share ONE namespace.
-    opened_acc.actions.set_namespace(ns("myns"));
-    opened_init.actions.set_namespace(ns("myns"));
 
     // Fragmentation precondition, asserted by construction: with MTU == 64 a
     // 200-byte Put is FORCED through the fragment branch (without this the test
