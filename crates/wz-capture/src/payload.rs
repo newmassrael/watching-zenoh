@@ -2640,6 +2640,8 @@ pub mod formats {
     use alloc::string::String;
     use alloc::vec::Vec;
 
+    use crate::rule_list::RuleList;
+
     /// One field a format decoder recovered, with the bytes it came from.
     ///
     /// The span is relative to the PAYLOAD, not to the message: a decoder is
@@ -3294,34 +3296,22 @@ pub mod formats {
         Unresolved,
     }
 
-    /// The position of the first of `patterns` that covers `keyexpr`: the
-    /// first-match-wins rule, for the format rules of a [`FormatMap`] and for
-    /// an owned copy of them ([`crate::e2e_plane`]) alike.
-    pub(crate) fn first_covering<'p>(
-        patterns: impl IntoIterator<Item = &'p str>,
-        keyexpr: &str,
-    ) -> Option<usize> {
-        patterns
-            .into_iter()
-            .position(|pattern| wz_session_core::keyexpr_match::keyexpr_matches(pattern, keyexpr))
-    }
-
-    /// The position of the first of the segment rules' `patterns` that covers
+    /// The position of the first of the segment rules `rules` that covers
     /// `key` (see [`SegmentKey`]), for [`FormatMap::segment_for`] and its owned
     /// copy alike.
-    pub(crate) fn first_segment_covering<'p>(
-        patterns: impl IntoIterator<Item = &'p str>,
+    pub(crate) fn first_segment_covering<T>(
+        rules: &RuleList<T>,
         key: SegmentKey<'_>,
     ) -> Option<usize> {
-        patterns.into_iter().position(|pattern| match key {
-            SegmentKey::Resolved(keyexpr) => first_covering([pattern], keyexpr).is_some(),
-            SegmentKey::Unresolved => pattern == "**",
-        })
+        match key {
+            SegmentKey::Resolved(keyexpr) => rules.first_covering(keyexpr, |_| true),
+            SegmentKey::Unresolved => rules.first_spelled("**"),
+        }
     }
 
     #[derive(Default)]
     pub struct FormatMap<'a> {
-        rules: Vec<(String, RuleTarget<'a>)>,
+        rules: RuleList<RuleTarget<'a>>,
         /// R311y720 (PF4) — declared field names: (keyexpr pattern, field
         /// path, name). See [`FormatMap::name_field`] for why they are
         /// declared rather than derived.
@@ -3364,7 +3354,7 @@ pub mod formats {
         /// reads the message once the pieces are joined. Were it a format rule,
         /// first-match-wins would make a key either split or framed, and a
         /// split message is both.
-        segment_rules: Vec<(String, usize)>,
+        segment_rules: RuleList<usize>,
         /// The fixed key ids: (id, key expression), in the order declared, at
         /// most one per id. See [`DeclarationKind::KeyBinding`].
         key_bindings: Vec<(u64, String)>,
@@ -3376,7 +3366,7 @@ pub mod formats {
         /// declared. A list of their own for the reason `segment_rules` is: a
         /// message of a channel says where pieces of another message stand, and
         /// the key's own rule may still read it.
-        transfer_rules: Vec<(String, TransferBinding)>,
+        transfer_rules: RuleList<TransferBinding>,
     }
 
     /// R311y726 — a handle to ONE declaration installed in a [`FormatMap`].
@@ -3639,7 +3629,7 @@ pub mod formats {
         /// An empty map, which decodes nothing.
         pub fn new() -> Self {
             Self {
-                rules: Vec::new(),
+                rules: RuleList::default(),
                 names: crate::payload_names::FieldNames::default(),
                 described: Vec::new(),
                 e2e_profiles: Vec::new(),
@@ -3650,11 +3640,11 @@ pub mod formats {
                 ros_set: None,
                 cdr_rules: Vec::new(),
                 segment_profiles: Vec::new(),
-                segment_rules: Vec::new(),
+                segment_rules: RuleList::default(),
                 key_bindings: Vec::new(),
                 transfer_protocols: Vec::new(),
                 key_tables: Vec::new(),
-                transfer_rules: Vec::new(),
+                transfer_rules: RuleList::default(),
             }
         }
 
@@ -3863,8 +3853,7 @@ pub mod formats {
 
         /// The transfer rule that covers `keyexpr`: the first declared.
         pub fn transfer_for(&self, keyexpr: &str) -> Option<TransferRuleMatch<'_>> {
-            let patterns = self.transfer_rules.iter().map(|(p, _)| p.as_str());
-            let at = first_covering(patterns, keyexpr)?;
+            let at = self.transfer_rules.first_covering(keyexpr, |_| true)?;
             let (pattern, binding) = &self.transfer_rules[at];
             Some(TransferRuleMatch {
                 id: DeclarationId(self.first_transfer_rule_id() + at),
@@ -3997,12 +3986,7 @@ pub mod formats {
         /// `segment_rules`); an unresolved key is covered only by `**`
         /// ([`SegmentKey::Unresolved`]).
         pub fn segment_for(&self, key: SegmentKey<'_>) -> Option<SegmentRuleMatch<'_>> {
-            let at = first_segment_covering(
-                self.segment_rules
-                    .iter()
-                    .map(|(pattern, _)| pattern.as_str()),
-                key,
-            )?;
+            let at = first_segment_covering(&self.segment_rules, key)?;
             let (pattern, profile_at) = &self.segment_rules[at];
             Some(SegmentRuleMatch {
                 id: DeclarationId(self.first_segment_rule_id() + at),
@@ -4467,7 +4451,7 @@ pub mod formats {
             let binding = self
                 .transfer_binding(pattern, token)
                 .map_err(|why| FormatMapError::BadTransferChannel(token.to_owned(), why))?;
-            self.transfer_rules.push((pattern.to_owned(), binding));
+            self.transfer_rules.push(pattern.to_owned(), binding);
             Ok(())
         }
 
@@ -4531,7 +4515,7 @@ pub mod formats {
             profile_at: usize,
         ) -> Result<(), FormatMapError> {
             require_keyexpr(pattern)?;
-            self.segment_rules.push((pattern.to_owned(), profile_at));
+            self.segment_rules.push(pattern.to_owned(), profile_at);
             Ok(())
         }
 
@@ -4675,7 +4659,7 @@ pub mod formats {
             // expression, so a wz that cannot declare a format for
             // `demo/temp:c` is a replacement with a hole. Quoting closes it,
             // and `declarations()` writes the pattern back quoted.
-            self.rules.push((pattern.to_owned(), target));
+            self.rules.push(pattern.to_owned(), target);
             Ok(())
         }
 
@@ -4731,9 +4715,8 @@ pub mod formats {
         /// `encoding` is set, and among the others when it is not, as its
         /// position among every rule.
         fn first_covering_of(&self, keyexpr: &str, encoding: bool) -> Option<usize> {
-            self.rules.iter().position(|(pattern, target)| {
+            self.rules.first_covering(keyexpr, |target| {
                 matches!(target, RuleTarget::Encoding) == encoding
-                    && first_covering([pattern.as_str()], keyexpr).is_some()
             })
         }
 
