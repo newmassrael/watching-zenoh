@@ -6221,6 +6221,24 @@
       "carry_forward_bullets": [
         "B2 router hand-over, B3 tokio builder, B4 tools and fixtures, B5 delete declare_build."
       ]
+    },
+    "Round 6099": {
+      "decision_summary": "Replacement read-life step 1 of 4 (L1): a link's reads, its close and a group's turn run on one path, rebuilt on main without merges.",
+      "changes_bullets": [
+        "34 commits cherry-picked with their Change-Ids: group turn split, one close path on main's Flow body, the walk's Took, peer_gone.",
+        "group_life row cfg under wz_place_waits; group_input takes five arguments.",
+        "The step_group test fix is carried by the same Change-Id as the commit in the queue."
+      ],
+      "verification_bullets": [
+        "check wz-capi-coop --all-targets in four forms rc0; clippy wz-runtime-coop and wz-session-core 0; named tests 3 passed; static gates and deterministic_test_layer 0; no merges.",
+        "Kind: structural replacement read-life, step 1 of 4."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Steps 2 to 4 of read-life (L2 to L4)."
+      ]
     }
   },
   "inventory_entries": {
