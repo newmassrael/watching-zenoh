@@ -347,10 +347,31 @@ of writers and its limit.
 
 ### 5.4 TB-4: slices and strings as one piece
 
-An owned slice and an owned string are a one-piece `ByteBuf` (a string's terminator its last
-byte), and `HeldRun` goes: `HeldRun::joined`, `HeldRun::text`, `HeldRun::store_shared`,
-`store_run`, `free_run`. To read before it starts: the owned slice's four words
-(`z_owned_slice_t`, 32 B) and the deleter zenoh-pico's `z_slice_from_buf` keeps.
+zenoh-pico's owned slice is its `_z_slice_t` in the value's own four words
+(`collections/slice.h`: `len`, `start`, and the deleter and its context
+`z_slice_from_buf` keeps), its loan the value's own address (`api/olv_macros.h`,
+`&obj->_val`), its take from a loan a move of the words that copies an aliased one first
+(`_z_slice_move`), and a string is one slice. wz kept a slice and a string behind a handle to a
+box (`HeldRun`: the block, the bytes written, a cached view), so every one made a box beside its
+block and its loan read through the handle.
+
+An owned slice and an owned string are now a one-piece `ByteBuf` in their own words: its start
+and size are the loaned view's two words, so the loan is the value's address, as zenoh-pico's;
+its block is the third word, the fourth null. What a slice keeps is one piece over a block of its
+own from its start (`ByteBuf::kept`: a lent payload, a part of a block and a chain are copied
+first), so its size word is the view's length with no flag bit. A string's block holds a
+terminator after the bytes, which the size does not count (`ByteBuf::text_of`); an empty
+string holds no block and starts at a terminator of the library's. A caller's deleter stays in
+an alias block (`Block::alias`), as a payload's, since a payload made of the slice takes its
+block over. A loaned view may be a sixteen-byte view of a hello or a string array, so a take from
+a loan still copies and empties the view; when the view is an owned value's own, the value keeps
+its block and lets it go with its drop, which reads the block word whatever the view says (the
+family's facts are `bytes release_run`: live while any word is set). `z_bytes_from_slice` and
+`z_bytes_from_string` move the words into the payload. **Deletes**: `HeldRun` with
+`HeldRun::of_buf`, `HeldRun::joined`, `HeldRun::text`, `HeldRun::store_shared`,
+`payload_over`, the boxing `store_run`, `free_run`. Tests: the loan at the value's address, a
+take that moves the words, a payload that takes the block with no other holder, an emptied view
+whose drop lets the block go, a string's terminator past its size.
 
 ### 5.5 ADV-B, the consumer
 

@@ -229,8 +229,7 @@ mod window {
 ///
 /// `locators_loan` is a PRE-BUILT loaned handle rather than something
 /// `zp_hello_locators` synthesises per call, because that function returns a
-/// POINTER and a stack temporary would dangle the moment it returned. This is
-/// the same cached-self-view shape `HeldRun` uses for `z_string_loan`.
+/// POINTER and a stack temporary would dangle the moment it returned.
 ///
 /// It owns nothing: its array is one another object keeps (the frame of a delivery, a kept hello's
 /// own text, or an [`OwnedHello`] that holds it first), so it is plain data with nothing to let go

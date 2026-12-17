@@ -1,0 +1,15 @@
+summary = '''
+An owned slice and an owned string lie in the four words of the program's own `z_owned_slice_t`
+or `z_owned_string_t`, their start and length the loaned view `z_slice_loan` and `z_string_loan`
+hand out, so a loan answers the value's own address, as zenoh-pico's does, where each was a handle
+to a state made apart on the heap. A slice or a string takes no memory beside the pool block that
+holds its bytes, and an empty one none, so with the heap exhausted the slice and string doors are
+no longer refused with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, and `z_slice_empty` and `z_string_empty`
+are refused by nothing. A take from a loan whose view is an owned
+value's own empties that view, and `z_internal_slice_check` and `z_internal_string_check` of
+that value now answer false, as zenoh-pico's do after the move; its bytes are let go with its
+drop, as before. No signature, type or layout changes.
+'''
+change = "meaning"
+reason = "a slice and a string lie in the program's own struct, so an empty one takes no memory and a loan is the value's own address"
+approved_by = "the owner's delegate, 2026-12-18"
