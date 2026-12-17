@@ -114,16 +114,26 @@ alone), `faces_full` 412, `push_face` 239, `remove_face` 315, `port_refused` 719
 
 ## 5. The structure
 
-**AC-1, one outcome from the socket to the walk.** A stream listener's accept answers
-`Taken<S>`: `Link(S)`, `Nothing` (nothing queued, or a connection that gave up before its
-options were set), `NoRoom` (no descriptor, no memory) or `Gone` (the listener broken for
-good), the `errno` sorted into it where the call is made. `LinkListener::accept` answers
-`Taken<OpenedLink>` and the port passes it on; `accept_at` turns it into `Accepted` once, and
-`accept_links` walks `accept_at` itself and matches `Accepted` once, its `Refused` arm the one
-that reaches `port_refused`. Deletes `TransportState::next_accepted`, `accept_failure` (its sort
-is the match that writes `Taken`), and the `?` re-wraps of `StreamPort::accept`,
-`DatagramPort::accept` and `LinkPort::accept`. Every stack's listener (posix, and each other
-runtime's `StreamListen`) writes `Taken` in the same commit. Estimate 250 to 400 B.
+**AC-1, the accepted socket written where its link is made from.** Decided: the form that
+writes the socket into a place its caller hands the accept, as zenoh-pico's call fills `sock_out`,
+not a new outcome type returned by value: of the 70 vector moves in `accept_links`' copy, 58 are
+the socket and its buffers moved from the socket's `Result` into the port's and on into the
+link's opening (posix accept 16, the port's `?` of the socket 16, of the buffers 16, the port 8,
+the `map` 2), and only a place written once erases them. A stream listener's accept is
+`accept(&self, into: &mut Option<Self::Stream>) -> Taken`, the socket written into `into` and
+its ends learnt there (`learn_ends` on the place, not on a value then moved), and `Taken` one
+word: `Link`, `Nothing` (none queued, or one that gave up before its options were set),
+`NoRoom` (no descriptor, no memory) or `Gone` (the listener broken for good), the `errno` sorted
+into it where the call is made. A port's accept is the same shape over `OpenedLink`, writing the
+opening and the buffers into the port's frame once; `accept_at` reads the word once into
+`Accepted` and `accept_links` walks `accept_at` itself. The order stays: the connection is taken
+off the port before the buffers are claimed, so one the tables have no room for is closed, not
+left queued to wake the port at every step. Deletes `TransportState::next_accepted`,
+`accept_failure` (its sort is the match that writes `Taken`), and the `?` re-wraps of
+`StreamPort::accept`, `DatagramPort::accept` and `LinkPort::accept`. Every `StreamListen` and
+`LinkListener` writes the new form in the same commit (the posix, Windows, Zephyr and lwIP
+listeners, the secure channel's, QUIC's, the program's transport, serial, WebSocket, the socket
+stream's, the listeners beside each other, and the tests' own). Estimate 250 to 400 B.
 
 **AC-2, a port asked by one bit.** The row keeps `askable`, written by each writer of what it
 reads (`hold_ports`, the wait's gathering that sets `ready` and `on`, the open's answer that
