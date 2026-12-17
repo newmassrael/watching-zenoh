@@ -138,20 +138,27 @@ a second implementation of the graph in Python would drift from it. Stages:
 
 ### 5.1 Stage 3 on `bx --land-preview`
 
-The seam bx builds (its debt 633): `bx --land-preview <rev> [--json]` runs the target branch's
-`[land] derive` on `<rev>` by the integrator's code path and answers the derived commit, or with
-`--json` each action's result; `cache = true` actions share their keys with the landing, and
-nothing lands, no queue ref is written and nothing is pushed.
+The seam bx builds (its debt 633): `bx --land-preview <item> --onto <target> [--json]` merges the
+item onto the target's tip by the integrator's merge (its `item_put` chart, deterministic), runs
+the target's `[land] derive` on that merge by the integrator's code path, and answers the derived
+commit, or with `--json` each action's result. The item may be a commit no ref names, in the
+calling clone; the derived commit is in the clone when the preview answers, held by a ref under
+`refs/bx/preview/` that bx clears by its own rule. `cache = true` actions share their keys with
+the landing; nothing lands, no queue ref is written and nothing is pushed.
 
 What the preflight does with it, in `run_check`:
 
-1. The candidate. The preflight already makes main's tip merged with the item (its item 1, with
-   the merge drivers of bx.toml). It writes that merge as a commit (parents: main's tip, the item)
-   and asks the preview of it, started beside the gates of the head, since it waits on a machine.
-   The merge onto the items ahead (item 2) is not previewed: the integrator derives once at the
+1. The candidate. The preflight calls `bx --land-preview <head> --onto main --json` once and
+   judges the commit it answers. It makes no merge commit of its own: the merge is made by one
+   code path, the integrator's. The preflight's own merges (its items 1 to 4) stay for what the
+   preview does not answer: the commits of main on a path in conflict, the items ahead of the
+   queue, and what of the merge is the item's own. They run first, in seconds; an item they
+   refuse is not previewed. The preview is started beside the gates of the head, since it waits on
+   a machine. The merge onto the items ahead is not previewed: the integrator derives once at the
    candidate's end, and an item ahead's own derive is that item's question.
 2. Which gates read the derived commit. The pre-push hook judges the integrator's range, main's
-   tip to the derived candidate. A gate of `TIP_GATES` given a revision (`{base}`, `{range}`,
+   tip to the derived candidate; main's tip is the first parent of the preview's merge, the one bx
+   merged onto, not the one the preflight fetched. A gate of `TIP_GATES` given a revision (`{base}`, `{range}`,
    `{head}`) is given that range: 0m, 1c, 1e, 1f, 1h, 1j, `abi`, `size` and `change`. A gate
    that reads the checkout (`clean`: 1g, 1k, `lanes`, `arms`, `tools`) keeps the head: the
    derived files are in no checkout, and none of the five reads one today. A gate given a
@@ -172,8 +179,3 @@ What the preflight does with it, in `run_check`:
    hook's; the integrator judges them. The gates of the checkout run as now.
 7. Time. The preview is waited for to its end, as gate 1j is: what it runs is keyed as the
    landing's, so its minutes are the landing's minutes spent earlier, not spent twice.
-
-Questions to bx, for the seam: whether `<rev>` may be a commit no ref names; whether the derived
-commit's objects are in the clone when the preview answers (the gates read it with git); and
-whether the preview may take the merge itself (`--onto <target>`), so the merge is made by one
-code path and the preflight's own stays only to name a conflict.
