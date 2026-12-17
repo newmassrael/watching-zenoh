@@ -136,6 +136,49 @@ impl Default for TcpKeepalive {
     }
 }
 
+/// `send-without-link`: What a client's write tells its program where its link failed it: a
+/// put, a delete, a publisher's put or a get whose link was gone or failed the write, and
+/// the flush or the stop of a batch window whose link failed what it held, where no other
+/// link or group took it. `refuse`, as zenoh-pico's client does, answers that the transport
+/// did not send it, and hands the session's own subscribers nothing of the put. `accept`,
+/// as zenoh does, answers it sent, and a get so answered reached nobody. A peer writes to
+/// each of its peers and answers by none of their writes under either value.
+/// Upstream: Answers a put or a get its transport did not send as sent: the session hands
+/// the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @
+/// `primitives.send_push_consume(`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendWithoutLink {
+    /// `refuse`.
+    Refuse,
+    /// `accept`.
+    Accept,
+}
+
+impl SendWithoutLink {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Refuse => "refuse",
+            Self::Accept => "accept",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["refuse", "accept"];
+    const ALL: [Self; 2] = [Self::Refuse, Self::Accept];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_SEND_WITHOUT_LINK");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Refuse)
+    }
+}
+
+impl Default for SendWithoutLink {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `reliable-gap-reconnect`: What a node does when a frame on the reliable channel of a
 /// unicast link, one it dialled to a peer or one a listener accepted, arrives with a
 /// sequence number that jumped forward, which means frames were lost on the way. `off`
@@ -2884,6 +2927,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tcp-keepalive", Original::Zenoh, "os-default"),
     ("tx-expiry-keeps-session", Original::ZenohC, "off"),
     ("tx-expiry-keeps-session", Original::Zenoh, "off"),
+    ("send-without-link", Original::ZenohC, "accept"),
+    ("send-without-link", Original::Zenoh, "accept"),
     ("multicast-link-requires-iface", Original::ZenohC, "off"),
     ("multicast-link-requires-iface", Original::Zenoh, "off"),
     ("join-sn-resolution", Original::ZenohC, "default"),
@@ -3020,6 +3065,10 @@ pub struct SessionPolicy {
     /// `tx-expiry-keeps-session`. Upstream: Closes the session as unresponsive when a
     /// blocking message found no room in its deadline, and tells the sender nothing.
     tx_expiry_keeps_session: TxExpiryKeepsSessionBound,
+    /// `send-without-link`. Upstream: Answers a put or a get its transport did not send as
+    /// sent: the session hands the message to its primitives, a call that answers nothing
+    /// (`zenoh/src/api/session.rs` @ `primitives.send_push_consume(`).
+    send_without_link: SendWithoutLinkBound,
     /// `declaration-sync-pacing`. Upstream: Replays every declaration it holds to a new
     /// peer in one call, as soon as the session is open again.
     declaration_sync_pacing: DeclarationSyncPacingBound,
@@ -3554,6 +3603,7 @@ impl SessionPolicy {
             tcp_keepalive: Bound::build_default(),
             tx_no_progress_deadline: Bound::build_default(),
             tx_expiry_keeps_session: Bound::build_default(),
+            send_without_link: Bound::build_default(),
             declaration_sync_pacing: Bound::build_default(),
             declaration_sync_final_in_burst: Bound::build_default(),
             datagram_fragment_pacing: Bound::build_default(),
@@ -3675,6 +3725,7 @@ impl SessionPolicy {
         Self {
             tcp_keepalive: Bound::inside(TcpKeepalive::of_original(original)),
             tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
+            send_without_link: Bound::inside(SendWithoutLink::of_original(original)),
             multicast_link_requires_iface: Bound::inside(MulticastLinkRequiresIface::of_original(
                 original,
             )),
@@ -3745,6 +3796,11 @@ impl SessionPolicy {
             self,
             Self::select_tx_expiry_keeps_session,
             TxExpiryKeepsSession::STATED,
+        )?;
+        pick.select(
+            self,
+            Self::select_send_without_link,
+            SendWithoutLink::STATED,
         )?;
         pick.select(
             self,
@@ -3945,6 +4001,20 @@ impl SessionPolicy {
         value: TxExpiryKeepsSession,
     ) -> Result<(), OutsideDomain<TxExpiryKeepsSession>> {
         self.tx_expiry_keeps_session = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `send-without-link` as this snapshot holds it.
+    pub const fn send_without_link(&self) -> SendWithoutLink {
+        self.send_without_link.get()
+    }
+
+    /// Selects `send-without-link`, when the build's domain holds `value`.
+    pub fn select_send_without_link(
+        &mut self,
+        value: SendWithoutLink,
+    ) -> Result<(), OutsideDomain<SendWithoutLink>> {
+        self.send_without_link = Bound::select(value)?;
         Ok(())
     }
 
@@ -5818,6 +5888,102 @@ impl PolicyField for TxExpiryKeepsSession {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.tx_expiry_keeps_session.get()
+    }
+}
+
+/// How `send-without-link` is held: in no byte when its domain is one value.
+type SendWithoutLinkBound = Bound<SendWithoutLink, { SendWithoutLink::HELD }>;
+
+impl PolicyValue for SendWithoutLink {
+    const POLICY: &'static str = "send-without-link";
+    const ALL: &'static [Self] = &[Self::Refuse, Self::Accept];
+    const IDS: &'static [&'static str] = &["refuse", "accept"];
+    const NAMES: &'static str = "send-without-link\0refuse\0accept";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_REFUSE"),
+            option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT"),
+        Self::Accept as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT"),
+        Self::Accept as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Refuse,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl SendWithoutLink {
+    /// Whether the build's environment states `send-without-link` (`WZ_POLICY_SEND_WITHOUT_LINK`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_SEND_WITHOUT_LINK").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::Accept,
+            Original::Zenoh => Self::Accept,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT"),
+            Original::Zenoh => option_env!("WZ_POLICY_SEND_WITHOUT_LINK_ALLOWS_ACCEPT"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    SendWithoutLink::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<SendWithoutLink>(SendWithoutLink::DEFAULT as usize),
+    "the default of send-without-link is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for SendWithoutLink {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::SendWithoutLink);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_send_without_link(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.send_without_link.get()
     }
 }
 
@@ -17347,6 +17513,7 @@ pub enum SnapshotField {
     TcpKeepalive,
     TxNoProgressDeadline,
     TxExpiryKeepsSession,
+    SendWithoutLink,
     DeclarationSyncPacing,
     DeclarationSyncFinalInBurst,
     DatagramFragmentPacing,
@@ -17514,6 +17681,7 @@ impl SnapshotField {
             Self::TcpKeepalive => TcpKeepalive::NAMES,
             Self::TxNoProgressDeadline => TxNoProgressDeadline::NAMES,
             Self::TxExpiryKeepsSession => TxExpiryKeepsSession::NAMES,
+            Self::SendWithoutLink => SendWithoutLink::NAMES,
             Self::DeclarationSyncPacing => DeclarationSyncPacing::NAMES,
             Self::DeclarationSyncFinalInBurst => DeclarationSyncFinalInBurst::NAMES,
             Self::DatagramFragmentPacing => DatagramFragmentPacing::NAMES,
@@ -17689,6 +17857,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(TcpKeepalive, tcp_keepalive),
     field_held!(TxNoProgressDeadline, tx_no_progress_deadline),
     field_held!(TxExpiryKeepsSession, tx_expiry_keeps_session),
+    field_held!(SendWithoutLink, send_without_link),
     field_held!(DeclarationSyncPacing, declaration_sync_pacing),
     field_held!(DeclarationSyncFinalInBurst, declaration_sync_final_in_burst),
     field_held!(DatagramFragmentPacing, datagram_fragment_pacing),
@@ -17850,7 +18019,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 57 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 58 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -17859,6 +18028,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<TcpKeepalive>(),
     PolicyEntry::of::<TxNoProgressDeadline>(),
     PolicyEntry::of::<TxExpiryKeepsSession>(),
+    PolicyEntry::of::<SendWithoutLink>(),
     PolicyEntry::of::<DeclarationSyncPacing>(),
     PolicyEntry::of::<DeclarationSyncFinalInBurst>(),
     PolicyEntry::of::<DatagramFragmentPacing>(),
@@ -18022,11 +18192,12 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// carries its capability: its id, then each of its values after a NUL, as its value type
 /// keeps them (`NAMES`). What a profile the build declares may state for a build that has the
 /// policy (`crate::profile_table::check_when_built`); read as the build compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 105] = [
+pub const STATABLE_POLICY_NAMES: [&str; 106] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     TxNoProgressDeadline::NAMES,
     TxExpiryKeepsSession::NAMES,
+    SendWithoutLink::NAMES,
     DeclarationSyncPacing::NAMES,
     DeclarationSyncFinalInBurst::NAMES,
     DatagramFragmentPacing::NAMES,
@@ -18141,6 +18312,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("tcp-keepalive", "on"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("send-without-link", "refuse"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
@@ -18298,7 +18470,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 53 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 54 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -18310,6 +18482,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("tcp-keepalive", "on"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("send-without-link", "refuse"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
@@ -18467,14 +18640,14 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 53 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 54 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 109] = [
+const OWN_ZENOH_PICO: [OwnValue; 110] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -18494,6 +18667,11 @@ const OWN_ZENOH_PICO: [OwnValue; 109] = [
         "tx-expiry-keeps-session",
         "on",
         <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "send-without-link",
+        "refuse",
+        <SendWithoutLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "declaration-sync-pacing",
@@ -19027,6 +19205,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
         Statement::new("tcp-keepalive", "on"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "on"),
+        Statement::new("send-without-link", "refuse"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
@@ -19133,7 +19312,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 109] = [
+const OWN_ZENOH_C: [OwnValue; 110] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -19153,6 +19332,11 @@ const OWN_ZENOH_C: [OwnValue; 109] = [
         "tx-expiry-keeps-session",
         "off",
         <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "send-without-link",
+        "accept",
+        <SendWithoutLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "declaration-sync-pacing",
@@ -19686,6 +19870,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
         Statement::new("tcp-keepalive", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("send-without-link", "accept"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),
@@ -19792,7 +19977,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 109] = [
+const OWN_ZENOH: [OwnValue; 110] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -19812,6 +19997,11 @@ const OWN_ZENOH: [OwnValue; 109] = [
         "tx-expiry-keeps-session",
         "off",
         <TxExpiryKeepsSession as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "send-without-link",
+        "accept",
+        <SendWithoutLink as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "declaration-sync-pacing",
@@ -20345,6 +20535,7 @@ const PROFILE_OF_ZENOH: Profile = Profile {
         Statement::new("tcp-keepalive", "os-default"),
         Statement::new("tx-no-progress-deadline", "off"),
         Statement::new("tx-expiry-keeps-session", "off"),
+        Statement::new("send-without-link", "accept"),
         Statement::new("declaration-sync-pacing", "off"),
         Statement::new("declaration-sync-final-in-burst", "off"),
         Statement::new("datagram-fragment-pacing", "off"),

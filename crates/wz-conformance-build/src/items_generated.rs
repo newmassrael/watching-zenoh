@@ -737,6 +737,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "on",
     ),
     (
+        "send-without-link",
+        "WZ_POLICY_SEND_WITHOUT_LINK",
+        &["refuse", "accept"],
+        "refuse",
+    ),
+    (
         "declaration-sync-pacing",
         "WZ_POLICY_DECLARATION_SYNC_PACING",
         &["off", "on"],
@@ -1465,6 +1471,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TCP_KEEPALIVE", "zenoh", "os-default"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-c", "off"),
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh", "off"),
+    ("WZ_POLICY_SEND_WITHOUT_LINK", "zenoh-c", "accept"),
+    ("WZ_POLICY_SEND_WITHOUT_LINK", "zenoh", "accept"),
     ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh-c", "off"),
     ("WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE", "zenoh", "off"),
     ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh-c", "default"),
