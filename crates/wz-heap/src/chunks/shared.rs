@@ -410,14 +410,14 @@ impl<H: HeadWord> FreeList<H> {
     }
 
     /// A free chunk of the `count` whose links lie from `links`, by its place, held until it is
-    /// given back; `None`, changing nothing, when none is free. The one body every take of the
-    /// form is.
+    /// given back; `None`, changing nothing, when none is free. Folded into its class's takes
+    /// ([`SharedChunks::take_place`]), each one body of the form.
     ///
     /// # Safety
     /// `links` is the first of the class's `count` links, each [`link_bytes`] of the count wide
     /// and aligned to it, laid with this list and reached through it alone; `count` is at most
     /// [`HeadWord::MOST`].
-    #[inline(never)]
+    #[inline]
     pub unsafe fn take(&self, links: NonNull<u8>, count: u32) -> Option<u32> {
         // A class of no chunk is read no further than its shape: its record may lie in memory
         // nothing writes.
@@ -452,12 +452,12 @@ impl<H: HeadWord> FreeList<H> {
     }
 
     /// Put chunk `at`, which its holder gives up, at the head of the free list; `false`, changing
-    /// nothing, for a place of no chunk or a chunk not held. The one body every give of the form
-    /// is.
+    /// nothing, for a place of no chunk or a chunk not held. Folded into its class's gives
+    /// ([`SharedChunks::give_place`]), each one body of the form.
     ///
     /// # Safety
     /// As [`Self::take`]; the holder of chunk `at` gives it up with this call, once.
-    #[inline(never)]
+    #[inline]
     pub unsafe fn give(&self, links: NonNull<u8>, count: u32, at: u32) -> bool {
         let bytes = link_bytes(count as usize);
         let mask = link_mask(bytes);
@@ -680,6 +680,7 @@ impl<H: HeadWord> SharedChunks<H> {
     }
 
     /// A free chunk, held until it is given back ([`Self::give`]); `None` when none is free.
+    #[inline(never)]
     pub fn take(&self) -> Option<ChunkId> {
         let record = self.laid();
         // SAFETY: the class's links, laid with its list (`Self::lay`).
@@ -687,7 +688,9 @@ impl<H: HeadWord> SharedChunks<H> {
     }
 
     /// A free chunk's first byte, held until it is given back ([`Self::give_place`]); `None` when
-    /// none is free.
+    /// none is free. Out of line, one body of the form: a claim of a byte cell is a call, not the
+    /// list's step and the chunk's place at every site.
+    #[inline(never)]
     pub fn take_place(&self) -> Option<NonNull<u8>> {
         let record = self.laid();
         // SAFETY: as `Self::take`.
@@ -697,6 +700,7 @@ impl<H: HeadWord> SharedChunks<H> {
 
     /// Give back `id`, a chunk this class handed out and its holder gives up with this call:
     /// `false`, changing nothing, for an index of no chunk or a chunk not held.
+    #[inline(never)]
     pub fn give(&self, id: ChunkId) -> bool {
         let record = self.laid();
         // SAFETY: as `Self::take`; the holder gives the chunk up (this call's contract).
@@ -704,7 +708,10 @@ impl<H: HeadWord> SharedChunks<H> {
     }
 
     /// Give back the chunk whose first byte is `place`; `false`, changing nothing, for a place
-    /// that is no chunk's start of this class or a chunk not held.
+    /// that is no chunk's start of this class or a chunk not held. Out of line, one body of the
+    /// form: every drop of a lent byte cell gives through it, and inlined its index's arithmetic
+    /// was written at each.
+    #[inline(never)]
     pub fn give_place(&self, place: NonNull<u8>) -> bool {
         self.id_of(place).is_some_and(|id| self.give(id))
     }
