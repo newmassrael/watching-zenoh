@@ -1,0 +1,9 @@
+title = "an arena's places lent by the kernel's evidence, one borrower by generation"
+design = "docs/design/own-kernel.md"
+section = "7.3"
+status = "not-started"
+families = ["payload", "rest"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "own-kernel-1217"
+estimate = [-40, 150]
+after = ["OK-1"]
