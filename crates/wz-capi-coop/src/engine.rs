@@ -530,23 +530,9 @@ type JobHold = Option<wz_capi_port::column::ColumnHold>;
 #[cfg(all(feature = "ticker", not(feature = "advanced")))]
 #[derive(Default)]
 struct JobHold;
-/// How the session's periodic jobs count the changes of their dues: where the session's due is
-/// read off the counts it follows (`Timing::due_inputs`), and nowhere else.
-#[cfg(all(
-    feature = "ticker",
-    feature = "threads",
-    any(feature = "listen", feature = "group")
-))]
-type JobMoves = wz_session_core::periodic_jobs::MoveCount;
-/// A session whose due is read at every wait counts nothing of its jobs.
-#[cfg(all(
-    feature = "ticker",
-    not(all(feature = "threads", any(feature = "listen", feature = "group")))
-))]
-type JobMoves = wz_session_core::periodic_jobs::NoMoves;
 /// The session's periodic jobs ([`wz_capi_port::Tickers::start_ticker`]), a relation of its state.
 #[cfg(feature = "ticker")]
-type Tickers = wz_session_core::periodic_jobs::PeriodicJobs<Tick, JobHold, JobMoves>;
+type Tickers = wz_session_core::periodic_jobs::PeriodicJobs<Tick, JobHold>;
 use wz_session_core::replay_pacing::ReplayPacing;
 
 #[cfg(any(
@@ -7861,9 +7847,9 @@ struct PlanInputs {
 
 /// What the session's own due (`Timing::quiet_due_us`) is read off, as one hold leaves it: for each
 /// part that changes, a count that moves at every change of it (the ledger's, the faces' table's,
-/// the faces' declaration tables', the periodic jobs', the lost tokens' retractions'), and where
-/// the part is read as cheaply as a count would be, the part itself (whether a port is to be
-/// asked, when the router's next tick is due). The rest of what the due is read off (the session's wake, a clock the program moves,
+/// the faces' declaration tables', the lost tokens' retractions'), and where the part is read as
+/// cheaply as a count would be, the part itself (whether a port is to be asked, when the periodic
+/// jobs and the router's next tick are due). The rest of what the due is read off (the session's wake, a clock the program moves,
 /// the epoch) is fixed at the open. Equal at two holds, the due read at the first is the due at the
 /// second (`Timing::left_due_us`).
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -7874,7 +7860,7 @@ struct DueInputs {
     written: u64,
     ports: bool,
     #[cfg(feature = "ticker")]
-    tickers: u32,
+    tickers: u64,
     #[cfg(feature = "liveliness")]
     retractions: u32,
     #[cfg(feature = "router")]
@@ -13438,7 +13424,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             written: self.matching.written(),
             ports: self.engine.transport.links.ports_to_ask(),
             #[cfg(feature = "ticker")]
-            tickers: self.engine.tickers.moves(),
+            tickers: self.engine.tickers.earliest_ms(),
             #[cfg(feature = "liveliness")]
             retractions: self.departed.retractions_moved(),
             #[cfg(feature = "router")]
@@ -13465,7 +13451,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let unmoved =
             ledger == self.engine.ledger.moves() && links == self.engine.transport.links.moves();
         #[cfg(feature = "ticker")]
-        let unmoved = unmoved && tickers == self.engine.tickers.moves();
+        let unmoved = unmoved && tickers == self.engine.tickers.earliest_ms();
         #[cfg(feature = "liveliness")]
         let unmoved = unmoved && retractions == self.departed.retractions_moved();
         #[cfg(feature = "router")]

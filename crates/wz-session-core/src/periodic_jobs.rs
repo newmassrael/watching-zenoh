@@ -14,8 +14,8 @@
 //! thread waits until the row is free ([`PeriodicJobs::holds`]).
 //!
 //! The job (`J`) and what its row holds beside it (`H`, let go of with the row) are the engine's
-//! types; an engine whose session's due is read off a count of the relation's changes counts them
-//! ([`MoveCount`]), and one that reads the due at every wait counts nothing ([`NoMoves`]).
+//! types. The table keeps its earliest due as each change leaves it, so a reading of the due is a
+//! load, and an engine that writes the session's due only where it moved compares that due itself.
 
 use crate::bounded::{BoundedVec, CapacityFull, Static};
 use crate::caps::MAX_TICKERS;
@@ -23,46 +23,26 @@ use crate::caps::MAX_TICKERS;
 /// The id of one periodic job, given by the engine that starts it.
 pub type JobId = u64;
 
-/// How the relation counts the changes of the jobs' dues: what an engine that reads the session's
-/// due off such a count reads ([`MoveCount`]), or nothing ([`NoMoves`]).
-pub trait DueMoves: Default {
-    /// The jobs' dues may change now.
-    fn moved(&mut self);
-}
+/// A due no job holds.
+const NEVER: u64 = u64::MAX;
 
-/// No count of the changes: the session's due is read at every wait.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct NoMoves;
-
-impl DueMoves for NoMoves {
-    #[inline(always)]
-    fn moved(&mut self) {}
-}
-
-/// The changes of the jobs' dues since the relation was made, a count that moves at every change
-/// and only then reads equal.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct MoveCount(u32);
-
-impl DueMoves for MoveCount {
-    #[inline]
-    fn moved(&mut self) {
-        self.0 = self.0.wrapping_add(1);
-    }
+/// Where one job's run stands.
+enum Run<J> {
+    /// Waiting for its due, the row holding the job.
+    Waiting(J),
+    /// Its runner holds the job.
+    Running,
+    /// Stopped while it ran, or ended by its run: its row stands until its runner has let it go.
+    Stopped,
 }
 
 /// One periodic job's row.
 struct Entry<J, H> {
     id: JobId,
     period_ms: u64,
-    /// When it is next due; [`u64::MAX`] while it runs, so it is never run alongside itself.
+    /// When it is next due; [`NEVER`] while it runs, so it is never run alongside itself.
     due_ms: u64,
-    /// The job; `None` while it runs, as its runner holds it then.
-    tick: Option<J>,
-    /// Whether a thread runs it now.
-    running: bool,
-    /// Stopped while it ran, or ended by its run: its row stands until its runner has let it go.
-    stopped: bool,
+    run: Run<J>,
     /// What the row holds beside the job, let go of with the row.
     hold: H,
 }
@@ -90,29 +70,22 @@ pub enum Stopped<J, H> {
 
 /// The session's periodic jobs, in a table of the build's rows (`MAX_TICKERS`) that lies in the
 /// session itself: no start takes memory.
-pub struct PeriodicJobs<J, H, M: DueMoves = NoMoves> {
+pub struct PeriodicJobs<J, H> {
     entries: BoundedVec<Entry<J, H>, MAX_TICKERS, Static>,
     /// The jobs the table holds at once, at most the build's.
     rows: usize,
-    /// The changes of the jobs' dues, as the engine counts them.
-    moves: M,
+    /// The earliest due of the waiting jobs, [`NEVER`] where none waits: written by every change
+    /// that moves it, in the walk the change makes.
+    earliest_ms: u64,
 }
 
-impl<J, H> PeriodicJobs<J, H, MoveCount> {
-    /// The count of the changes of the jobs' dues: what the session's due is read off.
-    #[inline]
-    pub fn moves(&self) -> u32 {
-        self.moves.0
-    }
-}
-
-impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
+impl<J, H> PeriodicJobs<J, H> {
     /// A table that holds `rows` jobs, at most the build's: no start takes memory.
     pub fn reserved(rows: usize) -> Self {
         Self {
             entries: BoundedVec::new_static(),
             rows: rows.min(MAX_TICKERS),
-            moves: M::default(),
+            earliest_ms: NEVER,
         }
     }
 
@@ -137,22 +110,25 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
                 _hold: hold,
             });
         }
-        self.moves.moved();
         let period_ms = period_ms.max(1);
+        let due_ms = now_ms.saturating_add(period_ms);
         self.entries
             .push(Entry {
                 id,
                 period_ms,
-                due_ms: now_ms.saturating_add(period_ms),
-                tick: Some(tick),
-                running: false,
-                stopped: false,
+                due_ms,
+                run: Run::Waiting(tick),
                 hold,
             })
-            .map_err(|CapacityFull(Entry { tick, hold, .. })| Refused {
-                _job: tick,
+            .map_err(|CapacityFull(Entry { run, hold, .. })| Refused {
+                _job: match run {
+                    Run::Waiting(tick) => Some(tick),
+                    Run::Running | Run::Stopped => None,
+                },
                 _hold: hold,
-            })
+            })?;
+        self.earliest_ms = self.earliest_ms.min(due_ms);
+        Ok(())
     }
 
     /// End job `id`. A job waiting for its run frees its row and is handed out for its taker to
@@ -160,7 +136,6 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     /// that runs now is marked stopped and keeps its row until its runner has let it go
     /// ([`Self::rearm`], [`Self::let_go`]).
     pub fn stop(&mut self, id: JobId) -> Stopped<J, H> {
-        self.moves.moved();
         // One walk: the row found is the one a waiting job is taken from.
         let Some((at, entry)) = self
             .entries
@@ -170,16 +145,22 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         else {
             return Stopped::Not;
         };
-        if entry.running {
-            entry.stopped = true;
+        if !matches!(entry.run, Run::Waiting(_)) {
+            entry.run = Run::Stopped;
             return Stopped::Running;
         }
         match self.entries.take(at) {
             Some(Entry {
-                tick: Some(tick),
+                run: Run::Waiting(tick),
                 hold,
+                due_ms,
                 ..
-            }) => Stopped::Taken(tick, hold),
+            }) => {
+                if due_ms == self.earliest_ms {
+                    self.settle_earliest();
+                }
+                Stopped::Taken(tick, hold)
+            }
             _ => Stopped::Not,
         }
     }
@@ -195,28 +176,46 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     /// has let it go ([`Self::let_go`]): a stop of it waits for that whether or not the session
     /// closed meanwhile, so no stop returns while its job still runs. No job starts after this.
     pub fn take_all(&mut self) -> Self {
-        self.moves.moved();
         let mut taken = Self::reserved(0);
-        while let Some(entry) = self.entries.take_next_where(&mut 0, |entry| !entry.running) {
+        while let Some(entry) = self
+            .entries
+            .take_next_where(&mut 0, |entry| matches!(entry.run, Run::Waiting(_)))
+        {
+            taken.earliest_ms = taken.earliest_ms.min(entry.due_ms);
             // The table it moves to is as large as this one.
             let _ = taken.entries.push(entry);
         }
         for running in self.entries.iter_mut() {
-            running.stopped = true;
+            running.run = Run::Stopped;
         }
         self.rows = 0;
+        self.earliest_ms = NEVER;
         taken
     }
 
     /// When the earliest job is next due, if any is waiting. A job that is running has no time.
-    // One body: each wait that weighs the jobs' due inlined the scan of the rows.
-    #[inline(never)]
+    #[inline]
     pub fn next_due_ms(&self) -> Option<u64> {
-        self.entries
+        (self.earliest_ms != NEVER).then_some(self.earliest_ms)
+    }
+
+    /// The earliest due as [`Self::next_due_ms`] reads it, `u64::MAX` where none waits: what an
+    /// engine compares to tell whether the jobs' due moved.
+    #[inline]
+    pub fn earliest_ms(&self) -> u64 {
+        self.earliest_ms
+    }
+
+    /// The earliest due read anew off the rows, after a change took the row that held it.
+    // One body: the take and the stop that take the earliest row walk the rows here.
+    #[inline(never)]
+    fn settle_earliest(&mut self) {
+        self.earliest_ms = self
+            .entries
             .iter()
             .map(|entry| entry.due_ms)
-            .filter(|due| *due != u64::MAX)
             .min()
+            .unwrap_or(NEVER);
     }
 
     /// The job that has been due the longest at `now_ms`, moved out for its run and its row marked
@@ -226,13 +225,15 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         let entry = self
             .entries
             .iter_mut()
-            .filter(|entry| entry.due_ms <= now_ms && entry.tick.is_some())
+            .filter(|entry| entry.due_ms <= now_ms && matches!(entry.run, Run::Waiting(_)))
             .min_by_key(|entry| entry.due_ms)?;
-        let tick = entry.tick.take()?;
-        entry.due_ms = u64::MAX;
-        entry.running = true;
+        let Run::Waiting(tick) = core::mem::replace(&mut entry.run, Run::Running) else {
+            return None;
+        };
+        entry.due_ms = NEVER;
         let id = entry.id;
-        self.moves.moved();
+        // The earliest waiting row is the one taken: no other is due before it.
+        self.settle_earliest();
         Some((id, tick))
     }
 
@@ -243,17 +244,16 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     /// row the close took is gone already, and its job is handed out all the same.
     #[must_use]
     pub fn rearm(&mut self, id: JobId, tick: J, goes_on: bool, now_ms: u64) -> Option<J> {
-        self.moves.moved();
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
             return Some(tick);
         };
-        if goes_on && !entry.stopped {
+        if goes_on && matches!(entry.run, Run::Running) {
             entry.due_ms = now_ms.saturating_add(entry.period_ms);
-            entry.tick = Some(tick);
-            entry.running = false;
+            entry.run = Run::Waiting(tick);
+            self.earliest_ms = self.earliest_ms.min(entry.due_ms);
             return None;
         }
-        entry.stopped = true;
+        entry.run = Run::Stopped;
         Some(tick)
     }
 
@@ -265,9 +265,10 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     where
         H: Default,
     {
-        self.moves.moved();
         self.entries
-            .take_next_where(&mut 0, |entry| entry.id == id && entry.stopped)
+            .take_next_where(&mut 0, |entry| {
+                entry.id == id && matches!(entry.run, Run::Stopped)
+            })
             .map(|entry| entry.hold)
             .unwrap_or_default()
     }
@@ -293,8 +294,8 @@ mod tests {
     #[derive(Default)]
     struct Hold;
 
-    /// The relation as an engine that reads the session's due off its count holds it.
-    type Tickers = PeriodicJobs<Job, Hold, MoveCount>;
+    /// The relation as the engine holds it.
+    type Tickers = PeriodicJobs<Job, Hold>;
 
     /// What a job's row holds beside it: nothing.
     fn unowned() -> Hold {
@@ -563,31 +564,48 @@ mod tests {
         );
     }
 
-    /// Every change of the jobs' dues moves the table's count, and a reading moves it not, so the
-    /// session's due read off the count is read anew after each change and only then: a start, a
-    /// job taken for its run, its rearm, a stop and the close's taking of every job each move it.
-    /// Turned red by a change that leaves the count as it stood (`DueMoves::moved` left out of it),
-    /// whose next due a hold would leave unread in the session's word.
+    /// The earliest due the table keeps is the earliest a walk of its rows reads after every change:
+    /// a start under it lowers it, the take of the earliest job and the stop of a waiting one read
+    /// the next, a rearm lowers it to the job put back, and the close leaves none. Turned red by a
+    /// change that leaves the kept due where it stood (a take or a stop that does not read the rows
+    /// again), whose wait would end at a due no job holds or run past one.
     #[test]
-    fn every_change_of_the_jobs_dues_moves_the_count() {
-        /// That `tickers`' count moved past `seen`, which it is then.
-        fn moved(tickers: &Tickers, seen: &mut u32, what: &str) {
-            assert_ne!(tickers.moves(), *seen, "{what} left the count");
-            *seen = tickers.moves();
+    fn the_earliest_due_follows_every_change() {
+        /// That `tickers`' kept due is the one its rows hold, and is `want`.
+        fn earliest(tickers: &Tickers, want: Option<u64>, what: &str) {
+            let walked = tickers
+                .entries
+                .iter()
+                .map(|entry| entry.due_ms)
+                .filter(|due| *due != NEVER)
+                .min();
+            assert_eq!(
+                tickers.next_due_ms(),
+                walked,
+                "{what}: the kept due is the rows'"
+            );
+            assert_eq!(tickers.next_due_ms(), want, "{what}");
         }
-        let mut tickers = Tickers::reserved(2);
-        let mut seen = tickers.moves();
+        let mut tickers = Tickers::reserved(3);
+        earliest(&tickers, None, "an empty table");
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
-        moved(&tickers, &mut seen, "a start");
-        assert_eq!(tickers.next_due_ms(), Some(10));
-        assert_eq!(tickers.moves(), seen, "a reading moved the count");
+        assert!(tickers.start(2, 20, job(), unowned(), 0).is_ok());
+        earliest(&tickers, Some(10), "two starts");
         let (id, tick) = tickers.take_next_due(10).expect("due at its period");
-        moved(&tickers, &mut seen, "a job taken for its run");
-        assert!(tickers.rearm(id, tick, true, 10).is_none());
-        moved(&tickers, &mut seen, "a rearm");
+        earliest(&tickers, Some(20), "the earliest job taken for its run");
+        assert!(tickers.rearm(id, tick, true, 15).is_none());
+        earliest(&tickers, Some(20), "a rearm past the next due");
+        assert!(matches!(tickers.stop(2), Stopped::Taken(..)));
+        earliest(&tickers, Some(25), "the stop of the earliest waiting job");
+        assert!(tickers.start(3, 5, job(), unowned(), 16).is_ok());
+        earliest(&tickers, Some(21), "a start under the earliest");
         assert!(matches!(tickers.stop(1), Stopped::Taken(..)));
-        moved(&tickers, &mut seen, "a stop");
+        earliest(&tickers, Some(21), "the stop of a job past the earliest");
+        let (id, tick) = tickers.take_next_due(21).expect("due");
+        earliest(&tickers, None, "the last waiting job taken");
+        assert!(tickers.rearm(id, tick, true, 22).is_none());
+        earliest(&tickers, Some(27), "a rearm into an empty due");
         drop(tickers.take_all());
-        moved(&tickers, &mut seen, "the taking of every job");
+        earliest(&tickers, None, "the close");
     }
 }
