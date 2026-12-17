@@ -1,0 +1,9 @@
+title = "the codec's record the one record of the receive: one hand"
+design = "docs/size/steps/codec-one-form.md"
+section = "3"
+status = "not-started"
+families = ["codec", "inbound"]
+cases = ["pico-api-coop-nostd"]
+owner = "ax-form-1216"
+estimate = [2000, 4000]
+after = ["codec-C8"]

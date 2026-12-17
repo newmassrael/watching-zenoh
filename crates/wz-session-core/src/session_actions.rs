@@ -9516,6 +9516,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             },
             #[cfg(feature = "codec-request")]
             NetworkMessage::Request(request) => match &mut request.body {
+                #[cfg(feature = "request-query")]
                 crate::wire::RequestOwnedVariant::CodecZenohQuery(query) => {
                     crate::request_build::relay_query_value_shm(
                         query,
@@ -12291,7 +12292,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// string. Only a session that holds `stats/filters` composes the key's text, to match it.
     #[cfg(all(
         feature = "transport-stats",
-        feature = "codec-request",
+        feature = "request-query",
         feature = "storage-profile"
     ))]
     fn outbound_get_class(
@@ -13326,6 +13327,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ) = match msg {
                 #[cfg(feature = "codec-request")]
                 NetworkMessage::Request(request) => match &request.body {
+                    #[cfg(feature = "request-query")]
                     crate::wire::RequestOwnedVariant::CodecZenohQuery(query) => (
                         crate::request_build::query_value_shm_descriptors(query),
                         crate::held_list::HeldList::entries(&request.extensions).unwrap_or(&[]),
@@ -17706,7 +17708,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `rid` and ends it with a `ResponseFinal`.
     ///
     /// The id `0` with no text names no key and is refused as `Codec(LengthOutOfRange)`, and a
-    /// build without the Request codec refuses every query as `FeatureDisabled`: the asker's get
+    /// build that writes no Query (`request-query` off) refuses every query as `FeatureDisabled`: the asker's get
     /// then ends at its own timeout.
     pub fn send_request_query(
         &self,
@@ -17714,7 +17716,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
-        #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+        #[cfg(all(feature = "request-query", feature = "storage-profile"))]
         {
             let key = crate::wire_key::WireKey::from_parts(keyexpr_mapping_id, keyexpr_suffix)
                 .ok_or(sce_forge_runtime::codec::CodecError::LengthOutOfRange)?;
@@ -17724,7 +17726,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 query: crate::query_parts::QueryParts::PLAIN,
             })
         }
-        #[cfg(not(all(feature = "codec-request", feature = "storage-profile")))]
+        #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
         {
             let _ = (rid, keyexpr_mapping_id, keyexpr_suffix);
             Err(SendWireError::FeatureDisabled)
@@ -17744,7 +17746,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Reliable, as every query is: a Query lost on the way would leave the asker waiting for
     /// answers and a final that never come. Routed at the band its QoS names, and an express one
     /// drains the open batch, as a `Response` is.
-    #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     pub fn send_get_parts(
         &self,
         parts: crate::query_parts::GetParts<'_>,
@@ -17807,7 +17809,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The owned `Request` of `parts`, sent where [`Self::send_get_parts`] does not write it
     /// from its parts.
-    #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     fn send_owned_get(&self, parts: crate::query_parts::GetParts<'_>) -> Result<(), SendWireError> {
         #[cfg(feature = "alloc")]
         {
@@ -17848,7 +17850,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_suffix: Option<&str>,
         meta: &QueryMetadata,
     ) -> Result<(), SendWireError> {
-        #[cfg(feature = "codec-request")]
+        #[cfg(feature = "request-query")]
         {
             let key = crate::wire_key::WireKey::from_parts(keyexpr_mapping_id, keyexpr_suffix)
                 .ok_or(sce_forge_runtime::codec::CodecError::LengthOutOfRange)?;
@@ -17858,7 +17860,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 query: crate::query_parts::QueryParts::of_metadata(meta),
             })
         }
-        #[cfg(not(feature = "codec-request"))]
+        #[cfg(not(feature = "request-query"))]
         {
             let _ = (rid, keyexpr_mapping_id, keyexpr_suffix, meta);
             Err(SendWireError::FeatureDisabled)

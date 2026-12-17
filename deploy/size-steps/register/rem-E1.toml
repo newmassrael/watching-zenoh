@@ -1,0 +1,9 @@
+title = "an established link's limits and shapes settled from one batch"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-est-1211"
+families = ["open-close"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [250, 350]

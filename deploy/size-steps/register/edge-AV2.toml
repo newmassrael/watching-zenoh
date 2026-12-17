@@ -1,0 +1,9 @@
+title = "a miss listener a row of the place"
+design = "docs/design/edge-parity-2.md"
+section = "8.10"
+status = "branch"
+branch = "sz-edge-land"
+families = ["advanced", "doors"]
+cases = ["pico-api-coop-nostd"]
+owner = "sz-edge"
+estimate = [1100, 1600]

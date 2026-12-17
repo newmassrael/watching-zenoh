@@ -1049,6 +1049,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom",
  "libc",
+ "sce-forge-runtime",
  "windows-sys",
  "wz-abi-stamp",
  "wz-capi-coop",

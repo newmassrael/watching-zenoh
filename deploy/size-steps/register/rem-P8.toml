@@ -1,0 +1,9 @@
+title = "the table core's growth and walks one body per job, generic over no row type"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "withdrawn"
+reason = "the table core it names takes no row type in any body left: its lines are the typed faces at each call and a row's own write (section 5, read 2026-12-10)"
+families = ["peers", "residue", "rest"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [300, 800]

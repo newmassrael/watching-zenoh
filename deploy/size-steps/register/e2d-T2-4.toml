@@ -1,0 +1,9 @@
+title = "what the supervisor keeps the transport state's"
+design = "docs/design/e2d-face-site-steps.md"
+section = "9"
+status = "withdrawn"
+reason = "the supervisor is one instance in an image and its traits one production impl each, so moving its state into the transport's frees about 0 B (e2-one-read-turn.md 2.2) and takes the layer its tests stand on without the engine; the two calls the transport only passed on to it are gone"
+families = ["peers"]
+cases = ["*"]
+owner = "sizemisc"
+estimate = [0, 300]

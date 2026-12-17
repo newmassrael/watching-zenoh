@@ -1,0 +1,10 @@
+title = "each table of the open lent once, over the facade's one lender"
+design = "docs/design/sessions-remainder.md"
+section = "4e"
+status = "branch"
+branch = "sessionsback-p5b-r3-1211"
+families = ["open-close"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [200, 400]
+after = ["abi-6a-2"]

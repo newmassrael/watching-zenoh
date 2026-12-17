@@ -1,0 +1,10 @@
+title = "a link's facts written where the face keeps them"
+design = "docs/design/d6-one-lock.md"
+section = "14.4"
+status = "folded"
+into = ["LR-1"]
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd"]
+owner = "a27f"
+estimate = [300, 700]
+deletes = ["UpFacts::names_into"]

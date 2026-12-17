@@ -1,0 +1,10 @@
+title = "the scout door and the lookup over one delivery"
+design = "docs/design/edge-parity-2.md"
+section = "8.12"
+status = "branch"
+branch = "sizeedge2-sw2"
+families = ["scouting", "interfaces"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "sizeedge2"
+estimate = [600, 1200]
+after = ["B1b2"]
