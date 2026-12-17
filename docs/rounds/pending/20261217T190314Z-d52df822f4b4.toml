@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repay the multilink test build red: a departed place's sets are walked in the test only where the build walks them.
+'''
+changes = '''
+- The test walks a departed place through standing, the one walk every build carries since PR-1, so the assertion holds in every form; it merges PR-1's work commit.
+'''
+verification = '''
+- the test passes in a form without push and in one with it; clippy --all-targets rc0; static gates rc0.
+- Kind: defect fix (attributed to 927bf22436 meeting d84e5eefa3).
+'''
+carry = '''
+- none.
+'''
