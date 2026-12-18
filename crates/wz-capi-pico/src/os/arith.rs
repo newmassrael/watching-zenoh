@@ -57,6 +57,12 @@ pub fn ticks_advance(duration: u32, frequency: i64, unit: Unit) -> i64 {
     (f64::from(duration) * frequency as f64 / units_per_second(unit)) as i64
 }
 
+/// The counter reading `reading` moved forward by `duration` `unit`s: the largest reading past
+/// what an `i64` holds, never one moved back, as pico's wrapping `LARGE_INTEGER` addition would.
+pub fn ticks_advanced(reading: i64, duration: u32, frequency: i64, unit: Unit) -> i64 {
+    reading.saturating_add(ticks_advance(duration, frequency, unit))
+}
+
 /// The counter reading of `nanos` on a counter of `frequency` ticks a second, truncated: what
 /// the clock of a model run, kept in nanoseconds, reads as on this host's counter. The product is
 /// taken in 128 bits, so no reading of a run overflows it; past `i64::MAX` ticks it saturates.
@@ -222,6 +228,14 @@ mod tests {
         assert_eq!(ticks_advance(3, 3_000_000, Unit::Second), 9_000_000);
         assert_eq!(ticks_advance(1, 3_000_000, Unit::Micro), 3);
         assert_eq!(ticks_advance(1, 1, Unit::Micro), 0);
+    }
+
+    /// A counter reading moved past the largest `i64` is the largest reading. Turned red by a
+    /// wrapping add, which moves it to a negative one, far in the past.
+    #[test]
+    fn advancing_a_counter_past_its_range_saturates() {
+        assert_eq!(ticks_advanced(5, 2, F, Unit::Second), 20_000_005);
+        assert_eq!(ticks_advanced(i64::MAX - 5, 2, F, Unit::Second), i64::MAX);
     }
 
     #[test]

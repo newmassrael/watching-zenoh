@@ -160,10 +160,7 @@ pub fn clock_advance(clock: &mut Clock, unit: Unit, duration: c_ulong) {
     if frequency == 0 {
         return;
     }
-    // The counter wraps as pico's `LARGE_INTEGER` addition does on the host.
-    clock.quad_part = clock
-        .quad_part
-        .wrapping_add(arith::ticks_advance(duration, frequency, unit));
+    clock.quad_part = arith::ticks_advanced(clock.quad_part, duration, frequency, unit);
 }
 
 // ---------------------------------------------------------------------------

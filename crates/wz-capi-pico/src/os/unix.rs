@@ -176,18 +176,28 @@ fn interval(secs: i64, parts: i64, parts_per_second: i64, unit: Unit) -> i64 {
 /// may then hand the advanced clock to the elapsed functions, whose clamp is what
 /// makes a FUTURE instant read as 0.
 ///
-/// The two parts are converted as pico converts them, `(time_t)` and `(long int)`: the seconds
-/// wrap into the host's `time_t` as that cast does, and the nanoseconds part is below 1e9, which
-/// a `long` holds on every host, so the sum with `tv_nsec` stays below 2e9 on a 32-bit one too.
+/// A reading moved past the largest `time_t` is the largest reading, its last nanosecond: pico
+/// casts the seconds to `time_t` and adds them wrapping, so `ULONG_MAX` seconds read as -1 there
+/// and move the reading a second back, and a deadline so far it means never is one already past.
+/// The nanoseconds part is below 1e9, which a `long` holds on every host, so the sum with
+/// `tv_nsec` stays below 2e9 on a 32-bit one too.
 pub fn clock_advance(clock: &mut Clock, unit: Unit, duration: c_ulong) {
     let (secs, nsecs) = split_seconds(duration, unit);
-    clock.tv_sec = clock.tv_sec.wrapping_add(secs as libc::time_t);
     // Below 2e9, as said above, and back below 1e9 after the one carry.
-    clock.tv_nsec = clock.tv_nsec.wrapping_add(nsecs as libc::c_long);
-    if clock.tv_nsec >= 1_000_000_000 {
-        clock.tv_sec = clock.tv_sec.wrapping_add(1);
-        clock.tv_nsec = clock.tv_nsec.wrapping_sub(1_000_000_000);
+    let mut nanos = clock.tv_nsec.wrapping_add(nsecs as libc::c_long);
+    let mut carry = 0;
+    if nanos >= 1_000_000_000 {
+        carry = 1;
+        nanos = nanos.wrapping_sub(1_000_000_000);
     }
+    let advanced = libc::time_t::try_from(secs)
+        .ok()
+        .and_then(|secs| clock.tv_sec.checked_add(secs))
+        .and_then(|secs| secs.checked_add(carry));
+    (clock.tv_sec, clock.tv_nsec) = match advanced {
+        Some(secs) => (secs, nanos),
+        None => (libc::time_t::MAX, 999_999_999),
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -883,6 +893,25 @@ mod tests {
         let mut e = at(7, 123);
         clock_advance(&mut e, Unit::Second, 3);
         assert_eq!((e.tv_sec, e.tv_nsec), (10, 123));
+    }
+
+    /// A reading moved past the largest `time_t`, by the seconds or by the carry, is the largest
+    /// reading, never one moved back; up to it the move is exact. Turned red by a wrapping add of
+    /// the seconds, which reads `ULONG_MAX` seconds as one second back.
+    #[test]
+    fn advancing_past_the_largest_time_saturates() {
+        let mut far = at(100, 5);
+        clock_advance(&mut far, Unit::Second, c_ulong::MAX);
+        assert_eq!((far.tv_sec, far.tv_nsec), (libc::time_t::MAX, 999_999_999));
+        let mut carried = at(libc::time_t::MAX, 900_000_000);
+        clock_advance(&mut carried, Unit::Milli, 200);
+        assert_eq!(
+            (carried.tv_sec, carried.tv_nsec),
+            (libc::time_t::MAX, 999_999_999)
+        );
+        let mut last = at(libc::time_t::MAX - 1, 7);
+        clock_advance(&mut last, Unit::Second, 1);
+        assert_eq!((last.tv_sec, last.tv_nsec), (libc::time_t::MAX, 7));
     }
 
     /// `clock_elapsed_between` CLAMPS a negative interval to zero and DROPS the

@@ -40,7 +40,8 @@ pub fn clamped(elapsed: i64) -> u64 {
 }
 
 /// A timespec reading `(seconds, nanoseconds)` moved FORWARD by `duration` of `unit`, with pico's
-/// one carry: the nanoseconds start below a second and gain less than one.
+/// one carry: the nanoseconds start below a second and gain less than one. A reading moved past
+/// the largest seconds is the largest reading, its last nanosecond, never one moved back.
 pub fn advance(reading: (i64, i64), unit: Unit, duration: u64) -> (i64, i64) {
     let per_second = units_per_second(unit).unsigned_abs();
     // `units_per_second` is one or more, so neither division refuses.
@@ -52,15 +53,22 @@ pub fn advance(reading: (i64, i64), unit: Unit, duration: u64) -> (i64, i64) {
         .unwrap_or(0);
     // What is left of a second, in nanoseconds: below a second, so it is an `i64`.
     let part = left.wrapping_mul(scale);
-    let mut secs = reading.0.saturating_add_unsigned(whole);
     // The reading's nanoseconds and `part` are each below a second, so their sum fits, and one
     // carry brings it back below a second.
     let mut nanos = reading.1.wrapping_add(part as i64);
+    let mut carry = 0;
     if nanos >= NANOS_PER_SECOND {
-        secs = secs.saturating_add(1);
+        carry = 1;
         nanos = nanos.wrapping_sub(NANOS_PER_SECOND);
     }
-    (secs, nanos)
+    match reading
+        .0
+        .checked_add_unsigned(whole)
+        .and_then(|secs| secs.checked_add(carry))
+    {
+        Some(secs) => (secs, nanos),
+        None => (i64::MAX, NANOS_PER_SECOND.saturating_sub(1)),
+    }
 }
 
 #[cfg(test)]
@@ -121,5 +129,20 @@ mod tests {
         assert_eq!(advance((0, 0), Unit::Milli, 1_500), (1, 500_000_000));
         assert_eq!(advance((0, 0), Unit::Micro, 2_000_001), (2, 1_000));
         assert_eq!(advance((5, 7), Unit::Second, 3), (8, 7));
+    }
+
+    /// A reading moved past the largest seconds, by the seconds or by the carry, is the largest
+    /// reading. Turned red by a saturated seconds that keeps the reading's own nanoseconds.
+    #[test]
+    fn advancing_past_the_largest_seconds_saturates() {
+        assert_eq!(
+            advance((100, 5), Unit::Second, u64::MAX),
+            (i64::MAX, NS - 1)
+        );
+        assert_eq!(
+            advance((i64::MAX, 900_000_000), Unit::Milli, 200),
+            (i64::MAX, NS - 1)
+        );
+        assert_eq!(advance((i64::MAX - 1, 7), Unit::Second, 1), (i64::MAX, 7));
     }
 }
