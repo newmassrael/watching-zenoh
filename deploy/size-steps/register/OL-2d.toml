@@ -4,6 +4,6 @@ section = "4"
 status = "not-started"
 families = ["declare", "query", "matching", "publish-tx"]
 cases = ["*"]
-owner = "ws-conn-1216"
+owner = "rx-deliver-1218"
 estimate = [5000, 7000]
 after = ["OL-2a"]
