@@ -1592,16 +1592,21 @@ pub const FILTER_FACTS_WORDS: usize = 1;
 // `C`, the words first: the address of the words is the address of the facts.
 #[repr(C)]
 pub struct FilterFacts {
-    words: core::cell::UnsafeCell<[usize; FILTER_FACTS_WORDS]>,
+    /// Atomic so the facts are shared between the threads that write through the entity with no
+    /// promise of their own; each is laid out as the `usize` the ABI reads it as.
+    words: [core::sync::atomic::AtomicUsize; FILTER_FACTS_WORDS],
     /// Stored whole and read with no lock of the session: a write reads it before it takes any,
     /// as the row is where the entity's facts have their one home.
     word: AtomicU32,
 }
 
-// SAFETY: the id word is written once, as the entity is declared and before any handle to the
-// facts is answered, and only read after; the other word is atomic. The facts are read by every
-// thread that writes through the entity, as its row is.
-unsafe impl Sync for FilterFacts {}
+// The ABI reads the words through `FilterFacts::words` as plain words.
+const _: () = assert!(
+    core::mem::size_of::<[core::sync::atomic::AtomicUsize; FILTER_FACTS_WORDS]>()
+        == core::mem::size_of::<[usize; FILTER_FACTS_WORDS]>()
+        && core::mem::align_of::<core::sync::atomic::AtomicUsize>()
+            == core::mem::align_of::<usize>()
+);
 
 impl FilterFacts {
     /// The word's bit that says the entity was declared with an encoding, whose packed id lies at
@@ -1638,7 +1643,7 @@ impl FilterFacts {
     /// The facts of the entity numbered `entity`, its word `word`.
     const fn of(entity: EntityId, word: u32) -> Self {
         Self {
-            words: core::cell::UnsafeCell::new([entity as usize]),
+            words: [core::sync::atomic::AtomicUsize::new(entity as usize)],
             word: AtomicU32::new(word),
         }
     }
@@ -1701,8 +1706,8 @@ impl FilterFacts {
 
     /// The words, where they lie.
     pub fn words(&self) -> core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]> {
-        // SAFETY: an `UnsafeCell`'s pointer is never null.
-        unsafe { core::ptr::NonNull::new_unchecked(self.words.get()) }
+        // Each atomic word is laid out as a `usize` and mutable through a shared borrow.
+        core::ptr::NonNull::from(&self.words).cast()
     }
 
     /// The ABI's word of what every write of the entity is sent with, zero until the ABI stores
@@ -1714,11 +1719,8 @@ impl FilterFacts {
     /// The id of the entity the facts are of, written as the entity is declared and never after;
     /// zero for a filter declared apart from an entity.
     pub fn entity(&self) -> EntityId {
-        // SAFETY: the id word is written only as the entity is declared, before any handle to it
-        // is answered, and read whole here.
-        let [entity] = unsafe { self.words.get().read() };
         // Written from an `EntityId`: the cast gives it back whole.
-        entity as EntityId
+        self.words[0].load(core::sync::atomic::Ordering::Relaxed) as EntityId
     }
 
     /// The facts of the write filter's row whose loan ([`KeyLoan`]) lies at `loan`, which lie
