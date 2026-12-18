@@ -9478,24 +9478,34 @@ mod session_holder_tests {
         }
     }
 
-    /// The bytes each holder of a session takes in this build: the handle, its state, what stays
-    /// beside it in its place, the place, and the engine with its state. Printed, and each a
-    /// holder of some bytes.
+    /// The bytes each holder of a session takes in this build, printed, and the place of the
+    /// handle holding the handle, what stays beside it and the word that says whether the handle
+    /// stands, and nothing else: at most one word of the place's alignment more than those. Turned
+    /// red by a holder of the session's state added to the place beside the handle and its tail.
     #[test]
-    fn each_holder_of_a_session_takes_its_bytes() {
-        let holders = [
-            ("handle", core::mem::size_of::<PicoSessionHandle>()),
+    fn the_place_of_a_session_holds_its_handle_its_tail_and_one_word() {
+        let handle = core::mem::size_of::<PicoSessionHandle>();
+        let tail = core::mem::size_of::<SessionTail>();
+        let place = SessionPlace::LAYOUT;
+        for (name, bytes) in [
+            ("handle", handle),
             (
                 "handle state",
                 core::mem::size_of::<crate::session_ext::PicoSessionExt>(),
             ),
-            ("tail", core::mem::size_of::<SessionTail>()),
-            ("place", SessionPlace::LAYOUT.size()),
+            ("tail", tail),
+            ("place", place.size()),
             ("engine", core::mem::size_of::<Engine>()),
-        ];
-        for (name, bytes) in holders {
+        ] {
             std::eprintln!("session holder {name}: {bytes} bytes");
-            assert!(bytes > 0, "the session's {name} holds something");
         }
+        assert!(
+            place.size() > handle + tail,
+            "the place holds the handle, the tail and the word beside them"
+        );
+        assert!(
+            place.size() <= handle + tail + place.align(),
+            "the place holds nothing past one word of its alignment besides the handle and the tail"
+        );
     }
 }
