@@ -121,37 +121,48 @@ impl From<Vec<LinkWait>> for WaitRows {
 #[cfg(feature = "listen")]
 const _: () = assert!(ENDPOINT_TEXT_ROWS <= crate::session_drive::PORT_ROWS);
 
-/// The ports the read's wait found ready (`LinkWait::port_row`), in the order the wait found
-/// them: asked by the read's accept before the ports it asks at every step, each until it answers
-/// that it holds no connection, with no walk of the ports and no mark left on them.
+/// The rows of the ports one word of [`PortsFound`] marks.
 #[cfg(feature = "listen")]
-pub struct FoundPorts<'w> {
-    list: &'w [LinkWait],
-}
+const WORD_ROWS: usize = u64::BITS as usize;
+
+/// The words of [`PortsFound`], a bit for each row of the ports.
+#[cfg(feature = "listen")]
+const PORT_WORDS: usize = ENDPOINT_TEXT_ROWS.div_ceil(WORD_ROWS);
+
+/// The ports a read's wait found ready (`LinkWait::port_row`), a bit a row, marked by the reader
+/// as the wait ends and kept to the session's turn: asked by the read's accept before the ports it
+/// asks at every step, the lowest row first, each until it answers that it holds no connection,
+/// with no walk of the ports and nothing of the wait's buffer kept for it.
+#[cfg(feature = "listen")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortsFound([u64; PORT_WORDS]);
 
 #[cfg(feature = "listen")]
-impl<'w> FoundPorts<'w> {
-    /// The ports `wait` found ready; none for a wait not made.
-    pub fn of(wait: Option<&'w IdleWait>) -> Self {
-        Self {
-            list: wait.map_or(&[][..], IdleWait::found),
+impl PortsFound {
+    /// No port found.
+    pub const NONE: Self = Self([0; PORT_WORDS]);
+
+    /// Mark the port of row `row` found. A row past the ports' rows names none.
+    pub fn mark(&mut self, row: usize) {
+        let word = row.checked_div(WORD_ROWS).and_then(|at| self.0.get_mut(at));
+        if let (Some(word), Some(bit)) = (word, row.checked_rem(WORD_ROWS)) {
+            *word |= 1u64.wrapping_shl(bit as u32);
         }
     }
 
-    /// The row of the next port to ask, the entries before it that name no port passed over.
-    pub fn row(&mut self) -> Option<usize> {
-        while let Some((first, rest)) = self.list.split_first() {
-            if let Some(row) = first.port_row() {
-                return Some(row);
-            }
-            self.list = rest;
-        }
-        None
+    /// The row of the next port to ask, the lowest marked.
+    pub fn row(&self) -> Option<usize> {
+        let (at, word) = self.0.iter().enumerate().find(|(_, word)| **word != 0)?;
+        at.checked_mul(WORD_ROWS)?
+            .checked_add(word.trailing_zeros() as usize)
     }
 
     /// Pass the port [`Self::row`] named: it holds no connection now.
     pub fn pass(&mut self) {
-        self.list = self.list.get(1..).unwrap_or_default();
+        if let Some(word) = self.0.iter_mut().find(|word| **word != 0) {
+            // The lowest bit set cleared: a word not clear less one clears it and sets those below.
+            *word &= word.wrapping_sub(1);
+        }
     }
 }
 
@@ -798,7 +809,7 @@ impl<
     /// The session's own entries of a read's wait, put in `waits` after the faces' half: what
     /// a dial whose stack gives word of its answer waits on, a connection on every port that gives
     /// one, and `others` after them. A dial's answer ends the wait, and the face's life is looked at
-    /// once the wait is told (`Self::dials_answered`); each entry names its face's row, so a read
+    /// once the reader reads the answer off the entry: each entry names its face's row, so a read
     /// that holds the session's entries apart from the faces' passes over a row lent to another
     /// read's step. A port is asked at each gather: a listener whose own work is under way, or that
     /// takes no connection now, gives no wait on its port until that changes, and each change of
@@ -1074,28 +1085,6 @@ impl<
     #[inline(always)]
     pub fn dials_name_answers(&self) -> bool {
         <L::Dial as PendingDial<L::Body, N>>::NAMES_ANSWER
-    }
-
-    /// The places of `faces` whose dial under way named an answer `wait` found ready
-    /// ([`PendingDial::answer_wait`]): the faces whose life the reader looks at now, not at its
-    /// dial's pace, which a clock the program moves need not reach while the dial's word waits.
-    pub fn dials_answered<'a, P: FacePlaces<F, N, Dial = L::Dial>>(
-        &self,
-        faces: &'a P,
-        wait: &'a IdleWait,
-    ) -> impl Iterator<Item = usize> + 'a
-    where
-        F: 'a,
-        L::Dial: 'a,
-    {
-        let found = wait.found();
-        faces.placed().filter_map(move |(at, place)| {
-            let on = place
-                .dials
-                .as_ref()
-                .and_then(|dial| dial.pending.answer_wait())?;
-            found.iter().any(|ready| ready.on == on).then_some(at)
-        })
     }
 }
 

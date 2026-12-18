@@ -101,12 +101,13 @@ Each step deletes what it names and keeps every test green; the measured deltas 
   where a spike measures the new shape at or under the bodies it deletes in each image (the
   completion table, owner 2026-12-18). Once both are in, `SeatTarget`, `LinkSupervisor::seat_into`,
   `head_wait`, `SeatHead` and `LinkSupervisor::wait_anew` have no user and go.
-- **PW-3, the found entries marked by the wait.** The wait's own walk of what the stack answered
+- **PW-3, the found entries marked by the wait.** One walk of what the wait found, as it ends,
   writes each found entry where its reader reads it, as `_set_ready` writes `_pending`: a face's
   row in the pass's set (`ReadyRows`), a port's row and the scouting socket in the reader's own
-  marks (section 7). Deletes: `pass_reading`'s walk of the found entries, `Session::end_wait` and its
-  take, `FoundPorts`, `tell_found`'s walk of the dials, and the turn's `back` and `told`
-  arguments. The face part of `tell_found` is the look's (l3-W1), which reads the same marks.
+  marks, a dial's answer on its face's life (section 7). Deletes: `pass_reading`'s walk of the
+  found entries, `Session::end_wait` and its take, `FoundPorts`, `tell_found` with its walk of
+  the dials (`LinkSupervisor::dials_answered`) and the looks' telling of the wait (`RowWalk`'s
+  `untold`), `TELLS_WAITS`, and the turn's `back` and `told` arguments.
 
 What stays, and why **R**: the bound of the wait by the rows' and the session's dues. zenoh-pico
 bounds its wait by a fixed timeout because each timer is a task of its executor; wz's session has
@@ -185,30 +186,29 @@ No case makes a system call more; each pass takes the lock once less. The bytes 
 
 **Where a found entry is written.** Each entry names its reader already: a face's row
 (`LinkWait::face_row`, a link's input or room, or a dial's answer), a port's row
-(`LinkWait::port_row`), or neither (the wake, the scouting socket, a group's input). The stack's
-walk of what `poll` answered (`front_the_ready` on POSIX; the Windows and Zephyr waits and the test
-stacks' each have their own) marks each one it found, instead of moving it to the front of the
-buffer for the readers to walk again:
+(`LinkWait::port_row`), the session's turn (`LinkWait::owes_turn`, the scouting socket's
+entry, made by `LinkWait::for_turn`), or none (the wake, a group's input). The reader marks each
+entry the wait found where its reader reads it, in one walk of the found entries as the wait ends
+(`Session::mark_found`), and puts the buffer back to its room at once:
 
 | entry | its mark | read by | walk it deletes |
 |---|---|---|---|
 | a face's input or room | the face's bit in the pass's set (`ReadyRows`) | the pass's turns (`step_owed`) | `pass_reading`'s walk of `found()` |
-| a dial's answer | the dialling face's bit in the same set | the face's look (l3-W1) | `tell_found`'s `dials_answered` (every placed face against every found entry) |
-| a port | the port's bit in the reader's own marks (`ReaderOwn`, a bit for each port row) | the turn's accept, those ports first | `FoundPorts`'s walk of `found()` |
-| the scouting socket | a flag in the reader's own marks | the turn's answer to Scouts | `answer_scouts`'s read of `found()` |
+| a dial's answer | the dialling face's life armed now, with no lock (`dial_answered`), where the entry waits for room alone and names no link the face holds | the face's look | `tell_found`'s `dials_answered` (every placed face against every found entry) and its take |
+| a port | the port's bit in the reader's own marks (`ReaderOwn::ports`, `PortsFound`, a bit for each port row) | the turn's accept, those ports first | `FoundPorts`'s walk of `found()` |
+| the scouting socket | a flag in the reader's own marks (`ReaderOwn::scouts`) | the turn's answer to Scouts | `answer_scouts`'s read of `found()` |
 | the wake, a group's input | none: their wait ends the pass, and the group's step reads its socket | | |
 
-The marks are handed to the wait as a generic parameter of `LinkWaits::wait_ready`, monomorphic
-(no `LinkWaits` is used as `dyn`), and the wait answers how many it marked, which `spent` reads
-as it reads `found_any` now. Every implementation of `wait_ready` changes in the one commit:
-`wz-runtime-posix` (`net.rs`, `windows/mod.rs`), `wz-runtime-zephyr` (`fd.rs`),
-`wz-runtime-coop` (`session_drive.rs`, `either_links.rs`, the tests' in `faces.rs`) and
-`wz-capi-coop`'s tests (`tests.rs`, `tests/sim.rs`, `tests/redial_heap.rs`).
+The walk is the reader's, not the stack's: `LinkWaits::wait_ready` and every implementation of
+it stay as they are (the POSIX stack still moves what it found to the buffer's front, which the
+reader's walk reads as `IdleWait::found`). A walk inside each stack would save the one walk of the
+found prefix and cost a change of every stack's wait (`wz-runtime-posix`, `wz-runtime-zephyr`,
+the test stacks) in one commit; the found prefix is a handful of entries a pass.
 
-**What the turn no longer carries.** With the marks written by the wait, the buffer goes back to
-the reader's room at the pass's end with nothing held, and the turn takes no wait: no `back`, no
-`told`, no `end_wait` and its take where no look told the wait. A build without ports, dials that
-name their answers or a scouting socket writes no reader's marks.
+**What the turn no longer carries.** With the marks written as the wait ends, the buffer goes back
+to the reader's room before the pass turns any row, and the turn takes no wait: no `back`, no
+`told`, no `end_wait` and its take where no look told the wait, and no look tells it. The pass's
+end takes the session's turn where its due came, a port was found or the scouting socket was; a
+build whose dials name their answers takes no lock for them.
 
-System calls: none changes; the marks are written by the walk the stack already makes of what
-`poll` answered.
+System calls: none changes; the marks are written by one walk of what the wait found.

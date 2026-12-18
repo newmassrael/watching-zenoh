@@ -10,4 +10,4 @@ owner = "l3-readturn"
 # turn are another replacement's, which changes the turn once this one took the wait out of it.
 estimate = [5810, 5810]
 deletes = ["KeptWaits", "OnKept", "Turned", "Session::pass_on_kept", "Session::step_kept", "Session::goes_on", "Session::end_at_bound", "Session::settle_kept", "Session::unlent_due_us"]
-after = ["l3-W2-PW3"]
+after = ["l3-W2-PW2", "l3-W2-PW3"]

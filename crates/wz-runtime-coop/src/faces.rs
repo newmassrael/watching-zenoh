@@ -74,7 +74,7 @@ mod wait;
 #[cfg(feature = "listen")]
 use ports::Ports;
 #[cfg(feature = "listen")]
-pub use wait::FoundPorts;
+pub use wait::PortsFound;
 pub use wait::{
     face_waits, head_wait, seat_wait, FaceEntry, FacesWaited, IdleWait, LentRows, NoRowsLent,
     RowsLent, SeatHead, SeatWaits, WaitRoom, WaitRows, WaitedFaces,
@@ -4049,7 +4049,7 @@ impl<
 
     /// Whether a port is to be asked at the next step: one that listens and is asked at every
     /// step, unless the ports are held (`Self::hold_ports`), a port a wait found ready being asked
-    /// off that wait (`FoundPorts`); one whose open is under way; and one whose refusal the session
+    /// off what the wait marked (`PortsFound`); one whose open is under way; and one whose refusal the session
     /// has not judged yet. A port to be listened on again is due at its time instead
     /// (`Self::ports_again_at`), so a session that waits for it is not stepped before. Never
     /// in a build without `listen`, which holds no port.
@@ -13853,7 +13853,7 @@ mod tests {
 
     /// A port's wait names its row, one past it in a tag held in the room the entry's flags leave,
     /// and no other entry names one: the read asks the port a wait found ready by that row alone
-    /// (`FoundPorts`). A row past what the tag holds names none. CONTROL: the entry is no larger
+    /// (`PortsFound`). A row past what the tag holds names none. CONTROL: the entry is no larger
     /// than what it waits on and its flags. Turned red by a tag that drops the row or the one past
     /// it (`LinkWait::port_row` off by one), or a link's entry that names a port.
     #[test]
@@ -13944,38 +13944,52 @@ mod tests {
         }
     }
 
-    /// The ports a read's wait found ready are asked in the order the wait found them, each until
-    /// it is passed, the entries that name no port passed over; a wait not made on entries finds
-    /// none. Turned red by a pass that skips the port after the one passed.
+    /// The ports a read's wait found ready are asked lowest row first, each until it is passed,
+    /// whatever order they were marked in, a mark made twice asked once; a row past the ports'
+    /// words names none, and nothing marked asks none. Turned red by a pass that clears more than
+    /// the row asked (the port after it skipped), or a mark that writes past the set's words.
     #[cfg(feature = "listen")]
     #[test]
-    fn the_ports_the_waits_found_are_asked_in_turn() {
-        let own = IdleWait::on(
-            vec![
-                LinkWait::input(WaitOn::Socket(3)),
-                LinkWait::port(WaitOn::Socket(9), 2, false),
-                LinkWait::input(WaitOn::Wake(1)),
-                LinkWait::port(WaitOn::Socket(8), 0, false),
-                LinkWait::port(WaitOn::Socket(7), 1, true),
-            ],
-            0,
-        );
-        let mut found = FoundPorts::of(Some(&own));
-        assert_eq!(found.row(), Some(2));
-        assert_eq!(found.row(), Some(2), "asked again until passed");
-        found.pass();
-        assert_eq!(found.row(), Some(0), "the wake passed over");
-        found.pass();
-        assert_eq!(found.row(), Some(1), "the last entry's port");
-        found.pass();
-        assert_eq!(found.row(), None);
-        let sleep = IdleWait::Sleep(5);
-        assert_eq!(
-            FoundPorts::of(Some(&sleep)).row(),
-            None,
-            "a sleep finds no port"
-        );
-        assert_eq!(FoundPorts::of(None).row(), None);
+    fn the_ports_a_wait_found_are_asked_lowest_row_first() {
+        let mut found = PortsFound::NONE;
+        assert_eq!(found.row(), None, "nothing marked");
+        let last = crate::faces::ENDPOINT_TEXT_ROWS - 1;
+        for row in [last, 2, 0, 2] {
+            found.mark(row);
+        }
+        found.mark(crate::faces::ENDPOINT_TEXT_ROWS.next_multiple_of(64));
+        let mut asked = Vec::new();
+        while let Some(row) = found.row() {
+            assert_eq!(found.row(), Some(row), "asked again until passed");
+            asked.push(row);
+            found.pass();
+        }
+        let mut expected = vec![0, 2, last];
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(asked, expected);
+        assert_eq!(found, PortsFound::NONE, "every mark passed");
+    }
+
+    /// An entry the session's own turn reads names no face and no port, waits for input alone,
+    /// and is the only kind that owes the turn. Turned red by a constructor that leaves the flag
+    /// set on a link's or a port's entry, or a turn's entry that names a row.
+    #[test]
+    fn an_entry_for_the_sessions_turn_owes_it_and_names_no_row() {
+        let on = WaitOn::Socket(5);
+        let turn = LinkWait::for_turn(on);
+        assert!(turn.owes_turn);
+        assert!(turn.input && !turn.room, "{turn:?}");
+        assert_eq!((turn.face_row(), turn.port_row()), (None, None));
+        for other in [
+            LinkWait::input(on),
+            LinkWait::input_or_room(on),
+            LinkWait::room(on),
+            LinkWait::port(on, 1, false),
+            LinkWait::input(on).of_face(3),
+        ] {
+            assert!(!other.owes_turn, "{other:?}");
+        }
     }
 
     /// The looks at a port a test of `accept_at` makes, its port asked only when ready as

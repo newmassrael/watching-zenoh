@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement l3-W2, step PW-3: the read marks what its wait found once and the session turn runs only when a port, a scout socket or a session came.
+'''
+changes = '''
+Session::mark_found marks face rows in ReadyRows, ports in ReaderOwn PortsFound, scout sockets in ReaderOwn; dial answers without the lock; session_turn loses back, told and room. Deleted: Session::end_wait, tell_found, look_at_answered_dials, TELLS_WAITS, LinkSupervisor::dials_answered, FoundPorts, RowWalk.untold, RowsWalked.told, Waited.wait, the wait argument of look, group_look and group_life.
+'''
+verification = '''
+Lane: runtime-coop three forms pass with two new tests; capi-coop listen,push 1, listen,query,queryable,push 1, listen,scout-answer 7 pass; clippy -D warnings in eight forms rc 0; 15 static gates rc 0.
+'''
+carry = '''
+Whole capi-coop sim and listen suites run once after landing (session turns are fewer).
+'''
