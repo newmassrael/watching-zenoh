@@ -1,0 +1,13 @@
+title = "a group's stop made by the begin of a step whose stop is asked"
+design = "docs/size/steps/group-one-face.md"
+section = "2.5"
+status = "branch"
+branch = "grp-one"
+change = "I463ae319945f367ffb20cd0aa14162201de68416"
+families = ["multicast"]
+cases = ["*"]
+owner = "group-one"
+# Measured too, on images the register keeps no reading of: pico-default +336, the ship DLL +720
+# (two monomorphs of StepReads, 988 + 728, against a body of Session over EitherLinks -1,053), RAM 0 on each.
+measured = ["pico-client-coop-nostd=+0", "pico-api-coop-nostd=+368"]
+deletes = ["GroupStep::stop", "GroupPlace::stop"]

@@ -1,0 +1,9 @@
+title = "the declaration's sink, and a subscriber declared and undeclared through it"
+design = "docs/size/steps/one-declaration-table.md"
+section = "5"
+status = "not-started"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-table-1218"
+# The replacement's experiment: the new bodies read by symbol on the four images against
+# the old bodies they replace; its pass decides DT-2. Its deltas are recorded here.

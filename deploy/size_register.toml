@@ -371,6 +371,10 @@ path = "docs/size/steps/codec-one-form.md"
 about = "one form a message: the writer reads the record, the reader hands the record, a reply is a publication"
 
 [[document]]
+path = "docs/size/steps/core-inline.md"
+about = "the language runtime's code inlined into wz's bodies, read body by body on three cases: a reading, not a cell"
+
+[[document]]
 path = "docs/size/steps/face-site-lends.md"
 about = "the key's naming and the site's lends read by line, the waker's take in one body, a step's row handed to its sink"
 
@@ -593,6 +597,14 @@ about = "The sessions area won by structure: every job at or under zenoh-pico's 
 [[document]]
 path = "docs/size/win-design/sessions-one-layer.md"
 about = "The sessions area as one layer: the seam out, one relation, each op once, by the steps OL-1 to OL-7"
+
+[[document]]
+path = "docs/size/steps/one-declaration-table.md"
+about = "One declaration table: a declaration made once, in the tables, on one row (replacement DT)"
+
+[[document]]
+path = "docs/size/steps/one-session-layer.md"
+about = "The sessions area as one layer, measured: each op's engine half, its bars and its steps"
 
 [[document]]
 path = "docs/size/steps/one-declaration-writer.md"
