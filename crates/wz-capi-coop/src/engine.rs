@@ -12290,10 +12290,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         C: Clone,
     {
         let EngineHalf {
-            config,
-            transport,
-            groups,
-            ..
+            config, transport, ..
         } = &mut self.engine;
         let Some(join) = config.groups.get_mut(at) else {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
@@ -12305,13 +12302,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             .plan_group(&join.endpoint, options)
             .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
         join.endpoint = String::new();
-        groups.set_plan(at, plan);
-        let plan = self
-            .engine
-            .groups
-            .plan(at)
-            .ok_or(OpenError::NoTask(SpawnRefusal::NoTaskCell))?;
-        self.group_params(at, plan)
+        // Read off the plan before the table takes it, which a refusal of the parameters leaves
+        // kept as a join's would: the table is not looked in again for what was just put there.
+        let params = self.group_params(at, &plan);
+        self.engine.groups.set_plan(at, plan);
+        params
     }
 
     #[cfg(feature = "group")]
