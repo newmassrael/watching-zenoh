@@ -567,6 +567,12 @@ pub struct HeldReplies<P: Storage = Profile> {
 /// The column of a [`HeldReplies`]' rows.
 type HeldColumn<P> = <P as Storage>::VecColumn<HeldReply<P>, { caps::MAX_PENDING_REPLIES }>;
 
+/// The rows of a [`HeldReplies`] where its set lends them ([`HeldLend`]): the hold's table in the
+/// block the set lays out, as each table of the set has its rows there
+/// (`crate::session_tables::SessionRows`). The rows are `MaybeUninit`, made and dropped by the hold.
+#[repr(transparent)]
+pub struct HeldRows<P: Storage>(VecRows<HeldReply<P>, { caps::MAX_PENDING_REPLIES }>);
+
 /// What the set of a [`HeldReplies`] lends it its rows by ([`Storage::Lend`]): nothing where the
 /// hold keeps them itself.
 pub type HeldLend<P> = <P as Storage>::Lend<VecRows<HeldReply<P>, { caps::MAX_PENDING_REPLIES }>>;
