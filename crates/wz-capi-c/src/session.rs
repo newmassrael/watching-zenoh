@@ -134,17 +134,19 @@ pub unsafe extern "C" fn z_open(
 
 /// What a refusal of the open is, in zenoh-c's two codes.
 ///
-/// A configuration the open refuses for what it STATES (a key it cannot hold, a file it cannot
-/// read, a role the build does not have) is `Z_EINVAL`, and one that reaches an open which cannot
-/// be established (nothing to dial, a group where a link is needed, a transport that refuses its
-/// own offer, a gossip target or a router weighed twice, which upstream refuses at open) is
-/// `Z_ENETWORK`, as the same configs are on the real library. The match is exhaustive: a new
-/// refusal must choose.
+/// zenoh-c answers every refusal of `zenoh::open` with `Z_ENETWORK` (`src/session.rs` @
+/// `result::Z_ENETWORK`). A configuration that reaches an open which cannot be established
+/// (nothing to dial, a group where a link is needed, a transport that refuses its own offer, a
+/// gossip target or a router weighed twice, material the open cannot make a mechanism or a
+/// channel of) is that code, as the same configs are on the real library. One the open refuses
+/// for what it STATES and the real library would open (a key this build cannot hold, a role it
+/// does not have, a credential stated by half) is `Z_EINVAL`, a setting the open cannot honour.
+/// The match is exhaustive: a new refusal must choose.
 fn refusal_code(refusal: OpenRefusal) -> ZResult {
     match refusal {
         OpenRefusal::DocumentUnreadable
         | OpenRefusal::Security
-        | OpenRefusal::TlsMaterial
+        | OpenRefusal::TlsNotInBuild
         | OpenRefusal::ZenohId
         | OpenRefusal::Scouting
         | OpenRefusal::RoleNotInBuild
@@ -167,6 +169,8 @@ fn refusal_code(refusal: OpenRefusal) -> ZResult {
         OpenRefusal::QosWithLowlatency
         | OpenRefusal::GossipTarget
         | OpenRefusal::RepeatedLinkWeight
+        | OpenRefusal::SecurityMaterial
+        | OpenRefusal::TlsMaterial
         | OpenRefusal::NothingToDial
         | OpenRefusal::UnsupportedProtocol
         | OpenRefusal::GroupInConnect
@@ -202,8 +206,10 @@ fn stated_strings<'a>(cfg: &'a ConfigState, key: &str) -> Vec<&'a str> {
 
 /// A copy of `cfg` that states `mode`, as `mode` when it states none.
 ///
-/// The open picks its role from `mode` and dials as a client when the key is absent, while
-/// wz's reader resolves an absent `mode` to upstream's default. A mode-dependent value such as
+/// The open picks its role from `mode` and, when the key is absent, dials as zenoh's default
+/// role, a peer, in a build that carries the peer role, and as a client in one that does not
+/// (`wz_open_plan::open_plan::dial_role`), while wz's reader resolves an absent `mode` to
+/// upstream's default whatever the build carries. A mode-dependent value such as
 /// `connect/timeout_ms: { client: 0, peer: -1 }` read through that reader would then be resolved
 /// for a role the session does not dial as; stating the dialled role first makes the two
 /// readings one.
@@ -805,7 +811,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 31] = [
+        const MOVED: [(&str, &str); 33] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -813,6 +819,7 @@ mod tests {
             ("held-publish-drop", "held-faces"),
             ("aggregate-filter-match", "intersects"),
             ("lookup-after-loss", "off"),
+            ("scout-multicast-interfaces", "on"),
             ("tls-empty-roots-refused", "off"),
             ("declare-qos-ext", "stamped"),
             ("held-replies-at-deadline", "deliver"),
@@ -836,6 +843,7 @@ mod tests {
             ("link-refusal", "close-with-reason"),
             ("establishment-failure", "close-with-reason"),
             ("lease-expiry", "after-last-receipt"),
+            ("endpoint-pair-rule", "zenoh"),
             ("key-declaration-demand", "south-on-interest"),
         ];
         // The policies `deploy/wz-config.toml` carries by the `zenoh-session-rules` capability.

@@ -1226,6 +1226,12 @@ pub struct HandshakeFacts {
     /// as `stated_initial_sn` is, so a re-handshake does not reset it.
     #[cfg(feature = "link-times")]
     pub(crate) stated_send_wait_us: Option<u64>,
+    /// How long, in microseconds, a message that may not be dropped waits on this link with
+    /// nothing of it going out, stated for the link's endpoint in place of the session's window
+    /// ([`SessionLinkActions::state_no_progress`]); `None` for the session's. An input of the
+    /// link, as `stated_send_wait_us` is.
+    #[cfg(feature = "link-times")]
+    pub(crate) stated_no_progress_us: Option<u64>,
     /// The statements made for nodes, by which this link, taken on a listener, answers the node
     /// its InitSyn names ([`SessionLinkActions::answer_nodes_with`]); empty for a link that answers
     /// every node alike. An input of the link, as `stated_initial_sn` is: a stateless acceptor
@@ -4338,6 +4344,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         stated_crossing: None,
                         #[cfg(feature = "link-times")]
                         stated_send_wait_us: None,
+                        #[cfg(feature = "link-times")]
+                        stated_no_progress_us: None,
                         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                         node_answers: crate::link_settings::NodeAnswers::default(),
                         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
@@ -10664,6 +10672,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.with_facts(|facts| facts.handshake.stated_crossing_rule())
     }
 
+    /// States that this link writes each message as a frame of its own, at once: no window opens on
+    /// it, neither the program's (`zp_batch_start`), the one the session's senders pace, the hold
+    /// of the replies nor a burst's. The engine that makes the link calls it before the link's
+    /// first send, for a link whose endpoint says `batching=off`. A build without
+    /// `transport-batching` opens no window on any link.
+    #[cfg(feature = "link-settings")]
+    pub fn state_unbatched(&self) {
+        #[cfg(feature = "transport-batching")]
+        self.tx.conduits.unbatch();
+    }
+
+    /// Whether [`Self::state_unbatched`] was stated for this link.
+    #[cfg(all(feature = "link-settings", feature = "transport-batching"))]
+    pub fn unbatched(&self) -> bool {
+        self.tx.conduits.unbatched()
+    }
+
     /// States how long, in microseconds, a message that may not be dropped waits for room on this
     /// link, in place of the session's `wait_before_close`: the engine that makes the link calls
     /// it before the handshake starts, for a link whose endpoint states one, and each sender that
@@ -10694,6 +10719,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return Some(wait_us);
             }
             facts.handshake.stated_send_wait_us
+        })
+    }
+
+    /// States how long, in microseconds, a message that may not be dropped waits on this link
+    /// with nothing of it going out, in place of the session's window: the engine that makes the
+    /// link calls it before the handshake starts, for a link whose endpoint states one, and each
+    /// sender that waits apart from the link reads it back ([`Self::stated_no_progress_us`]), as
+    /// [`Self::state_send_wait`]'s wait.
+    #[cfg(feature = "link-times")]
+    pub fn state_no_progress(&self, window_us: u64) {
+        self.with_facts(|facts| facts.handshake.stated_no_progress_us = Some(window_us));
+    }
+
+    /// How long, in microseconds, a message that may not be dropped waits on this link with
+    /// nothing of it going out, where one is stated for it: by the statement of the node it
+    /// answers, else by its endpoint's ([`Self::state_no_progress`]); `None` for the session's.
+    #[cfg(feature = "link-times")]
+    pub fn stated_no_progress_us(&self) -> Option<u64> {
+        self.with_facts(|facts| {
+            #[cfg(feature = "session-unicast-accept")]
+            if let Some(window_us) = facts
+                .handshake
+                .answered_node
+                .as_ref()
+                .and_then(|node| node.no_progress_us())
+            {
+                return Some(window_us);
+            }
+            facts.handshake.stated_no_progress_us
         })
     }
 

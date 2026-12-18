@@ -149,6 +149,9 @@ default = [
     # `reconnect-pace`, `peer-close-final`).
     "reconnect-pace",
     "peer-close-final",
+    # A client's open held on the endpoint it retries, as zenoh-c's client connects
+    # (`deploy/wz-config.toml`, `connect-holds-endpoint`).
+    "connect-holds-endpoint",
     # A get's legs named by the faces that owe them, as zenoh's router ends the queries a closed
     # face owed (`deploy/wz-config.toml`, `get-legs-by-face`).
     "get-legs-by-face",
@@ -437,6 +440,13 @@ keep-alive-after-send = [
 peer-close-final = [
     "wz-capi-coop?/peer-close-final",
     "wz-session-core/carries-peer-close-final",
+]
+# `connect-holds-endpoint`: a client's open that dials the endpoint it retries again, alone,
+# until its retry is over (`client-connect-holds-endpoint`). On by default, as zenoh-c's client
+# connects.
+connect-holds-endpoint = [
+    "wz-capi-coop?/connect-holds-endpoint",
+    "wz-session-core/carries-connect-holds-endpoint",
 ]
 # `get-legs-by-face`: a get's row names the faces that owe it a Final, so a face's loss ends its
 # own legs (`wz-capi-coop`'s feature of the same name). On by default, as zenoh's router ends the

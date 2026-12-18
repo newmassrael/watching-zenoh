@@ -6904,10 +6904,13 @@
 # A group's joined socket read in bursts (`group-rx-burst`), on the host's multicast sockets: one
 # `recvmmsg` of several rooms (`net::tests`), and a half that takes a burst in one call and lends
 # it one a receive, a waiting one keeping its datagrams one a wait (`multicast::tests`), which
-# only it compiles.
+# only it compiles. And a group link's `#iface=` word that names a rule of steps
+# (`interface-rule`): the steps read in order, and the rule's word resolved on this host
+# (`multicast::tests::by_rule`).
 "wz-runtime-posix:*:0d4e2cc3" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:0d4e2cc3 group-rx-burst" = ""
 "wz-runtime-posix:*:0d4e2cc3 host-multicast" = ""
+"wz-runtime-posix:*:0d4e2cc3 interface-rule" = ""
 
 # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
 # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
@@ -8125,8 +8128,10 @@
 # A retry paced by the schedule its owner states (`retry-schedule`): its first wait, factor and
 # ceiling, and a session that dials again waiting longer each round until a link is up, under
 # the pace past the mode's and a peer's Close taken as final (`carries-reconnect-pace`,
-# `carries-peer-close-final`), which only grow the rounds and end the dials where carried.
+# `carries-peer-close-final`), which only grow the rounds and end the dials where carried, and a
+# client's open held on the endpoint it retries (`carries-connect-holds-endpoint`).
 "wz-session-core:link_life:::2c0be1b9" = "wz-session-core|hook|link_life::|"
+"wz-session-core:link_life:::2c0be1b9 carries-connect-holds-endpoint" = ""
 "wz-session-core:link_life:::2c0be1b9 carries-peer-close-final" = ""
 "wz-session-core:link_life:::2c0be1b9 carries-reconnect-pace" = ""
 "wz-session-core:link_life:::2c0be1b9 retry-schedule" = ""
@@ -8186,6 +8191,18 @@
 # (`listener_set::tests::`).
 "wz-session-core:listener_set::tests:::4e02029c" = "wz-session-core|hook|listener_set::tests::|"
 "wz-session-core:listener_set::tests:::4e02029c listener-sets" = ""
+
+# The keys a link's span is read by where the build reads a stream socket's two buffers
+# (`stream-socket-buffers`) and the batch of its links (`link-settings`): one walk of a span
+# that takes all of them (`locator_grammar::tests::`).
+"wz-session-core:locator_grammar::tests:::08dba2e8" = "wz-session-core|hook|locator_grammar::tests::|"
+"wz-session-core:locator_grammar::tests:::08dba2e8 link-settings" = ""
+"wz-session-core:locator_grammar::tests:::08dba2e8 stream-socket-buffers" = ""
+
+# A link's pre-shared key read beside its material where the build has that link
+# (`carries-tls-psk-at-link`).
+"wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link:018c8d93" = "wz-session-core|hook|locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link|"
+"wz-session-core:locator_grammar::tests::a_pre_shared_key_is_read_where_the_build_has_its_link:018c8d93 carries-tls-psk-at-link" = ""
 
 # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
 # read whose sink a walk hands a lent payload through and stops where it says: that test is
@@ -8306,6 +8323,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-close-tells-peers" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-concurrent-reads" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-congestion-control-check" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-holds-endpoint" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-joins-group" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-in-flight" = ""

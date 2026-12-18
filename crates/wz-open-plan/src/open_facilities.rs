@@ -8,7 +8,8 @@
 //! The reading is the plan the open itself runs on, so the answer cannot read a document
 //! differently from the open that consumes it: a listener fails the open under
 //! `listen/exit_on_failure`, a dial that reaches no target fails it under
-//! `connect/exit_on_failure`, a client with no endpoint to dial has only its scouting, and the
+//! `connect/exit_on_failure` or, for a client, always, a client with no endpoint to dial has only
+//! its scouting, and the
 //! certificate and credential files the plan read are files the open cannot go on without.
 
 use wz_session_core::facilities::{device_requires, OpenFacts, Scouting};
@@ -28,7 +29,10 @@ impl OpenPlan {
         };
         device_requires(&OpenFacts {
             connect: &self.connect,
-            dial_must_succeed: self.dial.policy.exit_on_failure,
+            // A client's connect fails its open when no target answers and reads no
+            // `exit_on_failure` (`zenoh/src/net/runtime/orchestrator.rs` @
+            // `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`).
+            dial_must_succeed: self.role == WhatAmI::Client || self.dial.policy.exit_on_failure,
             listen: &self.listen,
             groups: self
                 .groups
@@ -114,17 +118,31 @@ mod tests {
         );
     }
 
+    /// A client's dial fails its open when it reaches none of its targets whatever
+    /// `connect/exit_on_failure` says, as zenoh's client connect never reads that key
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`), so its
+    /// target's socket is required; a peer's dial that may fail requires nothing of its targets.
+    /// The peer's target is reached over udp: it listens on tcp by default, and its listener
+    /// requires the tcp socket whatever its dial does. Turned red by the client's requirement
+    /// read off `exit_on_failure`, or a peer's dial that may fail read as one that must succeed.
     #[test]
-    fn a_dial_that_may_fail_requires_nothing_of_its_targets() {
-        let got = plan(
-            WhatAmI::Client,
-            &["tcp/192.0.2.1:7447"],
-            &[],
-            "scouting: { multicast: { enabled: false } }, connect: { exit_on_failure: false }",
-        )
-        .device_requires();
-        assert_eq!(got.requires, ["entropy", "threads"]);
-        assert_eq!(got.may_require, Some(vec!["interface-list", "sockets-tcp"]));
+    fn a_dial_that_may_fail_requires_nothing_of_its_targets_but_a_clients_must_succeed() {
+        let may_fail =
+            "scouting: { multicast: { enabled: false } }, connect: { exit_on_failure: false }";
+        let client =
+            plan(WhatAmI::Client, &["tcp/192.0.2.1:7447"], &[], may_fail).device_requires();
+        assert_eq!(client.requires, ["entropy", "sockets-tcp", "threads"]);
+        assert_eq!(client.may_require, Some(vec!["interface-list"]));
+
+        let peer = plan(WhatAmI::Peer, &["udp/192.0.2.1:7447"], &[], may_fail).device_requires();
+        assert!(!peer.requires.contains(&"sockets-udp"), "{peer:?}");
+        assert!(
+            peer.may_require
+                .as_ref()
+                .is_some_and(|may| may.contains(&"sockets-udp")),
+            "{peer:?}"
+        );
     }
 
     #[test]

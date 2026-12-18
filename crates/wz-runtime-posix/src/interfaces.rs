@@ -256,6 +256,8 @@ impl Seen {
 enum Asked<'n> {
     /// Every one that can carry multicast.
     Multicast,
+    /// Every one that is up, whatever its carrier and its multicast flag.
+    Up,
     /// Every one that can carry multicast, by an address that is not a loopback's.
     Routable,
     /// The one of this name, refused where it is absent, down or without a carrier.
@@ -278,7 +280,11 @@ fn interfaces_in(
 ) -> Result<Kept, IfaceResolveError> {
     let mut fold = Fold::new(out);
     // What a name asks the walk to show; a question that names none has nothing to show.
-    let unnamed = !matches!(asked, Asked::Named(_));
+    let named = match asked {
+        Asked::Named(name) => Some(name),
+        Asked::Multicast | Asked::Up | Asked::Routable => None,
+    };
+    let unnamed = named.is_none();
     let mut seen = Seen {
         found: unnamed,
         up: unnamed,
@@ -292,6 +298,10 @@ fn interfaces_in(
             seen.found = true;
             seen.up |= entry.up;
             seen.running |= entry.running;
+        } else if matches!(asked, Asked::Up) {
+            if !entry.up {
+                return;
+            }
         } else if !entry.carries_multicast() {
             return;
         }
@@ -552,15 +562,26 @@ impl InterfaceTable {
 
     /// The first address of the family `v6` names of every interface that can carry multicast, one
     /// for each interface, in the table's order, folded into `out`: the interfaces a scouting window
-    /// asks a group of that family on, as zenoh-pico's scout walks the interfaces of its group's
-    /// family (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
-    /// `iter->_family = endpoint._iptcp->ai_family;`). A second socket on the same interface would
-    /// reach no node the first does not, and a loopback has no `IFF_MULTICAST` on the hosts this
-    /// crate is built for, so the flag test leaves it out.
+    /// asks a group of that family on under [`InterfaceRule::CarriesMulticast`], as zenoh's `auto`
+    /// asks (`commons/zenoh-util/src/net/mod.rs` @
+    /// `if iface.is_up() && iface.is_running() && iface.is_multicast() {`). A second socket on the
+    /// same interface would reach no node the first does not, and a loopback has no `IFF_MULTICAST`
+    /// on the hosts this crate is built for, so the flag test leaves it out.
     pub fn multicast_interface_addresses(&self, v6: bool, out: &mut [MulticastInterface]) -> Kept {
+        self.interface_addresses(InterfaceRule::CarriesMulticast, v6, out)
+    }
+
+    /// The first address of the family `v6` names of every interface `rule` takes, one for each
+    /// interface, in the table's order, folded into `out` (see [`InterfaceRule`]).
+    pub fn interface_addresses(
+        &self,
+        rule: InterfaceRule,
+        v6: bool,
+        out: &mut [MulticastInterface],
+    ) -> Kept {
         interfaces_in(
             &|visit: &mut dyn FnMut(Entry<'_>)| self.each(visit),
-            Asked::Multicast,
+            rule.asked(),
             v6,
             out,
         )
@@ -669,12 +690,59 @@ fn c_int_of(family: libc::sa_family_t) -> libc::c_int {
     libc::c_int::from(family)
 }
 
+/// Which interfaces a scouting window walks of the host's when no interface is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterfaceRule {
+    /// Every interface that is up, running and `IFF_MULTICAST`, as zenoh's `auto` takes them
+    /// (`commons/zenoh-util/src/net/mod.rs` @
+    /// `if iface.is_up() && iface.is_running() && iface.is_multicast() {`).
+    CarriesMulticast,
+    /// Every interface that is up, a loopback and one with no carrier among them, as zenoh-pico's
+    /// scout iterator takes them, which asks of an entry its family and `IFF_UP` alone
+    /// (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+    /// `((iter->_current->ifa_flags & IFF_UP) == 0U) ||`).
+    Up,
+}
+
+impl InterfaceRule {
+    /// The rule a window walks by: [`Self::CarriesMulticast`] where `carriers` (the session's
+    /// `scout-multicast-interfaces` policy), [`Self::Up`] otherwise.
+    pub const fn of(carriers: bool) -> Self {
+        if carriers {
+            Self::CarriesMulticast
+        } else {
+            Self::Up
+        }
+    }
+
+    /// The walk's question for the rule.
+    #[cfg(unix)]
+    const fn asked(self) -> Asked<'static> {
+        match self {
+            Self::CarriesMulticast => Asked::Multicast,
+            Self::Up => Asked::Up,
+        }
+    }
+}
+
 /// The first address of the family `v6` names of every interface that can carry multicast, read
 /// from the host's list now and folded into `out`; `None` when it could not be read. See
 /// `InterfaceTable::multicast_interface_addresses`.
 #[cfg(unix)]
 pub fn multicast_interface_addresses(v6: bool, out: &mut [MulticastInterface]) -> Option<Kept> {
-    interfaces_in(&each_interface, Asked::Multicast, v6, out).ok()
+    interface_addresses(InterfaceRule::CarriesMulticast, v6, out)
+}
+
+/// The first address of the family `v6` names of every interface `rule` takes, read from the
+/// host's list now and folded into `out`; `None` when it could not be read. See
+/// `InterfaceTable::interface_addresses`.
+#[cfg(unix)]
+pub fn interface_addresses(
+    rule: InterfaceRule,
+    v6: bool,
+    out: &mut [MulticastInterface],
+) -> Option<Kept> {
+    interfaces_in(&each_interface, rule.asked(), v6, out).ok()
 }
 
 /// The interfaces a walk hands a scouting window: one past the most it asks on, so that a window
@@ -683,14 +751,25 @@ pub fn multicast_interface_addresses(v6: bool, out: &mut [MulticastInterface]) -
 const WALKED: usize = wz_session_core::caps::MAX_SCOUT_INTERFACES + 1;
 
 /// Hand `each` every interface that can carry multicast and holds an address of the family `v6`
-/// names, with its first one, read from the host's list now where the system holds it
-/// ([`multicast_interface_addresses`], into a buffer of the stack): whether the list could be read,
-/// `each` not called where it could not. Nothing of the list is copied and no list of addresses
-/// made: a scouting window asks its interfaces with no allocation of its own.
+/// names, with its first one ([`walk_interfaces`] under [`InterfaceRule::CarriesMulticast`]).
 #[cfg(unix)]
 pub fn walk_multicast_interfaces(v6: bool, each: &mut dyn FnMut(MulticastInterface)) -> bool {
+    walk_interfaces(InterfaceRule::CarriesMulticast, v6, each)
+}
+
+/// Hand `each` every interface `rule` takes that holds an address of the family `v6` names, with
+/// its first one, read from the host's list now where the system holds it
+/// ([`interface_addresses`], into a buffer of the stack): whether the list could be read, `each`
+/// not called where it could not. Nothing of the list is copied and no list of addresses made: a
+/// scouting window asks its interfaces with no allocation of its own.
+#[cfg(unix)]
+pub fn walk_interfaces(
+    rule: InterfaceRule,
+    v6: bool,
+    each: &mut dyn FnMut(MulticastInterface),
+) -> bool {
     let mut held = [MulticastInterface::EMPTY; WALKED];
-    let Some(kept) = multicast_interface_addresses(v6, &mut held) else {
+    let Some(kept) = interface_addresses(rule, v6, &mut held) else {
         return false;
     };
     for &interface in held.iter().take(kept.len) {
@@ -771,6 +850,18 @@ pub fn multicast_interface_addresses(v6: bool, out: &mut [MulticastInterface]) -
 #[cfg(windows)]
 pub fn walk_multicast_interfaces(v6: bool, each: &mut dyn FnMut(MulticastInterface)) -> bool {
     let _ = (v6, each);
+    false
+}
+
+/// See the Windows form of [`multicast_interface_addresses`]: there is no list to walk under any
+/// rule, and `each` is not called.
+#[cfg(windows)]
+pub fn walk_interfaces(
+    rule: InterfaceRule,
+    v6: bool,
+    each: &mut dyn FnMut(MulticastInterface),
+) -> bool {
+    let _ = (rule, v6, each);
     false
 }
 
@@ -1616,6 +1707,55 @@ mod tests {
             );
         }
 
+        /// Under zenoh-pico's rule a window asks by the first address of its family of each
+        /// interface that is up: a loopback and an interface with no carrier among them, as
+        /// zenoh-pico's scout iterator asks of an entry its family and `IFF_UP` alone, and never a
+        /// down one, a group's address or the second address of an interface. Turned red by a walk
+        /// that holds zenoh-pico's scout to zenoh's carrier and multicast flags, which finds nobody
+        /// on a host whose loopback is its only interface.
+        #[test]
+        fn a_window_under_picos_rule_asks_by_every_interface_that_is_up() {
+            let of = |index, address| MulticastInterface {
+                index,
+                address: ip(address),
+            };
+            let mut held = [MulticastInterface::EMPTY; 8];
+            let kept = table().interface_addresses(InterfaceRule::Up, false, &mut held);
+            assert_eq!(
+                held[..kept.len],
+                [
+                    of(1, "127.0.0.1"),
+                    of(2, "10.0.0.5"),
+                    of(3, "192.168.1.9"),
+                    of(5, "10.8.0.1")
+                ]
+            );
+            let kept = table().interface_addresses(InterfaceRule::Up, true, &mut held);
+            assert_eq!(
+                held[..kept.len],
+                [of(1, "::1"), of(2, "fe80::5"), of(6, "fd00::6")]
+            );
+            let loopback_alone = InterfaceTable::from_rows(alloc::vec![row(
+                "lo",
+                1,
+                (true, true, false),
+                Some("127.0.0.1")
+            )]);
+            let kept = loopback_alone.interface_addresses(InterfaceRule::Up, false, &mut held);
+            assert_eq!(held[..kept.len], [of(1, "127.0.0.1")]);
+            assert_eq!(
+                loopback_alone.interface_addresses(
+                    InterfaceRule::CarriesMulticast,
+                    false,
+                    &mut held
+                ),
+                Kept::default(),
+                "zenoh's rule asks a loopback nothing"
+            );
+            assert_eq!(InterfaceRule::of(true), InterfaceRule::CarriesMulticast);
+            assert_eq!(InterfaceRule::of(false), InterfaceRule::Up);
+        }
+
         /// A buffer with less room than the answer keeps the answer's first rows, in order, and
         /// says one was left out; a buffer of no room keeps none and says so. Turned red by a fold
         /// that writes past its room, keeps a later row in place of an earlier one, or loses the
@@ -1663,7 +1803,12 @@ mod tests {
         #[test]
         fn a_list_that_could_not_be_read_is_an_answer_of_its_own() {
             let unread: Source<'_> = &|_: &mut dyn FnMut(Entry<'_>)| false;
-            for asked in [Asked::Multicast, Asked::Routable, Asked::Named(b"eth0")] {
+            for asked in [
+                Asked::Multicast,
+                Asked::Up,
+                Asked::Routable,
+                Asked::Named(b"eth0"),
+            ] {
                 assert_eq!(
                     interfaces_in(unread, asked, false, &mut [MulticastInterface::EMPTY; 4]),
                     Err(IfaceResolveError::Undetermined)
@@ -1812,6 +1957,14 @@ mod tests {
                     handed, first,
                     "the walk of the host's list answers what the table does"
                 );
+                let kept = table.interface_addresses(InterfaceRule::Up, v6, &mut held);
+                let first: Vec<MulticastInterface> =
+                    held[..kept.len].iter().take(WALKED).copied().collect();
+                let mut handed = Vec::new();
+                assert!(walk_interfaces(InterfaceRule::Up, v6, &mut |interface| {
+                    handed.push(interface)
+                }));
+                assert_eq!(handed, first, "the walk under zenoh-pico's rule as well");
             }
         }
 

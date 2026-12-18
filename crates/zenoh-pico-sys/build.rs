@@ -50,6 +50,10 @@ include!("src/platform_map.rs");
 // crate so the rule is tested.
 include!("src/rustdoc_comment.rs");
 
+// The configuration header pico's reading of a `tls/` endpoint's config is compiled with, shared
+// with the crate so the rewrite is tested.
+include!("src/tls_config_header.rs");
+
 /// bindgen's callbacks: the comment above a C declaration reaches the binding's doc
 /// comment through `rustdoc_safe`, so a diagram in a pico header cannot be read as a link.
 #[derive(Debug)]
@@ -115,6 +119,23 @@ fn main() {
         config.cflag("/utf-8");
     }
     let dst = config.build();
+    let installed_include = dst.join("include");
+
+    // pico's reading of a `tls/` endpoint's config, compiled apart with the `tls/` link on
+    // (`src/tls_config_header.rs`), and linked before the library whose maps it fills.
+    let tls_include = tls_config_include(&installed_include, &out_dir);
+    let target = env::var("TARGET").unwrap_or_default();
+    let platform_def = platform_definition(&target).unwrap_or_else(|| {
+        panic!(
+            "zenoh-pico-sys: unsupported TARGET `{target}` — add the \
+             matching `ZENOH_*` platform macro to src/platform_map.rs"
+        )
+    });
+    compile_tls_config_reader(
+        &pico_src,
+        &[&tls_include, &installed_include, &include_dir],
+        platform_def,
+    );
 
     println!("cargo:rustc-link-search=native={}/lib", dst.display());
     println!("cargo:rustc-link-lib=static=zenohpico");
@@ -128,7 +149,6 @@ fn main() {
     // resolve to identical files post-install. Point bindgen at
     // BOTH so the source-tree `#include`s and the generated
     // `config.h` both resolve.
-    let installed_include = dst.join("include");
     // Use the wz-side wrapper header that pulls in zenoh-pico.h
     // (public surface) PLUS the internal protocol headers needed for
     // codec-level Layer 3 byte-compare tests (_z_*_encode + wbuf/
@@ -165,14 +185,6 @@ fn main() {
     // CMake-driven; since clang/clang++ is what bindgen uses
     // internally, pass `ZENOH_COMPILER_CLANG` so any C-side
     // #if-branches reach a consistent set of declarations.
-    let target = env::var("TARGET").unwrap_or_default();
-    let platform_def = platform_definition(&target).unwrap_or_else(|| {
-        panic!(
-            "zenoh-pico-sys: unsupported TARGET `{target}` — add the \
-             matching `ZENOH_*` platform macro to src/platform_map.rs"
-        )
-    });
-
     let bindings = bindgen::Builder::default()
         .parse_callbacks(Box::new(SafeComments))
         .header(main_header)
@@ -416,6 +428,28 @@ fn main() {
         // discriminant-equal agreement.
         .allowlist_function("_z_keyexpr_canonize")
         .allowlist_type("zp_keyexpr_canon_status_t")
+        // The endpoint link table: a text read by pico's endpoint parser and judged by the
+        // validators its open and its listen select a link with (link/link.c), so wz's reading
+        // of the link an endpoint opens is judged by pico's code rather than by a written table
+        // (wz-integration-tests, it_zenoh_pico_sys/files/endpoint_link_table.rs).
+        .allowlist_type("_z_endpoint_t")
+        .allowlist_function("_z_endpoint_from_string")
+        .allowlist_function("_z_endpoint_clear")
+        .allowlist_function("_z_endpoint_tcp_valid")
+        .allowlist_function("_z_endpoint_udp_unicast_valid")
+        .allowlist_function("_z_endpoint_udp_multicast_valid")
+        // And the text each link keeps of it, freed as pico frees what it allocates.
+        .allowlist_function("_z_endpoint_to_string")
+        // And the config it kept alone, written back by the link's key table, so a reader of
+        // wz's is compared with pico's on which value of a repeated key stands, where an unknown
+        // key ends the reading, and which metadata and config are refused
+        // (it_zenoh_pico_sys/files/layer3_udp_endpoint_keys.rs).
+        .allowlist_function("_z_endpoint_config_to_string")
+        .allowlist_function("z_free")
+        // And the code its open and its listen answer an endpoint they refuse before a link is
+        // made, which the table asks only of a row no validator of the side takes.
+        .allowlist_function("_z_open_link")
+        .allowlist_function("_z_listen_link")
         // bindgen layout-test surface: pin to `Debug` derivation to
         // unblock test-side equality checks against zenoh-pico's
         // typed shape.
@@ -428,16 +462,101 @@ fn main() {
         .write_to_file(out_dir.join("bindings.rs"))
         .expect("write bindings.rs");
 
+    // The reading of a `tls/` endpoint's config, bound from its header with the `tls/` link on.
+    // Its types are the library's, bound above, so nothing it names is bound again here.
+    bindgen::Builder::default()
+        .header(
+            include_dir
+                .join("zenoh-pico/link/config/tls.h")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .clang_arg(format!("-I{}", tls_include.display()))
+        .clang_arg(format!("-I{}", include_dir.display()))
+        .clang_arg(format!("-I{}", installed_include.display()))
+        .clang_arg(format!("-D{platform_def}"))
+        .clang_arg("-DZENOH_COMPILER_CLANG")
+        .clang_arg("-DZENOH_C_STANDARD=11")
+        .clang_args(extra_clang_args(&target))
+        .allowlist_function("_z_tls_config_from_strn")
+        .allowlist_function("_z_tls_config_to_str")
+        .allowlist_recursively(false)
+        .generate()
+        .expect("bindgen generation of the tls/ config reading")
+        .write_to_file(out_dir.join("bindings_tls.rs"))
+        .expect("write bindings_tls.rs");
+
     // Rerun policy: cargo watches the submodule's source tree so a
     // pin advance (or a local edit during diagnosis) triggers a
     // rebuild.
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/tls_config_header.rs");
     println!("cargo:rerun-if-changed={}/include", zenoh_src.display());
     println!("cargo:rerun-if-changed={}/src", zenoh_src.display());
     println!(
         "cargo:rerun-if-changed={}/CMakeLists.txt",
         zenoh_src.display()
     );
+}
+
+/// The directory holding the configuration header pico's library was built with, with its `tls/`
+/// link turned on (`with_tls_link`), for pico's reading of a `tls/` endpoint's config to be compiled
+/// and bound with, searched before the library's own headers.
+fn tls_config_include(installed_include: &Path, out_dir: &Path) -> PathBuf {
+    let built = installed_include.join("zenoh-pico").join("config.h");
+    let header = std::fs::read_to_string(&built)
+        .unwrap_or_else(|e| panic!("zenoh-pico-sys: {}: {e}", built.display()));
+    let on = with_tls_link(&header).unwrap_or_else(|| {
+        panic!(
+            "zenoh-pico-sys: {} does not turn the tls/ link off on exactly one line",
+            built.display()
+        )
+    });
+    let dir = out_dir.join("tls-config-include");
+    let config_dir = dir.join("zenoh-pico");
+    std::fs::create_dir_all(&config_dir)
+        .unwrap_or_else(|e| panic!("zenoh-pico-sys: {}: {e}", config_dir.display()));
+    std::fs::write(config_dir.join("config.h"), on)
+        .unwrap_or_else(|e| panic!("zenoh-pico-sys: {}: {e}", config_dir.display()));
+    dir
+}
+
+/// Compile pico's reading of a `tls/` endpoint's config, the one source of the library it needs
+/// (`tls_config_header`'s), into a library
+/// of its own, with the definitions pico's CMake gives each of its sources: the platform's, the
+/// compiler's and the C standard's (`vendor/zenoh-pico/CMakeLists.txt` @
+/// `pico_add_compile_definition(ZENOH_C_STANDARD=${CMAKE_C_STANDARD})`).
+fn compile_tls_config_reader(pico_src: &Path, includes: &[&Path], platform_def: &str) {
+    let mut build = cc::Build::new();
+    build.file(
+        pico_src
+            .join("src")
+            .join("link")
+            .join("config")
+            .join("tls.c"),
+    );
+    for dir in includes {
+        build.include(dir);
+    }
+    build
+        .define(platform_def, None)
+        .define("ZENOH_C_STANDARD", "11");
+    let compiler = build.get_compiler();
+    let flavour = if compiler.is_like_msvc() {
+        "ZENOH_COMPILER_MSVC"
+    } else if compiler.is_like_clang() {
+        "ZENOH_COMPILER_CLANG"
+    } else if compiler.is_like_gnu() {
+        "ZENOH_COMPILER_GCC"
+    } else {
+        "ZENOH_COMPILER_OTHER"
+    };
+    build.define(flavour, None);
+    // As the library's own MSVC build is told, for the reason given where it is.
+    if compiler.is_like_msvc() {
+        build.flag("/utf-8");
+    }
+    build.compile("zenohpico_tls_config");
 }
 
 /// R311y608 — remove `build_dir` when CMake would wipe its cache anyway.

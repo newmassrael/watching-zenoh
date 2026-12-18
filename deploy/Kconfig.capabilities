@@ -434,6 +434,13 @@ config WZ_CAP_PEER_CLOSE_FINAL
 	  A peer's Close taken as final for the link it ended (peer-close-is-final). Off, the endpoint is dialled again after a Close as after any loss.
 	  Exported by: pico, c.
 
+config WZ_CAP_CONNECT_HOLDS_ENDPOINT
+	bool "connect-holds-endpoint"
+	default n
+	help
+	  A client's open held on the endpoint it retries until its retry is over (client-connect-holds-endpoint). Off, each round of the retry dials every endpoint.
+	  Exported by: c.
+
 config WZ_CAP_LOCALITY_OPTIONS_SUB
 	bool "locality-options-sub"
 	default n
@@ -1048,7 +1055,7 @@ config WZ_CAP_LINK_SETTINGS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf).
+	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, how long its handshake may take, what is made of a link that crossed it, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors), for every link to one node by its zid (zext_config_set_node_settings), and for a named path of endpoints read as the layer between the session's and each endpoint's (zext_config_set_path); and the buffers of a tcp/ or tls/ link's socket, stated on its endpoint as zenoh states them (so_sndbuf, so_rcvbuf); and the batch a tcp/, udp/, tls/, ws/ or quic/ link offers, stated on its endpoint (batch_size, 1 to the session's batch, the smaller of the two offers used); and such a link that does not batch, stated on its endpoint (batching=off: each message a frame of its own, sent at once).
 	  Exported by: pico.
 
 config WZ_CAP_LINK_TIMES

@@ -1983,9 +1983,10 @@ async fn drive_client(
             .collect(),
         None => Vec::new(),
     };
-    // R2948 — over the whole list, by `drive_connect_phase`: the endpoints that
-    // do not retry once each in order, then the retrying ones raced on their own
-    // schedules, the first to open winning. A client that did not connect fails
+    // R2948 — over the whole list, by `drive_connect_phase`: the endpoints in order, the
+    // first one that retries retried alone until the budget is spent where the session's
+    // `client-connect-holds-endpoint` holds, as zenoh's client connect does, and the
+    // retrying ones raced on their own schedules otherwise. A client that did not connect fails
     // its open: upstream's client connect never reads `exit_on_failure`
     // (R2942 correcting R2936, which released a client too).
     //
@@ -2011,12 +2012,18 @@ async fn drive_client(
     // that did not open.
     let first = match scouted {
         Some(first) => first.map_err(|()| OpenError::DriveFailed),
-        None => drive_connect_phase_on(&dialer.clock, phase.policy.budget, &scheduled, &attempt)
-            .await
-            .map_err(|e| {
-                log_open_failure(&format!("connect to {endpoints:?}"), &e);
-                e.last.unwrap_or(OpenError::LinkFailed)
-            }),
+        None => drive_connect_phase_on(
+            &dialer.clock,
+            phase.policy.budget,
+            &scheduled,
+            shared.session_policy().client_connect_holds_endpoint(),
+            &attempt,
+        )
+        .await
+        .map_err(|e| {
+            log_open_failure(&format!("connect to {endpoints:?}"), &e);
+            e.last.unwrap_or(OpenError::LinkFailed)
+        }),
     };
     let (mut face, mut session) = match first {
         Ok(opened) => opened,
@@ -2078,10 +2085,14 @@ async fn drive_client(
         if stop.load(Ordering::SeqCst) || rescheduled.is_empty() {
             return;
         }
+        // The redial races every endpoint, as zenoh's redial of a closed session stops at the
+        // first that connects (`zenoh/src/net/runtime/orchestrator.rs` @
+        // `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`).
         let redialing = drive_connect_phase_on(
             &dialer.clock,
             PhaseBudget::UNBOUNDED,
             &rescheduled,
+            false,
             &attempt,
         );
         (face, session) = tokio::select! {
@@ -4226,9 +4237,9 @@ impl ResolvedGroup {
     /// refuses what the others refuse, and its sockets take the two link policies as `policy`
     /// holds them.
     fn link_of(endpoint: &str, policy: &SessionPolicy) -> Option<GroupLinkSpec> {
-        use wz_session_core::group_locator::{parse_group_locator, GroupLocator};
+        use wz_session_core::group_locator::{parse_group_locator, GroupLocator, PairRule};
 
-        match parse_group_locator(endpoint) {
+        match parse_group_locator(endpoint, PairRule::OF_THE_BUILD) {
             Ok(GroupLocator::Udp(group)) => Some(GroupLinkSpec::Udp {
                 group: group.group().ip(),
                 port: group.group().port(),
@@ -8204,15 +8215,10 @@ mod multicast_face_tests {
             socket.extra_joins,
             [IpAddr::V4(Ipv4Addr::new(224, 0, 0, 225))]
         );
-        for refused in [
-            "udp/224.0.0.224:7447?rel=1",
-            "udp/224.0.0.224:7447#join=ff02::1",
-        ] {
-            assert!(
-                ResolvedGroup::link_of(refused, &policy).is_none(),
-                "{refused}"
-            );
-        }
+        assert!(
+            ResolvedGroup::link_of("udp/224.0.0.224:7447#join=ff02::1", &policy).is_none(),
+            "a join of the other family"
+        );
         let mut long = String::from("udp/224.0.0.224:7447#x=");
         while long.len() <= wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN {
             long.push('e');

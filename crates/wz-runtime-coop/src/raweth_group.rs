@@ -280,7 +280,7 @@ mod tests {
     use alloc::string::String;
     use alloc::vec::Vec;
     use core::cell::RefCell;
-    use wz_session_core::group_locator::parse_group_locator;
+    use wz_session_core::group_locator::{parse_group_locator, PairRule};
     use wz_session_core::raweth_link::{
         deframe, frame, member_address, RawEthHeader, DEFAULT_ETHTYPE,
     };
@@ -383,7 +383,8 @@ mod tests {
 
     /// The halves of the reth group `endpoint` names, joined on `medium`.
     fn joined(medium: &Rc<RefCell<Medium>>, endpoint: &str) -> GroupHalves<impl SplitGroup> {
-        let group = parse_group_locator(endpoint).expect("a group endpoint");
+        let group =
+            parse_group_locator(endpoint, PairRule::OF_THE_BUILD).expect("a group endpoint");
         let mut joined = joiner(medium)
             .join(&group, GroupOptions::default(), UNSIZED)
             .expect("a reth group joins");
@@ -417,19 +418,21 @@ mod tests {
     fn a_reth_group_opens_its_interface_and_another_is_the_wrapped_joiners() {
         let medium = Rc::default();
         let joiner = joiner(&medium);
-        let reth = parse_group_locator("reth/02:00:00:00:00:01#iface=eth9").expect("reth");
+        let reth = parse_group_locator("reth/02:00:00:00:00:01#iface=eth9", PairRule::OF_THE_BUILD)
+            .expect("reth");
         let group = joiner
             .join(&reth, GroupOptions::default(), UNSIZED)
             .expect("a reth group joins")
             .transport;
         assert_eq!(joiner.raweth.opened.borrow().as_slice(), ["eth9"]);
         assert_eq!(group.frame_budget(), 1514 - 16);
-        let udp = parse_group_locator("udp/224.0.0.224:7446").expect("udp");
+        let udp = parse_group_locator("udp/224.0.0.224:7446", PairRule::OF_THE_BUILD).expect("udp");
         assert!(matches!(
             joiner.join(&udp, GroupOptions::default(), UNSIZED),
             Err(LinkOpenError::Unsupported)
         ));
-        let down = parse_group_locator("reth/02:00:00:00:00:01#iface=down").expect("reth");
+        let down = parse_group_locator("reth/02:00:00:00:00:01#iface=down", PairRule::OF_THE_BUILD)
+            .expect("reth");
         assert!(matches!(
             joiner.join(&down, GroupOptions::default(), UNSIZED),
             Err(LinkOpenError::Refused)
@@ -443,7 +446,8 @@ mod tests {
     fn a_reth_group_that_states_a_loopback_is_not_joined() {
         let medium = Rc::default();
         let joiner = joiner(&medium);
-        let reth = parse_group_locator("reth/02:00:00:00:00:01#iface=eth9").expect("reth");
+        let reth = parse_group_locator("reth/02:00:00:00:00:01#iface=eth9", PairRule::OF_THE_BUILD)
+            .expect("reth");
         let stated = GroupOptions {
             loopback: Some(wz_session_core::policy::MulticastLoopback::On),
         };

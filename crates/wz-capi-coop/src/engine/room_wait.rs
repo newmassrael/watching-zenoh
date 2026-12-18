@@ -429,6 +429,10 @@ pub(super) struct Spending {
     /// counts from.
     #[cfg(feature = "link-times")]
     from_us: u64,
+    /// When something of the message last left, on the session's clock, which a link that states
+    /// a window of its own counts from.
+    #[cfg(feature = "link-times")]
+    moved_us: u64,
 }
 
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
@@ -441,6 +445,8 @@ impl Spending {
             counted: 0,
             #[cfg(feature = "link-times")]
             from_us: now_us,
+            #[cfg(feature = "link-times")]
+            moved_us: now_us,
         }
     }
 
@@ -462,6 +468,10 @@ impl Spending {
         self.counted = self.counted.max(sent);
         if wait.take_left() {
             self.deadline.progressed();
+            #[cfg(feature = "link-times")]
+            {
+                self.moved_us = now_us;
+            }
         }
     }
 
@@ -470,11 +480,14 @@ impl Spending {
         self.deadline.left_us()
     }
 
-    /// How long the send may still wait on a link that states `own_us` for its wait.
+    /// How long the send may still wait on a link that states `own_us` for its whole wait and
+    /// `window_us` for its window with no progress, either `None` for the session's.
     #[cfg(feature = "link-times")]
-    fn left_on(&self, own_us: u64) -> u64 {
-        self.deadline
-            .left_of(own_us, self.at_us.saturating_sub(self.from_us))
+    fn left_on(&self, own_us: Option<u64>, window_us: Option<u64>) -> u64 {
+        self.deadline.left_on_link(
+            own_us.map(|own_us| (own_us, self.at_us.saturating_sub(self.from_us))),
+            window_us.map(|window_us| (window_us, self.at_us.saturating_sub(self.moved_us))),
+        )
     }
 }
 
@@ -689,11 +702,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let (mut least_us, mut from) = (u64::MAX, 0);
             while let Some(at) = waited.next_from(from) {
                 from = at.saturating_add(1);
-                let own_us = self
-                    .direct
-                    .get(at)
-                    .and_then(|face| face.stated_send_wait_us());
-                let left_us = own_us.map_or(spending.left_us(), |own_us| spending.left_on(own_us));
+                let face = self.direct.get(at);
+                let own_us = face.and_then(|face| face.stated_send_wait_us());
+                let window_us = face.and_then(|face| face.stated_no_progress_us());
+                let left_us = spending.left_on(own_us, window_us);
                 if left_us == 0 && waited_out {
                     ended.insert(at);
                     waited.set(at, false);
@@ -1105,6 +1117,35 @@ mod tests {
         let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60_000), 10);
         spending.after_pass(10, wait);
         spending
+    }
+
+    /// A face whose link states its own window waits within it, counted from the last pass in which
+    /// something of the message left, in place of the session's, and its own whole wait counted
+    /// from the first pass; a face that states neither waits as the session's. Turned red by a
+    /// face's window counted from the first pass, or read over by the session's.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_faces_own_window_counts_from_the_last_progress() {
+        let wait = SendWait::of(false);
+        wait.kept(None, Some(1));
+        let mut spending = windowed(&wait);
+        assert_eq!(spending.left_on(None, None), spending.left_us(), "CONTROL");
+        assert_eq!(spending.left_on(None, Some(200)), 200, "its own window");
+        wait.kept(Some(1), Some(2));
+        spending.after_pass(310, &wait);
+        assert_eq!(
+            spending.left_on(None, Some(200)),
+            200,
+            "whole again from the pass that moved"
+        );
+        wait.kept(Some(2), Some(2));
+        spending.after_pass(460, &wait);
+        assert_eq!(spending.left_on(None, Some(200)), 50);
+        assert_eq!(
+            spending.left_on(Some(400), Some(1_000)),
+            0,
+            "its own whole wait, from the first pass at 10"
+        );
     }
 
     /// Two faces keep a chain of the send's each, and only the second's goes on, below the first's

@@ -42,10 +42,12 @@ use wz_capi_c::abi::{
     z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::z_bytes_copy_from_str;
-use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
+use wz_capi_c::config::{
+    z_config_default, z_config_drop, z_config_loan_mut, zc_config_insert_json5,
+};
 use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::put::z_put;
-use wz_capi_c::result::{Z_EINVAL, Z_ENETWORK, Z_OK};
+use wz_capi_c::result::{Z_EGENERIC, Z_ENETWORK, Z_OK};
 use wz_capi_c::scout::{z_closure_hello, z_scout, z_scout_options_t, Z_WHATAMI_PEER};
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
@@ -708,7 +710,8 @@ unsafe fn scout_with_address(address: &str, budget_ms: u64, hellos: &AtomicUsize
 /// `z_scout` reads `scouting/multicast/address` as zenoh's config types it, a socket address
 /// (`commons/zenoh-config/src/lib.rs` @ `address: Option<SocketAddr>,`), by the reader the open's
 /// scouting reads it with: a group in that form is scouted on, and a zenoh-pico locator or a
-/// group with no port is refused rather than scouted somewhere the config did not name. Needs no
+/// group with no port is refused by the config's door, as zenoh-c's insert refuses a value its
+/// typed config cannot hold, rather than scouted somewhere the config did not name. Needs no
 /// delivery: the window may hear nothing, and its result is the reading.
 #[test]
 fn z_scout_reads_its_group_as_zenohs_socket_and_refuses_a_pico_locator() {
@@ -717,16 +720,27 @@ fn z_scout_reads_its_group_as_zenohs_socket_and_refuses_a_pico_locator() {
     // SAFETY: `hellos` outlives each scout.
     unsafe {
         assert_eq!(scout_with_address(&group_text, 100, &hellos), Z_OK);
-        assert_eq!(
-            scout_with_address(&format!("\"udp/224.0.0.231:{port}\""), 100, &hellos),
-            Z_EINVAL,
-            "a zenoh-pico locator is not zenoh's form of the key"
-        );
-        assert_eq!(
-            scout_with_address("\"224.0.0.231\"", 100, &hellos),
-            Z_EINVAL,
-            "a group with no port"
-        );
+    }
+    for (address, why) in [
+        (
+            format!("\"udp/224.0.0.231:{port}\""),
+            "a zenoh-pico locator is not zenoh's form of the key",
+        ),
+        (String::from("\"224.0.0.231\""), "a group with no port"),
+    ] {
+        // SAFETY: a zeroed owned config is the gravestone `z_config_default` overwrites.
+        let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        assert_eq!(unsafe { z_config_default(&mut cfg) }, Z_OK);
+        let key = CString::new("scouting/multicast/address").unwrap();
+        let value = CString::new(address).unwrap();
+        // SAFETY: a live config and two C strings.
+        let rc = unsafe {
+            zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr())
+        };
+        assert_eq!(rc, Z_EGENERIC, "{why}");
+        // SAFETY: the config is live and dropped once.
+        unsafe { z_config_drop((&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>()) };
     }
 }
 

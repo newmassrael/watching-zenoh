@@ -8940,6 +8940,7 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
         open_retry: config.persistence.connect,
         pace: config.persistence.connect_pace,
         reconnect: config.reconnect,
+        holds_retried_endpoint: false,
     }
 }
 
@@ -15251,6 +15252,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = armed;
     }
 
+    /// Have the session's answering pass over every Scout from `askers` (`scout-answer`): the
+    /// addresses its own scouting asks by, whose Scouts the group carries back to it with no zid
+    /// to tell them by, as zenoh's autoconnect sends them. Empty once that scouting ended. A
+    /// session that answers no Scout, or is closed, has nothing to pass over.
+    #[cfg(feature = "scout-answer")]
+    pub(crate) fn answer_none_from(&self, askers: &[core::net::SocketAddr]) {
+        if let Some(mut core) = self.live() {
+            if let Some(answer) = core.0.engine.scout_answer.as_mut() {
+                answer.pass_over(askers);
+            }
+        }
+    }
+
     /// The engine [`Self::open_made_in`] opens, built where it is kept and not yet bound, joined
     /// or dialled: the config made, the key-wire form judged, the arena reserved and its tables
     /// lent, the zid decided; then the links lent their buffers and cells, the task and timer
@@ -15662,7 +15676,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The dial role's face's life, over the endpoints it dials. Its record is built where its
         // place lies, with the face table, inside the engine's state below.
         let dial_life = (
-            link_times(&config),
+            LinkTimes {
+                // A client's open holds the endpoint it retries where the session's policy says,
+                // as zenoh's client connect does; a peer and a router dial every endpoint.
+                holds_retried_endpoint: config.whatami == WhatAmI::Client
+                    && policy.client_connect_holds_endpoint(),
+                ..link_times(&config)
+            },
             LinkRole::Dial,
             // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them. A
             // walk that looks its node up has written none yet, and walks over the row its lookup
@@ -17241,10 +17261,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The text of the endpoint the dial role's face is dialled to while its link is up, whose
-    /// handshake has completed: one the session's config states, or one its lookup found, which
-    /// the walk wrote in the same rows. `None` while that face has no link up.
-    pub fn dialled_text(&self) -> Option<String> {
+    /// `read` handed the text of the endpoint the session listens on at `at`, as its config
+    /// states it, under the session's lock; `None` past the last, and once the session is closed.
+    pub fn read_listen<R>(&self, at: usize, read: impl FnOnce(&str) -> R) -> Option<R> {
+        let core = self.live()?;
+        let endpoints = &core.0.engine.transport.endpoints;
+        (at < endpoints.listens()).then(|| read(endpoints.listen_text(at)))
+    }
+
+    /// `read` handed the endpoint the session joined its group of the config's `row` by, as
+    /// written, under the session's lock; `None` for a row it joined none by, and once the
+    /// session is closed.
+    #[cfg(all(feature = "connectivity", feature = "group"))]
+    pub fn read_group<R>(&self, row: usize, read: impl FnOnce(&str) -> R) -> Option<R> {
+        let core = self.live()?;
+        let endpoint = group::GroupEndpoints::endpoint(&core.0.engine.groups, row);
+        (!endpoint.is_empty()).then(|| read(endpoint))
+    }
+
+    /// `read` handed the text of the endpoint the dial role's face is dialled to while its link
+    /// is up, whose handshake has completed: one the session's config states, or one its lookup
+    /// found, which the walk wrote in the same rows. Lent where the rows hold it, under the
+    /// session's lock, so no copy of it is made; `None` while that face has no link up.
+    pub fn read_dialled<R>(&self, read: impl FnOnce(&str) -> R) -> Option<R> {
         use wz_session_core::link_life::LinkRole;
         let core = self.live()?;
         let row = core.0.faces.placed().find_map(|(_, place)| {
@@ -17252,7 +17291,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (life.role() == LinkRole::Dial && place.face.facts(place.row).is_some())
                 .then(|| life.endpoint_row())
         })?;
-        Some(core.0.engine.transport.endpoints.dial_text(row).into())
+        Some(read(core.0.engine.transport.endpoints.dial_text(row)))
     }
 
     /// How many faces of the session `core` holds have a link that is up, whose handshake has

@@ -1,75 +1,111 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! What this ABI makes of an endpoint's text, `<protocol>/<address>[?metadata][#config]`, as
-//! zenoh-pico's link for its scheme reads it (`wz_session_core::endpoint::LinkConfig`): the text a
-//! session of the cooperative engine dials or listens on, and the text pico reports a group's
-//! link by, each put into its sink ([`PieceSink`]).
+//! This ABI's judgement of an endpoint's text, `<protocol>/<address>[?metadata][#config]`, before a
+//! session of the cooperative engine dials or listens on it: by the one reading the engine reads
+//! the text by (`wz_capi_coop::locator_text::endpoint_extent`), which the engine is handed the text
+//! as far as, so the door and the engine cannot read an endpoint apart.
 
+use wz_session_core::caps::MAX_LOCATOR_LEN;
 use wz_session_core::endpoint::{read_endpoint, Scheme};
-use wz_session_core::text_out::PieceOut;
-
-/// Where the text pico keeps of an endpoint (`LinkConfig::text`) is put, a piece at a time.
-pub(crate) enum PieceSink<'s, 't> {
-    /// Into the locator text a session is handed, which takes no piece once one did not fit:
-    /// `fits` is whether every piece so far did.
-    Kept {
-        kept: &'s mut wz_session_core::locator_directory::LocatorText,
-        fits: bool,
-    },
-    /// Into the text a link is reported by, which counts what it refuses itself.
-    #[cfg(feature = "connectivity")]
-    Lent(&'s mut wz_session_core::text_out::SliceText<'t>),
-    /// Never made: it holds the reported text's lifetime in a build that reports no link.
-    #[cfg(not(feature = "connectivity"))]
-    #[allow(dead_code)]
-    Never(core::convert::Infallible, core::marker::PhantomData<&'t ()>),
-    /// Into nothing, its bytes counted.
-    #[cfg(test)]
-    Counted(usize),
-}
-
-impl PieceOut for PieceSink<'_, '_> {
-    /// `piece` put after the pieces before it. Out of line: the text is put a piece at a time, and
-    /// each piece of each pair would carry the sink's choice and its put of its own.
-    #[inline(never)]
-    fn put(&mut self, piece: &str) {
-        match self {
-            Self::Kept { kept, fits } => *fits = *fits && keep_piece(kept, piece),
-            #[cfg(feature = "connectivity")]
-            Self::Lent(out) => wz_session_core::text_out::TextOut::push_str(*out, piece),
-            #[cfg(not(feature = "connectivity"))]
-            Self::Never(never, _) => match *never {},
-            #[cfg(test)]
-            Self::Counted(len) => *len = len.saturating_add(piece.len()),
-        }
-    }
-}
 
 /// Whether a unicast endpoint the program wrote can be handed to a session of the cooperative
-/// engine as pico reads it ([`engine_text`]): a scheme this build has no link for is refused
-/// first, with pico's `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` ([`link_built`]), a malformed config
-/// with pico's
-/// `_Z_ERR_CONFIG_INVALID_VALUE`, and a kept text past the build's `MAX_LOCATOR_LEN`, the bound
-/// every locator text of a session is held to, with pico's `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, what its
-/// reading of a config answers when it has no memory to hold a value in
-/// (`vendor/zenoh-pico/src/protocol/config.c` @ `ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;`). Judged
-/// before anything is opened, by the reading the engine's text is made by ([`kept_text`]), into a
-/// locator text of the stack that is let go of here.
-// Out of line: an open judges each endpoint it was handed through it, and each judgement
-// inlined carried the reading of the scheme and the locator text of its own.
-#[inline(never)]
+/// engine: a scheme this build has no link for is refused first, with pico's
+/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` ([`link_built`]), a config or a metadata the reading
+/// refuses with `_Z_ERR_CONFIG_LOCATOR_INVALID`, the code pico's open and its listen answer for any
+/// endpoint their reading refuses (`vendor/zenoh-pico/src/link/link.c` @
+/// `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`), and a text the engine is handed past the build's
+/// `MAX_LOCATOR_LEN`, the bound every locator text of a session is held to, with pico's
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, what its reading of a config answers when it has no memory to
+/// hold a value in (`vendor/zenoh-pico/src/protocol/config.c` @
+/// `ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;`).
+///
+/// An address pico's validators of a `tcp/`, `tls/`, `ws/` or `udp/` link refuse
+/// (`wz_session_core::endpoint::EndpointView::host_port`) names no link of the side either,
+/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` as pico's open and listen answer it
+/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of
+/// 0 among them: a listen locator takes one under `listen-port-zero` on
+/// ([`Side::Listen`]).
 pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
-    let scheme = read_endpoint(endpoint).scheme;
-    // A text with no scheme is the engine's to refuse, as an endpoint it cannot read.
-    if scheme != Scheme::Unnamed && !link_built(scheme) {
-        return Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
+    checked(endpoint, Side::Dial)
+}
+
+/// What an open asks a locator for, which tells its refusals apart ([`checked`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// A connect locator dialled over the link of its scheme.
+    Dial,
+    /// A connect locator of a peer that listens, added as a peer of the listen's transport, as
+    /// zenoh-pico adds it by its socket path, which reads the endpoint and takes a `tcp/` or a
+    /// `tls/` one alone (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_open_socket(`): every
+    /// other scheme is `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`, and a refusal of its reading is
+    /// answered with the reading's own code, `_Z_ERR_CONFIG_INVALID_VALUE` for the config
+    /// (`vendor/zenoh-pico/src/protocol/config.c` @ `_Z_ERROR_LOG(_Z_ERR_CONFIG_INVALID_VALUE);`),
+    /// where the link path answers `_Z_ERR_CONFIG_LOCATOR_INVALID`.
+    Peer,
+    /// The listen locator, a port of 0 taken where `port_zero` holds, the session's
+    /// `listen-port-zero` on, as zenoh binds a port the system chooses.
+    Listen {
+        /// `listen-port-zero`.
+        port_zero: bool,
+    },
+}
+
+/// Whether the locator `endpoint` can be handed to the engine for `side`, or the code pico's open
+/// refuses it with, read as [`checked_endpoint`] says: the one judgement of every locator of an
+/// open, so the side a locator is asked for is all its judgements differ by.
+// Out of line: an open judges each endpoint it was handed through it, and each judgement
+// inlined carried the reading of the scheme of its own.
+#[inline(never)]
+pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::ZResult> {
+    let view = read_endpoint(endpoint);
+    let unread = view.metadata_unread();
+    // A text with no scheme is the engine's to refuse, as an endpoint it cannot read. pico reads
+    // the metadata of an endpoint of any scheme before it asks for a link, so an unread one is
+    // refused as unread whether or not a link of the build takes the scheme.
+    if view.scheme != Scheme::Unnamed && !link_built(view.scheme) {
+        return Err(if unread {
+            crate::result::Z_ERR_CONFIG_LOCATOR_INVALID
+        } else {
+            crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+        });
     }
-    kept_text(
-        endpoint,
-        &mut wz_session_core::locator_directory::LocatorText::new(),
-    )
-    .map(|_| ())
+    // A scheme zenoh-pico has no link for is read by the engine's link of its own, by its own
+    // keys, and judged there; a `dtls/` link's pre-shared key is the open's to read, so its form
+    // is judged here, as a `tls/` link's material is.
+    #[cfg(feature = "link-dtls")]
+    let judged = view.scheme.pico_config_keys().is_some() || view.scheme == Scheme::Dtls;
+    #[cfg(not(feature = "link-dtls"))]
+    let judged = view.scheme.pico_config_keys().is_some();
+    if judged {
+        match wz_capi_coop::locator_text::endpoint_extent(endpoint) {
+            Some(handed) if !unread => {
+                if handed.len() > MAX_LOCATOR_LEN {
+                    return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+                }
+            }
+            _ if side == Side::Peer && !unread => {
+                return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE)
+            }
+            _ => return Err(crate::result::Z_ERR_CONFIG_LOCATOR_INVALID),
+        }
+    }
+    // The transport a `tls/` link of a pre-shared key runs on names the link the endpoint is
+    // (`crate::tls_config::LocatorTls::link_locator`), refused where it names none of the build.
+    #[cfg(feature = "link-tls-psk")]
+    if crate::tls_config::reads_tls_keys(view.scheme) {
+        crate::tls_config::LocatorTls::read(endpoint).link_locator()?;
+    }
+    let streams = matches!(view.scheme, Scheme::Tcp | Scheme::Tls);
+    let named = !(streams || matches!(view.scheme, Scheme::Ws | Scheme::Udp))
+        || view
+            .host_port()
+            .is_some_and(|(_, port)| port != 0 || side == Side::Listen { port_zero: true });
+    if named && (streams || side != Side::Peer) {
+        Ok(())
+    } else {
+        Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+    }
 }
 
 /// Whether this build has a link for `scheme`, as zenoh-pico's build has one for each link its
@@ -107,302 +143,182 @@ fn link_built(scheme: Scheme) -> bool {
     }
 }
 
-/// The text a session of the cooperative engine dials or listens on for a unicast `endpoint` the
-/// program wrote, as pico reads it: what pico's link reads stays for the engine, which carries it
-/// out or refuses it; the metadata and the config keys past the first one pico's link does not
-/// know are left out, as pico leaves them, so `tcp/127.0.0.1:7447#iface=lo` is dialled as
-/// `tcp/127.0.0.1:7447`, which pico's TCP link binds to no interface either. A scheme whose
-/// config this ABI does not read goes on as written, and one [`checked_endpoint`] refused is
-/// handed over as written, for the engine to refuse by name.
-///
-/// The text is made in `kept`, a locator text of the caller's stack, the form of the row the
-/// engine writes it into, so no text of an endpoint is a value of the heap. The reading the open
-/// hands the engine, which reads each endpoint by it as it writes the endpoint's row
-/// (`wz_capi_coop::open_source::EndpointReading`), and the one `zext_config_get_device_requires`
-/// reads an endpoint by.
-pub(crate) fn engine_text<'t>(
-    endpoint: &'t str,
-    kept: &'t mut wz_session_core::locator_directory::LocatorText,
-) -> &'t str {
-    kept_text(endpoint, kept).unwrap_or(endpoint)
-}
-
-/// What pico's link for the scheme of `endpoint` keeps of it, made in `kept`, or `endpoint`
-/// itself for a scheme whose config this ABI does not read; refused as [`checked_endpoint`] says,
-/// a kept text past `kept`'s room being one past `MAX_LOCATOR_LEN`. The one reading of an
-/// endpoint the check before the open and the text the engine is handed both make: out of line and
-/// generic over nothing, so they cannot read an endpoint differently and the code is one copy.
-#[inline(never)]
-fn kept_text<'a>(
-    endpoint: &'a str,
-    kept: &'a mut wz_session_core::locator_directory::LocatorText,
-) -> Result<&'a str, crate::result::ZResult> {
-    let view = read_endpoint(endpoint);
-    // A `tls/` link's config is its TLS material, and a `dtls/` link's its pre-shared key, read
-    // with the session's into the session's (`crate::tls_config`), so the engine is handed the
-    // locator of the link alone: a `tls/` endpoint whose transport is `dtls` as the `dtls/`
-    // locator of its address (`LocatorTls::link_locator`). With `link-settings` a `tls/` link
-    // is handed the two buffers of its socket the material's reading passed over as well.
-    #[cfg(feature = "link-tls")]
-    if crate::tls_config::reads_tls_keys(view.scheme) {
-        let read = crate::tls_config::LocatorTls::read(endpoint);
-        if read.is_malformed() {
-            return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
-        }
-        let link = read.link_locator()?;
-        #[cfg(feature = "link-settings")]
-        if !read.is_dtls() && read.buffers.iter().any(Option::is_some) {
-            use wz_session_core::endpoint::{AddressText, ConfigText, EndpointText};
-            let text = EndpointText {
-                scheme: "",
-                address: AddressText::Text(read.locator),
-                metadata: "",
-                config: ConfigText::Pairs {
-                    separator: "#",
-                    keys: &STREAM_BUFFER_KEYS,
-                    values: &read.buffers,
-                },
-            };
-            return kept_written(&text, kept);
-        }
-        if !link.scheme.is_empty() {
-            return kept_written(&link, kept);
-        }
-        return if read.locator.len() <= kept.capacity() {
-            Ok(read.locator)
-        } else {
-            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        };
-    }
-    let Some(keys) = link_keys(view.scheme) else {
-        return Ok(endpoint);
-    };
-    let read = view.link_config(keys);
-    if read.is_malformed() {
-        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
-    }
-    // A text with no config and no metadata is its own kept text: nothing is left out or put in
-    // order, so it is answered where it lies, held to the bound `kept` holds a text to.
-    if read.locator.len() == endpoint.len() {
-        return if endpoint.len() <= kept.capacity() {
-            Ok(endpoint)
-        } else {
-            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-        };
-    }
-    let mut sink = PieceSink::Kept {
-        kept: &mut *kept,
-        fits: true,
-    };
-    read.text("#").write(&mut sink);
-    if matches!(sink, PieceSink::Kept { fits: true, .. }) {
-        Ok(kept.as_str())
-    } else {
-        Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-    }
-}
-
-/// `text` written into `kept`, refused as one past `MAX_LOCATOR_LEN` when it does not fit. The
-/// `tls/` link's texts alone: the read of every other scheme writes its own in place, so a build
-/// without the link is the code it was.
-#[cfg(feature = "link-tls")]
-fn kept_written<'k>(
-    text: &wz_session_core::endpoint::EndpointText<'_>,
-    kept: &'k mut wz_session_core::locator_directory::LocatorText,
-) -> Result<&'k str, crate::result::ZResult> {
-    let mut sink = PieceSink::Kept {
-        kept: &mut *kept,
-        fits: true,
-    };
-    text.write(&mut sink);
-    if matches!(sink, PieceSink::Kept { fits: true, .. }) {
-        Ok(kept.as_str())
-    } else {
-        Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
-    }
-}
-
-/// The config keys this ABI's link for `scheme` reads: pico's link's
-/// ([`Scheme::pico_config_keys`]), and with `link-settings` a `tcp/` link's two socket buffers
-/// after its timeout, the keys zenoh's tcp link sizes its socket by
-/// (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`),
-/// which the engine reads as zenoh's link does. `None` for a scheme whose config this ABI does
-/// not read.
-pub(crate) fn link_keys(scheme: Scheme) -> Option<&'static [&'static str]> {
-    #[cfg(feature = "link-settings")]
-    if scheme == Scheme::Tcp {
-        return Some(&TCP_KEYS);
-    }
-    scheme.pico_config_keys()
-}
-
-/// The two buffers of a stream socket an endpoint states (`so_sndbuf`, `so_rcvbuf`), which a
-/// `tls/` endpoint keeps for the engine with `link-settings`, read apart from its TLS material.
-#[cfg(all(feature = "link-settings", feature = "link-tls"))]
-pub(crate) const STREAM_BUFFER_KEYS: [&str; 2] = [
-    wz_session_core::locator_grammar::SO_SNDBUF_KEY,
-    wz_session_core::locator_grammar::SO_RCVBUF_KEY,
-];
-
-/// A `tcp/` link's keys with `link-settings`: pico's timeout, then the socket's buffers.
-#[cfg(feature = "link-settings")]
-const TCP_KEYS: [&str; 3] = [
-    wz_session_core::locator_grammar::TOUT_KEY,
-    wz_session_core::locator_grammar::SO_SNDBUF_KEY,
-    wz_session_core::locator_grammar::SO_RCVBUF_KEY,
-];
-
-/// `piece` appended to `kept` with one copy; `false`, and `kept` as it was, when it has no room
-/// for it. Out of line: the text is written a piece at a time, and each piece of each pair would
-/// carry the copy of its own.
-#[inline(never)]
-fn keep_piece(kept: &mut wz_session_core::locator_directory::LocatorText, piece: &str) -> bool {
-    wz_session_core::bounded::push_text(kept, piece).is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::prelude::*;
+    #[cfg(feature = "link-tls-psk")]
+    use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
     use crate::result::{
-        ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        ZResult, Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
         Z_ERR_SYSTEM_OUT_OF_MEMORY,
     };
-    use wz_session_core::caps::MAX_LOCATOR_LEN;
     use wz_session_core::locator_grammar::split_once_byte as cut;
+    use wz_session_core::locator_grammar::{LinkKey, PairRule, UnknownKey};
 
-    /// The endpoint the engine is handed for `written`, whose config pico's link for its scheme
-    /// reads whether or not this build has that link.
-    fn dialled(written: &str) -> Result<String, ZResult> {
-        kept_text(
-            written,
-            &mut wz_session_core::locator_directory::LocatorText::new(),
-        )
-        .map(|_| ())?;
-        Ok(engine_string(written))
+    /// Whether the build reads a config by zenoh-pico's rule, which stops at the first key the
+    /// link does not know, rather than by zenoh's, which passes over it.
+    fn picos_rule() -> bool {
+        PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop
     }
 
-    /// The text the engine is handed for `written`, as the open makes it.
-    /// The bytes of the text pico keeps of `written`, counted as a sink takes them.
-    fn kept_len(written: &str) -> usize {
-        let view = read_endpoint(written);
-        let mut sink = PieceSink::Counted(0);
-        view.link_config(link_keys(view.scheme).unwrap())
-            .text("#")
-            .write(&mut sink);
-        match sink {
-            PieceSink::Counted(len) => len,
-            _ => 0,
+    /// The check's answer to an endpoint pico's reading refuses with `code`: that code under
+    /// pico's rule, and the endpoint taken under zenoh's, which reads no form into a key.
+    fn by_picos_rule(code: ZResult) -> Result<(), ZResult> {
+        if picos_rule() {
+            Err(code)
+        } else {
+            Ok(())
         }
     }
 
-    fn engine_string(written: &str) -> String {
-        let mut kept = wz_session_core::locator_directory::LocatorText::new();
-        String::from(engine_text(written, &mut kept))
+    /// The door and the engine take the same listen locators, a port written behind white space or
+    /// a `+` among them where the build reads by zenoh-pico's rule, as its `strtoul` reads one
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `unsigned long port_val = strtoul(port, &endptr, 10);`). Turned red by an engine that reads
+    /// a socket address's port apart from the door (`locator_text`'s `socket_addr` without
+    /// `EndpointView::address_parts`), which refuses at the open what the door took.
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn the_door_and_the_engine_take_a_listeners_port_alike() {
+        for text in [
+            "tcp/127.0.0.1:7447",
+            "tcp/127.0.0.1: 7447",
+            "tcp/127.0.0.1:+7447",
+            "tcp/[::1]:\t7447",
+            "tcp/127.0.0.1: 0",
+            "tcp/127.0.0.1:7447 ",
+        ] {
+            let door = checked(text, Side::Listen { port_zero: false }).is_ok();
+            let engine = wz_capi_coop::locator_text::parse_listen_locator(text).is_ok();
+            assert_eq!(door, engine, "{text:?}");
+        }
+        assert_eq!(
+            checked("tcp/127.0.0.1: 7447", Side::Listen { port_zero: false }).is_ok(),
+            picos_rule()
+        );
     }
 
-    /// A TCP endpoint keeps what pico's TCP link reads and loses what it does not: an interface
-    /// is no key of that link, so the locator is dialled bare; the metadata goes too.
+    /// The text the engine is handed of `written`.
+    fn handed(written: &str) -> &str {
+        wz_capi_coop::locator_text::endpoint_extent(written).unwrap_or(written)
+    }
+
+    /// `read`, what pico's rule reads of `written`, under that rule, and `written` whole under
+    /// zenoh's.
+    fn read_by_rule<'a>(written: &'a str, read: &'a str) -> &'a str {
+        if picos_rule() {
+            read
+        } else {
+            written
+        }
+    }
+
+    /// An endpoint is handed to the engine up to the first key its link does not know, in the
+    /// order it was written, its metadata kept: a `tcp/` link reads its timeout and no
+    /// interface, a `udp/` link both, and a value keeps an `=` of its own. Turned red by a text
+    /// handed past a key pico's link does not read, or one cut before a key it does.
     #[test]
-    fn a_tcp_endpoint_keeps_what_picos_tcp_link_reads() {
-        for (written, expected) in [
+    fn an_endpoint_is_handed_up_to_the_first_key_its_link_does_not_know() {
+        for (written, read) in [
             ("tcp/127.0.0.1:9000#iface=lo", "tcp/127.0.0.1:9000"),
             ("tcp/127.0.0.1:9000", "tcp/127.0.0.1:9000"),
-            ("tcp/127.0.0.1:9000?rel=1#iface=lo", "tcp/127.0.0.1:9000"),
-            // The timeout is the link's key: it stays, for the engine to carry out or refuse.
+            (
+                "tcp/127.0.0.1:9000?rel=1#iface=lo",
+                "tcp/127.0.0.1:9000?rel=1",
+            ),
             ("tcp/127.0.0.1:9000#tout=5", "tcp/127.0.0.1:9000#tout=5"),
-            // Read up to the first key the link does not know.
             ("tcp/127.0.0.1:9000#iface=lo;tout=5", "tcp/127.0.0.1:9000"),
             (
                 "tcp/127.0.0.1:9000#tout=5;iface=lo",
                 "tcp/127.0.0.1:9000#tout=5",
             ),
-        ] {
-            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
-        }
-    }
-
-    /// A UDP endpoint keeps its interface, which pico's UDP link reads, in that link's order of
-    /// the keys.
-    #[test]
-    fn a_udp_endpoint_keeps_its_interface() {
-        assert_eq!(
-            dialled("udp/127.0.0.1:9000#tout=5;iface=lo").as_deref(),
-            Ok("udp/127.0.0.1:9000#iface=lo;tout=5")
-        );
-    }
-
-    /// The kept pairs follow the link's order of its keys whatever order they were written in, a
-    /// key with no value passed over: the separator comes before the first pair kept, which need
-    /// not be the link's first key, and `;` between the rest. Turned red by a separator written
-    /// before the link's first key only, or by a pair kept in the order it was written.
-    #[test]
-    fn the_kept_pairs_follow_the_links_order_and_pass_over_a_key_with_no_value() {
-        for (written, expected) in [
-            // The link's first key has no value: the separator comes before its second.
+            ("tcp/127.0.0.1:9000#tout=5=6", "tcp/127.0.0.1:9000#tout=5=6"),
             (
-                "udp/127.0.0.1:9000#join=1;tout=5",
-                "udp/127.0.0.1:9000#tout=5;join=1",
+                "udp/127.0.0.1:9000#tout=5;iface=lo",
+                "udp/127.0.0.1:9000#tout=5;iface=lo",
             ),
-            // The key between two kept ones has no value.
-            (
-                "udp/127.0.0.1:9000#join=1;iface=lo",
-                "udp/127.0.0.1:9000#iface=lo;join=1",
-            ),
-            // Only the link's last key is kept.
-            ("udp/127.0.0.1:9000#join=1", "udp/127.0.0.1:9000#join=1"),
             (
                 "udp/127.0.0.1:9000#join=1;tout=5;iface=lo",
-                "udp/127.0.0.1:9000#iface=lo;tout=5;join=1",
-            ),
-            (
-                "reth/eth0#whitelist=a;ethtype=8",
-                "reth/eth0#ethtype=8;whitelist=a",
+                "udp/127.0.0.1:9000#join=1;tout=5;iface=lo",
             ),
         ] {
-            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
-            assert_eq!(kept_len(written), expected.len(), "{written}");
+            assert_eq!(handed(written), read_by_rule(written, read), "{written}");
         }
     }
 
-    /// A config pico cannot read is refused as pico refuses it; a scheme whose config this ABI
-    /// does not read goes on as written.
+    /// A config pico's reading cannot read is refused as pico refuses it, and handed to the
+    /// engine as written, for the engine to refuse by name; a scheme pico has no link for is
+    /// handed as written. Turned red by a malformed config taken, or one cut before the engine
+    /// reads it.
     #[test]
     fn a_malformed_config_is_refused_and_an_unread_scheme_goes_as_written() {
-        assert_eq!(
-            dialled("tcp/127.0.0.1:9000#iface"),
-            Err(Z_ERR_CONFIG_INVALID_VALUE)
-        );
-        assert_eq!(
-            dialled("ws/127.0.0.1:9000#path=x").as_deref(),
-            Ok("ws/127.0.0.1:9000#path=x")
-        );
+        for malformed in ["tcp/127.0.0.1:9000#iface", "tcp/127.0.0.1:9000#tout"] {
+            let expected = if cfg!(feature = "link-tcp") {
+                by_picos_rule(Z_ERR_CONFIG_LOCATOR_INVALID)
+            } else {
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+            };
+            assert_eq!(checked_endpoint(malformed), expected, "{malformed}");
+            assert_eq!(handed(malformed), malformed);
+        }
+        let quic = "quic/127.0.0.1:9000#path=x";
+        assert_eq!(handed(quic), quic);
     }
 
-    /// A `tls/` endpoint is handed to the engine as its locator, its config being the TLS
-    /// material the open reads apart, and refused as pico refuses it when a pair before the first
-    /// unknown key has no `=`. Turned red by a `tls/` endpoint handed over as written, which the
-    /// engine refuses for its config.
+    /// A `ws/` endpoint keeps the timeout pico's WebSocket link reads and a `serial/` one the
+    /// baud rate pico's serial link reads, each up to the first key the link does not know
+    /// (`vendor/zenoh-pico/include/zenoh-pico/link/config/ws.h` @ `#define WS_CONFIG_TOUT_STR "tout"`,
+    /// `vendor/zenoh-pico/include/zenoh-pico/link/config/serial.h` @
+    /// `#define SERIAL_CONFIG_BAUDRATE_STR "baudrate"`). Turned red by either scheme's config
+    /// handed past a key pico's link does not read.
+    #[test]
+    fn a_ws_and_a_serial_endpoint_keep_what_picos_links_read() {
+        #[cfg(feature = "transport-link-ws")]
+        {
+            for (written, read) in [
+                ("ws/127.0.0.1:9000#tout=5", "ws/127.0.0.1:9000#tout=5"),
+                ("ws/127.0.0.1:9000#path=x;tout=5", "ws/127.0.0.1:9000"),
+            ] {
+                assert_eq!(handed(written), read_by_rule(written, read), "{written}");
+            }
+            assert_eq!(
+                checked_endpoint("ws/127.0.0.1:9000#tout"),
+                by_picos_rule(Z_ERR_CONFIG_LOCATOR_INVALID)
+            );
+        }
+        #[cfg(feature = "transport-link-serial")]
+        {
+            let written = "serial//dev/ttyS0#baudrate=9600;exclusive=false";
+            assert_eq!(
+                handed(written),
+                read_by_rule(written, "serial//dev/ttyS0#baudrate=9600")
+            );
+        }
+        assert_eq!(handed("ws/127.0.0.1:9000"), "ws/127.0.0.1:9000");
+    }
+
+    /// A `tls/` endpoint is handed to the engine with its TLS material, which pico's `tls/`
+    /// link reads, and refused as pico refuses it when a pair before the first unknown key has no
+    /// `=`. Turned red by material that ends the reading, which would hand the engine a text its
+    /// material reader (`crate::tls_config::LocatorTls`) reads differently.
     #[cfg(feature = "link-tls")]
     #[test]
-    fn a_tls_endpoint_is_handed_over_as_its_locator() {
-        for (written, expected) in [
+    fn a_tls_endpoint_is_handed_with_its_material() {
+        for (written, read) in [
             (
                 "tls/127.0.0.1:9000#root_ca_certificate=/ca.pem;verify_name_on_connect=0",
-                "tls/127.0.0.1:9000",
-            ),
-            (
-                "tls/127.0.0.1:9000?rel=1#enable_mtls=1",
-                "tls/127.0.0.1:9000",
+                "tls/127.0.0.1:9000#root_ca_certificate=/ca.pem;verify_name_on_connect=0",
             ),
             ("tls/127.0.0.1:9000#iface=lo;garbage", "tls/127.0.0.1:9000"),
             ("tls/127.0.0.1:9000", "tls/127.0.0.1:9000"),
         ] {
-            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
+            assert_eq!(handed(written), read_by_rule(written, read), "{written}");
+            assert_eq!(checked_endpoint(written), Ok(()), "{written}");
         }
         assert_eq!(
-            dialled("tls/127.0.0.1:9000#enable_mtls=1;garbage"),
-            Err(Z_ERR_CONFIG_INVALID_VALUE)
+            checked_endpoint("tls/127.0.0.1:9000#enable_mtls=1;garbage"),
+            by_picos_rule(Z_ERR_CONFIG_LOCATOR_INVALID)
         );
     }
 
@@ -421,33 +337,29 @@ mod tests {
             ("dtls/[::1]:9000?rel=0#psk_identity=n", "dtls/[::1]:9000"),
             ("dtls/127.0.0.1:9000", "dtls/127.0.0.1:9000"),
         ] {
-            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
+            assert_eq!(handed(written), expected, "{written}");
             assert_eq!(checked_endpoint(written), Ok(()), "{written}");
         }
         assert_eq!(
-            dialled("dtls/127.0.0.1:9000#psk_identity=n;garbage"),
-            Err(Z_ERR_CONFIG_INVALID_VALUE)
+            checked_endpoint("dtls/127.0.0.1:9000#psk_identity=n;garbage"),
+            by_picos_rule(Z_ERR_CONFIG_LOCATOR_INVALID)
         );
     }
 
-    /// A `tls/` endpoint whose transport is `dtls` is handed to the engine as the `dtls/` locator
-    /// of its address, metadata and config left out as a `dtls/` one's are, and one whose
-    /// transport is `tls` as its own locator. Turned red by `LocatorTls::link_locator` handing
-    /// over the locator as written, which the engine dials as a stream.
+    /// A `tls/` endpoint whose transport is `dtls` or `tls` is taken, its row being the `dtls/`
+    /// locator of its address or its own text (`wz_capi_coop`'s `row_text`), and any other
+    /// transport, or `tls` on a `dtls/` locator, is a value pico's config refuses. Turned red by
+    /// a transport read off the scheme alone, or one the check passes that names no link.
     #[cfg(feature = "link-dtls")]
     #[test]
-    fn a_tls_endpoint_of_the_dtls_transport_is_handed_over_as_the_dtls_locator() {
-        for (written, expected) in [
-            (
-                "tls/127.0.0.1:9000#psk=000102030405060708090a0b0c0d0e0f;psk_identity=n;transport=dtls",
-                "dtls/127.0.0.1:9000",
-            ),
-            ("tls/[::1]:9000?rel=0#transport=dtls;psk_identity=n", "dtls/[::1]:9000"),
-            ("tls/127.0.0.1:9000#transport=tls;psk_identity=n", "tls/127.0.0.1:9000"),
-            ("dtls/127.0.0.1:9000#transport=dtls", "dtls/127.0.0.1:9000"),
+    fn a_tls_endpoint_names_its_link_by_its_transport() {
+        for taken in [
+            "tls/127.0.0.1:9000#psk=000102030405060708090a0b0c0d0e0f;psk_identity=n;transport=dtls",
+            "tls/[::1]:9000?rel=0#transport=dtls;psk_identity=n",
+            "tls/127.0.0.1:9000#transport=tls;psk_identity=n",
+            "dtls/127.0.0.1:9000#transport=dtls",
         ] {
-            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
-            assert_eq!(checked_endpoint(written), Ok(()), "{written}");
+            assert_eq!(checked_endpoint(taken), Ok(()), "{taken}");
         }
         for refused in [
             "tls/127.0.0.1:9000#transport=quic",
@@ -472,10 +384,7 @@ mod tests {
             checked_endpoint("tls/127.0.0.1:9000#transport=dtls"),
             Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
         );
-        assert_eq!(
-            dialled("tls/127.0.0.1:9000#transport=tls").as_deref(),
-            Ok("tls/127.0.0.1:9000")
-        );
+        assert_eq!(checked_endpoint("tls/127.0.0.1:9000#transport=tls"), Ok(()));
         assert_eq!(
             checked_endpoint("tls/127.0.0.1:9000#transport=quic"),
             Err(Z_ERR_CONFIG_INVALID_VALUE)
@@ -483,33 +392,26 @@ mod tests {
     }
 
     /// Without `link-tls-psk` the transport key is a key the `tls/` link does not know, which
-    /// ends the reading as pico's does: the endpoint is the stream of its locator. Turned red by
-    /// a build that reads the key with the feature off.
+    /// ends the reading by zenoh-pico's rule: the endpoint is the stream of its locator. Turned
+    /// red by a build that reads the key with the feature off.
     #[cfg(all(feature = "link-tls", not(feature = "link-tls-psk")))]
     #[test]
     fn without_keys_of_its_own_a_tls_endpoints_transport_ends_its_reading() {
-        assert_eq!(
-            dialled("tls/127.0.0.1:9000#transport=dtls").as_deref(),
-            Ok("tls/127.0.0.1:9000")
-        );
+        let written = "tls/127.0.0.1:9000#transport=dtls";
+        assert_eq!(handed(written), read_by_rule(written, "tls/127.0.0.1:9000"));
+        assert_eq!(checked_endpoint(written), Ok(()));
     }
 
-    /// With `link-settings` a `tcp/` endpoint keeps the two buffers of its socket after its
-    /// timeout, in that order, for the engine to size the socket by, a key past them still ending
-    /// the reading; without it they end the reading as any key pico's TCP link does not know.
-    /// Turned red by the buffers left out of the `tcp/` keys (`TCP_KEYS`), or kept in a build
-    /// that states no link.
+    /// With `link-settings` an endpoint keeps the two buffers of its stream socket and the batch
+    /// of its links past its link's own keys, a key past them still ending the reading; without
+    /// it they end the reading as any key pico's link does not know. Turned red by those keys left
+    /// out of what the engine's reading reads, or read in a build that states no link.
     #[test]
-    fn a_tcp_endpoint_keeps_its_socket_buffers_where_links_are_stated() {
-        let cases: [(&str, &str, &str); 3] = [
+    fn an_endpoint_keeps_its_buffers_and_batch_where_links_are_stated() {
+        let cases: [(&str, &str, &str); 5] = [
             (
                 "tcp/127.0.0.1:9000#so_rcvbuf=65536",
                 "tcp/127.0.0.1:9000#so_rcvbuf=65536",
-                "tcp/127.0.0.1:9000",
-            ),
-            (
-                "tcp/127.0.0.1:9000#so_rcvbuf=65536;tout=5;so_sndbuf=8192",
-                "tcp/127.0.0.1:9000#tout=5;so_sndbuf=8192;so_rcvbuf=65536",
                 "tcp/127.0.0.1:9000",
             ),
             (
@@ -517,82 +419,68 @@ mod tests {
                 "tcp/127.0.0.1:9000#tout=5;so_sndbuf=8192",
                 "tcp/127.0.0.1:9000#tout=5",
             ),
+            (
+                "tcp/127.0.0.1:9000#batch_size=2048;tout=5",
+                "tcp/127.0.0.1:9000#batch_size=2048;tout=5",
+                "tcp/127.0.0.1:9000",
+            ),
+            (
+                "udp/127.0.0.1:9000#tout=5;batch_size=1024",
+                "udp/127.0.0.1:9000#tout=5;batch_size=1024",
+                "udp/127.0.0.1:9000#tout=5",
+            ),
+            (
+                "tls/127.0.0.1:9000#root_ca_certificate=/ca.pem;so_rcvbuf=1;enable_mtls=1",
+                "tls/127.0.0.1:9000#root_ca_certificate=/ca.pem;so_rcvbuf=1;enable_mtls=1",
+                "tls/127.0.0.1:9000#root_ca_certificate=/ca.pem",
+            ),
         ];
-        for (written, stated, unstated) in cases {
-            let expected = if cfg!(feature = "link-settings") {
+        // A build with no `tls/` link reads none of the keys of its material.
+        let tls = LinkKey::RootCaCertificate.read_by_the_build();
+        for (written, stated, unstated) in cases
+            .into_iter()
+            .filter(|(written, ..)| tls || !written.starts_with("tls/"))
+        {
+            let read = if cfg!(feature = "link-settings") {
                 stated
             } else {
                 unstated
             };
-            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
-            assert_eq!(kept_len(written), expected.len(), "{written}");
+            assert_eq!(handed(written), read_by_rule(written, read), "{written}");
         }
     }
 
-    /// With `link-settings` a `tls/` endpoint is handed over as its locator and the buffers of
-    /// its socket, its TLS material left out, and as its locator alone when it states none.
-    /// Turned red by the buffers left out of the text the engine is handed, or by material kept
-    /// in it.
-    #[cfg(all(feature = "link-settings", feature = "link-tls"))]
+    /// The text the engine is handed is held to the build's `MAX_LOCATOR_LEN`, measured on what
+    /// the reading reads and not on what was written: a text at the bound taken, a key the
+    /// reading stops at left out before the bound is read, and a text a byte past it refused, its
+    /// metadata counted. Turned red by a bound read on the text as written, or not read at all.
+    #[cfg(feature = "link-tcp")]
     #[test]
-    fn a_tls_endpoint_keeps_its_socket_buffers_where_links_are_stated() {
-        for (written, expected) in [
-            (
-                "tls/127.0.0.1:9000#so_rcvbuf=65536",
-                "tls/127.0.0.1:9000#so_rcvbuf=65536",
-            ),
-            (
-                "tls/127.0.0.1:9000#root_ca_certificate=/ca.pem;so_rcvbuf=1;so_sndbuf=2;enable_mtls=1",
-                "tls/127.0.0.1:9000#so_sndbuf=2;so_rcvbuf=1",
-            ),
-            (
-                "tls/127.0.0.1:9000#enable_mtls=1",
-                "tls/127.0.0.1:9000",
-            ),
-        ] {
-            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
-        }
-    }
-
-    /// The kept text is made at its own length; the engine's endpoint is held to the build's
-    /// `MAX_LOCATOR_LEN`, measured on what pico keeps and not on what was written, a text at the
-    /// bound taken and one a byte past it refused.
-    #[test]
-    fn a_kept_text_past_its_room_is_refused() {
-        let kept = "udp/127.0.0.1:9000#iface=lo;tout=5";
-        assert_eq!(kept_len("udp/127.0.0.1:9000#tout=5;iface=lo"), kept.len());
-        assert_eq!(engine_string("udp/127.0.0.1:9000#tout=5;iface=lo"), kept);
-
+    fn a_handed_text_past_the_bound_is_refused() {
         let host = "h".repeat(MAX_LOCATOR_LEN - "tcp/:9000".len());
         let at_bound = format!("tcp/{host}:9000");
         assert_eq!(at_bound.len(), MAX_LOCATOR_LEN);
-        // The interface is left out before the bound is read.
+        assert_eq!(checked_endpoint(&at_bound), Ok(()));
         assert_eq!(
-            dialled(&format!("{at_bound}#iface=lo")).as_deref(),
-            Ok(at_bound.as_str())
+            checked_endpoint(&format!("{at_bound}#iface=lo")),
+            if picos_rule() {
+                Ok(())
+            } else {
+                Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+            }
         );
         assert_eq!(
-            dialled(&format!("tcp/{host}h:9000")),
+            checked_endpoint(&format!("tcp/{host}h:9000")),
+            Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        );
+        assert_eq!(
+            checked_endpoint(&format!("{at_bound}?a=1")),
             Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
     }
 
-    /// A piece is kept whole or not at all: one that fills the text to its room is taken, and one
-    /// past it leaves the text as it was. Turned red by a piece written in part.
-    #[test]
-    fn a_piece_past_the_room_leaves_the_kept_text_as_it_was() {
-        let mut kept = wz_session_core::locator_directory::LocatorText::new();
-        let head = "h".repeat(MAX_LOCATOR_LEN - 1);
-        assert!(keep_piece(&mut kept, &head));
-        assert!(!keep_piece(&mut kept, "ab"));
-        assert_eq!(kept.as_str(), head);
-        assert!(keep_piece(&mut kept, "a"));
-        assert_eq!(kept.as_str().len(), MAX_LOCATOR_LEN);
-        assert!(!keep_piece(&mut kept, "b"));
-    }
-
-    /// An endpoint's text is cut at the first of each separator: the metadata goes, an empty pair
-    /// is skipped, a value keeps an `=` of its own, and a text with no scheme names none.
+    /// An endpoint's text is cut at the first of each separator, a value keeping an `=` of its
+    /// own, and a text with no scheme names none.
     #[test]
     fn an_endpoint_is_cut_at_its_first_separators() {
         assert_eq!(cut("a#b#c", b'#'), Some(("a", "b#c")));
@@ -604,38 +492,20 @@ mod tests {
         assert_eq!(cut("\u{e9}\u{fc}", b'#'), None);
         assert_eq!(read_endpoint("tcp/127.0.0.1:9000").scheme, Scheme::Tcp);
         assert_eq!(read_endpoint("no-scheme").scheme, Scheme::Unnamed);
-        assert_eq!(
-            dialled("udp/127.0.0.1:9000?rel=1#;;iface=lo;").as_deref(),
-            Ok("udp/127.0.0.1:9000#iface=lo")
-        );
-        assert_eq!(
-            dialled("tcp/127.0.0.1:9000#tout=5=6").as_deref(),
-            Ok("tcp/127.0.0.1:9000#tout=5=6")
-        );
     }
 
-    /// An endpoint the check refuses is handed to the engine as written, for the engine to refuse
-    /// by name, and one it takes is handed as the check read it: the two are one reading. Turned
-    /// red by a text handed over in place of a refused endpoint, or by a check that reads the
-    /// endpoint apart from the text.
+    /// A text with no config and no metadata is handed where it lies, and refused past the bound
+    /// as a text with a config is. Turned red by a plain text copied, or one past the bound let
+    /// through.
     #[cfg(feature = "link-tcp")]
     #[test]
-    fn a_refused_endpoint_is_handed_over_as_written() {
+    fn a_plain_text_is_handed_where_it_lies_up_to_the_bound() {
+        let written = "tcp/127.0.0.1:9000";
+        assert!(core::ptr::eq(handed(written), written));
+        assert_eq!(checked_endpoint(written), Ok(()));
         let host = "h".repeat(MAX_LOCATOR_LEN);
-        let long = format!("tcp/{host}:9000#iface=lo");
+        let long = format!("tcp/{host}:9000");
         assert_eq!(checked_endpoint(&long), Err(Z_ERR_SYSTEM_OUT_OF_MEMORY));
-        assert_eq!(engine_string(&long), long);
-        let malformed = "tcp/127.0.0.1:9000#tout";
-        assert_eq!(checked_endpoint(malformed), Err(Z_ERR_CONFIG_INVALID_VALUE));
-        assert_eq!(engine_string(malformed), malformed);
-        let tls = "tls/127.0.0.1:9000#root_ca_certificate=x";
-        let (tls_checked, tls_handed) = if cfg!(feature = "link-tls") {
-            (Ok(()), "tls/127.0.0.1:9000")
-        } else {
-            (Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN), tls)
-        };
-        assert_eq!(checked_endpoint(tls), tls_checked);
-        assert_eq!(engine_string(tls), tls_handed);
     }
 
     /// A scheme this build has no link for is refused before anything is opened, as zenoh-pico
@@ -644,13 +514,25 @@ mod tests {
     /// build opens, or by a built one refused.
     #[test]
     fn a_scheme_without_a_link_in_this_build_is_unknown() {
-        for unknown in ["vsock/2:7447", "reth/eth0", "tlsx/127.0.0.1:7447"] {
+        for unknown in [
+            "vsock/2:7447",
+            "reth/eth0",
+            "tlsx/127.0.0.1:7447",
+            "vsock/2:7447#x",
+        ] {
             assert_eq!(
                 checked_endpoint(unknown),
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
                 "{unknown}"
             );
         }
+        // pico reads the metadata before it looks for a link, and no config of a scheme it has
+        // no parser for (`vendor/zenoh-pico/src/link/endpoint.c` @
+        // `z_result_t _z_endpoint_from_string(`).
+        assert_eq!(
+            checked_endpoint("vsock/2:7447?rel"),
+            Err(Z_ERR_CONFIG_LOCATOR_INVALID)
+        );
         assert_eq!(checked_endpoint("no-scheme"), Ok(()));
         for (endpoint, built) in [
             ("tcp/127.0.0.1:7447", cfg!(feature = "link-tcp")),
@@ -677,24 +559,138 @@ mod tests {
         }
     }
 
-    /// A text with no config and no metadata is kept where it lies, with nothing written into the
-    /// row, by the door's check and by the engine's reading alike, and refused past the bound a
-    /// kept text is held to, as a text the reading writes is. Turned red by a plain text copied
-    /// into the row, or one past the bound let through.
+    /// The door takes an address where the engine's dial reads its host and port, by the one cut of
+    /// them, and a port of 0 only to listen on and only where the session lets the system choose
+    /// it. Turned red by an address the door takes and the dial refuses, or the other way, or by a
+    /// port of 0 taken for a dial.
     #[cfg(feature = "link-tcp")]
     #[test]
-    fn a_plain_text_is_kept_where_it_lies_up_to_the_bound() {
-        let written = "tcp/127.0.0.1:9000";
-        let mut kept = wz_session_core::locator_directory::LocatorText::new();
-        let read = kept_text(written, &mut kept);
-        assert!(read.is_ok_and(|text| core::ptr::eq(text, written)));
-        assert!(kept.is_empty(), "nothing is written into the row");
-        assert_eq!(checked_endpoint(written), Ok(()));
-        let mut row = wz_session_core::locator_directory::LocatorText::new();
-        assert!(core::ptr::eq(engine_text(written, &mut row), written));
-        assert!(row.is_empty(), "the engine's reading writes nothing either");
-        let host = "h".repeat(MAX_LOCATOR_LEN);
-        let long = format!("tcp/{host}:9000");
-        assert_eq!(checked_endpoint(&long), Err(Z_ERR_SYSTEM_OUT_OF_MEMORY));
+    fn the_door_takes_the_address_the_dial_reads() {
+        for written in [
+            "tcp/127.0.0.1:9000",
+            "tcp/[::1]:9000",
+            "tcp/h: 9000",
+            "tcp/h:+9000",
+            "tcp/h:-9000",
+            "tcp/h:65536",
+            "tcp/h",
+            "tcp/:9000",
+            "tcp/[]:9000",
+            "tcp/h:0",
+            "tcp/h: 0",
+        ] {
+            let dialled = wz_capi_coop::locator_text::read_dial_host(written).is_ok();
+            let expected = if dialled {
+                Ok(())
+            } else {
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+            };
+            assert_eq!(checked_endpoint(written), expected, "{written}");
+        }
+        assert_eq!(checked_endpoint("tcp/h: 9000").is_ok(), picos_rule());
+        let any = "tcp/127.0.0.1:0";
+        assert_eq!(checked(any, Side::Listen { port_zero: true }), Ok(()));
+        for refused in [(any, false), ("tcp/127.0.0.1: 0", true)] {
+            assert_eq!(
+                checked(
+                    refused.0,
+                    Side::Listen {
+                        port_zero: refused.1
+                    }
+                ),
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+                "{refused:?}"
+            );
+        }
+    }
+
+    /// A connect locator beside a listener is one pico's socket path takes: a `tcp/` or a `tls/`
+    /// one its build has a link for, every other scheme refused as one it has no link for, and a
+    /// config its reading refuses answered with the reading's code, the metadata's with the
+    /// locator's. Turned red by a peer dialled over a link pico's socket path has no arm for, or a
+    /// config refused with the link path's code.
+    #[test]
+    fn a_connect_locator_beside_a_listener_is_one_picos_socket_path_takes() {
+        assert_eq!(
+            checked("tcp/127.0.0.1:7447", Side::Peer),
+            if cfg!(feature = "link-tcp") {
+                Ok(())
+            } else {
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+            }
+        );
+        for other in ["udp/127.0.0.1:7447", "ws/127.0.0.1:7447", "vsock/2:7447"] {
+            assert_eq!(
+                checked(other, Side::Peer),
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+                "{other}"
+            );
+        }
+        #[cfg(feature = "link-tcp")]
+        {
+            assert_eq!(
+                checked("tcp/127.0.0.1:7447#tout", Side::Peer),
+                by_picos_rule(crate::result::Z_ERR_CONFIG_INVALID_VALUE)
+            );
+            assert_eq!(
+                checked("tcp/127.0.0.1:7447?rel#tout=5", Side::Peer),
+                Err(Z_ERR_CONFIG_LOCATOR_INVALID)
+            );
+        }
+    }
+
+    /// An address pico's validators refuse names no link, for a dial and for a listener: a port of
+    /// 0, none, one past 65535, or an empty host, after the reading, which refuses first. A
+    /// listener on a port of 0 written as digits is taken under `listen-port-zero` on. Turned red
+    /// by an address handed to the engine, which answers it as a dial that failed, or by a port of
+    /// 0 taken at the policy's default.
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn an_address_picos_validators_refuse_names_no_link() {
+        for refused in [
+            "tcp/127.0.0.1:0",
+            "tcp/127.0.0.1",
+            "tcp/127.0.0.1:65536",
+            "tcp/:7447",
+            "tcp/[]:7447",
+        ] {
+            assert_eq!(
+                checked_endpoint(refused),
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+                "{refused}"
+            );
+            assert_eq!(
+                checked(refused, Side::Listen { port_zero: false }),
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            checked("tcp/127.0.0.1:0", Side::Listen { port_zero: true }),
+            Ok(())
+        );
+        assert_eq!(
+            checked_endpoint("tcp/127.0.0.1:0"),
+            Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            "a dial is not read by the policy"
+        );
+        for refused in ["tcp/127.0.0.1", "tcp/:7447", "tcp/127.0.0.1:+0"] {
+            assert_eq!(
+                checked(refused, Side::Listen { port_zero: true }),
+                Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+                "{refused}"
+            );
+        }
+        assert_eq!(checked_endpoint("tcp/127.0.0.1:7447"), Ok(()), "CONTROL");
+        // pico's reading refuses the config before its validators read the port; zenoh's takes
+        // the config, and the port is refused.
+        assert_eq!(
+            checked_endpoint("tcp/127.0.0.1:0#tout"),
+            Err(if picos_rule() {
+                Z_ERR_CONFIG_LOCATOR_INVALID
+            } else {
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+            })
+        );
     }
 }

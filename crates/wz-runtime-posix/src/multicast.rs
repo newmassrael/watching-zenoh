@@ -99,6 +99,106 @@ pub struct SocketConfig<'a> {
     /// The `multicast-link-requires-iface` policy: a multicast LINK whose locator resolved to no
     /// interface is refused. A scouting socket is not a link and does not read it.
     pub link_requires_iface: bool,
+    /// The word of `#iface=` that names a rule rather than an interface, and the rule; none in a
+    /// build without `interface-rule`, where every word is a name.
+    pub iface_rule: IfaceRule<'a>,
+}
+
+/// One step of an interface rule (`IfaceRule`): the first step that finds an interface on the
+/// host is the rule's answer, and a step that finds none hands over to the next.
+#[cfg(feature = "interface-rule")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleStep {
+    /// The interface an unpinned link takes (`interfaces::link_interface`): the first that can
+    /// carry multicast, by an address of the group's family that is not a loopback's.
+    Routable,
+    /// The interface that holds the loopback address of the group's family.
+    Loopback,
+    /// The system's choice, by the family's wildcard, which every host has: the link joins and
+    /// sends as one that pins nothing, and the host is not asked for an interface in its place.
+    System,
+}
+
+/// A word `#iface=` may hold that names a rule of `RuleStep`s instead of an interface, as a
+/// [`SocketConfig`] carries it. The word and the steps are the deployment's, handed in from
+/// outside; with none, every word is the name of an interface, which is zenoh-pico's reading of
+/// `iface` (`iface_selector`). A build without `interface-rule` holds no rule and no byte.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct IfaceRule<'a> {
+    #[cfg(feature = "interface-rule")]
+    rule: Option<(&'a str, &'a [RuleStep])>,
+    #[cfg(not(feature = "interface-rule"))]
+    none: core::marker::PhantomData<&'a ()>,
+}
+
+impl IfaceRule<'_> {
+    /// No rule: every word of `#iface=` is the name of an interface.
+    pub const NONE: Self = Self {
+        #[cfg(feature = "interface-rule")]
+        rule: None,
+        #[cfg(not(feature = "interface-rule"))]
+        none: core::marker::PhantomData,
+    };
+}
+
+#[cfg(feature = "interface-rule")]
+impl<'a> IfaceRule<'a> {
+    /// The rule `steps`, named by `#iface=<word>`. A rule of no step finds no interface.
+    pub const fn new(word: &'a str, steps: &'a [RuleStep]) -> Self {
+        Self {
+            rule: Some((word, steps)),
+        }
+    }
+
+    /// The steps `iface` names, where it is this rule's word.
+    fn steps_named(&self, iface: &str) -> Option<&'a [RuleStep]> {
+        self.rule
+            .filter(|(word, _)| *word == iface)
+            .map(|(_, steps)| steps)
+    }
+}
+
+/// The interface `steps` find for a group of the family `v6` names, asked in order of `routable`
+/// (a [`RuleStep::Routable`]) and `holders` (the interfaces that hold an address, for a
+/// [`RuleStep::Loopback`]), each only when its step is reached: a step whose question cannot be
+/// answered on this host finds nothing, and the next is asked. The system's choice is the family's
+/// wildcard, of no index, which the plan joins and sends by as by no interface.
+#[cfg(feature = "interface-rule")]
+fn chosen_by_rule(
+    steps: &[RuleStep],
+    v6: bool,
+    routable: impl Fn(bool) -> Result<Option<MulticastInterface>, IfaceResolveError>,
+    holders: impl Fn(IpAddr, &mut [u32]) -> Result<Kept, IfaceResolveError>,
+) -> Result<MulticastInterface, PlanError> {
+    for step in steps {
+        let found = match step {
+            RuleStep::Routable => routable(v6).ok().flatten(),
+            RuleStep::Loopback => {
+                let address = if v6 {
+                    IpAddr::V6(Ipv6Addr::LOCALHOST)
+                } else {
+                    IpAddr::V4(core::net::Ipv4Addr::LOCALHOST)
+                };
+                let mut first = [0u32];
+                holders(address, &mut first)
+                    .ok()
+                    .and_then(|kept| first_kept(&first, kept))
+                    .map(|index| MulticastInterface { index, address })
+            }
+            RuleStep::System => Some(MulticastInterface {
+                index: 0,
+                address: if v6 {
+                    IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+                } else {
+                    IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED)
+                },
+            }),
+        };
+        if let Some(found) = found {
+            return Ok(found);
+        }
+    }
+    Err(PlanError::RuleFoundNone)
 }
 
 /// Why a locator's keys make no socket, found before any socket exists.
@@ -122,6 +222,9 @@ pub enum PlanError {
     Ttl(u32),
     /// The `multicast-link-requires-iface` policy refuses a link whose locator chose no interface.
     NoInterfaceChosen,
+    /// No step of the rule `#iface=` names found an interface on this host.
+    #[cfg(feature = "interface-rule")]
+    RuleFoundNone,
     /// No interface holds the IPv6 address a link sends from, so it has no interface to leave by.
     NoHolder(Ipv6Addr),
     /// The interface of the IPv6 address a link sends from could not be resolved.
@@ -154,6 +257,11 @@ impl fmt::Display for PlanError {
             Self::NoInterfaceChosen => f.write_str(
                 "a multicast link needs an interface its locator chose (#iface=), and this one has \
                  none, so the multicast-link-requires-iface policy refuses it",
+            ),
+            #[cfg(feature = "interface-rule")]
+            Self::RuleFoundNone => f.write_str(
+                "#iface= names an interface rule, and no step of it found an interface on this \
+                 host",
             ),
             Self::NoHolder(address) => write!(
                 f,
@@ -315,6 +423,26 @@ impl<'a> Plan<'a> {
     /// configured and is not.
     fn resolve(group: IpAddr, cfg: &SocketConfig<'a>) -> Result<Self, PlanError> {
         let v6 = group.is_ipv6();
+        #[cfg(feature = "interface-rule")]
+        if let Some(steps) = cfg
+            .iface
+            .and_then(|iface| cfg.iface_rule.steps_named(iface))
+        {
+            let chosen = chosen_by_rule(
+                steps,
+                v6,
+                interfaces::link_interface,
+                interfaces::interface_indices_of_address,
+            )?;
+            if cfg.extra_joins.iter().any(|join| join.is_ipv6() != v6) {
+                return Err(PlanError::Join);
+            }
+            return Ok(Self {
+                group,
+                iface: Some(chosen),
+                joins: cfg.extra_joins,
+            });
+        }
         let iface = match cfg.iface.map(|iface| (iface, iface_selector(iface, v6))) {
             None => None,
             Some((iface, Err(PlanError::Iface(IfaceResolveError::Undetermined)))) => {
@@ -2737,6 +2865,169 @@ mod tests {
             Err(PlanError::IfaceFamily),
             "a group's literal is an address of its family whatever it names"
         );
+    }
+
+    /// With no interface rule every word of `#iface=` is the name of an interface, as zenoh-pico
+    /// reads `iface`: one no interface has is refused, whatever it reads like. Turned red by a plan
+    /// that reads a word as anything but a name where no rule names it.
+    #[test]
+    fn with_no_rule_every_word_of_iface_is_a_name() {
+        let cfg = SocketConfig {
+            iface: Some("wz-rule-word"),
+            iface_rule: IfaceRule::NONE,
+            ..SocketConfig::default()
+        };
+        assert_eq!(
+            Plan::resolve(IpAddr::V4(GROUP), &cfg),
+            Err(PlanError::Iface(IfaceResolveError::NotFound))
+        );
+    }
+
+    /// The steps of an interface rule (`interface-rule`), read on answers made for them and on
+    /// this host.
+    #[cfg(feature = "interface-rule")]
+    mod by_rule {
+        use super::*;
+
+        const ROUTABLE: MulticastInterface = MulticastInterface {
+            index: 2,
+            address: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+        };
+
+        fn routed(_: bool) -> Result<Option<MulticastInterface>, IfaceResolveError> {
+            Ok(Some(ROUTABLE))
+        }
+
+        fn unrouted(_: bool) -> Result<Option<MulticastInterface>, IfaceResolveError> {
+            Ok(None)
+        }
+
+        fn unreadable(_: bool) -> Result<Option<MulticastInterface>, IfaceResolveError> {
+            Err(IfaceResolveError::Undetermined)
+        }
+
+        /// The loopback's address held by the interface of index 1.
+        fn looped(_: IpAddr, out: &mut [u32]) -> Result<Kept, IfaceResolveError> {
+            out[0] = 1;
+            Ok(Kept {
+                len: 1,
+                more: false,
+            })
+        }
+
+        fn unheld(_: IpAddr, _: &mut [u32]) -> Result<Kept, IfaceResolveError> {
+            Ok(Kept {
+                len: 0,
+                more: false,
+            })
+        }
+
+        /// The first step that finds an interface is the rule's answer, in the order the rule
+        /// states its steps; a step whose question this host cannot answer finds nothing; the
+        /// system's choice is the family's wildcard, of no index; a rule none of whose steps finds
+        /// one, and a rule of no step, are refused. Turned red by a rule read in another order or
+        /// past its first answer, or by a system step that pins an address.
+        #[test]
+        fn a_rule_answers_by_its_first_step_that_finds_an_interface() {
+            use RuleStep::{Loopback, Routable, System};
+            let every = [Routable, Loopback, System];
+            let lo = |address| MulticastInterface { index: 1, address };
+            let lo4 = lo(IpAddr::V4(Ipv4Addr::LOCALHOST));
+            assert_eq!(chosen_by_rule(&every, false, routed, looped), Ok(ROUTABLE));
+            assert_eq!(
+                chosen_by_rule(&[Loopback, Routable], false, routed, looped),
+                Ok(lo4)
+            );
+            assert_eq!(chosen_by_rule(&every, false, unrouted, looped), Ok(lo4));
+            assert_eq!(
+                chosen_by_rule(&every, false, unreadable, unheld),
+                Ok(MulticastInterface::from(Ipv4Addr::UNSPECIFIED))
+            );
+            assert_eq!(
+                chosen_by_rule(&every, true, unreadable, |_, _| Err(
+                    IfaceResolveError::Undetermined
+                )),
+                Ok(MulticastInterface {
+                    index: 0,
+                    address: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+                })
+            );
+            assert_eq!(
+                chosen_by_rule(&[Loopback], true, unrouted, looped),
+                Ok(lo(IpAddr::V6(Ipv6Addr::LOCALHOST)))
+            );
+            assert_eq!(
+                chosen_by_rule(&[Routable, Loopback], false, unrouted, unheld),
+                Err(PlanError::RuleFoundNone)
+            );
+            assert_eq!(
+                chosen_by_rule(&[], false, routed, looped),
+                Err(PlanError::RuleFoundNone)
+            );
+        }
+
+        /// The word a rule names is resolved by the rule on this host: its loopback step pins the
+        /// loopback's address, and its system step pins the wildcard, which the
+        /// `multicast-link-requires-iface` policy passes as a choice made, and which a link joins
+        /// and sends by as by no interface without the host being asked for one. A `#join=` of
+        /// the other family is still refused, and any other word is the name of an interface.
+        /// Turned red by a plan that reads the rule's word as a name, or a name as the rule's word.
+        #[test]
+        fn the_word_a_rule_names_resolves_by_it_and_any_other_word_is_a_name() {
+            const WORD: &str = "wz-rule-word";
+            let cfg = |steps: &'static [RuleStep]| SocketConfig {
+                iface: Some(WORD),
+                link_requires_iface: true,
+                iface_rule: IfaceRule::new(WORD, steps),
+                ..SocketConfig::default()
+            };
+            let looped = Plan::resolve(IpAddr::V4(GROUP), &cfg(&[RuleStep::Loopback]))
+                .expect("the host has a loopback");
+            assert_eq!(
+                looped.iface.map(|on| on.address),
+                Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+            );
+
+            let system = cfg(&[RuleStep::System]);
+            let wildcard = v4_plan(Some(Ipv4Addr::UNSPECIFIED));
+            let plan = Plan::resolve(IpAddr::V4(GROUP), &system).expect("the system's choice");
+            assert_eq!(plan, wildcard);
+            assert_eq!(plan.require_chosen_interface(&system), Ok(()));
+            assert_eq!(
+                LinkPlan::laid(plan, None, None, unasked, no_holders),
+                Ok(LinkPlan {
+                    plan: wildcard,
+                    hops: None,
+                    local: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+                    egress: None,
+                })
+            );
+            assert_eq!(
+                Plan::resolve(IpAddr::V6(GROUP_V6), &system).map(|plan| plan.iface),
+                Ok(Some(MulticastInterface {
+                    index: 0,
+                    address: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+                }))
+            );
+
+            let joins = [IpAddr::V6(GROUP_V6)];
+            let other_join = SocketConfig {
+                extra_joins: &joins,
+                ..system
+            };
+            assert_eq!(
+                Plan::resolve(IpAddr::V4(GROUP), &other_join),
+                Err(PlanError::Join)
+            );
+            let other_word = SocketConfig {
+                iface: Some("wz-no-such-interface"),
+                ..system
+            };
+            assert_eq!(
+                Plan::resolve(IpAddr::V4(GROUP), &other_word),
+                Err(PlanError::Iface(IfaceResolveError::NotFound))
+            );
+        }
     }
 
     /// A hop limit above 255 is refused; one stated is kept, and none leaves the system's.

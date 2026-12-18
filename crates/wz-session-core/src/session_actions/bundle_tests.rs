@@ -1765,6 +1765,59 @@ fn a_queue_that_holds_no_replies_raises_no_hold() {
     }
 }
 
+/// A link stated unbatched opens no window, whoever asks: the program's window, a burst's and the
+/// hold of the replies each answer that they opened nothing, so a put sent inside the program's
+/// window leaves as its own frame at once. The CONTROL is the same link before the statement,
+/// whose window holds the put. Turned red by a `TxConduits::set_window` that opens a window on an
+/// unbatched link, or a `state_unbatched` that raises nothing.
+#[cfg(all(
+    feature = "link-settings",
+    feature = "transport-batching",
+    feature = "codec-push"
+))]
+#[test]
+fn an_unbatched_link_opens_no_window_whoever_asks() {
+    let put = |actions: &SessionLinkActions<PlainRuntime, StillClock>, n: u8| {
+        assert_eq!(
+            actions.send_push_literal("home/unbatched", &[0xD0 | n; 4], true),
+            Ok(())
+        );
+    };
+    let (control, control_link) = bundle();
+    control.enter_established();
+    assert!(!control.unbatched());
+    assert_eq!(control.batch_start(), Ok(()));
+    let before = control_link.written.load(Ordering::SeqCst);
+    put(&control, 0);
+    assert_eq!(
+        control_link.written.load(Ordering::SeqCst),
+        before,
+        "CONTROL: the window holds the put"
+    );
+    assert_eq!(control.batch_stop(), Ok(()));
+
+    let (actions, link) = bundle();
+    actions.state_unbatched();
+    assert!(actions.unbatched());
+    actions.enter_established();
+    assert_eq!(actions.batch_start(), Ok(()), "asked, as the program asks");
+    let before = link.written.load(Ordering::SeqCst);
+    put(&actions, 1);
+    put(&actions, 2);
+    assert_eq!(
+        link.written.load(Ordering::SeqCst) - before,
+        2,
+        "each put its own frame, at once"
+    );
+    assert!(!actions.hold_replies(), "no hold of the replies opens");
+    assert_eq!(actions.batch_stop(), Ok(()));
+    assert_eq!(
+        link.written.load(Ordering::SeqCst) - before,
+        2,
+        "nothing was held"
+    );
+}
+
 /// A query's `Final` written with the default QoS, the one zenoh-pico's carries, beside another
 /// sender on the same conduit, under a queue that drops a message that may be dropped at once
 /// behind a sender (`HeldDrop::DropAtOnce`), in every schedule of the two senders: a queue that
@@ -7710,6 +7763,28 @@ mod facts_lock {
         {
             actions.reset_for_reopen();
             assert_eq!(actions.stated_send_wait_us(), Some(150_000));
+        }
+    }
+
+    /// A window with no progress stated for the link is the one its senders read, none read as
+    /// the session's, and a reopen keeps it. Turned red by a window not kept with the link's
+    /// facts, or a reopen that clears it.
+    #[cfg(all(feature = "alloc", feature = "codec-open-body", feature = "link-times"))]
+    #[test]
+    fn a_stated_no_progress_window_is_the_links_and_kept_by_a_reopen() {
+        let (actions, _link) = bundle();
+        assert_eq!(actions.stated_no_progress_us(), None, "the session's");
+        actions.state_no_progress(900);
+        assert_eq!(actions.stated_no_progress_us(), Some(900));
+        assert_eq!(
+            actions.stated_send_wait_us(),
+            None,
+            "apart from the send wait"
+        );
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen();
+            assert_eq!(actions.stated_no_progress_us(), Some(900));
         }
     }
 
@@ -15839,6 +15914,45 @@ mod paced_window {
         link.frames.lock().expect("no write panicked")[at]
             .windows(want.len())
             .any(|bytes| bytes == want.as_slice())
+    }
+
+    /// An unbatched link takes no paced window: the wake it is handed is never called, and a
+    /// stream's put at the quiet floor, which a paced window holds, leaves at once. Turned red by
+    /// a `TxConduits::pace` that paces an unbatched link.
+    #[cfg(all(feature = "codec-push", feature = "link-settings"))]
+    #[test]
+    fn an_unbatched_link_takes_no_paced_window() {
+        let link = Arc::new(CountingLink::default());
+        let mut params = params();
+        params.tx_queue.batching = true;
+        let actions = SessionLinkActions::<PlainRuntime, HandClock>::new_generic(
+            sink_of(&link),
+            params,
+            HandClock,
+        )
+        .expect("the heap has room");
+        actions.state_unbatched();
+        actions.enter_established();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let woken = Arc::clone(&woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        actions.pace_link_window(wake);
+        let writes = || link.written.load(Ordering::SeqCst);
+        let before = writes();
+        for n in 0..3 {
+            assert_eq!(
+                actions.send_push_literal("home/paced", &payload(n), true),
+                Ok(())
+            );
+            advance_us(crate::link::SENDER_QUIET_FLOOR_US);
+        }
+        assert_eq!(writes() - before, 3, "each put at once");
+        assert_eq!(woken.load(Ordering::SeqCst), 0, "nothing owed to a wake");
+        assert!(!actions.flush_paced());
     }
 
     /// A sender past the quiet floor writes the paced window itself only where the link received

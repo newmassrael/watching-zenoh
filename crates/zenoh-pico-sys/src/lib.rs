@@ -57,4 +57,13 @@ pub mod platform_map;
 /// Shared with `build.rs` for the same reason `cmake_cache` is.
 pub mod rustdoc_comment;
 
+/// The configuration header pico's reading of a `tls/` endpoint's config is compiled with,
+/// shared with `build.rs` for the same reason `cmake_cache` is.
+pub mod tls_config_header;
+
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+
+// zenoh-pico's reading of a `tls/` endpoint's config ([`tls_config_header`]), bound apart from
+// the library's own bindings: its declarations are seen only with the `tls/` link on, which the
+// library's layout is not built with.
+include!(concat!(env!("OUT_DIR"), "/bindings_tls.rs"));
