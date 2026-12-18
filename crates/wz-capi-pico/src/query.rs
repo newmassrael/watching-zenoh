@@ -157,17 +157,17 @@ impl Route {
 /// priority from it and its express bit from its own options, which replaces the query's, as
 /// zenoh-pico builds every reply's QoS (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `_z_n_qos_create(is_express, _z_n_qos_get_congestion_control(query->_qos), _z_n_qos_get_priority(query->_qos));`).
-/// The stamps are read once, where the options hold them, for as long as `answered` reads the
-/// answer.
-fn door_answer<R>(
+/// The stamps and the express bit are those the options state (`stated`, [`SendParts::stated`]),
+/// which the answer borrows: one answer is made, and handed once.
+fn door_answer<'a>(
     kind: ReplyKind,
-    keyexpr: &str,
-    payload: &[u8],
-    attachment: Option<&[u8]>,
-    parts: &SendParts,
+    keyexpr: &'a str,
+    payload: &'a [u8],
+    attachment: Option<&'a [u8]>,
+    parts: &'a SendParts,
+    stated: &'a crate::pubsub::Stated,
     query_qos: wz_session_core::sample::QosLevel,
-    answered: impl FnOnce(&QueryAnswer<'_>) -> R,
-) -> R {
+) -> QueryAnswer<'a> {
     let encoding = parts.encoding();
     if kind == ReplyKind::Err {
         // UNPACKED. `EncodingHint::packed_id` is the wire word `(id << 1) | has_schema`, while
@@ -178,26 +178,20 @@ fn door_answer<R>(
             Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
             None => (None, None),
         };
-        return answered(&ErrParts::new(id, schema, payload).into());
+        return ErrParts::new(id, schema, payload).into();
     }
-    let crate::pubsub::Stated {
-        timestamp,
-        source_info,
-        is_express,
-        ..
-    } = parts.stated();
     // One seam carries every metadata arm of a sample ([`ReplyMeta`]), a Put's and a Del's, read
     // in one place with the kind beside it.
     let meta = ReplyMeta::new()
         .with_encoding(encoding)
-        .with_timestamp(timestamp.as_ref())
-        .with_source_info(source_info.as_ref())
+        .with_timestamp(stated.timestamp.as_ref())
+        .with_source_info(stated.source_info.as_ref())
         .with_attachment(attachment)
-        .with_qos(Some(query_qos.with_express(is_express)));
+        .with_qos(Some(query_qos.with_express(stated.is_express)));
     if kind == ReplyKind::Put {
-        answered(&AnswerParts::keyed_meta(keyexpr, payload, meta).into())
+        AnswerParts::keyed_meta(keyexpr, payload, meta).into()
     } else {
-        answered(&AnswerParts::keyed_del_meta(keyexpr, meta).into())
+        AnswerParts::keyed_del_meta(keyexpr, meta).into()
     }
 }
 
@@ -1779,15 +1773,16 @@ unsafe fn send_reply(
                 Err(code) => return code,
             }
         };
-        door_answer(
+        let stated = parts.stated();
+        marshal.reply(&door_answer(
             kind,
             key.map_or("", CanonKey::as_str),
             payload,
             attachment,
             &parts,
+            &stated,
             marshal.qos,
-            |answer| marshal.reply(answer),
-        )
+        ))
     })
 }
 
@@ -2044,29 +2039,26 @@ mod tests {
                 put.is_express = express;
                 del.is_express = express;
                 let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
-                let written =
-                    door_answer(ReplyKind::Put, "a/b", &[1], None, &parts, qos, |answer| {
-                        answer.write_to(&mut tap)
-                    });
-                assert_eq!(written, Ok(()));
+                let stated = parts.stated();
+                let answer = door_answer(ReplyKind::Put, "a/b", &[1], None, &parts, &stated, qos);
+                assert_eq!(answer.write_to(&mut tap), Ok(()));
                 let parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
-                let written =
-                    door_answer(ReplyKind::Del, "a/b", &[], None, &parts, qos, |answer| {
-                        answer.write_to(&mut tap)
-                    });
-                assert_eq!(written, Ok(()));
+                let stated = parts.stated();
+                let answer = door_answer(ReplyKind::Del, "a/b", &[], None, &parts, &stated, qos);
+                assert_eq!(answer.write_to(&mut tap), Ok(()));
             }
             let parts = SendParts::of(core::ptr::null(), &REPLY_SEND);
-            let written = door_answer(
+            let stated = parts.stated();
+            let answer = door_answer(
                 ReplyKind::Put,
                 "a/b",
                 &[1],
                 None,
                 &parts,
+                &stated,
                 query_qos,
-                |answer| answer.write_to(&mut tap),
             );
-            assert_eq!(written, Ok(()));
+            assert_eq!(answer.write_to(&mut tap), Ok(()));
         }
         let expressed = query_qos.with_express(true);
         assert_eq!(
@@ -2170,10 +2162,9 @@ mod tests {
             let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
             let sent = parts.sent_attachment().expect("room for the join");
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
-            let written = door_answer(ReplyKind::Put, "a/b", &moved, sent, &parts, qos, |answer| {
-                answer.write_to(&mut tap)
-            });
-            assert_eq!(written, Ok(()));
+            let stated = parts.stated();
+            let answer = door_answer(ReplyKind::Put, "a/b", &moved, sent, &parts, &stated, qos);
+            assert_eq!(answer.write_to(&mut tap), Ok(()));
             assert!(!crate::bytes::z_internal_bytes_check(&payload));
             assert!(!crate::bytes::z_internal_bytes_check(&attachment));
         }
