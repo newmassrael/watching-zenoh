@@ -32,7 +32,9 @@ pub(super) fn read_response_view<'f>(
         rules,
         crate::ext_admit::ExtCarrier::Network(crate::ext_admit::NetworkEnvelope::Response),
     );
-    let read = ResponseView::decode_with(cursor, &mut out.view, &mut hook);
+    let read = hook.judged(cursor, |cursor, hook| {
+        ResponseView::decode_with(cursor, &mut out.view, hook)
+    });
     hook.admitted(read)
 }
 
@@ -56,7 +58,7 @@ mod tests {
     fn through_the_codec(
         bytes: &[u8],
     ) -> Result<(ResponseView<'_>, usize, ExtAdmission), CodecError> {
-        let mut cursor = SceCursor::new(bytes);
+        let mut cursor = SceCursor::new(bytes).observing();
         let view = cursor
             .read_frame(|reader| ResponseView::read_with(reader, &mut wz_codecs::Observer))?;
         let admission =

@@ -886,7 +886,7 @@ mod tests {
         let mut beacon = silent.clone();
         beacon[0] |= wire_const::FLAG_T_Z;
         beacon.push(0x0f | crate::ext_header::EXT_FLAG_M);
-        let mut cursor = sce_forge_runtime::codec::SceCursor::new(&beacon);
+        let mut cursor = sce_forge_runtime::codec::SceCursor::new(&beacon).observing();
         let observed = cursor
             .read_frame(|reader| {
                 wz_codecs::transport_join::TransportJoinView::read_with(

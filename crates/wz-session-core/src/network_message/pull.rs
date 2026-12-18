@@ -269,9 +269,9 @@ fn lend_where_read<'f, V>(
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(envelope));
-    cursor
-        .read_frame(|reader| {
-            let mut view = read(reader, &mut hook);
+    hook.judged(cursor, |cursor, hook| {
+        cursor.read_frame(|reader| {
+            let mut view = read(reader, hook);
             // The frame's own refusal is the answer, which the cursor gives, the entry a chain
             // refused named by the hook.
             if !reader.clean() {
@@ -279,7 +279,8 @@ fn lend_where_read<'f, V>(
             }
             hand(&mut view)
         })
-        .map_err(|error| hook.named(crate::parse_error::InboundParseError::Codec(error)))?
+    })
+    .map_err(|error| hook.named(crate::parse_error::InboundParseError::Codec(error)))?
 }
 
 #[cfg(all(feature = "codec-push", feature = "rx-push"))]
