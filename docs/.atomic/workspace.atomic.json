@@ -8839,6 +8839,22 @@
       "carry_forward_bullets": [
         "Line reading of the declare bodies, then DT-4."
       ]
+    },
+    "Round 6253": {
+      "decision_summary": "Defect fix: the on-use client's lease rows are reached by WW-E, the same lease and keep-alive judge the client's rows already name.",
+      "changes_bullets": [
+        "WW-E.toml cases gain pico-client-coop-nostd-on-use, with the reason in one comment line."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc0 (was rc1 on main); static gates rc0.",
+        "Kind: defect fix, register only, image bytes 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
