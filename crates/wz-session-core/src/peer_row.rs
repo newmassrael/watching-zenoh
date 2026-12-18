@@ -508,6 +508,30 @@ where
 
 #[cfg(feature = "session-unicast")]
 impl<K: PeerParts> PeerRow<K> {
+    /// A row whose every part is its default, its locked part not yet written: written by the
+    /// first face that takes the row's place in the table of faces.
+    pub fn bare() -> Self
+    where
+        K::Slot: Default,
+        K::Site: Default,
+        K::Session: Default,
+        K::Body: Default,
+        K::Group: Default,
+        K::Common: Default,
+        K::Words: Default,
+    {
+        Self {
+            locked: UnsafeCell::new(MaybeUninit::uninit()),
+            slot: Default::default(),
+            site: Default::default(),
+            session: Default::default(),
+            body: Default::default(),
+            group: Default::default(),
+            common: Default::default(),
+            words: Default::default(),
+        }
+    }
+
     /// The locked part of the row at `at`, reached from the row's own pointer, so a place the
     /// table of faces hands out keeps the row's provenance; nothing is read.
     ///
@@ -592,6 +616,58 @@ unsafe impl<K: PeerParts> crate::face_table::PlaceStore<PeerLocked<K>> for RowPl
         let row = self.row(at)?;
         // SAFETY: the row lies in the store's allocation (`Self::row`), aligned for a row.
         Some(unsafe { NonNull::new_unchecked(PeerRow::locked_at(row.as_ptr())) })
+    }
+}
+
+/// A store of places each of which is the locked part of a row ([`PeerRow::locked_at`]): what a
+/// table of faces hands a face's row out of, beside its place, so no part of a row keeps a pointer
+/// to the row it lies in.
+///
+/// # Safety
+/// `row_of(at)` is `None` past the places and otherwise the row whose locked part
+/// `made(at)` is, standing where it lies for as long as the store does.
+#[cfg(feature = "session-unicast")]
+pub unsafe trait RowStore<K: PeerParts>:
+    crate::face_table::PlaceStore<PeerLocked<K>>
+{
+    /// The row of place `at`; nothing is read.
+    fn row_of(&self, at: usize) -> Option<NonNull<PeerRow<K>>>;
+}
+
+// SAFETY: each place is made from its row (`Self::made`), which lies where the store's maker
+// keeps it for as long as the store stands.
+#[cfg(feature = "session-unicast")]
+unsafe impl<K: PeerParts> RowStore<K> for RowPlaces<K> {
+    fn row_of(&self, at: usize) -> Option<NonNull<PeerRow<K>>> {
+        self.row(at)
+    }
+}
+
+#[cfg(feature = "session-unicast")]
+impl<K, S, const N: usize, M, GPl, G> crate::face_table::FaceTable<PeerLocked<K>, S, N, M, GPl, G>
+where
+    K: PeerParts,
+    S: RowStore<K>,
+    G: crate::face_table::PlaceStore<GPl>,
+{
+    /// The row of the face place `at` holds, its locked part reached through the table alone:
+    /// `None` for a free place and past the places.
+    pub fn row(&self, at: usize) -> Option<&PeerRow<K>> {
+        self.kind(at)?;
+        // SAFETY: a held place's row is made, where the store keeps it while the table stands
+        // (`RowStore`); the borrow is shared as the table's is, and the locked part it holds lies
+        // in a cell, reached through the table's places alone.
+        self.store().row_of(at).map(|row| unsafe { &*row.as_ptr() })
+    }
+
+    /// The locked part of the face place `at` holds, to write, beside its row, read: `None` for a
+    /// free place and past the places.
+    pub fn get_with_row_mut(&mut self, at: usize) -> Option<(&mut PeerLocked<K>, &PeerRow<K>)> {
+        let row = self.store().row_of(at)?;
+        let place = self.get_mut(at)?;
+        // SAFETY: as `Self::row`: the locked part written through `place` lies in the row's cell,
+        // which a shared borrow of the row does not read.
+        Some((place, unsafe { &*row.as_ptr() }))
     }
 }
 

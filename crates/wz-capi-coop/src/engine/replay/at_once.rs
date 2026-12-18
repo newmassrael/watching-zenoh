@@ -73,7 +73,7 @@ fn room_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engine
     core: &EngineState<L, C, Abi>,
     at: usize,
 ) -> Option<WaitOn> {
-    core.faces.face(at)?.link.wire()?.room_wait()
+    core.faces.wire(at)?.room_wait()
 }
 
 /// End the link of the face at `at`, `wire`, for a change it has no room for where its sender may
@@ -124,8 +124,8 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
 ) -> Sent {
     let Some(wire) = core
         .faces
-        .face(at)
-        .and_then(|place| super::super::FaceRec::up_wire(place))
+        .face_with_row(at)
+        .and_then(|(place, row)| super::super::FaceRec::up_wire(place, row))
     else {
         return Sent::Took;
     };
