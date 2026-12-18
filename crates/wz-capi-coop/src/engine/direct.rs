@@ -9626,7 +9626,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let wait = None::<IdleWait>;
         let RowsWalked {
-            mut read,
+            read,
             #[cfg(any(feature = "listen", feature = "group"))]
             read_us,
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -9664,20 +9664,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         let again = false;
         #[cfg(any(feature = "listen", feature = "group"))]
-        {
-            if read.is_ok() {
-                read = self.end_pass(
-                    own,
-                    wait,
-                    told,
-                    read_us,
-                    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-                    &pass,
-                );
-            } else {
-                self.end_wait(&mut own.room, wait, told);
-            }
-        }
+        let read = if read.is_ok() {
+            self.end_pass(
+                own,
+                wait,
+                told,
+                read_us,
+                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+                &pass,
+            )
+        } else {
+            self.end_wait(&mut own.room, wait, told);
+            read
+        };
         // The jobs the look found due run once the pass is done.
         #[cfg(not(any(feature = "listen", feature = "group")))]
         if read.is_ok() {
