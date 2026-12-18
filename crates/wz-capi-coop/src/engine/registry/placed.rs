@@ -600,6 +600,11 @@ mod tests {
         type Facts = ();
         type Ingress = [u8; 4096];
         type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
     }
 
     /// Where faces come and go the head keeps no place of a face: its registry is the same bytes

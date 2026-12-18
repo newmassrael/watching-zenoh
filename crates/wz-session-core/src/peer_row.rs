@@ -29,6 +29,8 @@
 //! (`MulticastDispatcher::sweep_one`).
 
 #[cfg(feature = "session-unicast")]
+use core::cell::UnsafeCell;
+#[cfg(feature = "session-unicast")]
 use core::mem::MaybeUninit;
 #[cfg(feature = "session-unicast")]
 use core::ptr::addr_of_mut;
@@ -340,11 +342,30 @@ pub trait PeerParts: 'static {
     type Ingress: 'static;
     /// What the face's links lost in the lives that ended.
     type Lost: 'static;
+    /// The row's read slot: what a read holds while it steps the link's receive.
+    type Slot: 'static;
+    /// What the engine keeps of the row beside its parts, each a word or a cell the reads and the
+    /// sends share with no hold of the session.
+    type Words: 'static;
+    /// The place the send part of the row's link lies in.
+    type Site: 'static;
+    /// Where the session of the link placed in the row lies.
+    type Session: 'static;
+    /// Where the link placed in the row lies.
+    type Body: 'static;
+
+    /// Let go of what the row holds that its fields do not drop by themselves, before they drop:
+    /// the row's last act ([`PeerRow`]'s drop).
+    fn drop_row(_row: &mut PeerRow<Self>)
+    where
+        Self: Sized,
+    {
+    }
 }
 
 /// What a face holds for its link: nothing, a dial under way, or the link a dial made or a port
 /// gave. Where the link stands (dialled, in its handshake, up, waiting, standing by) is the row's
-/// life's alone ([`PeerRow::life`]); this is the I/O that life asks for. A dial under way lies in
+/// life's alone ([`PeerLocked::life`]); this is the I/O that life asks for. A dial under way lies in
 /// the row's `dial`.
 #[cfg(feature = "session-unicast")]
 pub enum LinkStage<W, M = core::convert::Infallible> {
@@ -371,9 +392,104 @@ impl<W, M> LinkStage<W, M> {
     }
 }
 
-/// One peer's row; see the module.
+/// One peer's row; see the module. The row stands for the session's life, made at its place's
+/// first face; a face holds its locked part from its take of the place to its let go
+/// ([`Self::locked_at`]), and the rest is shared, with no hold of the session, by the reads and the
+/// sends of the face's link.
 #[cfg(feature = "session-unicast")]
 pub struct PeerRow<K: PeerParts> {
+    /// The part the session's lock guards: reached only through the table of faces, whose hold
+    /// is the proof that the lock is held, and so never read through a shared borrow of the row.
+    locked: UnsafeCell<MaybeUninit<PeerLocked<K>>>,
+    /// The row's read slot: what a read holds while it steps the link's receive. Dropped first,
+    /// with what the engine lets go of before it ([`PeerParts::drop_row`]).
+    pub slot: K::Slot,
+    /// The place the send part of the row's link lies in.
+    pub site: K::Site,
+    /// Where the session of the link placed in the row lies.
+    pub session: K::Session,
+    /// Where the link placed in the row lies.
+    pub body: K::Body,
+    /// What the engine keeps beside the row's parts. Declared last, so the parts whose drop may
+    /// reach the words (the read slot's, the send place's) go before them; what the words hold that
+    /// must go before the send place, the engine lets go of first ([`PeerParts::drop_row`]).
+    pub words: K::Words,
+}
+
+// SAFETY: the locked part is reached only under the session's lock, through the table of faces
+// (`Self::locked_at`), whose lock vouches for its values as it does for every other value the
+// session's state holds; the row is shared as its other parts are.
+#[cfg(feature = "session-unicast")]
+unsafe impl<K: PeerParts> Sync for PeerRow<K>
+where
+    K::Slot: Sync,
+    K::Words: Sync,
+    K::Site: Sync,
+    K::Session: Sync,
+    K::Body: Sync,
+{
+}
+
+// SAFETY: as `Sync`: the locked part goes with the row only as the session's state goes, under its
+// lock's vouching.
+#[cfg(feature = "session-unicast")]
+unsafe impl<K: PeerParts> Send for PeerRow<K>
+where
+    K::Slot: Send,
+    K::Words: Send,
+    K::Site: Send,
+    K::Session: Send,
+    K::Body: Send,
+{
+}
+
+#[cfg(feature = "session-unicast")]
+impl<K: PeerParts> PeerRow<K> {
+    /// The locked part of the row at `at`, reached from the row's own pointer, so a place the
+    /// table of faces hands out keeps the row's provenance; nothing is read.
+    ///
+    /// # Safety
+    /// `at` points inside one allocation, at a place aligned for a row.
+    pub unsafe fn locked_at(at: *mut Self) -> *mut PeerLocked<K> {
+        // SAFETY: the caller's contract; a field's place is taken, not read. `UnsafeCell` and
+        // `MaybeUninit` are each laid out as the value they hold.
+        unsafe { UnsafeCell::raw_get(core::ptr::addr_of!((*at).locked)) }.cast()
+    }
+
+    /// The engine's words of the row at `at`, named before the row is known to be made; nothing
+    /// is read.
+    ///
+    /// # Safety
+    /// As [`Self::locked_at`].
+    pub unsafe fn words_at(at: *mut Self) -> *mut K::Words {
+        // SAFETY: the caller's contract; a field's place is taken, not read.
+        unsafe { core::ptr::addr_of_mut!((*at).words) }
+    }
+
+    /// Write the row's locked part empty, its other parts written by the engine where the row lies.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it.
+    pub unsafe fn write_locked(at: *mut Self) {
+        // SAFETY: the caller's contract; a cell of an uninitialised value is written as one.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).locked).write(UnsafeCell::new(MaybeUninit::uninit()))
+        };
+    }
+}
+
+#[cfg(feature = "session-unicast")]
+impl<K: PeerParts> Drop for PeerRow<K> {
+    fn drop(&mut self) {
+        K::drop_row(self);
+    }
+}
+
+/// The part of one peer's row the session's lock guards ([`PeerRow::locked_at`]): held while a
+/// face holds the row's place in the table of faces, written as it takes the place and dropped as
+/// it lets go of it.
+#[cfg(feature = "session-unicast")]
+pub struct PeerLocked<K: PeerParts> {
     /// The face's number, for as long as the session holds the face.
     pub id: u64,
     /// Where the face's link stands: the one state of it the session keeps, moved with the
@@ -403,7 +519,7 @@ pub struct PeerRow<K: PeerParts> {
 }
 
 #[cfg(feature = "session-unicast")]
-impl<K: PeerParts> PeerRow<K> {
+impl<K: PeerParts> PeerLocked<K> {
     /// The session's half of the row at `at`: what a maker of the set writes before the face's
     /// number and life are, and a region's walk reaches before the face is made.
     pub fn row_at(at: *mut Self) -> *mut K::Row {
@@ -511,6 +627,11 @@ mod tests {
         type Facts = ();
         type Ingress = ();
         type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
     }
 
     /// The times a test's row counts its life in: none of them is reached, as nothing steps the
@@ -530,12 +651,12 @@ mod tests {
     /// was made for. Turned red by a `write_face` that leaves the number or the life unwritten.
     #[test]
     fn a_rows_face_is_its_number_and_an_idle_life_of_its_role() {
-        let mut row = MaybeUninit::<PeerRow<Bare>>::uninit();
+        let mut row = MaybeUninit::<PeerLocked<Bare>>::uninit();
         let at = row.as_mut_ptr();
         // SAFETY: the row is this test's alone and aligned; only its number and life are written
         // and read, each through a pointer to it, and nothing of the row is dropped.
         let (id, phase, role) = unsafe {
-            PeerRow::write_face(at, 7, TIMES, LinkRole::Taken, 0);
+            PeerLocked::write_face(at, 7, TIMES, LinkRole::Taken, 0);
             let life = &*addr_of_mut!((*at).life);
             (*addr_of_mut!((*at).id), life.phase(), life.role())
         };
@@ -551,12 +672,12 @@ mod tests {
     #[test]
     fn a_rows_parts_are_written_holding_no_link_and_no_dial() {
         for held in [false, true] {
-            let mut row = MaybeUninit::<PeerRow<Bare>>::uninit();
+            let mut row = MaybeUninit::<PeerLocked<Bare>>::uninit();
             let at = row.as_mut_ptr();
             // SAFETY: the row is this test's alone and aligned; only its parts are written and
             // read, each through a pointer to it, and nothing of the row is dropped.
             let (written, idle, dial) = unsafe {
-                PeerRow::write_parts(at, held);
+                PeerLocked::write_parts(at, held);
                 (
                     *addr_of_mut!((*at).held),
                     matches!(*addr_of_mut!((*at).link), LinkStage::Idle),
@@ -567,6 +688,81 @@ mod tests {
             assert!(idle, "no link");
             assert!(dial, "no dial");
         }
+    }
+
+    /// What a test's row drops, counted: its told part and its own drop.
+    static TOLD_DROPS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    static ROW_DROPS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    /// A told part that counts its drops.
+    #[derive(Default)]
+    struct CountedTold;
+
+    impl Drop for CountedTold {
+        fn drop(&mut self) {
+            TOLD_DROPS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A row whose engine counts its drop and whose told part counts its own.
+    struct Counted;
+
+    impl PeerParts for Counted {
+        type Row = ();
+        type Told = CountedTold;
+        type Placed = u8;
+        type Made = u16;
+        type Dial = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = ();
+        type Lost = ();
+        type Slot = ();
+        type Words = u32;
+        type Site = ();
+        type Session = ();
+        type Body = ();
+
+        fn drop_row(row: &mut PeerRow<Self>) {
+            assert_eq!(row.words, 9, "the engine's drop sees the row whole");
+            ROW_DROPS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// The locked part is written and read through the place `locked_at` names, inside the row,
+    /// and the row's drop is the engine's once, leaving the locked part to the table of faces that
+    /// let go of it. Turned red by a `locked_at` that names any other place than the row's cell, a
+    /// drop that does not call `drop_row`, or one that drops the locked part.
+    #[test]
+    fn a_rows_locked_part_lies_in_its_cell_and_its_drop_is_the_engines() {
+        let mut row = PeerRow::<Counted> {
+            locked: UnsafeCell::new(MaybeUninit::uninit()),
+            slot: (),
+            words: 9,
+            site: (),
+            session: (),
+            body: (),
+        };
+        // SAFETY: the row is this test's alone and its locked part is written once through the
+        // place, then read through the cell.
+        let id = unsafe {
+            let at = PeerRow::locked_at(core::ptr::addr_of_mut!(row));
+            PeerLocked::write_face(at, 7, TIMES, LinkRole::Taken, 0);
+            PeerLocked::write_parts(at, true);
+            (*row.locked.get()).assume_init_ref().id
+        };
+        assert_eq!(id, 7);
+        // SAFETY: as above; the words are read through the place `words_at` names.
+        let words = unsafe { *PeerRow::words_at(core::ptr::addr_of_mut!(row)) };
+        assert_eq!(words, 9);
+        let told_before = TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst);
+        drop(row);
+        assert_eq!(ROW_DROPS.load(core::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            TOLD_DROPS.load(core::sync::atomic::Ordering::SeqCst),
+            told_before,
+            "the locked part is the table's to drop"
+        );
     }
 
     /// The stage keeps what the row holds of a link only once it is placed. Turned red by a

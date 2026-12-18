@@ -214,7 +214,7 @@ impl Pick {
 /// The row of the face whose row is `face`, as `asked` reads it: `None` for a face that does
 /// not stand so, and for one asked for its change, whose row the change names.
 fn face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    face: &FacePeerRow<C, L, Abi>,
+    face: &FaceLocked<C, L, Abi>,
     asked: AskedRow,
 ) -> Option<&FaceLinkRow> {
     match asked {

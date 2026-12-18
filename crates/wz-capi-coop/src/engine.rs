@@ -159,7 +159,7 @@ use wz_runtime_coop::faces::{
     CloseDrain, DialEndpoint, FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor,
     PeerLink, RowsLent, WaitRoom, DIAL_LOOK_MS,
 };
-use wz_session_core::peer_row::{PeerParts, PeerRow};
+use wz_session_core::peer_row::{PeerLocked, PeerParts, PeerRow};
 // A read's wait made of its gathered halves (`direct::Session::pump_wait`); a read whose one
 // face is its dial role's waits on its buffer itself.
 #[cfg(not(wz_one_face_read))]
@@ -337,6 +337,9 @@ mod face_stats;
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 mod direct;
+#[cfg(any(feature = "group", feature = "router"))]
+use direct::DirectRow;
+use direct::SessionRow;
 // The judgement of what a face's peer sends by the session's ingress rules.
 #[cfg(feature = "interceptors")]
 mod ingress;
@@ -8367,11 +8370,11 @@ enum SetOf {
 /// The parts this engine lays each row of the session's table of faces out of
 /// (`SessionParts::Faces`): the face's row of the session core, what its watchers are still to be
 /// told, its link through its whole life and its dial, and what the engine keeps of the face beside
-/// them, each a field of the one row (`PeerRow`). Named by type alone, never made.
+/// them, each a field of the one row (`PeerLocked`). Named by type alone, never made.
 struct FaceRec<C, L, Abi>(core::convert::Infallible, NamedOnly<(C, L, Abi)>);
 
 /// One row of the session's table of faces, as this engine lays it out.
-type FacePeerRow<C, L, Abi> = PeerRow<FaceRec<C, L, Abi>>;
+type FaceLocked<C, L, Abi> = PeerLocked<FaceRec<C, L, Abi>>;
 
 /// Each face's node, read off what its link said of its peer as it came up (`FaceRec::facts`): what
 /// a write filter addressed to one node counts the faces by (`Declarations::peers`).
@@ -8516,7 +8519,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// session stands: what is read of a face that stands. The read that steps the one link
     /// itself marks a session it saw end as it looks (`Ending::end_closed_facts`), as the session
     /// lies in a place that read may hold.
-    fn facts(face: &FacePeerRow<C, L, Abi>) -> Option<&UpFacts> {
+    fn facts(face: &FaceLocked<C, L, Abi>) -> Option<&UpFacts> {
         face.facts.standing().filter(|_| Self::up(face).is_some())
     }
 }
@@ -8764,6 +8767,30 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     type Lost = u64;
     #[cfg(not(feature = "link-facts"))]
     type Lost = ();
+    /// The link's session and what its life is carried out with (`direct::RowRead`), behind the
+    /// form's lock, which a read holds while it steps the pump.
+    type Slot = direct::RowSlot<L, C, Abi>;
+    /// The link's send part, apart from the session's state and from the receive part: every send
+    /// holds it, from any thread, and the session's record of the face holds a handle on it
+    /// (`direct::DirectWire`).
+    type Site = direct::RowSite<L, C, Abi>;
+    /// Where the session of the link placed in the row lies, its actions with the link's state
+    /// and the session's kernel they hold, from its placing until the parts that hold its wire go
+    /// (`direct::PlacedActions`): the row holds them, so a link made after the open takes no cell
+    /// of the session's table for them. The kernel is the face's, apart from the cell of the
+    /// link's actions, so a second link to the face can be bound to it.
+    type Session = direct::RowRoom<direct::RowSession<L, C, Abi>>;
+    /// Where the link placed in the row lies, from the open that made it (a dial of the face's,
+    /// or a connection taken for it) until the parts that hold its wire go
+    /// (`direct::PlacedActions`), or the face's record lets go of it unplaced: the row holds the
+    /// link whole, so no cell of the session's table is taken for it. A row holds one link at a
+    /// time.
+    type Body = direct::RowRoom<L::Body>;
+    type Words = direct::DirectWords<L, C, Abi>;
+
+    fn drop_row(row: &mut PeerRow<Self>) {
+        direct::drop_row(row);
+    }
 }
 
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> PeerLink<LinkCount>
@@ -8775,7 +8802,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     type MadeBy = PlacedBody<L::Body, LinkCount>;
 
     /// The made link waits in the face's link for its handshake.
-    fn hold_made(row: &mut FacePeerRow<C, L, Abi>, made: Self::MadeBy, named: DialNamed) {
+    fn hold_made(row: &mut FaceLocked<C, L, Abi>, made: Self::MadeBy, named: DialNamed) {
         row.link = Link::Made((made, MadeLink::Dialled(named)));
     }
 
@@ -8785,7 +8812,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// to that face, and goes out on one of the face's links, as upstream's transport sends each
     /// message on one of its links (`io/zenoh-transport/src/unicast/universal/tx.rs` @
     /// `pub(crate) fn internal_schedule(`).
-    fn up(row: &FacePeerRow<C, L, Abi>) -> Option<&FacePlaced<C, L, Abi>> {
+    fn up(row: &FaceLocked<C, L, Abi>) -> Option<&FacePlaced<C, L, Abi>> {
         wz_runtime_coop::faces::established(row).filter(|_| row.facts.get().is_some())
     }
 
@@ -8796,7 +8823,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     }
 
     #[cfg(feature = "link-facts")]
-    fn life_lost(row: &mut FacePeerRow<C, L, Abi>, loss: wz_runtime_coop::faces::LinkLoss) {
+    fn life_lost(row: &mut FaceLocked<C, L, Abi>, loss: wz_runtime_coop::faces::LinkLoss) {
         row.lost = row.lost.saturating_add(loss.messages_this_life);
     }
 }
@@ -12595,7 +12622,7 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// decided. The one reading of a face's node for a write or a get, which every walk of the
     /// faces makes of each, and none of where the reach asks no peer.
     #[cfg(wz_reach_asks_peer)]
-    fn reaches_node(&self, reach: &Reach<'_>, face: &FacePeerRow<C, L, Abi>) -> bool;
+    fn reaches_node(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool;
 
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
     #[cfg(any(all(test, feature = "std"), wz_walks_up_wires))]
@@ -12760,7 +12787,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: the walks share this one body, and a write that asks no peer never enters it.
     #[cfg(wz_reach_asks_peer)]
     #[inline(never)]
-    fn reaches_node(&self, reach: &Reach<'_>, face: &FacePeerRow<C, L, Abi>) -> bool {
+    fn reaches_node(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
         let facts = FaceRec::facts(face);
         let peer = facts.and_then(|facts| facts.peer.as_ref());
         // A gated publisher's put passes over the links whose gate was closed as it was decided,
@@ -22160,7 +22187,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn each_link_in(
         core: &EngineState<L, C, Abi>,
-        visit: &mut link_sets::LinkVisit<'_, FacePeerRow<C, L, Abi>>,
+        visit: &mut link_sets::LinkVisit<'_, FaceLocked<C, L, Abi>>,
     ) {
         for (at, place) in core.faces.placed() {
             if FaceRec::up(place).is_none() {

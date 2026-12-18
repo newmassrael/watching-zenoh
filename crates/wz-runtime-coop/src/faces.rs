@@ -35,7 +35,7 @@ use wz_session_core::link_admission::{held_link, TakesOver};
 use wz_session_core::link_admission::{judge_second_link_by, SecondLink};
 use wz_session_core::link_life::{LinkInput, LinkPhase, LinkRead, LinkRole};
 use wz_session_core::locator_directory::LocatorText;
-use wz_session_core::peer_row::{PeerParts, PeerRow};
+use wz_session_core::peer_row::{PeerLocked, PeerParts, PeerRow};
 #[cfg(feature = "listen")]
 use wz_session_core::policy::{CrossingLinks, LinkTieOrder};
 #[cfg(feature = "listen")]
@@ -313,7 +313,7 @@ fn counted<W: LinkCounts, M>(link: &Link<W, M>) -> Option<BuildMessageReading> {
     link.placed().map(LinkCounts::message_reading)
 }
 
-/// What the supervisor reads of a face's row beside its fields ([`PeerRow`]): the engine's parts
+/// What the supervisor reads of a face's row beside its fields ([`PeerLocked`]): the engine's parts
 /// of the row, and what the engine says of a face that the row's fields do not. The supervisor
 /// reads and replaces the row's link alone, and reads the link's wire off what the row keeps of it
 /// ([`PlacedWire`]).
@@ -340,7 +340,7 @@ pub trait PeerLink<N: CountKind = OneTask>:
     /// endpoint `named` names apart, or to the session's own its life dials where it names none.
     /// A face whose link holds it reads as the dial made at its next read while its life still
     /// dials ([`LinkSupervisor::read_face`]).
-    fn hold_made(row: &mut PeerRow<Self>, made: Self::MadeBy, named: DialNamed);
+    fn hold_made(row: &mut PeerLocked<Self>, made: Self::MadeBy, named: DialNamed);
 
     /// `link-loss-count` — what the face's link lost in its life ([`LinkLoss`]), handed as the
     /// face lets the link go ([`LinkSupervisor::put_link`], [`LinkSupervisor::put_dial`]): a
@@ -348,7 +348,7 @@ pub trait PeerLink<N: CountKind = OneTask>:
     /// the face lost over them is what it was handed and what its link holds now. Provided as
     /// keeping nothing, for a row that keeps no such count.
     #[cfg(feature = "link-loss-count")]
-    fn life_lost(row: &mut PeerRow<Self>, loss: LinkLoss) {
+    fn life_lost(row: &mut PeerLocked<Self>, loss: LinkLoss) {
         let _ = (row, loss);
     }
 
@@ -366,7 +366,7 @@ pub trait PeerLink<N: CountKind = OneTask>:
     /// ([`wz_session_core::link_life::UnicastLink::read_departure`]): the input that dials the
     /// dial role's face again.
     #[cfg(feature = "connectivity")]
-    fn read_departure(row: &PeerRow<Self>) -> LinkInput {
+    fn read_departure(row: &PeerLocked<Self>) -> LinkInput {
         row.life.read_departure(|| Self::owes_departure(&row.told))
     }
 
@@ -374,12 +374,12 @@ pub trait PeerLink<N: CountKind = OneTask>:
     /// sends go through. A row whose established link the sends do not go through, one that
     /// carries another row's face, answers `None`; the provided answer is every established
     /// link's.
-    fn up(row: &PeerRow<Self>) -> Option<&Self::Placed> {
+    fn up(row: &PeerLocked<Self>) -> Option<&Self::Placed> {
         established(row)
     }
 
     /// The wire of the face's link while it is up ([`Self::up`]).
-    fn up_wire(row: &PeerRow<Self>) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
+    fn up_wire(row: &PeerLocked<Self>) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
         Self::up(row).map(PlacedWire::wire)
     }
 }
@@ -387,7 +387,7 @@ pub trait PeerLink<N: CountKind = OneTask>:
 /// What the row keeps of its link while the link is established, whether or not the session's
 /// sends go through it: what a duty of the link itself, its lease and its keep-alive, is done
 /// over.
-pub fn established<K: PeerParts>(row: &PeerRow<K>) -> Option<&K::Placed> {
+pub fn established<K: PeerParts>(row: &PeerLocked<K>) -> Option<&K::Placed> {
     if row.life.phase() == LinkPhase::Up {
         row.link.placed()
     } else {
@@ -397,7 +397,7 @@ pub fn established<K: PeerParts>(row: &PeerRow<K>) -> Option<&K::Placed> {
 
 /// The wire of the row's link while it is established ([`established`]).
 pub fn established_wire<K: PeerParts>(
-    row: &PeerRow<K>,
+    row: &PeerLocked<K>,
 ) -> Option<<K::Placed as PlacedWire>::Wire<'_>>
 where
     K::Placed: PlacedWire,
@@ -2125,6 +2125,80 @@ pub trait SiteRow {
     fn end(&self) -> Self::End;
 }
 
+/// How an engine reads the send place and the end of one of its peers' rows ([`PeerRow`]): what a
+/// view of a placed link reads of the row it was placed from ([`SiteRow`]).
+pub trait PeerSite: PeerParts + Sized {
+    /// How the place is held.
+    type Kind: LockKind;
+    /// The parts of the link the place holds.
+    type Parts: WireParts;
+    /// What the link's session is ended by.
+    type End: LinkEnd;
+
+    /// The place the link's parts lie in, in `row`.
+    fn site(row: &PeerRow<Self>) -> &FaceSite<Self::Kind, Self::Parts>;
+
+    /// The end the link's session in `row` is ended by.
+    fn end(row: &PeerRow<Self>) -> Self::End;
+}
+
+/// A peer's row as a view of its link reads it, through its engine ([`PeerSite`]).
+impl<K: PeerSite> SiteRow for PeerRow<K> {
+    type Kind = K::Kind;
+    type Parts = K::Parts;
+    type End = K::End;
+
+    #[inline(always)]
+    fn site(&self) -> &FaceSite<K::Kind, K::Parts> {
+        K::site(self)
+    }
+
+    #[inline(always)]
+    fn end(&self) -> K::End {
+        K::end(self)
+    }
+}
+
+/// A walk of the pump's rows reads a peer's marks off the engine's words.
+impl<K: PeerParts> crate::pump_rows::RowMarks for PeerRow<K>
+where
+    K::Words: crate::pump_rows::RowMarks,
+{
+    type Word = <K::Words as crate::pump_rows::RowMarks>::Word;
+
+    #[inline(always)]
+    fn marks(&self) -> &wz_session_core::face_read::FaceMarks<Self::Word> {
+        self.words.marks()
+    }
+}
+
+// SAFETY: the made mark is the engine's words' (`K::Words`), found at their offset in the row
+// whatever the row's bytes are, as their own mark is.
+unsafe impl<K: PeerParts> crate::once_rows::MarkedRow for PeerRow<K>
+where
+    K::Words: crate::once_rows::MarkedRow,
+{
+    #[inline(always)]
+    unsafe fn made_at(at: core::ptr::NonNull<Self>) -> bool {
+        // SAFETY: the caller's contract, for the words that lie inside the row.
+        unsafe {
+            <K::Words as crate::once_rows::MarkedRow>::made_at(core::ptr::NonNull::new_unchecked(
+                PeerRow::words_at(at.as_ptr()),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn mark_made(at: core::ptr::NonNull<Self>) {
+        // SAFETY: as `made_at`.
+        unsafe {
+            <K::Words as crate::once_rows::MarkedRow>::mark_made(core::ptr::NonNull::new_unchecked(
+                PeerRow::words_at(at.as_ptr()),
+            ))
+        }
+    }
+}
+
 impl<'a, R: SiteRow> SiteWire<'a, R> {
     /// The row the link was placed from.
     #[inline(always)]
@@ -2356,7 +2430,7 @@ impl<R: SiteRow> LendsSession for SiteWire<'_, R> {
 }
 
 /// What a face holds for its link: nothing, a dial under way, or the link a dial made or a port
-/// gave, as its row holds it ([`PeerRow::link`]). A dial under way lies in the row's `dial`.
+/// gave, as its row holds it ([`PeerLocked::link`]). A dial under way lies in the row's `dial`.
 pub use wz_session_core::peer_row::LinkStage as Link;
 
 /// Reading the wire of a link while it is in its handshake or up ([`PlacedWire`]).
@@ -2391,7 +2465,7 @@ fn end_dialing<W, M>(link: &mut Link<W, M>) -> bool {
     true
 }
 
-/// The dial under way of the face of a row ([`PeerRow::dial`]), or none.
+/// The dial under way of the face of a row ([`PeerLocked::dial`]), or none.
 pub type DialPlace<D> = Option<Dial<D>>;
 
 /// The texts of the endpoints a session dials and listens on, each written once when the session
@@ -3145,7 +3219,7 @@ pub type OwingWaits = BoundedVec<
 >;
 
 /// The faces of a session by their places, as the session core's table of its faces holds them:
-/// each place a face's row ([`PeerRow`]), the dial role's face at the first place, never taken
+/// each place a face's row ([`PeerLocked`]), the dial role's face at the first place, never taken
 /// out, and each face taken beside it at a place it keeps until it is taken out. The supervisor is
 /// behaviour over this table and holds no face of its own: each of its methods that reads or
 /// changes a face is handed the table.
@@ -3200,18 +3274,18 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     fn kind(&self, at: usize) -> Option<face_table::FaceKind>;
 
     /// The row at place `at`, while it holds a face.
-    fn face(&self, at: usize) -> Option<&PeerRow<K>>;
+    fn face(&self, at: usize) -> Option<&PeerLocked<K>>;
 
     /// The row at place `at`, while it holds a face, to change.
-    fn face_mut(&mut self, at: usize) -> Option<&mut PeerRow<K>>;
+    fn face_mut(&mut self, at: usize) -> Option<&mut PeerLocked<K>>;
 
     /// Each row that holds a face, with its place, in the order of their places.
-    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, &'a PeerRow<K>)>
+    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, &'a PeerLocked<K>)>
     where
         K: 'a;
 
     /// The rows that hold a face in the order of their places, the dial role's first.
-    fn faces<'a>(&'a self) -> impl Iterator<Item = &'a PeerRow<K>>
+    fn faces<'a>(&'a self) -> impl Iterator<Item = &'a PeerLocked<K>>
     where
         K: 'a,
     {
@@ -3219,14 +3293,14 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     }
 
     /// [`Self::placed`], to change each row.
-    fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut PeerRow<K>)>
+    fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut PeerLocked<K>)>
     where
         K: 'a;
 
     /// The row at place `at`, held by the session and free of a face, to make a face in where it
     /// lies; `None` at the dial role's place, at a place a face holds, at a group's place, at a
     /// place the session holds no row at, and past the table.
-    fn vacant(&mut self, at: usize) -> Option<&mut PeerRow<K>>;
+    fn vacant(&mut self, at: usize) -> Option<&mut PeerLocked<K>>;
 
     /// Let go of the face at `at` where it lies, its link and its dial, the place's row staying
     /// the session's: whether one was there. The dial role's is never let go of.
@@ -3237,14 +3311,14 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     fn let_go_place(&mut self, at: usize);
 
     /// The rows that hold a face beside one of the places ([`Self::split_face`]).
-    type Beside<'a>: Iterator<Item = &'a PeerRow<K>> + Clone
+    type Beside<'a>: Iterator<Item = &'a PeerLocked<K>> + Clone
     where
         Self: 'a,
         K: 'a;
 
     /// The row at place `at`, while it holds a face, to change, with every other row that holds
     /// one, to read: what a face's own part is written by while the other faces' parts are read.
-    fn split_face(&mut self, at: usize) -> Option<(&mut PeerRow<K>, Self::Beside<'_>)>;
+    fn split_face(&mut self, at: usize) -> Option<(&mut PeerLocked<K>, Self::Beside<'_>)>;
 }
 
 /// Let go of the face `row` holds where it lies, its link and its dial, the row staying the
@@ -3252,7 +3326,7 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
 /// of what the engine kept of the face before it.
 // Out of line: a face is let go of where it lies (`FacePlaces::free`) through this one body.
 #[inline(never)]
-fn clear<K: PeerLink<N>, N: CountKind>(row: &mut PeerRow<K>) -> bool {
+fn clear<K: PeerLink<N>, N: CountKind>(row: &mut PeerLocked<K>) -> bool {
     // The next face at the place holds no dial.
     row.dial = None;
     if !core::mem::take(&mut row.held) {
@@ -3269,7 +3343,7 @@ fn clear<K: PeerLink<N>, N: CountKind>(row: &mut PeerRow<K>) -> bool {
 /// The rows of the session core's table beside one of its places that hold a face
 /// ([`FacePlaces::split_face`]).
 pub struct BesideFaces<'a, K: PeerParts, S> {
-    beside: face_table::Beside<'a, PeerRow<K>, S>,
+    beside: face_table::Beside<'a, PeerLocked<K>, S>,
 }
 
 impl<K: PeerParts, S> Clone for BesideFaces<'_, K, S> {
@@ -3283,28 +3357,28 @@ impl<K: PeerParts, S> Clone for BesideFaces<'_, K, S> {
 impl<'a, K, S> Iterator for BesideFaces<'a, K, S>
 where
     K: PeerParts,
-    S: face_table::PlaceStore<PeerRow<K>>,
+    S: face_table::PlaceStore<PeerLocked<K>>,
 {
-    type Item = &'a PeerRow<K>;
+    type Item = &'a PeerLocked<K>;
 
     // Out of line, as `Placed::next` is.
     #[inline(never)]
-    fn next(&mut self) -> Option<&'a PeerRow<K>> {
+    fn next(&mut self) -> Option<&'a PeerLocked<K>> {
         self.beside.find(|row| row.held)
     }
 }
 
 /// The held places of the session core's table whose row holds a face ([`FacePlaces::placed`]).
 struct Placed<'a, K: PeerParts, S> {
-    held: face_table::Held<'a, PeerRow<K>, S>,
+    held: face_table::Held<'a, PeerLocked<K>, S>,
 }
 
 impl<'a, K, S> Iterator for Placed<'a, K, S>
 where
     K: PeerParts,
-    S: face_table::PlaceStore<PeerRow<K>>,
+    S: face_table::PlaceStore<PeerLocked<K>>,
 {
-    type Item = (usize, &'a PeerRow<K>);
+    type Item = (usize, &'a PeerLocked<K>);
 
     // Out of line: every walk of the faces steps through this one body, which passes over a row
     // that holds no face, so no caller carries a filter of its own over the table's walk.
@@ -3316,15 +3390,15 @@ where
 
 /// [`Placed`], to change each row ([`FacePlaces::placed_mut`]).
 struct PlacedMut<'a, K: PeerParts, S> {
-    held: face_table::HeldMut<'a, PeerRow<K>, S>,
+    held: face_table::HeldMut<'a, PeerLocked<K>, S>,
 }
 
 impl<'a, K, S> Iterator for PlacedMut<'a, K, S>
 where
     K: PeerParts,
-    S: face_table::PlaceStore<PeerRow<K>>,
+    S: face_table::PlaceStore<PeerLocked<K>>,
 {
-    type Item = (usize, &'a mut PeerRow<K>);
+    type Item = (usize, &'a mut PeerLocked<K>);
 
     // Out of line, as `Placed::next` is.
     #[inline(never)]
@@ -3333,11 +3407,11 @@ where
     }
 }
 
-impl<K, N, S, const P: usize, M> FacePlaces<K, N> for FaceTable<PeerRow<K>, S, P, M>
+impl<K, N, S, const P: usize, M> FacePlaces<K, N> for FaceTable<PeerLocked<K>, S, P, M>
 where
     K: PeerLink<N>,
     N: CountKind,
-    S: face_table::PlaceStore<PeerRow<K>>,
+    S: face_table::PlaceStore<PeerLocked<K>>,
 {
     const TAKES: bool = P > 1;
 
@@ -3349,15 +3423,15 @@ where
         FaceTable::kind(self, at)
     }
 
-    fn face(&self, at: usize) -> Option<&PeerRow<K>> {
+    fn face(&self, at: usize) -> Option<&PeerLocked<K>> {
         FaceTable::get(self, at).filter(|row| row.held)
     }
 
-    fn face_mut(&mut self, at: usize) -> Option<&mut PeerRow<K>> {
+    fn face_mut(&mut self, at: usize) -> Option<&mut PeerLocked<K>> {
         FaceTable::get_mut(self, at).filter(|row| row.held)
     }
 
-    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, &'a PeerRow<K>)>
+    fn placed<'a>(&'a self) -> impl Iterator<Item = (usize, &'a PeerLocked<K>)>
     where
         K: 'a,
     {
@@ -3366,7 +3440,7 @@ where
         }
     }
 
-    fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut PeerRow<K>)>
+    fn placed_mut<'a>(&'a mut self) -> impl Iterator<Item = (usize, &'a mut PeerLocked<K>)>
     where
         K: 'a,
     {
@@ -3375,7 +3449,7 @@ where
         }
     }
 
-    fn vacant(&mut self, at: usize) -> Option<&mut PeerRow<K>> {
+    fn vacant(&mut self, at: usize) -> Option<&mut PeerLocked<K>> {
         // A group's row holds no face, and no face is made where a group lies.
         if at == 0 || FaceTable::kind(self, at) == Some(face_table::FaceKind::Group) {
             return None;
@@ -3404,7 +3478,10 @@ where
         Self: 'a,
         K: 'a;
 
-    fn split_face<'a>(&'a mut self, at: usize) -> Option<(&'a mut PeerRow<K>, Self::Beside<'a>)> {
+    fn split_face<'a>(
+        &'a mut self,
+        at: usize,
+    ) -> Option<(&'a mut PeerLocked<K>, Self::Beside<'a>)> {
         let (row, beside) = FaceTable::split_mut(self, at)?;
         if !row.held {
             return None;
@@ -3605,7 +3682,7 @@ impl<
         &mut self,
         faces: &'a mut P,
         at: usize,
-    ) -> Option<&'a mut PeerRow<K>> {
+    ) -> Option<&'a mut PeerLocked<K>> {
         self.moved();
         faces.face_mut(at)
     }
@@ -3615,7 +3692,7 @@ impl<
     pub fn faces_mut<'a, P: FacePlaces<K, N>>(
         &mut self,
         faces: &'a mut P,
-    ) -> impl Iterator<Item = (usize, &'a mut PeerRow<K>)>
+    ) -> impl Iterator<Item = (usize, &'a mut PeerLocked<K>)>
     where
         K: 'a,
     {
@@ -3796,7 +3873,7 @@ impl<
         &mut self,
         faces: &'a mut P,
         at: usize,
-    ) -> Option<&'a mut PeerRow<K>> {
+    ) -> Option<&'a mut PeerLocked<K>> {
         self.moved();
         self.regenerated();
         let row = faces.vacant(at)?;
@@ -4312,7 +4389,7 @@ impl<
         faces: &'a mut P,
         at: usize,
         link: Link<K::Placed, K::Made>,
-    ) -> Option<&'a mut PeerRow<K>> {
+    ) -> Option<&'a mut PeerLocked<K>> {
         self.regenerated();
         self.moved();
         let place = faces.face_mut(at)?;
@@ -4322,7 +4399,7 @@ impl<
 
     /// Write `link` in `place`, in place of the one it held, which is let go of.
     #[inline(always)]
-    fn link_in(&mut self, place: &mut PeerRow<K>, link: Link<K::Placed, K::Made>) {
+    fn link_in(&mut self, place: &mut PeerLocked<K>, link: Link<K::Placed, K::Made>) {
         #[cfg(feature = "resource-snapshot")]
         if let Some(gone) = counted(&place.link) {
             self.receive_ledger.retire(&gone);
@@ -4608,7 +4685,7 @@ impl<
     #[inline(never)]
     fn answer_dial<Q: Storage, H: MadeHold<L::Body, N, Made = K::MadeBy>>(
         &mut self,
-        row: &mut PeerRow<K>,
+        row: &mut PeerLocked<K>,
         texts: &EndpointTexts<Q>,
         hold: &mut H,
     ) -> Option<LinkInput> {
@@ -5331,7 +5408,7 @@ mod tests {
         fn seed(self) -> Seeded<Self>;
 
         /// Make the face `self` in `row`, which holds it from then.
-        fn seed_into(self, row: &mut PeerRow<Self>) {
+        fn seed_into(self, row: &mut PeerLocked<Self>) {
             let Seeded {
                 id,
                 link,
@@ -5358,7 +5435,7 @@ mod tests {
     ///
     /// # Safety
     /// `at` is aligned and valid for writes of a row, and reached by nothing else.
-    unsafe fn write_row<F: Seed>(at: *mut PeerRow<F>, face: Option<F>) {
+    unsafe fn write_row<F: Seed>(at: *mut PeerLocked<F>, face: Option<F>) {
         let held = face.is_some();
         let Seeded {
             id,
@@ -5393,7 +5470,7 @@ mod tests {
 
     /// The face table of these tests: the session core's, its rows in memory the test leaks.
     type TestTable<F, const NP: usize = 8> =
-        FaceTable<PeerRow<F>, face_table::Strided<PeerRow<F>>, NP>;
+        FaceTable<PeerLocked<F>, face_table::Strided<PeerLocked<F>>, NP>;
 
     /// The rows a test table holds beside one of its places.
     type TestBeside<'a, F, const NP: usize> = <TestTable<F, NP> as FacePlaces<F>>::Beside<'a>;
@@ -5401,14 +5478,14 @@ mod tests {
     /// A table of `places` places, the session holding each, the dial role's at the first holding
     /// `dial` and every other free of a face.
     fn table<F: Seed, const NP: usize>(dial: F, places: usize) -> TestTable<F, NP> {
-        let leaked: &'static mut [MaybeUninit<PeerRow<F>>] =
+        let leaked: &'static mut [MaybeUninit<PeerLocked<F>>] =
             Vec::leak((0..places).map(|_| MaybeUninit::uninit()).collect());
         // SAFETY: the places are a leaked array, each aligned for a row and a row's size apart,
         // reached by the table alone and never given back.
-        let store: face_table::Strided<PeerRow<F>> = unsafe {
+        let store: face_table::Strided<PeerLocked<F>> = unsafe {
             face_table::Strided::over(
                 core::ptr::NonNull::from(leaked).cast::<u8>(),
-                core::mem::size_of::<PeerRow<F>>(),
+                core::mem::size_of::<PeerLocked<F>>(),
                 places,
             )
         };
@@ -5447,7 +5524,7 @@ mod tests {
         fn test_life(&mut self) -> &mut UnicastLink;
     }
 
-    impl<K: PeerParts> TestLife for PeerRow<K> {
+    impl<K: PeerParts> TestLife for PeerLocked<K> {
         fn test_life(&mut self) -> &mut UnicastLink {
             self.life.unicast_mut()
         }
@@ -5492,35 +5569,38 @@ mod tests {
             <TestTable<F, NP> as FacePlaces<F>>::TAKES
         }
 
-        fn face(&self, at: usize) -> Option<&PeerRow<F>> {
+        fn face(&self, at: usize) -> Option<&PeerLocked<F>> {
             FacePlaces::face(&self.table, at)
         }
 
-        fn face_mut(&mut self, at: usize) -> Option<&mut PeerRow<F>> {
+        fn face_mut(&mut self, at: usize) -> Option<&mut PeerLocked<F>> {
             self.links.face_mut(&mut self.table, at)
         }
 
-        fn faces(&self) -> impl Iterator<Item = &PeerRow<F>> {
+        fn faces(&self) -> impl Iterator<Item = &PeerLocked<F>> {
             self.table.placed().map(|(_, row)| row)
         }
 
-        fn faces_mut(&mut self) -> impl Iterator<Item = &mut PeerRow<F>> {
+        fn faces_mut(&mut self) -> impl Iterator<Item = &mut PeerLocked<F>> {
             self.links.faces_mut(&mut self.table).map(|(_, row)| row)
         }
 
-        fn placed(&self) -> impl Iterator<Item = (usize, &PeerRow<F>)> {
+        fn placed(&self) -> impl Iterator<Item = (usize, &PeerLocked<F>)> {
             self.table.placed()
         }
 
-        fn record_mut(&mut self, at: usize) -> Option<&mut PeerRow<F>> {
+        fn record_mut(&mut self, at: usize) -> Option<&mut PeerLocked<F>> {
             FacePlaces::face_mut(&mut self.table, at)
         }
 
-        fn split_record(&mut self, at: usize) -> Option<(&mut PeerRow<F>, TestBeside<'_, F, NP>)> {
+        fn split_record(
+            &mut self,
+            at: usize,
+        ) -> Option<(&mut PeerLocked<F>, TestBeside<'_, F, NP>)> {
             FacePlaces::split_face(&mut self.table, at)
         }
 
-        fn records_mut(&mut self) -> impl Iterator<Item = (usize, &mut PeerRow<F>)> {
+        fn records_mut(&mut self) -> impl Iterator<Item = (usize, &mut PeerLocked<F>)> {
             FacePlaces::placed_mut(&mut self.table)
         }
 
@@ -6144,13 +6224,18 @@ mod tests {
         type Facts = ();
         type Ingress = ();
         type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
     }
 
     impl PeerLink for TestFace {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(_: &mut PeerRow<Self>, _: Self::MadeBy, _: DialNamed) {}
+        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy, _: DialNamed) {}
     }
 
     impl Seed for TestFace {
@@ -7829,13 +7914,18 @@ mod tests {
         type Facts = ();
         type Ingress = ();
         type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
     }
 
     impl PeerLink for ApartFace {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(_: &mut PeerRow<Self>, _: Self::MadeBy, _: DialNamed) {}
+        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy, _: DialNamed) {}
     }
 
     impl Seed for ApartFace {
@@ -8100,13 +8190,18 @@ mod tests {
         type Facts = ();
         type Ingress = ();
         type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
     }
 
     impl PeerLink for DrainFace {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(_: &mut PeerRow<Self>, _: Self::MadeBy, _: DialNamed) {}
+        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy, _: DialNamed) {}
     }
 
     impl Seed for DrainFace {
@@ -10222,6 +10317,11 @@ mod tests {
         type Facts = ();
         type Ingress = ();
         type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
     }
 
     #[cfg(any(unix, windows))]
@@ -10229,7 +10329,7 @@ mod tests {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(_: &mut PeerRow<Self>, _: Self::MadeBy, _: DialNamed) {}
+        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy, _: DialNamed) {}
     }
 
     #[cfg(any(unix, windows))]
@@ -10504,6 +10604,11 @@ mod tests {
         type Facts = ();
         type Ingress = ();
         type Lost = u64;
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
     }
 
     #[cfg(feature = "lifetime-counts")]
@@ -10511,9 +10616,9 @@ mod tests {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(_: &mut PeerRow<Self>, _: Self::MadeBy, _: DialNamed) {}
+        fn hold_made(_: &mut PeerLocked<Self>, _: Self::MadeBy, _: DialNamed) {}
 
-        fn life_lost(row: &mut PeerRow<Self>, loss: LinkLoss) {
+        fn life_lost(row: &mut PeerLocked<Self>, loss: LinkLoss) {
             row.lost += loss.messages_this_life;
         }
     }
@@ -10830,13 +10935,18 @@ mod tests {
         type Facts = ();
         type Ingress = ();
         type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = ();
     }
 
     impl PeerLink for Keeping {
         type Pump = OwnedHeapLink;
         type MadeBy = OpenedLink<OwnedHeapLink>;
 
-        fn hold_made(row: &mut PeerRow<Self>, made: Self::MadeBy, _: DialNamed) {
+        fn hold_made(row: &mut PeerLocked<Self>, made: Self::MadeBy, _: DialNamed) {
             row.link = Link::Made(made);
         }
     }
@@ -12689,7 +12799,7 @@ mod tests {
     }
 
     /// The dial role's face, at the first place.
-    fn dial(faces: &Supervised<Net>) -> &PeerRow<TestFace> {
+    fn dial(faces: &Supervised<Net>) -> &PeerLocked<TestFace> {
         faces
             .face(0)
             .expect("the dial role's face holds the first place")
@@ -14663,13 +14773,13 @@ mod tests {
     #[test]
     fn a_face_is_built_where_its_place_lies_and_freed_there() {
         let mut table: TestTable<TestFace> = table(face_numbered(100), 3);
-        let place: *const PeerRow<TestFace> =
+        let place: *const PeerLocked<TestFace> =
             FaceTable::get(&table, 1).expect("the session holds the place");
         let made = FacePlaces::vacant(&mut table, 1).map(|row| {
             face_numbered(1).seed_into(row);
             row.link = Link::Dialing;
             row.dial = Some(Dial::new(Answer(None, None)));
-            row as *const PeerRow<TestFace>
+            row as *const PeerLocked<TestFace>
         });
         assert_eq!(made, Some(place));
         assert!(FacePlaces::vacant(&mut table, 1).is_none(), "a held place");

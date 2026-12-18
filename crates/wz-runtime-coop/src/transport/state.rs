@@ -23,7 +23,7 @@ use wz_session_core::link::SessionRuntime;
 use wz_session_core::link_admission::LinkAdmission;
 #[cfg(feature = "link-settings")]
 use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
-use wz_session_core::peer_row::PeerRow;
+use wz_session_core::peer_row::PeerLocked;
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
@@ -685,7 +685,7 @@ struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<
 impl<T: TransportFaces> TransportState<T> {
     /// The dial role's face, which the session holds for its whole life: the first of the faces,
     /// placed by the open, so `None` is a session no open made.
-    pub fn dial<'a>(&self, faces: &'a FaceRowsOf<T>) -> Option<&'a PeerRow<T::Face>> {
+    pub fn dial<'a>(&self, faces: &'a FaceRowsOf<T>) -> Option<&'a PeerLocked<T::Face>> {
         faces.face(0)
     }
 

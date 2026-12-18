@@ -58,7 +58,7 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::key_arena::KeySpace;
 #[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::peer_row::{PeerParts, PeerRow};
+use wz_session_core::peer_row::{PeerLocked, PeerParts};
 #[cfg(all(test, wz_face_spans))]
 use wz_session_core::peer_tables::lend_peer_pools;
 #[cfg(feature = "push")]
@@ -996,7 +996,7 @@ impl<
 
 /// One place of the session's face table: the face's row, what its watchers are still to be told
 /// of it, and what the engine keeps of the face's link beside them, laid out by `Rec`.
-pub(super) type FacePlace<Rec> = PeerRow<Rec>;
+pub(super) type FacePlace<Rec> = PeerLocked<Rec>;
 
 /// The parts of the rows of a face table that keeps nothing of a link beside each row's session
 /// half and what its watchers are still to be told: what names the parts of a session's state no
@@ -1013,6 +1013,11 @@ impl PeerParts for NoLink {
     type Facts = ();
     type Ingress = ();
     type Lost = ();
+    type Slot = ();
+    type Words = ();
+    type Site = ();
+    type Session = ();
+    type Body = ();
 }
 
 /// See the lent form: an allocation of its own for each place, made at its first face.
@@ -1062,11 +1067,11 @@ pub(super) unsafe fn make_place<Rec: RowParts>(
     // `MaybeUninit<T>` has the layout of `T`), then its number and life by `write_face` and every
     // other part by `write_parts`, which make the place whole.
     unsafe {
-        let row = PeerRow::row_at(at);
+        let row = PeerLocked::row_at(at);
         make_row(&mut *row.cast::<MaybeUninit<RowHold>>());
-        PeerRow::write_face(at, id, times, role, endpoints);
+        PeerLocked::write_face(at, id, times, role, endpoints);
         super::link_sets::set_face_link(&mut *RowHold::row_at(row), link);
-        PeerRow::write_parts(at, held);
+        PeerLocked::write_parts(at, held);
     }
 }
 

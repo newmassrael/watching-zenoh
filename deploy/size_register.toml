@@ -143,7 +143,7 @@ about = "the session opened and closed, its arena and its plan"
 id = "read-turn"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["session_turn", "::look\\b", "link_wait", "ReadSink", "::serve\\b", "::pump\\b", "row_turn", "face_pass", "carry_look", "end_wait", "::receive\\b", "recv_copied", "wait_for_datagram", "poll_on", "poll_writable", "IdleWait", "pump_", "walk_lent", "OnUnit", "DirectFace>::(?:step_look|begin_look|read_word|init_at)\\b", "\\bdrive::(?:unit_out_of_step|end_unread|control_unit)\\b", "LentRecords", "OwnerTurn", "seat::", "SeatMonitor", "Session>::(?:live|join|lock_called)\\b", "join_owed", "SessionState>::keep\\b", "drop_receive", "keep_refusal", "engine::lend_on\\b", "RowRecord", "engine::unnamed", "KeptWaits", "::walk_read\\b", "::look_input\\b"]
+wz = ["session_turn", "::look\\b", "link_wait", "ReadSink", "::serve\\b", "::pump\\b", "row_turn", "face_pass", "carry_look", "end_wait", "::receive\\b", "recv_copied", "wait_for_datagram", "poll_on", "poll_writable", "IdleWait", "pump_", "walk_lent", "OnUnit", "(?:DirectRow|SessionRow)(?:Own)?>::(?:step_look|begin_look|read_word|init_at)\\b", "\\bdrive::(?:unit_out_of_step|end_unread|control_unit)\\b", "LentRecords", "OwnerTurn", "seat::", "SeatMonitor", "Session>::(?:live|join|lock_called)\\b", "join_owed", "SessionState>::keep\\b", "drop_receive", "keep_refusal", "engine::lend_on\\b", "RowRecord", "engine::unnamed", "KeptWaits", "::walk_read\\b", "::look_input\\b"]
 pico = ["_zp_unicast_read", "_z_socket_wait_readable", "_z_link_recv", "_z_unicast_process_messages", "read_exact", "_z_read\\b", "read_stream_size"]
 about = "the read: the session's turn, the waits and a link's receive"
 
