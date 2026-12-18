@@ -385,6 +385,31 @@ The step lands in parts, each green: the place's word first (the take, the let-g
 with the model checker's schedules of a leaver against a holder), then the stream's writes under
 the place and the owed write read under it, then the conduit's lock.
 
+#### 8.2.1 Where the link's send half is held today
+
+Each hold of `StreamFlow::tx` (`crates/wz-runtime-coop/src/stream_link.rs`), by its holder, read at
+`64689c08b5`. Part 2 of 8.2 moves every row whose holder is the read under the face's place, after
+which the place's hold is the send half's and `tx`'s lock goes (part 3).
+
+| line | body | holder | under the face's place now | after part 2 |
+|---|---|---|---|---|
+| 3350, 3360 | `receive`, the peer's end and a refused unit: what is owed written before the link ends | the read (its slot) | no: `tx` tried | the place tried; held, its holder's let-go writes what is owed |
+| 3533 | `open`, the opening answer read: what is owed written | the read | no: `tx` tried | as 3350 |
+| 3783 | `owes`, asked by the read's service and its wait | the read | no: `tx` tried, held read as owing | the place tried, held read as owing |
+| 5046, 5060 | `service`, what is owed written each step and after a wait for room | the read | no: `tx` tried | the place tried; held, the holder writes it, the read waits for nothing |
+| 5126 | `owes_write_if_free`, the tell of what a write left owed | a holder's let-go (`told_owes`) and the read (`SiteFacts::read_wrote`) | the let-go's yes, the read's no | the let-go reads `owes_held` with no try; the read tells under the place it took, or leaves the tell to the holder (`NEXT_TELL`) |
+| 4651, 4730 | `close_turn`, `write_kept_close` | the read's turn, through `on_row_link` | yes: the place tried | unchanged, `tx` not taken |
+| 5133 | `write_owed_now`, the room wait's pass | a put waiting for room, through `on_row_link` | yes | unchanged, `tx` not taken |
+| 4047, 4212, 4264, 4275, 4365, 4408, 4450, 4530, 4978, 4998 | the send's room, lend, park, hand-over, abort, the close's last frame | a send | yes | unchanged, `tx` not taken |
+| 4570 | `close` | a holder's `close_held` | yes | unchanged, `tx` not taken |
+| 4897 | `shape_tx_queue`, the queue shaped as the session is established | the read's step, through the session's transport (`SessionLinkActions`, `self.link.tx.hold()`) | no | the place tried with the rest of the step's write, or the shape kept for the holder |
+
+Beside them, the read's step in `Session::walk` (`crates/wz-capi-coop/src/engine/direct.rs`) takes
+the write mark before the step and tells what the step left (`tell_facts` to
+`SiteFacts::read_wrote`); part 2 takes the mark and tells under the place the step's write holds.
+`Session::walk`'s signature and what its answer means are not changed: the read-life rows
+(`l3-W1`, `RD-1`) read that answer as the step's event, and touch none of the rows above.
+
 ### 8.3 The lane's front (1b)
 
 Read at step 2 of 1c (`3e7c41acd2`, the default arm, `PICO_CMP_OPPROF_INCLUSIVE=150`, a put of 8 B
