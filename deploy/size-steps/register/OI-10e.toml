@@ -1,0 +1,13 @@
+title = "the face sets read once, as the plan lays the peers out"
+design = "docs/size/steps/open-close-one-image.md"
+section = "10.8"
+status = "branch"
+branch = "oi10b-1218"
+change = "I4221823f898d59740633f26cd4757e5c6b03f0f5"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# The api case's estimate: FacePeers::sets reckoned at the open's sites (158) and the copies of
+# the peers out of the plan (28), less a load of the count at each site.
+estimate = [80, 180]
+deletes = ["FacePeers::sets reckoned at each site of the open", "ArenaPlan::peers' copy of the peers"]

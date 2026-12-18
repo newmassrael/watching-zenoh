@@ -3729,6 +3729,9 @@ struct QuietPass<'r> {
 pub(crate) struct ReaderOwn {
     /// The buffer, where no wait gathered in it is out.
     room: WaitRoom,
+    /// The block of the heap the buffer's rows lie in, where the tables take their memory on use.
+    #[cfg(wz_on_use)]
+    _rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
     /// The session's own entries of a wait, written by its turn (`Session::session_turn`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     seat: SeatWaits,
@@ -3744,15 +3747,19 @@ pub(crate) struct ReaderOwn {
 }
 
 impl ReaderOwn {
-    /// What a reader owns before its first read: the buffer `room` the open reserved, and the
-    /// place `seat` it reserved for the session's own entries, written by its first turn.
+    /// What a reader owns before its first read: the buffer `room` the open made, where the
+    /// tables take their memory on use the block of the heap its `rows` lie in, and the place
+    /// `seat` it reserved for the session's own entries, written by its first turn.
     pub(crate) fn new(
         room: WaitRoom,
+        #[cfg(wz_on_use)] rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         seat: SeatWaits,
     ) -> Self {
         Self {
             room,
+            #[cfg(wz_on_use)]
+            _rows: rows,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             seat,
             #[cfg(wz_leaders)]

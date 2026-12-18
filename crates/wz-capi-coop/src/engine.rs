@@ -64,7 +64,7 @@ use crate::RowPolicy;
 use wz_runtime_coop::kept::SharedClaim;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::KeyUnkept;
-use wz_session_core::bounded::{left_empty, KeyBacking, LendRefused};
+use wz_session_core::bounded::{left_empty, KeyBacking};
 use wz_session_core::caps;
 use wz_session_core::face_table::FaceKind;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -2492,8 +2492,6 @@ fn admit_node_groups(config: &CoopConfig<Counted>) -> Result<(), OpenError> {
 pub(crate) struct SessionPlan {
     /// The config's shape over the session's links ([`crate::arena::PlanShape::over_streams`]).
     pub(crate) shape: crate::arena::PlanShape,
-    /// The waits a read makes at once ([`read_wait_room`]).
-    pub(crate) wait_room: usize,
     /// The handles the session's links may hold at once ([`crate::arena::handles_of`]).
     pub(crate) handles: usize,
     /// The rows of the groups the open makes a place for ([`crate::arena::group_rows`]).
@@ -2553,7 +2551,6 @@ pub(crate) fn plan_session(
     key_ids.admit(policy)?;
     Ok(SessionPlan {
         shape: crate::arena::PlanShape::of(config).over_streams(streams),
-        wait_room: read_wait_room(config),
         handles: crate::arena::handles_of(config)
             .ok_or(OpenError::Arena(ArenaRefused::TooLarge))?,
         #[cfg(feature = "group")]
@@ -2809,10 +2806,17 @@ impl From<ArenaRefused> for OpenError {
 }
 
 /// The refusal of an open that had no room left for `asked` bytes it would hold for the session
-/// (the runtime's span, the waits a read gathers), as the arena refuses a lend past what it has.
+/// (the faces' claims, the seat's entries, and the waits a read gathers where the tables take
+/// their memory on use), as the arena refuses a lend past what it has.
+#[cfg(any(
+    wz_leaders,
+    wz_on_use,
+    test,
+    all(feature = "threads", any(feature = "listen", feature = "group"))
+))]
 #[inline(always)]
 pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
-    ArenaRefused::Lend(LendRefused::Exhausted {
+    ArenaRefused::Lend(wz_session_core::bounded::LendRefused::Exhausted {
         asked: Some(asked),
         left: 0,
     })
@@ -11133,19 +11137,6 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.settled()
 }
 
-/// The waits a read of a session `config` opens makes at once, reserved at its open so that none
-/// grows after it: the link of each face the session may hold (the dial role's and each one
-/// `max_faces` admits beside its groups, accepted or attached after the open), each port, each
-/// group it joins, and the session's wake waited on beside them (`EngineHalf::wake`).
-pub(crate) fn read_wait_room(config: &CoopConfig<impl EndpointList>) -> usize {
-    let groups = config.groups.len();
-    crate::arena::faces_beside(config.max_faces, groups)
-        .saturating_add(2)
-        .saturating_add(config.listen.count())
-        .saturating_add(crate::arena::group_rows(groups))
-        .saturating_add(usize::from(config.scout_answer.is_some()))
-}
-
 /// Where a read's wait takes the session's own entries (`Timing::seat_waits`).
 pub(crate) enum SeatTarget<'s, 'r> {
     /// The reader's seat, where they stand across reads (`threads`, with `listen` or `group`).
@@ -15553,7 +15544,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
-        let wait_room = planned.wait_room;
         // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
         // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
         // (a port of the session's own) wakes the waits the reader waits on.
@@ -15572,15 +15562,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     OpenError::NoWait { code }
                 }
             })?;
-        // The waits a read makes at once, reserved here: none grows after.
-        let room =
-            WaitRoom::reserved(wait_room).ok_or_else(|| {
-                lend_exhausted(wait_room.saturating_mul(core::mem::size_of::<
-                    wz_runtime_coop::session_drive::LinkWait,
-                >()))
-            })?;
-        // The session's own entries of a read's wait, kept in the reader's seat: reserved here as
-        // the room is (`seat_wait_room`).
+        // The session's own entries of a read's wait, kept in the reader's seat: reserved here of
+        // the heap (`seat_wait_room`), apart from the room of the read's waits, which the image
+        // holds.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let seat = {
             let names_answer = <<L as SessionLinks<LinkCount>>::Dial as wz_runtime_coop::session_drive::PendingDial<
@@ -15622,6 +15606,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             dial_place,
             #[cfg(wz_leaders)]
             claim_room,
+            room,
+            #[cfg(wz_on_use)]
+            wait_rows,
             #[cfg(feature = "connectivity")]
             watchers,
         } = lend_session::<L, C, Abi>(
@@ -16222,6 +16209,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             claim,
             core_at,
             room,
+            #[cfg(wz_on_use)]
+            wait_rows,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             seat,
             EngineParts {
@@ -16262,6 +16251,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         claim: SharedClaim<Self>,
         core: NonNull<EngineState<L, C, Abi>>,
         room: WaitRoom,
+        #[cfg(wz_on_use)] wait_rows: wz_heap::Block<[wz_runtime_coop::session_drive::LinkWait]>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         seat: SeatWaits,
         parts: EngineParts<L, C, Abi>,
@@ -16404,6 +16394,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let lead_clock = core.engine.clock.clone();
         let reader_own = direct::ReaderOwn::new(
             room,
+            #[cfg(wz_on_use)]
+            wait_rows,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             seat,
         );
@@ -27321,7 +27313,7 @@ mod clock_moves_tests {
         // first, and the thread that tells the word is joined before the test ends.
         moves.watch(unsafe { wake.waker() });
         let (most_us, beside) = wake_beside(5_000_000, true, Some(wake.on()));
-        let mut wait = IdleWait::on(beside.into_iter().collect(), most_us);
+        let mut wait = IdleWait::on(beside.into_iter().collect::<alloc::vec::Vec<_>>(), most_us);
         let telling = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             word.tell();
