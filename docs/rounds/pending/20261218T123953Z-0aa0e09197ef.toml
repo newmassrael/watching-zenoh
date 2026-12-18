@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement WP-1 step 1 (WP-1a): the endpoints besides are dialled where the dial role face comes up; the session turn no longer owes a besides dial.
+'''
+changes = '''
+wz-capi-coop: look dials besides in the same hold through dial_face; Session::dial_besides, SessionServed.besides, the session_turn call and the Besides::Due arm deleted.
+'''
+verification = '''
+cargo test wz-capi-coop listen dial_set besides 14 of 14 (new test red without the look block); clippy default and listen rc 0; 14 static gates rc 0.
+'''
+carry = '''
+WP-1b one table; peer check without threads; size verdict.
+'''
