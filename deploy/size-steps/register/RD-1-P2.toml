@@ -6,6 +6,7 @@ families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "ol6a-1218"
 # RD-1's part P2, split from it 2026-12-18; l3-W1's bodies still on main are this row's.
-# The low is the client's, the high the api's (section 4); step 1 is the client's spike.
+# The bound of the first two steps (section 4); the target is section 4's line groups, A at
+# zenoh-pico's bytes and B at their own, set from its M reading. Step 1 is the client's spike.
 estimate = [250, 1463]
 deletes = ["Session::look_input", "Session::look", "Session::row_turn's client form", "Session::row_turn's look test", "the client look's books branch", "Looked::At's now_ms and jobs_due_ms", "RowsWalked::jobs_due_ms"]
