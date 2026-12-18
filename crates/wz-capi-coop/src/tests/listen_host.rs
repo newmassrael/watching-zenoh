@@ -841,7 +841,8 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 /// leaves to be read anew for the turn that judges it (`TransportTimers::due_ms`) and the wait
 /// bounds at nothing. The one quiet wait bounded at nothing is the second face's first, as its link
 /// came up: the step that brought it up leaves its row due at once and its link a deadline reached,
-/// its opening keep-alive tick ending at the establishment, which the pass after the wait serves.
+/// which the pass after the wait serves; the deadlines the establishment moved, the opening
+/// keep-alive tick ending at it, are served in the walk that took the establishing unit.
 /// Turned red by a wait that leaves an unread word to the pass after it, which bounds that wait at
 /// nothing too, by any other wait bounded at nothing, a spin, and by a step after a wait that finds
 /// a word to be read anew where no wait was bounded at nothing.
