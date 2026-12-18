@@ -891,42 +891,38 @@ fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
     DriverLoopOutcome::HandshakeStrayIgnored
 }
 
-/// A unit that reaches a link whose session is not open, judged before anything of it is read
-/// ([`crate::link_step::judge`]): `None` for the message the step takes, which is read as any
-/// unit, and otherwise how the unit was read. Whatever follows a message the step does not take is
-/// passed over with it: a step of the establishment is one message, and upstream reads one of a
-/// batch there.
-// Cold and out of line: the units of an open session, the traffic's, are judged beside their read
-// (`dispatch_unit`).
+/// The verdict of the link's step on a unit that reaches a session that is not open, judged off
+/// its header before anything of it is read ([`crate::link_step::judge`]): `None` for the message
+/// the step takes, which is read as any unit, and otherwise what [`control_unit`] tells and steps
+/// for it. Whatever follows a message the step does not take is passed over with it: a step of the
+/// establishment is one message, and upstream reads one of a batch there.
 #[cfg(feature = "codec-frame")]
-#[cold]
-#[inline(never)]
-fn unit_out_of_step<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+#[inline(always)]
+fn step_verdict<R: SessionRuntime, T: TimeSource>(
     step: crate::link_step::LinkStep,
     unit: &[u8],
     actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    on_event: &mut F,
-) -> Option<UnitRead> {
+) -> Option<(
+    DriverLoopOutcome,
+    Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
+    usize,
+)> {
     use crate::link_step::{judge, LinkStep, Message, Verdict};
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let policy = actions.params.policy.handshake_stray_message();
-    let outcome = match judge(step, Message::of_header(unit.first().copied()), policy) {
+    let (outcome, decided) = match judge(step, Message::of_header(unit.first().copied()), policy) {
         Verdict::Pass => return None,
-        Verdict::Reject => {
-            step_session(
-                engine,
-                crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError,
-            );
-            DriverLoopOutcome::HandshakeStrayRejected
-        }
-        Verdict::Drop if step == LinkStep::Shut => DriverLoopOutcome::SideEffectOnly,
-        Verdict::Drop => DriverLoopOutcome::HandshakeStrayIgnored,
-        Verdict::Replay => replay_held_answer(actions),
+        Verdict::Reject => (
+            DriverLoopOutcome::HandshakeStrayRejected,
+            Some(E::FramingError),
+        ),
+        Verdict::Drop if step == LinkStep::Shut => (DriverLoopOutcome::SideEffectOnly, None),
+        Verdict::Drop => (DriverLoopOutcome::HandshakeStrayIgnored, None),
+        Verdict::Replay => (replay_held_answer(actions), None),
     };
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(actions);
-    on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-    Some((DatagramPath::Control, unit.len(), false))
+    Some((outcome, decided, unit.len()))
 }
 
 /// Send the held establishment answer again, for a peer that repeated the step it answers.
@@ -1610,8 +1606,8 @@ fn dispatch_unit<
     // and an open session, which takes its data, judges the units that carry none below.
     let at = crate::link_step::LinkStep::of(engine.get_current_state());
     if at != crate::link_step::LinkStep::Open {
-        if let Some(read) = unit_out_of_step(at, unit, actions, engine, on_event) {
-            return read;
+        if let Some(used) = control_unit(unit, ControlRead::Step(at), actions, engine, on_event) {
+            return (DatagramPath::Control, used, false);
         }
     }
     // Every arm but the two that read the unit as one message answers for itself.
@@ -1652,7 +1648,8 @@ fn dispatch_unit<
             (DatagramPath::Refused(refused), ControlRead::Refused(error))
         }
     };
-    let used = control_unit(unit, read, actions, engine, on_event);
+    // Only a step's verdict passes a unit back unread.
+    let used = control_unit(unit, read, actions, engine, on_event).unwrap_or(unit.len());
     (path, used, false)
 }
 
@@ -1927,19 +1924,22 @@ where
     (peer, peer_len)
 }
 
-/// How [`control_unit`] reads a unit no record walk reads: the transport message at its front,
-/// or a `Frame` or a `Fragment` [`read_unit`] refused whole ([`Refused`]), with the error its
-/// head's decode gave, or none for a head that decoded and whose own extension chain a
-/// participant must refuse.
+/// How [`control_unit`] reads a unit no record walk reads: by the verdict of the step of a link
+/// whose session is not open, before anything of it is read ([`step_verdict`]); the transport
+/// message at its front; or a `Frame` or a `Fragment` [`read_unit`] refused whole ([`Refused`]),
+/// with the error its head's decode gave, or none for a head that decoded and whose own extension
+/// chain a participant must refuse.
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy)]
 enum ControlRead {
+    Step(crate::link_step::LinkStep),
     Message(crate::link_step::LinkStep),
     Refused(Option<crate::parse_error::InboundParseError>),
 }
 
-/// The one body of the units [`dispatch_unit`] hands no record walk, the control units and the
-/// refused one, answered with how many bytes of `unit` they were. A control unit is the
+/// The one body of the units [`dispatch_unit`] hands no record walk, the control units, the
+/// refused one and the one out of its link's step, answered with how many bytes of `unit` they
+/// were, or `None` for a unit the step takes, which is read on. A control unit is the
 /// transport message at its front that carries no data (a handshake message, a KeepAlive, a
 /// Close, and any message this build reads no data from), read where the link holds it and
 /// judged as the session's machine judges it ([`read_control_in_place`]); the reader of the
@@ -1968,9 +1968,10 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
-) -> usize {
+) -> Option<usize> {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let (outcome, decided, used) = match read {
+        ControlRead::Step(at) => step_verdict(at, unit, actions)?,
         ControlRead::Message(at) => read_control_in_place(unit, at, actions),
         ControlRead::Refused(Some(error)) => (
             DriverLoopOutcome::ParseError(error),
@@ -2000,7 +2001,7 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             actions.key_table_reading(),
         ));
     }
-    used
+    Some(used)
 }
 
 /// The reading half of [`control_unit`], out of line so the message it read (the
@@ -2036,10 +2037,13 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     let facts = message.facts();
     let got = crate::link_step::Message::of_header(unit.first().copied());
     let policy = actions.params.policy.handshake_stray_message();
-    // An id no transport message has is never passed over: where the next message starts is not
-    // known past it, and it ends the session below.
+    // Off an open session the step's verdict took the message before it was read
+    // ([`step_verdict`]), so only an open session passes one over here, by its row of the step's
+    // table. An id no transport message has is never passed over: where the next message starts is
+    // not known past it, and it ends the session below.
     let passed_over = !matches!(facts, crate::inbound::ControlFacts::Unread(_))
-        && crate::link_step::judge(at, got, policy) == crate::link_step::Verdict::Drop;
+        && at == crate::link_step::LinkStep::Open
+        && !crate::link_step::open_takes(got);
     // A late handshake message an open session passes over in silence is no sign of its peer's
     // life, and nothing of one is recorded either way.
     let silent =
