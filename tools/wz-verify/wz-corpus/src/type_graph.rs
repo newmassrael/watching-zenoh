@@ -769,6 +769,7 @@ impl TypeGraph {
             depth: 0,
             expanding: Vec::new(),
             bindings: Vec::new(),
+            detached: false,
         };
         loop {
             let mut changed = false;
@@ -1227,6 +1228,8 @@ struct Walker<'g> {
     expanding: Vec<DefId>,
     /// What the generic parameters of each impl whose associated type is being read stand for.
     bindings: Vec<(DefId, Bound)>,
+    /// Whether the walk is of arguments no field is known to hold yet (`walk_given`).
+    detached: bool,
 }
 
 impl Walker<'_> {
@@ -1305,8 +1308,31 @@ impl Walker<'_> {
     fn hold(&mut self, held: DefId, mode: Mode, to: Option<DefId>) {
         match to {
             Some(holder) => self.out.merged.push((holder, held, mode)),
+            None if self.detached => {}
             None => self.out.held.push((held, mode)),
         }
+    }
+
+    /// Record that the walked type's parameter `index` is used, unless the use is the walked
+    /// field's and the walk is of arguments whose holder is not known yet.
+    fn used(&mut self, index: usize, used: Use) {
+        if used.holder.is_some() || !self.detached {
+            self.out.uses.push((index, used));
+        }
+    }
+
+    /// Walk the arguments an associated type of a parameter is given (`Table<Rows<Row>>`,
+    /// written in `at`) for what the generic types among them keep of their own, as a type
+    /// written there keeps it whichever type the parameter is: the field's own holding waits for
+    /// the user that says what the associated type is.
+    fn walk_given(&mut self, at: DefId, names: &[(String, Vec<Shape>)]) {
+        let detached = core::mem::replace(&mut self.detached, true);
+        for (_, args) in names {
+            for arg in args {
+                self.walk(at, arg, Mode::Value, None);
+            }
+        }
+        self.detached = detached;
     }
 
     /// Walk `shape`, written in the type `at` (the owner, or a type whose parameter's default
@@ -1370,15 +1396,18 @@ impl Walker<'_> {
                             keeper: at,
                             scope: Vec::new(),
                         });
+                        if let Some(projection) = &projection {
+                            self.walk_given(at, &projection.names);
+                        }
                         let holder = to.or_else(|| self.collects(at, mode));
-                        self.out.uses.push((
+                        self.used(
                             index,
                             Use {
                                 projection,
                                 mode,
                                 holder,
                             },
-                        ));
+                        );
                     }
                     return;
                 }
@@ -1533,14 +1562,15 @@ impl Walker<'_> {
                     keeper,
                     scope: self.scope(),
                 };
-                self.out.uses.push((
+                self.walk_given(projection.at, &projection.names);
+                self.used(
                     index,
                     Use {
                         projection: Some(projection),
                         mode,
                         holder,
                     },
-                ));
+                );
             }
             return;
         }
@@ -1968,6 +1998,33 @@ mod tests {
             })
             .collect();
         assert_eq!(placed, ["a::Map"]);
+    }
+
+    #[test]
+    fn a_table_named_in_the_arguments_of_a_parameter_s_associated_type_keeps_its_rows() {
+        let g = with(&[(
+            "crates/a/src/lib.rs",
+            "pub struct Rows<T> { rows: [Option<T>; 4] }\n\
+             pub struct Row { sn: u32 }\n\
+             pub trait Presence { type Table<T>; }\n\
+             pub trait Callbacks { type Presence: Presence; }\n\
+             pub struct Set<F: Callbacks> { rows: <F::Presence as Presence>::Table<Rows<Row>>, n: u8 }\n",
+        )]);
+        let holdings = g.holdings(&BTreeSet::new());
+        let owner: BTreeSet<usize> = [id(&g, "a::Row")].into_iter().collect();
+        // No user says what `F::Presence` is, and the table the set names keeps the rows
+        // whichever it is; whether the set holds that table waits for such a user.
+        let placed: Vec<String> = g
+            .placements(&holdings, &owner)
+            .iter()
+            .map(|&(t, f)| match f {
+                Some(f) => format!("{}.{}", g.defs[t].key(), g.defs[t].fields[f].name),
+                None => g.defs[t].key(),
+            })
+            .collect();
+        assert_eq!(placed, ["a::Rows"]);
+        let set = id(&g, "a::Set");
+        assert!(holdings[set].iter().all(|h| h.held != id(&g, "a::Rows")));
     }
 
     #[test]
