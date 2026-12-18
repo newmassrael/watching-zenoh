@@ -504,6 +504,18 @@ authors = ["newmassrael <newmassrael@gmail.com>"]
 repository = "https://github.com/newmassrael/watching-zenoh"
 readme = "README.md"
 
+# The one rustls of the workspace: every crate that names it takes it from here (`workspace = true`)
+# and adds the features it reads, so the bound below is held once. The provider is `ring`, no C or
+# cmake build (crates/wz-runtime-tokio/Cargo.toml, `tokio-rustls`), the provider upstream zenoh's
+# TLS link builds its configs with
+# (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `rustls::crypto::ring::default_provider()`).
+# rustls 0.23.48 deprecated that provider for its want of post-quantum key exchange and left
+# `aws-lc-rs` the only provider it does not deprecate, so the bound stays below 0.23.48 until wz
+# moves to a post-quantum provider, which it takes when upstream zenoh takes one (open debt: the
+# rustls post-quantum provider move).
+[workspace.dependencies]
+rustls = { version = ">=0.23.40, <0.23.48", default-features = false }
+
 # Production lint policy: any warning fails the build. Per-crate opt-in
 # via `[lints] workspace = true`. Generated-code crates may add local
 # `#[allow(...)]` annotations but the workspace gate stays strict.

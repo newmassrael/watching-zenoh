@@ -1935,7 +1935,7 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # The `tls/` provider's tests (`tests/tls_provider.rs`) make a certificate authority and its end
 # certificates, as `wz-tls-mbedtls`'s own tests do, and share that crate's helper for it.
 rcgen = "0.13"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { workspace = true, features = ["ring", "std"] }
 # The tests run the engine against a router stand-in over the host's UDP sockets: a session that
 # accepts, which the engine itself never is, and holds a queryable a get asks. Its `ws/` and
 # `unixsock-stream/` links are composed beside the host's as an ABI composes them
