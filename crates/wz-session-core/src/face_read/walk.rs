@@ -437,7 +437,11 @@ fn run_rx<R: FaceRx, H: EventSink>(
         *taken = taken.wrapping_add(1);
     }
     let opened = took && !settled && rx.established();
-    if (due || !took || opened) && rx.serve(now_ms, hand) {
+    // The session stamps its establishment by its own reading of the clock as it takes the unit,
+    // which may lie a millisecond or more past the walk's: what the establishment moved is served
+    // at a reading taken after it, which has reached it.
+    let serve_ms = if opened { rx.time_now().0 } else { now_ms };
+    if (due || !took || opened) && rx.serve(serve_ms, hand) {
         return Walked::Ended;
     }
     while took && settled && rx.holds_whole_unit() && hand.reads_on() {
@@ -665,6 +669,110 @@ mod tests {
         assert_eq!(
             rx.served, 0,
             "CONTROL: a handshake that goes on is not served"
+        );
+    }
+
+    /// A face's receive whose next unit establishes its link, its session stamping the
+    /// establishment by a reading of its own clock a millisecond past the walk's: what a walk
+    /// asks of it, as [`Scripted`] notes it.
+    struct Opening {
+        held: usize,
+        established: bool,
+        asked: [Option<Asked>; 4],
+        len: usize,
+    }
+
+    impl Opening {
+        fn new(held: usize, established: bool) -> Self {
+            Self {
+                held,
+                established,
+                asked: [None; 4],
+                len: 0,
+            }
+        }
+
+        fn note(&mut self, step: Asked) {
+            if let Some(at) = self.asked.get_mut(self.len) {
+                *at = Some(step);
+            }
+            self.len += 1;
+        }
+
+        fn steps(&self) -> &[Option<Asked>] {
+            &self.asked[..self.len.min(self.asked.len())]
+        }
+    }
+
+    impl FaceRx for Opening {
+        fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+            self.note(Asked::Take(now_ms));
+            if self.held == 0 {
+                return false;
+            }
+            self.held -= 1;
+            self.established = true;
+            sink.event(IterationEvent::AppWake);
+            true
+        }
+
+        fn serve<F: EventSink>(&mut self, now_ms: u64, _sink: &mut F) -> bool {
+            self.note(Asked::Serve(now_ms));
+            false
+        }
+
+        fn time_now(&mut self) -> (u64, bool) {
+            self.note(Asked::Time);
+            (8, true)
+        }
+
+        fn holds_input(&self) -> bool {
+            self.held > 0
+        }
+
+        fn established(&self) -> bool {
+            self.established
+        }
+    }
+
+    /// The unit that establishes a link has the session served at a reading of the clock taken
+    /// after it, which has reached the establishment its session stamped as it took the unit: a
+    /// serve at the walk's own reading, a millisecond before that stamp, would find the deadlines
+    /// the establishment moved not reached, and leave them to the face's wait, which then ends at
+    /// once only to have the next pass serve them. CONTROL: a walk of an established link that
+    /// takes nothing serves at the walk's reading and reads no clock. Turned red by a walk that
+    /// serves an establishing unit at the walk's reading (`walk_rx`'s `serve_ms`).
+    #[test]
+    fn a_unit_that_establishes_its_link_is_served_at_a_reading_after_it() {
+        for (due, input) in [(false, ReadInput::Resume), (true, ReadInput::Due)] {
+            let mut rx = Opening::new(2, false);
+            let mut hand = Hand::default();
+            let mut taken = 0;
+            assert_eq!(
+                walk_rx(&mut rx, &mut taken, input, 7, &mut hand),
+                Walked::Done
+            );
+            assert_eq!(
+                rx.steps(),
+                [
+                    Some(Asked::Take(7)),
+                    Some(Asked::Time),
+                    Some(Asked::Serve(8))
+                ],
+                "due {due}"
+            );
+        }
+        let mut rx = Opening::new(0, true);
+        let mut hand = Hand::default();
+        let mut taken = 0;
+        assert_eq!(
+            walk_rx(&mut rx, &mut taken, ReadInput::Resume, 7, &mut hand),
+            Walked::Done
+        );
+        assert_eq!(
+            rx.steps(),
+            [Some(Asked::Take(7)), Some(Asked::Serve(7))],
+            "CONTROL: no unit taken, served at the walk's reading"
         );
     }
 

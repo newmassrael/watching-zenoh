@@ -1,0 +1,9 @@
+title = "W2 PW-3: the found entries marked by the wait where their readers read them"
+design = "docs/size/steps/pass-wait.md"
+section = "3"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "l3-readturn"
+after = ["l3-W2-PW2"]
+deletes = ["Session::end_wait", "FoundPorts"]

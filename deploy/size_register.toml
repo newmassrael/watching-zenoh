@@ -501,6 +501,10 @@ path = "docs/size/steps/generic-one-body.md"
 about = "One generic, one body: the copies of each generic function read by what they copy, against zenoh-pico's macro bodies, and their owners"
 
 [[document]]
+path = "docs/size/steps/pass-wait.md"
+about = "the read's pass and its wait read against zenoh-pico's read task, and the steps PW-1 to PW-3"
+
+[[document]]
 path = "docs/size/steps/remote-one-relation.md"
 about = "Lane RXD, its REMOTE part: what a peer declares, held and read, against zenoh-pico's one list of declarations"
 

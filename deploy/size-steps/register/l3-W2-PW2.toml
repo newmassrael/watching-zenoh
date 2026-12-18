@@ -1,0 +1,11 @@
+title = "W2 PW-2: the seat and the session's due word kept in every form"
+design = "docs/size/steps/pass-wait.md"
+section = "3"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "l3-readturn"
+after = ["l3-W2-PW1"]
+# The writers of the seat and of the due word are stated to RD-1, which replaces the session's
+# turn that writes them today, before either changes it.
+deletes = ["SeatTarget", "LinkSupervisor::seat_into", "head_wait", "SeatHead", "LinkSupervisor::wait_anew"]
