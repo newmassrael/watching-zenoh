@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Design note query-path (QP-1..QP-4): each query job is one record written once by the door in the shape the core reads; targets the doors 11,659 to at most 3,969 B on api (pico 3,395). Replaces the door-only DQ-1 design whose measured tips moved code without deleting it.
+'''
+changes = '''
+docs/size/steps/query-path.md; deploy/size-steps/register QP-1..QP-4; size_register [[document]] row.
+'''
+verification = '''
+Docs and register only; 14 static gates rc 0 (lane). DQ-1c and the put cold path measured growing (api +160 / +32) and are not taken.
+'''
+carry = '''
+QP-1 spike (z_get alone on the new path) measured by the coordinator.
+'''
