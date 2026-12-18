@@ -481,6 +481,22 @@ impl Block {
         self.room().saturating_sub(WORD).wrapping_div(PIECE)
     }
 
+    /// Let a table's pieces past its first `keep` go, once, its count left at `keep`. Out of
+    /// line: a table's last holder, a writer cut back and an append refused all end here.
+    ///
+    /// # Safety
+    /// The block is a table whose pieces are this holder's to let go (its one holder, or its last),
+    /// and `keep` is at most its count.
+    #[inline(never)]
+    unsafe fn let_go_past(&self, keep: usize) {
+        let held = self.count_word().read();
+        self.count_word().write(keep);
+        core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
+            self.pieces_at().add(keep),
+            held.wrapping_sub(keep),
+        ));
+    }
+
     /// Where the contents start.
     fn contents(&self) -> *mut u8 {
         // SAFETY: the contents follow the head inside the block.
@@ -561,12 +577,7 @@ impl Drop for Block {
             unsafe { core::ptr::drop_in_place(self.contents().cast::<Alias>()) };
         } else if self.is_table() {
             // SAFETY: the last holder of a table lets the pieces its count word names go once.
-            unsafe {
-                core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
-                    self.pieces_at(),
-                    self.count_word().read(),
-                ));
-            }
+            unsafe { self.let_go_past(0) };
         }
         // SAFETY: the block was taken with `bytes` bytes and no holder is left.
         unsafe { give_back_block(self.head.cast::<u8>(), bytes) };
@@ -903,14 +914,17 @@ impl ByteBuf {
         self.size()
     }
 
-    /// How many pieces the payload is made of: none for an empty one.
+    /// How many pieces the payload is made of: none for an empty one. A table's count, or those
+    /// of a lent chain counted along its lender's chunks.
     pub(crate) fn pieces(&self) -> usize {
-        let mut count = 0usize;
-        self.walk(&mut |_| {
-            count = count.wrapping_add(1);
-            true
-        });
-        count
+        match self.run() {
+            Some(run) => {
+                let mut count = 0usize;
+                run.each(&mut |_| count = count.wrapping_add(1));
+                count
+            }
+            None => self.piece_bufs().len(),
+        }
     }
 
     /// The bytes of piece `idx`, or `None` past the last: what `z_bytes_slice_iterator_next`
@@ -1074,7 +1088,7 @@ impl ByteBuf {
             .table()
             .is_some_and(|table| table.is_unique() && table.capacity() >= want);
         if !ready {
-            let (have, size) = (self.pieces(), self.size());
+            let (have, size) = (self.piece_bufs().len(), self.size());
             let table = Block::table_for(want.max(have.saturating_mul(2).min(MOST_PIECES)))
                 .or_else(|| Block::table_for(want))
                 .ok_or(NoRoom)?;
@@ -1084,10 +1098,10 @@ impl ByteBuf {
                 // count it is left with keeps none of them, so letting it go lets none go.
                 Some(old) if old.is_unique() => unsafe {
                     core::ptr::copy_nonoverlapping(old.pieces_at(), at, have);
-                    count.write(old.count_word().read());
+                    count.write(have);
                     old.count_word().write(0);
                 },
-                Some(old) => {
+                Some(_) => {
                     for (k, piece) in self.piece_bufs().iter().enumerate() {
                         let share = piece.try_clone()?;
                         // SAFETY: the new table, of this one holder, has room for every piece; the
@@ -1097,8 +1111,6 @@ impl ByteBuf {
                             count.write(k.wrapping_add(1));
                         }
                     }
-                    // SAFETY: the shared table's count word, read, and the new one's, written.
-                    unsafe { count.write(old.count_word().read()) };
                 }
                 None if have != 0 => {
                     // SAFETY: the new table, of this one holder, has room for the one piece.
@@ -1291,11 +1303,11 @@ impl ChainWriter {
         match self.chain.table() {
             // A table another holder shares was not written.
             Some(table) if table.is_unique() => {
-                let (at, count) = (table.pieces_at(), table.count_word());
+                let at = table.pieces_at();
                 // SAFETY: the pieces the table's count names, of this one writer; those past the
                 // first `size` bytes are let go once and the count no longer names them.
                 unsafe {
-                    let held = count.read();
+                    let held = table.count_word().read();
                     let (mut kept, mut sum) = (0usize, 0usize);
                     while kept < held && sum < size {
                         sum = sum.saturating_add((*at.add(kept)).size());
@@ -1303,11 +1315,7 @@ impl ChainWriter {
                     }
                     let end = &mut *at.add(kept.saturating_sub(1));
                     end.extent = end.extent.wrapping_sub(sum.wrapping_sub(size));
-                    core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
-                        at.add(kept),
-                        held.wrapping_sub(kept),
-                    ));
-                    count.write(kept);
+                    table.let_go_past(kept);
                 }
                 self.chain.extent = size | CHAIN;
             }
@@ -1333,21 +1341,18 @@ impl ChainWriter {
         self.last().map_or(0, ByteBuf::size)
     }
 
-    /// Whether the writer may write into the room of its last piece: the one it opened, of a block
-    /// no other holder reads, whose bytes start it.
-    fn owns_last(&self) -> bool {
-        self.room != CLOSED
+    /// The room of the last piece the writer may write into: its room where that piece is the one
+    /// it opened, of a block no other holder reads, whose bytes start it; none elsewhere. Out of
+    /// line: each write asks it at each piece, and a widening of the last piece.
+    #[inline(never)]
+    fn own_room(&self) -> usize {
+        let owned = self.room != CLOSED
             && self.last().is_some_and(|last| {
                 last.block
                     .as_ref()
                     .is_some_and(|block| block.is_unique() && block_start(block) == last.start)
-            })
-    }
-
-    /// The room of the last piece the writer may write into: none where it does not own it
-    /// ([`Self::owns_last`]).
-    fn own_room(&self) -> usize {
-        if self.owns_last() {
+            });
+        if owned {
             self.room
         } else {
             0
@@ -1457,7 +1462,7 @@ impl ChainWriter {
         if brought.is_empty() {
             return Ok(());
         }
-        let had = self.chain.pieces();
+        let had = self.chain.piece_bufs().len();
         let size = self.chain.size().checked_add(other.size()).ok_or(NoRoom)?;
         let want = had
             .checked_add(brought.len())
@@ -1467,27 +1472,20 @@ impl ChainWriter {
         let (at, count) = (table.pieces_at(), table.count_word());
         let mut n = had;
         for piece in brought {
-            match piece.try_clone() {
-                // SAFETY: the table is this holder's alone, with room for `want` pieces.
-                Ok(share) => unsafe {
-                    at.add(n).write(share);
-                    n = n.wrapping_add(1);
-                },
-                Err(no_room) => {
-                    // SAFETY: the shares written after the payload's own pieces, let go once; the
-                    // count still names the payload's own alone.
-                    unsafe {
-                        core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
-                            at.add(had),
-                            n.wrapping_sub(had),
-                        ));
-                    }
-                    return Err(no_room);
-                }
+            let Ok(share) = piece.try_clone() else {
+                // SAFETY: the table is this holder's alone; the shares past the writer's own
+                // pieces are let go once.
+                unsafe { table.let_go_past(had) };
+                return Err(NoRoom);
+            };
+            // SAFETY: the table is this holder's alone, with room for `want` pieces; the count
+            // names each share once it is written.
+            unsafe {
+                at.add(n).write(share);
+                n = n.wrapping_add(1);
+                count.write(n);
             }
         }
-        // SAFETY: every piece up to `want` written above.
-        unsafe { count.write(want) };
         self.chain.extent = size | CHAIN;
         self.room = CLOSED;
         Ok(())
@@ -3148,6 +3146,8 @@ mod block_tests {
     }
 
     std::thread_local! {
+        /// How many blocks this thread's own blocks have taken ([`own_block`]).
+        static OWN_TAKEN: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         /// Where this thread's payload blocks come from ([`blocks_refused`], [`blocks_of_its_own`]).
         pub(super) static BLOCKS: core::cell::Cell<Blocks> = const {
             core::cell::Cell::new(Blocks::Pools)
@@ -3179,6 +3179,7 @@ mod block_tests {
     pub(super) fn own_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
         let size = crate::process_pool::payload_block_of(bytes)?;
         let layout = std::alloc::Layout::from_size_align(size, 16).ok()?;
+        OWN_TAKEN.set(OWN_TAKEN.get() + 1);
         // SAFETY: a layout of at least one alignment's bytes.
         NonNull::new(unsafe { std::alloc::alloc(layout) }).map(|at| (at, size))
     }
@@ -3889,6 +3890,96 @@ mod block_tests {
             .filter_map(|k| writer.piece(k).map(<[u8]>::as_ptr))
             .collect();
         assert_eq!(kept, after, "only the last piece is copied");
+    }
+
+    /// Past the most pieces, a writer whose last piece was cut short lays it into a block of twice
+    /// its cut each time it fills it, where zenoh-pico's writer, whose slices have no limit, opens
+    /// another (`vendor/zenoh-pico/src/collections/bytes.c` @
+    /// `_z_slice_t s = _z_slice_make(writer->cache->len * 2);`) and copies none. The cost is held:
+    /// from a piece of one byte to the largest room, the bytes copied are fewer than twice the
+    /// largest room and the blocks taken one per doubling. Turned red by a widening that copies or
+    /// takes more, or one that opens a piece past the most.
+    #[test]
+    fn a_last_piece_widened_past_the_most_pieces_copies_less_than_twice_the_largest_room() {
+        blocks_of_its_own(|| {
+            let mut writer = ChainWriter::new();
+            for k in 0..MOST_PIECES - 1 {
+                writer
+                    .append(&ByteBuf::copy_of(&[(k % 251) as u8]).expect("room"))
+                    .expect("room");
+            }
+            writer.write_all(b"a").expect("room");
+            assert_eq!(
+                (writer.pieces(), writer.last_len(), writer.room),
+                (MOST_PIECES, 1, 0),
+                "CONTROL: a last piece of one byte, its cut"
+            );
+            let (start, mut taken, mut copied) = (OWN_TAKEN.get(), OWN_TAKEN.get(), 0usize);
+            while writer.last_len() < LARGEST_ROOM {
+                let len = writer.last_len();
+                writer.write_all(b"b").expect("room");
+                if OWN_TAKEN.get() != taken {
+                    copied += len;
+                    taken = OWN_TAKEN.get();
+                }
+                assert_eq!(writer.pieces(), MOST_PIECES, "no piece past the most");
+            }
+            let doublings = (usize::BITS - LARGEST_ROOM.leading_zeros()) as usize;
+            assert!(copied < 2 * LARGEST_ROOM, "copied {copied}");
+            assert!(taken - start <= doublings, "{} blocks taken", taken - start);
+            assert_eq!(writer.len(), MOST_PIECES - 1 + LARGEST_ROOM);
+        });
+    }
+
+    /// An append refused for a piece it cannot copy, after it has shared the pieces before it,
+    /// lets those shares go and leaves the writer as it was: its length, its room, its pieces and
+    /// its bytes, and the shared piece's block held by its payload alone again. Turned red by a
+    /// refusal that keeps a share it wrote, or one that lets a piece of the writer's own go.
+    #[test]
+    fn an_append_refused_halfway_lets_its_shares_go() {
+        let mut writer = ChainWriter::new();
+        writer.write_all(b"ab").expect("room");
+        writer.write_all(b"c").expect("room");
+        writer.chain.own_table(4).expect("room");
+        let (extent, room, pieces, before) = (
+            writer.extent,
+            writer.room,
+            writer.pieces(),
+            bytes_of(&writer),
+        );
+        let mut chain = ByteBuf::copy_of(b"de").expect("room");
+        let table = chain.own_table(2).expect("room");
+        // SAFETY: the chain's table, of this one holder, has room for a second piece; the lent
+        // bytes are static.
+        unsafe {
+            table.pieces_at().add(1).write(ByteBuf::lent(b"fg"));
+            table.count_word().write(2);
+        }
+        chain.extent = 4 | CHAIN;
+        let first = |chain: &ByteBuf| chain.piece_bufs().first().map_or(0, ByteBuf::holders);
+        assert_eq!(
+            first(&chain),
+            1,
+            "CONTROL: the first piece held by the chain alone"
+        );
+        assert_eq!(
+            blocks_refused(|| writer.append(&chain)),
+            Err(NoRoom),
+            "no block for the lent piece's copy"
+        );
+        assert_eq!(
+            (
+                writer.extent,
+                writer.room,
+                writer.pieces(),
+                bytes_of(&writer)
+            ),
+            (extent, room, pieces, before)
+        );
+        assert_eq!(first(&chain), 1, "the share let go");
+        drop(chain);
+        writer.write_all(b"d").expect("room");
+        assert_eq!(walk(writer.finish()), [b"ab".to_vec(), b"cd".to_vec()]);
     }
 
     /// A push within the room reserved puts the value while there is room and refuses it, the items
