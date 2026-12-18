@@ -585,6 +585,10 @@ path = "docs/size/steps/links-map.md"
 about = "the links job of the three images by work, wz body against zenoh-pico body, each work's owning steps: a reading, not a cell"
 
 [[document]]
+path = "docs/size/steps/in-build.md"
+about = "every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table"
+
+[[document]]
 path = "docs/size/steps/links-open.md"
 about = "the links job's open: one connect, one claim after the socket, one datagram open; structural replacement links-open"
 
