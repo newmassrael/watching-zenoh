@@ -3388,9 +3388,10 @@ mod tests {
                 None,
                 "the subscriber holds the declaration"
             );
-            let Some(Undone::Gone(undeclared)) =
-                tables.undeclare(DeclaredRow::of(subscriber.handle), true)
-            else {
+            let Some(Undone::Gone(undeclared)) = tables.undeclare(
+                DeclaredRow::of(subscriber.handle),
+                wz_session_core::session_tables::Going::Told,
+            ) else {
                 panic!("the subscriber stood");
             };
             assert_eq!(
@@ -3951,10 +3952,16 @@ mod tests {
 
             // A told row and an untold one go, and two rows come into whatever slots are free.
             assert!(tables
-                .undeclare(DeclaredRow::of(rows[0].handle), true)
+                .undeclare(
+                    DeclaredRow::of(rows[0].handle),
+                    wz_session_core::session_tables::Going::Told
+                )
                 .is_some());
             assert!(tables
-                .undeclare(DeclaredRow::of(rows[3].handle), true)
+                .undeclare(
+                    DeclaredRow::of(rows[3].handle),
+                    wz_session_core::session_tables::Going::Told
+                )
                 .is_some());
             let _later = ["demo/e", "demo/f"].map(|key| subscribe(&mut *tables, key));
 
@@ -4503,7 +4510,7 @@ mod tests {
                 tables.declared_as::<Delta<'_>>(elsewhere).is_none(),
                 "a handle named as another table's row reads that table, which holds none"
             );
-            let undeclared = tables.undeclare(row, true);
+            let undeclared = tables.undeclare(row, wz_session_core::session_tables::Going::Told);
             assert!(undeclared.is_some(), "the subscriber stood");
             drop(undeclared);
             assert!(

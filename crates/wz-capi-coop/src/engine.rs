@@ -119,10 +119,10 @@ use wz_session_core::session_tables::own_key::{
 #[cfg(feature = "open-plan")]
 use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
-    kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, InterestKind, InterestName,
-    KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, MatchingOn, Plane,
-    Refused, Retracting, RowCallbacks, SessionTables, StaleWord, Undone, Watching,
-    WriteFilterHandle, WRITE_FILTERS_KEEP_PEERS,
+    kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, Going, InterestKind,
+    InterestName, KeyGoes, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle,
+    MatchingOn, Plane, Refused, Retracting, RowCallbacks, SessionTables, StaleWord, Undone,
+    Watching, WriteFilterHandle, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -12998,7 +12998,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
 
     /// Take the row `row` names out of the tables, of any table of the session's declarations
     /// (`SessionTables::undeclare`): the one body of a row's going, an undeclaration's, a
-    /// declaration's taken back whole (`tell` false, nothing of the entity told) and a key's hold
+    /// declaration's taken back whole (`Going::Untold`, nothing of the entity told) and a key's hold
     /// given back alike. What the tables answer is told to the destinations whose telling they
     /// keep no mark of ([`Self::tell_gone`]) once the rows went, so a send never finds the tables
     /// borrowed; the row, with the program's callback, is handed back to be let go of after the
@@ -13009,7 +13009,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     fn undo(
         &mut self,
         row: DeclaredRow,
-        tell: bool,
+        going: Going<'_>,
         joins: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> Option<Result<TakenEntity<Abi>, MatchingListenerHandle>>
@@ -13260,7 +13260,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     fn undo(
         &mut self,
         row: DeclaredRow,
-        tell: bool,
+        going: Going<'_>,
         joins: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> Option<Result<TakenEntity<Abi>, MatchingListenerHandle>>
@@ -13275,7 +13275,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         #[cfg(feature = "link-history-gate")]
         history_gates::queryable_gone(self, row);
         #[cfg_attr(not(feature = "open-plan"), allow(unused_mut))]
-        let mut gone = match tables_mut(&mut self.app).undeclare(row, tell)? {
+        let mut gone = match tables_mut(&mut self.app).undeclare(row, going)? {
             Undone::Gone(gone) => gone,
             Undone::Watched(listener) => return Some(Err(listener)),
         };
@@ -13297,7 +13297,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         #[cfg(feature = "open-plan")]
         if let aggregation::Left::Last(aggregate) = left {
             // Its row calls nothing, so nothing of it is handed back.
-            let _ = self.undo(aggregate, true, false, legs);
+            let _ = self.undo(aggregate, Going::Told, false, legs);
         }
         Some(Ok((taken, joined)))
     }
@@ -13382,7 +13382,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 .map_err(Declined::from)?,
         };
         if self.announce_whole(declared.row, legs) {
-            let _ = self.undo(declared.row, false, false, legs);
+            let _ = self.undo(declared.row, Going::Untold(&[]), false, legs);
             return Err(Declined::ExceedsCapacity);
         }
         self.engine
@@ -20049,9 +20049,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Taken back as the declaration failed whole, the rows from the `told`th on held
                 // untold first, as no peer was told them.
                 if let Some((told, why)) = failed {
-                    tables_mut(&mut core.app).untell(&made, told);
                     refused = core
-                        .undo(row, false, false, legs)
+                        .undo(
+                            row,
+                            Going::Untold(made.told.rows.get(told..).unwrap_or(&[])),
+                            false,
+                            legs,
+                        )
                         .and_then(Result::ok)
                         .and_then(|(taken, _)| taken);
                     return Err(why);
@@ -20215,7 +20219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         own_token = Some(u64::from(token.id()));
                     }
                 }
-                let removed = core.undo(row, true, joins, legs);
+                let removed = core.undo(row, Going::Told, joins, legs);
                 #[cfg(all(feature = "router", feature = "open-plan"))]
                 retired.extend(core.engine.aggregation.take_retired());
                 // A row that stood in no slot changed nothing more; a listener that counted one that
@@ -20229,9 +20233,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // On a session a step ended the row goes all the same, through the same body, through
                 // legs that tell no one.
                 None => self.unreleased().map(|mut core| {
-                    let taken = core
-                        .0
-                        .undo(row, true, joins, &mut Legs::untold(self.unheld_tx()));
+                    let taken =
+                        core.0
+                            .undo(row, Going::Told, joins, &mut Legs::untold(self.unheld_tx()));
                     #[cfg(all(feature = "router", feature = "open-plan"))]
                     retired.extend(core.0.engine.aggregation.take_retired());
                     taken
@@ -20463,7 +20467,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // `let _matching_listeners = std::mem::take(&mut state.matching_listeners);`).
                 guard
                     .0
-                    .undo(row, false, joins, &mut Legs::untold(self.unheld_tx()))
+                    .undo(
+                        row,
+                        Going::Untold(&[]),
+                        joins,
+                        &mut Legs::untold(self.unheld_tx()),
+                    )
                     .and_then(Result::ok)
                     .map(|(taken, joined)| {
                         let taken = taken.map(|taken| (taken, self.under_way()));
@@ -24171,7 +24180,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         core.engine.aggregation.leave(declared)
                     {
                         // Its row calls nothing, so nothing of it is handed back.
-                        let _ = core.undo(aggregate, true, false, legs);
+                        let _ = core.undo(aggregate, Going::Told, false, legs);
                     }
                     #[cfg(feature = "router")]
                     retired.extend(core.engine.aggregation.take_retired());
@@ -25798,7 +25807,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) {
         let released = self.planned(|core, legs| {
             // A row that went names nothing, whichever declaration took its slot or its id since.
-            let _ = core.undo(DeclaredRow::of(row), true, false, legs);
+            let _ = core.undo(DeclaredRow::of(row), Going::Told, false, legs);
         });
         // On a session a step ended the hold goes back to the tables alone, the last taking the
         // row, with nothing told ([`Self::unreleased`]), as zenoh-pico unregisters a declaration

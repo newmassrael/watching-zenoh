@@ -3775,6 +3775,18 @@ impl<T, K> RowGone<T, K> {
     }
 }
 
+/// How a row goes ([`SessionTables::undeclare`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Going<'t> {
+    /// Undeclared: its retraction told to the destinations it was told to.
+    Told,
+    /// Told to no one: a declaration taken back whole, which no destination was told, or a row
+    /// the session's close lets go of. The declarations of keys named here, moved to the wire with
+    /// the row but told to no peer ([`own_key::KeyTold::rows`]), are held `Local` again first, so
+    /// their going retracts nothing.
+    Untold(&'t [Option<KeyexprHandle>]),
+}
+
 /// What [`SessionTables::undeclare`] made of a row that stood.
 pub enum Undone<T, K> {
     /// The row went.
@@ -6059,8 +6071,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Hold the declaration in row `handle` `Local` again, as it was before
-    /// [`Self::tell_keyexpr`] moved it, when no peer could be told it.
-    pub fn untell_keyexpr(&mut self, handle: KeyexprHandle) {
+    /// [`Self::tell_keyexpr`] moved it, when no peer could be told it ([`Going::Untold`]).
+    fn untell_keyexpr(&mut self, handle: KeyexprHandle) {
         if let Some(row) = self.keyexpr_mut(handle) {
             if row.stage == KeyexprStage::OnWire {
                 row.stage = KeyexprStage::Local;
@@ -6703,7 +6715,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Undeclare the row `row` names, of any table of the session's declarations: the one body of
     /// a row's going, an undeclaration's, the session's close's and a declaration's taken back
-    /// whole (`tell` false) alike. A key expression declaration's row is given back one hold. An
+    /// whole ([`Going::Untold`]) alike. A key expression declaration's row is given back one hold. An
     /// entity's row leaves every lookup now and no call of it begins; a matching listener declared
     /// on a key takes the filter it owns with it. When a call of its callback runs
     /// ([`Self::begin_entity`]) no callback is handed back here: the call that ends last lets the
@@ -6720,8 +6732,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn undeclare(
         &mut self,
         row: DeclaredRow,
-        tell: bool,
+        going: Going<'_>,
     ) -> Option<Undone<TakenRow<F>, P::Key>> {
+        // The declarations of keys moved to the wire with a row told to no one are held `Local`
+        // again first, so their going, which the row's may be, retracts nothing.
+        let tell = match going {
+            Going::Told => true,
+            Going::Untold(untold) => {
+                for handle in untold.iter().flatten() {
+                    self.untell_keyexpr(*handle);
+                }
+                false
+            }
+        };
         let mut gone = RowGone::nothing();
         let mut holds = (None, None);
         // The write filter that goes: the row's own, or the one a matching listener owns, which

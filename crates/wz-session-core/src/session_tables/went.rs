@@ -5,7 +5,7 @@
 //! tables' tests: what each answers is the going it answered, its callback of the kind asked.
 
 use super::{
-    DeclaredKind, DeclaredRow, EntityId, Handle, KeyexprGone, LivelinessSubscriberHandle,
+    DeclaredKind, DeclaredRow, EntityId, Going, Handle, KeyexprGone, LivelinessSubscriberHandle,
     MatchingListenerHandle, QueryableHandle, Retracting, RowCallbacks, SessionTables, Storage,
     SubscriberHandle, TakenRow, TokenHandle, Undone, WriteFilterHandle,
 };
@@ -44,7 +44,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row: DeclaredRow,
     ) -> Option<Went<TakenRow<F>, P::Key>> {
         row.table.listener()?;
-        let Some(Undone::Gone(gone)) = self.undeclare(row, true) else {
+        let Some(Undone::Gone(gone)) = self.undeclare(row, Going::Told) else {
             return None;
         };
         let [keyexpr, named] = gone.keys;
@@ -134,7 +134,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: WriteFilterHandle,
     ) -> Option<FilterWent> {
-        let Some(Undone::Gone(gone)) = self.undeclare(DeclaredRow::of(handle), true) else {
+        let Some(Undone::Gone(gone)) = self.undeclare(DeclaredRow::of(handle), Going::Told) else {
             return None;
         };
         let ended = gone.interest?;

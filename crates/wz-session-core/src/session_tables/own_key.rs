@@ -1077,16 +1077,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             listener,
         })
     }
-
-    /// Hold back the rows of the declaration `made` names from the `told`th on
-    /// ([`KeyTold::rows`]), which no peer was told as a client's one link refused one: held
-    /// `Local` again, so the entity's going, which takes the declaration back whole
-    /// ([`Self::undeclare`]), takes them with nothing to retract.
-    pub fn untell(&mut self, made: &Made<'_>, told: usize) {
-        for row in made.told.rows.iter().skip(told).flatten() {
-            self.untell_keyexpr(*row);
-        }
-    }
 }
 
 impl<F: RowCallbacks, P: Storage, C> RowPlace<'_, '_, F, P, C> {

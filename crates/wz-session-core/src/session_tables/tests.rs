@@ -6488,12 +6488,13 @@ fn an_entitys_undeclaration_hands_back_each_declaration_it_held_last() {
         row: DeclaredRow::of(sub.handle).row,
     };
     assert!(
-        tables.undeclare(as_queryable, true).is_none(),
+        tables.undeclare(as_queryable, Going::Told).is_none(),
         "a subscriber's row named as a queryable's"
     );
     assert!(tables.subscriber(sub.handle).is_some(), "it still stands");
 
-    let Some(Undone::Gone(undeclared)) = tables.undeclare(DeclaredRow::of(sub.handle), true) else {
+    let Some(Undone::Gone(undeclared)) = tables.undeclare(DeclaredRow::of(sub.handle), Going::Told)
+    else {
         panic!("the subscriber goes");
     };
     assert_eq!(undeclared.id, sub.id);
@@ -11961,7 +11962,7 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
             row: rows[0].row,
         };
         assert!(
-            tables.undeclare(other, true).is_none(),
+            tables.undeclare(other, Going::Told).is_none(),
             "{table:?} over a live subscriber's bits names no row of it"
         );
     }
@@ -12568,12 +12569,12 @@ fn one_undeclaration_takes_a_row_of_every_table() {
     let key = tables.declare_keyexpr("demo/k").unwrap();
     assert_eq!(tables.declare_keyexpr("demo/k").unwrap().handle, key.handle);
     let row = DeclaredRow::of(key.handle);
-    let Some(Undone::Gone(first)) = tables.undeclare(row, true) else {
+    let Some(Undone::Gone(first)) = tables.undeclare(row, Going::Told) else {
         panic!("a key's row is given back a hold");
     };
     assert_eq!(first.keys, [None, None], "one hold stays");
     assert!(tables.keyexpr(key.handle).is_some(), "CONTROL: it stands");
-    let Some(Undone::Gone(last)) = tables.undeclare(row, true) else {
+    let Some(Undone::Gone(last)) = tables.undeclare(row, Going::Told) else {
         panic!("a key's row is given back a hold");
     };
     assert_eq!(
@@ -12590,16 +12591,16 @@ fn one_undeclaration_takes_a_row_of_every_table() {
     let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
     let row = DeclaredRow::of(filter.handle);
     assert!(
-        matches!(tables.undeclare(row, true), Some(Undone::Watched(first)) if first == listener),
+        matches!(tables.undeclare(row, Going::Told), Some(Undone::Watched(first)) if first == listener),
         "the listener goes first"
     );
     assert!(tables.write_filters().get(filter.handle).is_some());
-    let Some(Undone::Gone(gone)) = tables.undeclare(DeclaredRow::of(listener), true) else {
+    let Some(Undone::Gone(gone)) = tables.undeclare(DeclaredRow::of(listener), Going::Told) else {
         panic!("the listener goes");
     };
     assert!(matches!(gone.taken, Some(TakenRow::Matching(7))));
     assert_eq!(gone.interest, None, "an entity's filter stays");
-    let Some(Undone::Gone(gone)) = tables.undeclare(row, true) else {
+    let Some(Undone::Gone(gone)) = tables.undeclare(row, Going::Told) else {
         panic!("the filter goes");
     };
     assert_eq!(
@@ -12610,7 +12611,7 @@ fn one_undeclaration_takes_a_row_of_every_table() {
     assert!(gone.taken.is_none() && !gone.tells);
     assert!(tables.write_filters().get(filter.handle).is_none());
     assert!(
-        tables.undeclare(row, true).is_none(),
+        tables.undeclare(row, Going::Told).is_none(),
         "a row that went is no row"
     );
 }
@@ -12629,20 +12630,24 @@ fn an_undeclaration_tells_a_retraction_only_of_what_was_told() {
     let any = subscribe(&mut tables, "demo/any", Locality::Any, 1);
     let own = subscribe(&mut tables, "demo/own", Locality::SessionLocal, 2);
     let back = subscribe(&mut tables, "demo/back", Locality::Any, 3);
-    let tells = |tables: &mut Tables, row, tell| match tables.undeclare(row, tell) {
+    let tells = |tables: &mut Tables, row, going| match tables.undeclare(row, going) {
         Some(Undone::Gone(gone)) => gone.tells,
         _ => panic!("the row goes"),
     };
     assert!(
-        tells(&mut tables, DeclaredRow::of(any.handle), true),
+        tells(&mut tables, DeclaredRow::of(any.handle), Going::Told),
         "CONTROL: told"
     );
     assert!(
-        !tells(&mut tables, DeclaredRow::of(own.handle), true),
+        !tells(&mut tables, DeclaredRow::of(own.handle), Going::Told),
         "own traffic alone"
     );
     assert!(
-        !tells(&mut tables, DeclaredRow::of(back.handle), false),
+        !tells(
+            &mut tables,
+            DeclaredRow::of(back.handle),
+            Going::Untold(&[])
+        ),
         "taken back"
     );
 }
@@ -12675,7 +12680,8 @@ fn a_key_listeners_undeclaration_ends_the_filter_it_owns() {
         .get(listener.handle)
         .unwrap()
         .filter();
-    let Some(Undone::Gone(gone)) = tables.undeclare(DeclaredRow::of(listener.handle), true) else {
+    let Some(Undone::Gone(gone)) = tables.undeclare(DeclaredRow::of(listener.handle), Going::Told)
+    else {
         panic!("the listener goes");
     };
     assert!(
@@ -15438,9 +15444,10 @@ fn a_refused_id_leaves_a_retired_declaration_retired() {
 }
 
 /// A declaration whose row is refused makes nothing: no declaration of its key and no id spent.
-/// Rows held `Local` again from a place on keep the ones before it told. Turned red by a
-/// declaration or an id kept past the refusal, or a told row put back (`SessionTables::declare`,
-/// `SessionTables::untell`).
+/// A declaration taken back whole holds its key's declaration `Local` again from the place its
+/// telling stopped, so that one goes with nothing to retract and one told before stays told.
+/// Turned red by a declaration or an id kept past the refusal, a told row held back, or a held
+/// back one retracted (`SessionTables::declare`, `SessionTables::undeclare`, `Going::Untold`).
 #[test]
 fn a_refused_row_makes_nothing_and_untold_rows_go_back_local() {
     use crate::link_restriction::RowLinks;
@@ -15470,21 +15477,29 @@ fn a_refused_row_makes_nothing_and_untold_rows_go_back_local() {
     assert_eq!(tables.next_entity_id(), next, "no id spent");
 
     tables.limit_to(&TableRows {
-        publishers: 1,
+        publishers: 2,
         ..rows()
     });
-    let made = declare_in(&mut tables, ask, numbered()).expect("CONTROL: a row with room");
-    let own = made.told.rows[0].expect("made now, told as it is made");
-    let stage =
-        |tables: &SessionTables<Calls, _>| tables.keyexprs().get(own).expect("its row").stage();
-    tables.untell(&made, 1);
+    // Each declaration is taken back whole, its key's declaration held back from `back` on.
+    let mut key_told = |key, back: usize| {
+        let made =
+            declare_in(&mut tables, Asked { key, ..ask }, numbered()).expect("a row with room");
+        assert!(made.told.rows[0].is_some(), "made now, told as it is made");
+        match tables.undeclare(made.entity.row, Going::Untold(&made.told.rows[back..])) {
+            Some(Undone::Gone(gone)) => gone.keys[0].map(|key| key.told),
+            _ => panic!("the row goes"),
+        }
+    };
     assert_eq!(
-        stage(&tables),
-        KeyexprStage::OnWire,
-        "the row before the place stays told"
+        key_told("demo/b", 1),
+        Some(true),
+        "CONTROL: the row before the place stays told"
     );
-    tables.untell(&made, 0);
-    assert_eq!(stage(&tables), KeyexprStage::Local);
+    assert_eq!(
+        key_told("demo/c", 0),
+        Some(false),
+        "held back, it goes with nothing to retract"
+    );
 }
 
 /// One take declares the key and the row: the row is written with the step's own declaration and
