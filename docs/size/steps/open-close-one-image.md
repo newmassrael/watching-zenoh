@@ -1373,3 +1373,12 @@ so its refusal (`write_into`'s 123) goes too. Deletes: the scopes' ends of `asse
 lend (api 330), and the refusals' share that is the copy of an `OpenError` past a value that
 drops. Estimate **R** api 300 to 700, client 200 to 450, peer 250 to 550; completion proof as 10.6,
 (a) the scopes' ends and the refusals' lines it deletes **L** (api 330 + up to 704), (b) **M**.
+
+Its first step, **OI-10a**, judges the texts: `OpenEndpoints::admit` asks of every text, before
+the lend takes the image, that its row holds it, that it states nothing its reader refuses, and
+that the plan counts a row of its role for it, answering the same refusal by role and row as the
+write did; the write after the take (`write_into`) is then refused nothing in the region form
+(its error type is `Infallible`) and, where the tables take their memory on use, only the memory
+of a role's rows. Deletes: `write_into`'s `?` in the lend and `unwritten`. The lend's other
+refusals past the take (the lookup's room, the peers' pools and face rows) and the making half
+apart are its next steps.

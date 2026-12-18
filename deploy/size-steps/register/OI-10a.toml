@@ -1,0 +1,12 @@
+title = "the endpoints' texts admitted before the take, written after it with no refusal"
+design = "docs/size/steps/open-close-one-image.md"
+section = "10.8"
+status = "branch"
+branch = "oi10b-1218"
+change = "I69239980ae7be84502b6b70a3177275959221fb9"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# The api case's estimate: the write's refusal line (123) and its share of the lend's drops.
+estimate = [80, 250]
+deletes = ["write_into's refusal at the open", "open_source::unwritten"]
