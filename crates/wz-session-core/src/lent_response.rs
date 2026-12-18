@@ -453,10 +453,10 @@ impl ReplyBody<'_> {
             } else {
                 crate::ext_header::body_eid::DEL_ATTACHMENT
             });
-            out.zbuf_run(attachment);
+            out.zbuf_run(&attachment.as_put());
         }
         if let Some(payload) = &self.payload {
-            out.zbuf_run(payload);
+            out.zbuf_run(&payload.as_put());
         }
     }
 }
