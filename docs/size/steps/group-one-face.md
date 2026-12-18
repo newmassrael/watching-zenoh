@@ -120,14 +120,26 @@ cause 2 and 3 read them as second copies of the row's.
 ### 0.5 The proof before the steps
 
 The steps since G0-d measured -128, +0 and +368 in `api` (G0-d, G0-e, G0-f1), each adding
-the group as an arm to the row's paths while the group's own path still stood. Before G0-g and
-G0-L are written, the target shape of the receive (0.4, its largest unknown) is measured on its
-own: one monomorphic body of the api build's types, the transport-message handler of 0.4 over the
-row's one record walk, compiled into the `api` image beside today's and kept by its caller, on a
-probe branch that does not land. Its bytes, less the bodies 0.4 has it delete (read by the same
-explain), must be 0 or less, and its record walk must add no second monomorph of the row's. The
-probe's figures are written here when it is read; the steps G0-g and G0-L follow only if it
-passes.
+the group as an arm to the row's paths while the group's own path still stood.
+
+Read again at `dbe6b92fda` (the size ledger's `--explain --lines` of `pico-api-coop-nostd`), the
+job reads 30,278 B. The receive is already one handler: `StepReads::take` (4,937 B whole, 3,274 of
+the job) is `GroupStep::read_one` (`wz-session-core/src/group_step.rs`), one receive around the
+group's walk, zenoh-pico's `_z_multicast_recv_zbuf` and `_z_multicast_handle_transport_message`
+in one. A probe of a new handler would measure that body again, so the probe measures the
+choreography instead (cause 1 of 0.3): the group's step made of the row's receive, its reads made
+anew for each call of it (`GroupPump::reads` with the calls `Begin`, `TakeHeld`, `Serve` and
+`End`), and the hold of the row's send place lent through the row's walk to the step's begin
+(`HeldLend`, `lend_held`, `take_lent`, `end_lend`).
+
+| probe | what it held | `api` against `dbe6b92fda` |
+|---|---|---:|
+| 1 | the target, one walk of the group's own reads made once with the hold handed to them, kept beside today's path by a black-boxed branch | +1,761 |
+| 2 | the target alone: the row's receive a link's, the eight group arms of `LinkRx`'s receive, the lend and the four call shims deleted | -480 |
+
+(new - deleted) is -480 B in `api`, text alone, RAM 0. A group's row loses the lend's word, 8 B
+(`GroupPump::lent`); the hold is a value of the step's walk (`RowSends`, on the stack) and the
+seat is unchanged. The probe passed: G0-f6 is the step (section 2.6), and G0-g and G0-L follow.
 
 ## 1. The cell this replacement is judged by
 
@@ -537,6 +549,23 @@ so the walk's one hand-making makes the group's `DirectSink` there too.
 G0-f2 changes no image's code path: it moves state and keeps `StepReads` as a view, so the MCU's
 step (`GroupStep::step`) and the engine's run read as before. Its RAM is the 40 B above. G0-f3
 is the one that deletes. The MCU images keep `GroupStep::step` over the view and lose nothing.
+
+
+### 2.6 G0-f6, a group's step one walk of its own reads
+
+A link's row is stepped by the row's walk over the link's receive (`Session::walk_read`); a group's
+row by one walk of the group's own reads (`GroupPump::walk`, `GroupPlace::walk`), made once for
+the walk over the member table, the transport, the members' chains and `host`, the step's own
+sends, handed the hold of the row's send place its maker took (`Session::step_group`). The reads
+let the hold go once those sends are made, before any record is handed out (`GroupHost::sent`),
+as the lend did; a begin that finds the session ended reads nothing after it. The row's receive is
+a link's alone, and `Session::hand_of` makes no group's hand.
+
+Goes: the eight group arms of `LinkRx`'s `FaceRx` (`begin`, `take_held`, `serve`, `time_now`,
+`holds_input`, `holds_whole_unit`, `established`, `end`), `RxCall` and its calls `Begin`,
+`TakeHeld`, `Serve`, `End` and `Walk`, `HeldLend` with `GroupPump::lend_held`, `take_lent` and
+`end_lend`, and `GroupPump::session_step`. Test: `a_steps_walk_lets_its_hold_go_before_it_hands_out_what_it_read`
+(`engine::group`), red where the walk hands a member's arrival out while the hold stands.
 
 ## 3. The withdrawn steps, judged again under G0
 
