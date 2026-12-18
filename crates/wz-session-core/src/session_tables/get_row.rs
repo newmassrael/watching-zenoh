@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A pending get's one row ([`GetRow`]): every column the session keeps of a get while it waits
+//! on it, as zenoh-pico keeps a pending query in one record (`_z_pending_query_t`): its gate,
+//! consolidation, legs, deadline, how it stands or was stopped (cancelled, refused, or closed with
+//! its session), whether a reply is handed with its timestamp, what completes each reply's
+//! timestamp stack, and the callback, which is the ABI's record alone. A call of the callback is
+//! begun on the whole row ([`GetRow::begin`]), so what it reads of the get it reads here.
+
+use core::fmt;
+
+use super::{request_of, GetKind, PendingGetHandle};
+use crate::atomic::{AtomicU8, Ordering};
+use crate::bounded::KeyBacking;
+use crate::query_mode::ConsolidationMode;
+use crate::reply_sink::{DeadlineTold, ReplyRef};
+use crate::row_callback::{Latched, LatchedRow, RowCall, RowLatch};
+
+/// How a get stands: still taking replies, or how it ended. One column read by every call of the
+/// get's callback, so a stop written with the session held is seen by a call made after it with
+/// no lock held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GetFate {
+    /// Its legs still owe Finals, and its deadline has not passed.
+    Standing = 0,
+    /// Every leg's Final came, or no leg is left to send one.
+    Answered = 1,
+    /// Its deadline passed first: its callback is owed a timeout after what it held.
+    TimedOut = 2,
+    /// Its asker cancelled it: nothing more is handed.
+    Cancelled = 3,
+    /// The call that asked it answers an error: nothing is handed, and no later end replaces it.
+    Refused = 4,
+    /// Its session closed under it: nothing more is handed.
+    Closed = 5,
+}
+
+impl GetFate {
+    /// The fate whose byte is `byte`; a byte no fate writes reads as standing.
+    const fn of(byte: u8) -> Self {
+        match byte {
+            1 => Self::Answered,
+            2 => Self::TimedOut,
+            3 => Self::Cancelled,
+            4 => Self::Refused,
+            5 => Self::Closed,
+            _ => Self::Standing,
+        }
+    }
+
+    /// Whether a get of this fate still hands what it holds: one that stands, or one its answer or
+    /// its deadline ended, and not one that was stopped.
+    pub const fn hands(self) -> bool {
+        matches!(self, Self::Standing | Self::Answered | Self::TimedOut)
+    }
+
+    /// Whether a get ended so hands what it held before its end, by `at_deadline`, the session's
+    /// `held-replies-at-deadline` policy: a get its deadline ended under `discard` hands none, and
+    /// its rows go back with its retirement ([`super::SessionTables::cancel_get`]).
+    pub const fn hands_held(self, at_deadline: crate::policy::HeldRepliesAtDeadline) -> bool {
+        !matches!(
+            (self, crate::policy_binding::in_build(at_deadline)),
+            (
+                GetFate::TimedOut,
+                crate::policy::HeldRepliesAtDeadline::Discard
+            )
+        )
+    }
+
+    /// Whether a get of this fate may be given `next`: an answer or a deadline ends only a
+    /// standing get, a stop ends any get not stopped already, and nothing makes a get stand again.
+    const fn takes(self, next: Self) -> bool {
+        match next {
+            Self::Standing => false,
+            Self::Answered | Self::TimedOut => matches!(self, Self::Standing),
+            Self::Cancelled | Self::Refused | Self::Closed => self.hands(),
+        }
+    }
+}
+
+/// The fate of a get as its row keeps it: written with the session held, read by the calls of its
+/// callback with no lock held.
+pub(super) struct FateCell(AtomicU8);
+
+impl FateCell {
+    pub(super) fn standing() -> Self {
+        Self(AtomicU8::new(GetFate::Standing as u8))
+    }
+
+    fn get(&self) -> GetFate {
+        GetFate::of(self.0.load(Ordering::Acquire))
+    }
+
+    fn set(&self, fate: GetFate) {
+        self.0.store(fate as u8, Ordering::Release);
+    }
+}
+
+/// A get the session waits on, every column of it in one row: the key its replies must
+/// intersect, how they are consolidated over every leg, which faces still owe their Final, when
+/// it ends unanswered, how it stands, how its caller is told of its deadline, whether a reply is
+/// handed with its timestamp, and the callback. The request id its legs carry is its handle's
+/// ([`super::request_of`]), so the row keeps none.
+pub struct GetRow<Key, Cb, L> {
+    /// `None` for a get that takes a reply on any key (zenoh-pico's `_anyke`).
+    pub(super) gate: Option<Key>,
+    /// One mode for the get, whatever leg a reply comes by.
+    pub(super) mode: ConsolidationMode,
+    /// The faces whose legs owe it a Final: what the get waits on.
+    pub(super) owed: L,
+    /// Its deadline in the driver's clock, `u64::MAX` for a get that waits with none.
+    pub(super) until: u64,
+    pub(super) fate: FateCell,
+    pub(super) told: DeadlineTold,
+    /// Whether a reply is handed with its timestamp (`entity-timestamp-opt-in`), read once as the
+    /// get is asked.
+    pub(super) expose: bool,
+    /// The Interest id a liveliness snapshot is asked under; 0 for a query.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) interest: crate::wire_id::InterestId,
+    /// The replies it holds back, a chain of the rows of the tables' hold.
+    #[cfg(feature = "storage-profile")]
+    pub(super) held: crate::reply_hold::HeldChain,
+    /// The one node whose replies and Final the get takes; `None` for every face it owes a leg.
+    #[cfg(feature = "addressed-gets")]
+    pub(super) answerer: Option<crate::session_zid::SessionZid>,
+    /// What completes the timestamp stack of each reply as it is admitted, ahead of the
+    /// consolidation that may hold it, when the get's options state it.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub(super) arrival: Option<crate::reply_sink::ReplyArrival>,
+    pub(super) callback: Cb,
+}
+
+impl<Key: fmt::Debug, Cb: fmt::Debug, L: fmt::Debug> fmt::Debug for GetRow<Key, Cb, L> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GetRow")
+            .field("gate", &self.gate)
+            .field("mode", &self.mode)
+            .field("owed", &self.owed)
+            .field("until", &self.until)
+            .field("fate", &self.fate.get())
+            .field("told", &self.told)
+            .field("expose", &self.expose)
+            .field("callback", &self.callback)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<Key, Cb, L> GetRow<Key, Cb, L> {
+    /// A standing query's row: its gate, consolidation, legs owed, deadline, how its deadline is
+    /// told, whether its replies show their timestamps, and its callback. It names no snapshot's
+    /// Interest, holds no reply, takes every face's answers and completes no stack until told
+    /// otherwise.
+    pub fn new(
+        gate: Option<Key>,
+        mode: ConsolidationMode,
+        owed: L,
+        until: u64,
+        told: DeadlineTold,
+        expose: bool,
+        callback: Cb,
+    ) -> Self {
+        Self {
+            gate,
+            mode,
+            owed,
+            until,
+            fate: FateCell::standing(),
+            told,
+            expose,
+            #[cfg(feature = "liveliness-get")]
+            interest: 0,
+            #[cfg(feature = "storage-profile")]
+            held: crate::reply_hold::HeldChain::default(),
+            #[cfg(feature = "addressed-gets")]
+            answerer: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            arrival: None,
+            callback,
+        }
+    }
+
+    /// The row as a liveliness snapshot's, asked under `interest`, a nonzero id.
+    #[cfg(feature = "liveliness-get")]
+    pub fn asked_under(self, interest: crate::wire_id::InterestId) -> Self {
+        Self { interest, ..self }
+    }
+
+    /// The row as a get that takes its replies and Final from `answerer` alone.
+    #[cfg(feature = "addressed-gets")]
+    pub fn answered_only_by(self, answerer: Option<crate::session_zid::SessionZid>) -> Self {
+        Self { answerer, ..self }
+    }
+
+    /// The row as a get whose replies' stacks `arrival` completes as each is admitted.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub fn arriving(self, arrival: Option<crate::reply_sink::ReplyArrival>) -> Self {
+        Self { arrival, ..self }
+    }
+
+    /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
+    /// tokens.
+    pub fn is_query(&self) -> bool {
+        self.is_of(GetKind::Query)
+    }
+
+    /// Whether it is a get of `kind`. A build with no liveliness get asks queries alone.
+    pub fn is_of(&self, kind: GetKind) -> bool {
+        // No entity id is 0, so a snapshot's row holds a nonzero id.
+        #[cfg(feature = "liveliness-get")]
+        {
+            (self.interest != 0) == (kind == GetKind::Snapshot)
+        }
+        #[cfg(not(feature = "liveliness-get"))]
+        {
+            kind == GetKind::Query
+        }
+    }
+
+    /// Whether a reply or a Final that came from `member`, the member of a group that sent it, is
+    /// one the get takes: any where the get names no node, and in a build that names none.
+    pub fn answered_by(&self, member: Option<&[u8]>) -> bool {
+        #[cfg(feature = "addressed-gets")]
+        {
+            self.answerer.is_none_or(|node| {
+                member.is_some_and(|member| crate::peer_target::names_node(node.as_slice(), member))
+            })
+        }
+        #[cfg(not(feature = "addressed-gets"))]
+        {
+            let _ = (self, member);
+            true
+        }
+    }
+
+    /// How its replies are consolidated.
+    pub fn mode(&self) -> ConsolidationMode {
+        self.mode
+    }
+
+    /// The faces its legs are owed a Final by.
+    pub fn owed(&self) -> &L {
+        &self.owed
+    }
+
+    /// The faces its legs are owed a Final by, to owe or settle a leg.
+    pub fn owed_mut(&mut self) -> &mut L {
+        &mut self.owed
+    }
+
+    /// When a standing get ends unanswered, in the driver's clock; `u64::MAX` for never.
+    pub fn deadline(&self) -> u64 {
+        self.until
+    }
+
+    /// How it stands, read with no lock held.
+    pub fn fate(&self) -> GetFate {
+        self.fate.get()
+    }
+
+    /// Give the get `fate`, with the session held: an answer or a deadline ends a standing get, a
+    /// stop (a cancel, a refusal, the close) ends any get not stopped already. Whether it took;
+    /// a fate refused leaves the row as it stood.
+    pub fn give_fate(&self, fate: GetFate) -> bool {
+        let took = self.fate.get().takes(fate);
+        if took {
+            self.fate.set(fate);
+        }
+        took
+    }
+
+    /// How its caller is told that its deadline ended it.
+    pub fn deadline_told(&self) -> DeadlineTold {
+        self.told
+    }
+
+    /// Whether a reply is handed with its timestamp.
+    pub fn exposes(&self) -> bool {
+        self.expose
+    }
+
+    /// The Interest id a snapshot is asked under, 0 for a query.
+    #[cfg(feature = "liveliness-get")]
+    pub fn interest(&self) -> crate::wire_id::InterestId {
+        self.interest
+    }
+
+    /// The replies it holds back.
+    #[cfg(feature = "storage-profile")]
+    pub fn held(&self) -> crate::reply_hold::HeldChain {
+        self.held
+    }
+
+    /// The replies it holds back, to chain a reply or let them go.
+    #[cfg(feature = "storage-profile")]
+    pub fn held_mut(&mut self) -> &mut crate::reply_hold::HeldChain {
+        &mut self.held
+    }
+
+    /// What completes the stack of each of its replies as it is admitted, if anything.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub fn arrival(&self) -> Option<&crate::reply_sink::ReplyArrival> {
+        self.arrival.as_ref()
+    }
+
+    /// Its callback.
+    pub fn callback(&self) -> &Cb {
+        &self.callback
+    }
+
+    /// Its callback, the row let go of.
+    pub fn into_callback(self) -> Cb {
+        self.callback
+    }
+}
+
+impl<Key, Cb, L> GetRow<Key, Cb, L> {
+    /// What the get is handed for the deadline that ended it, after what it held and before its
+    /// end, `handle` naming it: zenoh's timeout reply for a get told by reply, none for one told
+    /// silently ([`DeadlineTold`]), nor for a get its deadline did not end.
+    pub fn timeout_reply(&self, handle: PendingGetHandle) -> Option<ReplyRef<'static>> {
+        if self.fate() != GetFate::TimedOut {
+            return None;
+        }
+        self.told.reply(request_of(handle))
+    }
+}
+
+impl<Key, Cb: crate::row_callback::RowCallback, Lt: RowLatch, L> GetRow<Key, Latched<Cb, Lt>, L> {
+    /// Begin a call of the get's callback, with the tables held: the call names the whole row,
+    /// so what it reads of the get (how it stands, whether it shows timestamps) it reads where the
+    /// row lies. `None` as [`Latched::begin`] says.
+    #[inline]
+    pub fn begin(&self) -> Option<RowCall<Self>> {
+        self.callback.begin().map(|call| call.within(self))
+    }
+}
+
+// A call begun on a get's row ends on the latch of its callback.
+impl<Key, Cb, Lt: RowLatch, L> LatchedRow for GetRow<Key, Latched<Cb, Lt>, L> {
+    type Latch = Lt;
+
+    #[inline]
+    fn latch(&self) -> &Lt {
+        self.callback.latch()
+    }
+}
+
+impl<Key: KeyBacking, Cb, L> GetRow<Key, Cb, L> {
+    /// The key a reply must intersect, `None` when any key is taken.
+    pub fn gate(&self) -> Option<&str> {
+        self.gate.as_ref().map(KeyBacking::as_str)
+    }
+
+    /// Whether `reply` is one of this get's to hand its callback: an Err always, a Put or a Del
+    /// on a key the gate intersects.
+    pub fn admits(&self, reply: &crate::reply_sink::ReplyRef<'_>) -> bool {
+        crate::reply_acceptance::admits_reply(self.gate(), reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::get_legs::FinalCount;
+
+    type Row = GetRow<heapless::String<16>, u32, FinalCount>;
+
+    fn row(gate: Option<&str>) -> Row {
+        let gate = gate.map(|text| {
+            let mut key = heapless::String::new();
+            key.push_str(text).unwrap();
+            key
+        });
+        GetRow::new(
+            gate,
+            ConsolidationMode::Latest,
+            FinalCount::default(),
+            100,
+            DeadlineTold::Silent,
+            true,
+            7,
+        )
+    }
+
+    #[test]
+    fn a_new_row_stands_and_reads_back_what_it_was_asked_with() {
+        let row = row(Some("a/*"));
+        assert_eq!(row.fate(), GetFate::Standing);
+        assert!(row.fate().hands());
+        assert_eq!(row.gate(), Some("a/*"));
+        assert_eq!(row.mode(), ConsolidationMode::Latest);
+        assert_eq!(row.deadline(), 100);
+        assert_eq!(row.deadline_told(), DeadlineTold::Silent);
+        assert!(row.exposes());
+        assert!(row.is_query());
+        assert!(!row.is_of(GetKind::Snapshot));
+        assert_eq!(*row.callback(), 7);
+        assert_eq!(row.into_callback(), 7);
+    }
+
+    #[test]
+    fn a_row_of_no_gate_names_no_key() {
+        assert_eq!(row(None).gate(), None);
+    }
+
+    #[test]
+    fn an_answer_ends_a_standing_get_which_still_hands_and_ends_no_second_time() {
+        let row = row(None);
+        assert!(row.give_fate(GetFate::Answered));
+        assert_eq!(row.fate(), GetFate::Answered);
+        assert!(row.fate().hands());
+        assert!(!row.give_fate(GetFate::TimedOut));
+        assert_eq!(row.fate(), GetFate::Answered);
+    }
+
+    #[test]
+    fn a_cancel_stops_a_get_its_answer_ended_and_nothing_replaces_it() {
+        let row = row(None);
+        assert!(row.give_fate(GetFate::Answered));
+        assert!(row.give_fate(GetFate::Cancelled));
+        assert_eq!(row.fate(), GetFate::Cancelled);
+        assert!(!row.fate().hands());
+        assert!(!row.give_fate(GetFate::Closed));
+        assert!(!row.give_fate(GetFate::Refused));
+        assert_eq!(row.fate(), GetFate::Cancelled);
+    }
+
+    #[test]
+    fn a_refusal_is_kept_whatever_end_comes_after() {
+        let row = row(None);
+        assert!(row.give_fate(GetFate::Refused));
+        assert!(!row.give_fate(GetFate::Closed));
+        assert!(!row.give_fate(GetFate::Answered));
+        assert!(!row.give_fate(GetFate::TimedOut));
+        assert_eq!(row.fate(), GetFate::Refused);
+    }
+
+    #[test]
+    fn the_close_stops_a_get_its_deadline_ended() {
+        let row = row(None);
+        assert!(row.give_fate(GetFate::TimedOut));
+        assert!(row.give_fate(GetFate::Closed));
+        assert_eq!(row.fate(), GetFate::Closed);
+        assert!(!row.fate().hands());
+    }
+
+    #[test]
+    fn nothing_makes_a_get_stand_again() {
+        let row = row(None);
+        assert!(!row.give_fate(GetFate::Standing));
+        assert!(row.give_fate(GetFate::Answered));
+        assert!(!row.give_fate(GetFate::Standing));
+        assert_eq!(row.fate(), GetFate::Answered);
+    }
+
+    #[test]
+    fn each_fate_reads_back_from_its_byte() {
+        for fate in [
+            GetFate::Standing,
+            GetFate::Answered,
+            GetFate::TimedOut,
+            GetFate::Cancelled,
+            GetFate::Refused,
+            GetFate::Closed,
+        ] {
+            assert_eq!(GetFate::of(fate as u8), fate);
+        }
+        assert_eq!(GetFate::of(u8::MAX), GetFate::Standing);
+    }
+
+    #[test]
+    fn a_row_that_names_no_node_takes_every_answer() {
+        let row = row(None);
+        assert!(row.answered_by(None));
+        assert!(row.answered_by(Some(&[1, 2, 3])));
+    }
+
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_row_asked_under_an_interest_is_a_snapshots() {
+        let row = row(None).asked_under(9);
+        assert_eq!(row.interest(), 9);
+        assert!(row.is_of(GetKind::Snapshot));
+        assert!(!row.is_query());
+    }
+
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_new_row_holds_no_reply() {
+        assert_eq!(row(None).held(), crate::reply_hold::HeldChain::default());
+    }
+}

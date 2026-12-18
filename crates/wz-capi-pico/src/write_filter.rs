@@ -160,7 +160,7 @@ pub(crate) fn declare_filtered(
     schema: Option<&[u8]>,
     links: wz_session_core::link_restriction::EntityLinks,
     node: Option<wz_session_core::session_zid::SessionZid>,
-    plain: Option<wz_session_core::publish_options::PlainPutParams>,
+    plain: Option<wz_session_core::publish_options::QosLevels>,
     canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
 ) -> Result<Filtered, ZResult> {
     let engine = session.engine;
@@ -349,7 +349,7 @@ impl WriteFilter {
         &self,
         engine: &EngineHold,
         plain: Option<(
-            wz_session_core::publish_options::PlainPutParams,
+            wz_session_core::publish_options::QosLevels,
             wz_session_core::session_tables::KeyexprRef,
         )>,
     ) {
@@ -419,8 +419,9 @@ impl WriteFilter {
 
     /// The words the ABI keeps its facts of the entity in, where the filter's record on `engine`
     /// keeps them; `None` once the filter is gone or its session closed.
+    // Read by the querier's id door, and by the tests of a peer's lent keys, which reach a router
+    // over TCP.
     #[cfg(any(
-        feature = "advanced",
         feature = "unstable-api",
         all(test, feature = "peer", feature = "link-tcp")
     ))]

@@ -33,7 +33,7 @@ called_while_held!(FrameEnds);
 #[derive(Default)]
 struct Ender {
     owner: Option<u32>,
-    marks: Vec<GetEnd>,
+    marks: Vec<GetFate>,
 }
 
 impl EndsGets<Calls> for Ender {
@@ -41,7 +41,11 @@ impl EndsGets<Calls> for Ender {
         self.owner.is_none_or(|owner| *callback == owner)
     }
 
-    fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetEnd) {
+    fn stops(&self) -> Option<GetFate> {
+        None
+    }
+
+    fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetFate) {
         self.marks.push(end);
     }
 }
@@ -51,13 +55,17 @@ impl EndsGets<Latched> for Ender {
         true
     }
 
-    fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetEnd) {
+    fn stops(&self) -> Option<GetFate> {
+        None
+    }
+
+    fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetFate) {
         self.marks.push(end);
     }
 }
 
 /// The gets of `owner` a walk finds, each with how it stands.
-fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetEnd)> {
+fn gets_of(tables: &Tables, owner: u32) -> Vec<(PendingGetHandle, GetFate)> {
     let ender = Ender {
         owner: Some(owner),
         ..Ender::default()
@@ -212,9 +220,7 @@ fn latched_tables() -> LatchedTables {
 }
 
 /// End `call`, begun on a row that has not moved since.
-fn ended<Cb, Lt: crate::row_callback::RowLatch>(
-    call: RowCall<crate::row_callback::Latched<Cb, Lt>>,
-) -> bool {
+fn ended<Row: crate::row_callback::LatchedRow>(call: RowCall<Row>) -> bool {
     // SAFETY: the tables these tests begin calls on are not moved while a call runs.
     unsafe { call.end() }
 }
@@ -240,10 +246,10 @@ impl CallNumber for PinnedCall {
     }
 }
 
-impl CallNumber for RowCall<ReplyCallback<Latched>> {
+impl CallNumber for RowCall<PendingGet<Latched, Region>> {
     fn call(&self) -> u32 {
         // SAFETY: as above.
-        unsafe { self.row() }.callback().call()
+        unsafe { self.row() }.callback().callback().call()
     }
 }
 
@@ -2378,8 +2384,9 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
 /// subscriber of the session wants by a destination that admits the session, not plain; a plain
 /// put that keeps to the peers, and a put by options, as they came; a row let go of answers
 /// nothing. Turned red by a bit read for another (`FilterVerdicts::way`), a way's destination not
-/// read (`way_bits`), or a put by options answered by the row's way.
-#[cfg(feature = "alloc")]
+/// read (`way_bits`), or a put by options answered by the row's way. A build with no Push codec
+/// keeps no plain way.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
 fn a_puts_way_is_read_off_its_filters_word() {
     use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay, RowVerdict};
@@ -2404,9 +2411,18 @@ fn a_puts_way_is_read_off_its_filters_word() {
     };
     tables.keep_write_filter_plain(
         to_peers,
-        Some((way(Locality::Remote), KeyexprRef::by_id(0))),
+        Some((
+            crate::publish_options::QosLevels::of_plain(&way(Locality::Remote)),
+            KeyexprRef::by_id(0),
+        )),
     );
-    tables.keep_write_filter_plain(to_all, Some((way(Locality::Any), KeyexprRef::by_id(0))));
+    tables.keep_write_filter_plain(
+        to_all,
+        Some((
+            crate::publish_options::QosLevels::of_plain(&way(Locality::Any)),
+            KeyexprRef::by_id(0),
+        )),
+    );
     let publish = |tables: &Tables, holds_back: bool, wanted_here: bool| {
         verdicts.publish(tables.kept_write_filter_rows(), |_, _| RowVerdict {
             holds_back,
@@ -2908,7 +2924,8 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
         Some(true),
         "CONTROL: the peers open it"
     );
-    #[cfg(feature = "alloc")]
+    // A build with no Push codec keeps no plain way to let go of.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
     {
         let way = crate::publish_options::PlainPutParams {
             destination: Locality::Remote,
@@ -2917,7 +2934,13 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
             express: false,
             priority: crate::qos::Priority::DEFAULT,
         };
-        tables.keep_write_filter_plain(filter, Some((way, KeyexprRef::by_id(0))));
+        tables.keep_write_filter_plain(
+            filter,
+            Some((
+                crate::publish_options::QosLevels::of_plain(&way),
+                KeyexprRef::by_id(0),
+            )),
+        );
         assert!(tables
             .write_filters()
             .get(filter)
@@ -2929,7 +2952,7 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
     let row = tables.write_filters().get(filter).unwrap();
     assert_eq!(row.count_local(), carried);
     assert_eq!(row.counts_peers(), !WRITE_FILTERS_KEEP_PEERS);
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
     assert!(
         row.plain().is_none(),
         "the way of the reach before is let go of"
@@ -3391,14 +3414,14 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
             row.mode(),
             owed_finals(row.owed()),
             row.deadline(),
-            row.end()
+            row.fate()
         ),
         (
             Some("k"),
             ConsolidationMode::Latest,
             2,
             100,
-            GetEnd::Standing
+            GetFate::Standing
         )
     );
     assert_eq!(
@@ -3419,11 +3442,11 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         Some(50),
         "a get that stopped standing leaves the due time a lower bound"
     );
-    let end = |tables: &Tables, get| tables.kept_pending_get(get).map(|row| row.end());
+    let end = |tables: &Tables, get| tables.kept_pending_get(get).map(|row| row.fate());
     tables.time_out_gets(60);
     assert_eq!(
         end(&tables, first.handle),
-        Some(GetEnd::Standing),
+        Some(GetFate::Standing),
         "a get not yet due stands"
     );
     assert_eq!(
@@ -3436,7 +3459,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     tables.time_out_gets(200);
     assert_eq!(
         end(&tables, first.handle),
-        Some(GetEnd::Answered),
+        Some(GetFate::Answered),
         "a get its answer ended is not timed out"
     );
     assert_eq!(tables.next_get_deadline(), None, "no get stands");
@@ -3452,8 +3475,8 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     let claim = tables.take_ended_gets().expect("two gets ended");
     let ends = claimed(&tables, claim);
     assert_eq!(ends.len(), 2, "each ended get is found once");
-    assert!(ends.contains(&(first.handle, GetEnd::Answered)));
-    assert!(ends.contains(&(second.handle, GetEnd::TimedOut)));
+    assert!(ends.contains(&(first.handle, GetFate::Answered)));
+    assert!(ends.contains(&(second.handle, GetFate::TimedOut)));
     match tables.cancel_get(first.handle, |_| {}) {
         Some(Removal::Taken(row)) => assert_eq!(row.into_callback().into_callback(), 7),
         _ => panic!("a get no call runs on is handed back at once"),
@@ -3548,11 +3571,11 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
         tables.next_get_deadline().is_some_and(|due| due <= 100),
         "the due left is never past the standing get's deadline"
     );
-    let end = |tables: &Tables| tables.kept_pending_get(next).map(|row| row.end());
+    let end = |tables: &Tables| tables.kept_pending_get(next).map(|row| row.fate());
     tables.time_out_gets(60);
     assert_eq!(
         end(&tables),
-        Some(GetEnd::Standing),
+        Some(GetFate::Standing),
         "no get is expired at 60"
     );
     assert_eq!(
@@ -3561,7 +3584,7 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
         "the miss settles the due on the standing get"
     );
     tables.time_out_gets(100);
-    assert_eq!(end(&tables), Some(GetEnd::TimedOut));
+    assert_eq!(end(&tables), Some(GetFate::TimedOut));
 }
 
 /// A get owes each leg asked of it and ends answered at the last Final, not before: its end read
@@ -3598,8 +3621,8 @@ fn a_get_owes_the_legs_asked_of_it_and_ends_at_the_last_final() {
     assert_eq!(tables.answer_leg(get.handle, 0), Some(LegEnded::Owed));
     assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Over));
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.end()),
-        Some(GetEnd::Answered)
+        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+        Some(GetFate::Answered)
     );
 }
 
@@ -3800,7 +3823,7 @@ fn a_filled_get_is_the_row_its_request_finds() {
         })
         .unwrap();
     let reserved = slot.begun();
-    let (begun, row) = slot.fill(7);
+    let (begun, row) = slot.fill(7, false);
     assert_eq!(begun, reserved, "the get is what its reservation named");
     let handed: *const _ = row;
     let (found, kept) = tables.pending_get(begun.request()).unwrap();
@@ -3901,14 +3924,14 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
     assert_eq!(
         gets_of(&tables, 7),
-        [(first, GetEnd::Standing), (last, GetEnd::Answered)],
+        [(first, GetFate::Standing), (last, GetFate::Answered)],
         "each once, the ended get too, and not the other asker's"
     );
-    assert_eq!(gets_of(&tables, 8), [(other, GetEnd::Standing)]);
+    assert_eq!(gets_of(&tables, 8), [(other, GetFate::Standing)]);
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(
         gets_of(&tables, 7),
-        [(last, GetEnd::Answered)],
+        [(last, GetFate::Answered)],
         "a retired get is not found again"
     );
     assert!(tables.holds_a_get());
@@ -3971,13 +3994,13 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     );
     assert_eq!(
         ender.marks,
-        [GetEnd::Standing, GetEnd::Answered],
+        [GetFate::Standing, GetFate::Answered],
         "each marked before it left, with how it stood"
     );
     assert_eq!(claimed(&tables, claim), [], "the ended get is retired");
     assert_eq!(
         gets_of(&tables, 8),
-        [(other, GetEnd::Standing)],
+        [(other, GetFate::Standing)],
         "CONTROL: another asker's get stands"
     );
     let mut cursor = 0;
@@ -4082,12 +4105,12 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
     );
     assert_eq!(
         gets_of(&tables, 9),
-        [(later, GetEnd::Standing)],
+        [(later, GetFate::Standing)],
         "the later get stands"
     );
     assert_eq!(
         gets_of(&tables, 8),
-        [(other, GetEnd::Standing)],
+        [(other, GetFate::Standing)],
         "CONTROL: the other get stands"
     );
 }
@@ -4235,7 +4258,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
 /// held lent whole and, for a get told by reply, its deadline's reply, each get marked once with
 /// how it stood, the first saying another follows and the last none. The CONTROL is the rows the
 /// get holds before the take. Turned red by a take that retires a get before it lent what it held
-/// (`GetEnd::hands_held` unread in `SessionTables::take_get`), one that hands a timeout to a get
+/// (`GetFate::hands_held` unread in `SessionTables::take_get`), one that hands a timeout to a get
 /// told silently, a lent row freed before it is given back, or a give back that keeps it.
 #[cfg(feature = "storage-profile")]
 #[test]
@@ -4315,7 +4338,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
         [
             (
                 replied,
-                GetEnd::TimedOut,
+                GetFate::TimedOut,
                 DeadlineTold::Reply,
                 if delivers {
                     std::vec![
@@ -4330,7 +4353,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
             ),
             (
                 silent,
-                GetEnd::TimedOut,
+                GetFate::TimedOut,
                 DeadlineTold::Silent,
                 Vec::new(),
                 None,
@@ -4341,7 +4364,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
     );
     assert_eq!(
         ender.marks,
-        [GetEnd::TimedOut, GetEnd::TimedOut],
+        [GetFate::TimedOut, GetFate::TimedOut],
         "each marked once"
     );
     assert_eq!(held(&mut tables), 0, "every row the gets held is free");
@@ -4448,7 +4471,7 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
 /// ended alone: under `deliver`, zenoh's value, it hands its reply before its timeout, and under
 /// `discard`, zenoh-pico's, none, its rows going back with its retirement; a get its Finals ended
 /// hands what it held under either value. A value the build's domain leaves out is read as the
-/// build's. Turned red by a `GetEnd::hands_held` that reads no
+/// build's. Turned red by a `GetFate::hands_held` that reads no
 /// policy, or one that holds back what an answered get held.
 #[cfg(feature = "storage-profile")]
 #[test]
@@ -4459,8 +4482,8 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         HeldRepliesAtDeadline::Deliver,
         HeldRepliesAtDeadline::Discard,
     ] {
-        assert!(GetEnd::Answered.hands_held(at_deadline), "{at_deadline:?}");
-        assert!(GetEnd::Standing.hands_held(at_deadline), "{at_deadline:?}");
+        assert!(GetFate::Answered.hands_held(at_deadline), "{at_deadline:?}");
+        assert!(GetFate::Standing.hands_held(at_deadline), "{at_deadline:?}");
     }
     // A value the build's domain leaves out is read as the build's.
     let delivers = |at_deadline| {
@@ -4471,7 +4494,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         HeldRepliesAtDeadline::Discard,
     ] {
         assert_eq!(
-            GetEnd::TimedOut.hands_held(at_deadline),
+            GetFate::TimedOut.hands_held(at_deadline),
             delivers(at_deadline),
             "{at_deadline:?}"
         );
@@ -4514,7 +4537,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
                 &mut Ender::default(),
             )
             .expect("the get ended");
-        assert_eq!((taken.handle, taken.end), (get, GetEnd::TimedOut));
+        assert_eq!((taken.handle, taken.end), (get, GetFate::TimedOut));
         assert_eq!(
             lent_keys(&taken.held).len(),
             handed,
@@ -6112,7 +6135,7 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
     );
     assert_eq!(tables.answer_leg(snapshot, face), Some(LegEnded::Over));
     let claim = tables.take_ended_gets().expect("the snapshot ended");
-    assert_eq!(claimed(&tables, claim), [(snapshot, GetEnd::Answered)]);
+    assert_eq!(claimed(&tables, claim), [(snapshot, GetFate::Answered)]);
 }
 
 /// A build that asks for no liveliness snapshot holds queries alone: a snapshot finds no row
@@ -9951,14 +9974,26 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
             express: false,
             priority: crate::qos::Priority::DEFAULT,
         };
-        tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(declared.id))));
+        tables.keep_write_filter_plain(
+            filter,
+            Some((
+                crate::publish_options::QosLevels::of_plain(&params),
+                KeyexprRef::by_id(declared.id),
+            )),
+        );
         assert_eq!(
             head(&tables),
             PutHead::new(declared.id, qos.unwrap_or(QosLevel::DEFAULT)),
             "the head of the declaration, qos {qos:?}"
         );
         assert!(head(&tables).is_some(), "a declared id has a head");
-        tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(0))));
+        tables.keep_write_filter_plain(
+            filter,
+            Some((
+                crate::publish_options::QosLevels::of_plain(&params),
+                KeyexprRef::by_id(0),
+            )),
+        );
         assert_eq!(head(&tables), None, "the whole key has none");
     }
 }
@@ -9993,7 +10028,13 @@ fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
         priority: crate::qos::Priority::DEFAULT,
     };
     for filter in [listed, other] {
-        tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(0))));
+        tables.keep_write_filter_plain(
+            filter,
+            Some((
+                crate::publish_options::QosLevels::of_plain(&params),
+                KeyexprRef::by_id(0),
+            )),
+        );
     }
     let row = |filter| tables.write_filters().get(filter).expect("declared");
     let head = |filter| row(filter).plain().expect("a way kept").head;
@@ -10042,7 +10083,10 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
         priority: crate::qos::Priority::DEFAULT,
     };
     let at = KeyexprRef::by_id(declared.id);
-    tables.keep_write_filter_plain(filter, Some((params, at)));
+    tables.keep_write_filter_plain(
+        filter,
+        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+    );
     let row = tables.write_filters().get(filter).unwrap();
     assert!(row.planned_put("demo/x").is_none(), "no plan yet");
     assert!(
@@ -10085,7 +10129,10 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
         "a forgotten plan is not taken"
     );
     assert!(row.keep_plan(named), "planned again");
-    tables.keep_write_filter_plain(filter, Some((params, at)));
+    tables.keep_write_filter_plain(
+        filter,
+        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+    );
     let row = tables.write_filters().get(filter).unwrap();
     assert!(
         row.planned_put("demo/x").is_none(),
@@ -10140,8 +10187,16 @@ fn a_key_is_named_at_its_declarations_row() {
         KeyexprRef::by_id(0),
         KeyexprRef::by_id(99),
     ] {
-        tables.keep_write_filter_plain(filter, Some((params, key)));
-        assert!(way(&tables).is_some(), "a way kept for {key:?}");
+        tables.keep_write_filter_plain(
+            filter,
+            Some((crate::publish_options::QosLevels::of_plain(&params), key)),
+        );
+        // A build with no Push codec sends no plain Put, so it keeps no way.
+        assert_eq!(
+            way(&tables).is_some(),
+            cfg!(feature = "codec-push"),
+            "a way kept for {key:?}"
+        );
     }
     tables.keep_write_filter_plain(filter, None);
     assert!(way(&tables).is_none(), "the general way");
@@ -10174,7 +10229,13 @@ fn a_key_is_named_at_its_declarations_row() {
 
     // A filter the tables no longer hold keeps nothing, and its row reads as none.
     let _ = tables.undeclare_write_filter(filter, |_, _| {});
-    tables.keep_write_filter_plain(filter, Some((params, KeyexprRef::by_id(other.id))));
+    tables.keep_write_filter_plain(
+        filter,
+        Some((
+            crate::publish_options::QosLevels::of_plain(&params),
+            KeyexprRef::by_id(other.id),
+        )),
+    );
     assert!(way(&tables).is_none());
 }
 
@@ -11806,7 +11867,7 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
 }
 
 /// The gets of `claim` as a hand-out walks them.
-fn claimed(tables: &Tables, claim: EndedGets) -> Vec<(PendingGetHandle, GetEnd)> {
+fn claimed(tables: &Tables, claim: EndedGets) -> Vec<(PendingGetHandle, GetFate)> {
     let (mut cursor, ender) = (0, Ender::default());
     core::iter::from_fn(|| tables.next_to_end(GetsPicked::Claim(claim), &mut cursor, &ender))
         .collect()
@@ -11837,29 +11898,29 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
         }
     }
     let second = tables.take_ended_gets().expect("three gets ended");
-    assert_eq!(claimed(&tables, first), [(gets[3], GetEnd::TimedOut)]);
+    assert_eq!(claimed(&tables, first), [(gets[3], GetFate::TimedOut)]);
     assert_eq!(
         claimed(&tables, second),
         [
-            (gets[0], GetEnd::Answered),
-            (gets[2], GetEnd::TimedOut),
-            (gets[4], GetEnd::Answered)
+            (gets[0], GetFate::Answered),
+            (gets[2], GetFate::TimedOut),
+            (gets[4], GetFate::Answered)
         ]
     );
     assert!(tables.cancel_get(gets[4], |_| {}).is_some());
     assert!(tables.cancel_get(gets[0], |_| {}).is_some());
     assert_eq!(
         claimed(&tables, second),
-        [(gets[2], GetEnd::TimedOut)],
+        [(gets[2], GetFate::TimedOut)],
         "the claim's first and last gone, the one between is found"
     );
-    assert_eq!(claimed(&tables, first), [(gets[3], GetEnd::TimedOut)]);
+    assert_eq!(claimed(&tables, first), [(gets[3], GetFate::TimedOut)]);
     assert!(tables.cancel_get(gets[2], |_| {}).is_some());
     assert!(tables.cancel_get(gets[3], |_| {}).is_some());
     assert_eq!(claimed(&tables, second), []);
     assert_eq!(
         gets_of(&tables, 1),
-        [(gets[1], GetEnd::Standing)],
+        [(gets[1], GetFate::Standing)],
         "CONTROL: the get that stood stands"
     );
 }
@@ -11880,16 +11941,16 @@ fn gets_left_for_another_thread_are_taken_once_and_together() {
     assert!(tables.leave_ended_gets());
     assert!(tables.time_out_get(gets[1]));
     let own = tables.take_ended_gets().expect("a get ended");
-    assert_eq!(claimed(&tables, own), [(gets[1], GetEnd::TimedOut)]);
+    assert_eq!(claimed(&tables, own), [(gets[1], GetFate::TimedOut)]);
     assert!(tables.time_out_get(gets[0]));
     assert!(tables.leave_ended_gets());
     let left = tables.take_left_gets().expect("two gets were left");
     assert_eq!(
         claimed(&tables, left),
-        [(gets[0], GetEnd::TimedOut), (gets[2], GetEnd::TimedOut)]
+        [(gets[0], GetFate::TimedOut), (gets[2], GetFate::TimedOut)]
     );
     assert_eq!(tables.take_left_gets(), None, "taken by the first alone");
-    assert_eq!(claimed(&tables, own), [(gets[1], GetEnd::TimedOut)]);
+    assert_eq!(claimed(&tables, own), [(gets[1], GetFate::TimedOut)]);
 }
 
 /// The facts of the entity a row names, read by its table: its id and the declarations it holds,
@@ -12191,13 +12252,15 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
     assert_eq!(tables.filter_of_key_loan(facts_at), None, "loan");
 }
 
-/// A write filter's row keeps its ABI's word beside the facts, zero at the put, reached from the
-/// facts' address the row answers, each row's its own.
+/// A write filter's row keeps its ABI's word and its entity's id in the facts beside the loan of
+/// its key, the word zero at the put and the id zero for a filter declared apart from an entity,
+/// both reached from the loan's address the row answers, each row's its own.
 ///
 /// # Control
 ///
-/// A word not zeroed at the put reds `zero`; a word reached from the facts' address that is not
-/// the row's reds `beside`; one row's word moved by another's store reds `apart`.
+/// A word not zeroed at the put reds `zero`; facts reached from the loan's address that are not
+/// the row's (`FilterFacts::beside_loan` off the row's words) red `beside`; an id read from
+/// another word reds `entity`; one row's word moved by another's store reds `apart`.
 #[test]
 fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
     use core::sync::atomic::Ordering;
@@ -12219,23 +12282,71 @@ fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
         (one.row.handle().unwrap(), two.row.handle().unwrap());
     let rows = tables.write_filters();
     let (one, two) = (rows.get(one).unwrap(), rows.get(two).unwrap());
-    // SAFETY: the facts' address is the rows', which stand for this test.
+    // SAFETY: the loans' addresses are the rows', which stand for this test.
     let (at_one, at_two) = unsafe {
         (
-            FilterFacts::word_beside(one.facts()),
-            FilterFacts::word_beside(two.facts()),
+            FilterFacts::beside_loan(one.key_loan()),
+            FilterFacts::beside_loan(two.key_loan()),
         )
     };
-    assert_eq!(at_one.load(Ordering::Relaxed), 0, "zero");
-    assert_eq!(at_two.load(Ordering::Relaxed), 0, "zero");
-    at_one.store(0x5150_a0a0, Ordering::Relaxed);
     assert_eq!(
-        one.facts.word().load(Ordering::Relaxed),
+        (at_one.words(), at_two.words()),
+        (one.facts(), two.facts()),
+        "beside"
+    );
+    assert_eq!((at_one.entity(), at_two.entity()), (0, 0), "entity");
+    assert_eq!(at_one.word().load(Ordering::Relaxed), 0, "zero");
+    assert_eq!(at_two.word().load(Ordering::Relaxed), 0, "zero");
+    at_one.word().store(0x5150_a0a0, Ordering::Relaxed);
+    assert_eq!(
+        one.filter_facts().word().load(Ordering::Relaxed),
         0x5150_a0a0,
         "beside"
     );
-    assert_eq!(at_two.load(Ordering::Relaxed), 0, "apart");
-    assert_eq!(two.facts.word().load(Ordering::Relaxed), 0, "apart");
+    assert_eq!(at_two.word().load(Ordering::Relaxed), 0, "apart");
+    assert_eq!(
+        two.filter_facts().word().load(Ordering::Relaxed),
+        0,
+        "apart"
+    );
+}
+
+/// A write filter's plain way is read off the levels its facts word keeps: the levels stated are
+/// kept in the word's low bits, the bits above them as the entity's ABI left them, and the facts a
+/// bare put is sent from are those the levels make; a general way keeps none. Turned red by a
+/// `SessionTables::keep_write_filter_plain` that writes the levels over the ABI's bits or keeps
+/// none, or a `WriteFilterRow::plain_params` read from anything but the word.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[test]
+fn a_write_filters_plain_way_is_read_off_the_levels_its_word_keeps() {
+    use crate::publish_options::QosLevels;
+    use core::sync::atomic::Ordering;
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/x", false)
+        .unwrap()
+        .handle;
+    let levels = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Block,
+        priority: crate::qos::Priority::from_wire(2),
+        is_express: true,
+        reliability: crate::sample::Reliability::BestEffort,
+        destination: Locality::Remote,
+    };
+    let above = 0b1_0110 << FilterFacts::KIND_AT
+        | FilterFacts::HAS_ENCODING
+        | 7 << FilterFacts::ENCODING_AT;
+    let row = tables.write_filters().get(filter).unwrap();
+    row.filter_facts().word().store(above, Ordering::Relaxed);
+    tables.keep_write_filter_plain(filter, Some((levels, KeyexprRef::by_id(0))));
+    let word = row.filter_facts().word().load(Ordering::Relaxed);
+    assert_eq!(word & !QosLevels::MASK, above, "the ABI's bits");
+    assert_eq!(row.filter_facts().levels(), levels, "levels");
+    assert_eq!(row.filter_facts().encoding(), Some(7), "encoding");
+    assert!(row.plain_params().is_some(), "CONTROL: a way kept");
+    assert_eq!(row.plain_params(), levels.plain_params(), "the way");
+    tables.keep_write_filter_plain(filter, None);
+    assert_eq!(row.plain_params(), None, "the general way");
 }
 
 /// A write filter's row keeps the bytes its entity's ABI asks for, zero at the ask, at one address
@@ -13296,8 +13407,12 @@ fn a_write_filter_addressed_to_one_node_counts_that_nodes_face_alone() {
 /// A write filter addressed to one node keeps no plain way, one kept before it was addressed and
 /// one stated after, as the plain way writes to every face; a filter addressed to none keeps it.
 /// Turned red by an address that leaves the way kept, or by a way kept once the filter is
-/// addressed.
-#[cfg(all(feature = "publish-statements", feature = "alloc"))]
+/// addressed. A build with no Push codec keeps no way to let go of.
+#[cfg(all(
+    feature = "publish-statements",
+    feature = "alloc",
+    feature = "codec-push"
+))]
 #[test]
 fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     use crate::publish_options::PlainPutParams;
@@ -13316,12 +13431,18 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     };
     let at = KeyexprRef::by_id(declared.id);
     let plain = |tables: &Tables| tables.write_filters().get(filter).unwrap().plain();
-    tables.keep_write_filter_plain(filter, Some((params, at)));
+    tables.keep_write_filter_plain(
+        filter,
+        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+    );
     assert!(plain(&tables).is_some(), "CONTROL: kept for every node");
     let node = SessionZid::new(&[0xc7]).expect("a zid");
     assert!(tables.address_write_filter(filter, node));
     assert!(plain(&tables).is_none(), "let go of by the address");
-    tables.keep_write_filter_plain(filter, Some((params, at)));
+    tables.keep_write_filter_plain(
+        filter,
+        Some((crate::publish_options::QosLevels::of_plain(&params), at)),
+    );
     assert!(plain(&tables).is_none(), "not kept once addressed");
 }
 
@@ -13524,7 +13645,7 @@ fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_on
     let claim = tables.take_ended_gets().expect("the get ended");
     assert_eq!(
         claimed(&tables, claim),
-        [(get.handle, GetEnd::Answered)],
+        [(get.handle, GetFate::Answered)],
         "ended answered, and once"
     );
 }
@@ -13564,8 +13685,8 @@ fn a_gets_legs_are_the_faces_of_its_row_and_its_last_final_ends_it() {
     );
     assert_eq!(tables.answer_leg(get.handle, 5), Some(LegEnded::Over));
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.end()),
-        Some(GetEnd::Answered)
+        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+        Some(GetFate::Answered)
     );
     assert!(
         !tables.owe_leg(get.handle, 7, LegOwes::Final),
@@ -13626,8 +13747,8 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
         "taken back once"
     );
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.end()),
-        Some(GetEnd::Standing),
+        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+        Some(GetFate::Standing),
         "a take-back ends nothing"
     );
     assert_eq!(
@@ -13676,8 +13797,8 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
         "the last leg taken back, the end read in the same write"
     );
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.end()),
-        Some(GetEnd::Answered)
+        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+        Some(GetFate::Answered)
     );
     assert_eq!(tables.settle_get_issue(get.handle, &[]), None, "read once");
     assert!(
@@ -13745,8 +13866,8 @@ fn a_counted_get_ends_at_its_last_final_whichever_face_sends_it() {
     assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed));
     assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed));
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.end()),
-        Some(GetEnd::Standing),
+        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+        Some(GetFate::Standing),
         "CONTROL: one Final is still owed"
     );
     assert_eq!(
@@ -13773,7 +13894,7 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     assert!(tables.owe_leg(two.handle, 7, LegOwes::Members(2)));
     tables.lose_face_legs(3);
     let end = |tables: &Tables, get: &GetBegun| {
-        tables.pending_get(get.request()).map(|(_, row)| row.end())
+        tables.pending_get(get.request()).map(|(_, row)| row.fate())
     };
     let legs = |tables: &Tables, get: &GetBegun| {
         tables
@@ -13782,7 +13903,7 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     };
     assert_eq!(
         end(&tables, &one),
-        Some(GetEnd::Answered),
+        Some(GetFate::Answered),
         "its one leg was that face's"
     );
     assert_eq!(legs(&tables, &two), Some(5), "the groups still owe 3 and 2");
@@ -13792,7 +13913,7 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     tables.lose_face_legs(7);
     assert_eq!(
         end(&tables, &two),
-        Some(GetEnd::Answered),
+        Some(GetFate::Answered),
         "the last group's loss ends it"
     );
     let three = begun_get(&mut tables, GetKind::Query, 3);
@@ -13825,16 +13946,16 @@ fn a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owe
     let row = |tables: &Tables, get: &GetBegun| {
         tables
             .pending_get(get.request())
-            .map(|(_, row)| (row.end(), row.owed().owes(3), row.owed().owes(5)))
+            .map(|(_, row)| (row.fate(), row.owed().owes(3), row.owed().owes(5)))
     };
     assert_eq!(
         row(&tables, &ended),
-        Some((GetEnd::TimedOut, false, false)),
+        Some((GetFate::TimedOut, false, false)),
         "the ended get's bit is taken and its end kept"
     );
     assert_eq!(
         row(&tables, &owed),
-        Some((GetEnd::Standing, false, true)),
+        Some((GetFate::Standing, false, true)),
         "the other face still owes the standing get"
     );
     assert_eq!(
@@ -15784,7 +15905,10 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let made = declare_in(
         &mut tables,
         ask("demo/p", own, KeyexprRef::default()),
-        filter("demo/p", Some(params)),
+        filter(
+            "demo/p",
+            Some(crate::publish_options::QosLevels::of_plain(&params)),
+        ),
     )
     .expect("a filter with room");
     let mine = made.own.expect("its own declaration");
@@ -15794,12 +15918,24 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
     let facts = unsafe { row.facts().as_ptr().read() };
     assert_eq!(facts, [made.id as usize], "facts");
-    let way = row.plain().expect("a way kept from the put");
-    assert_eq!(way.params, params, "params");
+    assert_eq!(
+        row.filter_facts().levels(),
+        crate::publish_options::QosLevels::of_plain(&params),
+        "levels"
+    );
+    // A build with no Push codec sends no plain Put, so its rows keep no way.
+    assert_eq!(
+        row.plain().is_some(),
+        cfg!(feature = "codec-push"),
+        "a way kept from the put"
+    );
     #[cfg(feature = "codec-push")]
     assert_eq!(
-        way.head,
-        crate::lent_push::PutHead::new(mine.id, crate::sample::QosLevel::DEFAULT),
+        row.plain().map(|way| way.head),
+        Some(crate::lent_push::PutHead::new(
+            mine.id,
+            crate::sample::QosLevel::DEFAULT
+        )),
         "head"
     );
     assert_eq!(made.entity.loan, row.key_loan(), "loan");
@@ -15821,7 +15957,10 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let made = declare_in(
         &mut tables,
         ask("demo/p", KeyStated::Given { retraction: None }, given),
-        filter("demo/p", Some(params)),
+        filter(
+            "demo/p",
+            Some(crate::publish_options::QosLevels::of_plain(&params)),
+        ),
     )
     .expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();

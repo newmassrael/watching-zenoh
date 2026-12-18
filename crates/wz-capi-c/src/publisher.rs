@@ -901,7 +901,13 @@ fn plain_way(
     if !engine.lift_write_filter(filter) {
         return None;
     }
-    engine.keep_write_filter_plain(filter, Some((*params, key)));
+    engine.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(params),
+            key,
+        )),
+    );
     Some(wz_capi_port::BareWrite::of_plain(params))
 }
 

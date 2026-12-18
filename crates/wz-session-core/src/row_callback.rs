@@ -972,7 +972,42 @@ impl<Row> RowCall<Row> {
     }
 }
 
-impl<Cb, Lt: RowLatch> RowCall<Latched<Cb, Lt>> {
+impl<Row> RowCall<Row> {
+    /// The call, begun on a row `outer` keeps as a column of its own, as a call of `outer`: a
+    /// row whose calls read more of it than its callback (a get's, [`crate::session_tables::GetRow`])
+    /// begins them on the callback's latch and names the whole row.
+    #[inline]
+    pub(crate) fn within<Outer>(self, outer: &Outer) -> RowCall<Outer> {
+        debug_assert!({
+            let start = core::ptr::from_ref(outer).cast::<u8>();
+            let at = self.0.as_ptr().cast::<u8>().cast_const();
+            start <= at && at < start.wrapping_add(core::mem::size_of::<Outer>())
+        });
+        RowCall(NonNull::from(outer))
+    }
+}
+
+/// A row whose calls are counted on one latch where it lies: a [`Latched`] callback, or a row
+/// that keeps one as a column and whose calls name the whole row. What a call begun on the row
+/// ends on ([`RowCall::end`]).
+pub trait LatchedRow {
+    /// The latch its calls are counted on.
+    type Latch: RowLatch;
+
+    /// That latch, where the row lies.
+    fn latch(&self) -> &Self::Latch;
+}
+
+impl<Cb, Lt: RowLatch> LatchedRow for Latched<Cb, Lt> {
+    type Latch = Lt;
+
+    #[inline]
+    fn latch(&self) -> &Lt {
+        &self.latch
+    }
+}
+
+impl<Row: LatchedRow> RowCall<Row> {
     /// End the call: `true` when it was the last call of a retired row no undeclaration waits
     /// for, which the caller then takes out of its table by its place and lets go of.
     ///
@@ -983,7 +1018,7 @@ impl<Cb, Lt: RowLatch> RowCall<Latched<Cb, Lt>> {
     #[inline]
     pub unsafe fn end(self) -> bool {
         // SAFETY: the caller's.
-        unsafe { self.0.as_ref() }.latch.end()
+        unsafe { self.0.as_ref() }.latch().end()
     }
 
     /// [`Self::end`], told apart ([`Finish`]): whether the call was the last of a retired row,
@@ -995,7 +1030,7 @@ impl<Cb, Lt: RowLatch> RowCall<Latched<Cb, Lt>> {
     #[inline]
     pub unsafe fn finish(self) -> Finish {
         // SAFETY: the caller's.
-        unsafe { self.0.as_ref() }.latch.finish()
+        unsafe { self.0.as_ref() }.latch().finish()
     }
 }
 

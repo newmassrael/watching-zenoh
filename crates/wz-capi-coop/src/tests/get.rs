@@ -1536,7 +1536,7 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
 /// The cancellation of one owner's gets ends each of them once, handing back its tag, and no get
 /// of another owner: two gets of one owner both end with the walk, and a third of another owner
 /// stands until its own owner's. The CONTROL is the third get, open after the first walk. Turned
-/// red by a walk that picks no row by its owner (`ReplyRow::owned_by`), which ends the other
+/// red by a walk that picks no row by its owner (`GetSink::owned_by`), which ends the other
 /// owner's get or leaves this one's open, or by an end that hands back another tag.
 #[test]
 fn cancel_gets_of_ends_that_owners_gets_and_no_other() {

@@ -130,7 +130,13 @@ fn declared_publisher(
     let params = blocking()
         .plain_put_params()
         .expect("a put with no options of its own is plain");
-    publisher.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    publisher.keep_write_filter_plain(
+        filter,
+        Some((
+            wz_session_core::publish_options::QosLevels::of_plain(&params),
+            wire.declared(),
+        )),
+    );
     peer.send(Command::DeclareSubscriber(1, "demo/**"));
     sim.steps_until(
         publisher,

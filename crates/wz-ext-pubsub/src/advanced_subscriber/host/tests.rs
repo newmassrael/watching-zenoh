@@ -547,7 +547,10 @@ impl wz_capi_port::SessionApi for Script {
     fn keep_write_filter_plain(
         &self,
         _filter: FilterId,
-        _plain: Option<(PlainPutParams, wz_session_core::session_tables::KeyexprRef)>,
+        _plain: Option<(
+            wz_session_core::publish_options::QosLevels,
+            wz_session_core::session_tables::KeyexprRef,
+        )>,
     ) {
     }
 

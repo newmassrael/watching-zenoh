@@ -61,6 +61,8 @@ use core::fmt;
 // Chosen by what the target has and not by the profile, since the module is built on every core:
 // one with no compare-and-swap (`thumbv6m`) takes `portable-atomic`'s, which the crate depends on
 // for every core with no 64-bit atomic, and so for that one.
+#[cfg(not(target_has_atomic = "32"))]
+use crate::atomic_update::TryUpdate;
 #[cfg(target_has_atomic = "32")]
 use core::sync::atomic::AtomicU32;
 #[cfg(not(target_has_atomic = "32"))]
@@ -80,6 +82,7 @@ use crate::locality::Locality;
 use crate::named_key::{NamedKey, Prefix};
 use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce, SessionPolicy};
 use crate::policy_binding::{Bound, PolicyValue};
+use crate::publish_options::QosLevels;
 use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_planned, past_matcher_depth, row_hears, Admission,
     HeardFrom, RowRef, SubscriberRows, SubscriberRowsView,
@@ -1699,10 +1702,14 @@ pub const FILTER_FACTS_WORDS: usize = 1;
 /// words, read where they lie while the row stands, so the ABI keeps no record of the entity of
 /// its own: the entity's id, written as the row is put by the entity's one declaration
 /// ([`SessionTables::declare`]), zero for a filter declared apart from an entity; and beside them
-/// the ABI's one word of what every write of the entity is sent with ([`Self::word`]). The core
-/// never reads them; they hold nothing to let go of.
-// `C`, the words first: the address of the words is the address of the facts, so a holder of
-// the words reaches the word beside them ([`Self::word_beside`]).
+/// the one word of what every write of the entity is sent with ([`Self::word`]). They hold nothing
+/// to let go of.
+///
+/// The word's layout is the core's below bit [`Self::KIND_AT`]: the entity's QoS and destination
+/// ([`QosLevels`], which the row reads its plain way off), whether it was declared with an
+/// encoding ([`Self::HAS_ENCODING`]) and that encoding's packed id. The bits from
+/// [`Self::KIND_AT`] up are the declaring ABI's, of its entity's kind.
+// `C`, the words first: the address of the words is the address of the facts.
 #[repr(C)]
 pub struct FilterFacts {
     words: core::cell::UnsafeCell<[usize; FILTER_FACTS_WORDS]>,
@@ -1712,17 +1719,54 @@ pub struct FilterFacts {
 }
 
 impl FilterFacts {
+    /// The word's bit that says the entity was declared with an encoding, whose packed id lies at
+    /// [`Self::ENCODING_AT`].
+    pub const HAS_ENCODING: u32 = 1 << QosLevels::BITS;
+
+    /// Where the word keeps the packed id of the encoding the entity was declared with.
+    pub const ENCODING_AT: u32 = QosLevels::BITS + 1;
+
+    /// How many bits the packed id takes: an encoding's id of 16 bits and its schema's mark.
+    pub const ENCODING_BITS: u32 = 17;
+
+    /// The first of the word's bits the declaring ABI keeps of its entity's kind.
+    pub const KIND_AT: u32 = Self::ENCODING_AT + Self::ENCODING_BITS;
+
     /// No fact written yet: every word zero.
     pub const fn zero() -> Self {
-        Self::of(0)
+        Self::of(0, 0)
     }
 
-    /// The facts of the entity numbered `entity`.
-    const fn of(entity: EntityId) -> Self {
+    /// The facts of the entity numbered `entity`, its word `word`.
+    const fn of(entity: EntityId, word: u32) -> Self {
         Self {
             words: core::cell::UnsafeCell::new([entity as usize]),
-            word: AtomicU32::new(0),
+            word: AtomicU32::new(word),
         }
+    }
+
+    /// The QoS and the destination every write of the entity is sent with, as its word keeps them.
+    pub fn levels(&self) -> QosLevels {
+        QosLevels::of_bits(self.word.load(core::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The packed id of the encoding the entity was declared with, as its word keeps it; `None`
+    /// for none.
+    pub fn encoding(&self) -> Option<u32> {
+        let word = self.word.load(core::sync::atomic::Ordering::Relaxed);
+        (word & Self::HAS_ENCODING != 0)
+            .then_some(word >> Self::ENCODING_AT & ((1 << Self::ENCODING_BITS) - 1))
+    }
+
+    /// Keep `levels` in the word, its other bits as they are.
+    fn keep_levels(&self, levels: QosLevels) {
+        let bits = levels.to_bits();
+        // The closure always answers a word, so the update cannot fail.
+        let _ = self.word.try_update(
+            core::sync::atomic::Ordering::Relaxed,
+            core::sync::atomic::Ordering::Relaxed,
+            |word| Some(word & !QosLevels::MASK | bits),
+        );
     }
 
     /// The words, where they lie.
@@ -1737,17 +1781,39 @@ impl FilterFacts {
         &self.word
     }
 
-    /// The word ([`Self::word`]) of the facts whose words lie at `words`.
+    /// The id of the entity the facts are of, written as the entity is declared and never after;
+    /// zero for a filter declared apart from an entity.
+    pub fn entity(&self) -> EntityId {
+        // SAFETY: the id word is written only as the entity is declared, before any handle to it
+        // is answered, and read whole here.
+        let [entity] = unsafe { self.words.get().read() };
+        // Written from an `EntityId`: the cast gives it back whole.
+        entity as EntityId
+    }
+
+    /// The facts of the write filter's row whose loan ([`KeyLoan`]) lies at `loan`, which lie
+    /// beside it in the row's words: what the ABI that holds the loan of a publisher's or a
+    /// querier's key reads the entity's facts by, with no lookup of the row.
     ///
     /// # Safety
-    /// `words` is the address [`Self::words`] answered of facts that stand for `'a`: the
-    /// row's, while the row does.
-    pub unsafe fn word_beside<'a>(
-        words: core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]>,
-    ) -> &'a AtomicU32 {
-        // SAFETY: the caller's: the words are the first field of standing facts, laid out as `C`.
-        unsafe { &(*words.cast::<Self>().as_ptr()).word }
+    /// `loan` is the address [`WriteFilterRow::key_loan`] answered of a row that stands for
+    /// `'a`.
+    pub unsafe fn beside_loan<'a>(loan: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>) -> &'a Self {
+        // SAFETY: the caller's: the loan is the first field of a standing row's `FilterWords`,
+        // laid out as `C`.
+        unsafe { &(*loan.cast::<FilterWords>().as_ptr()).facts }
     }
+}
+
+/// The words a write filter's row keeps for the ABI that declared its entity, the loan of the
+/// entity's key first and its facts beside it: the address the ABI keeps of the loan reaches the
+/// facts ([`FilterFacts::beside_loan`]), so the ABI keeps one address of the row and no copy of
+/// what the row holds.
+#[repr(C)]
+#[derive(Debug)]
+struct FilterWords {
+    loan: KeyLoan,
+    facts: FilterFacts,
 }
 
 impl core::fmt::Debug for FilterFacts {
@@ -2175,11 +2241,10 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     owner: FilterOwner,
     /// How many matching listeners are declared on it: its status is read for them alone.
     listeners: u16,
-    /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]): zero until
-    /// that ABI writes them, and at one address while the row stands.
-    loan: KeyLoan,
-    /// The facts its entity's ABI keeps of the entity ([`FilterFacts`]).
-    facts: FilterFacts,
+    /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]), zero until
+    /// that ABI writes them, and the facts it keeps of the entity ([`FilterFacts`]) beside them:
+    /// at one address while the row stands.
+    words: FilterWords,
     /// The schema of the encoding its entity was declared with, kept as given where the session
     /// keeps its keys, with the row and let go of with it: bytes no one reads as text. `None`
     /// for an entity declared with none; an empty schema is kept as no bytes.
@@ -2296,14 +2361,13 @@ enum FilterNumber<'a> {
 }
 
 /// How a write of a write filter's entity that brings nothing of its own is sent the plain way:
-/// the facts it is sent from and the head they write. The declaration that names the entity's key
-/// is not kept here: the entity names it on every write (its wire key), and the row holds it
-/// (`WriteFilterRow::own`).
+/// the head the facts it is sent from write. The facts are not kept here: the row's facts word
+/// keeps the levels they are read off ([`WriteFilterRow::plain_params`]). Nor is the declaration
+/// that names the entity's key: the entity names it on every write (its wire key), and the row
+/// holds it (`WriteFilterRow::own`).
 #[cfg(feature = "alloc")]
 #[derive(Clone, Copy, Debug)]
 pub struct PlainWay {
-    /// The facts the Put is sent from.
-    pub params: crate::publish_options::PlainPutParams,
     /// The Put's bytes up to its payload's length, written once here for the declaration that
     /// names the entity's key and the QoS: `None` for a key no declaration names by an id.
     #[cfg(feature = "codec-push")]
@@ -2312,13 +2376,15 @@ pub struct PlainWay {
 
 #[cfg(feature = "alloc")]
 impl PlainWay {
-    /// The way a write of an entity on `key` is sent the plain way from `params`, named by the
+    /// The way a write of an entity on `key` is sent the plain way with `levels`, named by the
     /// declaration `named`: the one making of a way, whether the entity's declaration keeps it as
     /// its row is put ([`SessionTables::declare`]) or its entity states it again
-    /// ([`SessionTables::keep_write_filter_plain`]). Out of line: the declaration's one body
-    /// would otherwise make the way inline, beside every other kind it declares.
+    /// ([`SessionTables::keep_write_filter_plain`]). `None` in a build that sends no plain Put
+    /// ([`QosLevels::plain_params`]). Out of line: the declaration's one body would otherwise make
+    /// the way inline, beside every other kind it declares.
     #[inline(never)]
-    fn of(params: crate::publish_options::PlainPutParams, named: KeyexprRef, key: &str) -> Self {
+    fn of(levels: QosLevels, named: KeyexprRef, key: &str) -> Option<Self> {
+        let params = levels.plain_params()?;
         // A key named by no declaration is named by its id in the build's key table on a link
         // whose peer holds the same table (`SessionLinkActions::named_by_key_table`): the head is
         // written for that id here, once, so a put planned for links that all name it so reads the
@@ -2333,15 +2399,14 @@ impl PlainWay {
         let _ = key;
         // A build with no Push codec writes no head, and reads nothing of the declaration.
         #[cfg(not(feature = "codec-push"))]
-        let _ = named;
-        Self {
-            params,
+        let _ = (named, params);
+        Some(Self {
             #[cfg(feature = "codec-push")]
             head: crate::lent_push::PutHead::new(
                 named.id,
                 params.qos.unwrap_or(crate::sample::QosLevel::DEFAULT),
             ),
-        }
+        })
     }
 }
 
@@ -2480,12 +2545,17 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// The words its entity's ABI keeps the loan of the entity's key in ([`KeyLoan`]), where
     /// they lie: zero until that ABI writes them, and at this address while the row stands.
     pub fn key_loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
-        self.loan.words()
+        self.words.loan.words()
     }
 
     /// The words its entity's ABI keeps the entity's facts in ([`FilterFacts`]), where they lie.
     pub fn facts(&self) -> core::ptr::NonNull<[usize; FILTER_FACTS_WORDS]> {
-        self.facts.words()
+        self.words.facts.words()
+    }
+
+    /// The facts its entity's ABI keeps of the entity ([`FilterFacts`]).
+    pub fn filter_facts(&self) -> &FilterFacts {
+        &self.words.facts
     }
 
     /// The schema of the encoding its entity was declared with, its bytes as given; `None` for
@@ -2558,6 +2628,14 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.plain.get()
     }
 
+    /// The facts a write that brings nothing of its own is sent the plain way from, when its
+    /// entity said: read off the levels the row's facts word keeps ([`FilterFacts::levels`]).
+    #[cfg(feature = "alloc")]
+    pub fn plain_params(&self) -> Option<crate::publish_options::PlainPutParams> {
+        self.plain.get()?;
+        self.words.facts.levels().plain_params()
+    }
+
     /// Whether the session's own entities count.
     pub fn count_local(&self) -> bool {
         self.count_local.get().get()
@@ -2604,12 +2682,11 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         if !same {
             return None;
         }
-        let way = self.plain.get()?;
-        let head = way.head?;
+        let head = self.plain.get()?.head?;
         Some(PlannedPut {
             key: crate::named_key::NamedKey::by_head(key, &head)?,
             head,
-            params: way.params,
+            params: self.words.facts.levels().plain_params()?,
         })
     }
 
@@ -2715,57 +2792,6 @@ impl<Cb: RowCallback> RowCallback for MatchingRow<Cb> {
     }
 }
 
-/// A get the session waits on: the key its replies must intersect, how they are consolidated
-/// over every leg, which faces still owe their Final, when it ends unanswered, and whether it
-/// ended. The request id its legs carry is its handle's ([`request_of`]), so the row keeps none.
-#[derive(Debug)]
-pub struct PendingGetRow<Key, Cb, L> {
-    /// `None` for a get that takes a reply on any key (pico's `_anyke`).
-    gate: Option<Key>,
-    /// One mode for the get, whatever leg a reply comes by, as zenoh keeps the reception mode in
-    /// the query's state.
-    mode: crate::query_mode::ConsolidationMode,
-    /// The faces whose legs owe it a Final, a group's by the count of its members: what the get
-    /// waits on, the last Final of it ending the get answered.
-    owed: L,
-    /// While the get stands, its deadline, `u64::MAX` for a get that waits with none. Once it ended,
-    /// when no deadline is read of it, whose its end is to hand out: the number of the claim it
-    /// ended under ([`EndedGets`]), or left to whoever takes it ([`ENDED_LEFT`]).
-    until: u64,
-    end: GetEnd,
-    /// How the get's caller is told that its deadline ended it: a byte of the room the deadline's
-    /// alignment leaves beside the row's other small columns.
-    told: crate::reply_sink::DeadlineTold,
-    /// The Interest id a liveliness snapshot is asked under, which every answer of a peer names: an
-    /// id of the session's one count of entities, which its other Interests take theirs from, so no
-    /// Interest of the session standing on a link carries it; 0 for a query, which none carries. So
-    /// it also says which kind the get is, and which bound it counts against.
-    #[cfg(feature = "liveliness-get")]
-    interest: crate::wire_id::InterestId,
-    /// The replies it holds back, a chain of the rows of the tables' hold: a column of the gets'
-    /// table, so a get let go of names the rows it hands back.
-    #[cfg(feature = "storage-profile")]
-    held: crate::reply_hold::HeldChain,
-    /// The one node whose replies and Final the get takes, by the member of a group each came
-    /// from; `None` for a get that takes them from every face it owes a leg.
-    #[cfg(feature = "addressed-gets")]
-    answerer: Option<SessionZid>,
-    callback: Cb,
-}
-
-/// Whether a pending get still takes replies. An ended get takes none, and its row stays until
-/// the caller has handed out what it held and its end, and retires it
-/// ([`SessionTables::cancel_get`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GetEnd {
-    /// Its legs still owe Finals, and its deadline has not passed.
-    Standing,
-    /// Every leg's Final came, or no leg is left to send one.
-    Answered,
-    /// Its deadline passed first: its callback is owed a timeout after what it held.
-    TimedOut,
-}
-
 /// An ended get's `until` once its end was left for another thread to take
 /// ([`SessionTables::leave_ended_gets`]): past every claim's number ([`EndedGets::number`]).
 const ENDED_LEFT: u64 = 1 << 32;
@@ -2791,107 +2817,6 @@ impl EndedGets {
     /// The claim `word` is with one get more.
     const fn with_one(word: u32) -> u32 {
         word | ((word & 1) << 1) | 1
-    }
-}
-
-impl GetEnd {
-    /// Whether a get ended so hands what it held before its end, by `at_deadline`, the session's
-    /// `held-replies-at-deadline` policy: a get its deadline ended under `discard` hands none, and
-    /// its rows go back with its retirement ([`SessionTables::cancel_get`]).
-    pub const fn hands_held(self, at_deadline: crate::policy::HeldRepliesAtDeadline) -> bool {
-        !matches!(
-            (self, crate::policy_binding::in_build(at_deadline)),
-            (
-                GetEnd::TimedOut,
-                crate::policy::HeldRepliesAtDeadline::Discard
-            )
-        )
-    }
-}
-
-impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, L> {
-    /// Whether a reply or a Final that came from `member`, the member of a group that sent it, is
-    /// one the get takes: any where the get names no node to take them of
-    /// (`SessionTables::admit_answers_only_of`), and in a build that names none; where it names
-    /// one, only that node's, and none that came from no member named.
-    fn answered_by(&self, member: Option<&[u8]>) -> bool {
-        #[cfg(feature = "addressed-gets")]
-        {
-            self.answerer.is_none_or(|node| {
-                member.is_some_and(|member| crate::peer_target::names_node(node.as_slice(), member))
-            })
-        }
-        #[cfg(not(feature = "addressed-gets"))]
-        {
-            let _ = (self, member);
-            true
-        }
-    }
-
-    /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
-    /// tokens.
-    pub fn is_query(&self) -> bool {
-        self.is_of(GetKind::Query)
-    }
-
-    /// Whether it is a get of `kind`: a Response answers a query's row, an alive token a
-    /// snapshot's. A build with no liveliness get begins queries alone.
-    pub fn is_of(&self, kind: GetKind) -> bool {
-        // No entity id is 0, so a snapshot's row holds a nonzero id.
-        #[cfg(feature = "liveliness-get")]
-        {
-            (self.interest != 0) == (kind == GetKind::Snapshot)
-        }
-        #[cfg(not(feature = "liveliness-get"))]
-        {
-            kind == GetKind::Query
-        }
-    }
-
-    /// The key a reply must intersect, `None` when any key is taken.
-    pub fn gate(&self) -> Option<&str> {
-        self.gate.as_ref().map(KeyBacking::as_str)
-    }
-
-    /// Whether `reply` is one of this get's to hand its callback: an Err always, a Put or a Del
-    /// on a key the gate intersects.
-    pub fn admits(&self, reply: &crate::reply_sink::ReplyRef<'_>) -> bool {
-        crate::reply_acceptance::admits_reply(self.gate(), reply)
-    }
-
-    /// How its replies are consolidated.
-    pub fn mode(&self) -> crate::query_mode::ConsolidationMode {
-        self.mode
-    }
-
-    /// The faces its legs are owed a Final by.
-    pub fn owed(&self) -> &L {
-        &self.owed
-    }
-
-    /// When a standing get ends unanswered, in the driver's clock; `u64::MAX` for never.
-    pub fn deadline(&self) -> u64 {
-        self.until
-    }
-
-    /// Whether it still takes replies, or how it ended.
-    pub fn end(&self) -> GetEnd {
-        self.end
-    }
-
-    /// How its caller is told that its deadline ended it.
-    pub fn deadline_told(&self) -> crate::reply_sink::DeadlineTold {
-        self.told
-    }
-
-    /// Its callback.
-    pub fn callback(&self) -> &Cb {
-        &self.callback
-    }
-
-    /// Its callback, the row let go of.
-    pub fn into_callback(self) -> Cb {
-        self.callback
     }
 }
 
@@ -3137,7 +3062,7 @@ pub type WriteFilters<P> =
 pub type Matching<F> = MatchingRow<<F as RowCallbacks>::Matching>;
 /// A pending get's row of a build's tables.
 pub type PendingGet<F, P> =
-    PendingGetRow<<P as Storage>::Key, ReplyCallback<F>, <F as RowCallbacks>::GetLegs>;
+    GetRow<<P as Storage>::Key, ReplyCallback<F>, <F as RowCallbacks>::GetLegs>;
 /// What a pending get's row of a build's tables keeps of its callback: the callback and the latch
 /// its calls are counted on.
 pub type ReplyCallback<F> = Latched<<F as RowCallbacks>::Reply, <F as RowCallbacks>::Latch>;
@@ -4227,7 +4152,7 @@ pub enum LegSettle<'m> {
 pub enum LegEnded {
     /// Other legs still owe their Final.
     Owed,
-    /// That was the last leg: the get ended answered ([`GetEnd::Answered`]).
+    /// That was the last leg: the get ended answered ([`GetFate::Answered`]).
     Over,
 }
 
@@ -4305,6 +4230,8 @@ pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     told: crate::reply_sink::DeadlineTold,
     #[cfg(feature = "liveliness-get")]
     interest: crate::wire_id::InterestId,
+    #[cfg(feature = "pubsub-ts-stack")]
+    arrival: Option<crate::reply_sink::ReplyArrival>,
 }
 
 impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
@@ -4313,22 +4240,32 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
         self.begun
     }
 
-    /// The get begun, `callback` written into its row where the row stays, and the gets' due time
-    /// lowered to its deadline: what was begun, and the row as it lies.
-    pub fn fill(self, callback: F::Reply) -> (GetBegun, &'a PendingGet<F, P>) {
-        let (_, row) = self.vacant.insert(PendingGetRow {
+    /// The get to be filled, its replies' stacks completed by `arrival` as each is admitted.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub fn arriving(self, arrival: Option<crate::reply_sink::ReplyArrival>) -> Self {
+        Self { arrival, ..self }
+    }
+
+    /// The get begun, `callback` written into its row where the row stays, its replies handed with
+    /// their timestamps when `expose`, and the gets' due time lowered to its deadline: what was
+    /// begun, and the row as it lies.
+    pub fn fill(self, callback: F::Reply, expose: bool) -> (GetBegun, &'a PendingGet<F, P>) {
+        let (_, row) = self.vacant.insert(GetRow {
             gate: self.gate,
             mode: self.mode,
             owed: Default::default(),
             until: self.until,
-            end: GetEnd::Standing,
+            fate: get_row::FateCell::standing(),
             told: self.told,
+            expose,
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldChain::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            arrival: self.arrival,
             callback: Latched::new(callback),
         });
         lower_due(self.get_due, self.until);
@@ -4494,7 +4431,7 @@ struct FilterAsk<'a> {
     schema: Option<&'a [u8]>,
     entity: EntityId,
     #[cfg(feature = "alloc")]
-    plain: Option<(crate::publish_options::PlainPutParams, KeyexprRef)>,
+    plain: Option<(QosLevels, KeyexprRef)>,
 }
 
 /// The gets' due time `get_due` lowered to `deadline`, if earlier: written where a get's row is
@@ -4544,7 +4481,7 @@ impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
     }
 
     fn loan(&self) -> &KeyLoan {
-        &self.loan
+        &self.words.loan
     }
 }
 
@@ -6683,7 +6620,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let filters = self.kept_write_filters()?;
         let handle = filters.handle_over(words.as_ptr().cast_const().cast())?;
         let found = filters.get(handle)?;
-        (found.loan.words() == words).then_some((handle, found))
+        (found.key_loan() == words).then_some((handle, found))
     }
 
     /// The write filter whose row's own words ([`KeyLoan`]) lie at `words`, read back from their
@@ -7628,14 +7565,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Keep how a write of write filter `filter`'s entity that brings nothing of its own is sent
-    /// the plain way, `None` for the general way: the facts it is sent from, and the head they
-    /// write for the declaration naming its key, which only its id is read of. A filter the tables
-    /// do not hold keeps nothing.
+    /// the plain way, `None` for the general way: the levels it is sent with, kept in the row's
+    /// facts word, and the head they write for the declaration naming its key, which only its id
+    /// is read of. A filter the tables do not hold keeps nothing.
     #[cfg(feature = "alloc")]
     pub fn keep_write_filter_plain(
         &self,
         filter: WriteFilterHandle,
-        plain: Option<(crate::publish_options::PlainPutParams, KeyexprRef)>,
+        plain: Option<(QosLevels, KeyexprRef)>,
     ) {
         let Some(row) = self
             .kept_write_filters()
@@ -7648,8 +7585,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.planned.set(false);
         // A write addressed to one node is never sent the plain way, which writes to every face.
         let plain = plain.filter(|_| row.node().is_none());
+        if let Some((levels, _)) = plain {
+            row.words.facts.keep_levels(levels);
+        }
         row.plain
-            .set(plain.map(|(params, named)| PlainWay::of(params, named, row.key.as_str())));
+            .set(plain.and_then(|(levels, named)| PlainWay::of(levels, named, row.key.as_str())));
     }
 
     /// The next write filter at or after `cursor` that has a listener and whose status changed,
@@ -7732,7 +7672,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         callback: F::Reply,
     ) -> Result<GetBegun, Refused<F::Reply>> {
         match self.reserve_get(ask) {
-            Ok(slot) => Ok(slot.fill(callback).0),
+            // The tables' own get hands nothing itself, so no timestamp is shown to it.
+            Ok(slot) => Ok(slot.fill(callback, false).0),
             Err(why) => Err(Refused::new(why, callback)),
         }
     }
@@ -7792,6 +7733,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told,
             #[cfg(feature = "liveliness-get")]
             interest,
+            #[cfg(feature = "pubsub-ts-stack")]
+            arrival: None,
         })
     }
 
@@ -7820,7 +7763,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn awaits_answer(&self, request: RequestId, at: usize) -> bool {
         use crate::get_legs::LegColumn;
         self.pending_get(request).is_some_and(|(_, row)| {
-            row.is_query() && row.end == GetEnd::Standing && row.owed.owes(at)
+            row.is_query() && row.fate() == GetFate::Standing && row.owed.owes(at)
         })
     }
 
@@ -7850,7 +7793,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         answers: Answering<'_>,
         at: usize,
         reply: &crate::reply_sink::ReplyRef<'_>,
-    ) -> ReplyAdmitted<RowCall<ReplyCallback<F>>> {
+    ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
         self.admit_reply_of(handle, answers, at, None, reply)
     }
 
@@ -7866,7 +7809,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         member: Option<&[u8]>,
         reply: &crate::reply_sink::ReplyRef<'_>,
-    ) -> ReplyAdmitted<RowCall<ReplyCallback<F>>> {
+    ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
         self.admit_reply_of(handle, answers, at, member, reply)
     }
 
@@ -7878,7 +7821,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         member: Option<&[u8]>,
         reply: &crate::reply_sink::ReplyRef<'_>,
-    ) -> ReplyAdmitted<RowCall<ReplyCallback<F>>> {
+    ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
         use crate::get_legs::LegColumn;
         let answers = match answers {
             Answering::Reply(keys) => {
@@ -7900,7 +7843,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return ReplyAdmitted::Dropped;
         };
         if !row.is_of(answers)
-            || row.end != GetEnd::Standing
+            || row.fate() != GetFate::Standing
             || !row.owed.owes(at)
             || !row.admits(reply)
             || !row.answered_by(member)
@@ -7915,9 +7858,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         );
         match consolidated {
             crate::reply_hold::Consolidated::Forwarded
-            | crate::reply_hold::Consolidated::Refused(_) => {
-                ReplyAdmitted::Passed(row.callback.begin())
-            }
+            | crate::reply_hold::Consolidated::Refused(_) => ReplyAdmitted::Passed(row.begin()),
             crate::reply_hold::Consolidated::Held => ReplyAdmitted::Held,
             crate::reply_hold::Consolidated::Stale => ReplyAdmitted::Dropped,
         }
@@ -7927,16 +7868,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// what the call is made with once they are let go, `None` when no live row is named. What an
     /// ended get held and its timeout are handed to its callback by such calls before it is
     /// retired. See [`Self::begin_entity`].
-    pub fn begin_reply(&self, handle: PendingGetHandle) -> Option<RowCall<ReplyCallback<F>>> {
+    pub fn begin_reply(&self, handle: PendingGetHandle) -> Option<RowCall<PendingGet<F, P>>> {
         Self::begin_on(self.kept_pending_get(handle)?)
     }
 
     /// [`Self::begin_reply`] on the get's row `row`, found already.
-    fn begin_on(row: &PendingGet<F, P>) -> Option<RowCall<ReplyCallback<F>>> {
+    fn begin_on(row: &PendingGet<F, P>) -> Option<RowCall<PendingGet<F, P>>> {
         const {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        row.callback.begin()
+        row.begin()
     }
 
     /// Let go of the get `handle` named, retired while a call of it ran, once that call ended
@@ -8029,7 +7970,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         use crate::get_legs::LegColumn;
         let ending = self.ending;
         let row = self.kept_pending_get_mut(handle)?;
-        let stands = row.end == GetEnd::Standing;
+        let stands = row.fate() == GetFate::Standing;
         let reads_end = match settle {
             // A loss takes the face's bit whatever the get's end, so the face that takes the place
             // next is owed nothing of it.
@@ -8059,7 +8000,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !row.owed.is_empty() {
             return Some(LegEnded::Owed);
         }
-        row.end = GetEnd::Answered;
+        row.give_fate(GetFate::Answered);
         row.until = EndedGets::number(ending);
         self.ending = EndedGets::with_one(ending);
         Some(LegEnded::Over)
@@ -8130,7 +8071,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "addressed-gets")]
     pub fn admit_answers_only_of(&mut self, handle: PendingGetHandle, node: SessionZid) -> bool {
         match self.kept_pending_get_mut(handle) {
-            Some(row) if row.end == GetEnd::Standing => {
+            Some(row) if row.fate() == GetFate::Standing => {
                 row.answerer = Some(node);
                 true
             }
@@ -8215,10 +8156,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let Some(row) = self.kept_pending_get_mut(handle) else {
             return false;
         };
-        if row.end != GetEnd::Standing {
+        if row.fate() != GetFate::Standing {
             return false;
         }
-        row.end = GetEnd::TimedOut;
+        row.give_fate(GetFate::TimedOut);
         row.until = EndedGets::number(ending);
         self.ending = EndedGets::with_one(ending);
         true
@@ -8275,7 +8216,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut any = false;
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
-            if row.end == GetEnd::Standing || row.until != from {
+            if row.fate() == GetFate::Standing || row.until != from {
                 continue;
             }
             if let Some(row) = self.kept_pending_get_mut(handle) {
@@ -8311,7 +8252,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.get_due = 0;
         let mut cursor = 0;
         while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
-            if row.end != GetEnd::Standing {
+            if row.fate() != GetFate::Standing {
                 continue;
             }
             let deadline = row.until;
@@ -10403,11 +10344,13 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
 #[cfg(feature = "entity-change")]
 pub mod change;
 mod get_end;
+mod get_row;
 pub mod own_key;
 mod plans;
 mod row_fact;
 
 pub use get_end::{EndsGets, GetsPicked, TakenGet};
+pub use get_row::{GetFate, GetRow};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

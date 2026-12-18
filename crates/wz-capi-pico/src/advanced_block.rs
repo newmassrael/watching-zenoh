@@ -44,7 +44,7 @@ use crate::advanced::AdvPubState;
 use crate::history_storage::HistoryStorage;
 use crate::last_timestamp::SessionTime;
 use crate::pubsub::{
-    z_publisher_options_default, z_publisher_options_t, PlainPublisher, PublisherQos,
+    z_publisher_options_default, z_publisher_options_t, PicoLevels, PlainPublisher, QosLevels,
 };
 use crate::query::PlainQueryable;
 #[cfg(feature = "advanced-lent-storage")]
@@ -330,7 +330,7 @@ fn pico_publish(options: &mut PublishOptions<'_>) {
 /// options, and a sporadic one blocking (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
 /// `heatbeat_opts.congestion_control = Z_CONGESTION_CONTROL_BLOCK;`): a sporadic beacon is sent
 /// only when the counter moved, so a dropped one is not sent again, where a periodic one is.
-fn beacon_qos(sporadic: bool) -> PublisherQos {
+fn beacon_qos(sporadic: bool) -> QosLevels {
     let mut options = core::mem::MaybeUninit::<z_publisher_options_t>::uninit();
     // SAFETY: the default writes every field of the options.
     let mut options = unsafe {
@@ -341,7 +341,7 @@ fn beacon_qos(sporadic: bool) -> PublisherQos {
         options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
     }
     // SAFETY: the options were written above and hold no moved encoding.
-    unsafe { PublisherQos::declared_by(&options) }
+    unsafe { QosLevels::declared_by(&options) }.0
 }
 
 /// When a numbered sample takes its number: before its time in the zenoh-pico preset, as
@@ -712,7 +712,7 @@ impl Block {
     pub(crate) unsafe fn begin(
         session: PicoSession<'_>,
         keyexpr: &str,
-        declared: &PublisherQos,
+        declared: (QosLevels, Option<&crate::encoding::OwnedEncoding>),
         options: &BlockOptions<'_>,
         cache: &mut PendingCache,
         adv_keyexpr: &mut AdvKey,
@@ -873,7 +873,7 @@ impl Block {
             session,
             adv_keyexpr,
             None,
-            &beacon_qos(sporadic),
+            (beacon_qos(sporadic), None),
             options.links,
             None,
             None,
@@ -1408,7 +1408,7 @@ mod tests {
                     slot,
                     handle,
                     "demo/beat/refused",
-                    PublisherQos::pico_default(),
+                    (QosLevels::pico_default(), None),
                     &options,
                     #[cfg(feature = "advanced-lent-storage")]
                     None,
@@ -1457,7 +1457,7 @@ mod tests {
                 pico,
                 "demo/beacon/@adv/pub/1/2/_",
                 None,
-                &beacon_qos(sporadic),
+                (beacon_qos(sporadic), None),
                 EntityLinks::ANY,
                 None,
                 None,
@@ -1486,14 +1486,17 @@ mod tests {
     #[test]
     fn a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping() {
         use wz_session_core::qos::CongestionControl;
-        let defaults = PublisherQos::pico_default().levels();
-        let periodic = beacon_qos(false).levels();
+        let defaults = QosLevels::pico_default();
+        let periodic = beacon_qos(false);
         assert_eq!(periodic, defaults);
-        assert_eq!(periodic.congestion_control(), CongestionControl::Drop);
-        let sporadic = beacon_qos(true).levels();
-        assert_eq!(sporadic.congestion_control(), CongestionControl::Block);
+        assert_eq!(periodic.congestion_control, CongestionControl::Drop);
+        let sporadic = beacon_qos(true);
+        assert_eq!(sporadic.congestion_control, CongestionControl::Block);
         assert_eq!(
-            sporadic.with_congestion_control(CongestionControl::Drop),
+            QosLevels {
+                congestion_control: CongestionControl::Drop,
+                ..sporadic
+            },
             defaults,
             "only the congestion control differs"
         );

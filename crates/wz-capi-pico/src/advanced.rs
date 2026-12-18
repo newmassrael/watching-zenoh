@@ -540,7 +540,10 @@ pub(crate) unsafe fn declare_advanced_in(
     slot: crate::object_slot::Slot<AdvPubPlace>,
     handle: &PicoSessionHandle,
     keyexpr: &str,
-    declared: crate::pubsub::PublisherQos,
+    declared: (
+        crate::pubsub::QosLevels,
+        Option<crate::encoding::OwnedEncoding>,
+    ),
     options: &BlockOptions<'_>,
     #[cfg(feature = "advanced-lent-storage")] storage: Option<
         crate::history_storage::HistoryStorage,
@@ -563,7 +566,7 @@ pub(crate) unsafe fn declare_advanced_in(
             let begun = Block::begin(
                 session,
                 keyexpr,
-                &declared,
+                (declared.0, declared.1.as_ref()),
                 options,
                 &mut cache,
                 &mut adv_keyexpr,
@@ -691,11 +694,13 @@ pub(crate) unsafe fn declare_advanced_publisher(
             // options, read by the one function that reads them for a plain
             // publisher, and consumed at the point pico's `z_declare_publisher`
             // consumes them.
-            let declared = crate::pubsub::PublisherQos::declared_by(if options.is_null() {
-                core::ptr::null()
-            } else {
-                &(*options).publisher_options
-            });
+            let declared = <crate::pubsub::QosLevels as crate::pubsub::PicoLevels>::declared_by(
+                if options.is_null() {
+                    core::ptr::null()
+                } else {
+                    &(*options).publisher_options
+                },
+            );
             // The publisher's own and, where it keeps one, its cache's.
             #[cfg(feature = "congestion-control-check")]
             if !options.is_null() {

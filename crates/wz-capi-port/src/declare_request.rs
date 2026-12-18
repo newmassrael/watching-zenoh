@@ -23,7 +23,7 @@ use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::row_callback::{EntityCallback, ListenerKind};
 
-use wz_session_core::publish_options::PlainPutParams;
+use wz_session_core::publish_options::QosLevels;
 use wz_session_core::session_tables::{KeyexprRef, ListenerAsk, KEY_LOAN_WORDS};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
@@ -390,11 +390,11 @@ pub struct FilteredRequest<'a> {
     /// which the door admitted by the session's policy and the filter's record keeps
     /// ([`crate::SessionApi::address_write_filter`]): `None` for every node.
     pub node: Option<SessionZid>,
-    /// How a write of the entity that brings nothing of its own is sent the plain way, which the
-    /// filter's row keeps where a declaration names the whole key
+    /// The levels a write of the entity that brings nothing of its own is sent the plain way with,
+    /// which the filter's row keeps where a declaration names the whole key
     /// ([`crate::SessionApi::keep_write_filter_plain`]): `None` for the general way, which an
     /// entity addressed to one node takes.
-    pub plain: Option<PlainPutParams>,
+    pub plain: Option<QosLevels>,
     /// The dialect whose canonical form of `keyexpr` the entity is declared on, kept where the
     /// session keeps its keys and read back by the entity's key: a text its door found has one and
     /// is not in it. `None` for a text declared as it is, in canon form or as given; `held` names

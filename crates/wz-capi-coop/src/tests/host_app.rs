@@ -536,7 +536,13 @@ mod puts_beside_a_group {
             FilteredPut::Sent(Ok(0)),
             "CONTROL: the first plain put is sent"
         );
-        publisher.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+        publisher.keep_write_filter_plain(
+            filter,
+            Some((
+                wz_session_core::publish_options::QosLevels::of_plain(&params),
+                WireKey::literal().declared(),
+            )),
+        );
         let prepared = || publisher.takes.prepared.load(Ordering::SeqCst);
         let put = || publisher.publish_filtered(filter, b"v", bare());
         let ready = prepared();

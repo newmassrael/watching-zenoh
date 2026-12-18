@@ -471,12 +471,13 @@ impl wz_capi_port::SessionApi for SharedSession {
     fn keep_write_filter_plain(
         &self,
         filter: FilterId,
-        plain: Option<(PlainPutParams, KeyexprRef)>,
+        plain: Option<(wz_session_core::publish_options::QosLevels, KeyexprRef)>,
     ) {
+        // This engine keeps the facts a plain put is sent from, read off the levels once here.
         SharedSession::keep_write_filter_plain(
             self,
             filter,
-            plain.map(|(params, key)| (params, key.id)),
+            plain.and_then(|(levels, key)| Some((levels.plain_params()?, key.id))),
         )
     }
 

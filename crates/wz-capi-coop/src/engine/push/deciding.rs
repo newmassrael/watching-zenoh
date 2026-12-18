@@ -148,10 +148,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 _ => false,
             };
-            // The way the row keeps, read once: what a bare put is sent from, and the head any plain
-            // Put of the filter's entity is written from, one with options among them.
-            let way = row.and_then(|row| row.plain());
-            let head = way.and_then(|way| way.head);
+            // The way the row keeps, read once: what a bare put is sent from, read off the levels
+            // the row's facts word keeps, and the head any plain Put of the filter's entity is
+            // written from, one with options among them.
+            let head = row.and_then(|row| row.plain()).and_then(|way| way.head);
+            let way = row.and_then(|row| row.plain_params());
             let params = match put.by {
                 PutBy::Options(opts) => {
                     #[cfg(feature = "publish-targets")]
@@ -184,12 +185,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 .tx_queue
                                 .drops(rides.reliable, rides.congestion),
                             core.engine.config.tx_queue.drops(
-                                way.params.reliable,
-                                way.params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+                                way.reliable,
+                                way.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
                             ),
                             "a bare put rides as the way its filter's row keeps"
                         );
-                        way.params
+                        way
                     }
                     None => return PutGoes::Unsent(Answer::NotPlain),
                 },

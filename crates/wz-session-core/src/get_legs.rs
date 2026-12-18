@@ -15,7 +15,7 @@
 use crate::bounded::{rows_of, rows_of_mut};
 
 /// The faces a pending get's legs are owed a Final by, a column of the get's row
-/// (`crate::session_tables::PendingGetRow`): a bit for each place of the session's face table,
+/// (`crate::session_tables::GetRow`): a bit for each place of the session's face table,
 /// `WORDS` words of them, its caller naming the session's own queryables by one place more; and,
 /// for each group the get was asked of, at most `GROUPS` of them, the Finals its members still owe,
 /// counted when it was asked. A face's answer is found by the get's row, which its id names, and
@@ -292,7 +292,7 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
 }
 
 /// The Finals a pending get is still owed, a column of the get's row
-/// (`crate::session_tables::PendingGetRow`) that names no face, as zenoh-pico's pending query
+/// (`crate::session_tables::GetRow`) that names no face, as zenoh-pico's pending query
 /// counts them (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `pq->_remaining_finals = (uint32_t)remaining_finals;`): a link's leg and the session's own owe
 /// one each, a group's one of each member counted when it is asked, and a Final of the get from any

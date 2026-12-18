@@ -530,7 +530,7 @@ pub enum RowAsk<'k, 's, C> {
         asks: Asking,
         schema: Option<&'k [u8]>,
         #[cfg(feature = "alloc")]
-        plain: Option<crate::publish_options::PlainPutParams>,
+        plain: Option<crate::publish_options::QosLevels>,
     },
 }
 
