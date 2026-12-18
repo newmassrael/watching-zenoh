@@ -12,6 +12,7 @@
 "build_inputs.py" = "5977"
 "build_path_independence.py" = "5738"
 "build_tools.py" = "5672"
+"c_header_ascii_gate.py" = "6272"
 "capi_headers.py" = "5043"
 "capi_manual.py" = "4979"
 "change-gates.sh" = "5687"
