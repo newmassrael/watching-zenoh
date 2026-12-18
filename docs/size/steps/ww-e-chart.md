@@ -297,11 +297,61 @@ words go: **M**, judged `<= 0`.
 | new (7.4) | 1,750 to 2,650 | 1,350 to 2,150 | as client | as client | **M** | **M** |
 | change | -1,675 to -3,275 | -1,036 to -2,436 | as client | as client | **M**, judged `<= 0` | **M**, judged `<= 0` |
 
+The peer image, by the same reading (7.6): deleted 3,762 to 4,362, new 1,650 to 2,550, change
+-1,212 to -2,712.
+
 Each new-minus-deleted is `<= 0` at both ends of its range. The register's first estimate
 (-2,570 to -4,680 api) counted all of `UnicastLink::input` and `walk_on` and the whole of
 `LinkSupervisor`'s dial bodies; it is replaced by this one.
 
-### 7.6 The steps, read against the pin
+### 7.6 The peer image, and its lease row
+
+Read 2026-12-18 from pico-peer-coop's explain report, wz at `e05fe3eebb`, zenoh-pico at
+`6a881c21dad1`, as 7.1 and 7.2 read the others. The peer links the unicast path with its accept
+and no group. zenoh-pico's job of 7.1 is 7,227 B in it: the group's lease and beacon 0,
+`_zp_unicast_lease_task_fn` 484, `_zp_unicast_keep_alive_task_fn` 456, `_zp_unicast_failed_result`
+220, `_zp_add_peers_task_fn` 453, `_zp_start_transport_tasks` 198, `_zp_unicast_peer_is_expired` 8,
+the rest as api's.
+
+| body | B, peer | goes |
+|---|---:|---|
+| the session machine, the link machine (the group's and the member's link in no peer) | 928, 431 | whole |
+| `TransportTimers::read_due` | 1,069 | whole, less the due seam of 7.3 |
+| `drive::lease_deadlines`, `drive::keepalive_deadlines` | 166, 177 | whole |
+| `SessionFsmUnicastActions::set_close_reason_*` | 17 | whole |
+| `LinkSupervisor::end_dial` | 274 | whole |
+| `UnicastLink::input` (1,400), `walk_on` (262), `FaceLife::input` (81) | 1,743 | in part, as 7.2: 700 to 1,200 |
+| `UnicastLink::init_in` | 300 | in part: 0 to 100 |
+| deleted | 3,762 to 4,362 | whole bodies alone 3,062 |
+| new (7.4, from the two machines' 1,359) | 1,650 to 2,550 | |
+| change | -1,212 to -2,712 | `<= 0` at both ends |
+
+The lease row. The reading of 2026-12-15 holds the peer's lease cells at sessions 1,079 against
+zenoh-pico's 57 and transport 1,244 against 948. The register gate's own cells on today's explain
+(`size_register_gate.rows_of`, each body's type arguments left out) are sessions 888 against 57,
+transport 1,659 against 813 and driver 150 against 344, by body:
+
+| body | sessions | transport | driver | under WW-E |
+|---|---:|---:|---:|---|
+| `TransportTimers::read_due` | 259 | 801 | 9 | deleted |
+| `drive::lease_deadlines` | 73 | 93 | | deleted |
+| `drive::keepalive_deadlines` | | 177 | | deleted |
+| `LinkSession::due_ms` | 114 | 74 | 41 | in part: the handshake's and the link's deadlines go, the read of the chart's earliest slot stays |
+| `Session::walk_dues` | 69 | 287 | 100 | stays: the engine's walk of the rows' due words |
+| `zp_send_keep_alive`, the door | 224 | 102 | | stays |
+| `SessionLinkActions::send_keep_alive` | 6 | 119 | | stays: the chart's action |
+| `DueWord::write` | 107 | | | stays (7.3) |
+| `settle_ledger`, `SessionTimers::lower` | 36 | 6 | | stays |
+| zenoh-pico | 57 | 813 | 344 | |
+| wz | 888 | 1,659 | 150 | |
+
+Targets of the row once WW-E is finished: sessions 888 to 442 to 556, against zenoh-pico's 57;
+transport 1,659 to 514 to 588, and with the chart's `DueSlots` where the table reads it in this
+area (its name finds `due`, 150 to 300) 664 to 888, against 813; driver 150 to 100 to 141. What
+stays over zenoh-pico in sessions is not a body WW-E deletes: the engine's walk of the due words,
+the door and the due word's write, each another step's.
+
+### 7.7 The steps, read against the pin
 
 1. **E1**, the chart: its rewrite into the compiled class (7.4), the explorations naming the
    inputs' and the instant's values (`<sce:sampled>`), and the properties restated with the two
@@ -320,7 +370,9 @@ Each new-minus-deleted is `<= 0` at both ends of its range. The register's first
    `multicast_peer.scxml`, their generated forms and `sweep_with`.
 5. **E3**, the handshake's sends written once (section 6, step 3).
 
-E2b and E2c are two steps where 6.10 item 5 asked for one commit: between them an api image runs a
-group's row on its old machines beside the chart. The owner's ruling of 2026-12-17 lands a
-replacement's steps as they are ready and judges it finished; whether that ruling or 6.10's
-"no image carries both" governs this split is the coordinator's to say.
+E2b and E2c may land apart (coordinator, 2026-12-18): the owner's ruling of 2026-12-17 lands a
+replacement's steps as they are ready and judges it finished, so 6.10 item 5 of
+`docs/c-abi-migration/transport-l2.md` is the replacement's completion condition, not a rule on
+each step. Between E2b and E2c an api image runs a group's rows on their old machines beside the
+chart; the replacement is finished when E2c has deleted them. Each step's measured deltas go into
+the register row.

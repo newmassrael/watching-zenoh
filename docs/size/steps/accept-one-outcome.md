@@ -8,6 +8,9 @@ zenoh-pico figure its explain report of the same day, or the line table of the r
 (`objdump -dl`, which counts a function's alignment bytes too: 805 B where the explain reads
 757 B). An estimate is named as one.
 
+Folded into `PF-4` (`docs/size/steps/peer-as-pico.md` 3.1), 2026-12-18, by the coordinator (c9):
+`AC-1`, `AC-2` and `AC-4` are carried by B1 there, with the tests of 7; `AC-3` stays WW-ROW R4's.
+
 ## 1. The cell
 
 The session's accept is `DirectFace::accept_links` (`crates/wz-capi-coop/src/engine/direct.rs` @

@@ -1,0 +1,11 @@
+title = "a group left as a link row is closed"
+design = "docs/size/steps/group-one-face.md"
+section = "2.8"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-one"
+# leave_group_rows 425, leave_group_row 77, let_group_go 229 B whole at 7fa31a59d7.
+estimate = [300, 731]
+deletes = ["Session::leave_group_row", "let_group_go"]
+after = ["G0-s2"]

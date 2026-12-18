@@ -672,6 +672,14 @@ def room_mb() -> int:
     return max(0, mb - held)
 
 
+def held_room_mb() -> int | None:
+    """`room_mb` where this tool holds itself to a budget; None where it is not held, which a caller
+    reads as no bound of this kind rather than as no room."""
+    if not isinstance(_HELD.get("limit_mb"), int):
+        return None
+    return room_mb()
+
+
 def room_for(most: int, per_mb: int) -> int:
     """How many more workers of about `per_mb` each a held tool has room for now, 0 to `most`;
     `most` where the tool is not held."""

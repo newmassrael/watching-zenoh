@@ -34,7 +34,7 @@ conformance = []
 ring = "0.17"
 # Another end's packet protection: it seals what this crate must open and opens what this crate
 # sealed.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { workspace = true, features = ["ring", "std"] }
 # The capture reader's opener of QUIC packets, a third implementation of the same protection, with
 # a derivation from any traffic secret.
 wz-tls-record = { path = "../wz-tls-record" }

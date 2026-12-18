@@ -6937,10 +6937,6 @@ struct SessionServed {
     /// Whether a port is to be asked for a connection (`Session::accept_links`).
     #[cfg(feature = "listen")]
     accepts: bool,
-    /// Whether the dial role's face settled with endpoints besides it owed their faces, dialled
-    /// once the session's lock is let go of (`Session::dial_besides`).
-    #[cfg(feature = "listen")]
-    besides: bool,
     /// Whether the session's gossip owes lists to send or nodes to dial
     /// (`Session::carry_gossip`).
     #[cfg(feature = "gossip")]
@@ -7931,13 +7927,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Dial the endpoints the dial role's face left once it came up (`DialSet::Every`), each as a
-    /// face of its own, and read until each answered or was given up, as zenoh-pico's peer open
-    /// adds each peer before it returns: a face that is not reached is passed over, and the open
-    /// goes on. The open reads them as it read its handshake (`Self::open_read`).
+    /// Read until each endpoint the dial role's face left (`DialSet::Every`), dialled as a face of
+    /// its own by the look that found that face up or held (`Self::look`), answered or was given
+    /// up, as zenoh-pico's peer open adds each peer before it returns: a face that is not reached
+    /// is passed over, and the open goes on. The open reads them as it read its handshake
+    /// (`Self::open_read`).
     #[cfg(feature = "listen")]
     fn open_besides(&self, #[cfg(not(wz_leaders))] own: &mut ReaderOwn) -> Result<(), OpenError> {
-        self.dial_besides();
         while self.live().is_some_and(|live| live.0.besides_pending()) {
             self.open_read(
                 #[cfg(not(wz_leaders))]
@@ -9826,8 +9822,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reading of the clock, or one the take makes where the pass made none. What the bookkeeping
     /// came to is carried out with the lock let go of: a lost link's tokens retracted, the
     /// connections that wait on the ports taken, first on those `own` marks found ready
-    /// (`PortsFound`) and then on those asked at every step, the endpoints owed their faces
-    /// dialled, the periodic jobs that are due run. The session's own work runs here, as its own
+    /// (`PortsFound`) and then on those asked at every step, the periodic jobs that are due run. The session's own work runs here, as its own
     /// handler, and in no face's look. `Err` where a port's refusal ended the session. Out of
     /// line: the end of every pass reaches it.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -9868,12 +9863,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let read = Ok(());
         #[cfg(not(any(feature = "listen", feature = "scout-answer")))]
         let _ = own;
-        // The endpoints the dial role's settled face leaves are dialled with no face's slot held,
-        // each face's row made as a taken link's is.
-        #[cfg(feature = "listen")]
-        if served.besides && read.is_ok() {
-            self.dial_besides();
-        }
         // The gossip's lists are sent and its nodes dialled with no face's slot held, each list
         // under its face's place and each dial's row made as a taken link's is.
         #[cfg(feature = "gossip")]
@@ -10041,8 +10030,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "listen")]
             accepts: core.engine.transport.links.ports_to_ask()
                 || core.engine.transport.links.port_due_again(now_us).is_some(),
-            #[cfg(feature = "listen")]
-            besides: matches!(core.engine.besides, faces_added::Besides::Due),
             #[cfg(feature = "gossip")]
             gossip: core.engine.gossip_owes(),
             #[cfg(feature = "router")]

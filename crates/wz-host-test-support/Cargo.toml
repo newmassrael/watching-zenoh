@@ -29,7 +29,7 @@ socket2 = { version = "0.6", features = ["all"] }
 # `tls-fixtures` so only a TLS test pulls rcgen and rustls. rustls is named
 # directly with the provider and protocol features the TLS tests read.
 rcgen = { version = "0.13", optional = true }
-rustls = { version = "0.23", default-features = false, features = [
+rustls = { workspace = true, features = [
     "ring",
     "std",
     "tls12",
