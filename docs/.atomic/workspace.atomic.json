@@ -10870,6 +10870,36 @@
       "carry_forward_bullets": [
         "G0-f second half: completion table then code."
       ]
+    },
+    "Round 6386": {
+      "decision_summary": "Defect fix: lanes_gate and lane_digest red on main. Three opcount lanes named their package in the old workspace form; jobs.py read tool_memory through sys.modules, which hid its constants from lane_digest.",
+      "changes_bullets": [
+        "lanes.toml Irg, Irs, Ird packages .:wz-capi-pico-lib; tool_memory.held_room_mb and jobs.held_room calls it; old sys.modules body deleted."
+      ],
+      "verification_bullets": [
+        "lane_digest selftest 520 with a new case red on the old jobs.py; tool_memory_gate, jobs, tool_memory selftests; 15 static gates; coordinator lanes_gate --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check on main after landing."
+      ]
+    },
+    "Round 6387": {
+      "decision_summary": "Structural replacement G0-f second half design: the group life runs on the link life machine; the frame around it is written again and leaves.",
+      "changes_bullets": [
+        "docs group-one-face.md section 2.7: call graph, bodies, the link row work that replaces each, three probes."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Probes 1 to 3 as landable steps, each measured."
+      ]
     }
   },
   "inventory_entries": {
