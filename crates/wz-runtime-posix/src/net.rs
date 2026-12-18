@@ -1250,31 +1250,28 @@ impl DatagramSocket for PosixUdpSocket {
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
         let dest = RawAddr::of(to);
+        // SAFETY: `bytes` and `dest` are live for the call, lengths match.
+        let sent = unsafe {
+            libc::sendto(
+                self.fd,
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                0,
+                dest.as_ptr(),
+                dest.size(),
+            )
+        };
+        if sent == bytes.len() as isize {
+            return Ok(());
+        }
+        let code = errno();
         // A connected socket reports a port unreachable its peer's host answered an earlier
         // datagram with as the error of its next send, which takes nothing and clears the report:
-        // that datagram is sent once more, as a socket that never connected would have sent it.
-        let mut tries = if Self::CONNECTS { 2 } else { 1 };
-        loop {
-            // SAFETY: `bytes` and `dest` are live for the call, lengths match.
-            let sent = unsafe {
-                libc::sendto(
-                    self.fd,
-                    bytes.as_ptr().cast(),
-                    bytes.len(),
-                    0,
-                    dest.as_ptr(),
-                    dest.size(),
-                )
-            };
-            if sent == bytes.len() as isize {
-                return Ok(());
-            }
-            let code = errno();
-            tries -= 1;
-            if tries == 0 || code != libc::ECONNREFUSED {
-                return Err(PosixNetError::Send(sent, code));
-            }
+        // that datagram is lost, as a datagram to a gone peer is, and the link goes on.
+        if Self::CONNECTS && code == libc::ECONNREFUSED {
+            return Ok(());
         }
+        Err(PosixNetError::Send(sent, code))
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -1468,8 +1465,8 @@ mod tests {
 
     /// A dialled socket is connected to its peer: it is handed the peer's datagram and not a
     /// stranger's, which the kernel drops. A port unreachable the peer's host answers once the
-    /// peer is gone is no failure: the send that meets it goes once more and succeeds, and the
-    /// receive that meets it reads nothing. Turned red by a dial that leaves the socket
+    /// peer is gone is no failure: the receive that meets it reads nothing, and the send that
+    /// meets it loses its datagram and succeeds. Turned red by a dial that leaves the socket
     /// unconnected (the stranger's datagram is read), by a send that reports the refusal
     /// (`PosixUdpSocket::send_to`), or by a receive that reads it as the socket's failure
     /// (`PosixUdpSocket::receive`).
@@ -1508,13 +1505,21 @@ mod tests {
         drop(peer);
         dialled.send_to(to, b"one").expect("the first send goes");
         dialled.wait_readable(1_000);
-        dialled
-            .send_to(to, b"two")
-            .expect("the send that meets the refusal goes once more");
-        dialled.wait_readable(1_000);
         assert_eq!(
-            dialled.try_recv(&mut buf).expect("a refusal is no failure"),
+            dialled
+                .try_recv(&mut buf)
+                .expect("a refusal the receive meets is no failure"),
             None
+        );
+        dialled.send_to(to, b"two").expect("the next send goes");
+        dialled.wait_readable(1_000);
+        dialled
+            .send_to(to, b"three")
+            .expect("a refusal the send meets is no failure");
+        assert_eq!(
+            dialled.try_recv(&mut buf).expect("a receive"),
+            None,
+            "the send took the refusal"
         );
     }
 
