@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement RD-1-P2 step 1 of 3: the client read turn is the one body listen uses: step first, look only when an event of its life came; the ledger arm moves to one serve_ledger every form shares.
+'''
+changes = '''
+wz-capi-coop engine.rs, engine/direct.rs, tests/direct_receive.rs; register RD-1-P2 status branch and its pending record. Deleted: the client row_turn form, the client look books arm, the client look replay reread, Looked::At now_ms and jobs_due_ms, RowsWalked::jobs_due_ms.
+'''
+verification = '''
+Named tests: default form 15 passed, std form 7 passed; clippy -D warnings rc 0 in default, std, listen, std+listen; 15 static gates rc 0.
+'''
+carry = '''
+Size verdict of the step by the coordinator; the client services and link_polls count tests are the least sure; steps 2 and 3 fold into the one-owner design.
+'''
