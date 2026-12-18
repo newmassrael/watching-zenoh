@@ -3847,6 +3847,48 @@ config WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD
 	  Whether `discard` is allowed beside the chosen value. Nothing after the build
 	  selects this policy, so only the chosen value is allowed unless this is set here.
 
+choice WZ_POLICY_CONSOLIDATION_TIE
+	prompt "consolidation-tie"
+	default WZ_POLICY_CONSOLIDATION_TIE_FIRST
+	help
+	  Which of two replies of one key a get that consolidates keeps when neither is
+	  newer. `first` reads a reply's time alone, an unstamped reply's as zero, and
+	  keeps the reply it holds unless the new one's time is later, as zenoh-pico
+	  does: of replies of one time, or of replies with no timestamp, the first to
+	  arrive is kept. `last` orders replies by time and then by the source of the
+	  stamp, an unstamped reply below every stamped one, and keeps a reply at least
+	  as recent as the one it holds, as zenoh does: of two replies that tie, the
+	  later is kept. The rule decides the reply a get that keeps the latest of each
+	  key hands, and the replies a monotonic get drops as stale. The library is
+	  built with one value, which no session or document chooses.
+	  Upstream: Orders the replies of one key by their timestamps, time and then the
+	  source of the stamp, an unstamped reply below every stamped one, and keeps a
+	  reply at least as recent as the one it holds, so of two replies that tie the
+	  later is kept (`zenoh/src/api/session.rs` @
+	  `>= reply.result.as_ref().unwrap().timestamp`).
+
+config WZ_POLICY_CONSOLIDATION_TIE_FIRST
+	bool "first"
+
+config WZ_POLICY_CONSOLIDATION_TIE_LAST
+	bool "last"
+
+endchoice
+
+config WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_FIRST
+	bool "consolidation-tie allows first" if !WZ_POLICY_CONSOLIDATION_TIE_FIRST
+	default y if WZ_POLICY_CONSOLIDATION_TIE_FIRST
+	help
+	  Whether `first` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
+config WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST
+	bool "consolidation-tie allows last" if !WZ_POLICY_CONSOLIDATION_TIE_LAST
+	default y if WZ_POLICY_CONSOLIDATION_TIE_LAST
+	help
+	  Whether `last` is allowed beside the chosen value. Nothing after the build
+	  selects this policy, so only the chosen value is allowed unless this is set here.
+
 choice WZ_POLICY_HELD_PAYLOAD_PIECES
 	prompt "held-payload-pieces"
 	default WZ_POLICY_HELD_PAYLOAD_PIECES_WHOLE

@@ -482,7 +482,7 @@ impl ReplySink for NoReplies {
 ///   per keyexpr and flush the whole cache on the terminal final. zenoh and pico
 ///   agree on the shape (`api/session.rs:3025-3029` flushes at `nb_final == 0`;
 ///   `query.c:239-246` flushes at finalize); they differ only in the tie-break,
-///   see `reply_hold::stamp_at_least`.
+///   see `reply_hold::displaces_held`.
 ///
 /// The cache holds owned [`crate::reply::InboundReply`] values for BOTH caching
 /// modes, matching zenoh (`query.replies` is allocated for every mode but None,
@@ -664,7 +664,7 @@ impl ReplyHold for HeapHold {
         _whole: bool,
     ) -> Result<crate::reply_hold::Offered, crate::reply_hold::HoldRefused> {
         let stale = self.0.get(reply.keyexpr).is_some_and(|held| {
-            !crate::reply_hold::stamp_at_least(reply.timestamp, held.record().timestamp)
+            !crate::reply_hold::displaces_held(reply.timestamp, held.record().timestamp)
         });
         if stale {
             return Ok(crate::reply_hold::Offered::Stale);
@@ -934,8 +934,9 @@ mod consolidating_sink_tests {
     ///
     /// Without the guard this loses data in BOTH directions, on the DEFAULT pico
     /// path (AUTO -> LATEST): against a stamped Put the Err fails
-    /// `displaces_cached` and vanishes; against an unstamped Put it wins the tie
-    /// and evicts the good reply. The first cut of `on_reply` had no guard and no
+    /// `displaces_cached` and vanishes; against an unstamped Put it ties, and where
+    /// the later of a tie is kept (`consolidation-tie` at `last`) evicts the good
+    /// reply. The first cut of `on_reply` had no guard and no
     /// Err test — the absent test is why it shipped.
     #[test]
     fn err_is_never_consolidated_in_any_mode() {
@@ -1405,11 +1406,14 @@ mod consolidating_sink_tests {
         assert_eq!(r.timestamp, None);
     }
 
-    /// The tie rule, which is where "no timestamps at all" lands: zenoh's `>=`
-    /// keeps the LAST arrival, pico's `<=`-drop keeps the FIRST. wz follows
-    /// zenoh — this test pins that divergence so it cannot drift silently.
+    /// The tie rule, which is where "no timestamps at all" lands: zenoh's `>=` keeps the LAST
+    /// arrival, zenoh-pico's `<=`-drop keeps the FIRST, and the sink keeps the one the build's
+    /// `consolidation-tie` names, under `Latest` at the final and under `Monotonic` as it hands
+    /// replies on. Turned red by a sink that reads another rule than the build's.
     #[test]
-    fn latest_unstamped_replies_tie_and_the_last_arrival_wins() {
+    fn unstamped_replies_tie_and_the_builds_rule_names_the_one_kept() {
+        let first =
+            crate::policy::ConsolidationTie::OF_THE_BUILD == crate::policy::ConsolidationTie::First;
         let mut rec = Recorder::default();
         {
             let mut sink = ConsolidatingSink::new(
@@ -1421,10 +1425,30 @@ mod consolidating_sink_tests {
             sink.on_reply(&put("a/b", b"second", None).record());
             sink.on_final(1);
         }
+        let kept: &[u8] = if first { b"first" } else { b"second" };
         assert_eq!(
             rec.delivered,
-            alloc::vec![("a/b".to_string(), b"second".to_vec())],
-            "zenoh's >= keeps the last arrival on a tie; pico would keep `first`"
+            alloc::vec![("a/b".to_string(), kept.to_vec())],
+            "the build's rule names the reply a tie keeps"
+        );
+        let mut rec = Recorder::default();
+        {
+            let mut sink = ConsolidatingSink::new(
+                ConsolidationMode::Monotonic,
+                &mut rec,
+                crate::policy::HeldRepliesAtDeadline::Deliver,
+            );
+            sink.on_reply(&put("a/b", b"first", None).record());
+            sink.on_reply(&put("a/b", b"second", None).record());
+            sink.on_final(1);
+        }
+        let mut handed = alloc::vec![("a/b".to_string(), b"first".to_vec())];
+        if !first {
+            handed.push(("a/b".to_string(), b"second".to_vec()));
+        }
+        assert_eq!(
+            rec.delivered, handed,
+            "a monotonic get hands on the later of a tie only where the later is kept"
         );
     }
 
@@ -1462,9 +1486,10 @@ mod consolidating_sink_tests {
         );
     }
 
-    /// A stamped reply always beats an unstamped one, in both directions —
-    /// `Option`'s `None < Some` ordering, which zenoh gets for free by comparing
-    /// `Option<Timestamp>` and wz reproduces in `reply_hold::stamp_at_least`.
+    /// A stamped reply always beats an unstamped one, in both directions, under
+    /// either `consolidation-tie`: zenoh's `Option` ordering puts `None` below every
+    /// `Some`, and zenoh-pico reads an unstamped reply's time as zero
+    /// (`reply_hold::displaces_held`).
     #[test]
     fn stamped_beats_unstamped_regardless_of_arrival_order() {
         for (first, second, want) in [

@@ -1791,6 +1791,22 @@ mod tests {
             };
             assert_eq!(defaults.held_replies_at_deadline(), opens);
         }
+        if unstated(
+            ConsolidationTie::STATED,
+            ConsolidationTie::own_allowance_stated,
+        ) {
+            let opens = if served.is_some() {
+                ConsolidationTie::Last
+            } else {
+                ConsolidationTie::First
+            };
+            assert_eq!(defaults.consolidation_tie(), opens);
+            assert_eq!(
+                ConsolidationTie::OF_THE_BUILD,
+                opens,
+                "what every hold reads"
+            );
+        }
     }
 
     /// Under `once-a-lease` the lease is judged a lease apart from the open, and a peer is lost at
@@ -1960,6 +1976,7 @@ mod tests {
             return;
         }
         pico!(HeldRepliesAtDeadline, HeldRepliesAtDeadline::Discard);
+        pico!(ConsolidationTie, ConsolidationTie::First);
         pico!(RetractionNaming, RetractionNaming::Declared);
         pico!(EntityKeyDeclaration, EntityKeyDeclaration::ZenohPico);
         pico!(LeaseExpiry, LeaseExpiry::OnceALease);

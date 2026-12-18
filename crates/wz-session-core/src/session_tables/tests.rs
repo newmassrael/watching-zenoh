@@ -4143,18 +4143,26 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         ),
         ReplyAdmitted::Held
     ));
-    assert!(
-        matches!(
-            tables.admit_reply(
-                first.handle,
-                Answering::Reply(&mut open_keys()),
-                ASKED_AT,
-                &reply("a", b"two")
-            ),
-            ReplyAdmitted::Held
-        ),
-        "two unstamped replies tie, and the later is held"
+    // Two unstamped replies tie: the build's `consolidation-tie` names the one held.
+    let first_kept =
+        crate::policy::ConsolidationTie::OF_THE_BUILD == crate::policy::ConsolidationTie::First;
+    let again = tables.admit_reply(
+        first.handle,
+        Answering::Reply(&mut open_keys()),
+        ASKED_AT,
+        &reply("a", b"two"),
     );
+    if first_kept {
+        assert!(
+            matches!(again, ReplyAdmitted::Dropped),
+            "the later of a tie is stale"
+        );
+    } else {
+        assert!(
+            matches!(again, ReplyAdmitted::Held),
+            "the later of a tie is held"
+        );
+    }
     assert!(matches!(
         tables.admit_reply(
             second.handle,
@@ -4164,10 +4172,11 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         ),
         ReplyAdmitted::Held
     ));
+    let kept: &[u8] = if first_kept { b"one" } else { b"two" };
     assert_eq!(
         held_by(&mut tables, first.handle),
-        [(std::string::String::from("a"), b"two".to_vec())],
-        "the first get holds the later of its tied replies alone"
+        [(std::string::String::from("a"), kept.to_vec())],
+        "the first get holds the one of its tied replies the rule keeps, alone"
     );
     assert_eq!(tables.held.len(), 2, "CONTROL: each get holds a row");
     assert!(tables.cancel_get(second.handle, |_| {}).is_some());
