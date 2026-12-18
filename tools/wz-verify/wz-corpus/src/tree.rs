@@ -371,6 +371,81 @@ type Externals = HashMap<PathBuf, Arc<OnceLock<Result<Arc<Corpus>>>>>;
 
 static EXTERNAL: OnceLock<Mutex<Externals>> = OnceLock::new();
 
+/// For each subcommand asked of a corpus of the object store, once: whether cargo run in the work
+/// tree at its root reads there what it would read of the tree ([`Corpus::cargo_reads_the_tree`]).
+type CargoInputs = HashMap<&'static str, Arc<OnceLock<Result<()>>>>;
+
+/// How a file decides what cargo answers of the workspaces around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CargoRead {
+    /// By its bytes: a manifest, a lock file, a configuration, a toolchain pin.
+    Bytes,
+    /// By being there: a target cargo finds with no manifest naming it.
+    Presence,
+}
+
+/// The directories of a package whose files `cargo metadata` lists as targets of their own.
+const LISTED_TARGET_DIRS: [&str; 3] = ["examples", "tests", "benches"];
+
+/// How the file at `path` decides what `cargo <subcommand>` answers; none for a file it does not
+/// read. A library, a program and a build script are found by every subcommand, since a package
+/// with none is refused and one a dependency names has to have a library; only `metadata` lists
+/// the examples, tests and benches it finds. A target a manifest names by its path is read with
+/// the manifest's bytes.
+fn cargo_read(subcommand: &str, path: &str) -> Option<CargoRead> {
+    let mut up = path.rsplit('/');
+    let name = up.next().unwrap_or("");
+    let (dir, above, further) = (up.next(), up.next(), up.next());
+    if matches!(
+        name,
+        "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
+    ) || (matches!(name, "config" | "config.toml") && dir == Some(".cargo"))
+    {
+        return Some(CargoRead::Bytes);
+    }
+    if !name.ends_with(".rs") {
+        return None;
+    }
+    let listed = |d: Option<&str>| {
+        subcommand == "metadata" && d.is_some_and(|d| LISTED_TARGET_DIRS.contains(&d))
+    };
+    let found = name == "build.rs"
+        || (dir == Some("src") && matches!(name, "lib.rs" | "main.rs"))
+        || (dir == Some("bin") && above == Some("src"))
+        || (name == "main.rs" && above == Some("bin") && further == Some("src"))
+        || listed(dir)
+        || (name == "main.rs" && listed(above));
+    found.then_some(CargoRead::Presence)
+}
+
+/// The pathspecs of every file [`cargo_read`] answers for `subcommand`, and of more: git
+/// narrows its listing by them, and [`cargo_read`] decides.
+fn cargo_pathspecs(subcommand: &str) -> Vec<String> {
+    let mut specs: Vec<String> = [
+        "**/Cargo.toml",
+        "**/Cargo.lock",
+        "**/rust-toolchain",
+        "**/rust-toolchain.toml",
+        "**/.cargo/config",
+        "**/.cargo/config.toml",
+        "**/build.rs",
+        "**/src/lib.rs",
+        "**/src/main.rs",
+        "**/src/bin/*.rs",
+        "**/src/bin/*/main.rs",
+    ]
+    .iter()
+    .map(|glob| format!(":(glob){glob}"))
+    .collect();
+    if subcommand == "metadata" {
+        for dir in LISTED_TARGET_DIRS {
+            specs.push(format!(":(glob)**/{dir}/*.rs"));
+            specs.push(format!(":(glob)**/{dir}/*/main.rs"));
+        }
+    }
+    specs
+}
+
 /// Each submodule asked of a corpus, read once.
 type Submodules = HashMap<String, Arc<OnceLock<Result<Option<Arc<Corpus>>>>>>;
 
@@ -422,6 +497,7 @@ pub struct Corpus {
     index: HashMap<String, usize>,
     test_only: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
     cargo: Mutex<CargoRuns>,
+    cargo_inputs: Mutex<CargoInputs>,
     submodules: Mutex<Submodules>,
     tracer: Tracer,
 }
@@ -712,6 +788,7 @@ impl Corpus {
             index,
             test_only: Mutex::new(HashMap::new()),
             cargo: Mutex::new(HashMap::new()),
+            cargo_inputs: Mutex::new(HashMap::new()),
             submodules: Mutex::new(HashMap::new()),
             tracer,
         }
@@ -882,7 +959,10 @@ impl Corpus {
     /// `cargo metadata <args>` run in `dir` (relative to the root, "" for the root itself), run
     /// at most once per corpus for one directory and one argument list: every gate of a process
     /// that asks the same question shares one answer. A run that cargo refuses is an answer too
-    /// (its `code` and `stderr`); the error is a corpus that has no work tree to run in, or a
+    /// (its `code` and `stderr`). Cargo runs in the work tree at the root; a corpus of a commit
+    /// or of a tree object is answered there when every file cargo reads is there as the tree has
+    /// it, its other files aside. The error is a corpus that has no root, a tree whose
+    /// files cargo reads the work tree does not have as it does (the first such path named), or a
     /// cargo that could not be started.
     pub fn cargo_metadata(&self, dir: &str, args: &[&str]) -> Result<Arc<CargoMetadata>> {
         self.cargo("metadata", dir, args)
@@ -912,15 +992,15 @@ impl Corpus {
             .clone()
     }
 
-    fn run_cargo(&self, subcommand: &str, dir: &str, args: &[&str]) -> Result<CargoRun> {
-        let root = match (&self.root, &self.revision) {
-            (Some(root), None) => root,
-            _ => {
-                return Err(Error::new(format!(
-                    "cargo {subcommand} reads a work tree, and this corpus has none"
-                )))
-            }
+    fn run_cargo(&self, subcommand: &'static str, dir: &str, args: &[&str]) -> Result<CargoRun> {
+        let Some(root) = &self.root else {
+            return Err(Error::new(format!(
+                "cargo {subcommand} reads a work tree, and this corpus has none"
+            )));
         };
+        if let Some(revision) = &self.revision {
+            self.cargo_reads_the_tree(root, &revision.tree, subcommand)?;
+        }
         let cwd = if dir.is_empty() {
             root.clone()
         } else {
@@ -940,6 +1020,111 @@ impl Corpus {
             stderr: text(&done.stderr),
             json: OnceLock::new(),
         })
+    }
+
+    /// Whether `cargo <subcommand>` run in the work tree at `root` answers for the tree object
+    /// `tree` this corpus was read from, decided once per subcommand: every file whose bytes it
+    /// reads ([`cargo_read`]) is there as the blob the tree holds, and every file whose presence
+    /// it reads is in both or in neither. What cargo prints depends on nothing else of the tree, so
+    /// a commit whose sources only differ from the work tree's is answered by it. A file the work
+    /// tree ignores is not looked for, and a submodule is its checkout, as [`Corpus::submodule`]
+    /// reads it. The error names the first path, in path order, where the two part.
+    fn cargo_reads_the_tree(
+        &self,
+        root: &Path,
+        tree: &str,
+        subcommand: &'static str,
+    ) -> Result<()> {
+        let cell = {
+            let mut asked = self
+                .cargo_inputs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(asked.entry(subcommand).or_default())
+        };
+        cell.get_or_init(|| self.compare_cargo_reads(root, tree, subcommand))
+            .clone()
+    }
+
+    fn compare_cargo_reads(&self, root: &Path, tree: &str, subcommand: &'static str) -> Result<()> {
+        let mut held: BTreeMap<&str, (CargoRead, Option<ObjectId>)> = BTreeMap::new();
+        for (path, entry) in &self.entries {
+            if !entry.is_blob() {
+                continue;
+            }
+            if let Some(read) = cargo_read(subcommand, path) {
+                let blob = self.index.get(path).and_then(|&i| self.files[i].blob);
+                held.insert(path.as_str(), (read, blob));
+            }
+        }
+        let specs = cargo_pathspecs(subcommand);
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+        ];
+        args.extend(specs.iter().map(String::as_str));
+        let listed = git(root, &args)?;
+        // The index lists a file deleted from the disk too: the work tree is what is on it.
+        let there: BTreeSet<String> = entries(&listed)
+            .filter(|path| cargo_read(subcommand, path).is_some())
+            .filter(|path| root.join(path).symlink_metadata().is_ok())
+            .collect();
+        let mut parted: BTreeMap<String, &str> = BTreeMap::new();
+        for path in &there {
+            if !held.contains_key(path.as_str()) {
+                parted.insert(path.clone(), "is in the work tree and not in the tree");
+            }
+        }
+        let mut compared: Vec<(&str, Option<ObjectId>)> = Vec::new();
+        for (&path, &(read, blob)) in &held {
+            if !there.contains(path) {
+                parted.insert(path.to_string(), "is in the tree and not in the work tree");
+            } else if read == CargoRead::Bytes {
+                compared.push((path, blob));
+            }
+        }
+        if !compared.is_empty() {
+            // The id git would store each file under, its attributes' filters applied.
+            let mut args = vec!["hash-object", "--"];
+            args.extend(compared.iter().map(|&(path, _)| path));
+            let hashed = git(root, &args)?;
+            let ids: Vec<Option<ObjectId>> = String::from_utf8_lossy(&hashed)
+                .lines()
+                .map(|line| ObjectId::from_hex(line.trim()))
+                .collect();
+            if ids.len() != compared.len() {
+                return Err(Error::new(format!(
+                    "git hash-object in {} named {} id(s) for {} file(s)",
+                    root.display(),
+                    ids.len(),
+                    compared.len()
+                )));
+            }
+            for ((path, blob), id) in compared.into_iter().zip(ids) {
+                if blob.is_none() || id != blob {
+                    parted.insert(
+                        path.to_string(),
+                        "in the work tree is not the blob the tree holds",
+                    );
+                }
+            }
+        }
+        let Some((path, why)) = parted.iter().min_by(|a, b| path_order(a.0, b.0)) else {
+            return Ok(());
+        };
+        let more = match parted.len() {
+            1 => String::new(),
+            n => format!(" ({} more path(s) part)", n - 1),
+        };
+        Err(Error::new(format!(
+            "cargo {subcommand} runs in the work tree at {}, which is not tree {tree} where cargo \
+             reads: {path} {why}{more}",
+            root.display()
+        )))
     }
 
     /// Every file, ordered by path component by component.
@@ -1731,8 +1916,12 @@ mod tests {
             refused.to_string().contains("cargo metadata in"),
             "{refused}"
         );
+        // Red when a commit whose files cargo reads are the work tree's is not answered there.
         let commit = Corpus::commit(fx.root(), "HEAD").unwrap();
-        assert!(commit.cargo_metadata("w", &args).is_err());
+        assert_eq!(
+            commit.cargo_metadata("w", &args).unwrap().stdout,
+            first.stdout
+        );
         assert!(Corpus::in_memory([("a", "")])
             .cargo_metadata("", &args)
             .is_err());
@@ -1769,11 +1958,210 @@ mod tests {
         assert_ne!(metadata.code, Some(0));
         let refused = corpus.cargo_tree("absent", &args).unwrap_err();
         assert!(refused.to_string().contains("cargo tree in"), "{refused}");
-        let commit = Corpus::commit(fx.root(), "HEAD").unwrap();
-        let none = commit.cargo_tree("w", &args).unwrap_err();
+        let none = Corpus::in_memory([("w/Cargo.toml", "")])
+            .cargo_tree("w", &args)
+            .unwrap_err();
         assert!(
             none.to_string().starts_with("cargo tree reads a work tree"),
             "{none}"
+        );
+    }
+
+    const PROBE: &str =
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n";
+    const TREE_ARGS: [&str; 3] = ["--offline", "--prefix", "none"];
+
+    /// A repository whose `w` is one package cargo lists offline, its lock file the one cargo
+    /// writes, so no run of cargo rewrites it; and the commit that holds it.
+    fn probe() -> (Fixture, String) {
+        let fx = Fixture::new();
+        fx.commit(
+            &[
+                (".gitignore", Some("target/\n")),
+                ("w/Cargo.toml", Some(PROBE)),
+                ("w/src/lib.rs", Some("")),
+            ],
+            &[],
+        );
+        let made = Command::new("cargo")
+            .args(["generate-lockfile", "--offline"])
+            .current_dir(fx.root().join("w"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let lock = std::fs::read_to_string(fx.root().join("w/Cargo.lock")).unwrap();
+        let head = fx.commit(&[("w/Cargo.lock", Some(&lock))], &[]);
+        (fx, head)
+    }
+
+    /// What `cargo tree` of `w` in the corpus of `id` refuses with.
+    fn refused(fx: &Fixture, id: &str) -> String {
+        Corpus::tree(fx.root(), id)
+            .unwrap()
+            .cargo_tree("w", &TREE_ARGS)
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn cargo_read_names_each_file_cargo_reads_and_git_lists_them_all() {
+        use super::{cargo_pathspecs, cargo_read, CargoRead};
+        use crate::git::git;
+        let read = [
+            "Cargo.toml",
+            "w/Cargo.lock",
+            "w/rust-toolchain",
+            "rust-toolchain.toml",
+            ".cargo/config",
+            "w/.cargo/config.toml",
+        ];
+        let found = [
+            "w/build.rs",
+            "w/src/lib.rs",
+            "w/src/main.rs",
+            "w/src/bin/run.rs",
+            "w/src/bin/run/main.rs",
+        ];
+        let listed = [
+            "w/tests/t.rs",
+            "w/tests/t/main.rs",
+            "w/examples/e.rs",
+            "w/benches/b/main.rs",
+        ];
+        let none = [
+            "w/src/a.rs",
+            "w/src/bin/run/util.rs",
+            "w/tests/t/util.rs",
+            "w/config.toml",
+            "docs/Cargo.toml.md",
+        ];
+        for path in read {
+            assert_eq!(cargo_read("tree", path), Some(CargoRead::Bytes), "{path}");
+        }
+        for path in found {
+            assert_eq!(
+                cargo_read("tree", path),
+                Some(CargoRead::Presence),
+                "{path}"
+            );
+        }
+        // Red when a target only metadata lists is held against a run of tree.
+        for path in listed {
+            assert_eq!(cargo_read("tree", path), None, "{path}");
+            assert_eq!(
+                cargo_read("metadata", path),
+                Some(CargoRead::Presence),
+                "{path}"
+            );
+        }
+        for path in none {
+            assert_eq!(cargo_read("metadata", path), None, "{path}");
+        }
+        // Red when a pathspec git narrows its listing by leaves out a file cargo reads.
+        let fx = Fixture::new();
+        let all: Vec<&str> = read.iter().chain(&found).chain(&listed).copied().collect();
+        let files: Vec<(&str, Option<&str>)> = all.iter().map(|&path| (path, Some(""))).collect();
+        fx.commit(&files, &[]);
+        let specs = cargo_pathspecs("metadata");
+        let mut args = vec!["ls-files", "-z", "--"];
+        args.extend(specs.iter().map(String::as_str));
+        let mut seen: Vec<String> = super::entries(&git(fx.root(), &args).unwrap()).collect();
+        seen.sort();
+        let mut want: Vec<String> = all.iter().map(|path| path.to_string()).collect();
+        want.sort();
+        assert_eq!(seen, want);
+    }
+
+    #[test]
+    fn cargo_answers_a_tree_whose_files_cargo_reads_are_the_work_trees() {
+        let (fx, head) = probe();
+        // Sources apart from the targets' presence, an untracked file cargo does not read, and an
+        // ignored manifest are no part of what cargo answers.
+        std::fs::write(fx.root().join("w/src/lib.rs"), "pub fn edited() {}\n").unwrap();
+        std::fs::write(fx.root().join("w/src/extra.rs"), "").unwrap();
+        std::fs::create_dir_all(fx.root().join("target/x")).unwrap();
+        std::fs::write(fx.root().join("target/x/Cargo.toml"), "[package]\n").unwrap();
+        let tree = Corpus::tree(fx.root(), &head).unwrap();
+        // Red when a corpus of a tree object is refused whatever its files.
+        let run = tree.cargo_tree("w", &TREE_ARGS).unwrap();
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert!(run.stdout.starts_with("probe v0.1.0 ("), "{}", run.stdout);
+        let commit = Corpus::commit(fx.root(), &head).unwrap();
+        assert_eq!(
+            commit.cargo_tree("w", &TREE_ARGS).unwrap().stdout,
+            run.stdout
+        );
+    }
+
+    #[test]
+    fn cargo_refuses_a_tree_whose_manifest_the_work_tree_does_not_hold() {
+        let (fx, head) = probe();
+        let manifest = fx.root().join("w/Cargo.toml");
+        std::fs::write(&manifest, PROBE.replace("0.1.0", "0.2.0")).unwrap();
+        let said = refused(&fx, &head);
+        // Red when the work tree's manifest answers for the one the tree holds.
+        assert!(
+            said.starts_with(&format!(
+                "cargo tree runs in the work tree at {}, which is not tree ",
+                fx.root().display()
+            )),
+            "{said}"
+        );
+        assert!(
+            said.ends_with("reads: w/Cargo.toml in the work tree is not the blob the tree holds"),
+            "{said}"
+        );
+        // A parent whose manifest the commit after it changed is no tree the work tree holds.
+        let next = fx.commit(
+            &[("w/Cargo.toml", Some(&PROBE.replace("0.1.0", "0.2.0")))],
+            &[],
+        );
+        assert!(refused(&fx, &head).contains("w/Cargo.toml in the work tree"));
+        // A manifest the tree does not have, and the first path in their order named.
+        std::fs::create_dir_all(fx.root().join("v")).unwrap();
+        std::fs::write(fx.root().join("v/Cargo.toml"), "[package]\n").unwrap();
+        let said = refused(&fx, &next);
+        assert!(
+            said.ends_with("reads: v/Cargo.toml is in the work tree and not in the tree"),
+            "{said}"
+        );
+        assert!(
+            refused(&fx, &head).ends_with(" not in the tree (1 more path(s) part)"),
+            "{}",
+            refused(&fx, &head)
+        );
+    }
+
+    #[test]
+    fn cargo_refuses_a_tree_whose_targets_the_work_tree_does_not_have() {
+        let (fx, head) = probe();
+        std::fs::remove_file(fx.root().join("w/src/lib.rs")).unwrap();
+        let said = refused(&fx, &head);
+        // Red when a target is judged by its bytes or not at all.
+        assert!(
+            said.ends_with("reads: w/src/lib.rs is in the tree and not in the work tree"),
+            "{said}"
+        );
+        let (fx, head) = probe();
+        std::fs::write(fx.root().join("w/src/main.rs"), "fn main() {}\n").unwrap();
+        let said = refused(&fx, &head);
+        assert!(
+            said.ends_with("reads: w/src/main.rs is in the work tree and not in the tree"),
+            "{said}"
+        );
+        // A test only metadata lists: tree is answered, metadata refused.
+        let (fx, head) = probe();
+        std::fs::create_dir_all(fx.root().join("w/tests")).unwrap();
+        std::fs::write(fx.root().join("w/tests/t.rs"), "").unwrap();
+        let tree = Corpus::tree(fx.root(), &head).unwrap();
+        assert_eq!(tree.cargo_tree("w", &TREE_ARGS).unwrap().code, Some(0));
+        let said = tree
+            .cargo_metadata("w", &["--no-deps", "--format-version", "1", "--offline"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            said.ends_with("reads: w/tests/t.rs is in the work tree and not in the tree"),
+            "{said}"
         );
     }
 }
