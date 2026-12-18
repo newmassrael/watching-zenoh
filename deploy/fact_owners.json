@@ -1159,7 +1159,7 @@
       "what": "a link to a peer: its socket and flow, the remote id and kind, the rx sequence numbers, the lease, the defragmentation and the life",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_peer_unicast_t;`",
       "owner": [
-        "wz-session-core::transport_table::Peer"
+        "wz-session-core::peer_row::PeerRow"
       ],
       "placement": [],
       "lane": "ONE-link",
@@ -1229,7 +1229,7 @@
       "what": "a member of a multicast group: its receive row and its interceptors",
       "pico": "`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_peer_multicast_t;`",
       "owner": [
-        "wz-session-core::transport_table::Peer"
+        "wz-session-core::peer_row::PeerRow"
       ],
       "placement": [],
       "lane": "ONE-group",

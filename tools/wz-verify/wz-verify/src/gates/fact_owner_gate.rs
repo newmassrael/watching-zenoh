@@ -63,8 +63,9 @@
 //! and is neither. The owner's types hold the state and spread it to none: the field that holds
 //! the owner's outermost type (one no type of the owner holds and none keeps in a collection) by
 //! value PLACES it, and that type and the types around it are holders only by a record of their
-//! own; a `#[repr(transparent)]` type is the owner under another name and places nothing. A second
-//! placement is the state kept twice. A VALUE is carried,
+//! own; a `#[repr(transparent)]` type is the owner under another name and places nothing. The
+//! owner's other types are its rows, records: one held by value outside the owner is kept twice. A
+//! second placement is the state kept twice. A VALUE is carried,
 //! not kept: its forms are its seeds and owner's types and each type of one field that holds a form
 //! by value (the value again under another name); a type of more fields that holds one contains
 //! it, as a sample contains its payload. A name list or a list of field names sees only what its

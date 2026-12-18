@@ -839,7 +839,8 @@ impl TypeGraph {
     /// the records, the tables and the owner's types. An id that names one of it, alone or in a
     /// collection, is a handle and holds nothing, and so is a borrow (`&`, `&mut`, a pointer); a
     /// type that holds a table by value only keeps it, as a session keeps its tables, and is
-    /// neither. The owner's own types are no record by what they hold, and the owner's outermost
+    /// neither. The owner's own types are no record by what they hold, its types but the
+    /// outermost are its rows (records: one held by value elsewhere is kept twice), and its outermost
     /// type, held by value, is placed, not held ([`TypeGraph::placements`]): the type that places it
     /// and the types around that are holders only by a record of their own. Each holder is given
     /// with why: the field and what it holds. An alias is none: it is a name of what it stands
@@ -858,7 +859,10 @@ impl TypeGraph {
         for &o in owner {
             why.entry(o).or_insert_with(|| "its owner".to_string());
         }
-        let mut records: BTreeSet<DefId> = seeds.clone();
+        // The owner's types but its outermost are its rows: one held by value elsewhere is kept
+        // twice.
+        let rows: BTreeSet<DefId> = owner.difference(&tops).copied().collect();
+        let mut records: BTreeSet<DefId> = seeds.union(&rows).copied().collect();
         loop {
             let mut changed = false;
             for (id, held) in holdings.iter().enumerate() {
@@ -1371,14 +1375,32 @@ impl Walker<'_> {
                             .filter(|&i| target.params[i].kind == ParamKind::Type)
                             .collect()
                     };
-                    for (index, &param) in places.iter().enumerate() {
-                        let (arg, written_in) = match last.args.get(index) {
-                            Some(arg) => (arg, at),
-                            None => match &target.params[param].default {
-                                Some(default) => (default, id),
-                                None => continue,
-                            },
-                        };
+                    let given: Vec<(usize, Shape, DefId)> = places
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, &param)| match last.args.get(index) {
+                            Some(arg) => Some((param, arg.clone(), at)),
+                            None => target.params[param]
+                                .default
+                                .clone()
+                                .map(|default| (param, default, id)),
+                        })
+                        .collect();
+                    // What each parameter stands for here, so one the type uses only inside the
+                    // arguments of an associated type of another (`P::Seq<T, N>`) is read as given.
+                    let bound: Bound = given
+                        .iter()
+                        .filter(|(param, _, _)| target.params[*param].kind == ParamKind::Type)
+                        .map(|(param, arg, written)| {
+                            (target.params[*param].name.clone(), arg.clone(), *written)
+                        })
+                        .collect();
+                    let binds = id != self.owner;
+                    if binds {
+                        self.bindings.push((id, bound));
+                    }
+                    for (param, arg, written_in) in &given {
+                        let (param, written_in) = (*param, *written_in);
                         for used in self.uses[id][param].clone() {
                             let (next_mode, next_to) = match used.holder {
                                 Some(holder) => (used.mode, Some(holder)),
@@ -1391,6 +1413,9 @@ impl Walker<'_> {
                                 }
                             }
                         }
+                    }
+                    if binds {
+                        self.bindings.pop();
                     }
                 }
             }
