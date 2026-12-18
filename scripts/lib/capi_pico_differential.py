@@ -1,26 +1,44 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- every function of zenoh-pico's C API that wz's pico ABI carries,
-held to a table of the input classes of its parameters, each cell compared against zenoh-pico or
-exempt with a reason, and the number of functions not yet compared, held as a ratchet.
+"""R<landing> (no register item) -- every function a program written against zenoh-pico's headers
+can make the dynamic linker resolve in zenoh-pico's release build, held to a table of the input
+classes of its parameters, each cell compared against zenoh-pico or exempt with a reason, the
+number of functions not yet compared held as a ratchet, and each such function wz does not export
+red as missing.
 
-Design: docs/capi-pico-differential.md, sections 2, 3 and 5.
+Design: docs/capi-pico-differential.md, sections 2, 3, 5 and 9.4 (the cell runner).
 
-    capi_pico_differential.py --check      the findings of the tree, then the number
-    capi_pico_differential.py --selftest   every rule on fixtures, and the two mutations of the
-                                           real tables that must turn the check red
+    capi_pico_differential.py --check      the findings of the tree, then the numbers
+    capi_pico_differential.py --selftest   every rule on fixtures, and the mutations of the real
+                                           tables that must turn the check red
+    capi_pico_differential.py --added BASE..HEAD
+                                           the lines HEAD adds to the not-compared list that its
+                                           drawn list did not gain
+    capi_pico_differential.py --draw TREE  the reference drawn from a tree built once, written
+    capi_pico_differential.py --drawn TREE the committed reference against the one drawn from TREE
+    capi_pico_differential.py --program OUT FUNCTION...
+                                           the C program of every cell of the functions
+    capi_pico_differential.py --compare REFERENCE WZ
+                                           the two arms' records judged by each cell's row
 
-## The inventory
+## The inventory, drawn from the reference itself
 
-The ABI baselines of the pico C ABI (`docs/abi/capi-pico/<arm>--<target>.json`) are zenoh-pico's
-headers, and wz's, read through the config.h of every pico-ABI arm for every target by the pinned
-compiler (docs/design/capi-abi-baseline.md, sections 2 and 3). Their functions named `z_`, `zp_` or
-`ze_` are zenoh-pico's API as wz carries it: wz's own doors are `zext_*`, and that wz names no
-pico-prefixed function zenoh-pico does not declare is the census's
-(`wz_exports_nothing_upstream_does_not_declare` in pico_abi_symbol_census.rs). The inventory is
-read from those files at every check and written nowhere else, so there is one reading of it. A
-name whose prototype differs between two files is a finding: a cell is a parameter by position.
+`REFERENCE` is drawn (`--draw`) from a tree `pico_upstream_programs.py --host-library
+host-peer-ext-admin --build-into TREE` built (Layer Zpu's `build` leg): zenoh-pico at the pin built
+as the same build as the release library, and that library. Its functions are the link closure of
+zenoh-pico's public headers in that build: a probe that includes `zenoh-pico.h` through the
+build's `config.h` and takes the address of every function those headers declare under a name a
+program may write (ISO C 7.1.3 reserves the names that begin with an underscore) is compiled by
+the pinned compiler, and every name the probe object leaves undefined that zenoh-pico's shared
+library exports as a function is one. That is every function a program written against the
+headers can bind in the library: called by name, or through a body a header inlines into the
+program. Its prototype is the headers' (`capi_abi_baseline_gate.py`'s reading, `extract`). The
+drawing also names, for a reader, each function wz's library of the same profile does not export
+(`wz_lacks`), each declared one the headers define themselves (`header_bodies`), each declared
+one zenoh-pico does not export (`unlinkable`) and each export no program reaches
+(`unreached`). `--drawn` is Layer Zpu's leg that holds the committed file to a new drawing; `--check`
+holds its pin to the tree's gitlink of `vendor/zenoh-pico`.
 
 ## The families
 
@@ -41,17 +59,25 @@ parameter counted from 1 (0 for `call`). The verdicts:
     exempt <reason>               not compared, and why
 
 A test's file is a path of this tree that names the test and the function. A zenoh-pico place is
-the tree's anchor form, its text found in that file at the pin.
+the tree's anchor form, its text found in that file at the pin. A function wz does not export has
+one cell, `0 missing`, red until wz exports it or its row exempts it with a reason.
 
 ## The ratchet
 
-`NOT_COMPARED`, a row table: `"<function>" = "not compared"`, one row a function no cell row
-names. A function of the inventory is compared whole (a row for every cell) or listed; one that is
-neither is red, so an export that arrives is red until its cells have rows or a line of the list
-names it. That line is allowed for an export a pin move of zenoh-pico brought and for no other
-cause (owner 2026-12-18); this check reads one tree, so it does not tell the cause, and the arm that
-reads the base is step 2 of the design's section 9.3. A listed function that has rows, or that the
-inventory no longer has, is red too, so the number the list states is the number measured.
+`NOT_COMPARED`, a row table: `"<function>" = "not compared"`, one row a function wz exports that no
+cell row names. A function of the inventory is compared whole (a row for every cell) or listed;
+one that is neither is red. A listed function that has rows, that the inventory no longer has or
+that wz does not export is red too, so the number the list states is the number measured.
+
+## The cause of a line the list gains (--added)
+
+`--check` reads one tree and cannot tell why a line is there. `--added BASE..HEAD` reads the two
+commits: a line HEAD's list has and BASE's lacks is refused unless BASE's drawn list lacks the
+function and HEAD's has it (owner 2026-12-18), which a pin move and a better reading of the
+reference both are; a BASE that draws no reference draws nothing. A function BASE compares, listed
+again, is a comparison taken away, whatever else the range moves. The landing's preflight asks it
+of the item (`land_preflight.py`, gate `pico-diff`), as it asks `abi_register.py --added`. A BASE
+that has no list judges nothing: the list is born in the range.
 """
 
 from __future__ import annotations
@@ -59,8 +85,12 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import os
 import re
+import string
+import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -68,16 +98,27 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import row_table  # noqa: E402  the form of the three tables
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-BASELINES = "docs/abi/capi-pico"
+REFERENCE = "deploy/capi-pico-differential/reference.json"
 FAMILIES = "deploy/capi-pico-differential/families.toml"
 CELLS = "deploy/capi-pico-differential/cells.toml"
 NOT_COMPARED = "deploy/capi-pico-differential/not-compared.toml"
 PICO_ROOT = "vendor/zenoh-pico/"
+#: The gitlink the reference is drawn at.
+PICO_PIN = PICO_ROOT.rstrip("/")
+REFERENCE_FORMAT = "wz-capi-pico-reference"
+REFERENCE_VERSION = 1
+#: The words of a drawn reference, and the lists of names it holds beside its functions.
+REFERENCE_TEXTS = ("format", "pin", "profile", "target")
+REFERENCE_LISTS = ("header_bodies", "unlinkable", "unreached", "wz_lacks")
+#: The first characters of a name a program may write (ISO C 7.1.3 reserves those an underscore
+#: begins), and those of every name the reading of the headers keeps.
+_WRITABLE = frozenset(string.ascii_letters)
+_EVERY_NAME = tuple(string.ascii_letters + "_")
 
-#: A name of zenoh-pico's API, as the census counts one.
-PICO_NAME = re.compile(r"(?:z|zp|ze)_[A-Za-z0-9_]+")
 #: The class of the one cell of a function of no parameter.
 CALL = "call"
+#: The one cell of a function wz does not export, at parameter 0; only an exemption judges it.
+MISSING = "missing"
 NOT_COMPARED_VALUE = "not compared"
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 _EVIDENCE = r"(?P<path>[\w./-]+)::(?P<test>\w+)"
@@ -96,30 +137,42 @@ Reader = Callable[[str], "str | None"]
 
 @dataclass(frozen=True)
 class Inputs:
-    """What the check judges: the inventory (name to prototype) and the three tables' rows."""
+    """What the check judges: the inventory (name to prototype), the three tables' rows, and the
+    functions of the inventory wz's library does not export."""
 
     inventory: dict[str, str]
     families: dict[str, str]
     cells: dict[str, str]
     not_compared: dict[str, str]
+    lacks: frozenset[str] = frozenset()
 
 
-def inventory_of(baselines: dict[str, dict]) -> tuple[dict[str, str], list[str]]:
-    """The pico-named functions of the baselines (file name to its JSON) with their prototypes,
-    and a finding for each name two files spell otherwise."""
-    protos: dict[str, str] = {}
-    where: dict[str, str] = {}
-    findings = []
-    for name in sorted(baselines):
-        for fn, proto in sorted(baselines[name].get("functions", {}).items()):
-            if not PICO_NAME.fullmatch(fn):
-                continue
-            if fn in protos and protos[fn] != proto:
-                findings.append(f"{fn}: {where[fn]} declares {protos[fn]!r} and {name} {proto!r}")
-                continue
-            protos[fn] = proto
-            where.setdefault(fn, name)
-    return protos, findings
+def reference_findings(doc: object) -> list[str]:
+    """What is wrong with `doc`, the JSON of a drawn reference: a key `--draw` does not write or one
+    it lacks, a value of another shape, and a function wz is said to lack that is not one of it."""
+    if not isinstance(doc, dict):
+        return [f"{REFERENCE}: not a JSON object"]
+    want = {*REFERENCE_TEXTS, "version", "functions", *REFERENCE_LISTS}
+    if set(doc) != want:
+        return [f"{REFERENCE}: its keys are not those --draw writes: {', '.join(sorted(set(doc) ^ want))}"]
+    found = []
+    if doc["format"] != REFERENCE_FORMAT or doc["version"] != REFERENCE_VERSION:
+        found.append(f"{REFERENCE}: format {doc['format']!r} version {doc['version']!r}, not {REFERENCE_FORMAT!r} "
+                     f"version {REFERENCE_VERSION}")
+    if not all(isinstance(doc[key], str) and doc[key] for key in REFERENCE_TEXTS):
+        found.append(f"{REFERENCE}: its {', '.join(REFERENCE_TEXTS)} are not each a word")
+    functions = doc["functions"]
+    if (not isinstance(functions, dict) or not functions
+            or not all(isinstance(fn, str) and isinstance(proto, str) for fn, proto in functions.items())):
+        return found + [f"{REFERENCE}: its functions are no map of names to prototypes"]
+    for key in REFERENCE_LISTS:
+        names = doc[key]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names) or names != sorted(set(names)):
+            found.append(f"{REFERENCE}: its {key} is no sorted list of distinct names")
+        elif key == "wz_lacks":
+            found.extend(f"{REFERENCE}: wz_lacks names {fn}, which is not one of its functions"
+                         for fn in names if fn not in functions)
+    return found
 
 
 def parameters(name: str, proto: str) -> list[str] | None:
@@ -179,6 +232,9 @@ def cells_of(inputs: Inputs) -> tuple[dict[str, list[str]], list[str]]:
     families, findings = families_of(inputs.families)
     out: dict[str, list[str]] = {}
     for fn, proto in sorted(inputs.inventory.items()):
+        if fn in inputs.lacks:
+            out[fn] = [f"0 {MISSING}"]
+            continue
         params = parameters(fn, proto)
         if params is None:
             findings.append(f"{fn}: the prototype {proto!r} is not one of {fn}")
@@ -220,7 +276,8 @@ def row_findings(key: str, value: str, read: Reader) -> list[str]:
 
 
 def check(inputs: Inputs, read: Reader) -> tuple[list[str], int]:
-    """The findings of `inputs`, and the number of inventory functions no cell row names."""
+    """The findings of `inputs`, and the number of the inventory's functions wz exports that no cell
+    row names."""
     cells, findings = cells_of(inputs)
     rowed: dict[str, set[str]] = {}
     for key, value in sorted(inputs.cells.items()):
@@ -233,6 +290,8 @@ def check(inputs: Inputs, read: Reader) -> tuple[list[str], int]:
             continue
         rowed.setdefault(fn, set()).add(cell)
         findings.extend(row_findings(key, value, read))
+        if fn in inputs.lacks and not value.startswith("exempt "):
+            findings.append(f"{CELLS}: {key}: wz exports no {fn}, so only an exemption with its reason judges the cell")
     for fn, have in sorted(rowed.items()):
         for cell in cells.get(fn, []):
             if cell not in have:
@@ -244,12 +303,20 @@ def check(inputs: Inputs, read: Reader) -> tuple[list[str], int]:
             findings.append(f"{NOT_COMPARED}: {fn} is no longer a function of the inventory: take its row out")
         elif fn in rowed:
             findings.append(f"{NOT_COMPARED}: TIGHTER: {fn} has cell rows: take its row out in the same commit")
+        elif fn in inputs.lacks:
+            findings.append(f"{NOT_COMPARED}: {fn}: wz exports no such function, so it is missing and not uncompared: "
+                            f"take its row out")
     for fn in sorted(inputs.inventory):
-        if fn not in rowed and fn not in inputs.not_compared:
-            findings.append(f"NEW: {fn} is exported and compared with zenoh-pico nowhere: give each of its cells a row in "
-                            f"{CELLS}, or, when a pin move of zenoh-pico brought it, a line in {NOT_COMPARED}")
-    missing = sum(1 for fn in inputs.inventory if fn not in rowed)
-    return findings, missing
+        if fn in rowed or fn in inputs.not_compared:
+            continue
+        if fn in inputs.lacks:
+            findings.append(f"MISSING: {fn} is a function zenoh-pico's release build exports and wz's does not: export "
+                            f"it, or exempt its cell \"{fn} 0 {MISSING}\" in {CELLS} with a reason")
+        else:
+            findings.append(f"NEW: {fn} is exported and compared with zenoh-pico nowhere: give each of its cells a row "
+                            f"in {CELLS}, or, when the drawn list gained it in the same commit, a line in {NOT_COMPARED}")
+    not_compared = sum(1 for fn in inputs.inventory if fn not in rowed and fn not in inputs.lacks)
+    return findings, not_compared
 
 
 def table_rows(text: str, path: str) -> dict[str, str]:
@@ -260,16 +327,37 @@ def table_rows(text: str, path: str) -> dict[str, str]:
         raise ValueError(f"{path}: {err}") from err
 
 
-def load(root: pathlib.Path) -> tuple[Inputs, list[str]]:
-    """The tree's inputs, and the findings of reading them."""
-    files = sorted((root / BASELINES).glob("*--*.json"))
-    baselines = {path.name: json.loads(path.read_text(encoding="utf-8")) for path in files}
-    inventory, findings = inventory_of(baselines)
-    if not inventory:
-        findings.append(f"{BASELINES}: no baseline names a pico function: the inventory is empty")
+def tree_pin(root: pathlib.Path) -> str | None:
+    """The commit the index's gitlink of zenoh-pico names, or None where it holds no gitlink there."""
+    entry = _git(root, "ls-files", "-s", "--", PICO_PIN).decode("utf-8").split()
+    return entry[1] if len(entry) >= 4 and entry[0] == "160000" else None
+
+
+def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None) -> tuple[Inputs, list[str]]:
+    """The tree's inputs, and the findings of reading them: a reference that is not drawn, not in
+    the form `--draw` writes, or drawn at another pin than the one `pin_of` reads of the tree
+    (`tree_pin`; None leaves the pin unjudged, as the selftest, which runs no git, does)."""
     tables = [table_rows((root / path).read_text(encoding="utf-8"), path)
               for path in (FAMILIES, CELLS, NOT_COMPARED)]
-    return Inputs(inventory, *tables), findings
+    path = root / REFERENCE
+    if not path.is_file():
+        return Inputs({}, *tables), [f"{REFERENCE}: no reference is drawn, so there is no inventory: draw it from a "
+                                     f"tree Layer Zpu builds (--draw, design 2.1)"]
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    findings = reference_findings(doc)
+    if findings:
+        return Inputs({}, *tables), findings
+    inputs = Inputs(dict(doc["functions"]), *tables, lacks=frozenset(doc["wz_lacks"]))
+    if pin_of is None:
+        return inputs, findings
+    try:
+        pin = pin_of(root)
+    except LookupError as err:
+        return inputs, [f"{REFERENCE}: the tree's pin of {PICO_PIN} cannot be read: {err}"]
+    if doc["pin"] != pin:
+        findings.append(f"{REFERENCE}: drawn at {PICO_PIN} {doc['pin'][:12]} and the tree pins {(pin or 'none')[:12]}: "
+                        f"draw it again at the pin")
+    return inputs, findings
 
 
 def tree_reader(root: pathlib.Path) -> Reader:
@@ -281,25 +369,740 @@ def tree_reader(root: pathlib.Path) -> Reader:
     return read
 
 
+def added_findings(before: dict[str, str] | None, after: dict[str, str], drawn_before: set[str] | None,
+                   drawn_after: set[str] | None, compared_before: set[str]) -> list[str]:
+    """The lines of the list `after` (HEAD's) that `before` (BASE's, None where BASE has no list)
+    lacks and that HEAD's drawn list did not gain: BASE's drawn list (None where BASE draws none)
+    has the function already, or HEAD's (None likewise) has it not. A function BASE's cell rows name
+    (`compared_before`) is a comparison taken away whatever the drawn lists say."""
+    if before is None:
+        return []
+    found = []
+    for fn in sorted(set(after) - set(before)):
+        if fn in compared_before:
+            found.append(f"{NOT_COMPARED}: {fn}: a line the range adds for a function the base compares, which "
+                         f"takes the comparison away; keep its rows in {CELLS}")
+        elif fn in (drawn_before or set()):
+            found.append(f"{NOT_COMPARED}: {fn}: a line the range adds for a function the base's drawn list already "
+                         f"has; only a function the range's drawing gains is listed, so give its cells rows in {CELLS}")
+        elif fn not in (drawn_after or set()):
+            found.append(f"{NOT_COMPARED}: {fn}: a line the range adds for a function its own drawn list does not have")
+    return found
+
+
+def _git(root: pathlib.Path, *args: str, stdin: bytes | None = None) -> bytes:
+    done = subprocess.run(["git", *args], cwd=root, input=stdin, capture_output=True, check=False)
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace").strip().splitlines()[-1:]
+        raise LookupError(f"git {' '.join(args)} ended {done.returncode}: {said[0] if said else 'no word'}")
+    return done.stdout
+
+
+def _blobs(root: pathlib.Path, rev: str, paths: list[str]) -> dict[str, bytes]:
+    """The content of each of `paths` at the commit `rev`, read by one `git cat-file --batch`."""
+    out: dict[str, bytes] = {}
+    if not paths:
+        return out
+    data = _git(root, "cat-file", "--batch", stdin="".join(f"{rev}:{p}\n" for p in paths).encode("utf-8"))
+    at = 0
+    for path in paths:
+        end = data.index(b"\n", at)
+        header = data[at:end].split(b" ")
+        if len(header) != 3 or header[1] != b"blob":
+            raise LookupError(f"{rev}:{path} is no blob ({data[at:end].decode('utf-8', 'replace')})")
+        size = int(header[2])
+        out[path] = data[end + 1:end + 1 + size]
+        at = end + 1 + size + 1
+    return out
+
+
+def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[str] | None, set[str]]:
+    """At the commit `rev`: the rows of the list (None where it has none), the functions of its drawn
+    reference (None where it has none) and the functions its cell rows name."""
+    present = set(_git(root, "ls-tree", "--name-only", rev, "--", NOT_COMPARED, REFERENCE, CELLS)
+                  .decode("utf-8").splitlines())
+    blobs = _blobs(root, rev, sorted(present))
+    rows = table_rows(blobs[NOT_COMPARED].decode("utf-8"), f"{rev[:12]}:{NOT_COMPARED}") if NOT_COMPARED in present else None
+    drawn = None
+    if REFERENCE in present:
+        doc = json.loads(blobs[REFERENCE])
+        if reference_findings(doc):
+            raise ValueError(f"{rev[:12]}:{REFERENCE} is not in the form --draw writes")
+        drawn = set(doc["functions"])
+    cells = table_rows(blobs[CELLS].decode("utf-8"), f"{rev[:12]}:{CELLS}") if CELLS in present else {}
+    return rows, drawn, {key.split(" ", 1)[0] for key in cells}
+
+
+def run_added(root: pathlib.Path, range_: str) -> int:
+    base, dots, head = range_.partition("..")
+    if not base or not dots or not head or head.startswith("."):
+        print("capi-pico-differential: --added takes '<base>..<commit>'", file=sys.stderr)
+        return 2
+    try:
+        before, drawn_before, compared = at_commit(root, base)
+        after, drawn_after, _ = at_commit(root, head)
+    except (LookupError, ValueError) as err:
+        print(f"capi-pico-differential: could not read the range: {err}", file=sys.stderr)
+        return 2
+    if after is None:
+        print(f"capi-pico-differential: PASS {head[:12]} holds no {NOT_COMPARED}; --check judges that")
+        return 0
+    if before is None:
+        print(f"capi-pico-differential: PASS {base[:12]} holds no {NOT_COMPARED}: the list is born in the range")
+        return 0
+    findings = added_findings(before, after, drawn_before, drawn_after, compared)
+    for line in findings:
+        print(f"capi-pico-differential: FAIL {line}")
+    if findings:
+        return 1
+    print(f"capi-pico-differential: PASS {head[:12]} adds {len(set(after) - set(before))} line(s) to "
+          f"{NOT_COMPARED} against {base[:12]}, each for a function the range's drawn list gained")
+    return 0
+
+
 def run_check(root: pathlib.Path) -> int:
     try:
-        inputs, findings = load(root)
+        inputs, findings = load(root, tree_pin)
     except (OSError, ValueError) as err:
         print(f"capi-pico-differential: FAIL: {err}")
         return 1
-    more, missing = check(inputs, tree_reader(root))
+    more, not_compared = check(inputs, tree_reader(root))
     findings += more
     cells, _ = cells_of(inputs)
     for line in findings:
         print(f"capi-pico-differential: {line}")
-    total = len(inputs.inventory)
-    print(f"capi-pico-differential: {missing} of {total} exported zenoh-pico functions not compared with zenoh-pico "
-          f"({sum(len(c) for c in cells.values())} cells, {len(inputs.cells)} with a row)")
+    total, lacked = len(inputs.inventory), len(inputs.lacks)
+    exempt = sum(1 for fn in inputs.lacks if inputs.cells.get(f"{fn} 0 {MISSING}", "").startswith("exempt "))
+    print(f"capi-pico-differential: {total} functions zenoh-pico's release build lets a program bind; "
+          f"{not_compared} of the {total - lacked} wz exports not compared with zenoh-pico "
+          f"({sum(len(c) for fn, c in cells.items() if fn not in inputs.lacks)} cells, {len(inputs.cells)} rows); "
+          f"{lacked} wz does not export ({exempt} exempt)")
     if findings:
         print(f"capi-pico-differential: FAIL ({len(findings)} finding(s))")
         return 1
     print("capi-pico-differential: OK")
     return 0
+
+
+# --- the drawing of the reference (design 2.1) -----------------------------------------------------
+
+
+class Refusal(Exception):
+    """A tree no reference is drawn from."""
+
+
+def entry_names(protos: dict[str, str]) -> list[str]:
+    """The functions the headers declare under a name a program may write: none an underscore
+    begins (ISO C 7.1.3)."""
+    return sorted(fn for fn in protos if fn[:1] in _WRITABLE)
+
+
+def link_probe(entries: list[str]) -> str:
+    """The probe of the link closure: the headers, then the address of each of `entries`, so the
+    object it compiles to leaves undefined each function a call of one of them binds in a library,
+    one a body the headers inline calls included."""
+    return '#include "probe_head.c"\n' + "".join(f"__typeof__(&{fn}) {_P}_link_{fn} = &{fn};\n" for fn in entries)
+
+
+def drawn_document(protos: dict[str, str], referenced: frozenset[str], exported: frozenset[str],
+                   wz: frozenset[str], pin: str, profile: str, target: str) -> dict:
+    """The reference: `protos` the functions the headers declare, `referenced` the names the link
+    probe leaves undefined, `exported` and `wz` the functions zenoh-pico's library and wz's export.
+    A ValueError where a function the headers reach has no prototype of theirs."""
+    entries = set(entry_names(protos))
+    inventory = sorted(referenced & exported)
+    unread = [fn for fn in inventory if fn not in protos]
+    if unread:
+        raise ValueError(f"{len(unread)} function(s) the headers reach are declared outside them, {unread[0]} "
+                         "first, and the inventory holds only prototypes the headers state")
+    return {"format": REFERENCE_FORMAT, "version": REFERENCE_VERSION, "pin": pin, "profile": profile,
+            "target": target, "functions": {fn: protos[fn] for fn in inventory},
+            "wz_lacks": sorted(set(inventory) - wz),
+            "header_bodies": sorted(entries - referenced),
+            "unlinkable": sorted((entries & referenced) - exported),
+            "unreached": sorted(exported - referenced)}
+
+
+def held_refusals(decl: dict, enabled: set[str], on: frozenset[str]) -> list[str]:
+    """Each switch a session's policy holds (`wz_config.policy_held_switches`) whose capability the
+    release library has (`enabled`) and the reference's header leaves off (`on`, the switches it
+    states on): the control a size reading builds leaves such a switch off, and the reference of
+    the surface leaves out no function the release carries."""
+    import wz_config
+
+    held = wz_config.policy_held_switches(decl)
+    out = []
+    for row in decl["switches"]:
+        cap = row.get("anchor", "").removeprefix(wz_config.PICO_DROP_IN)
+        if row["switch"] in held and cap in enabled and row["switch"] not in on:
+            out.append(f"{row['switch']}: the release carries {cap} and zenoh-pico was built without it")
+    return out
+
+
+def shared_object(library, name: str) -> pathlib.Path:
+    """The one `lib<name>.so` the directories a tree's library is loaded from hold."""
+    hits = sorted({d / f"lib{name}.so" for d in library.run_from if (d / f"lib{name}.so").is_file()})
+    if len(hits) != 1:
+        raise Refusal(f"the tree holds {len(hits)} lib{name}.so where {library.label} is loaded from, not one")
+    return hits[0]
+
+
+def draw(top: pathlib.Path) -> dict:
+    """The reference drawn from `top`, a tree `pico_upstream_programs.py --build-into` built of the
+    release profile from this checkout (`read_asked` refuses another): the headers of its zenoh-pico
+    read and probed by the pinned compiler, and the two shared libraries read."""
+    import capi_abi_baseline_gate as abi
+    import elf_facts
+    import pico_upstream_programs as pup
+    import pico_windows_package as pwp
+    import wz_config
+
+    manifest, libs, _ = pup.read_asked(argparse.Namespace(prebuilt=str(top), package=None, width=None))
+    release = wz_config.PACKAGE_PICO_PROFILE.stem
+    profile = (manifest.get("inputs") or {}).get("profile")
+    if profile != {"name": release}:
+        raise Refusal(f"{top} is a build of the profile {profile}, and the reference is the release's, {release}")
+    library, reference = libs[pup.LIBRARY], libs[pup.REFERENCE]
+    if library.instrumentation or reference.instrumentation:
+        raise Refusal(f"{top} was built under {library.instrumentation.word or reference.instrumentation.word}, "
+                      "which exports what the release does not")
+    pin = tree_pin(ROOT)
+    checked_out = _git(ROOT / PICO_PIN, "rev-parse", "HEAD").decode("utf-8").strip()
+    if pin is None or checked_out != pin:
+        raise Refusal(f"{PICO_PIN} is checked out at {checked_out[:12]} and the tree pins {(pin or 'none')[:12]}")
+    decl = wz_config.load_decl()
+    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+    plan = pup.resolved_library(decl, release)
+    enabled = wz_config.enabled_features(table, pwp.library_features(plan["features"], table))
+    held = held_refusals(decl, enabled, reference.on)
+    if held:
+        raise Refusal("; ".join(held))
+    triple = pup.host_triple()
+    target = next((key for key, spec in abi.TARGETS.items() if spec["triple"] == triple), None)
+    if target is None:
+        raise Refusal(f"the pinned compiler reads no headers for {triple}")
+    why = abi.compiler()
+    if why:
+        raise Refusal(why)
+    search: tuple[pathlib.Path, ...] = ()
+    if reference.tls:
+        given = os.environ.get("WZ_MBEDTLS_PREFIX")
+        search = (pup.mbedtls_prefix(pathlib.Path(given) if given else pup.artifact(pup.MBEDTLS_PRODUCT)) / "include",)
+    population = abi.Population(name="zenoh-pico", target=target, roots=(reference.includes[0],),
+                                entries=("zenoh-pico.h",), prefixes=_EVERY_NAME, macro_prefixes=(), search=search,
+                                defines=(abi.TARGETS[target]["platform"],))
+    protos = abi.extract(population)["functions"]
+    with tempfile.TemporaryDirectory(prefix="pico-reference-") as tmp:
+        work = pathlib.Path(tmp)
+        includes, _ = abi.stage(work, population)
+        (work / "probe_link.c").write_text(link_probe(entry_names(protos)), encoding="utf-8")
+        abi.run([abi.ZIG, "cc", *abi.TARGETS[target]["flags"], f"-std={population.std}", *includes, "-c",
+                 "probe_link.c", "-o", "probe_link.o"], work)
+        referenced = elf_facts.undefined_symbols((work / "probe_link.o").read_bytes())
+    exported = elf_facts.exported_functions(shared_object(reference, "zenohpico").read_bytes())
+    wz = elf_facts.exported_functions(shared_object(library, pwp.LIBRARY).read_bytes())
+    return drawn_document(protos, referenced, exported, wz, pin, release, triple)
+
+
+def reference_text(doc: dict) -> str:
+    """A drawn reference as `--draw` writes it and the tree commits it."""
+    return json.dumps(doc, indent=1, sort_keys=True) + "\n"
+
+
+def drawn_differences(committed: dict | None, drawn: dict) -> list[str]:
+    """What the committed reference says otherwise than the one drawn: each word, and of each set
+    of names the first ones gained and lost."""
+    if committed is None:
+        return [f"{REFERENCE} is not in the tree"]
+    out = []
+    for key in sorted(set(committed) | set(drawn)):
+        was, now = committed.get(key), drawn.get(key)
+        if was == now:
+            continue
+        if isinstance(was, (dict, list)) and isinstance(now, (dict, list)):
+            gained, lost = sorted(set(now) - set(was)), sorted(set(was) - set(now))
+            moved = sorted(fn for fn in set(was) & set(now) if isinstance(was, dict) and was[fn] != now[fn])
+            out.append(f"{key}: {len(gained)} gained ({', '.join(gained[:5])}), {len(lost)} lost "
+                       f"({', '.join(lost[:5])}), {len(moved)} otherwise ({', '.join(moved[:5])})")
+        else:
+            out.append(f"{key}: committed {was!r}, drawn {now!r}")
+    return out
+
+
+def run_draw(top: str, judge: bool) -> int:
+    import capi_abi_baseline_gate as abi
+    import elf_facts
+    import pico_upstream_programs as pup
+
+    try:
+        doc = draw(pathlib.Path(top).resolve())
+    except (Refusal, pup.Refusal, abi.Refusal, elf_facts.ElfError, LookupError, OSError, ValueError) as err:
+        print(f"capi-pico-differential: no reference is drawn from {top}: {err}", file=sys.stderr)
+        return 2
+    path = ROOT / REFERENCE
+    if not judge:
+        path.write_text(reference_text(doc), encoding="utf-8")
+        print(f"capi-pico-differential: wrote {REFERENCE}: {len(doc['functions'])} functions, "
+              f"{len(doc['wz_lacks'])} wz does not export, {len(doc['header_bodies'])} header bodies, "
+              f"{len(doc['unlinkable'])} unlinkable, {len(doc['unreached'])} unreached")
+        return 0
+    differences = drawn_differences(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None, doc)
+    for line in differences:
+        print(f"capi-pico-differential: FAIL {REFERENCE} {line}")
+    if differences:
+        print(f"capi-pico-differential: draw it again (--draw {top}) and commit what it writes")
+        return 1
+    print(f"capi-pico-differential: PASS {REFERENCE} is what {top} draws: {len(doc['functions'])} functions, "
+          f"{len(doc['wz_lacks'])} wz does not export")
+    return 0
+
+
+# --- the cell runner: one C program for both arms, and the judgement of its records ---------------
+#
+# Design sections 4.1 and 4.2. The program is written from the inventory, the families and the rows,
+# compiled once against zenoh-pico's headers and linked twice, against the oracle libzenohpico and
+# against wz's library of the same arm; each cell runs in a child of its own, so a crash is an
+# outcome. Its records are compared by --compare under the verdict of each cell's row.
+
+#: The prefix of every name the program defines, so none meets a name of zenoh-pico.
+_P = "wzd"
+#: The byte an object of the junk class is filled with, and the length of the over-limit text.
+JUNK = 0xA5
+OVER_LIMIT = 65536
+#: How long a cell's child may run before it is stopped, in seconds: a stop is its outcome.
+CELL_SECONDS = 10
+
+#: The class a parameter takes in a cell that varies another: the first of these the runner can
+#: make. A family absent here is not made yet, and its functions' cells are unmade.
+TYPICAL = {
+    "owned-target": ("gravestone", "junk"),
+    "owned-read": ("live", "live-empty", "gravestone"),
+    "moved": ("live", "gravestone"),
+    "loaned-read": ("typical", "boundary", "live-empty", "loan-of-gravestone"),
+    "loaned-write": ("typical", "boundary", "live-empty", "loan-of-gravestone"),
+    "view-target": ("junk",),
+    "text": ("typical",),
+    "bytes-read": ("typical",),
+    "unsigned": ("typical",),
+    "signed": ("one",),
+    "out-value": ("valid",),
+    "value-read": ("typical",),
+}
+
+#: A role (design, 3.2): a parameter that is the length of the buffer another one points to, by
+#: (function, parameter): its classes are read against that buffer, and a length past it reads
+#: memory neither library owns, so such a cell is not run.
+LENGTH_OF = {
+    ("z_bytes_copy_from_buf", 3): 2,
+    ("z_keyexpr_is_canon", 2): 1,
+    ("z_slice_copy_from_buf", 3): 2,
+    ("z_string_copy_from_substr", 3): 2,
+    ("z_view_slice_from_buf", 3): 2,
+}
+PAST_BUFFER = "a length past its buffer reads memory neither library owns"
+
+#: How a value of an owned type is made, by the type's stem: live, live-empty and boundary (one
+#: byte). A stem absent here (a reply error, which only a session makes) has those classes unmade.
+_LIVE = {
+    "string": ('z_string_copy_from_str(&{v}, "live")', "z_string_empty(&{v})", 'z_string_copy_from_str(&{v}, "a")'),
+    "slice": ('z_slice_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_slice_empty(&{v})",
+              'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
+    "bytes": ('z_bytes_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_bytes_empty(&{v})",
+              'z_bytes_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
+}
+#: What is read of a loaned value, by its stem: each a field and the C that prints it from the
+#: loan {l} under the record key {k}.
+_READERS = {
+    "string": ('{p}_size({k}, "{f}.len", z_string_len({l}));',
+               '{p}_hex({k}, "{f}.data", z_string_data({l}), z_string_len({l}));'),
+    "slice": ('{p}_size({k}, "{f}.len", z_slice_len({l}));',
+              '{p}_hex({k}, "{f}.data", z_slice_data({l}), z_slice_len({l}));'),
+    "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));',),
+    "reply_err": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_reply_err_payload({l})));',),
+}
+#: What is read of a plain value an out parameter receives, by its type.
+_VALUE_READERS = {
+    "z_entity_global_id_t": ('{p}_size({k}, "{f}.eid", (size_t)z_entity_global_id_eid({v}));',
+                             '{{ z_id_t {p}_z = z_entity_global_id_zid({v}); {p}_hex({k}, "{f}.zid", &{p}_z, sizeof {p}_z); }}'),
+}
+#: A text or a buffer of each class, and its length; NULL is given the typical length, so the
+#: cell asks what a NULL where the buffer was does.
+_TEXT = {"null": ("NULL", 14), "empty": ('""', 0), "one-byte": ('"a"', 1), "typical": ('"demo/example/a"', 14),
+         "invalid-utf8": ('"\\xff\\xfe"', 2), "over-limit": (f"{_P}_over_limit", OVER_LIMIT)}
+_BYTES = {"null": ("NULL", 10), "one-byte": ('(const uint8_t *)"\\x01"', 1), "typical": ('(const uint8_t *)"live-bytes"', 10)}
+_UNSIGNED_MAX = {"size_t": "SIZE_MAX", "unsigned long": "ULONG_MAX", "uint32_t": "UINT32_MAX", "uint8_t": "UINT8_MAX"}
+_SIGNED = {"int": ("INT_MIN", "INT_MAX"), "int64_t": ("INT64_MIN", "INT64_MAX")}
+_STEM = re.compile(r"(?:const )?z_(owned|loaned|moved|view)_([a-z0-9_]+)_t [*]")
+_PLAIN = re.compile(r"(?:const )?([a-z_0-9]+) [*]")
+
+
+@dataclass
+class Made:
+    """One argument of a cell: the C that makes it, the expression passed, the object behind it a
+    returned pointer is placed against, what is read of it after the call, and, for a buffer, its
+    length."""
+
+    decls: list[str]
+    arg: str
+    base: str | None = None
+    after: list[str] | None = None
+    length: int | None = None
+
+
+def _readers(stem: str, loan: str, field: str, key: str) -> list[str]:
+    return [r.format(p=_P, k=key, f=field, l=loan) for r in _READERS.get(stem, ())]
+
+
+def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffers: dict[int, int]) -> Made | str:
+    """The argument of parameter 'at' of 'fn' in the class 'cls', or why it cannot be made."""
+    v, f = f"a{at}", f"a{at}"
+    stem_m = _STEM.fullmatch(spelling)
+    stem = stem_m.group(2) if stem_m else ""
+    if family == "text":
+        text, length = _TEXT[cls]
+        return Made([], text, length=length)
+    if family == "bytes-read":
+        data, length = _BYTES[cls]
+        return Made([], data, length=length)
+    if cls == "null":
+        return Made([], "NULL")
+    if family in ("unsigned", "signed"):
+        ctype = spelling
+        if (fn, at) in LENGTH_OF:
+            own = buffers.get(LENGTH_OF[(fn, at)], 0)
+            value = {"zero": 0, "one": 1, "typical": own}.get(cls)
+            if value is None or value > own:
+                return PAST_BUFFER
+            return Made([], f"({ctype}){value}")
+        if family == "unsigned":
+            top = _UNSIGNED_MAX[ctype]
+            value = {"zero": "0", "one": "1", "typical": "42", "max-minus-one": f"{top} - 1", "max": top}[cls]
+        else:
+            low, top = _SIGNED[ctype]
+            value = {"min": low, "minus-one": "-1", "zero": "0", "one": "1", "max": top}[cls]
+        return Made([], f"({ctype})({value})")
+    if family in ("owned-target", "owned-read", "moved", "loaned-read", "loaned-write"):
+        owned = f"z_owned_{stem}_t"
+        o = v if family == "owned-target" else f"o{at}"
+        decls = [f"{owned} {o};", f"z_internal_{stem}_null(&{o});"]
+        made = {"live": 0, "typical": 0, "live-empty": 1, "boundary": 2}
+        if cls == "junk":
+            decls = [f"{owned} {o};", f"memset(&{o}, {JUNK}, sizeof {o});"]
+        elif cls in made:
+            if stem not in _LIVE:
+                return f"no {cls} {stem} is made without a session"
+            decls.append(_LIVE[stem][made[cls]].format(v=o) + ";")
+        elif cls in ("moved-from", "dropped"):
+            if stem in _LIVE:
+                decls.append(_LIVE[stem][0].format(v=o) + ";")
+            if cls == "moved-from":
+                decls += [f"{owned} {o}_to;", f"z_{stem}_take(&{o}_to, z_{stem}_move(&{o}));"]
+            else:
+                decls.append(f"z_{stem}_drop(z_{stem}_move(&{o}));")
+        elif cls not in ("gravestone", "loan-of-gravestone"):
+            return f"the class {cls} of {family} is not made yet"
+        if family == "owned-target":
+            after = [f'{_P}_int({key}, "{f}.check", z_internal_{stem}_check(&{o}));',
+                     f"if (z_internal_{stem}_check(&{o}) && {_P}_ok) {{",
+                     *("    " + r for r in _readers(stem, f"z_{stem}_loan(&{o})", f, key)), "}"]
+            return Made(decls, f"&{o}", f"&{o}", after)
+        if family == "owned-read":
+            return Made(decls, f"&{o}", f"&{o}")
+        if family == "moved":
+            return Made(decls, f"z_{stem}_move(&{o})", f"&{o}",
+                        [f'{_P}_int({key}, "{f}.source-check", z_internal_{stem}_check(&{o}));'])
+        loan = f"z_{stem}_loan(&{o})" if family == "loaned-read" else f"z_{stem}_loan_mut(&{o})"
+        return Made(decls, loan, f"&{o}")
+    if family == "view-target":
+        if cls != "junk":
+            return f"the class {cls} of {family} is not made yet"
+        view = f"z_view_{stem}_t"
+        decls = [f"{view} {v};", f"memset(&{v}, {JUNK}, sizeof {v});", f"{view} {v}_was;",
+                 f"memcpy(&{v}_was, &{v}, sizeof {v});"]
+        after = [f'{_P}_int({key}, "{f}.untouched", memcmp(&{v}, &{v}_was, sizeof {v}) == 0);',
+                 f"if ({_P}_ok) {{", *("    " + r for r in _readers(stem, f"z_view_{stem}_loan(&{v})", f, key)), "}"]
+        return Made(decls, f"&{v}", f"&{v}", after)
+    plain = _PLAIN.fullmatch(spelling)
+    if family in ("out-value", "value-read") and plain:
+        ctype = plain.group(1)
+        decls = [f"{ctype} {v};"]
+        if family == "out-value":
+            decls += [f"memset(&{v}, {JUNK}, sizeof {v});", f"{ctype} {v}_was;", f"memcpy(&{v}_was, &{v}, sizeof {v});"]
+            readers = [r.format(p=_P, k=key, f=f, v=f"&{v}") for r in _VALUE_READERS.get(ctype, ())]
+            after = [f'{_P}_int({key}, "{f}.untouched", memcmp(&{v}, &{v}_was, sizeof {v}) == 0);',
+                     f"if ({_P}_ok) {{", *("    " + r for r in readers or (f'{_P}_hex({key}, "{f}.value", &{v}, sizeof {v});',)), "}"]
+            return Made(decls, f"&{v}", f"&{v}", after)
+        fill = {"zero": f"memset(&{v}, 0, sizeof {v});", "all-ones": f"memset(&{v}, 0xff, sizeof {v});",
+                "typical": f"for (size_t {v}_i = 0; {v}_i < sizeof {v}; {v}_i++) ((uint8_t *)&{v})[{v}_i] = (uint8_t)({v}_i + 1);"}
+        decls.append(fill[cls])
+        return Made(decls, f"&{v}", f"&{v}")
+    return f"the family {family} is not made yet"
+
+
+def _family(spelling: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]]) -> str:
+    return next(name for name, (pattern, _) in families.items() if pattern.fullmatch(spelling))
+
+
+def _return_type(fn: str, proto: str) -> str:
+    return proto[:proto.index(f"{fn}(")].strip()
+
+
+def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]]) -> list[str]:
+    """The C statements of one cell, which print its record under the key '<fn> <cell>'."""
+    key = f'"{fn} {cell}"'
+    params = parameters(fn, proto) or []
+    at, _, cls = cell.partition(" ")
+    varied = int(at)
+    # A length is made after the buffer it is the length of.
+    order = sorted(range(1, len(params) + 1), key=lambda i: ((fn, i) in LENGTH_OF, i))
+    made: dict[int, Made] = {}
+    buffers: dict[int, int] = {}
+    used = []
+    for i in order:
+        spelling = params[i - 1]
+        family = _family(spelling, families)
+        if i == varied:
+            got = make(fn, i, spelling, family, cls, key, buffers)
+            if isinstance(got, str):
+                return [f'{_P}_say({key}, "unmade", "{got}");']
+        else:
+            got = "no typical class is made"
+            for typical in TYPICAL.get(family, ()):
+                got = make(fn, i, spelling, family, typical, key, buffers)
+                if isinstance(got, Made):
+                    used.append(f"{i}:{typical}")
+                    break
+            if isinstance(got, str):
+                return [f'{_P}_say({key}, "unmade", "parameter {i}: {got}");']
+        if got.length is not None:
+            buffers[i] = got.length
+        made[i] = got
+    ret = _return_type(fn, proto)
+    args = ", ".join(made[i].arg for i in range(1, len(params) + 1))
+    out = [d for i in range(1, len(params) + 1) for d in made[i].decls]
+    if used:
+        out.append(f'{_P}_say({key}, "with", "{" ".join(used)}");')
+    bases = [(i, made[i].base) for i in range(1, len(params) + 1) if made[i].base]
+    if ret == "void":
+        out += [f"{fn}({args});", f"int {_P}_ok = 1;"]
+    elif ret == "z_result_t":
+        out += [f"z_result_t {_P}_r = {fn}({args});", f'{_P}_int({key}, "rc", (long long){_P}_r);',
+                f"int {_P}_ok = {_P}_r == 0;"]
+    elif ret in ("_Bool", "bool", "int"):
+        out += [f'{_P}_int({key}, "ret", (long long){fn}({args}));', f"int {_P}_ok = 1;"]
+    elif ret in _UNSIGNED_MAX:
+        out += [f'{_P}_size({key}, "ret", (size_t){fn}({args}));', f"int {_P}_ok = 1;"]
+    elif ret.endswith("*"):
+        out.append(f"const void *{_P}_p = (const void *){fn}({args});")
+        where = " else ".join(
+            f'if ({_P}_p == (const void *){b}) {_P}_say({key}, "ret", "arg{i}"); '
+            f'else if ((const char *){_P}_p > (const char *){b} && (const char *){_P}_p < (const char *){b} + sizeof *{b}) '
+            f'{_P}_say({key}, "ret", "inside-arg{i}");' for i, b in bases)
+        out.append(f'if ({_P}_p == NULL) {_P}_say({key}, "ret", "null"); else {where + " else " if where else ""}'
+                   f'{_P}_say({key}, "ret", "other");')
+        loaned = _STEM.fullmatch(ret)
+        if loaned and loaned.group(1) == "loaned":
+            out += [f"if ({_P}_p != NULL) {{",
+                    *("    " + r for r in _readers(loaned.group(2), f"(const z_loaned_{loaned.group(2)}_t *){_P}_p", "ret", key)),
+                    "}"]
+        out.append(f"int {_P}_ok = 1;")
+    else:
+        return [f'{_P}_say({key}, "unmade", "the return type {ret} is not read yet");']
+    for i in range(1, len(params) + 1):
+        out += made[i].after or []
+    out.append(f"(void){_P}_ok;")
+    return out
+
+
+_PRELUDE = r'''// Written by scripts/lib/capi_pico_differential.py --program; compiled once and linked twice.
+#include <limits.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "zenoh-pico.h"
+
+static char @_over_limit[@OVER + 1];
+
+static void @_say(const char *k, const char *f, const char *v) { printf("%s\t%s=%s\n", k, f, v); }
+static void @_int(const char *k, const char *f, long long v) { printf("%s\t%s=%lld\n", k, f, v); }
+static void @_size(const char *k, const char *f, size_t v) { printf("%s\t%s=%zu\n", k, f, v); }
+static void @_hex(const char *k, const char *f, const void *p, size_t n) {
+    const unsigned char *b = (const unsigned char *)p;
+    printf("%s\t%s=", k, f);
+    if (b == NULL) {
+        printf("null\n");
+        return;
+    }
+    if (n > 64) {
+        printf("%zu:", n);
+        n = 64;
+    }
+    printf("[");
+    for (size_t i = 0; i < n; i++) printf("%02x", b[i]);
+    printf("]\n");
+}
+'''
+
+
+def program(inputs: Inputs, functions: list[str]) -> str:
+    """The C program of every cell of 'functions': one child a cell, a record line a field, the
+    cells an exemption row names left out, and a last line that counts the cells."""
+    families, _ = families_of(inputs.families)
+    cells, _ = cells_of(inputs)
+    out = [_PRELUDE.replace("@OVER", str(OVER_LIMIT)).replace("@", _P)]
+    table = []
+    for fn in functions:
+        for n, cell in enumerate(cells[fn]):
+            name = f"{_P}_{fn}_{n}"
+            key = f"{fn} {cell}"
+            if inputs.cells.get(key, "").startswith("exempt "):
+                body = [f'{_P}_say("{key}", "skipped", "exempt");']
+            else:
+                body = cell_body(fn, inputs.inventory[fn], cell, families)
+            out += [f"static void {name}(void) {{", *("    " + line for line in body), "}", ""]
+            table.append((key, name))
+    out += ["static const struct {", "    const char *key;", "    void (*run)(void);", f"}} {_P}_cells[] = {{",
+            *(f'    {{"{key}", {name}}},' for key, name in table), "};", "",
+            "int main(void) {",
+            "    setvbuf(stdout, NULL, _IONBF, 0);",
+            f"    memset({_P}_over_limit, 'a', {OVER_LIMIT});",
+            f'    printf("{_P}\\terr-null=%d\\terr-invalid=%d\\n", (int)_Z_ERR_NULL, (int)_Z_ERR_INVALID);',
+            f"    size_t n = sizeof {_P}_cells / sizeof {_P}_cells[0];",
+            "    for (size_t i = 0; i < n; i++) {",
+            "        pid_t child = fork();",
+            "        if (child == 0) {",
+            f"            alarm({CELL_SECONDS});",
+            f"            {_P}_cells[i].run();",
+            "            _exit(0);",
+            "        }",
+            "        int status = 0;",
+            "        if (child < 0 || waitpid(child, &status, 0) != child) {",
+            f'            printf("%s\\tharness=no child\\n", {_P}_cells[i].key);',
+            "            continue;",
+            "        }",
+            "        if (WIFSIGNALED(status)) {",
+            f'            printf("%s\\tsignal=%d\\n", {_P}_cells[i].key, WTERMSIG(status));',
+            "        } else if (WEXITSTATUS(status) != 0) {",
+            f'            printf("%s\\texit=%d\\n", {_P}_cells[i].key, WEXITSTATUS(status));',
+            "        }",
+            "    }",
+            f'    printf("{_P}\\tcells=%zu\\n", n);',
+            "    return 0;",
+            "}", ""]
+    return "\n".join(out)
+
+
+def records(text: str) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """The records of a run (cell key to its fields in order) and the program's own fields."""
+    cells: dict[str, list[str]] = {}
+    own: dict[str, str] = {}
+    for line in text.splitlines():
+        key, tab, rest = line.partition("\t")
+        if not tab:
+            continue
+        if key == _P:
+            own.update(part.partition("=")[::2] for part in rest.split("\t"))
+        else:
+            cells.setdefault(key, []).append(rest)
+    return cells, own
+
+
+def _stronger(record: list[str], cls: str, own: dict[str, str]) -> str | None:
+    """Why 'record', wz's in a cell zenoh-pico leaves undefined, is not the stronger guarantee."""
+    fields = dict(part.partition("=")[::2] for part in record)
+    if "signal" in fields or "exit" in fields:
+        return "it ended by a signal or an exit"
+    want = own.get("err-null") if cls == "null" else own.get("err-invalid")
+    if "rc" in fields and fields["rc"] != want:
+        return f"rc={fields['rc']}, not {want}"
+    held = [name for name, value in fields.items() if name.endswith(".check") and value != "0"]
+    if held:
+        return f"{', '.join(held)} is not the gravestone"
+    written = [name for name, value in fields.items() if name.endswith(".untouched") and value != "1"]
+    if written:
+        return f"{', '.join(written)}: a plain out parameter was written"
+    return None
+
+
+def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], list[str]]:
+    """What the two runs say under each cell's row: the lines to print, and the failures. A cell
+    with no row is told and judges nothing; its function is in the not-compared list."""
+    ref, ref_own = records(reference)
+    got, got_own = records(wz)
+    told, failed = [], []
+    if "cells" not in ref_own or int(ref_own["cells"]) != len(ref):
+        failed.append(f"the reference arm recorded {len(ref)} cell(s) and said {ref_own.get('cells', 'nothing')}: it did not run whole")
+    if got_own.get("cells") != ref_own.get("cells"):
+        failed.append(f"the wz arm said {got_own.get('cells', 'nothing')} cell(s), the reference {ref_own.get('cells', 'nothing')}")
+    for key in sorted(set(got) - set(ref)):
+        failed.append(f"{key}: the wz arm recorded a cell the reference did not")
+    counts = {"equal": 0, "differ": 0, "unmade": 0}
+    for key, expected in ref.items():
+        actual = got.get(key)
+        row = rows.get(key, "")
+        verdict = row.split(" ", 1)[0] if row else ""
+        unmade = any(f.startswith(("unmade=", "skipped=")) for f in expected)
+        if actual is None:
+            failed.append(f"{key}: the wz arm recorded nothing")
+            continue
+        if unmade:
+            counts["unmade"] += 1
+            if actual != expected:
+                failed.append(f"{key}: an unmade cell reads otherwise on the two arms: {actual} and {expected}")
+            told.append(f"{key}: {'; '.join(expected)}")
+            continue
+        same = actual == expected
+        counts["equal" if same else "differ"] += 1
+        said = f"{key}: {'equal' if same else 'DIFFER'} ({verdict or 'no row'})\n    pico: {'; '.join(expected)}"
+        if not same:
+            said += f"\n    wz:   {'; '.join(actual)}"
+        told.append(said)
+        if verdict == "compared" and not same:
+            failed.append(f"{key}: its row says compared and the records differ")
+        elif verdict == "pico-defect" and same:
+            failed.append(f"{key}: its row says pico-defect and the records are equal: the row is stale")
+        elif verdict == "stronger":
+            why = _stronger(actual, key.rsplit(" ", 1)[1], got_own)
+            if why:
+                failed.append(f"{key}: its row says stronger and wz's record is not: {why}")
+    told.append(f"{len(ref)} cell(s): {counts['equal']} equal, {counts['differ']} differ, {counts['unmade']} unmade or skipped")
+    return told, failed
+
+
+def run_program(root: pathlib.Path, out: str, functions: list[str]) -> int:
+    try:
+        inputs, findings = load(root, tree_pin)
+    except (OSError, ValueError) as err:
+        print(f"capi-pico-differential: FAIL: {err}", file=sys.stderr)
+        return 2
+    unknown = [f"{fn} is not a function of the inventory" for fn in functions if fn not in inputs.inventory]
+    unknown += [f"wz exports no {fn}, so it has no cell to run" for fn in functions if fn in inputs.lacks]
+    if findings or unknown:
+        for line in findings + unknown:
+            print(f"capi-pico-differential: {line}", file=sys.stderr)
+        return 2
+    pathlib.Path(out).write_text(program(inputs, functions), encoding="utf-8")
+    return 0
+
+
+def run_compare(root: pathlib.Path, reference: str, wz: str) -> int:
+    try:
+        inputs, _ = load(root, tree_pin)
+        told, failed = compare(pathlib.Path(reference).read_text(encoding="utf-8"),
+                               pathlib.Path(wz).read_text(encoding="utf-8"), inputs.cells)
+    except (OSError, ValueError) as err:
+        print(f"capi-pico-differential: FAIL: {err}")
+        return 2
+    for line in told:
+        print(line)
+    for line in failed:
+        print(f"capi-pico-differential: FAIL {line}")
+    return 1 if failed else 0
 
 
 # --- selftest -------------------------------------------------------------------------------------
@@ -402,23 +1205,96 @@ def selftest() -> int:
     expect("a pico defect whose text is not at the pin",
            _with(base, cells={**base.cells, "z_bytes_len 1 typical": "pico-defect " + place.format("gone(")}),
            "is not in " + fixture_place)
-    protos, found = inventory_of({"a.json": {"functions": {"z_f": "void z_f(int)", "zext_g": "void zext_g(void)"}},
-                                  "b.json": {"functions": {"z_f": "void z_f(long)"}}})
-    if set(protos) != {"z_f"} or not any("z_f" in line for line in found):
-        failures.append(f"two prototypes of one name: {protos}, {found}")
     if parameters("z_d", "void z_d(void (*)(void *, void *), void *)") != ["void (*)(void *, void *)", "void *"]:
         failures.append("a function pointer parameter is cut at its own comma")
 
-    # The two mutations of the real tables the check must turn red: one line taken out of the list,
-    # and one export added to the inventory.
+    # A function wz does not export: one cell, and only an exemption judges it.
+    lacking = _with(base, inventory={**base.inventory, "z_lacked": "void z_lacked(int)"}, lacks=frozenset({"z_lacked"}))
+    expect("a function wz lacks, with no row", lacking, "MISSING: z_lacked", 1)
+    expect("a function wz lacks, its cell exempt",
+           _with(lacking, cells={**lacking.cells, "z_lacked 0 missing": "exempt wz has no plane for it"}), None, 1)
+    expect("a function wz lacks, its cell said compared",
+           _with(lacking, cells={**lacking.cells, "z_lacked 0 missing": "compared t/bytes.rs::bytes_len_cells"}),
+           "only an exemption")
+    expect("a function wz lacks, a row of a parameter",
+           _with(lacking, cells={**lacking.cells, "z_lacked 1 null": "exempt a reason of words"}), "has no cell '1 null'")
+    expect("a function wz lacks, listed as not compared",
+           _with(lacking, not_compared={**lacking.not_compared, "z_lacked": NOT_COMPARED_VALUE}),
+           "missing and not uncompared")
+
+    # The reference as --draw writes it, and the form the check holds it to.
+    protos = {"z_put": "void z_put(int)", "z_inline": "int z_inline(void)", "z_gone": "void z_gone(void)",
+              "_z_inner": "void _z_inner(void)", "_z_alone": "void _z_alone(void)"}
+    drawn = drawn_document(protos, frozenset({"z_put", "_z_inner", "z_gone", "memcpy"}),
+                           frozenset({"z_put", "_z_inner", "_z_alone", "mbedtls_x"}), frozenset({"z_put"}),
+                           "p", "release", "t")
+    want = {"functions": {"z_put": "void z_put(int)", "_z_inner": "void _z_inner(void)"}, "wz_lacks": ["_z_inner"],
+            "header_bodies": ["z_inline"], "unlinkable": ["z_gone"], "unreached": ["_z_alone", "mbedtls_x"]}
+    if {key: drawn[key] for key in want} != want or reference_findings(drawn):
+        failures.append(f"the drawing: a body an inlined header calls is bound, the rest told apart: {drawn}")
     try:
-        real, _ = load(ROOT)
+        drawn_document(protos, frozenset({"z_put", "mbedtls_y"}), frozenset({"z_put", "mbedtls_y"}), frozenset(),
+                       "p", "release", "t")
+    except ValueError:
+        pass
+    else:
+        failures.append("the drawing: a reached function no header declares was given no refusal")
+    if entry_names(protos) != ["z_gone", "z_inline", "z_put"] or "&_z_" in link_probe(entry_names(protos)) \
+            or "&z_put;" not in link_probe(entry_names(protos)):
+        failures.append("the link probe takes the address of a reserved name, or not of a writable one")
+    for what, broken, needle in (
+        ("a key it lacks", {k: v for k, v in drawn.items() if k != "unreached"}, "its keys are not"),
+        ("another format", {**drawn, "format": "other"}, "format 'other'"),
+        ("no functions", {**drawn, "functions": {}}, "no map of names"),
+        ("an unsorted list", {**drawn, "unreached": ["b", "a"]}, "its unreached is no sorted list"),
+        ("a lacked function it does not hold", {**drawn, "wz_lacks": ["z_other"]}, "wz_lacks names z_other"),
+    ):
+        if not any(needle in line for line in reference_findings(broken)):
+            failures.append(f"the reference's form, {what}: expected {needle!r}, got {reference_findings(broken)}")
+    import wz_config
+
+    decl = {"switches": [{"switch": "Z_FEATURE_X", "original": "zenoh-pico", "class": "maps",
+                          "anchor": wz_config.PICO_DROP_IN + "cap-x"}],
+            "policies": [{"capability": "cap-x", "kind": "bool", "default": "off"}]}
+    if (len(held_refusals(decl, {"cap-x"}, frozenset())) != 1 or held_refusals(decl, {"cap-x"}, frozenset({"Z_FEATURE_X"}))
+            or held_refusals(decl, set(), frozenset())):
+        failures.append("a switch a policy holds is refused off only where the release carries its capability")
+
+    # The cause of a line the list gains (--added).
+    listed = {"z_old": NOT_COMPARED_VALUE}
+    grown = {**listed, "z_new": NOT_COMPARED_VALUE}
+    was, now = {"z_old", "z_compared"}, {"z_old", "z_compared", "z_new"}
+    for what, args, needle in (
+        ("a list that gains nothing", (listed, listed, was, was, set()), None),
+        ("a line taken out", (grown, listed, was, was, set()), None),
+        ("a base with no list", (None, grown, was, was, set()), None),
+        ("a line the drawn list gained", (listed, grown, was, now, set()), None),
+        ("a line the base's drawn list has", (listed, grown, now, now, set()), "z_new: a line the range adds for a function the base's"),
+        ("a line its own drawn list lacks", (listed, grown, was, was, set()), "its own drawn list does not have"),
+        ("a line where the head draws nothing", (listed, grown, was, None, set()), "its own drawn list does not have"),
+        ("a base that draws nothing, a line the head draws", (listed, grown, None, now, set()), None),
+        ("a compared function listed again while the drawing gained it",
+         (listed, {**listed, "z_compared": NOT_COMPARED_VALUE}, None, now, {"z_compared"}), "takes the comparison away"),
+    ):
+        got = added_findings(*args)
+        if (needle is None and got) or (needle is not None and not any(needle in line for line in got)):
+            failures.append(f"--added, {what}: expected {needle or 'no finding'}, got {got}")
+
+    # The mutations of the real tables the check must turn red: one line taken out of the list,
+    # one export added to the inventory, and one function said to be lacked by wz.
+    try:
+        real, found = load(ROOT, None)
     except (OSError, ValueError) as err:
-        failures.append(f"the tree's tables do not load: {err}")
+        real, found = None, [str(err)]
+    if found or real is None:
+        failures.append(f"the tree's reference and tables do not load: {found[0]}")
     else:
         read = tree_reader(ROOT)
-        before, missing = check(real, read)
-        if missing != len(real.not_compared) and not before:
+        _, moved = load(ROOT, lambda _root: "0" * 40)
+        if not any("draw it again at the pin" in line for line in moved):
+            failures.append("a reference drawn at another pin than the tree's did not turn the check red")
+        before, not_compared = check(real, read)
+        if not_compared != len(real.not_compared) and not before:
             failures.append("the tree's number differs from its list while the check is clean")
         if real.not_compared:
             gone = sorted(real.not_compared)[0]
@@ -428,7 +1304,23 @@ def selftest() -> int:
         added, _ = check(_with(real, inventory={**real.inventory, "z_selftest_export": "void z_selftest_export(void)"}), read)
         if "NEW: z_selftest_export" not in "\n".join(added):
             failures.append("an export added to the inventory did not turn the check red")
+        held = next(fn for fn in sorted(real.inventory) if fn not in real.lacks)
+        lacked, _ = check(_with(real, lacks=real.lacks | {held}), read)
+        if not any(held in line for line in lacked if line not in before):
+            failures.append(f"a function wz is said not to export ({held}) did not turn the check red")
+        # The real list as HEAD's, a base that lacked one of its lines: red unless the base's
+        # drawn list lacked the function too.
+        if real.not_compared:
+            gone = sorted(real.not_compared)[0]
+            base_list, drawn_now = _drop(real.not_compared, gone), set(real.inventory)
+            if not added_findings(base_list, real.not_compared, drawn_now, drawn_now, set()):
+                failures.append(f"a line ({gone}) the base's drawn list already had did not turn --added red")
+            if added_findings(base_list, real.not_compared, drawn_now - {gone}, drawn_now, set()):
+                failures.append(f"a line ({gone}) the drawn list gained turned --added red")
+            if not added_findings(base_list, real.not_compared, drawn_now - {gone}, drawn_now, {gone}):
+                failures.append(f"a line ({gone}) the base compares did not turn --added red")
 
+    failures.extend(_runner_selftest())
     for line in failures:
         print(f"capi-pico-differential selftest: FAIL: {line}")
     if failures:
@@ -437,12 +1329,108 @@ def selftest() -> int:
     return 0
 
 
+#: The functions whose program the runner's selftest writes from the tree: one of each kind of
+#: parameter the runner makes, and one whose live values only a session makes.
+_RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
+                     "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf")
+
+
+def _runner_selftest() -> list[str]:
+    failures = []
+    own = f"{_P}\terr-null=-127\terr-invalid=-75\n"
+
+    def run(*cells: tuple[str, str]) -> str:
+        return own + "".join(f"{key}\t{field}\n" for key, field in cells) + f"{_P}\tcells={len({k for k, _ in cells})}\n"
+
+    k = "z_f 1 null"
+    for what, ref, wz, rows, needle in (
+        ("equal records and no row", run((k, "rc=0")), run((k, "rc=0")), {}, None),
+        ("records that differ and no row", run((k, "signal=11")), run((k, "rc=-127")), {}, None),
+        ("a compared row whose records are equal", run((k, "rc=0")), run((k, "rc=0")), {k: "compared t::x"}, None),
+        ("a compared row whose records differ", run((k, "rc=0")), run((k, "rc=-1")), {k: "compared t::x"},
+         "its row says compared"),
+        ("a pico-defect row whose records are equal", run((k, "rc=0")), run((k, "rc=0")), {k: "pico-defect x"},
+         "the row is stale"),
+        ("a stronger row wz holds", run((k, "signal=11")), run((k, "rc=-127"), (k, "a1.check=0")), {k: "stronger t::x"}, None),
+        ("a stronger row with the code of another class", run((k, "signal=11")), run((k, "rc=-75")),
+         {k: "stronger t::x"}, "rc=-75, not -127"),
+        ("a stronger row wz crashes in", run((k, "signal=11")), run((k, "signal=11")), {k: "stronger t::x"},
+         "by a signal"),
+        ("a stronger row whose target is not the gravestone", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a1.check=1")), {k: "stronger t::x"}, "a1.check is not the gravestone"),
+        ("a stronger row whose plain out value was written", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a2.untouched=0")), {k: "stronger t::x"}, "a plain out parameter was written"),
+        ("a stronger row whose plain out value stood", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a2.untouched=1")), {k: "stronger t::x"}, None),
+        ("a reference that did not run whole", own + f"{k}\trc=0\n", run((k, "rc=0")), {}, "did not run whole"),
+        ("a cell the wz arm did not record", run((k, "rc=0")), own + f"{_P}\tcells=1\n", {}, "recorded nothing"),
+        ("a cell only the wz arm recorded", run((k, "rc=0")), run((k, "rc=0"), ("z_g 0 call", "rc=0")), {},
+         "the reference did not"),
+        ("an unmade cell read otherwise", run((k, "unmade=x")), run((k, "unmade=y")), {}, "an unmade cell"),
+    ):
+        told, failed = compare(ref, wz, rows)
+        if (needle is None and failed) or (needle is not None and not any(needle in line for line in failed)):
+            failures.append(f"--compare, {what}: expected {needle or 'no failure'}, got {failed}")
+        if not told or "cell(s):" not in told[-1]:
+            failures.append(f"--compare, {what}: no count of the cells was told")
+
+    try:
+        real, found = load(ROOT, None)
+    except (OSError, ValueError) as err:
+        found = [str(err)]
+    if found:
+        return failures + [f"the tree's reference and tables do not load for the runner: {found[0]}"]
+    cells, _ = cells_of(real)
+    # Without the tree's rows, so an exemption row does not leave out a cell this asks about.
+    text = program(_with(real, cells={}), list(_RUNNER_FUNCTIONS))
+    keys = [f"{fn} {cell}" for fn in _RUNNER_FUNCTIONS for cell in cells[fn]]
+    missing = [key for key in keys if f'{{"{key}", ' not in text]
+    if missing:
+        failures.append(f"--program: cells with no entry in the program's table: {missing[:3]}")
+    for needle, what in (
+        ('z_keyexpr_is_canon(NULL, (size_t)14)', "a NULL text is given the typical length"),
+        ('"z_keyexpr_is_canon 2 max", "unmade", "' + PAST_BUFFER, "a length past its buffer is not run"),
+        ('z_slice_copy_from_buf(&a1, (const uint8_t *)"live-bytes", (size_t)0)', "a length of zero is run"),
+        ('z_string_copy_from_str(&a1, "")', "the empty text is a cell"),
+        ('"z_reply_err_loan 1 live", "unmade", "no live reply_err is made without a session"',
+         "a value only a session makes is unmade, and says why"),
+        ('"z_reply_err_loan 1 gravestone", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
+        ('z_bytes_empty(&o1)', "the empty payload is made for the contiguous view"),
+        ('"z_entity_global_id_new 1 valid", "a1.untouched"', "an out value is read for being untouched"),
+        ('"z_string_copy_from_str 1 gravestone", "a1.check"', "an owned target's check is recorded"),
+        ("pid_t child = fork();", "each cell runs in a child"),
+        (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
+    ):
+        if needle not in text:
+            failures.append(f"--program: {what}: {needle!r} is not in the program")
+    first = keys[0]
+    skipped = program(_with(real, cells={**real.cells, first: "exempt a reason of words"}), list(_RUNNER_FUNCTIONS))
+    if f'{_P}_say("{first}", "skipped", "exempt");' not in skipped:
+        failures.append("--program: a cell an exemption row names is run")
+    return failures
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--added", metavar="BASE..HEAD")
+    mode.add_argument("--draw", metavar="TREE")
+    mode.add_argument("--drawn", metavar="TREE")
+    mode.add_argument("--program", nargs="+", metavar=("OUT", "FUNCTION"))
+    mode.add_argument("--compare", nargs=2, metavar=("REFERENCE", "WZ"))
     args = parser.parse_args(argv)
+    if args.added is not None:
+        return run_added(ROOT, args.added)
+    if args.draw is not None or args.drawn is not None:
+        return run_draw(args.drawn or args.draw, judge=args.drawn is not None)
+    if args.program is not None:
+        if len(args.program) < 2:
+            parser.error("--program takes the file to write and one function at least")
+        return run_program(ROOT, args.program[0], args.program[1:])
+    if args.compare is not None:
+        return run_compare(ROOT, *args.compare)
     return selftest() if args.selftest else run_check(ROOT)
 
 

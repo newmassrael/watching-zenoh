@@ -12446,6 +12446,43 @@ zenoh-c = "deliver"
 zenoh = "deliver"
 
 [[policy]]
+id = "consolidation-tie"
+kind = "choice"
+kconfig = "WZ_POLICY_CONSOLIDATION_TIE"
+choices = ["first", "last"]
+default = "first"
+upstream = "Orders the replies of one key by their timestamps, time and then the source of the stamp, an unstamped reply below every stamped one, and keeps a reply at least as recent as the one it holds, so of two replies that tie the later is kept (`zenoh/src/api/session.rs` @ `>= reply.result.as_ref().unwrap().timestamp`)."
+scope = "runtime"
+binding = "build"
+mutability = "fixed"
+# `wire` is none: which reply of a key a get hands its program changes, and no byte a peer receives does.
+wire = "none"
+since = 2
+help = '''
+Which of two replies of one key a get that consolidates keeps when neither is
+newer. `first` reads a reply's time alone, an unstamped reply's as zero, and
+keeps the reply it holds unless the new one's time is later, as zenoh-pico
+does: of replies of one time, or of replies with no timestamp, the first to
+arrive is kept. `last` orders replies by time and then by the source of the
+stamp, an unstamped reply below every stamped one, and keeps a reply at least
+as recent as the one it holds, as zenoh does: of two replies that tie, the
+later is kept. The rule decides the reply a get that keeps the latest of each
+key hands, and the replies a monotonic get drops as stale. Each get keeps by
+the value its session's policy holds. The build decides which values a session
+may hold, its own value alone unless the build allows the other, and no
+document chooses it.
+'''
+
+[policy.original_default]
+# zenoh-pico drops a reply whose time is not later than the time of the reply it holds for the key
+# (`vendor/zenoh-pico/src/session/query.c` @
+# `if (msg->_commons._timestamp.time <= pen_rep->_tstamp.time) {`), and a reply decoded with no
+# timestamp holds the null one, whose time is zero.
+zenoh-pico = "first"
+zenoh-c = "last"
+zenoh = "last"
+
+[[policy]]
 id = "held-payload-pieces"
 kind = "choice"
 kconfig = "WZ_POLICY_HELD_PAYLOAD_PIECES"

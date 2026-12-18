@@ -25,6 +25,7 @@ use crate::bounded::{
 };
 use crate::byte_run::ReplyRun;
 use crate::caps;
+use crate::policy::{ConsolidationTie, HeldRepliesAtDeadline};
 use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{ReplyKind, ReplyRef};
 use crate::reply_stage::TimestampParts;
@@ -67,47 +68,92 @@ pub enum HoldRefused {
 pub enum Offered {
     /// Held as the latest of its key.
     Held,
-    /// Older than what its key holds: nothing changed.
+    /// Not taking the place of what its key holds: nothing changed.
     Stale,
 }
 
 /// What a consolidating get keeps of the replies it has seen, one per key.
 pub trait ReplyHold {
     /// Hold `reply` as the latest of its key, in place of what was held for it, where nothing is
-    /// held for its key or it is at least as recent as what is ([`stamp_at_least`]); a reply
-    /// older than what its key holds is [`Offered::Stale`] and changes nothing. One look for the
+    /// held for its key or it takes the place of what is by `tie` ([`displaces_held`]); a reply
+    /// that does not take it is [`Offered::Stale`] and changes nothing. One look for the
     /// key answers both, so the key is found once. `whole` is `false` where only its key and its
     /// stamp are read again.
-    fn offer(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<Offered, HoldRefused>;
+    fn offer(
+        &mut self,
+        reply: &ReplyRef<'_>,
+        whole: bool,
+        tie: ConsolidationTie,
+    ) -> Result<Offered, HoldRefused>;
     /// Hand every whole reply held to `each`, and hold nothing after.
     fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>));
 }
 
-/// Whether a reply stamped `new` is at least as recent as one stamped `held`, by the ordering
-/// zenoh consolidates with.
-///
-/// zenoh compares `Option<uhlc::Timestamp>` with `>=` (api/session.rs, the
-/// Monotonic + Auto/Latest arms). `uhlc::Timestamp` derives `Ord` over its
-/// fields IN ORDER — `time: NTP64` then `id: ID` (uhlc timestamp.rs) — so the
-/// rule is lexicographic `(time, zid)`, and `Option`'s own ordering puts `None`
-/// BELOW every `Some`. Both halves matter: a stamped reply always beats an
-/// unstamped one, and two replies stamped at the same instant by different
-/// sources still have a deterministic winner rather than an arrival-order race.
-///
-/// NAMED DIVERGENCE — pico compares `msg->_commons._timestamp.time <=
-/// pen_rep->_tstamp.time` (`vendor/zenoh-pico/src/session/query.c:145`): the
-/// TIME WORD ONLY, and it drops on a tie, so pico keeps the FIRST arrival among
-/// equal stamps while zenoh keeps the LAST. wz follows zenoh: its order is
-/// total, so the delivered reply does not depend on which peer answered first.
-/// The tie is also where "no timestamps at all" lands (both read as `None`),
-/// which is why the choice is not academic — an unstamped keyexpr consolidates
-/// to the LAST reply here and to the FIRST under pico.
-pub fn stamp_at_least(new: Option<TimestampParts<'_>>, held: Option<TimestampParts<'_>>) -> bool {
-    match (new, held) {
-        (None, None) | (Some(_), None) => true,
-        (None, Some(_)) => false,
-        (Some(n), Some(h)) => (n.time, n.zid) >= (h.time, h.zid),
+/// What a session's policies say of the replies its consolidating gets hold: what a get's
+/// deadline hands of them, and which reply of a key a tie keeps. Each get is made with its
+/// session's, so a hold reads the value its session holds and not the build's alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HoldRules {
+    /// `held-replies-at-deadline`.
+    pub at_deadline: HeldRepliesAtDeadline,
+    /// `consolidation-tie`.
+    pub tie: ConsolidationTie,
+}
+
+impl HoldRules {
+    /// The rules `policy` holds.
+    pub const fn of(policy: &crate::policy::SessionPolicy) -> Self {
+        Self {
+            at_deadline: policy.held_replies_at_deadline(),
+            tie: policy.consolidation_tie(),
+        }
     }
+}
+
+impl ConsolidationTie {
+    /// Whether a reply stamped `new` takes the place of the reply stamped `held` that its key
+    /// holds, by this rule.
+    ///
+    /// `First` is zenoh-pico's: it reads the time alone, an unstamped reply's as the zero of the
+    /// null stamp it decodes, and drops a reply whose time is not later
+    /// (`vendor/zenoh-pico/src/session/query.c` @
+    /// `if (msg->_commons._timestamp.time <= pen_rep->_tstamp.time) {`), so the first of replies
+    /// of one time stays, whatever their sources.
+    ///
+    /// `Last` is zenoh's: it compares `Option<uhlc::Timestamp>` with `>=`
+    /// (`zenoh/src/api/session.rs` @ `>= reply.result.as_ref().unwrap().timestamp`). The stamp is
+    /// ordered by its time and then its id, and `Option` puts `None` below every `Some`, so the
+    /// order is `(time, zid)` with an unstamped reply lowest, and the later of a tie stays.
+    #[inline]
+    pub fn displaces(
+        self,
+        new: Option<TimestampParts<'_>>,
+        held: Option<TimestampParts<'_>>,
+    ) -> bool {
+        match self {
+            Self::First => {
+                let time = |stamp: Option<TimestampParts<'_>>| stamp.map_or(0, |stamp| stamp.time);
+                time(new) > time(held)
+            }
+            Self::Last => match (new, held) {
+                (None, None) | (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (Some(n), Some(h)) => (n.time, n.zid) >= (h.time, h.zid),
+            },
+        }
+    }
+}
+
+/// Whether a reply stamped `new` takes the place of the reply stamped `held` that its key holds,
+/// by `tie`, its session's `consolidation-tie` ([`ConsolidationTie::displaces`]), read as the
+/// build can hold it: a build whose domain is one value runs that value's rule alone.
+#[inline]
+pub fn displaces_held(
+    tie: ConsolidationTie,
+    new: Option<TimestampParts<'_>>,
+    held: Option<TimestampParts<'_>>,
+) -> bool {
+    crate::policy_binding::in_build(tie).displaces(new, held)
 }
 
 /// What [`consolidate`] did with a reply.
@@ -117,7 +163,7 @@ pub enum Consolidated {
     Forwarded,
     /// Held until the get ends.
     Held,
-    /// Older than what its key already had: dropped.
+    /// Not taking the place of what its key already had: dropped.
     Stale,
     /// Not held for want of room: handed on at once, unconsolidated, and counted by the hold. A
     /// get past its room may so deliver two replies of one key, where an unbounded hold would
@@ -125,7 +171,7 @@ pub enum Consolidated {
     Refused(HoldRefused),
 }
 
-/// Apply `mode` to `reply`, holding in `hold` and handing on through `forward`.
+/// Apply `mode` to `reply`, holding in `hold` by `tie` and handing on through `forward`.
 ///
 /// An Err reply is never consolidated: upstream calls back an Err from an arm of its own that
 /// never runs the consolidation match (its Err result has no key to hold it under), so it is
@@ -134,6 +180,7 @@ pub enum Consolidated {
 /// [`flush_latest`].
 pub fn consolidate<H: ReplyHold + ?Sized>(
     mode: ConsolidationMode,
+    tie: ConsolidationTie,
     hold: &mut H,
     reply: &ReplyRef<'_>,
     forward: &mut dyn FnMut(&ReplyRef<'_>),
@@ -143,7 +190,7 @@ pub fn consolidate<H: ReplyHold + ?Sized>(
         return Consolidated::Forwarded;
     }
     let latest = mode == ConsolidationMode::Latest;
-    match hold.offer(reply, latest) {
+    match hold.offer(reply, latest, tie) {
         Ok(Offered::Stale) => Consolidated::Stale,
         Ok(Offered::Held) if latest => Consolidated::Held,
         Ok(Offered::Held) => {
@@ -753,14 +800,15 @@ impl<'h, P: Storage> HeldView<'h, P> {
         chain: &mut HeldChain,
         reply: &ReplyRef<'_>,
         whole: bool,
+        tie: ConsolidationTie,
     ) -> Result<Offered, HoldRefused> {
-        // The row of the key, unless the reply is older than it, else a free row, else a row made
-        // now.
+        // The row of the key, unless the reply does not take its place, else a free row, else a
+        // row made now.
         let (at, found) = match self.find(chain, reply.keyexpr) {
             Some((_, at))
                 if self
                     .row(at)
-                    .is_some_and(|held| !stamp_at_least(reply.timestamp, held.stamp())) =>
+                    .is_some_and(|held| !displaces_held(tie, reply.timestamp, held.stamp())) =>
             {
                 return Ok(Offered::Stale);
             }
@@ -829,8 +877,13 @@ pub struct HeldFor<'h, P: Storage> {
 }
 
 impl<P: Storage> ReplyHold for HeldFor<'_, P> {
-    fn offer(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<Offered, HoldRefused> {
-        self.hold.offer(self.chain, reply, whole)
+    fn offer(
+        &mut self,
+        reply: &ReplyRef<'_>,
+        whole: bool,
+        tie: ConsolidationTie,
+    ) -> Result<Offered, HoldRefused> {
+        self.hold.offer(self.chain, reply, whole, tie)
     }
 
     fn drain(&mut self, each: &mut dyn FnMut(&ReplyRef<'_>)) {
@@ -843,6 +896,9 @@ mod tests {
     use super::*;
     use crate::bounded::Static;
     use std::vec::Vec;
+
+    /// The tie a test's gets are made with: the build's own.
+    const TIE: ConsolidationTie = <ConsolidationTie as crate::policy_binding::PolicyValue>::DEFAULT;
 
     /// The keys of the whole replies `lent` lends, in the order they were held, read where they lie.
     fn lent_keys(lent: &HeldLentChain<Static>) -> Vec<std::string::String> {
@@ -883,7 +939,7 @@ mod tests {
         reply: &ReplyRef<'_>,
     ) -> (Consolidated, Vec<Vec<u8>>) {
         let mut forwarded = Vec::new();
-        let done = consolidate(mode, &mut hold.of(chain), reply, &mut |reply| {
+        let done = consolidate(mode, TIE, &mut hold.of(chain), reply, &mut |reply| {
             let mut bytes = Vec::with_capacity(reply.payload.len());
             reply
                 .payload
@@ -1302,6 +1358,7 @@ mod tests {
         let hold = unsafe { &mut *addr_of_mut!((*block).hold) };
         let done = consolidate(
             latest,
+            TIE,
             &mut hold.lend(lend).of(&mut one),
             &put("a", b"one", 1),
             &mut |_| forwarded += 1,
@@ -1318,6 +1375,7 @@ mod tests {
         let hold = unsafe { &mut *addr_of_mut!((*block).hold) };
         let done = consolidate(
             latest,
+            TIE,
             &mut hold.lend(lend).of(&mut two),
             &put("bb", b"two", 2),
             &mut |_| forwarded += 1,
@@ -1335,6 +1393,7 @@ mod tests {
         let lent = hold.lend(lend).lend_chain(&mut one);
         let done = consolidate(
             latest,
+            TIE,
             &mut hold.lend(lend).of(&mut two),
             &put("bb", b"two", 2),
             &mut |_| forwarded += 1,
@@ -1380,17 +1439,147 @@ mod tests {
         assert_eq!(row.key(), "", "no part of a key is read");
     }
 
-    /// The stamp order: a stamped reply displaces an unstamped one and not the other way round,
-    /// and a tie goes to the later.
+    /// zenoh-pico's rule reads the time alone: a reply takes a key's place only when its time is
+    /// later, so the reply held stays against one of its time from another source, against an
+    /// unstamped one, and of two unstamped ones; an unstamped reply reads as time zero. Turned red
+    /// by `First` comparing the source too, or keeping the later of a tie.
     #[test]
-    fn a_stamp_is_ordered_by_time_then_id_and_none_is_lowest() {
+    fn first_keeps_the_held_reply_unless_the_new_ones_time_is_later() {
+        use crate::policy::ConsolidationTie::First;
         let at = |time: u64, zid: &'static [u8]| Some(TimestampParts { time, zid });
-        assert!(stamp_at_least(at(1, &[1]), None));
-        assert!(!stamp_at_least(None, at(1, &[1])));
-        assert!(stamp_at_least(None, None));
-        assert!(stamp_at_least(at(1, &[1]), at(1, &[1])));
-        assert!(stamp_at_least(at(1, &[2]), at(1, &[1])));
-        assert!(!stamp_at_least(at(1, &[1]), at(2, &[0])));
+        assert!(
+            First.displaces(at(2, &[1]), at(1, &[9])),
+            "a later time takes the place"
+        );
+        assert!(First.displaces(at(1, &[1]), None));
+        assert!(
+            !First.displaces(at(1, &[1]), at(2, &[0])),
+            "an earlier time does not"
+        );
+        assert!(
+            !First.displaces(at(1, &[2]), at(1, &[1])),
+            "one time, another source"
+        );
+        assert!(!First.displaces(at(1, &[1]), at(1, &[1])));
+        assert!(
+            !First.displaces(None, None),
+            "two unstamped replies: the first stays"
+        );
+        assert!(!First.displaces(None, at(1, &[1])));
+        assert!(
+            !First.displaces(at(0, &[1]), None),
+            "an unstamped reply reads as time zero"
+        );
+    }
+
+    /// zenoh's rule orders by time and then source, an unstamped reply lowest, and a tie goes to
+    /// the later. Turned red by `Last` reading the time alone or dropping a tie.
+    #[test]
+    fn last_orders_by_time_then_id_and_none_is_lowest() {
+        use crate::policy::ConsolidationTie::Last;
+        let at = |time: u64, zid: &'static [u8]| Some(TimestampParts { time, zid });
+        assert!(Last.displaces(at(1, &[1]), None));
+        assert!(!Last.displaces(None, at(1, &[1])));
+        assert!(Last.displaces(None, None));
+        assert!(Last.displaces(at(1, &[1]), at(1, &[1])));
+        assert!(Last.displaces(at(1, &[2]), at(1, &[1])));
+        assert!(!Last.displaces(at(1, &[1]), at(1, &[2])));
+        assert!(!Last.displaces(at(1, &[1]), at(2, &[0])));
+    }
+
+    /// Two unstamped replies of one key tie, and the hold keeps the one its get's
+    /// `consolidation-tie` keeps, as the build can hold it: the first under `first`, the later
+    /// under `last`. A build whose domain holds both runs the rule each get is made with. Under
+    /// `Latest` the other is stale; under `Monotonic` a later one not kept is not handed on.
+    /// Turned red by a hold that reads another rule than its get's (`displaces_held`): in a build
+    /// whose domain holds `last`, by one that reads the build's value in place of the get's.
+    #[test]
+    fn an_unstamped_tie_keeps_the_reply_the_gets_rule_keeps() {
+        use crate::policy_binding::PolicyValue;
+        let unstamped = |payload: &'static [u8]| stated("a", ReplyKind::Put, payload, None);
+        for tie in [ConsolidationTie::First, ConsolidationTie::Last] {
+            let first = crate::policy_binding::in_build(tie) == ConsolidationTie::First;
+            if <ConsolidationTie as PolicyValue>::DOMAIN.contains(tie) {
+                assert_eq!(
+                    first,
+                    tie == ConsolidationTie::First,
+                    "{tie:?} is run as itself"
+                );
+            }
+            let mut hold = Hold::default();
+            let mut get = HeldChain::default();
+            let offer = |hold: &mut Hold,
+                         get: &mut HeldChain,
+                         mode: ConsolidationMode,
+                         payload: &'static [u8]| {
+                let mut forwarded = 0;
+                let done = consolidate(
+                    mode,
+                    tie,
+                    &mut hold.of(get),
+                    &unstamped(payload),
+                    &mut |_| forwarded += 1,
+                );
+                (done, forwarded)
+            };
+            let latest = ConsolidationMode::Latest;
+            assert_eq!(
+                offer(&mut hold, &mut get, latest, b"one").0,
+                Consolidated::Held
+            );
+            let again = offer(&mut hold, &mut get, latest, b"two").0;
+            let mut kept = Vec::new();
+            hold.of(&mut get).drain(&mut |reply| {
+                let mut bytes = Vec::new();
+                reply
+                    .payload
+                    .each(&mut |slice| bytes.extend_from_slice(slice));
+                kept.push(bytes);
+            });
+            if first {
+                assert_eq!(
+                    again,
+                    Consolidated::Stale,
+                    "{tie:?}: the later of a tie is stale"
+                );
+                assert_eq!(
+                    kept,
+                    std::vec![b"one".to_vec()],
+                    "{tie:?}: the first is kept"
+                );
+            } else {
+                assert_eq!(again, Consolidated::Held, "{tie:?}");
+                assert_eq!(
+                    kept,
+                    std::vec![b"two".to_vec()],
+                    "{tie:?}: the later is kept"
+                );
+            }
+            let mono = ConsolidationMode::Monotonic;
+            let mut get = HeldChain::default();
+            assert_eq!(
+                offer(&mut hold, &mut get, mono, b"one"),
+                (Consolidated::Forwarded, 1)
+            );
+            let handed = offer(&mut hold, &mut get, mono, b"two");
+            if first {
+                assert_eq!(handed, (Consolidated::Stale, 0), "{tie:?}");
+            } else {
+                assert_eq!(handed, (Consolidated::Forwarded, 1), "{tie:?}");
+            }
+            hold.let_go(&mut get);
+        }
+        // Under zenoh-pico's own build the rule is the first: a default left at zenoh's fails here.
+        if !cfg!(feature = "original-zenoh")
+            && !cfg!(feature = "original-zenoh-c")
+            && !ConsolidationTie::STATED
+        {
+            assert_eq!(
+                TIE,
+                ConsolidationTie::First,
+                "the build's rule is zenoh-pico's"
+            );
+        }
     }
 }
 
@@ -1398,6 +1587,9 @@ mod tests {
 mod link_peer_tests {
     use super::*;
     use crate::bounded::Static;
+
+    /// The tie a test's gets are made with: the build's own.
+    const TIE: ConsolidationTie = <ConsolidationTie as crate::policy_binding::PolicyValue>::DEFAULT;
 
     /// A reply a consolidating get holds keeps its link's peer, and the row it is lent out of hands
     /// it on. Turned red by `HeldReply::fill` not copying it, or `HeldReply::record`
@@ -1411,7 +1603,7 @@ mod link_peer_tests {
         };
         let mut hold = HeldReplies::<Static>::default();
         let mut get = HeldChain::default();
-        let offered = hold.of(&mut get).offer(&linked, true);
+        let offered = hold.of(&mut get).offer(&linked, true, TIE);
         assert_eq!(offered, Ok(Offered::Held));
         let lent = hold.lend_chain(&mut get);
         let mut read = 0;
@@ -1433,6 +1625,9 @@ mod shared_memory_tests {
     use crate::bounded::Static;
     use crate::link::{RxBytes, RxStorage, ShmChunkView};
     use alloc::sync::Arc;
+
+    /// The tie a test's gets are made with: the build's own.
+    const TIE: ConsolidationTie = <ConsolidationTie as crate::policy_binding::PolicyValue>::DEFAULT;
 
     /// A storage that is a chunk of shared memory, or, `shm` false, a frame that is not one.
     struct Chunk {
@@ -1478,6 +1673,7 @@ mod shared_memory_tests {
     fn hold(hold: &mut HeldReplies<Static>, get: &mut HeldChain, reply: &ReplyRef<'_>) {
         let done = consolidate(
             ConsolidationMode::Latest,
+            TIE,
             &mut hold.of(get),
             reply,
             &mut |_| panic!("a held reply is not forwarded"),
