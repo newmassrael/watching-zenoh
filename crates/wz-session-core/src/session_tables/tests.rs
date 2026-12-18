@@ -14950,6 +14950,8 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             name: InterestName::whole("demo/f"),
             asks: own_key::Asking::Never,
             schema: None,
+            #[cfg(feature = "alloc")]
+            plain: None,
         }
         .retract(),
         Ok(RetractAs::ById)
