@@ -20304,12 +20304,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // (`DeclaredTable::listener`): the close's walk leaves it in the closed session's
             // table, where no call of it runs, so its going waits for nothing.
             None => {
-                // A row the close kept for its key goes at its handle's undeclaration.
-                #[cfg(feature = "zenoh-session-rules")]
-                drop(
-                    self.kept_past_close()
-                        .and_then(|mut core| tables_mut(&mut core.0.app).release_closed(row)),
-                );
                 if !DETACHED && row.table.listener().is_some() {
                     self.join(&mut || {
                         let still_held = {
@@ -24359,7 +24353,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // off the row: a write filter's row, a key's, or a word no row writes, is let be.
         match self.retracting(row.bits(), |table| table.listener().is_some()) {
             Ok(declared) => self.undeclare_row_as::<DETACHED>(declared),
-            Err(found) => found,
+            Err(found) => {
+                // A row the close kept for its key goes at its handle's undeclaration, what is
+                // left of its callback dropped after the lock.
+                #[cfg(feature = "zenoh-session-rules")]
+                if matches!(found, wz_capi_port::Retraction::Closed) {
+                    drop(self.kept_past_close().and_then(|mut core| {
+                        tables_mut(&mut core.0.app).release_closed(row.bits())
+                    }));
+                }
+                found
+            }
         }
     }
 

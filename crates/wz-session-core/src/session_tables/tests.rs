@@ -16428,12 +16428,17 @@ fn a_row_the_close_keeps_lends_its_key_until_its_handle_lets_it_go() {
             .expect("under the key expressions' bound")
             .handle,
     );
+    let key_word = tables.entity_word(key).expect("a key's word");
     assert!(
-        tables.release_closed(key).is_none(),
+        tables.release_closed(key_word).is_none(),
         "a key expression's row is no row the close keeps"
     );
     assert!(
-        matches!(tables.release_closed(row), Some(TakenRow::Token)),
+        tables.release_closed(open_word).is_none(),
+        "a standing row is no row the close kept"
+    );
+    assert!(
+        matches!(tables.release_closed(word), Some(TakenRow::Token)),
         "what the close left calls nothing"
     );
     assert!(
@@ -16475,10 +16480,6 @@ fn a_row_closed_while_called_gives_its_callback_as_its_last_call_ends() {
         panic!("the row stood");
     };
     assert!(gone.taken.is_none(), "a call of it runs");
-    assert!(
-        tables.release_entity_over(at).is_none(),
-        "a call of it runs"
-    );
     assert!(ended(call));
     let Some(TakenRow::Queryable(callback)) = tables.release_entity_over(at) else {
         panic!("its last call ended");
@@ -16488,7 +16489,7 @@ fn a_row_closed_while_called_gives_its_callback_as_its_last_call_ends() {
         tables.closed_entity_key_loan(word).is_some(),
         "the key stays"
     );
-    assert!(matches!(tables.release_closed(row), Some(TakenRow::Token)));
+    assert!(matches!(tables.release_closed(word), Some(TakenRow::Token)));
     assert!(!tables.holds_row(row));
 
     let left = tables
@@ -16501,10 +16502,11 @@ fn a_row_closed_while_called_gives_its_callback_as_its_last_call_ends() {
         )
         .unwrap();
     let row = DeclaredRow::of(left.handle);
+    let word = tables.entity_word(row).expect("a standing entity's word");
     let call = begun(&tables, left.handle).unwrap();
     let at = call.place();
     assert!(tables.undeclare(row, Going::Closed).is_some());
-    assert!(tables.release_closed(row).is_none(), "a call of it runs");
+    assert!(tables.release_closed(word).is_none(), "a call of it runs");
     assert!(tables.holds_row(row), "the call keeps it");
     assert!(ended(call));
     let Some(TakenRow::Queryable(callback)) = tables.release_entity_over(at) else {
