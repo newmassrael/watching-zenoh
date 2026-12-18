@@ -12082,14 +12082,14 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
 }
 
 /// A write filter's row keeps its ABI's word and its entity's id in the facts beside the loan of
-/// its key, the word zero at the put, both reached from the loan's address the row answers, each
-/// row's its own.
+/// its key, the word zero at the put and the id zero for a filter declared apart from an entity,
+/// both reached from the loan's address the row answers, each row's its own.
 ///
 /// # Control
 ///
 /// A word not zeroed at the put reds `zero`; facts reached from the loan's address that are not
-/// the row's (`FilterFacts::beside_loan` off the row's words) red `beside` and `entity`; one
-/// row's word moved by another's store reds `apart`.
+/// the row's (`FilterFacts::beside_loan` off the row's words) red `beside`; an id read from
+/// another word reds `entity`; one row's word moved by another's store reds `apart`.
 #[test]
 fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
     use core::sync::atomic::Ordering;
@@ -12107,7 +12107,6 @@ fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
     let two = tables
         .declare_entity("demo/two", KeyForm::default(), filter())
         .unwrap();
-    let ids = (one.id, two.id);
     let (one, two): (WriteFilterHandle, WriteFilterHandle) =
         (one.row.handle().unwrap(), two.row.handle().unwrap());
     let rows = tables.write_filters();
@@ -12119,8 +12118,12 @@ fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
             FilterFacts::beside_loan(two.key_loan()),
         )
     };
-    assert_eq!((at_one.entity(), at_two.entity()), ids, "entity");
-    assert_ne!(ids.0, ids.1, "CONTROL: two entities");
+    assert_eq!(
+        (at_one.words(), at_two.words()),
+        (one.facts(), two.facts()),
+        "beside"
+    );
+    assert_eq!((at_one.entity(), at_two.entity()), (0, 0), "entity");
     assert_eq!(at_one.word().load(Ordering::Relaxed), 0, "zero");
     assert_eq!(at_two.word().load(Ordering::Relaxed), 0, "zero");
     at_one.word().store(0x5150_a0a0, Ordering::Relaxed);
