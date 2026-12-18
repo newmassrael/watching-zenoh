@@ -136,6 +136,12 @@ pub fn clock_elapsed_between(instant: &Clock, epoch: &Clock, unit: Unit) -> c_ul
         NANOS_PER_SECOND as i64,
         unit,
     );
+    clamped(elapsed)
+}
+
+/// `elapsed` as an `unsigned long` of this host: a negative interval is none and one past the
+/// type's range its largest value, so no interval wraps to another.
+fn clamped(elapsed: i64) -> c_ulong {
     if elapsed > 0 {
         c_ulong::try_from(elapsed).unwrap_or(c_ulong::MAX)
     } else {
@@ -203,11 +209,10 @@ pub fn wall_now() -> WallTime {
 
 /// Elapsed time in `unit` on the WALL clock since `time`.
 ///
-/// No clamp, unlike the monotonic family: upstream casts a signed difference straight
-/// to `unsigned long` (`system.c:307-313`), so a `time` in the future WRAPS rather than
-/// reading 0. Reproduced, because a program that compares against a huge value is
-/// reading upstream's behaviour, not a bug wz should silently repair. The seconds unit
-/// drops the sub-second part.
+/// Clamped as the monotonic family is: a `time` in the future reads 0, and an interval past the
+/// host's `unsigned long` its largest value. pico casts the signed difference to `unsigned long`
+/// (`system.c:307-313`), so a wall clock set back by the host reads there as a huge interval, which a
+/// timeout compares as long expired.
 pub fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
     let now = wall_now();
     // As in `clock_elapsed_between`: the differences of two readings fit an `i64`.
@@ -217,9 +222,7 @@ pub fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
         1_000_000,
         unit,
     );
-    // The wrapping cast IS the contract here. Truncating the 64-bit result to a 32-bit host's
-    // `unsigned long` gives what pico's 32-bit `long` arithmetic wraps to.
-    elapsed as c_ulong
+    clamped(elapsed)
 }
 
 #[cfg(not(target_os = "nto"))]
@@ -917,26 +920,19 @@ mod tests {
         );
     }
 
-    /// The WALL clock family does NOT clamp: upstream casts a signed difference to
-    /// `unsigned long`, so a future timestamp wraps. Pinned because it is the
-    /// opposite of the monotonic family above, and "obviously both should clamp" is
-    /// the plausible wrong repair.
+    /// A wall time in the future, as a clock the host set back leaves one, reads as no time
+    /// elapsed in every unit, as a future monotonic reading does. Turned red by a wall interval
+    /// cast to `unsigned long` unclamped, which reads it as a huge one.
     #[test]
-    fn a_future_wall_time_wraps_rather_than_clamping() {
+    fn a_future_wall_time_reads_as_none_elapsed() {
         let now = wall_now();
         let future = libc::timeval {
             tv_sec: now.tv_sec + 3_600,
             tv_usec: now.tv_usec,
         };
-        let elapsed = wall_elapsed(&future, Unit::Second);
-        // Past half the type's range: a wrap of the whole 64-bit difference on a 64-bit host
-        // (a difference truncated to 32 bits there would stay below it), the 32-bit wrap
-        // pico's own `long` gives on a 32-bit one.
-        assert!(
-            elapsed > c_ulong::MAX / 2,
-            "a future wall time must WRAP (got {elapsed}), which is what upstream's \
-             unsigned cast does"
-        );
+        assert_eq!(wall_elapsed(&future, Unit::Second), 0);
+        assert_eq!(wall_elapsed(&future, Unit::Milli), 0);
+        assert_eq!(wall_elapsed(&future, Unit::Micro), 0);
     }
 
     /// The ABI claim this layer rests on, asserted rather than assumed: the owned

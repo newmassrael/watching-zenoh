@@ -301,11 +301,10 @@ pub unsafe extern "C" fn z_time_now_as_str(
 /// Microseconds elapsed on the WALL clock since `time` (pico
 /// `z_time_elapsed_us`).
 ///
-/// No clamp, unlike the monotonic siblings: upstream casts a signed difference
-/// straight to `unsigned long` (`system.c:307-313`), so a `time` in the future
-/// WRAPS rather than reading 0. Reproduced, because a program that compares
-/// against a huge value is reading upstream's behaviour, not a bug wz should
-/// silently repair.
+/// Clamped as the monotonic siblings are: a `time` in the future reads 0, and an
+/// interval past the `unsigned long` its largest value. pico casts the signed
+/// difference to `unsigned long` (`system.c:307-313`), so a wall clock the host set
+/// back reads there as a huge interval, which a timeout compares as long expired.
 ///
 /// # Safety
 /// `time` must be null or a valid `z_time_t`.
