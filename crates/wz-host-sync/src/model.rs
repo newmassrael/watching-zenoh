@@ -96,9 +96,11 @@ pub const RUNS: usize = 100_000;
 const POINTS: usize = 1 << 20;
 
 /// How long of the host's time the thread whose turn it is may run without reaching a point of the
-/// model before the run fails, unless the search says otherwise ([`Search`]): a thread that waits
-/// on what the model does not see (a lock, a sleep or a socket of the host's) would otherwise hang
-/// the search, and no step between two points of a test runs this long.
+/// model, or a run may pass points with the model's clock standing still, before the run fails,
+/// unless the search says otherwise ([`Search`]): a thread that waits on what the model does not
+/// see (a lock, a sleep or a socket of the host's) would otherwise hang the search, in one wait
+/// longer than this or again and again in shorter ones between which it reaches a point, and no
+/// run of a test goes this long before every thread of it waits on the model.
 pub const STUCK: Duration = Duration::from_secs(60);
 
 /// The stack of each thread of a run: the host's default for a thread a program starts.
@@ -121,7 +123,8 @@ pub struct Search {
     pub preemptions: usize,
     /// The most runs; a search that needs more fails.
     pub runs: usize,
-    /// How long of the host's time a thread may run between two points before its run fails.
+    /// How long of the host's time a thread may run between two points, or the run's threads pass
+    /// points with the model's clock standing still, before the run fails.
     pub stuck: Duration,
     /// The schedules sampled once the bounded search has ended, if any.
     pub sampled: Option<Sampled>,
@@ -1348,13 +1351,33 @@ fn execute(
     }
     let mut guard = lock();
     let mut moved = (std::time::Instant::now(), None);
+    // A point passed is no sign the run goes on, nor is a choice: threads that wait on the host in
+    // waits shorter than `stuck`, reaching points between them, pass points and choose between
+    // one another while they hold the turn of every thread that could end their waits. A run goes on
+    // where its clock moves, which it does once every thread waits on the model.
+    let mut ticked = (std::time::Instant::now(), None);
     while let Some(run) = guard.as_mut() {
         if run.outcome.is_some() {
             break;
         }
         let progress = Some((run.points, run.decisions.len(), run.now_ns));
+        if Some(run.now_ns) != ticked.1 {
+            ticked = (std::time::Instant::now(), Some(run.now_ns));
+        }
         if progress != moved.1 {
             moved = (std::time::Instant::now(), progress);
+            if ticked.0.elapsed() >= stuck {
+                let current = run.current;
+                run.fail(format!(
+                    "thread {current} ran {} ms of the host's time reaching points of the model \
+                     while the model's clock stood still: its threads wait again and again, each \
+                     wait shorter than that, on what the model does not see (a poll, a sleep or a \
+                     lock of the host's), and what they wait for can come only from a thread \
+                     whose turn they hold",
+                    stuck.as_millis()
+                ));
+                break;
+            }
         } else if moved.0.elapsed() >= stuck {
             let current = run.current;
             run.fail(format!(

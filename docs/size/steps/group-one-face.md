@@ -873,6 +873,91 @@ through the same body the join calls.
 Before G0-s1 the line read gives the bytes of each part named "in its 3,202" above. Each step's
 measure goes on its register row.
 
+### 2.9 G0-L: a group face told by the one writer of what a face is owed
+
+Read at `d3a5045ba3` (the code) and the `--explain` of `pico-api-coop-nostd` at `7fa31a59d7`
+(each body whole). zenoh-pico has one sender of a declaration, an undeclaration and an Interest for
+every transport (`src/net/primitives.c` @ `z_result_t _z_send_declare(_z_session_t *zn, const _z_network_message_t *n_msg) {`,
+over `_z_send_n_msg`). A multicast transport is told what is declared when it is declared, by
+that sender (`src/net/primitives.c` @ `|| (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)`). Its
+multicast-only part is the transport's send of the message, counted in the job's tx (744 B,
+section 0.1). The told job of a group is 0 there.
+
+wz tells a group by a path of its own, beside the one writer of what a face is owed:
+
+| what | wz body | B | the faces' same work | becomes |
+|---|---|---:|---|---|
+| a declaration told to the groups as it is declared | `Replays::tell_groups_declared` | 1,171 | the row's told set owes it to every face whose bit is clear (`session_tables/told.rs`), written by `tell_owed` | the group's face owed it as any face is; goes |
+| a change told to each group a row's links reach | `Replays::tell_groups`, `Legs::tell_group`, the groups' arms of `retract`, `end_interest` and `announce_key` | 101 and inlined | the told set's bit and the owed retraction kept beside it | goes |
+| each change's words for a group | `group::tell_group` | 1,679 | `send_change` 954, over `SessionLinkActions` (`send_declare_entity_in` 441, `send_interest` 898, `tell_keyexpr` 119) | the group's arm of the one writer, over an enum of the link's and the group's sends; the group's rules (`announced_id`, `names`, `declares_keyexprs`, `retracts`, `asks_for_liveliness`, `asks_for_filters`) a fact of the face that writer reads |
+| an operation told to the group under its place | `GroupNotes::tell_now` and its `LendTx` closure | in G0-lt's 1,680 | the writer's send under the face's place | the writer's |
+| a member's Interest answered | `GroupNotes::answer_owed`, `answer_group` | 1,465, 135 | `answer_link` and the link's owed answer (`owed_answer`) | the face's answer, owed across steps as a link's is |
+| a member's query replied | `StageReplies::offer`, `MulticastReplySink` | about 1,540 | the link's `ResponseSink` | the face's sink over the group's send; `MulticastReplySink` stays while the MCU images' group (`wz-session-mcu`) uses it |
+
+The told sets need no room for the group. They hold one bit per place of the engine's face table.
+A group's face is a place of that table (G0-d, `FaceLinks::take_row`), so each set already has
+its bit. What a group is owed at its join and which retractions it is told are each a fact of
+the group's face, read off its `GroupDeclarations`, so the wire of each preset stays its upstream's
+and no policy is added:
+
+- **What stands, at a join.** zenoh-pico's session opens its transport before any declaration
+  can be made, so a first join is owed nothing that stands. Its multicast transport lost to its
+  lease is opened again by the same reopen task as a link
+  (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`),
+  which sends every declaration and Interest standing in the session's cache once it is open
+  (`vendor/zenoh-pico/src/net/session.c` @ `if (!_z_network_message_slist_is_empty(s->_declaration_cache)) {`),
+  on by default (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_AUTO_RECONNECT 1`),
+  and wz's redial is always taken (`deploy/wz-config.toml` @ `switch = "Z_FEATURE_AUTO_RECONNECT"`).
+  zenoh tells a new group face nothing (`zenoh/src/net/routing/gateway.rs` @
+  `tables.data.hats[region].mcast_groups.push(face);`). So a first join marks every row that
+  stands told to the group's face. A join again of `Entities` and `Mapped` leaves the marks
+  clear, and `tell_owed` writes the group what stands once its first JOIN has left
+  (`GroupFace::owes_keyexpr_ask`'s rule: a member drops a frame of a session whose JOIN it has
+  not heard). A row declared while a join is under way is owed and written then too. A join
+  again of `Subscribers` and `None` marks every row as a first join does.
+  Today a join again is told only the liveliness subscribers' asks (`Groups::ask_group`,
+  `ask_liveliness_of`), the part of zenoh-pico's cache that is an Interest. Telling it every
+  declaration as well is the one change of the wire, and it moves wz to zenoh-pico's wire.
+- **Retractions.** zenoh-pico sends every undeclaration on whatever transport it holds
+  (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_undeclare(_z_session_t *zn, const _z_network_message_t *n_msg) {`),
+  and each is of a declaration that transport was sent, as made or from the cache. zenoh
+  retracts nothing on a group: it adds each group to a subscriber's propagation
+  (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `for group in self.multicast_groups(ctx.tables) {`)
+  and `unpropagate_subscriber` walks the owned faces alone. With the first join's marks, the
+  rows a group's face holds told are every row that stood at its first join and every row told
+  as made, which are the rows today's walk retracts, so `Entities` and `Mapped` are told the
+  retractions they are told today. `Subscribers` clears the mark with nothing written
+  (`GroupDeclarations::retracts`), as today.
+
+The tests of G0-L1 name both: a join again of `Entities` is told a declaration that stood
+before it, and of `Subscribers` is not; a first join is told no row that stood before it, and
+the retraction of such a row is told to `Entities` and not to `Subscribers`.
+
+
+**Not told work.** The member reports in section 0.7's told row (`DirectSink::retract_member`
+1,176, `next_group_member` 501, `tell_member` 501) are the members as peers: a departure's
+declarations retracted, connectivity's came and went. They are G0-g's, the member table as the
+face's peers, and move out of the told row.
+
+**Target and estimate.** With the told job measured whole, the group keeps its arm in the one
+writer and its send. Goes: `tell_groups_declared` 1,171, `tell_groups` 101, `tell_group`'s
+own walk and policy (about 1,000 of its 1,679, the rest the arm), `tell_now`'s lend, and the
+answer's second owing. Adds: the group's arm of the one writer and its face facts, about 500 to
+800. Estimate: -2,000 to -3,000 in `api`, and -500 to -1,000 more with the replies through the
+face's sink. `pdef` moves as `api`. `nostd` builds no group and reads 0. The MCU images keep
+`MulticastReplySink` and `GroupTxCore`.
+
+**The proof before the steps.**
+
+1. **G0-L1, the probe and the first step.** The group's face is owed through the told sets and
+   written by `tell_owed` over the enum send. `tell_groups_declared`, `tell_groups`,
+   `Legs::tell_group` and the groups' arms of `retract`, `end_interest` and `announce_key`
+   go, with the join's marks and their tests above. Measured in `api`, `pdef` and `nostd`.
+2. **G0-L2, the answer.** A member's Interest is answered as a link peer's, owed across steps the
+   same way.
+3. **G0-L3, the replies.** A member's query is replied through the face's `ResponseSink` over
+   the group's send.
+
 ## 3. The withdrawn steps, judged again under G0
 
 - GKN-4 (the group's transmit state a `TxRoute` over a `LinkBody`): its five reasons (the

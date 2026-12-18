@@ -10960,6 +10960,111 @@
       "carry_forward_bullets": [
         "G0-s1 code; seat deleted in the app-link build too at completion."
       ]
+    },
+    "Round 6392": {
+      "decision_summary": "Structural replacement G0-L design: a group is one place of the face table and is told by the one writer of the told set.",
+      "changes_bullets": [
+        "docs group-one-face.md section 2.9; register G0-L section, estimate, deletes, after; new rows G0-L2, G0-L3."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-L1 code with the wire following zenoh-pico by default."
+      ]
+    },
+    "Round 6393": {
+      "decision_summary": "Structural replacement RD-1-P2 design: the look as one Session::tell body called from six events with their inputs.",
+      "changes_bullets": [
+        "docs/size/steps/look-by-events.md registered; register RD-1-P2 new row; RD-1 note."
+      ],
+      "verification_bullets": [
+        "Docs only; 14 of 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 1 client spike; itemize what stays over pico."
+      ]
+    },
+    "Round 6394": {
+      "decision_summary": "Structural replacement G0-L design: each preset keeps its upstream wire for a rejoin and for retractions, read from the group face facts; no new policy row.",
+      "changes_bullets": [
+        "docs group-one-face.md section 2.9 policy reading with zenoh-pico and upstream line citations."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-L1 code with the three tests."
+      ]
+    },
+    "Round 6395": {
+      "decision_summary": "Structural replacement WP-1 step 1 (WP-1a): the endpoints besides are dialled where the dial role face comes up; the session turn no longer owes a besides dial.",
+      "changes_bullets": [
+        "wz-capi-coop: look dials besides in the same hold through dial_face; Session::dial_besides, SessionServed.besides, the session_turn call and the Besides::Due arm deleted."
+      ],
+      "verification_bullets": [
+        "cargo test wz-capi-coop listen dial_set besides 14 of 14 (new test red without the look block); clippy default and listen rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WP-1b one table; peer check without threads; size verdict."
+      ]
+    },
+    "Round 6396": {
+      "decision_summary": "Defect fix: the model watchdog counted moving points as progress, so a run whose threads repeated short waits outside the model hung; a run whose model clock stands still for the stuck bound now fails.",
+      "changes_bullets": [
+        "wz-host-sync search watchdog keyed on the model clock alone; tests model_outside red and control."
+      ],
+      "verification_bullets": [
+        "model_outside 3, model_locks 27, capi-pico app_transport_doors 16 pass; clippy wz-host-sync model; a probe with the R2b fix reverted fails at 60 s instead of hanging."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1mc long model searches run at night; a red there that is a standing clock with a correct run is this change to adjust."
+      ]
+    },
+    "Round 6397": {
+      "decision_summary": "Defect fix: lane_digest red on main; wz_package named the ship rule as a default argument, so plan modes that build nothing reached a whole-environment read and lost their key.",
+      "changes_bullets": [
+        "wz_package library_ship_rule calls ship_remap in its body; build_normalization reads CARGO_HOME, HOME, USERPROFILE by name; pico_windows_package passes None."
+      ],
+      "verification_bullets": [
+        "lane_digest selftest 522 with two new cases red on the old code; build_normalization 99, wz_package and pico_windows_package selftests; 15 static gates; coordinator lane_digest --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6398": {
+      "decision_summary": "Structural replacement WP-1 design for b2 and b1: one face_sets block holds each face place and its direct face at one stride; the made byte and the second part leave.",
+      "changes_bullets": [
+        "docs wp1-one-face-table.md sections 4.1, 7, 8; register WP-1 cases, estimate [550,1350], deletes restated."
+      ],
+      "verification_bullets": [
+        "Docs only; size_register, reason_citation, row_table, prose_dep_graph, soft_job rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "b2 code: the strided row store, then the open and arena, then tests; b1 after."
+      ]
     }
   },
   "inventory_entries": {

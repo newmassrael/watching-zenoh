@@ -825,5 +825,9 @@ path = "docs/size/steps/unit-receive.md"
 about = "The receive of a unit after its decode: the cell's bodies by owner, its work and its form (RXU)"
 
 [[document]]
+path = "docs/size/steps/look-by-events.md"
+about = "The look told by its events: the read's part P2, one body tells a face's life (RD-1-P2)"
+
+[[document]]
 path = "docs/size/steps/let-go-verdicts.md"
 about = "The let-go's verdicts against zenoh-pico's write filter callback: one mark, one walk (replacement LG)"

@@ -88,6 +88,28 @@ fn a_session_stepped_from_its_first_dial_adds_the_others_once_its_link_is_up() {
     });
 }
 
+/// The read whose look brings the dial role's link up dials the endpoints beside it in that same
+/// read, under the look's hold: the step that first finds a face up finds the others dialled, with
+/// no read after it owed for them. Turned red by a look that leaves them to a later read (the dial
+/// at the dial role's edge in `Session::look`).
+#[test]
+fn the_read_that_brings_the_dial_role_up_dials_the_endpoints_beside_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open_begun(both(&sim, DialSet::Every));
+        assert!(
+            !engine.besides_were_dialled(),
+            "CONTROL: seed {seed:#x}: nothing is dialled besides before a face is up"
+        );
+        sim.steps_until(&engine, 0, "the dial role's face up", || {
+            engine.faces_up() >= 1
+        });
+        assert!(engine.besides_were_dialled(), "seed {seed:#x}");
+    });
+}
+
 /// A session that admits no face beside its dial role's opens to the first endpoint that answers
 /// and passes the others over: the face each would take is refused as one past `max_faces`, and
 /// the open goes on. Turned red by an open that fails on a face it could not add.
