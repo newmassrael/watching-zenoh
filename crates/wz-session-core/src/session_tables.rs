@@ -4797,10 +4797,16 @@ enum KeyJudged<P: Storage> {
     New(NewKeyexpr<P>),
 }
 
-/// A new declaration of a key as its judgement made it: its row, its key kept in it, the id it
-/// takes, minted but not spent, and the retired declaration a full table evicts for its room.
+/// A new declaration of a key as its judgement found it, its row not made yet: its key kept, its
+/// length, the links it is told to, the tables it is of, the stage it is made at, the id it takes,
+/// minted but not spent, and the retired declaration a full table evicts for its room. Its row is
+/// made once, where it is put ([`KeyexprPlace::put`]).
 struct NewKeyexpr<P: Storage> {
-    row: KeyexprRow<P::Key, P::KeyLen>,
+    key: P::Key,
+    key_len: P::KeyLen,
+    links: RowLinks,
+    table: usize,
+    stage: KeyexprStage,
     id: ExprId,
     evict: Option<KeyexprHandle>,
 }
@@ -4811,9 +4817,9 @@ impl<P: Storage> NewKeyexpr<P> {
         self.id
     }
 
-    /// The declaration's own text, as its row keeps it.
+    /// The declaration's own text, as its row is to keep it.
     fn key(&self) -> &str {
-        KeyBacking::as_str(&self.row.key)
+        KeyBacking::as_str(&self.key)
     }
 
     /// The retired declaration its place evicts for room, if any.
@@ -4827,8 +4833,7 @@ impl<P: Storage> NewKeyexpr<P> {
 /// of, and its id is not spent.
 struct KeyexprPlace<'a, P: Storage> {
     vacant: Vacant<'a, kind::Keyexpr, KeyexprRow<P::Key, P::KeyLen>>,
-    row: KeyexprRow<P::Key, P::KeyLen>,
-    id: ExprId,
+    new: NewKeyexpr<P>,
     next_expr: &'a mut ExprId,
     /// The retired declaration taken out of the full table for room: its retraction is owed.
     evicted: Option<KeyexprGone>,
@@ -4840,13 +4845,25 @@ impl<P: Storage> KeyexprPlace<'_, P> {
     fn put(self) -> (KeyexprDeclared, FoundDeclaration) {
         let Self {
             vacant,
-            row,
-            id,
+            new:
+                NewKeyexpr {
+                    key,
+                    key_len,
+                    links,
+                    table,
+                    stage,
+                    id,
+                    ..
+                },
             next_expr,
             ..
         } = self;
         *next_expr = id.wrapping_add(1);
-        let (handle, row) = vacant.insert(row);
+        let (handle, row) = vacant.insert(KeyexprRow {
+            key,
+            head: KeyexprHead::new(id, key_len, links, table),
+            stage,
+        });
         // The first hold is taken on the row where it is put, with no second look at the table.
         row.head.count().first_hold(handle);
         let declared = KeyexprDeclared {
@@ -4875,8 +4892,7 @@ fn place_keyexpr<'a, P: Storage>(
     new: NewKeyexpr<P>,
     next_expr: &'a mut ExprId,
 ) -> Result<KeyexprPlace<'a, P>, (RegisterError, Option<KeyexprGone>)> {
-    let NewKeyexpr { row, id, evict } = new;
-    let evicted = evict.and_then(|handle| {
+    let evicted = new.evict.and_then(|handle| {
         let entry = keyexprs.lend(lend).into_entry(handle)?;
         let row = entry.get()?;
         let gone = KeyexprGone {
@@ -4891,8 +4907,7 @@ fn place_keyexpr<'a, P: Storage>(
     match keyexprs.vacant_in(lend) {
         Some(vacant) => Ok(KeyexprPlace {
             vacant,
-            row,
-            id,
+            new,
             next_expr,
             evicted,
         }),
@@ -5944,11 +5959,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let kept = KeyMaker::key_found(&self.keys, lookup).map_err(unkept)?;
         let id = self.peek_expr(usable).ok_or(RegisterError::IdsExhausted)?;
         Ok(KeyJudged::New(NewKeyexpr {
-            row: KeyexprRow {
-                key: kept,
-                head: KeyexprHead::new(id, key_len, links, self.address()),
-                stage: self.keyexpr_rules.made(),
-            },
+            key: kept,
+            key_len,
+            links,
+            table: self.address(),
+            stage: self.keyexpr_rules.made(),
             id,
             evict,
         }))
