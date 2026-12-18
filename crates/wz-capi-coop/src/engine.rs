@@ -25271,7 +25271,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::face_link_at`].
+    // Out of line: each door that lists the faces inlined the row's copy out.
     #[cfg(feature = "connectivity")]
+    #[inline(never)]
     pub(crate) fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut core = self.live()?;
         let read = core
