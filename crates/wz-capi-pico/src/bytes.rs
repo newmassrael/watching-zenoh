@@ -1895,6 +1895,17 @@ unsafe fn store_bytes(dst: *mut z_owned_bytes_t, made: Result<ByteBuf, NoRoom>) 
     }
 }
 
+/// Refuse a call that makes an owned payload, slice or string at `dst` for a null argument it
+/// needs: `Z_ERR_NULL`, and `dst` left null, so its drop is a no-op and a check reads it as
+/// gone. An owned slice and an owned string lie as an owned payload does (the assertions below).
+///
+/// # Safety
+/// `dst` is valid and writable as an owned payload, slice or string.
+unsafe fn refuse_owned(dst: *mut z_owned_bytes_t) -> ZResult {
+    *dst = z_owned_bytes_t::null_value();
+    Z_ERR_NULL
+}
+
 /// Fill `dst` with a payload holding each of `parts` one after another
 /// ([`ByteBuf::copy_of_parts`]). `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there
 /// was no room for its bytes.
@@ -1980,8 +1991,11 @@ unsafe fn copy_run(
     terminated: bool,
     take: bool,
 ) -> ZResult {
-    if dst.is_null() || src.is_null() || (*src)._start.is_null() {
+    if dst.is_null() {
         return Z_ERR_NULL;
+    }
+    if src.is_null() || (*src)._start.is_null() {
+        return refuse_owned(dst.cast());
     }
     let bytes = core::slice::from_raw_parts((*src)._start, (*src)._len);
     let made = if terminated {
@@ -2200,21 +2214,17 @@ unsafe fn slice_from(
         } else {
             len
         };
-        // What an export leaves in `out` when it refuses: an owned value null, a string's view
-        // empty, and a payload or a slice's view as the caller had them.
-        match mode.makes {
-            Makes::Slice => *out.cast::<z_owned_slice_t>() = z_owned_slice_t::null_value(),
-            Makes::String => *out.cast::<z_owned_string_t>() = z_owned_string_t::null_value(),
-            Makes::StringView => z_view_string_empty(out.cast()),
-            Makes::Bytes | Makes::SliceView => {}
-        }
         let refused = match mode.null {
             NullSource::Empty => false,
             NullSource::Counted => data.is_null() && len != 0,
             NullSource::Refused => data.is_null(),
         };
         if refused {
-            return Z_ERR_NULL;
+            // An owned value is left null, and a view as the caller had it.
+            return match mode.makes {
+                Makes::Bytes | Makes::Slice | Makes::String => refuse_owned(out.cast()),
+                Makes::SliceView | Makes::StringView => Z_ERR_NULL,
+            };
         }
         let bytes: &[u8] = if data.is_null() || len == 0 {
             &[]
@@ -2405,7 +2415,7 @@ pub unsafe extern "C" fn z_bytes_to_slice(
             // A COPY, as pico's is: the slice this hands back owns storage
             // of its own and outlives the payload it was read from.
             Some(buf) => store_slice(dst, buf.copied()),
-            None => Z_ERR_NULL,
+            None => refuse_owned(dst.cast()),
         }
     })
 }
@@ -2425,7 +2435,7 @@ pub unsafe extern "C" fn z_bytes_to_string(
                 Ok(bytes) => store_string(dst, ByteBuf::text_of(&[&bytes])),
                 Err(no_room) => store_string(dst, Err(no_room)),
             },
-            None => Z_ERR_NULL,
+            None => refuse_owned(dst.cast()),
         }
     })
 }
@@ -2558,7 +2568,7 @@ pub unsafe extern "C" fn z_bytes_clone(
         }
         match bytes_read(src) {
             Some(buf) => store_bytes(dst, buf.try_clone()),
-            None => Z_ERR_NULL,
+            None => refuse_owned(dst),
         }
     })
 }
@@ -5119,12 +5129,17 @@ mod slice_from_tests {
             assert!(string.handle.is_null(), "a refused string is left null");
             assert_eq!(z_string_copy_from_str(&mut string, text), Z_ERR_NULL);
             assert!(string.handle.is_null(), "a refused string is left null");
-            let mut view_string = core::mem::MaybeUninit::<z_view_string_t>::uninit();
+            let mark = b"x";
+            let mut view_string = z_view_string_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
             assert_eq!(
-                z_view_string_from_substr(view_string.as_mut_ptr(), text, 0),
+                z_view_string_from_substr(&mut view_string, text, 0),
                 Z_ERR_NULL
             );
-            assert_eq!(view_string.assume_init()._len, 0, "left empty");
+            assert_eq!(view_string._len, 7, "left as it was");
 
             let runs = AtomicUsize::new(0);
             let context = core::ptr::from_ref(&runs).cast_mut().cast::<c_void>();
@@ -5198,6 +5213,88 @@ mod slice_from_tests {
             assert!(
                 (*refused.as_ptr()).handle.is_null(),
                 "a refused string is left null"
+            );
+        }
+    }
+
+    /// Every door that makes an owned payload, slice or string and refuses a null argument it
+    /// needs answers `Z_ERR_NULL` and leaves the owned value null, so its drop is a no-op: the
+    /// payload constructors of a null text, the copies of a null payload pointer, and the clones of
+    /// a null slice or string. Each is handed a value of garbage words, which a door that writes
+    /// nothing leaves standing. Turned red by a payload refusal that leaves `out` as the caller had
+    /// it (`Makes::Bytes` written nothing), or by a copy or clone answering `Z_ERR_NULL` alone.
+    #[test]
+    fn a_refused_owned_value_is_left_null() {
+        // SAFETY: each value is garbage until a door writes it, and is never read as live.
+        unsafe {
+            let text = core::ptr::null::<c_char>();
+            let garbage = |at: *mut z_owned_bytes_t| core::ptr::write_bytes(at, 0xa5, 1);
+            let mut owned = core::mem::MaybeUninit::<z_owned_bytes_t>::uninit();
+            let at = owned.as_mut_ptr();
+            let refusals: [(&str, &dyn Fn() -> ZResult); 9] = [
+                ("z_bytes_copy_from_str", &|| z_bytes_copy_from_str(at, text)),
+                ("z_bytes_from_static_str", &|| {
+                    z_bytes_from_static_str(at, text)
+                }),
+                ("z_bytes_from_str", &|| {
+                    z_bytes_from_str(at, core::ptr::null_mut(), None, core::ptr::null_mut())
+                }),
+                ("z_bytes_to_slice", &|| {
+                    z_bytes_to_slice(core::ptr::null(), at.cast())
+                }),
+                ("z_bytes_to_string", &|| {
+                    z_bytes_to_string(core::ptr::null(), at.cast())
+                }),
+                ("z_bytes_clone", &|| z_bytes_clone(at, core::ptr::null())),
+                ("z_slice_clone", &|| {
+                    z_slice_clone(at.cast(), core::ptr::null())
+                }),
+                ("z_string_clone", &|| {
+                    z_string_clone(at.cast(), core::ptr::null())
+                }),
+                ("z_string_copy_from_substr", &|| {
+                    z_string_copy_from_substr(at.cast(), text, 3)
+                }),
+            ];
+            for (door, refuse) in refusals {
+                garbage(at);
+                assert_eq!(refuse(), Z_ERR_NULL, "{door}");
+                assert!((*at).handle.is_null(), "{door} leaves its owned value null");
+            }
+        }
+    }
+
+    /// A view string refused a null text is left as the caller had it, as a slice's view is: a
+    /// view is a plain out argument, which no refusal writes. Turned red by the string's view
+    /// emptied on the refusal (`z_view_string_empty` before the null test).
+    #[test]
+    fn a_refused_view_string_is_left_as_it_was() {
+        let mark = b"x";
+        // SAFETY: views this test owns, read only as the words they hold.
+        unsafe {
+            let text = core::ptr::null::<c_char>();
+            let mut view = z_view_string_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
+            assert_eq!(z_view_string_from_str(&mut view, text), Z_ERR_NULL);
+            assert_eq!((view._start, view._len), (mark.as_ptr(), 7), "from_str");
+            assert_eq!(z_view_string_from_substr(&mut view, text, 3), Z_ERR_NULL);
+            assert_eq!((view._start, view._len), (mark.as_ptr(), 7), "from_substr");
+            let mut slice_view = z_view_slice_t {
+                _start: mark.as_ptr(),
+                _len: 7,
+                _pad: [0; 2],
+            };
+            assert_eq!(
+                z_view_slice_from_buf(&mut slice_view, core::ptr::null(), 3),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                (slice_view._start, slice_view._len),
+                (mark.as_ptr(), 7),
+                "CONTROL: a slice's view"
             );
         }
     }
