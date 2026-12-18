@@ -1,0 +1,10 @@
+title = "the answer once: the queryable's reply one body"
+design = "docs/size/steps/one-get-method.md"
+section = "5"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "perf-tx"
+estimate = [1000, 2000]
+deletes = ["Dispatch::pin_request"]
+after = ["GQ-5"]
