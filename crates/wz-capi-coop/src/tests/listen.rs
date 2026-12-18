@@ -4659,6 +4659,45 @@ fn the_rows_bound_stands_under_each_links_due() {
     });
 }
 
+/// A step of an established face arms its pump at the instant its link's clock reaches the
+/// link's due, the instant the row's word holds: a wait the word ends finds the pump due, and
+/// turns the face for what came. The step's reading lies 437 us into a millisecond of the
+/// session's epoch (the CONTROL), where a due counted from the reading lies that much past the
+/// word's. Turned red by a pump's due counted from the step's reading (`Session::walk`'s
+/// `due_us` from `now_us` and the milliseconds left), which leaves each wait the word ends
+/// before it a turn that serves nothing. Run under each seed of `SEEDS`.
+#[cfg(feature = "push")]
+#[test]
+fn a_faces_pump_is_due_where_its_links_word_is() {
+    const READS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _handed, heard) = quiet_beside_a_keeping_client(&sim);
+        put(&client, "demo/quiet/x", b"q");
+        let (since_us, _) = listener.rows_pump_and_link_dues_us();
+        sim.advance_us(1000 - since_us % 1000 + 437);
+        let mut reads = 0;
+        while heard.load(Ordering::SeqCst) == 0 {
+            assert!(reads < READS, "CONTROL: the put heard");
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+        }
+        let (since_us, dues) = listener.rows_pump_and_link_dues_us();
+        assert_eq!(
+            since_us % 1000,
+            437,
+            "CONTROL: the step read the clock inside a millisecond"
+        );
+        assert!(
+            dues.iter().any(|(_, word_us)| *word_us != u64::MAX),
+            "CONTROL: an established link's due, {dues:?}"
+        );
+        for (pump_us, word_us) in dues {
+            assert_eq!(pump_us, word_us, "the pump due where the link's word is");
+        }
+    });
+}
+
 /// A link's due word is lent with the one bound a wait reads, the rows': the lend's first write
 /// lowers it to be read at once, so a wait that reads the bound alone wakes for a link's due as
 /// for a row's entry. CONTROL: a walk of the rows left the bound at a due. Turned red by a link's

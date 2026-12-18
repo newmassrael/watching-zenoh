@@ -5846,7 +5846,7 @@ fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
 /// session waits: the answer ends that wait, and the reads bring the session back with the clock
 /// standing where it was when the dial began, every wait at rest spending its bound. The CONTROL
 /// is the one dial. Turned red by a wait that leaves the dial's answer out
-/// (`LinkSupervisor::idle_wait`), whose reads find the answer only at the dial's paced look, a
+/// (`LinkSupervisor::put_session_waits`), whose reads find the answer only at the dial's paced look, a
 /// look of the clock later; on a clock the program moves, which need not move meanwhile, never.
 #[cfg(feature = "dial-in-flight")]
 #[test]

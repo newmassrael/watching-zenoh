@@ -103,7 +103,7 @@ pub const ZEXT_GET_FALLBACK_GROUP: u8 = 1;
 ))]
 pub const ZEXT_GET_FALLBACK_GROUP_EVERY_MEMBER: u8 = 2;
 
-/// What a wz door adds to its upstream twin's one body of a get (`crate::get::get_family`):
+/// What a wz door adds to its upstream twin's one body of a get (`crate::get::order_get`):
 /// where the get's end is told (`get-options`), and a refusal of the door's own read before the get
 /// is asked. Nothing in a build without `zext_get`, where every door is a twin.
 #[derive(Clone, Copy)]
@@ -411,6 +411,27 @@ impl DoorTold {
     }
 }
 
+/// The get's callback, told its end through the door's half `ext` names, when it names one
+/// (`crate::callbacks::PicoReply::told`): the end then reaches the program as the engine lets the
+/// callback go, and the door tells nothing of it. An engine that keeps no end of a get
+/// (`wz_capi_port::SessionApi::tells_get_ends`) refuses it with `ZEXT_ERR_UNSUPPORTED`, the get
+/// not asked; the door tells that refusal itself, as one whose end it did not hand on.
+#[cfg(feature = "get-options")]
+#[inline(always)]
+pub(crate) fn told_callback(
+    callback: crate::session::Reply,
+    ext: GetExt,
+    engine: &crate::session::EngineHold,
+) -> Result<crate::session::Reply, ZResult> {
+    use wz_capi_port::SessionApi as _;
+    // SAFETY: the door's half stands for the door's call, which this one is within.
+    match unsafe { ext.door() } {
+        Some(_) if !engine.tells_get_ends() => Err(crate::result::ZEXT_ERR_UNSUPPORTED),
+        Some(door) => Ok(callback.told(door)),
+        None => Ok(callback),
+    }
+}
+
 /// Run a get door's body with its end told through `ended`, when the program states one and hands
 /// a closure: the closure's drop taken off it, so it is run after the end, and the get settled with
 /// the body's answer. The body is the door's upstream twin, handed what the door adds
@@ -515,7 +536,7 @@ pub unsafe extern "C" fn zext_get(
         #[cfg(feature = "link-report")]
         let door = door.reporting(report.as_ref());
         told_door(callback, asked.ended, door, |door| {
-            crate::get::get_family(
+            crate::get::order_get(
                 crate::get::GetFrom::Session {
                     on: crate::get::OnSession {
                         zs,
@@ -526,8 +547,7 @@ pub unsafe extern "C" fn zext_get(
                     },
                     options,
                 },
-                parameters,
-                len,
+                crate::get::parameters_in(parameters, len),
                 callback,
                 door,
             )
@@ -623,7 +643,7 @@ pub unsafe extern "C" fn zext_liveliness_get(
         }
         let links = links_of(zs, asked.links);
         told_door(callback, asked.ended, GetExt::refusing(refused), |door| {
-            crate::get::get_family(
+            crate::get::order_get(
                 crate::get::GetFrom::Liveliness {
                     on: crate::get::OnSession {
                         links,
@@ -631,8 +651,7 @@ pub unsafe extern "C" fn zext_liveliness_get(
                     },
                     options,
                 },
-                core::ptr::null(),
-                0,
+                &[],
                 callback,
                 door,
             )
@@ -1341,7 +1360,6 @@ mod tests {
     #[test]
     #[cfg(feature = "link-tcp")]
     fn a_told_get_is_told_what_its_engine_made_of_it_as_its_callback_goes() {
-        use crate::object_slot::Kind;
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
             z_session_move,
@@ -1357,13 +1375,16 @@ mod tests {
             engine.tells_get_ends(),
             "the cooperative engine keeps a get's end"
         );
-        /// A told get of `seen`'s on `engine`, issued by `issue`.
+        /// A told get of `seen`'s on `engine`, handed to `issue` as the one get body hands its
+        /// callback to the engine's issue, the engine's answer read as that body reads it.
         fn ask(
             engine: &crate::session::EngineHold,
             seen: &'static Seen,
             token: Option<TokenRef>,
-            kind: Kind,
-            issue: &mut crate::get::IssueGet<'_>,
+            issue: &mut dyn FnMut(
+                Option<TokenRef>,
+                crate::session::Reply,
+            ) -> Result<usize, Refusal>,
         ) -> ZResult {
             let mut callback = moved(seen);
             let at: *mut z_moved_closure_reply_t = &mut callback;
@@ -1371,22 +1392,23 @@ mod tests {
             unsafe {
                 told_door(at, Some(seen_ended), GetExt::NONE, |ext| {
                     let closure = crate::get::adopt_reply_closure(at);
-                    crate::get::fan_get_told(
-                        engine,
-                        kind,
-                        crate::get::reply_callback(closure, None),
-                        "demo/get",
-                        token,
-                        ext,
-                        issue,
-                    )
+                    let callback = crate::get::reply_callback(closure, None);
+                    let asked = told_callback(callback, ext, engine).and_then(|callback| {
+                        issue(token, callback).map_err(|refused| {
+                            crate::refusal::refusal_code(refused, crate::refusal::Door::Get)
+                        })
+                    });
+                    match asked {
+                        Ok(_) => Z_OK,
+                        Err(code) => code,
+                    }
                 })
             }
         }
 
         let seen = Seen::leaked();
         let mut held: Option<crate::session::Reply> = None;
-        let code = ask(&engine, seen, None, Kind::Get, &mut |_, _, callback| {
+        let code = ask(&engine, seen, None, &mut |_, callback| {
             callback.note_end(GetOutcome::TimedOut);
             held = Some(callback);
             Ok(1)
@@ -1400,7 +1422,7 @@ mod tests {
         );
 
         let seen = Seen::leaked();
-        let code = ask(&engine, seen, None, Kind::Get, &mut |_, _, callback| {
+        let code = ask(&engine, seen, None, &mut |_, callback| {
             callback.accept();
             callback.refuse();
             callback.note_end(GetOutcome::Answered);
@@ -1416,7 +1438,7 @@ mod tests {
         );
 
         let seen = Seen::leaked();
-        let code = ask(&engine, seen, None, Kind::Get, &mut |_, _, callback| {
+        let code = ask(&engine, seen, None, &mut |_, callback| {
             callback.note_end(GetOutcome::Cancelled);
             drop(callback);
             Ok(0)
@@ -1434,8 +1456,7 @@ mod tests {
             &engine,
             seen,
             Some(TokenRef::shared(token.clone())),
-            Kind::Get,
-            &mut |_, _, callback| {
+            &mut |_, callback| {
                 callback.accept();
                 callback.note_end(GetOutcome::Cancelled);
                 Err(Refusal::Cancelled)
@@ -1448,9 +1469,7 @@ mod tests {
         );
 
         let seen = Seen::leaked();
-        let code = ask(&engine, seen, None, Kind::Get, &mut |_, _, _| {
-            Err(Refusal::TableFull)
-        });
+        let code = ask(&engine, seen, None, &mut |_, _| Err(Refusal::TableFull));
         assert_ne!(code, Z_OK);
         assert_eq!(
             (seen.told(), seen.end(), seen.dropped()),
@@ -1493,18 +1512,14 @@ mod tests {
             let code = unsafe {
                 told_door(at, Some(seen_ended), GetExt::NONE, |ext| {
                     let closure = crate::get::adopt_reply_closure(at);
-                    crate::get::fan_get_told(
-                        &engine,
-                        kind,
-                        crate::get::reply_callback(closure, None),
-                        "demo/get",
-                        None,
-                        ext,
-                        &mut |_, _, callback| {
+                    let callback = crate::get::reply_callback(closure, None);
+                    match told_callback(callback, ext, &engine) {
+                        Ok(callback) => {
                             held = Some(callback);
-                            Ok(1)
-                        },
-                    )
+                            Z_OK
+                        }
+                        Err(code) => code,
+                    }
                 })
             };
             assert_eq!(code, Z_OK, "a told {kind:?} is asked with no place");

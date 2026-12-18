@@ -275,6 +275,37 @@ impl Answering {
         }
     }
 
+    /// Send one get of the dialler on the key `text`, lent as a program lends a key it made with
+    /// no check, with no parameters and no deadline inside the test's waits: what `z_get` answered.
+    fn get_key(&self, text: &'static str) -> ZResult {
+        self.state.heard.borrow_mut().clear();
+        self.state.ended.set(false);
+        self.state.asked.set(0);
+        let context = core::ptr::from_ref(&*self.state)
+            .cast_mut()
+            .cast::<c_void>();
+        let key = crate::abi::z_loaned_keyexpr_t::borrowed(text.as_ptr(), text.len());
+        // SAFETY: the closure's context is the state, which outlives the dialler's gets; the key
+        // and the options are of this frame.
+        unsafe {
+            let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_reply(&mut reply, Some(heard), Some(ended), context),
+                Z_OK
+            );
+            let mut get: z_get_options_t = core::mem::zeroed();
+            z_get_options_default(&mut get);
+            get.timeout_ms = 120_000;
+            z_get(
+                z_session_loan(&*self.dialler),
+                &key,
+                c"".as_ptr(),
+                z_closure_reply_move(&mut reply),
+                &mut get,
+            )
+        }
+    }
+
     /// Ask once under `parameters`, `door` run on the query inside its callback: what the get
     /// heard by its end.
     fn ask(&self, parameters: &CStr, door: &mut dyn FnMut(*const z_loaned_query_t)) -> Vec<Heard> {
@@ -993,4 +1024,39 @@ fn refused_escapes_leave_the_next_one_its_place() {
         granted, Z_OK,
         "CONTROL: each refusal gave its place and its copies back"
     );
+}
+
+/// `z_get` of a key not in canon form asks it under its canon form, and one with no canon form is
+/// `Z_EINVAL`, its closure dropped with nothing asked. The CONTROL is a key in canon form, asked
+/// as it is given. Turned red by `order_get` handing its engine no form for a key not in canon
+/// form (`declared_form` not read), or by `Session::issue_get` asking such a key as given.
+#[cfg(not(feature = "outbound-key-canon"))]
+#[test]
+fn a_get_is_asked_under_its_keys_canon_form() {
+    let answering = Answering::open(c"demo/q/**");
+    let asked = RefCell::new(Vec::<String>::new());
+    let door: &mut dyn FnMut(*const z_loaned_query_t) = &mut |query| {
+        // SAFETY: the query the callback was handed, whose key is lent for the callback.
+        let key = unsafe { keyexpr_str(z_query_keyexpr(query)) }.unwrap_or_default();
+        asked.borrow_mut().push(key.to_owned());
+    };
+    for (text, code) in [
+        ("demo/q/a", Z_OK),
+        ("demo/q//a", Z_EINVAL),
+        ("demo/q/**/*", Z_OK),
+    ] {
+        // SAFETY: taken back below, before `door`'s borrow ends.
+        answering.state.door.set(Some(unsafe { lend(&mut *door) }));
+        assert_eq!(answering.get_key(text), code, "{text}");
+        answering
+            .world
+            .turns_until("the get to end", || answering.state.ended.get());
+        answering.state.door.set(None);
+    }
+    assert_eq!(
+        *asked.borrow(),
+        ["demo/q/a", "demo/q/*/**"],
+        "the CONTROL as given, the other under its canon form, nothing of the refused one"
+    );
+    answering.end();
 }

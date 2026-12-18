@@ -3762,6 +3762,69 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
 }
 
 #[test]
+fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        pending_queries: 1,
+        ..rows()
+    });
+    let ask = || PendingGetAsk {
+        kind: GetKind::Query,
+        accept: ReplyAcceptance::Matching("k"),
+        mode: ConsolidationMode::None,
+        deadline: 100,
+        told: DeadlineTold::Reply,
+    };
+    let reserved = tables.reserve_get(ask()).unwrap().begun();
+    assert_eq!(
+        tables
+            .pending_get(reserved.request())
+            .map(|(handle, _)| handle),
+        None,
+        "a reservation dropped unfilled leaves no row"
+    );
+    assert_eq!(
+        tables.next_get_deadline(),
+        None,
+        "nor a due time for a get that never began"
+    );
+    let begun = tables
+        .begin_get(ask(), 7)
+        .expect("the one row the reservation took is free again");
+    assert_ne!(begun.handle, reserved.handle, "at its next generation");
+}
+
+#[test]
+fn a_filled_get_is_the_row_its_request_finds() {
+    let mut tables = of_build::<Calls>();
+    let slot = tables
+        .reserve_get(PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Matching("k"),
+            mode: ConsolidationMode::Latest,
+            deadline: 100,
+            told: DeadlineTold::Reply,
+        })
+        .unwrap();
+    let reserved = slot.begun();
+    let (begun, row) = slot.fill(7);
+    assert_eq!(begun, reserved, "the get is what its reservation named");
+    let handed: *const _ = row;
+    let (found, kept) = tables.pending_get(begun.request()).unwrap();
+    assert_eq!(found, begun.handle);
+    assert!(
+        core::ptr::eq(handed, kept),
+        "the row handed at the fill is the one its request finds"
+    );
+    assert_eq!(**kept.callback(), 7);
+    assert_eq!(
+        (kept.gate(), kept.mode()),
+        (Some("k"), ConsolidationMode::Latest)
+    );
+    assert_eq!(tables.next_get_deadline(), Some(100));
+}
+
+#[test]
 fn a_full_get_table_refuses_and_hands_the_callback_back() {
     let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
@@ -4228,6 +4291,9 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
     let mut ender = Ender::default();
     let mut cursor = 0;
     let mut taken = Vec::new();
+    // A build whose domain leaves `deliver` out lends nothing a timed out get held.
+    let delivers = crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
+        == crate::policy::HeldRepliesAtDeadline::Deliver;
     while let Some(get) = tables.take_get(
         GetsPicked::Claim(claim),
         &mut cursor,
@@ -4239,7 +4305,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
             "no call of it runs, so its row is in hand"
         );
         assert!(get.call.is_none(), "and no call is begun");
-        if get.handle == replied {
+        if get.handle == replied && delivers {
             assert_eq!(
                 held(&mut tables),
                 2,
@@ -4258,10 +4324,14 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
                 replied,
                 GetEnd::TimedOut,
                 DeadlineTold::Reply,
-                std::vec![
-                    std::string::String::from("k/0"),
-                    std::string::String::from("k/1")
-                ],
+                if delivers {
+                    std::vec![
+                        std::string::String::from("k/0"),
+                        std::string::String::from("k/1")
+                    ]
+                } else {
+                    Vec::new()
+                },
                 Some(true),
                 true
             ),
@@ -4345,6 +4415,14 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
     );
     assert!(taken.timeout.is_some(), "a get told by reply");
     assert!(!taken.more, "the claim's one get");
+    // A build whose domain leaves `deliver` out lends nothing a timed out get held, so no row
+    // stays lent past it: what follows reads lent rows.
+    if crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
+        != crate::policy::HeldRepliesAtDeadline::Deliver
+    {
+        assert!(lent_keys(&taken.held).is_empty());
+        return;
+    }
     assert_eq!(lent_keys(&taken.held), ["k/0", "k/1"]);
     let own = taken
         .call
@@ -4376,7 +4454,8 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
 /// What a get ended hands of what it held is `held-replies-at-deadline`'s for a get its deadline
 /// ended alone: under `deliver`, zenoh's value, it hands its reply before its timeout, and under
 /// `discard`, zenoh-pico's, none, its rows going back with its retirement; a get its Finals ended
-/// hands what it held under either value. Turned red by a `GetEnd::hands_held` that reads no
+/// hands what it held under either value. A value the build's domain leaves out is read as the
+/// build's. Turned red by a `GetEnd::hands_held` that reads no
 /// policy, or one that holds back what an answered get held.
 #[cfg(feature = "storage-profile")]
 #[test]
@@ -4390,15 +4469,28 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
         assert!(GetEnd::Answered.hands_held(at_deadline), "{at_deadline:?}");
         assert!(GetEnd::Standing.hands_held(at_deadline), "{at_deadline:?}");
     }
-    assert!(GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Deliver));
-    assert!(!GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Discard));
+    // A value the build's domain leaves out is read as the build's.
+    let delivers = |at_deadline| {
+        crate::policy_binding::in_build(at_deadline) == HeldRepliesAtDeadline::Deliver
+    };
+    for at_deadline in [
+        HeldRepliesAtDeadline::Deliver,
+        HeldRepliesAtDeadline::Discard,
+    ] {
+        assert_eq!(
+            GetEnd::TimedOut.hands_held(at_deadline),
+            delivers(at_deadline),
+            "{at_deadline:?}"
+        );
+    }
 
     let mut tables = of_build::<Calls>();
     let held = |tables: &mut Tables| tables.held.len();
-    for (at_deadline, handed) in [
-        (HeldRepliesAtDeadline::Deliver, 1),
-        (HeldRepliesAtDeadline::Discard, 0),
+    for at_deadline in [
+        HeldRepliesAtDeadline::Deliver,
+        HeldRepliesAtDeadline::Discard,
     ] {
+        let handed = usize::from(delivers(at_deadline));
         let get = tables
             .begin_get(
                 PendingGetAsk {
@@ -15916,5 +16008,26 @@ fn the_keys_rules_read_each_policy_as_the_open_stated_it() {
         (closing.made(), closing.retires(), closing.again()),
         (KeyexprStage::OnWire, true, false),
         "a close begun retires"
+    );
+}
+
+/// A key whose canon form was not kept is refused as a key: a text with no form as one past the
+/// bound, a form past the bound as one, and a form with no room as a full table. Turned red by
+/// `RegisterError::of_canon_unkept` reading one cause as another.
+#[test]
+fn a_canon_form_not_kept_is_refused_as_its_key() {
+    use crate::bounded::{CanonUnkept, KeyUnkept};
+    use crate::keyexpr_canon::KeyexprCanonError;
+    assert_eq!(
+        RegisterError::of_canon_unkept(CanonUnkept::Refused(KeyexprCanonError::EmptyChunk)),
+        RegisterError::KeyexprTooLong
+    );
+    assert_eq!(
+        RegisterError::of_canon_unkept(CanonUnkept::Unkept(KeyUnkept::TooLong)),
+        RegisterError::KeyexprTooLong
+    );
+    assert_eq!(
+        RegisterError::of_canon_unkept(CanonUnkept::Unkept(KeyUnkept::NoRoom)),
+        RegisterError::TableFull
     );
 }

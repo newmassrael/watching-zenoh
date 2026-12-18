@@ -400,3 +400,175 @@ The explain reading of `pico-api-coop-nostd` with `--bodies`, read in section 1.
 It claims no figure past sections 1.1 and 5 before each step is measured. It does not change the life machine's transitions or
 their effects (bring-up, loss, let-go), which stay bounded in the handshake and close jobs. It does not take
 the read turn's other steps (`win-wire.md` section 10 lists their owner).
+
+## 8. The completion proof of W1
+
+Owner from 2026-12-18: lane `unit-receive`, by the coordinating session's ruling, which leaves
+l3-readturn the read's wait (W2 (a)). Read from the size ledger's explain reports of main
+`3123ff3d5f` (zenoh-pico pin `6a881c21dad1`), bytes given as api / client / peer
+(`pico-api-coop-nostd`, `pico-client-coop-nostd` whose image is the verdict's `nostd`,
+`pico-peer-coop`). A body's bytes are its symbol's summed over the areas the report splits it into
+**L**; a line's bytes are **M**, asked in 8.6; **R** is read from the code. Nothing here was
+measured by this lane.
+
+### 8.1 zenoh-pico's same work, by line
+
+zenoh-pico has no look at a link's life and no session's own turn. What it has in their place is
+the read that closes on its own failure, two timed tasks and a reopen:
+
+| function (rooted path @ needle) | lines and what they do | api | client | peer |
+|---|---|---:|---:|---:|
+| `src/transport/common/read.c` @ `z_result_t _z_read(` | the switch on the transport's type, one call each | 49 | 30 | 30 |
+| `src/net/session.c` @ `z_result_t _zp_read(` | the program's read, one call | 13 | 13 | 13 |
+| `src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(` | the first peer; a single read decodes one message and handles it, else the buffer is reset, read (`_z_unicast_client_read`) and processed | 226 | 226 | 226 |
+| `src/transport/unicast/rx.c` @ `z_result_t _z_unicast_recv_t_msg(` | the single read: a stream's length then its bytes, or one datagram, then one decode | 340 | 340 | 340 |
+| `src/transport/unicast/read.c` @ `static bool _z_unicast_client_read(` | the same read for the task: `false` where the bytes are not all in | 264 | 264 | 264 |
+| `src/transport/unicast/read.c` @ `static z_result_t _z_unicast_process_messages(` | decode and handle each message; any error returned, which ends the read | 281 | 281 | 281 |
+| `src/transport/unicast/read.c` @ `_z_fut_fn_result_t _zp_unicast_read_task_fn(` | a closed transport ends the task; a client reads its one peer and, on a failed process, `_zp_unicast_failed_result`: the loss at its step; a peer waits on its peers' sockets (`_z_unicast_wait_peer_event`) and drops a peer whose read failed (`_zp_unicast_process_peer_event`, inlined) | 1,627 | 252 | 1,432 |
+| `src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_lease_task_fn(` | the life's time: a peer that received nothing in a lease is expired (`curr_peer->common._received`), else the flag is cleared and the task wakes after the lease | 673 | 237 | 484 |
+| `src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_failed_result(` | the loss: tokens undeclared, connectivity told, the transport closed and cleared, the reopen task spawned | 469 | 220 | 220 |
+| `src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_keep_alive_task_fn(` | the keep-alive's time | 464 | 253 | 456 |
+| `src/transport/unicast/accept.c` @ `_z_fut_fn_result_t _zp_unicast_accept_task_fn(` | a port's connection taken | 757 | 0 | 516 |
+| `src/session/interest.c` @ `void _z_interest_peer_disconnected(` | a lost peer's interests | 218 | 178 | 178 |
+| `src/net/session.c` @ `_z_fut_fn_result_t _z_client_reopen_task_fn(` | the redial | 922 | 906 | 906 |
+
+The life's events are each told where they happen: the failed read in the read task, the expiry in
+the lease task, a taken connection in the accept task. No line asks a link what it brought apart
+from the read that brought it, and no line runs the session's own work after a read. The first six
+rows are the read itself, the pass's (W2); the last seven are W1's counterpart: 5,130 / 2,046 / 4,192.
+
+### 8.2 wz's bodies, and what is left of W1 to delete
+
+Of the row's `deletes`, these are no longer on main: `Session::face_look` and `LookOf` (L3),
+`LinkTurn`, `Session::carry_look`, `DirectFace::begin_look` and `DirectFace::step_look` (before
+L1); L4's `LinkSupervisor::seen` and `SeatCalls::of`, and L5's `Session::owe_placing`, went
+with other changes. What is left, as the images link it **L**:
+
+| body | api | client | peer | at W1's end |
+|---|---:|---:|---:|---|
+| `Session::look` | 1,787 | 1,433 | 2,419 | its own lines go; the carry's call, the place's reading after it and the life's next due stay, in the one body each event calls |
+| `Session::look_input` | 1,689 | in `look` | in `look` | its choice of the input goes; the dial it owes, the placing tried again and the link's own input (`DirectFace::next_input`) are made where they happen |
+| `Session::row_turn` | 1,421 | 857 | 1,054 | stays; its test of whether to look goes |
+| `Session::session_turn` | 5,594 | none | 3,340 | stays as the session's one entry body; its wiring goes (L4) |
+| `SessionState::look` | 5,275 | 1,581 | 2,282 | stays: it is the carry (`SessionState::carry` and the effects' I/O inlined), the one body every event calls |
+| `Session::look_at_answered_dials` | 0 | 0 | 0 | not linked in these images: their dials name no answer |
+| sum | 15,839 | 3,871 | 9,168 | |
+
+`session_turn` is not built where the build has neither `listen` nor `group` (client): there the
+dial role's look serves the session's bookkeeping (`books` in `Session::look`).
+
+### 8.3 The cause
+
+The cell is over zenoh-pico's by 10,709 / 1,825 / 4,976, and the most of that is not the look:
+
+- **The carry** (`SessionState::look`, 5,275 / 1,581 / 2,282) is the life's effects carried out:
+  bring-up, loss, let go, a handshake's end, a dial given up. zenoh-pico has them in its open, its
+  failed result and its reopen. They stay with W1; their size is the life machine's (WW-E).
+- **The session's own work** in `session_turn` (5,594 / none / 3,340): a port's connections taken,
+  the periodic jobs, the endpoints besides dialled, the ledger, matching and gets. zenoh-pico has its
+  accept task and its timed tasks. They stay; the accept and the ticker are cells of their own (5).
+- **The look's own form**, what W1 deletes: the input chosen apart from the event that made it
+  (`look_input`), the test in `row_turn` that decides to look, the look's test that the life
+  moves (`moves_link`), and `session_turn`'s wiring. This is the part zenoh-pico does not have.
+
+### 8.4 The target
+
+| | api | client | peer | zenoh-pico |
+|---|---:|---:|---:|---:|
+| the cell now (8.2) | 15,839 | 3,871 | 9,168 | 5,130 / 2,046 / 4,192 |
+| (a) deleted, at most **R** | 380 to 980 | 180 to 480 | 330 to 880 | |
+| (b) added, at most **R** | 100 to 250 | 200 to 550 | 100 to 250 | |
+| the cell after W1 **R** | 14,959 to 15,709 | 3,591 to 4,241 | 8,388 to 9,088 | |
+
+(a) by part, api / client / peer, upper bounds from the bodies' structure: `session_turn`'s wiring
+(the served calls copied into `SeatCalls`, the per-pass `tell_found`) 150 to 400 / 0 / 100 to 300;
+`Session::look`'s own lines (`moves_link`, the client's `books` branch) 150 to 350 / 100 to 250 /
+150 to 350; `look_input`'s choice and its frame 50 to 150 each; `row_turn`'s look test 30 to 80
+each. (b): each event calls the one carry body with its input (the shape `Session::close_row`
+already has, 114 B in the client with its lock and let go), 20 to 50 B a site over five sites (the
+walk's loss, the life's due, the open, the placing tried again, a dial's answer); in the client, an
+entry of its own for the session's bookkeeping, which rides on the look today, 100 to 300 more.
+
+So W1, finished, takes back at most about 1 KB in api and peer, and in the client it is not shown
+to take back anything. The estimate of 9,000 to 11,000 B was the `read_pass` cell's (5), which
+counts what moves out of `session_turn` as gone; the image keeps it.
+
+#### 8.4.1 The read whole, and what it is to be in the ultimate structure
+
+The bodies that stay at W1's end (8.2) are the read's work, so the read's target is set on the
+whole of it, each wz body against the zenoh-pico lines that do its work, every area summed **L**
+(the explain reports of 8). Four parts:
+
+| part | wz bodies | zenoh-pico lines that do the same work | wz | zenoh-pico | over |
+|---|---|---|---:|---:|---:|
+| P1 the pass and its wait | `Session::pump`, `Session::link_wait`, `Session::end_wait` | `src/transport/unicast/read.c` @ `_z_fut_fn_result_t _zp_unicast_read_task_fn(` (the closed check, the client's read, the peers' wait `_z_unicast_wait_peer_event` and `_zp_unicast_process_peer_event` inlined), @ `static bool _z_unicast_client_read(`, @ `static z_result_t _z_unicast_process_messages(`; `_z_socket_wait_readable`, `_z_unicast_update_rx_buffer` | 8,458 / 1,584 / 3,118 | 2,648 / 1,273 / 2,453 | 5,810 / 311 / 665 |
+| P2 the look | `Session::row_turn`, `Session::look`, `Session::look_input` (with `next_input`, `dial_left`, `dial_in_room` inlined) | none of its own: the read task's `if (_z_unicast_process_messages(ztu, curr_peer, to_read) != _Z_RES_OK)` and `drop_peer = true;` tell the loss where it is read; a handshake's steps are read in the blocking open (`_z_unicast_handshake_open`, the OPEN job) | 4,897 / 2,290 / 3,473 | 0 | 4,897 / 2,290 / 3,473 |
+| P3 the carry | `SessionState::look` (the carry and the effects' I/O), `Session::begin_handshake` | `src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_failed_result(`, @ `_z_fut_fn_result_t _zp_unicast_lease_task_fn(`, @ `_z_fut_fn_result_t _zp_unicast_keep_alive_task_fn(`; `src/session/interest.c` @ `void _z_interest_peer_disconnected(`; `src/net/session.c` @ `_z_fut_fn_result_t _z_client_reopen_task_fn(`; `_z_unicast_transport_close`, `_z_transport_clear` | 6,084 / 1,581 / 2,932 | 2,828 / 1,876 / 2,326 | 3,256 / -295 / 606 |
+| P4 the session's own turn | `Session::session_turn` (`serve_session`, `make_seat_calls`, the accept and `run_due_tickers` inlined), `dial_besides`, `hand_lost_tokens`, `start_ticker`, `stop_ticker`, `walk_dues`, `Timing::left_dues`, `read_matching`, `tell_matching` | `src/transport/unicast/accept.c` @ `_z_fut_fn_result_t _zp_unicast_accept_task_fn(`; `_z_open_connect_locator` (api, peer); `_z_liveliness_subscription_undeclare_all`; `_z_write_filter_callback`; `_z_pending_query_process_timeout` and its task | 10,119 / 350 / 5,459 | 3,116 / 472 / 2,341 | 7,003 / -122 / 3,118 |
+| the read | | | 29,558 / 5,805 / 14,982 | 8,592 / 3,621 / 7,120 | 20,966 / 2,184 / 7,862 |
+
+zenoh-pico's executor (`_z_executor_*`, 7,812 / 4,475 / 4,475 in the driver area) runs its tasks
+as wz's own runtime runs its timers; both are left out of every part.
+
+**The target in the ultimate structure**, by case **R**: zenoh-pico's lines of the table, plus the
+one work zenoh-pico does not do in its read, a handshake's steps read by a read that does not block
+(`begin_handshake` and the link's own input, about 800 to 1,200 / 300 to 500 / 700 to 1,000):
+
+| | api | client | peer |
+|---|---:|---:|---:|
+| the read now | 29,558 | 5,805 | 14,982 |
+| target | 9,400 to 9,800 | 3,900 to 4,100 | 7,800 to 8,100 |
+| to take back | 19,750 to 20,150 | 1,700 to 1,900 | 6,880 to 7,180 |
+
+In that structure P2 has no body: a link's loss and its input are lines of the pass (P1), as
+zenoh-pico's read task has them, and its times are the timed entries of P3. So what P2 holds is
+taken back only where its work goes into P1's and P3's lines within their targets, not by deleting
+the look's form alone (8.4, at most 880 B).
+
+**Which replacement is the read's main one**, by what each part is over:
+
+- api: P4, the session's own turn, 7,003 (the accept, `PF-4` and `AC-2`; the tickers and dues,
+  given to this lane; the endpoints besides, `WP-1` and `OL-8b`); then P1, 5,810 (W2,
+  l3-readturn); then P2, 4,897; P3, the carry, 3,256.
+- client: P2 alone, 2,290: the look is the whole of the client's over; the carry and the session's
+  work are at or under zenoh-pico's.
+- peer: P2 3,473, then P4 3,118.
+
+So the carry (P3) is not the read's main replacement in any case. W1 as written takes back at most
+880 B of P2; the read's main replacement is P2 and P4 together: the life's inputs told by the pass's
+lines and the session's own work as timed entries, each body one of zenoh-pico's (the read task,
+the lease and keep-alive tasks, the accept task). W1 folds into it as its first step.
+`session_turn` is named by three rows (`WP-1` 9,000 to 15,000, `OL-8b` 3,354 to 3,764, and W1's
+before 8): its bytes are counted once here, in P4.
+
+### 8.5 The proof
+
+A step of W1 starts only where (b) - (a) is at most 0 in every verdict image and RAM does not grow
+(owner, 2026-12-18). By 8.4 **R**: api -880 to -130, peer -780 to -80, client -280 to +370, pdef
+and ship **M**. The client is not proven, so the first commit of W1 is a spike measured before
+anything lands: the look deleted in the client's form (no `listen`, no `group`), its bookkeeping
+an entry of its own, every event calling the carry with its input, one body each, no closure and no
+`dyn`, measured by the verdict against its merge base in the four images. Where it grows the client,
+W1 is closed with what it is (8.2) and no step of it lands; where it does not, the steps of 8.6 follow.
+
+The boundary with l3-readturn, one line: W1 takes the look and the session's turn (`Session::look`,
+`look_input`, `DirectFace::next_input`, `row_turn`'s look test, `session_turn`, `tell_found`,
+`look_at_answered_dials`, that is W2 (b) as well); l3-readturn keeps every body that builds,
+holds or hands in the pass's wait (`link_wait`, `WaitedRows`, `LinkSupervisor::idle_wait`, the
+seat, `FoundPorts`, `end_wait`, `session_turn`'s `back` and `told`), and W1 edits
+`session_turn` only after W2 (a)2B takes the wait out of it.
+
+### 8.6 The steps, and the measurement asked for
+
+1. **M1**, the explain reading with `--bodies` of the three cases, by source line:
+   - wz: `Session<.*>::(look|look_input|row_turn|session_turn|end_wait|close_row|open_links)$|SessionState<.*>::look|DirectFace<.*>::next_input`
+   - zenoh-pico: `_z_read$|_zp_read$|_zp_unicast_read$|_z_unicast_recv_t_msg|_z_unicast_client_read|_z_unicast_process_messages|_zp_unicast_read_task_fn|_zp_unicast_lease_task_fn|_zp_unicast_failed_result|_zp_unicast_keep_alive_task_fn`
+
+   It replaces the **R** bounds of 8.4 (a) by the lines' bytes.
+2. The spike of 8.5, measured (**M2**). It decides whether W1 goes on.
+3. L4 (d): `session_turn`'s wiring, after W2 (a)2B.
+4. The look deleted in every form: `look_input` and `next_input` folded into the events that make
+   their inputs, `Session::look` reduced to the carry's one caller.
+
+By 8.4.1 these are the first steps of the read's replacement, P2 and P4 together; M1 gives
+the lines of both, and P4's steps are read from them before any is designed.

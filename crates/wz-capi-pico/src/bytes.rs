@@ -1032,7 +1032,7 @@ impl ByteBuf {
     /// lender's bytes a clone may outlive, a copy.
     // Out of line where more than one door clones: the door that clones a payload, and each that
     // keeps a moved value that only borrows one (`MovedBytes::kept`).
-    #[cfg_attr(any(feature = "query", feature = "queryable"), inline(never))]
+    #[cfg_attr(feature = "query", inline(never))]
     pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
         let block = match &self.block {
             Some(block) => Some(block.share().ok_or(NoRoom)?),
@@ -1590,7 +1590,7 @@ impl Flat {
     }
 
     /// A holder of its own ([`ByteBuf::try_clone`]): one piece, a lent one's a copy.
-    #[cfg(any(feature = "query", feature = "queryable"))]
+    #[cfg(feature = "query")]
     pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
         self.0.try_clone().map(Self)
     }

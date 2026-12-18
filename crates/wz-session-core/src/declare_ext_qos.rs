@@ -104,7 +104,7 @@ use wz_codecs::ext_zint::ExtZint;
 use crate::ext_nodeid;
 use crate::ext_nodeid::EXT_ENC_Z64;
 use crate::policy::DeclareQosExt;
-use crate::policy_binding::PolicyValue;
+use crate::policy_binding::{in_build, PolicyValue};
 use crate::qos::{CongestionControl, Priority};
 use crate::sample::QosLevel;
 
@@ -127,14 +127,6 @@ pub const QOS_EXT_HEADER: u8 = QOS_EXT_ID | EXT_ENC_Z64;
 /// stays owned by one place; the byte itself is pinned by a test.
 pub const QOS_DECLARE: QosLevel =
     QosLevel::from_parts(Priority::Control, CongestionControl::Block, false);
-
-/// `form` as a writer or a reader of this build takes it: the build's one form where its
-/// domain allows one (the generated policy's own fold, `Bound::get`), so such a build is
-/// compiled for that form alone and keeps no branch for the other, whatever reaches it at run
-/// time; `form` itself where the domain allows both.
-pub(crate) const fn written_form(form: DeclareQosExt) -> DeclareQosExt {
-    DeclareForm::of(form).get()
-}
 
 /// The form of a session's Declares as a holder keeps it between calls: as a snapshot holds a
 /// policy's value (`policy_binding::Bound`), in no byte where the build's domain is one form.
@@ -165,7 +157,7 @@ impl DeclareForm {
 /// field.
 #[cfg(feature = "codec-declare")]
 pub const fn declare_envelope_header(form: DeclareQosExt) -> u8 {
-    match written_form(form) {
+    match in_build(form) {
         DeclareQosExt::Stamped => {
             wz_codecs::wire_const::N_MID_DECLARE | crate::ext_nodeid::MESSAGE_FLAG_Z
         }
@@ -177,7 +169,7 @@ pub const fn declare_envelope_header(form: DeclareQosExt) -> u8 {
 /// zenoh's decoder leaves under `stamped`, and under `implied` the declaration's QoS
 /// zenoh-pico sends its own Declares at, which is what a Declare of that form means.
 pub const fn unstamped_declare_qos(form: DeclareQosExt) -> QosLevel {
-    match written_form(form) {
+    match in_build(form) {
         DeclareQosExt::Stamped => QosLevel::DEFAULT,
         DeclareQosExt::Implied => QOS_DECLARE,
     }
@@ -228,7 +220,7 @@ pub fn declare_envelope_extensions<
 >(
     form: DeclareQosExt,
 ) -> Maybe<Bounded<L, MAX, MIN>> {
-    match written_form(form) {
+    match in_build(form) {
         DeclareQosExt::Stamped => Some(crate::held_list::one_entry(qos_ext(QOS_DECLARE))),
         DeclareQosExt::Implied => None,
     }

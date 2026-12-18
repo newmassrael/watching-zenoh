@@ -503,17 +503,24 @@ pub trait PolicyValue: Copy + Eq + 'static {
     /// The value's position in [`Self::ALL`].
     fn index(self) -> usize;
 
-    /// `self` as the build can hold it: the build's default where its domain is one value, and
-    /// `self` otherwise. For a value a runtime carries outside a [`Bound`] (a field of a stack, an
-    /// argument): the `const` block decides the branch when the build is compiled, as
-    /// [`Bound::get`]'s does, so the code a holder runs for a value the domain leaves out is not
-    /// linked. A value outside the domain never reaches a holder ([`Bound::select`] refuses it).
+    /// `self` as the build can hold it ([`in_build`], whose method form this is).
     fn in_build(self) -> Self {
-        if const { Self::DOMAIN.is_singleton() } {
-            Self::DEFAULT
-        } else {
-            self
-        }
+        in_build(self)
+    }
+}
+
+/// `value` as the build can hold it: the build's default where its domain is one value, and
+/// `value` otherwise. For a value a runtime carries outside a [`Bound`] (a field of a stack, an
+/// argument), read at the branch that selects code by it: the `const` block decides the branch
+/// when the build is compiled, as [`Bound::get`]'s does, so the code a holder runs for a value the
+/// domain leaves out is not linked. A value outside the domain never reaches a holder
+/// ([`Bound::select`] refuses it). A `const fn`, for the tables a constant is computed from, which
+/// cannot call the trait's method form ([`PolicyValue::in_build`]).
+pub const fn in_build<P: PolicyValue>(value: P) -> P {
+    if const { P::DOMAIN.is_singleton() } {
+        P::DEFAULT
+    } else {
+        value
     }
 }
 
@@ -1299,6 +1306,17 @@ mod tests {
         assert_eq!(Pinned::On.in_build(), Pinned::On);
         assert_eq!(Mode::High.in_build(), Mode::High);
         assert_eq!(Mode::Low.in_build(), Mode::Low);
+    }
+
+    /// The const form reads as the method does, in a constant too. Turned red by an `in_build`
+    /// that keeps a value its singleton domain leaves out, or that folds a wider domain's.
+    #[test]
+    fn the_const_form_is_the_builds_value_in_a_constant() {
+        const PINNED: Pinned = super::in_build(Pinned::Off);
+        const MODE: Mode = super::in_build(Mode::Low);
+        assert_eq!(PINNED, Pinned::On);
+        assert_eq!(MODE, Mode::Low);
+        assert_eq!(super::in_build(Mode::High), Mode::High);
     }
 
     #[test]

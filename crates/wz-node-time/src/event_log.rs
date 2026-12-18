@@ -66,7 +66,7 @@ pub type LogRead = Read<EVENT_RECORD_ARGS>;
 
 /// The `event-ring-full` policy as the ring states it.
 pub const fn full_policy(policy: EventRingFull) -> FullPolicy {
-    match policy {
+    match wz_session_core::policy_binding::in_build(policy) {
         EventRingFull::OverwriteOldest => FullPolicy::OverwriteOldest,
         EventRingFull::DropNewest => FullPolicy::DropNewest,
     }

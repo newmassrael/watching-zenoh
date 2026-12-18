@@ -1994,7 +1994,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// messages fill what the router holds for a link with no room is not read until that is sent
     /// (`RouterInbound::read_gate`), as the router's own engine waits on the gate's wake before
     /// it reads the face again. The face's input is then neither taken nor waited for
-    /// (`direct::Session::link_wait`), and the gate's wake owes the router the turn that lets
+    /// (`direct::Session::seat_wait`), and the gate's wake owes the router the turn that lets
     /// the face go (`Self::carry_router`).
     pub(super) fn gate_face(&self, face: &direct::DirectFace<L, C, Abi>) {
         let Some(role) = self.router.get() else {
@@ -2024,7 +2024,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `lent`, the rows a read's wait passes over as lent to another read's step, with the faces
-    /// the router does not read now (`direct::Session::link_wait`).
+    /// the router does not read now (`direct::Session::seat_wait`).
     pub(super) fn gated_rows<R: RowsLent>(&self, lent: R) -> GatedRows<'_, R, L, C, Abi> {
         GatedRows {
             lent,

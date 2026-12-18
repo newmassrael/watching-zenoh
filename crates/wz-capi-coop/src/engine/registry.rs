@@ -46,8 +46,10 @@
     feature = "declarations-synced-event"
 ))]
 use super::decl_watch::WatchObserver;
-#[cfg(wz_face_spans)]
+#[cfg(all(test, wz_face_spans))]
 use wz_session_core::bounded::{Arena, LendRefused};
+#[cfg(wz_face_spans)]
+use wz_session_core::bounded::{At, Laid};
 
 use crate::RowPolicy;
 use wz_capi_port::EngineCallbacks;
@@ -82,7 +84,7 @@ use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf, TakenAhead};
 #[cfg(feature = "query")]
 use super::GetCall;
 use super::{OwnGetDelivery, SubscriberRow};
-#[cfg(wz_face_spans)]
+#[cfg(all(test, wz_face_spans))]
 use crate::arena::FacePeers;
 #[cfg(wz_group_senders)]
 use wz_session_core::multicast_peer_lost::MulticastPeerId;
@@ -241,8 +243,9 @@ pub(super) struct Sets {
 impl Sets {
     /// The sets' part of a region whose faces come and go: each place of the face table, of
     /// `header` bytes, reserved from `arena` after the head as one run, each set's keys in `keys`,
-    /// held to `limits`. Refused when the arena has not the run.
-    #[cfg(wz_face_spans)]
+    /// held to `limits`. Refused when the arena has not the run. The tests' form; an open lends
+    /// the places as its plan laid them out ([`Self::laid`]).
+    #[cfg(all(test, wz_face_spans))]
     pub(super) fn reserved(
         arena: &mut Arena,
         keys: KeySpace,
@@ -251,6 +254,21 @@ impl Sets {
         header: usize,
     ) -> Result<Self, LendRefused> {
         sets::SetSource::reserved(arena, keys, peers, limits, header).map(Self::of)
+    }
+
+    /// The sets' part of a region whose faces come and go over the places its plan laid out at `at`
+    /// of `laid`, which the open judged hold a place of `header` bytes for each of the plan's
+    /// `count` sets ([`sets::SetSource::laid`]): nothing is refused.
+    #[cfg(wz_face_spans)]
+    pub(super) fn laid(
+        laid: &Laid,
+        at: At,
+        keys: KeySpace,
+        count: usize,
+        limits: SessionLimits,
+        header: usize,
+    ) -> Self {
+        Self::of(sets::SetSource::laid(laid, at, keys, count, limits, header))
     }
 
     /// Write at `at` the session's table of its faces over the places these sets reserved, none

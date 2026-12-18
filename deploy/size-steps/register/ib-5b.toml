@@ -1,0 +1,9 @@
+title = "a path's lane answer held to the build's domain, and the lane's branches on it folded"
+design = "docs/size/steps/in-build.md"
+section = "5.5b"
+status = "branch"
+branch = "ib6-1218"
+change = "I2a4ff34768bc1cc7416ccabc21146af97574b1e9"
+families = ["inbound"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
+owner = "driver-links"

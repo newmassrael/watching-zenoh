@@ -1,0 +1,11 @@
+title = "W2 (a)2B4: the supervisor's own wait gone, its tests on the seat's"
+design = "docs/design/read-life-by-events.md"
+section = "5.1"
+status = "branch"
+branch = "l3-w2b-b4"
+change = "If35654e1f2d2383a50449de8d1b6a1d252f36cc5"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "l3-readturn"
+after = ["l3-W2-a2B3"]
+deletes = ["LinkSupervisor::idle_wait"]

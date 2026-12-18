@@ -18,7 +18,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
+#[cfg(wz_on_use)]
+use wz_runtime_coop::faces::EndpointTextRefused;
+use wz_runtime_coop::faces::EndpointTexts;
 
 use crate::arena::ArenaRefused;
 use crate::engine::{CoopConfig, EndpointRefusal, OpenError, Refusal};
@@ -146,15 +148,68 @@ impl OpenEndpoints<'static> {
 }
 
 impl OpenEndpoints<'_> {
-    /// Read each text and write it into `rows`, the rows the open lent, every one to dial and
-    /// then every one to listen on, or answer the refusal of the first that has no row, by the
-    /// role it is written as and its row of the list. Out of line and generic over nothing: the
-    /// one body of every ABI and every engine the open is made over.
-    #[inline(never)]
+    /// Judge every text before the open takes anything: each to dial and then each to listen on
+    /// has a row of `rows`, the rows the plan counts for each role (dials, listens), and states
+    /// nothing its reader refuses; or answer the refusal of the first that does not, by the role
+    /// it is written as and its row of the list. What [`Self::write_into`] writes afterwards is
+    /// refused nothing but memory an allocator had no room for.
+    pub(crate) fn admit(
+        &self,
+        rows: (usize, usize),
+        #[cfg(feature = "link-settings")] batch: u16,
+    ) -> Result<(), OpenError> {
+        self.walk(&mut |role, row, endpoint| {
+            admit_text(
+                role,
+                row,
+                endpoint,
+                #[cfg(feature = "link-settings")]
+                batch,
+            )?;
+            let room = match role {
+                EndpointRole::Dial => rows.0,
+                EndpointRole::Listen => rows.1,
+            };
+            if row >= room {
+                return Err(OpenError::Arena(ArenaRefused::TooLarge));
+            }
+            Ok(())
+        })
+    }
+
+    /// Read each text the open admitted ([`Self::admit`]) and write it into `rows`, the rows the
+    /// open lent, every one to dial and then every one to listen on. Refused nothing where the
+    /// rows lie in the session's arena; where they are taken of the allocator at the first text
+    /// of their role, refused as the memory that had none to give.
     pub(crate) fn write_into(
         &self,
         rows: &mut EndpointTexts<crate::StatePolicy>,
-        #[cfg(feature = "link-settings")] batch: u16,
+    ) -> Result<(), Unwritten> {
+        #[cfg(not(wz_on_use))]
+        {
+            let walked = self.walk(&mut |role, _, endpoint| {
+                let Ok(()) = write_text(rows, role, endpoint);
+                Ok(())
+            });
+            debug_assert!(
+                walked.is_ok(),
+                "a write of admitted texts is refused nothing"
+            );
+            Ok(())
+        }
+        #[cfg(wz_on_use)]
+        self.walk(&mut |role, _, endpoint| write_text(rows, role, endpoint))
+    }
+
+    /// Hand `visit` each text, every one to dial and then every one to listen on, with its role
+    /// and its row of its role's list, until `visit` answers a refusal, which this answers. The
+    /// one walk of the two roles' lists, each over the texts held as views and then those held as
+    /// strings, that the open's admission and its write each make: out of line and generic over
+    /// nothing, the one body of every ABI and every engine the open is made over.
+    #[inline(never)]
+    fn walk(
+        &self,
+        visit: &mut dyn FnMut(EndpointRole, usize, &str) -> Result<(), OpenError>,
     ) -> Result<(), OpenError> {
         let lists = [
             (EndpointRole::Dial, self.dial),
@@ -162,14 +217,7 @@ impl OpenEndpoints<'_> {
         ];
         for (role, list) in lists {
             for (row, endpoint) in list.texts().enumerate() {
-                write_text(
-                    rows,
-                    role,
-                    row,
-                    endpoint,
-                    #[cfg(feature = "link-settings")]
-                    batch,
-                )?;
+                visit(role, row, endpoint)?;
             }
         }
         Ok(())
@@ -177,11 +225,11 @@ impl OpenEndpoints<'_> {
 
     /// Hand `read` each text to listen on, in the list's order, read as [`Self::write_into`] writes
     /// it into its row: what the open reads of them before it takes the rows. Out of line and
-    /// generic over nothing, as `write_into` is.
+    /// generic over nothing, as `walk` is.
     #[inline(never)]
     pub(crate) fn read_listens(&self, read: &mut dyn FnMut(&str)) {
         for endpoint in self.listen.texts() {
-            // A text past a row's room has no row: the open refuses it when it writes the rows.
+            // A text past a row's room has no row: the open refuses it when it admits the texts.
             if let Some(text) = row_text(endpoint) {
                 read(text.as_str());
             }
@@ -189,33 +237,69 @@ impl OpenEndpoints<'_> {
     }
 }
 
-/// Write `endpoint`, the config's in row `row` of the list of `role`, as far as the driver's one
-/// reading of it reads (`wz_runtime_coop::locator_text::endpoint_extent`), into the next row of
-/// `role` in `rows`, or answer why it has no row (`unwritten`): a text whose form the reading
-/// refuses is written whole, for the open to refuse by name. Out of line: the walks over the two
-/// roles' lists, each over the texts held as views and those held as strings, are each a call of
-/// this one body.
-#[inline(never)]
-fn write_text(
-    rows: &mut EndpointTexts<crate::StatePolicy>,
+/// Why an admitted text is not written ([`OpenEndpoints::write_into`]): none where the rows lie in
+/// the session's arena, whose plan counted them and which [`OpenEndpoints::admit`] judged every
+/// text against.
+#[cfg(not(wz_on_use))]
+pub(crate) type Unwritten = core::convert::Infallible;
+
+/// Why an admitted text is not written ([`OpenEndpoints::write_into`]): the rows of its role are
+/// taken of the allocator at its first text, which had no room for them.
+#[cfg(wz_on_use)]
+pub(crate) type Unwritten = OpenError;
+
+/// Judge `endpoint`, the config's in row `row` of the list of `role`, as its row will hold it
+/// ([`row_text`]): a text longer than a row is refused as the role it is written as, and so is a
+/// text that states a value its reader refuses.
+fn admit_text(
     role: EndpointRole,
     row: usize,
     endpoint: &str,
     #[cfg(feature = "link-settings")] batch: u16,
 ) -> Result<(), OpenError> {
-    let kept = row_text(endpoint).ok_or_else(|| refused(role, row, Refusal::TextTooLong))?;
-    let text = kept.as_str();
+    let kept = row_text(endpoint)
+        .filter(|kept| kept.as_str().len() <= wz_session_core::caps::MAX_LOCATOR_LEN)
+        .ok_or_else(|| refused(role, row, Refusal::TextTooLong))?;
     // A batch the endpoint states past `batch`, the bytes each link of the session is lent, one
     // that is no batch, or a word its key does not take, is a value of the text its reader
     // refuses, here before any link reads it (`LinkSettings::with_endpoint_config`).
     #[cfg(feature = "link-settings")]
-    if wz_session_core::link_settings::LinkSettings::admit_endpoint_config(text, batch).is_err() {
+    if wz_session_core::link_settings::LinkSettings::admit_endpoint_config(kept.as_str(), batch)
+        .is_err()
+    {
         let bad = Refusal::Locator(wz_session_core::transport_refusal::DialRefused::BadAddress);
         return Err(refused(role, row, bad));
     }
-    rows.write(role, text)
-        .map_err(|why| unwritten(why, role, row))?;
+    #[cfg(not(feature = "link-settings"))]
+    let _ = kept;
     Ok(())
+}
+
+/// Write `endpoint`, an admitted text of `role`, as far as the driver's one reading of it reads
+/// (`wz_runtime_coop::locator_text::endpoint_extent`), into the next row of `role` in `rows`: a
+/// text whose form the reading refuses is written whole, for the open to refuse by name.
+fn write_text(
+    rows: &mut EndpointTexts<crate::StatePolicy>,
+    role: EndpointRole,
+    endpoint: &str,
+) -> Result<(), Unwritten> {
+    let Some(kept) = row_text(endpoint) else {
+        debug_assert!(false, "an admitted text has a row");
+        return Ok(());
+    };
+    match rows.write(role, kept.as_str()) {
+        Ok(_) => Ok(()),
+        #[cfg(wz_on_use)]
+        Err(EndpointTextRefused::NoMemory { bytes }) => {
+            Err(OpenError::Arena(ArenaRefused::NoMemory { bytes }))
+        }
+        // A text too long for a row, or one past the rows, which `admit` refused before the open
+        // took them.
+        Err(why) => {
+            debug_assert!(false, "an admitted text is written: {why:?}");
+            Ok(())
+        }
+    }
 }
 
 /// The text of an endpoint its row holds ([`row_text`]).
@@ -259,21 +343,6 @@ fn row_text(endpoint: &str) -> Option<RowText<'_>> {
     Some(RowText::Read(
         wz_runtime_coop::locator_text::endpoint_extent(endpoint).unwrap_or(endpoint),
     ))
-}
-
-/// The open's refusal of the endpoint in row `row` of the list of `role` that has no row of the
-/// session's: one longer than a row is refused as an endpoint to listen on or to dial, as its role
-/// is, named by its row of the config; one past the rows the open lent, which its config counted,
-/// as an arena that does not hold what the input names; one whose rows the allocator had no room
-/// for, where they are taken at the first text, as the memory that had none to give.
-fn unwritten(why: EndpointTextRefused, role: EndpointRole, row: usize) -> OpenError {
-    match why {
-        EndpointTextRefused::TooLong { .. } => refused(role, row, Refusal::TextTooLong),
-        EndpointTextRefused::Full => OpenError::Arena(ArenaRefused::TooLarge),
-        EndpointTextRefused::NoMemory { bytes } => {
-            OpenError::Arena(ArenaRefused::NoMemory { bytes })
-        }
-    }
 }
 
 /// The open's refusal of the endpoint in row `row` of the list of `role`, for `why`.
@@ -388,6 +457,26 @@ mod tests {
         }
     }
 
+    /// `endpoints` admitted against `rows` (dials, listens) and written into rows of that count, as
+    /// the open admits them before it takes anything and writes them once it has: the rows
+    /// written, or the admission's refusal.
+    fn admitted(
+        endpoints: OpenEndpoints<'_>,
+        rows: (usize, usize),
+    ) -> Result<EndpointTexts<crate::StatePolicy>, OpenError> {
+        endpoints.admit(
+            rows,
+            #[cfg(feature = "link-settings")]
+            u16::MAX,
+        )?;
+        let mut texts = session_rows(rows.0, rows.1);
+        #[cfg(not(wz_on_use))]
+        let Ok(()) = endpoints.write_into(&mut texts);
+        #[cfg(wz_on_use)]
+        endpoints.write_into(&mut texts)?;
+        Ok(texts)
+    }
+
     /// The views of a list are written before its strings, every endpoint to dial before any to
     /// listen on, each in the rows of its role. Turned red by the strings written first, or a
     /// list written into the other role's rows.
@@ -407,15 +496,7 @@ mod tests {
                 strings: &[],
             },
         };
-        let mut rows = session_rows(3, 1);
-        assert_eq!(
-            endpoints.write_into(
-                &mut rows,
-                #[cfg(feature = "link-settings")]
-                u16::MAX
-            ),
-            Ok(())
-        );
+        let rows = admitted(endpoints, (3, 1)).expect("admitted");
         assert_eq!(rows.text(EndpointRole::Dial, 0), "tcp/10.0.0.1:7447");
         assert_eq!(rows.text(EndpointRole::Dial, 1), "tcp/10.0.0.2:7447");
         assert_eq!(rows.text(EndpointRole::Dial, 2), "tcp/10.0.0.3:7447");
@@ -431,15 +512,7 @@ mod tests {
         use wz_session_core::locator_grammar::{PairRule, UnknownKey};
         let dial = ["tcp/10.0.0.1:7447#iface=lo", "tcp/10.0.0.2:7447#tout"];
         let endpoints = written(&dial, &[]);
-        let mut rows = session_rows(2, 0);
-        assert_eq!(
-            endpoints.write_into(
-                &mut rows,
-                #[cfg(feature = "link-settings")]
-                u16::MAX
-            ),
-            Ok(())
-        );
+        let rows = admitted(endpoints, (2, 0)).expect("admitted");
         let kept = match PairRule::OF_THE_BUILD.unknown {
             UnknownKey::Stop => "tcp/10.0.0.1:7447",
             UnknownKey::PassOver => "tcp/10.0.0.1:7447#iface=lo",
@@ -460,15 +533,7 @@ mod tests {
         let listen = format!("tls/0.0.0.0:7449#transport=dtls;{KEY}");
         let (dial, listen) = ([dtls.as_str(), stream.as_str()], [listen.as_str()]);
         let endpoints = written(&dial, &listen);
-        let mut rows = session_rows(2, 1);
-        assert_eq!(
-            endpoints.write_into(
-                &mut rows,
-                #[cfg(feature = "link-settings")]
-                u16::MAX
-            ),
-            Ok(())
-        );
+        let rows = admitted(endpoints, (2, 1)).expect("admitted");
         assert_eq!(rows.text(EndpointRole::Dial, 0), "dtls/127.0.0.1:7448");
         assert_eq!(
             rows.text(EndpointRole::Dial, 1),
@@ -512,15 +577,7 @@ mod tests {
     /// Endpoints that name none write nothing and are not refused.
     #[test]
     fn no_endpoint_writes_nothing() {
-        let mut rows = session_rows(1, 1);
-        assert_eq!(
-            OpenEndpoints::NONE.write_into(
-                &mut rows,
-                #[cfg(feature = "link-settings")]
-                u16::MAX
-            ),
-            Ok(())
-        );
+        let rows = admitted(OpenEndpoints::NONE, (1, 1)).expect("admitted");
         assert_eq!(rows.text(EndpointRole::Dial, 0), "");
         assert_eq!(rows.text(EndpointRole::Listen, 0), "");
     }
@@ -533,23 +590,15 @@ mod tests {
         let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
         let dial = [long.as_str()];
         assert_eq!(
-            written(&dial, &[]).write_into(
-                &mut session_rows(1, 1),
-                #[cfg(feature = "link-settings")]
-                u16::MAX
-            ),
-            Err(OpenError::Unreachable(EndpointRefusal::new(
+            admitted(written(&dial, &[]), (1, 1)).err(),
+            Some(OpenError::Unreachable(EndpointRefusal::new(
                 EndpointAt::Dial(0),
                 Refusal::TextTooLong
             )))
         );
         assert_eq!(
-            written(&[], &dial).write_into(
-                &mut session_rows(1, 1),
-                #[cfg(feature = "link-settings")]
-                u16::MAX
-            ),
-            Err(OpenError::Listen(EndpointRefusal::new(
+            admitted(written(&[], &dial), (1, 1)).err(),
+            Some(OpenError::Listen(EndpointRefusal::new(
                 EndpointAt::Listen(0),
                 Refusal::TextTooLong
             )))
@@ -572,12 +621,8 @@ mod tests {
             listen: EndpointTextList::NONE,
         };
         assert_eq!(
-            endpoints.write_into(
-                &mut session_rows(2, 1),
-                #[cfg(feature = "link-settings")]
-                u16::MAX
-            ),
-            Err(OpenError::Unreachable(EndpointRefusal::new(
+            admitted(endpoints, (2, 1)).err(),
+            Some(OpenError::Unreachable(EndpointRefusal::new(
                 EndpointAt::Dial(1),
                 Refusal::TextTooLong
             )))
@@ -585,47 +630,75 @@ mod tests {
         let dial = ["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"];
         let listen = ["tcp/0.0.0.0:7447", long.as_str()];
         assert_eq!(
-            written(&dial, &listen).write_into(
-                &mut session_rows(2, 2),
-                #[cfg(feature = "link-settings")]
-                u16::MAX
-            ),
-            Err(OpenError::Listen(EndpointRefusal::new(
+            admitted(written(&dial, &listen), (2, 2)).err(),
+            Some(OpenError::Listen(EndpointRefusal::new(
                 EndpointAt::Listen(1),
                 Refusal::TextTooLong
             )))
         );
     }
 
-    /// The first refusal ends the writing: nothing past it is written. Turned red by a text
-    /// written past a refused one.
+    /// The admission answers the first text it refuses, in the order the open writes them: a
+    /// dial's before any listen's, and a text before the row it is past. Turned red by a listen
+    /// judged before the dials, or a row counted before its text is judged.
     #[test]
-    fn nothing_is_written_past_the_first_refusal() {
+    fn the_first_refused_text_is_the_one_answered() {
         let long = format!("tcp/127.0.0.1:{}", "7".repeat(MAX_LOCATOR_LEN));
-        let dial = [long.as_str(), "tcp/10.0.0.1:7447"];
-        let mut rows = session_rows(2, 1);
-        let refused = written(&dial, &["tcp/0.0.0.0:7447"]).write_into(
-            &mut rows,
-            #[cfg(feature = "link-settings")]
-            u16::MAX,
+        let dial = ["tcp/10.0.0.1:7447", long.as_str()];
+        assert_eq!(
+            admitted(written(&dial, &[long.as_str()]), (2, 1)).err(),
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(1),
+                Refusal::TextTooLong
+            )))
         );
-        assert!(matches!(refused, Err(OpenError::Unreachable(_))));
-        assert_eq!(rows.text(EndpointRole::Dial, 0), "");
-        assert_eq!(rows.text(EndpointRole::Listen, 0), "");
+        assert_eq!(
+            admitted(written(&dial, &[]), (1, 0)).err(),
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(1),
+                Refusal::TextTooLong
+            ))),
+            "a text too long is refused as such past the rows too"
+        );
     }
 
-    /// A text past the rows the open lent is refused as an arena that does not hold what the
-    /// input names. Turned red by a write past the rows, or a refusal of another kind.
+    /// A text past the rows the plan counts for its role is refused as an arena that does not hold
+    /// what the input names, to dial and to listen on; the texts the rows hold are admitted.
+    /// Turned red by a text admitted past the rows, the rows of the other role counted, or a
+    /// refusal of another kind.
     #[test]
     fn a_text_past_the_last_row_is_refused_as_too_large() {
-        let mut rows = session_rows(1, 0);
-        let refused = written(&["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"], &[]).write_into(
-            &mut rows,
-            #[cfg(feature = "link-settings")]
-            u16::MAX,
+        let two = ["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447"];
+        assert_eq!(
+            admitted(written(&two, &[]), (1, 2)).err(),
+            Some(OpenError::Arena(ArenaRefused::TooLarge))
         );
-        assert_eq!(refused, Err(OpenError::Arena(ArenaRefused::TooLarge)));
+        assert_eq!(
+            admitted(written(&[], &two), (2, 1)).err(),
+            Some(OpenError::Arena(ArenaRefused::TooLarge))
+        );
+        let rows = admitted(written(&two[..1], &two[1..]), (1, 1)).expect("CONTROL: a row each");
         assert_eq!(rows.text(EndpointRole::Dial, 0), "tcp/10.0.0.1:7447");
+        assert_eq!(rows.text(EndpointRole::Listen, 0), "tcp/10.0.0.2:7447");
+    }
+
+    /// A text as long as a row is admitted and written whole, and one a byte longer is refused:
+    /// the admission's length is the row's. Turned red by an admission that refuses the text a row
+    /// holds, or admits one it does not, whose write the open would then not make.
+    #[test]
+    fn a_text_as_long_as_a_row_is_admitted_and_written_whole() {
+        let head = "tcp/127.0.0.1:";
+        let full = format!("{head}{}", "7".repeat(MAX_LOCATOR_LEN - head.len()));
+        let rows = admitted(written(&[full.as_str()], &[]), (1, 0)).expect("a row's length");
+        assert_eq!(rows.text(EndpointRole::Dial, 0), full);
+        let past = format!("{full}7");
+        assert_eq!(
+            admitted(written(&[past.as_str()], &[]), (1, 0)).err(),
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::TextTooLong
+            )))
+        );
     }
 
     /// A text whose config states a batch past the session's, 0, one that is no number, or a
@@ -638,7 +711,6 @@ mod tests {
     fn a_text_stating_a_batch_past_the_sessions_is_refused_by_its_row() {
         use wz_session_core::transport_refusal::DialRefused;
         let bad = Refusal::Locator(DialRefused::BadAddress);
-        let mut rows = session_rows(2, 1);
         let fits = written(
             &[
                 "tcp/10.0.0.1:7447#batch_size=2048",
@@ -646,7 +718,7 @@ mod tests {
             ],
             &["tcp/0.0.0.0:7447#batch_size=1"],
         );
-        assert_eq!(fits.write_into(&mut rows, 2048), Ok(()));
+        assert_eq!(fits.admit((2, 1), 2048), Ok(()));
         for (dial, listen, at) in [
             (
                 &["tcp/10.0.0.1:7447", "tcp/10.0.0.2:7447#batch_size=2049"][..],
@@ -675,7 +747,7 @@ mod tests {
             } else {
                 OpenError::Unreachable(refusal)
             };
-            let refused = written(dial, listen).write_into(&mut session_rows(2, 1), 2048);
+            let refused = written(dial, listen).admit((2, 1), 2048);
             assert_eq!(refused, Err(expected), "{dial:?} {listen:?}");
         }
     }
