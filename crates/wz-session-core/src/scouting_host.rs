@@ -309,7 +309,10 @@ fn read_hello<'a>(
     view: &mut ScoutingHelloView<'a>,
 ) -> Option<WhatAmI> {
     let mut hook = ChainAdmission::scouting(rules, rule, wire_const::S_MID_HELLO);
-    ScoutingHelloView::decode_with(&mut SceCursor::new(bytes), view, &mut hook).ok()?;
+    hook.judged(&mut SceCursor::new(bytes), |cursor, hook| {
+        ScoutingHelloView::decode_with(cursor, view, hook)
+    })
+    .ok()?;
     WhatAmI::from_wire(view.body.cbyte)
 }
 

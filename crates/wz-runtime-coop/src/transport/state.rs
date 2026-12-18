@@ -47,7 +47,7 @@ use crate::dial::BegunDial;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 #[cfg(feature = "listen")]
-use crate::faces::FoundPorts;
+use crate::faces::PortsFound;
 use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
 use crate::link_cells::{CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
@@ -1403,7 +1403,7 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// The next connection that waits on the ports the session listens on: first on the ports
-    /// `found` names, each asked until it holds none, then from port `*at` on,
+    /// `found` marks, the lowest row first, each asked until it holds none, then from port `*at` on,
     /// with the endpoint its port is stated for and the port's row in the list the session listens
     /// on, which names the link whatever ports broke before it. A port that had no socket or buffer
     /// for one just now is passed, and looked at again on the next step; one that is broken for
@@ -1417,7 +1417,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn next_accepted<H: MadeHold<BodyOf<T>, CountOf<T>, Made = MadeOf<T>>>(
         &mut self,
         at: &mut usize,
-        found: &mut FoundPorts<'_>,
+        found: &mut PortsFound,
         hold: &mut H,
     ) -> Option<Result<AcceptedOf<T>, TransportRefusal>> {
         loop {

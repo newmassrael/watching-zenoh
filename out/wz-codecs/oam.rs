@@ -261,25 +261,12 @@ impl<S: OamStated> OamIn<S> {
         Some(0),
     );
 
-    /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth and the bits of its entry's carrier that end it.
-    const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        ::sce_forge_runtime::codec::ChainTable::new(
-            ::sce_forge_runtime::codec::ChainEnd::Flag,
-            None,
-            ::sce_forge_runtime::codec::Span::range(7, 1),
-            &[],
-            0,
-        ),
-        0,
-    );
-
     /// The rows of the value's table, one per field in wire order
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }, ::sce_forge_runtime::table::Derivation { shift: 5, width: 2, from: ::sce_forge_runtime::table::DerivedFrom::Tag(3) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &OAM_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<OamExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<OamExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, site: &OAM_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<OamExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<OamExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x3 }, arms: Self::LAYOUT_ARMS }),
     ];
 }
@@ -573,16 +560,16 @@ impl<'s, A0: ?Sized, A1: ?Sized, A2: ?Sized, D: ?Sized> OamVariantForm<'s, A0, A
     }
 }
 
-// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
-/// What a form of `Oam` says beside the arm of its variant: its presented
-/// fields, which the entry of an arm (`OamWire::encode_{arm}`) reads
-/// apart from the arm's body (docs/adr/0171).
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`OamSource`], by filling the
-/// parts ([`OamParts::of`]).
-#[doc(hidden)]
-pub trait OamEnvelopeForm: ::sce_forge_runtime::__private::Form {
+// ── Source (docs/adr/0232) ───────────────────────────────────────────
+/// What a value of `Oam` says beside the arm of its variant: its
+/// presented fields, which the entry of an arm (`OamWire::encode_{arm}`)
+/// reads apart from the arm's body (docs/adr/0171).
+/// The codec's writer reads each accessor once where the value lies and
+/// builds no parts (docs/adr/0232). A consumer's type implements it, as
+/// the codec's own value, view and parts do. A length, a count or the
+/// flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait OamEnvelopeSource {
     /// The `header` field.
     fn header(&self) -> u8;
     /// The `id` field.
@@ -591,23 +578,28 @@ pub trait OamEnvelopeForm: ::sce_forge_runtime::__private::Form {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>>;
 }
 
-/// The forms of `Oam` its printed body writes: their fields
-/// ([`OamEnvelopeForm`]) and the arm of the variant each holds, written by the
-/// form the build gives the codec.
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`OamSource`], by filling the
-/// parts ([`OamParts::of`]).
-#[doc(hidden)]
-pub trait OamForm: OamEnvelopeForm {
+/// What a value of `Oam` says: its presented fields
+/// ([`OamEnvelopeSource`]) and the arm of its variant it holds, each
+/// arm's body a source of the arm's codec.
+pub trait OamSource: OamEnvelopeSource {
     /// The arm of the variant this value holds.
     fn body(&self) -> OamVariantForm<'_, impl super::ext_unit::ExtUnitForm, impl super::ext_zint::ExtZintForm, impl super::ext_zbuf::ExtZbufForm, impl super::ext_unit::ExtUnitForm>;
 
-    /// Write the value into `w` by the form the build gives the codec: its
-    /// printed body, or its table. A parent writes a value it holds
-    /// through this, whatever form the value is in.
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
+    /// Write the value into `w` by the codec's printed body, which reads
+    /// each accessor where the value lies. A parent writes a value it
+    /// holds through this, whatever type holds it.
+    #[doc(hidden)]
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        OamWire::write_printed(self, w)
+    }
 }
+
+#[doc(hidden)]
+pub use self::OamEnvelopeSource as OamEnvelopeForm;
+
+#[doc(hidden)]
+pub use self::OamSource as OamForm;
 
 impl<T: OamEnvelopeForm + ?Sized> OamEnvelopeForm for &T {
     fn header(&self) -> u8 {
@@ -631,29 +623,6 @@ impl<T: OamForm + ?Sized> OamForm for &T {
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `Oam` says beside the arm of its variant: its presented
-/// fields, each in the type its parts hold it in.
-/// A consumer's type implements it, and its value reaches the encode through
-/// the parts it fills ([`OamParts::of`]), the one way in. A length, a count or
-/// the flag a gated field is announced by is not among them; the encode
-/// computes those from what is.
-pub trait OamEnvelopeSource {
-    /// The `header` field.
-    fn header(&self) -> u8;
-    /// The `id` field.
-    fn id(&self) -> u64;
-    /// The `extensions` field.
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'_, super::ext_entry::ExtEntryParts<'_>>, { usize::MAX }, 1>>;
-}
-
-/// What a value of `Oam` says: its presented fields ([`OamEnvelopeSource`]) and
-/// the arm of its variant it holds, as its parts hold it.
-pub trait OamSource: OamEnvelopeSource {
-    /// The arm of the variant this value holds.
-    fn body(&self) -> OamPartsBody<'_>;
-}
-
 /// The arm of `Oam`'s variant that [`OamParts`] holds, its body in place.
 // The arms hold bodies of different sizes in place, as the value's enum
 // does, which a table reads by its layout.
@@ -671,8 +640,9 @@ pub enum OamPartsBody<'a> {
 /// A value of `Oam` held in the types a caller already has, which the
 /// encode alone reads (docs/adr/0180, D5): each list a slice of its
 /// entries' parts within its bound, each body its own parts in place and
-/// each byte string a run of slices. A consumer's value is read into it
-/// by [`Self::of`], the one way it reaches the encode.
+/// each byte string a run of slices. It is one form of the value, written
+/// by the codec's source trait as a consumer's own value is
+/// (docs/adr/0232).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -702,10 +672,6 @@ pub struct OamEnvelopeParts<'a> {
     pub extensions: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>,
 }
 
-impl<'a> ::sce_forge_runtime::__private::Form for OamParts<'a> {}
-
-impl<'a> ::sce_forge_runtime::__private::Form for OamEnvelopeParts<'a> {}
-
 impl<'a> OamEnvelopeForm for OamParts<'a> {
     fn header(&self) -> u8 {
         self.header
@@ -727,10 +693,6 @@ impl<'a> OamForm for OamParts<'a> {
             OamPartsBody::Default { tag, body } => OamVariantForm::Default { tag: *tag, body },
         }
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        OamWire::write_printed(self, w)
-    }
 }
 
 impl<'a> OamEnvelopeForm for OamEnvelopeParts<'a> {
@@ -747,37 +709,11 @@ impl<'a> OamEnvelopeForm for OamEnvelopeParts<'a> {
 
 #[allow(dead_code)]
 impl<'a> OamParts<'a> {
-    /// The parts of what `src` says, each accessor of [`OamSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: OamSource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            header: src.header(),
-            id: src.id(),
-            extensions: src.extensions().into(),
-            body: src.body(),
-        }
-    }
-
     /// Encode the parts into the caller-owned sink: the bytes the codec's
     /// `encode` writes for the value they hold, by the form the build gives
     /// the codec.
     pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         OamWire::encode_form(self, w)
-    }
-}
-
-#[allow(dead_code)]
-impl<'a> OamEnvelopeParts<'a> {
-    /// The parts of what `src` says, each accessor of [`OamEnvelopeSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: OamEnvelopeSource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            header: src.header(),
-            id: src.id(),
-            extensions: src.extensions().into(),
-        }
     }
 }
 
@@ -797,8 +733,6 @@ impl<'a> OamParts<'a> {
         body: OamPartsBody::CodecZenohExtUnit(<super::ext_unit::ExtUnitParts>::VACANT),
     };
 }
-
-impl<S: OamWrite> ::sce_forge_runtime::__private::Form for OamOwned<S> {}
 
 impl<S: OamWrite> OamEnvelopeForm for OamOwned<S> {
     fn header(&self) -> u8 {
@@ -821,13 +755,7 @@ impl<S: OamWrite> OamForm for OamOwned<S> {
             OamOwnedVariant::Default { tag, body } => OamVariantForm::Default { tag: *tag, body },
         }
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        OamWire::write_printed(self, w)
-    }
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for OamView<'a> {}
 
 impl<'a> OamEnvelopeForm for OamView<'a> {
     fn header(&self) -> u8 {
@@ -849,10 +777,6 @@ impl<'a> OamForm for OamView<'a> {
             OamViewVariant::CodecZenohExtZbuf(_b) => OamVariantForm::CodecZenohExtZbuf(_b),
             OamViewVariant::Default { tag, body } => OamVariantForm::Default { tag: *tag, body },
         }
-    }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        OamWire::write_printed(self, w)
     }
 }
 
@@ -935,13 +859,13 @@ impl OamWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_ext_unit<K: SceSink>(src: &OamEnvelopeParts<'_>, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_ext_unit<S: OamEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_unit(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_ext_unit`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_unit<K: SceSink>(src: &OamEnvelopeParts<'_>, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_unit<S: OamEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = 0;
         let _p_header_z_0: bool = src.extensions().is_some();
@@ -962,7 +886,7 @@ impl OamWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_codec_zenoh_ext_unit(src: &OamEnvelopeParts<'_>, body: &super::ext_unit::ExtUnitParts) -> usize {
+    pub fn count_codec_zenoh_ext_unit<S: OamEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized>(src: &S, body: &B) -> usize {
         let mut _n: usize = 0;
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = 0;
@@ -984,13 +908,13 @@ impl OamWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_ext_zint<K: SceSink>(src: &OamEnvelopeParts<'_>, body: &super::ext_zint::ExtZintParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_ext_zint<S: OamEnvelopeForm + ?Sized, B: super::ext_zint::ExtZintForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_zint(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_ext_zint`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_zint<K: SceSink>(src: &OamEnvelopeParts<'_>, body: &super::ext_zint::ExtZintParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_zint<S: OamEnvelopeForm + ?Sized, B: super::ext_zint::ExtZintForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = 1;
         let _p_header_z_0: bool = src.extensions().is_some();
@@ -1011,7 +935,7 @@ impl OamWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_codec_zenoh_ext_zint(src: &OamEnvelopeParts<'_>, body: &super::ext_zint::ExtZintParts) -> usize {
+    pub fn count_codec_zenoh_ext_zint<S: OamEnvelopeForm + ?Sized, B: super::ext_zint::ExtZintForm + ?Sized>(src: &S, body: &B) -> usize {
         let mut _n: usize = 0;
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = 1;
@@ -1033,13 +957,13 @@ impl OamWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_ext_zbuf<K: SceSink>(src: &OamEnvelopeParts<'_>, body: &super::ext_zbuf::ExtZbufParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_ext_zbuf<S: OamEnvelopeForm + ?Sized, B: super::ext_zbuf::ExtZbufForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_zbuf(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_ext_zbuf`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_zbuf<K: SceSink>(src: &OamEnvelopeParts<'_>, body: &super::ext_zbuf::ExtZbufParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_zbuf<S: OamEnvelopeForm + ?Sized, B: super::ext_zbuf::ExtZbufForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = 2;
         let _p_header_z_0: bool = src.extensions().is_some();
@@ -1060,7 +984,7 @@ impl OamWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_codec_zenoh_ext_zbuf(src: &OamEnvelopeParts<'_>, body: &super::ext_zbuf::ExtZbufParts<'_>) -> usize {
+    pub fn count_codec_zenoh_ext_zbuf<S: OamEnvelopeForm + ?Sized, B: super::ext_zbuf::ExtZbufForm + ?Sized>(src: &S, body: &B) -> usize {
         let mut _n: usize = 0;
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = 2;
@@ -1082,13 +1006,13 @@ impl OamWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_default<K: SceSink>(src: &OamEnvelopeParts<'_>, tag: OamUnknownTag, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_default<S: OamEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized, K: SceSink>(src: &S, tag: OamUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_default(src, tag, body, w)
     }
 
     /// [`Self::encode_default`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_default<K: SceSink>(src: &OamEnvelopeParts<'_>, tag: OamUnknownTag, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_default<S: OamEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized, K: SceSink>(src: &S, tag: OamUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = tag.get();
         let _p_header_z_0: bool = src.extensions().is_some();
@@ -1109,7 +1033,7 @@ impl OamWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_default(src: &OamEnvelopeParts<'_>, tag: OamUnknownTag, body: &super::ext_unit::ExtUnitParts) -> usize {
+    pub fn count_default<S: OamEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized>(src: &S, tag: OamUnknownTag, body: &B) -> usize {
         let mut _n: usize = 0;
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _d_header_enc: u8 = tag.get();
@@ -1190,25 +1114,12 @@ impl<'a> OamParts<'a> {
         Some(0),
     );
 
-    /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth and the bits of its entry's carrier that end it.
-    const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        ::sce_forge_runtime::codec::ChainTable::new(
-            ::sce_forge_runtime::codec::ChainEnd::Flag,
-            None,
-            ::sce_forge_runtime::codec::Span::range(7, 1),
-            &[],
-            0,
-        ),
-        0,
-    );
-
     /// The rows of the value's table, one per field in wire order
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }, ::sce_forge_runtime::table::Derivation { shift: 5, width: 2, from: ::sce_forge_runtime::table::DerivedFrom::Tag(3) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &OAM_EXTENSIONS_SITE, admit: None, kept: &[], entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, site: &OAM_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x3 }, arms: Self::LAYOUT_ARMS }),
     ];
 }
@@ -1249,6 +1160,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for OamParts<'a> {
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
+    refuse_unknown: false,
     refuse_reserved: false,
     refuse_unread_body: false,
     bodies: &[],
@@ -1259,6 +1171,7 @@ pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forg
 /// bytes a known body leaves unread refused.
 pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
+    refuse_unknown: false,
     refuse_reserved: true,
     refuse_unread_body: true,
     bodies: &[],
@@ -1273,29 +1186,6 @@ pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_fo
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
 pub trait OamHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::ext_entry::ExtEntryHook<'f> + super::ext_unit::ExtUnitHook<'f> + super::ext_zint::ExtZintHook<'f> + super::ext_zbuf::ExtZbufHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if entry == <super::ext_entry::ExtEntryView<'f> as ::sce_forge_runtime::table::TableType>::TABLE.key() {
-            return Some(<Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::ADMITS);
-        }
-        if let Some(admits) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::ext_unit::ExtUnitHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::ext_zint::ExtZintHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -1325,69 +1215,17 @@ pub trait OamHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entr
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if entry == <super::ext_entry::ExtEntryView<'f> as ::sce_forge_runtime::table::TableType>::TABLE.key() {
-            return Some(<Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::admission(self, site));
-        }
-        if let Some(set) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::ext_unit::ExtUnitHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::ext_zint::ExtZintHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        if entry == <super::ext_entry::ExtEntryView<'f> as ::sce_forge_runtime::table::TableType>::TABLE.key() {
-            <Self as ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>>>::refused(self, site, refused);
-            return true;
-        }
-        <Self as super::ext_entry::ExtEntryHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::ext_unit::ExtUnitHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::ext_zint::ExtZintHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 impl<'f, H: ?Sized> OamHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::ext_entry::ExtEntryHook<'f> + super::ext_unit::ExtUnitHook<'f> + super::ext_zint::ExtZintHook<'f> + super::ext_zbuf::ExtZbufHook<'f> {}
 
 /// A `OamHook` as the hook the table of `OamView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
-/// printed read shows it, and judged by what its chain admits where that hook reads
-/// as a participant.
+/// printed read shows it.
 #[allow(dead_code)]
 pub struct OamTableHook<'h, H: ?Sized>(pub &'h mut H);
 
 impl<'f, H: ?Sized + OamHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for OamTableHook<'_, H> {
-    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
-        <H as OamHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
-    }
-
     fn entry(
         &mut self,
         site: ::sce_forge_runtime::codec::ChainSite,
@@ -1395,24 +1233,6 @@ impl<'f, H: ?Sized + OamHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for 
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as OamHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
-    }
-
-    fn admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
-        <H as OamHook<'f>>::table_admission(self.0, entry, site)
-            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
-    }
-
-    fn refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) {
-        <H as OamHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -1489,23 +1309,8 @@ pub const OAM_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce_for
 #[allow(dead_code)]
 pub type OamExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-/// What the chain `extensions` admits is the admission other chains of its set
-/// state alike, printed once in its entry codec's module (docs/adr/0225, D1).
-///
-/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth and the bits of its entry's carrier that end it, as data the
-/// runtime's one scan reads, handed beside the site its entries are shown to a
-/// hook at.
-static OAM_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        0,
-    ),
-    0,
-).admitting(&super::shared_bodies::CHAIN_ADMIT_BA8E39C7440D5CB5);
+// The chain `extensions` is scanned by the rule other chains of its set state
+// alike, printed once in the set's module of shared bodies (docs/adr/0225, D3).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1607,7 +1412,7 @@ impl<'a> OamView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &OAM_EXTENSIONS_SCAN, OAM_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::nothing(), None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, &super::shared_bodies::CHAIN_ADMIT_BA8E39C7440D5CB5, &OAM_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::nothing(), None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1794,25 +1599,12 @@ impl<'a> OamView<'a> {
         Some(0),
     );
 
-    /// How the table scans the chain `extensions` (docs/adr/0180, D4):
-    /// where it ends, its depth and the bits of its entry's carrier that end it.
-    const LAYOUT_EXTENSIONS_SCAN: &'static ::sce_forge_runtime::codec::ChainScanTable = &::sce_forge_runtime::codec::ChainScanTable::new(
-        ::sce_forge_runtime::codec::ChainTable::new(
-            ::sce_forge_runtime::codec::ChainEnd::Flag,
-            None,
-            ::sce_forge_runtime::codec::Span::range(7, 1),
-            &[],
-            0,
-        ),
-        0,
-    );
-
     /// The rows of the value's table, one per field in wire order
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }, ::sce_forge_runtime::table::Derivation { shift: 5, width: 2, from: ::sce_forge_runtime::table::DerivedFrom::Tag(3) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, id), ::sce_forge_runtime::table::Form::ZInt { bits: 64, into: Some(<u64 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: Self::LAYOUT_EXTENSIONS_SCAN, site: &OAM_EXTENSIONS_SITE, admit: Some(&super::shared_bodies::CHAIN_ADMIT_BA8E39C7440D5CB5), kept: &[], entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, site: &OAM_EXTENSIONS_SITE, admit: Some(&super::shared_bodies::CHAIN_ADMIT_BA8E39C7440D5CB5), kept: None, entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, body), ::sce_forge_runtime::table::Form::Variant { tag: ::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x3 }, arms: Self::LAYOUT_ARMS }),
     ];
 }

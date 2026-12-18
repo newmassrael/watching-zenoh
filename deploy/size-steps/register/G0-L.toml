@@ -1,10 +1,13 @@
 title = "the link's writers of each kind one body over an enum of the link's and the group's sends, a group told by them"
 design = "docs/size/steps/group-one-face.md"
-section = "2.1"
+section = "2.9"
 status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group-one"
-estimate = [500, 1000]
-deletes = ["group::tell_group", "Replays::tell_groups", "Replays::tell_groups_declared", "Legs::tell_group"]
-after = ["G0-g"]
+# Section 2.9: the group's face owed through the told sets and written by tell_owed over an enum
+# of the link's and the group's sends; G0-a, G0-b and G0-c folded in, the answer and the replies
+# its G0-L2 and G0-L3.
+estimate = [2000, 3000]
+deletes = ["group::tell_group", "Replays::tell_groups", "Replays::tell_groups_declared", "Legs::tell_group", "Groups::ask_liveliness_of"]
+after = ["G0-f6"]

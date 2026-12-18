@@ -1630,6 +1630,35 @@ def selftest() -> int:
                == [("codec", "rest", 30, 40), ("sessions", "declare", 400, 200),
                    ("sessions", "rest", 50, 70)], register.all("row"))
 
+        # The tree's own families, read as the derive reads them: a body is given by its own path, so
+        # a type its generic arguments name (a link's body, the ip stack) gives it no family; and the
+        # lease's pattern finds a lease, never the `lease` in a `release`.
+        own_text, own_found = compose(disk(ROOT))
+        own, own_problems = parse(own_text) if own_text is not None else (None, own_found)
+        families = own.all("family") if own is not None else []
+        expect("the tree's register reads", own is not None and not own_found and not own_problems,
+               own_found + own_problems)
+        runtime = ("wz_runtime_coop::runtime_impl::CoopRuntime<wz_runtime_posix::PosixClock, "
+                   "wz_runtime_coop::link_body::LinkBody<wz_runtime_coop::erased_socket::StackSockets<"
+                   "wz_runtime_posix::net::PosixUdpSocket>>, wz_runtime_coop::ip_stack::IpLinks<u8>>")
+        given = {name: family_of(families, side, area, name) for side, area, name in (
+            ("wz", "transport", f"<wz_session_core::transport_timers::TransportTimers>::read_due::<{runtime}>"),
+            ("wz", "sessions", f"wz_session_core::drive::lease_deadlines::<{runtime}>"),
+            ("wz", "transport", f"wz_session_core::drive::keepalive_deadlines::<{runtime}>"),
+            ("pico", "transport", "_zp_unicast_lease_task_fn"))}
+        # Red if a body's generic arguments were searched (links), or the lease's pattern lost a
+        # lease written after an underscore or a path's separator.
+        expect("a lease body is the lease's whatever types its generic arguments name",
+               set(given.values()) == {"lease"}, given)
+        released = {name: family_of(families, "wz", area, name) for area, name in (
+            ("sessions", "wz_capi_pico::connectivity::release_listener"),
+            ("driver", "wz_capi_pico::session::release_handle"),
+            ("sessions", "wz_capi_pico::entity_handle::release_entity_handle"),
+            ("transport", f"<wz_session_core::session_actions::SessionActionsBinding<{runtime}> as "
+                          "wz_session_core::session_fsm_unicast::SessionFsmUnicastActions>::release_link"))}
+        # Red if `lease` matched inside `release`: a handle's or a listener's release would be a lease.
+        expect("a release is no lease", "lease" not in released.values(), released)
+
         def refused(name: str, changed: str, needle: str, reports: dict | None = None) -> None:
             found_now, _ = check(changed, root, git, reports)
             expect(name, any(needle in f for f in found_now), found_now)

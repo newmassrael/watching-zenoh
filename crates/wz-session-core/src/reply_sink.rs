@@ -617,7 +617,7 @@ impl<S: ReplySink, H: ReplyHold> ReplySink for ConsolidatingSink<S, H> {
     /// delivers after its caller lets go of the session knows the leg timed out. A session that
     /// discards what a get held at its deadline, as zenoh-pico does, lets the cache go unread.
     fn on_timeout(&mut self, rid: crate::wire_id::RequestId) {
-        match self.at_deadline {
+        match crate::policy_binding::in_build(self.at_deadline) {
             crate::policy::HeldRepliesAtDeadline::Deliver => self.flush_latest(),
             crate::policy::HeldRepliesAtDeadline::Discard => {
                 crate::reply_hold::flush_latest(self.mode, &mut self.cache, &mut |_| {})
@@ -867,7 +867,16 @@ mod tests {
             sink.on_reply(&ReplyRef::new(3, "a/b", ReplyKind::Put, b"held"));
             sink.on_timeout(3);
         }
-        assert_eq!(*held.lock().unwrap(), ["held", "end"]);
+        // A build whose domain leaves `deliver` out discards what was held at the deadline.
+        let handed: &[&str] =
+            if crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
+                == crate::policy::HeldRepliesAtDeadline::Deliver
+            {
+                &["held", "end"]
+            } else {
+                &["end"]
+            };
+        assert_eq!(*held.lock().unwrap(), handed);
     }
 }
 
@@ -1181,12 +1190,16 @@ mod consolidating_sink_tests {
             );
             sink.on_timeout(1);
         }
+        // A build whose domain leaves `deliver` out discards what was held at the deadline.
+        let mut delivered = alloc::vec![("a/b".to_string(), b"new".to_vec())];
+        if !(crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
+            == crate::policy::HeldRepliesAtDeadline::Deliver)
+        {
+            delivered.clear();
+        }
+        delivered.push((String::new(), b"Timeout".to_vec()));
         assert_eq!(
-            rec.delivered,
-            alloc::vec![
-                ("a/b".to_string(), b"new".to_vec()),
-                (String::new(), b"Timeout".to_vec()),
-            ],
+            rec.delivered, delivered,
             "the cached data must arrive BEFORE the Timeout error, not after"
         );
         assert_eq!(rec.finals, alloc::vec![1], "the final still fires, last");
@@ -1320,9 +1333,16 @@ mod consolidating_sink_tests {
             sink.on_reply(&put("a/b", b"held", Some(ts(10))).record());
             sink.on_timeout(1);
         }
+        // A build whose domain leaves `deliver` out discards what was held at the deadline.
+        let mut flushed = alloc::vec![("lent", b"held".to_vec())];
+        if !(crate::policy_binding::in_build(crate::policy::HeldRepliesAtDeadline::Deliver)
+            == crate::policy::HeldRepliesAtDeadline::Deliver)
+        {
+            flushed.clear();
+        }
+        flushed.push(("timeout", Vec::new()));
         assert_eq!(
-            timed.events,
-            alloc::vec![("lent", b"held".to_vec()), ("timeout", Vec::new())],
+            timed.events, flushed,
             "the flush first, then the inner sink's own timeout"
         );
         let mut passed = Keeper::default();

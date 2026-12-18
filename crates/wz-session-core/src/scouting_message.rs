@@ -142,7 +142,7 @@ pub fn parse_scouting_consuming(bytes: &[u8]) -> Result<(ScoutingFrame, usize), 
         wire_const::S_MID_SCOUT => {
             // The whole message is read by its document
             // (`sources/codecs/scouting_scout.scxml`).
-            let mut cursor = SceCursor::new(bytes);
+            let mut cursor = SceCursor::new(bytes).observing();
             let view =
                 cursor.read_frame(|reader| ScoutingScoutView::read_with(reader, &mut Observer))?;
             let has_ext = view.z();
@@ -163,7 +163,7 @@ pub fn parse_scouting_consuming(bytes: &[u8]) -> Result<(ScoutingFrame, usize), 
             // The whole message is read by its document
             // (`sources/codecs/scouting_hello.scxml`), which binds the header's
             // L bit to the body's locator list.
-            let mut cursor = SceCursor::new(bytes);
+            let mut cursor = SceCursor::new(bytes).observing();
             let view =
                 cursor.read_frame(|reader| ScoutingHelloView::read_with(reader, &mut Observer))?;
             let has_ext = view.z();

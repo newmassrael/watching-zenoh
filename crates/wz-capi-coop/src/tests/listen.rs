@@ -1867,12 +1867,13 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
 }
 
 /// A listener's reads of a client's puts, each found by the read's wait and read by the face's
-/// step with no look, run no turn of the session's own for the wait in a build where a wait has
-/// nothing to tell under the session's lock (`Session::TELLS_WAITS`): the session's entry is
-/// served where it came alone, and the session's clock stands. CONTROL: every put heard. Turned red
-/// by a pass that runs the session's turn for a wait no look told (`Session::end_pass`), which takes
-/// the session's lock once a read. Run under each seed of `SEEDS`.
-#[cfg(all(feature = "threads", feature = "push", not(feature = "scout-answer")))]
+/// step with no look, run no turn of the session's own for the wait: what the wait found is marked
+/// where its readers read it (`Session::mark_found`), and the session's entry is served where it
+/// came alone, a port or the scouting group's input found, and the session's clock stands. CONTROL:
+/// every put heard. Turned red by a pass that runs the session's turn for a wait that found only a
+/// face's input (`Session::end_pass`), which takes the session's lock once a read. Run under each
+/// seed of `SEEDS`.
+#[cfg(all(feature = "threads", feature = "push"))]
 #[test]
 fn a_read_whose_wait_no_look_told_runs_no_session_turn_for_it() {
     each_seed(|seed| {
@@ -3162,6 +3163,257 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
             );
         });
     }
+}
+
+/// A publisher's bare put its plan prepared, made while a blocking put waits for the room of every
+/// face of a listener in the send-lock form, is dropped on every face as a put decided by a take
+/// is: heard by no client and its caller told (`FanoutError::HeldConduit`), with its filter's
+/// word not read (`Session::put_prepared` asks for the prepared put first). Where sends end in
+/// their calls the waiting put holds the send lock, and the prepared put is dropped as it finds it
+/// held, before anything kept is read; elsewhere it takes the lock and is dropped behind the
+/// waiters. CONTROL: of the three bare puts before the wait the first plans, the second prepares
+/// and the third is sent as prepared, each heard by every client. Turned red by a prepared put
+/// that waits for the lock the blocking put holds, by one dropped and not told, or by one that
+/// reads its way before it asks for the prepared put. Run under each seed of `SEEDS`, every
+/// session handed to the world.
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
+#[test]
+fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
+    use super::sim::room_again;
+    use wz_capi_port::{BareWrite, FanoutError, FilteredPut, FilteredWrite};
+
+    const KEY: &str = "demo/behind/prepared";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.max_faces = 4;
+            // As `behind_a_wait_on`'s: a link whose room is withheld owes its stream and a
+            // blocking put waits on that stream's room.
+            config.tx_queue.sizes = [1; wz_session_core::qos::Priority::NUM];
+            config.tx_queue.batching = false;
+            config.tx_queue.no_progress_us = None;
+            config.tx_queue.expiry_keeps_session = true;
+        });
+        let clients: Vec<HandedSession> = (0..4u8)
+            .map(|n| world_client(&sim, &endpoint, 3 + n, 0xc1 + n))
+            .collect();
+        let heard: Vec<Arc<AtomicUsize>> =
+            clients.iter().map(|client| counting(client, KEY)).collect();
+        let heard_each =
+            || -> Vec<usize> { heard.iter().map(|n| n.load(Ordering::SeqCst)).collect() };
+        sim.turns_until("four faces", || listener.faces_up() == 4);
+        let hold = listener
+            .acquire_keyexpr(KEY)
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let filter = listener
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &wire,
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        sim.turns_until("the filter to open", || {
+            !listener.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .with_congestion_control(CongestionControl::Drop)
+            .plain_put_params()
+            .expect("a plain put");
+        listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        sim.turns_to_rest();
+        let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let prepared = || listener.takes.prepared.load(Ordering::SeqCst);
+        let ways = || listener.takes.ways.load(Ordering::SeqCst);
+
+        let ready = prepared();
+        for _ in 0..3 {
+            assert_eq!(
+                listener.publish_filtered(filter, b"v", bare),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(
+            prepared() - ready,
+            1,
+            "CONTROL: the third is sent as prepared"
+        );
+        sim.turns_until("CONTROL: every client to hear the three", || {
+            heard_each() == [3; 4]
+        });
+        sim.turns_to_rest();
+
+        let at: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("a tcp endpoint names an address");
+        let waited: Vec<SocketAddr> = (0..4u8)
+            .map(|n| {
+                sim.dialled_from(host(3 + n), at)
+                    .expect("the client dialled the listener")
+            })
+            .collect();
+        for &peer in &waited {
+            sim.withhold_room(peer);
+        }
+        let (ready, read) = (prepared(), ways());
+        let answer = Arc::new(Mutex::new(None));
+        {
+            let answer = Arc::clone(&answer);
+            let publisher = EngineHold::clone(listener.holder());
+            sim.beside_withheld_room(move || {
+                let dropped = publisher.publish_filtered(filter, b"v", bare);
+                *answer.lock().unwrap() = Some(dropped);
+                for peer in waited {
+                    room_again(peer);
+                }
+            });
+        }
+        let mut fills = 0;
+        for n in 0..FILL_AT_MOST {
+            let key = format!("demo/behind/fill/{n}");
+            fills += 1;
+            let _ = listener.publish_on_wire_all(
+                &key,
+                &WireKey::literal(),
+                b"blocking",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+            if answer.lock().unwrap().is_some() {
+                break;
+            }
+        }
+        sim.turns_to_rest();
+        assert_eq!(
+            answer.lock().unwrap().take(),
+            Some(FilteredPut::Sent(Err(FanoutError::HeldConduit))),
+            "dropped on every face and told"
+        );
+        assert_eq!(heard_each(), [3; 4], "heard by no client");
+        assert_eq!(
+            ways() - read,
+            fills,
+            "the blocking puts' ways alone: the prepared put's word is not read"
+        );
+        assert_eq!(
+            prepared() - ready,
+            usize::from(!cfg!(wz_in_place)),
+            "read as prepared only where it takes the lock"
+        );
+    });
+}
+
+/// A publisher's bare put its plan prepared, on a listener of one client and of four in the
+/// send-lock form, is written to every face its take reached, each face once and marked as the
+/// send's (`SendingOn`), from the head the plan kept, and every client hears it once: a lane of one
+/// face read off its set once, one of four walked. CONTROL: of the three bare puts before it the
+/// third is sent as prepared, each heard by every client. Turned red by a prepared put's lane that
+/// stops at a face before the set's last (`Session::write_lane` walking one face), sends a face
+/// twice, or writes a face unmarked or from no head. Run under each seed of `SEEDS`, every session
+/// handed to the world.
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
+#[test]
+fn a_prepared_put_is_written_to_every_face_of_its_lane_once() {
+    each_seed(|seed| {
+        for faces in [1u8, 4] {
+            prepared_lane_of(seed, faces);
+        }
+    });
+}
+
+/// The run of `a_prepared_put_is_written_to_every_face_of_its_lane_once` with `faces` clients.
+#[cfg(all(feature = "push", feature = "std", wz_send_lock))]
+fn prepared_lane_of(seed: u64, faces: u8) {
+    use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
+
+    const KEY: &str = "demo/lane/prepared";
+    let every = usize::from(faces);
+    let sim = Sim::new(seed);
+    let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 4);
+    let clients: Vec<HandedSession> = (0..faces)
+        .map(|n| world_client(&sim, &endpoint, 3 + n, 0xd1 + n))
+        .collect();
+    let heard: Vec<Arc<AtomicUsize>> = clients.iter().map(|client| counting(client, KEY)).collect();
+    let heard_each = || -> Vec<usize> { heard.iter().map(|n| n.load(Ordering::SeqCst)).collect() };
+    sim.turns_until("every face", || listener.faces_up() == every);
+    let hold = listener
+        .acquire_keyexpr(KEY)
+        .expect("a session with ids left declares");
+    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+    let filter = listener
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            KEY,
+            &wire,
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    sim.turns_until("the filter to open", || {
+        !listener.write_filter_active(filter)
+    });
+    let params = PublishOptions::put()
+        .with_congestion_control(CongestionControl::Block)
+        .plain_put_params()
+        .expect("a plain put");
+    listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    sim.turns_to_rest();
+    let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+    let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let takes = &listener.takes;
+
+    let ready = read(&takes.prepared);
+    for _ in 0..3 {
+        assert_eq!(
+            listener.publish_filtered(filter, b"v", bare),
+            FilteredPut::Sent(Ok(0))
+        );
+    }
+    assert_eq!(
+        read(&takes.prepared) - ready,
+        1,
+        "CONTROL: the third is sent as prepared, {faces} faces"
+    );
+    sim.turns_until("CONTROL: every client to hear the three", || {
+        heard_each() == vec![3; every]
+    });
+    sim.turns_to_rest();
+
+    let (ready, marks, planned) = (
+        read(&takes.prepared),
+        read(&takes.face_marks),
+        read(&takes.planned),
+    );
+    assert_eq!(
+        listener.publish_filtered(filter, b"v", bare),
+        FilteredPut::Sent(Ok(0))
+    );
+    assert_eq!(
+        read(&takes.prepared) - ready,
+        1,
+        "sent as prepared, {faces} faces"
+    );
+    assert_eq!(
+        read(&takes.face_marks) - marks,
+        every,
+        "each of {faces} faces written once, marked as the send's"
+    );
+    assert_eq!(
+        read(&takes.planned) - planned,
+        every,
+        "each of {faces} faces written from the head its plan kept"
+    );
+    sim.turns_until("every client to hear it", || heard_each() == vec![4; every]);
+    sim.turns_to_rest();
+    assert_eq!(heard_each(), vec![4; every], "and once, {faces} faces");
 }
 
 /// In the one-lock form, a droppable put made on another thread while a send on one client's face

@@ -244,8 +244,8 @@ poll before the read.
   program's transport links (`WaitOn::AppLink`) post it when the program says a link has input or
   room (`JoinedWaits` in `crates/wz-runtime-coop/src/either_links.rs`: the port's wake is the
   waker beside the transport's links), so a dequeue that names them is not bounded at a
-  millisecond. A session over the program's transport alone makes a port of its own that holds no
-  socket, and parks on its wake.
+  millisecond. A session over the program's transport alone makes no port: it parks on the
+  transport's own waits, which the program's calls end.
 - **Truncation, close and errors.** A datagram longer than the buffer completes with
   `WSAEMSGSIZE` and the buffer's length, read as the receive reads it now. A socket closed with a
   receive posted completes it as aborted; the row's link is dropped only once that completion is

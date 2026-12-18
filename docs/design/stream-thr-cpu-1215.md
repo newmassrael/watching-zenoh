@@ -37,8 +37,9 @@ a batch of 2,048 bytes (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(BA
 wz's transmit ring holds one batch a link (`LINK_TX_SLOTS`, `crates/wz-capi-coop/src/arena.rs`), as
 zenoh-pico keeps one write buffer a transport.
 
-Instructions a put (**L**, `docs/design/one-message-paths.md`, P6, the release library's profile): an
-unbatched put 1,968 against zenoh-pico's 2,548, a put of the batch window 1,183 against 1,820. The user part
+Instructions a put (**L**, `docs/design/one-message-paths.md`, P6, the release library's profile, both sides
+built by the pinned compiler, main `b7a12b4b06`, 2026-12-18): an unbatched put 1,987 against zenoh-pico's
+2,227, a put of a window of 16 1,655 against 1,640 (`docs/size/steps/s3-6-put-lane.md` 8.1). The user part
 of a put is no longer where wz loses to zenoh-pico.
 
 ## 2. The receive, by stage

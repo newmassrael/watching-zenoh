@@ -2,7 +2,12 @@ title = "transport in the transport: the read's turn and the face table (a move)
 design = "docs/size/win-design/sessions-one-layer.md"
 section = "4"
 status = "not-started"
-families = ["read-turn", "transport"]
+families = ["read-turn", "peers", "transport", "lease", "multicast"]
 cases = ["*"]
-owner = "readturn"
-estimate = [9000, 11000]
+owner = "ol6a-1218"
+# A place: 13 modules of the session core counted in transport, where zenoh-pico counts the same
+# work; no body is deleted and no image moves. Their own frames at 45543c07c9: client 3,183,
+# peer 3,877, api 6,295 (section 4, "OL-6a read again"); the library code inlined under them
+# moves with them and is read by the step's build.
+estimate = [3183, 6295]
+deletes = []

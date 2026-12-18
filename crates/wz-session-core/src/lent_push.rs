@@ -809,35 +809,6 @@ impl PutHead {
         written.map_err(CodecError::from)
     }
 
-    /// The Put carrying `value` into `room` from `at`: where it ends. The room of the longest head
-    /// and length is asked once, so each store of them lands where it lies, with no buffer between.
-    ///
-    /// # Errors
-    ///
-    /// `BufferOverflow` for a room that does not hold that much from `at`, or the Put, and
-    /// `LengthOutOfRange` for a payload past the protocol's `u32` length. What was written of
-    /// `room` is then no message.
-    #[cfg(wz_rest_puts)]
-    #[inline(always)]
-    pub(crate) fn lay(
-        &self,
-        room: &mut [u8],
-        at: usize,
-        value: &crate::byte_run::RunRef<'_>,
-    ) -> Result<usize, CodecError> {
-        let front = room
-            .get_mut(at..)
-            .and_then(<[u8]>::first_chunk_mut)
-            .ok_or(CodecError::BufferOverflow)?;
-        let payload = at.saturating_add(self.write_front(front, value)?);
-        let end = payload.saturating_add(value.len());
-        value.copy_into(
-            room.get_mut(payload..end)
-                .ok_or(CodecError::BufferOverflow)?,
-        );
-        Ok(end)
-    }
-
     /// What the Put carrying `value` starts with, the head and the payload's length, into the
     /// first bytes of `out`: how many they are. The bytes of `out` after them are not kept.
     ///
@@ -1540,15 +1511,6 @@ mod tests {
         };
         assert_eq!(headed(&walked), headed(&whole), "from the head");
         assert_eq!(head.len_with(&walked), headed(&whole).len());
-        #[cfg(wz_rest_puts)]
-        {
-            let laid = |value: &RunRef<'_>| {
-                let mut room = [0u8; 64];
-                let end = head.lay(&mut room, 2, value).expect("a room that holds it");
-                room[..end].to_vec()
-            };
-            assert_eq!(laid(&walked), laid(&whole), "laid in a room");
-        }
     }
 
     /// A key past the protocol's `u16` length is refused with `LengthOutOfRange` by every

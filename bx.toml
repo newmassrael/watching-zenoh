@@ -480,7 +480,8 @@ needed_by       = ["tlaps_proofs.py", "bin/tlaps"]
 # images of the cost gate (the actions size-nostd, size-pdef and size-api, whose
 # scripts/lib/size_image.py gives the build the driver's pin before the program imports the cost
 # gate), the size ledger's explanation (scripts/size-explain.sh), the comparison of zenoh-pico and
-# the measurements (scripts/pico-compare.sh) and the AP matrix (its build and run).
+# the measurements (scripts/pico-compare.sh), the AP matrix (its build and run) and the manifest of a
+# machine's install, which two machines' are compared by (scripts/lib/cc_manifest.py --pinned).
 # Any other run needs no compiler built from source and goes to a machine without it. The cost
 # gate's lane is not among them: a hosted job runs it too, and holds no pinned compiler yet.
 [platform.linux.tools.cc]
@@ -492,7 +493,7 @@ prefix_link     = "~/.local/gcc/{version}"
 install         = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}"
 install_inputs  = ["scripts/toolchain/cc/install.sh", "scripts/toolchain/cc/pin.json"]
 packages        = ["g++", "make", "bzip2", "xz-utils", "curl"]
-needed_by       = ["size_image.py build nostd", "size_image.py build pdef", "size_image.py build api", "size-explain.sh", "pico-compare.sh", "ap_matrix.py"]
+needed_by       = ["size_image.py build nostd", "size_image.py build pdef", "size_image.py build api", "size-explain.sh", "pico-compare.sh", "ap_matrix.py", "cc_manifest.py --pinned", "cc_manifest.py --digest --pinned"]
 
 # THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
 # --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
@@ -1312,6 +1313,18 @@ artifacts = ["target/formal-unit-memory/unit-memory.json"]
 [commands.tlaps-proofs]
 run = "python3 scripts/lib/tlaps_proofs.py"
 memory = { floor_mb = 12288, want_mb = 16384 }
+
+# THE PINNED COMPILER BUILT FROM ITS RECIPE, AND ITS MANIFEST (docs/design/pinned-host-cc.md, "The same bytes on
+# every machine", scripts/toolchain/cc/repro.sh): `bx --host <machine> --command cc-repro` on two machines, then
+# `cc_manifest.py --compare` of the two `target/cc-repro/manifest` they bring back. The recipe compiles one GCC job
+# for every 2 GB it is given (install.sh), and the bootstrap holds about that per job: the floor is two jobs, the want
+# eight. Never kept: a pass of the same content on another machine is not this machine's build.
+[commands.cc-repro]
+run = "bash scripts/toolchain/cc/repro.sh"
+memory = { floor_mb = 4096, want_mb = 16384 }
+artifacts = ["target/cc-repro/manifest", "target/cc-repro/digest"]
+rerunnable = true
+keep = false
 
 # The checks that analyse whole trees. Each holds itself to its row of `scripts/lib/tool_budgets.toml`
 # (3072 MB, in the 15/16 of the grant a tool takes), and starts a worker per 512 MB of it and core it is

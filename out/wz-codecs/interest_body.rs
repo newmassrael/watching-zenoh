@@ -408,17 +408,14 @@ impl InterestBodyOverrides {
     }
 }
 
-// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
-/// The forms of `InterestBody` its printed body writes, each read through these
-/// accessors and written by the form the build gives the codec. A length,
-/// a count or the flag a gated field is announced by is not among them;
-/// the encode computes those from what is.
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`InterestBodySource`], by filling the
-/// parts ([`InterestBodyParts::of`]).
-#[doc(hidden)]
-pub trait InterestBodyForm: ::sce_forge_runtime::__private::Form {
+// ── Source (docs/adr/0232) ───────────────────────────────────────────
+/// What a value of `InterestBody` says: its presented fields.
+/// The codec's writer reads each accessor once where the value lies and
+/// builds no parts (docs/adr/0232). A consumer's type implements it, as
+/// the codec's own value, view and parts do. A length, a count or the
+/// flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait InterestBodySource {
     /// The `header` field.
     fn header(&self) -> u8;
     /// The `keyexpr` field.
@@ -426,16 +423,24 @@ pub trait InterestBodyForm: ::sce_forge_runtime::__private::Form {
 
     /// [`Self::write_form`] with the flags a parent sets in place of the
     /// ones the value holds.
-    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &InterestBodyOverrides) -> Result<(), K::Error>;
+    #[doc(hidden)]
+    #[inline]
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &InterestBodyOverrides) -> Result<(), K::Error> {
+        InterestBodyWire::write_printed_in(self, w, over)
+    }
 
-    /// Write the value into `w` by the form the build gives the codec: its
-    /// printed body, or its table. A parent writes a value it holds
-    /// through this, whatever form the value is in.
+    /// Write the value into `w` by the codec's printed body, which reads
+    /// each accessor where the value lies. A parent writes a value it
+    /// holds through this, whatever type holds it.
+    #[doc(hidden)]
     #[inline]
     fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         self.write_form_in(w, &InterestBodyOverrides::default())
     }
 }
+
+#[doc(hidden)]
+pub use self::InterestBodySource as InterestBodyForm;
 
 impl<T: InterestBodyForm + ?Sized> InterestBodyForm for &T {
     fn header(&self) -> u8 {
@@ -450,25 +455,12 @@ impl<T: InterestBodyForm + ?Sized> InterestBodyForm for &T {
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `InterestBody` says: its presented fields, each in the type
-/// its parts hold it in.
-/// A consumer's type implements it, and its value reaches the encode through
-/// the parts it fills ([`InterestBodyParts::of`]), the one way in. A length, a count or
-/// the flag a gated field is announced by is not among them; the encode
-/// computes those from what is.
-pub trait InterestBodySource {
-    /// The `header` field.
-    fn header(&self) -> u8;
-    /// The `keyexpr` field.
-    fn keyexpr(&self) -> Option<super::wireexpr::WireexprParts<'_>>;
-}
-
 /// A value of `InterestBody` held in the types a caller already has, which the
 /// encode alone reads (docs/adr/0180, D5): each list a slice of its
 /// entries' parts within its bound, each body its own parts in place and
-/// each byte string a run of slices. A consumer's value is read into it
-/// by [`Self::of`], the one way it reaches the encode.
+/// each byte string a run of slices. It is one form of the value, written
+/// by the codec's source trait as a consumer's own value is
+/// (docs/adr/0232).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -479,8 +471,6 @@ pub struct InterestBodyParts<'a> {
     pub keyexpr: ::sce_forge_runtime::codec::Maybe<super::wireexpr::WireexprParts<'a>>,
 }
 
-impl<'a> ::sce_forge_runtime::__private::Form for InterestBodyParts<'a> {}
-
 impl<'a> InterestBodyForm for InterestBodyParts<'a> {
     fn header(&self) -> u8 {
         self.header
@@ -488,24 +478,10 @@ impl<'a> InterestBodyForm for InterestBodyParts<'a> {
     fn keyexpr(&self) -> Option<&impl super::wireexpr::WireexprForm> {
         self.keyexpr.as_option()
     }
-    #[inline]
-    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &InterestBodyOverrides) -> Result<(), K::Error> {
-        InterestBodyWire::write_printed_in(self, w, over)
-    }
 }
 
 #[allow(dead_code)]
 impl<'a> InterestBodyParts<'a> {
-    /// The parts of what `src` says, each accessor of [`InterestBodySource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: InterestBodySource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            header: src.header(),
-            keyexpr: src.keyexpr().into(),
-        }
-    }
-
     /// Encode the parts into the caller-owned sink: the bytes the codec's
     /// `encode` writes for the value they hold, by the form the build gives
     /// the codec.
@@ -529,8 +505,6 @@ impl<'a> InterestBodyParts<'a> {
     };
 }
 
-impl<S: InterestBodyWrite> ::sce_forge_runtime::__private::Form for InterestBodyOwned<S> {}
-
 impl<S: InterestBodyWrite> InterestBodyForm for InterestBodyOwned<S> {
     fn header(&self) -> u8 {
         self.header
@@ -538,13 +512,7 @@ impl<S: InterestBodyWrite> InterestBodyForm for InterestBodyOwned<S> {
     fn keyexpr(&self) -> Option<&impl super::wireexpr::WireexprForm> {
         self.keyexpr.as_option()
     }
-    #[inline]
-    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &InterestBodyOverrides) -> Result<(), K::Error> {
-        InterestBodyWire::write_printed_in(self, w, over)
-    }
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for InterestBodyView<'a> {}
 
 impl<'a> InterestBodyForm for InterestBodyView<'a> {
     fn header(&self) -> u8 {
@@ -552,10 +520,6 @@ impl<'a> InterestBodyForm for InterestBodyView<'a> {
     }
     fn keyexpr(&self) -> Option<&impl super::wireexpr::WireexprForm> {
         self.keyexpr.as_option()
-    }
-    #[inline]
-    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &InterestBodyOverrides) -> Result<(), K::Error> {
-        InterestBodyWire::write_printed_in(self, w, over)
     }
 }
 
@@ -711,17 +675,6 @@ impl InterestBodyWire {
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
 pub trait InterestBodyHook<'f>: super::wireexpr::WireexprHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::wireexpr::WireexprHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -737,50 +690,17 @@ pub trait InterestBodyHook<'f>: super::wireexpr::WireexprHook<'f> {
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::wireexpr::WireexprHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::wireexpr::WireexprHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 impl<'f, H: ?Sized> InterestBodyHook<'f> for H where H: super::wireexpr::WireexprHook<'f> {}
 
 /// A `InterestBodyHook` as the hook the table of `InterestBodyView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
-/// printed read shows it, and judged by what its chain admits where that hook reads
-/// as a participant.
+/// printed read shows it.
 #[allow(dead_code)]
 pub struct InterestBodyTableHook<'h, H: ?Sized>(pub &'h mut H);
 
 impl<'f, H: ?Sized + InterestBodyHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for InterestBodyTableHook<'_, H> {
-    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
-        <H as InterestBodyHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
-    }
-
     fn entry(
         &mut self,
         site: ::sce_forge_runtime::codec::ChainSite,
@@ -788,24 +708,6 @@ impl<'f, H: ?Sized + InterestBodyHook<'f>> ::sce_forge_runtime::table::TableHook
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as InterestBodyHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
-    }
-
-    fn admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
-        <H as InterestBodyHook<'f>>::table_admission(self.0, entry, site)
-            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
-    }
-
-    fn refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) {
-        <H as InterestBodyHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 

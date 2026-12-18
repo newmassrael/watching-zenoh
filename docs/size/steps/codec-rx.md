@@ -104,15 +104,30 @@ shape writes in fewer bytes, not a second read.
 C2 and C1 are SCE's runtime and templates (requests to SCE, not wz edits); C3 is wz's side of the seam.
 C2 is the register's row `codec-rx-C2`.
 
-## 4. C3: one hand-over for every record kind (register row AX-6)
+## 4. C3: each record kind handed over where it is read (register rows AX-6, AX-11, AX-12)
 
 **Shape.** Each kind keeps its own `lend_view` instance, so the frame a record is handed from holds
-its own kind's view and no larger one; after the read it calls `hand_over`, one body generic over the
-sink alone (one instance a program), which refuses the record for the namespace or hands it to
-`EachRecord::take_record`. `EachRecord::take_record_apart` and `LentView::HANDED_IN_PLACE` go: the
-Declare kind held the consumer's `take_record` inline, a second copy beside `take_record_apart`'s.
-It is built on today's walk (`lend_next`), so it does not wait on codec-C8; the generated record pull
-changes what calls `lend_view`, not this body.
+its own kind's view and no larger one. `hand_over` is compiled into it: the record's kind is a
+constant there, so the consumer's `take_record` (`LentRecords::take_record` and
+`report_lent_record`, both inlined) folds to that kind's hand alone, and no kind is asked of the
+record at run time. Each kind's hand is in one read only, as each case of one `switch` is: the copies
+hold what differs by kind (the read, the hand of the kind), and what does not is one body for each
+consumer or sink, out of every read: the refusal of a record the namespace drops (`refuse`), the
+sink's admission (`EventSink::admit`, called by `admission_of`) and the alias literal of a group
+member (`member_literal`). What `report_lent_record` keeps in a copy is of the kind: the record's
+facts (`JudgedFacts::of_record`) and its fields set in place (`sent_by`, `with_literal_key`,
+`set_effective_qos`), so the step that would have moved its middle out (AX-11) is withdrawn. `EachRecord::take_record_apart` and `LentView::HANDED_IN_PLACE` go: every kind is handed in
+place, as only Declare was. It is built on today's walk (`lend_next`), so it does not wait on
+codec-C8; the generated record pull changes what calls `lend_view`, not this body.
+
+**Not this shape: one hand for every kind's read (AX-10, withdrawn).** `lend_view` generic over the
+kind alone, its hand one `dyn FnMut(&mut dyn LentView)`, read the pair `declare-recv` at 3,314.0
+Ir an operation against 3,157.5 (x1.05, about +78 a declaration) and `get` at +38: the consumer's
+`take_record` is handed a record whose kind it no longer knows, and asks it again for every record.
+A copy of the read for each consumer would cost only where an image walks two consumer types,
+which the walk's questions (`K`: `KnowsNone`, `KnowsRepeats`) could make; none does, for a sink
+walks with one `K` only (every `lend_view` copy of the three cases is `LentRecords<DirectSink,
+KnowsNone>`), so the step that would have folded them (AX-12) is withdrawn.
 
 **(a) The bodies it deletes or shrinks**, by the line table of main `40e52bfc6e`:
 
@@ -126,9 +141,12 @@ What can go: the inlined `take_record` and the part of each copy's shell that wa
 branches; *est.* -300 to -700 B a case. Not here: the `PushRead`, `RequestRead` and `ResponseRead`
 defaults (203, 204, 263 B), a view with an arm read in place, which is SR31's cell (section 3, C1).
 
-**(b) The new shape, measured**: the spike `a5fc7a61d1` (branch `codec-rx-c3`) against its
-merge-base, read by the coordination session: api -80 B, RAM 0; pdef not read (the two builds'
-fingerprints differed), nostd not measured.
+**(b) The new shape, measured**: the spike `a5fc7a61d1` (branch `codec-rx-c3`, one out-of-line
+`hand_over` for every kind) against its merge-base, read by the coordination session: api -80 B,
+RAM 0; pdef not read (the two builds' fingerprints differed), nostd not measured. Its instructions
+were not read; it handed Declare out of place, which the shape above does not. The shape above is
+measured at each of its two steps: the pair `declare-recv` and `get` at or below main, and the three
+images.
 
 **(c)** -80 B in api, below the estimate: the inlined `take_record` and the shells were mostly the
 calls that stay. The step keeps its row: the codec-tx lane's hand reads of each kind (its rows RXH-*: the

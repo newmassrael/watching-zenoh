@@ -1,0 +1,11 @@
+title = "the let-go reads one mark: every writer of a verdict's input marks it"
+design = "docs/size/steps/let-go-verdicts.md"
+section = "6"
+status = "not-started"
+families = ["platform", "matching"]
+cases = ["pico-peer-coop", "pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "driver-links"
+estimate = [150, 250]
+deletes = ["VerdictInputs", "PlanInputs", "Declarations::verdict_inputs", "Declarations::verdicts_unmoved", "EngineHalf::republish", "SessionTables::declared_epoch"]
+# Before it starts: the experiment of the design's section 5, measured on nostd, pdef and api;
+# it starts only where its new minus its deleted is at most zero in every image.

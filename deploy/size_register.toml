@@ -167,8 +167,8 @@ about = "locators, endpoints and addresses as text"
 id = "lease"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["due", "lease", "keep_alive", "keepalive", "Timers", "timeout", "settle_ledger"]
-pico = ["lease", "keep_alive", "_zp_unicast_failed_result", "_z_send_keep_alive", "peer_is_expired"]
+wz = ["due", "(?<![A-Za-z])lease", "keep_alive", "keepalive", "Timers", "timeout", "settle_ledger"]
+pico = ["(?<![A-Za-z])lease", "keep_alive", "_zp_unicast_failed_result", "_z_send_keep_alive", "peer_is_expired"]
 about = "keep-alives, leases and the session's dues"
 
 [[family]]
@@ -317,7 +317,7 @@ function = "wz_session_core::network_message::pull::lend_view"
 cases = ["*"]
 owner = "codec-tx"
 steps = ["AX-6"]
-reason = "the read bodies of each message kind inlined in a copy are the codec-tx lane's RXH-1 to RXH-4, rows on its branches; the number of copies has no step yet (docs/size/steps/generic-one-body.md section 6)"
+reason = "a copy is a kind's read and the consumer's hand of that kind, each in one copy only (docs/size/steps/codec-rx.md section 4); the read bodies are the codec-tx lane's RXH-1 to RXH-4, rows on its branches"
 
 [[generic]]
 function = "<wz_session_core::session_state::SessionState as wz_capi_coop::engine::told::Telling>::read_row"
@@ -347,13 +347,13 @@ reason = "a copy for each table's row type dropped, each its own work (docs/size
 function = "sce_forge_runtime::chain::walk_chain_with"
 cases = ["*"]
 owner = "codec-rx"
-reason = "codec-rx-C2, an ask of the SCE runtime, a row on the codec-rx lane's branch codec-rx-c2row"
+steps = ["codec-rx-C2"]
 
 [[generic]]
 function = "sce_forge_runtime::chain::read_body"
 cases = ["*"]
 owner = "codec-rx"
-reason = "codec-rx-C2, with walk_chain_with"
+steps = ["codec-rx-C2"]
 
 [[generic]]
 function = "<wz_capi_coop::engine::group::LendTx>::new::call"
@@ -503,6 +503,10 @@ about = "One generic, one body: the copies of each generic function read by what
 [[document]]
 path = "docs/size/steps/pass-wait.md"
 about = "the read's pass and its wait read against zenoh-pico's read task, and the steps PW-1 to PW-3"
+
+[[document]]
+path = "docs/size/steps/wp1-one-face-table.md"
+about = "the peer's second table of faces and its dials besides, against zenoh-pico's list and add-peers"
 
 [[document]]
 path = "docs/size/steps/remote-one-relation.md"
@@ -674,7 +678,7 @@ about = "the links job of the three images by work, wz body against zenoh-pico b
 
 [[document]]
 path = "docs/size/steps/in-build.md"
-about = "every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table"
+about = "every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table; complete when no row is kept because its tests read every value and every other kept row states the reason of its kind"
 
 [[document]]
 path = "docs/size/steps/links-open.md"
@@ -819,3 +823,11 @@ about = "One writer of every declaration a session sends, in every form (one-dec
 [[document]]
 path = "docs/size/steps/unit-receive.md"
 about = "The receive of a unit after its decode: the cell's bodies by owner, its work and its form (RXU)"
+
+[[document]]
+path = "docs/size/steps/look-by-events.md"
+about = "The look told by its events: the read's part P2, one body tells a face's life (RD-1-P2)"
+
+[[document]]
+path = "docs/size/steps/let-go-verdicts.md"
+about = "The let-go's verdicts against zenoh-pico's write filter callback: one mark, one walk (replacement LG)"

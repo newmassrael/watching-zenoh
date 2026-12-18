@@ -1491,22 +1491,6 @@ face-send-places = [
 # in its call and waits there up to the session's wait before close, the read task's answers among
 # them, and the library links none of those bodies (docs/design/reader-stops-for-room.md, section 7).
 reader-never-waits = ["wz-capi-coop?/reader-never-waits"]
-# `window-joins`: a put sent while the program's batch window (`zp_batch_start`) is open appended
-# to the frame its peer's link holds open, with nothing asked of the link (`wz-capi-coop`'s
-# `window-joins`); what reaches the peer is the same either way. Off, as zenoh-pico writes each put
-# of a batch through its transport's serialization of a message
-# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`), each put of the
-# window is sent as any send is and the library links none of the join's bodies. A build that sends
-# no put with its face's place alone (no peer, or one thread with every face under the session's
-# lock) joins nothing whatever is named.
-window-joins = ["wz-capi-coop?/window-joins"]
-# `rest-puts`: a publisher's plain put on a link at rest written and handed over in one step
-# (`wz-capi-coop`'s `rest-puts`); what reaches the peer is the same either way. Off, as zenoh-pico
-# sends each put through its transport's serialization of a message
-# (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`), each such put is
-# sent as any send is and the library links none of the step's bodies. A build whose faces share one
-# send place (no `face-send-places`) sends none so whatever is named.
-rest-puts = ["wz-capi-coop?/rest-puts"]
 # `prepared-group-puts`: a bare put a take sent to every group kept for the bare puts after it
 # (`wz-capi-coop`'s `prepared-group-puts`), which send it with nothing of the session taken but the
 # place it is sent under: each group row's own with `face-send-places`, the session's send lock in
@@ -2088,8 +2072,6 @@ pinning-lock = [
     "transport-qos",
     "face-send-places",
     "reader-never-waits",
-    "window-joins",
-    "rest-puts",
     "prepared-group-puts",
     "rx-key-plans",
     "push-runs",

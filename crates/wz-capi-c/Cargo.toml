@@ -276,8 +276,6 @@ os-host = [
     "wz-capi-coop/face-send-places",
     "wz-capi-coop/reader-never-waits",
     "wz-capi-coop/push-runs",
-    "wz-capi-coop/window-joins",
-    "wz-capi-coop/rest-puts",
     "wz-capi-coop/engine-rows",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces

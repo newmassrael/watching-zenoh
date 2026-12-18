@@ -23,7 +23,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use wz_runtime_coop::faces::IdleWait;
 use wz_runtime_coop::session_drive::{LinkWait, Locator};
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_runtime_posix::group::MulticastSocket;
@@ -155,12 +154,12 @@ impl ScoutAnswer {
     }
 
     /// What the session's read waits on for a Scout: the group's socket, once the answering
-    /// began.
+    /// began, read by the session's own turn (`LinkWait::for_turn`).
     pub(crate) fn input(&self) -> Option<LinkWait> {
         if !self.armed {
             return None;
         }
-        self.group.input_wait().map(LinkWait::input)
+        self.group.input_wait().map(LinkWait::for_turn)
     }
 
     /// What the answering counted.
@@ -176,21 +175,16 @@ impl ScoutAnswer {
         self.own.extend_from_slice(askers);
     }
 
-    /// Answer every datagram queued on the group, once the answering began and `wait` found the
-    /// group's socket ready (or the platform names it to no wait), each with what
-    /// [`answer_scout_from`] decides of `identity`, made at the first datagram and only then.
+    /// Answer every datagram queued on the group, once the answering began and the read's wait
+    /// found the group's socket ready (`found`), or the platform names it to no wait, each with
+    /// what [`answer_scout_from`] decides of `identity`, made at the first datagram and only then.
     pub(crate) fn answer_found(
         &mut self,
-        wait: &IdleWait,
+        found: bool,
         identity: impl FnOnce() -> Option<ResponderIdentity>,
     ) {
-        if !self.armed {
+        if !self.armed || (!found && self.group.input_wait().is_some()) {
             return;
-        }
-        if let Some(on) = self.group.input_wait() {
-            if !wait.found().iter().any(|found| found.on == on) {
-                return;
-            }
         }
         let mut identity = Some(identity);
         let mut made: Option<ResponderIdentity> = None;

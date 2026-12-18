@@ -86,12 +86,13 @@ mod lent_rows {
     use crate::tests::sim::SetClock;
     use crate::{EngineHold, OpenError, OpenKeyIds};
 
-    /// The allocator, which notes how many rows of sessions' storage the table of `transport`
-    /// still reaches each time a block is given back. The block itself is kept until the test lets
-    /// it go ([`Self::free`]), so a table that still reached it would read it whole: what the test
-    /// judges is the number, never what memory given back holds.
+    /// The allocator, which counts the blocks it is asked for and notes how many rows of sessions'
+    /// storage the table of `transport` still reaches each time a block is given back. The block
+    /// itself is kept until the test lets it go ([`Self::free`]), so a table that still reached it
+    /// would read it whole: what the test judges is the number, never what memory given back holds.
     struct Noting {
         transport: Arc<AppTransport>,
+        asked: Mutex<usize>,
         reached: Mutex<Vec<usize>>,
         kept: Mutex<Vec<(usize, Layout)>>,
     }
@@ -113,6 +114,7 @@ mod lent_rows {
 
     impl ArenaMemory for Noting {
         fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+            *self.asked.lock().unwrap() += 1;
             AllocatorMemory.reserve(layout)
         }
 
@@ -172,15 +174,18 @@ mod lent_rows {
         )
     }
 
-    /// An open refused once it lent the transport's table its rows gives its block back with none
-    /// of them left in the table, while another session's links go on over the same transport in
-    /// rows of their own. CONTROL: an open the same but for its source's randomness stands with
-    /// its rows lent, where the session's form lays its tables out, and gives its block back the
-    /// same way when it is let go. Turned red by a lend whose storage may go back before its rows
-    /// are withdrawn (`RowsLease` holding nothing of the block they lie in): the refusal lets go
-    /// of the arena before the links, and the table then walks memory given back.
+    /// An open whose source gives no zid is refused before it takes anything, as zenoh-pico's open
+    /// checks its zid before it allocates: it asks the memory for no block and lends the
+    /// transport's table no row, while another session's links go on over the same transport in
+    /// rows of their own. No refusal of an open over a program's transport comes after its rows
+    /// are lent. CONTROL: an open the same but for its source's randomness stands with its rows
+    /// lent, where the session's form lays its tables out, and gives them back before its block
+    /// when it is let go. Turned red by a zid drawn after the block is taken (the refused open
+    /// asks for one), and by a lend whose storage may go back before its rows are withdrawn
+    /// (`RowsLease` holding nothing of the block they lie in): the session let go of gives its
+    /// block back with its rows still in the table.
     #[test]
-    fn a_refused_open_gives_its_memory_back_with_no_row_of_it_in_the_table() {
+    fn an_open_refused_at_its_zid_asks_no_memory_and_lends_no_row() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let transport = Arc::new(AppTransport::new(
@@ -191,6 +196,7 @@ mod lent_rows {
             let memory = || -> &'static Noting {
                 Box::leak(Box::new(Noting {
                     transport: Arc::clone(&transport),
+                    asked: Mutex::default(),
                     reached: Mutex::default(),
                     kept: Mutex::default(),
                 }))
@@ -211,12 +217,23 @@ mod lent_rows {
                 Some(OpenError::EntropyUnavailable)
             );
             assert_eq!(
-                refused.reached.lock().unwrap().as_slice(),
-                [rows],
-                "the refused open's block went back once, the other session's rows alone in the \
-                 table"
+                (
+                    *refused.asked.lock().unwrap(),
+                    refused.reached.lock().unwrap().len()
+                ),
+                (0, 0),
+                "the refused open asked for no block, so it has none to give back"
             );
-            assert_eq!(lent(), rows, "the other session's rows stand");
+            assert_eq!(
+                lent(),
+                rows,
+                "the other session's rows alone stand in the table"
+            );
+            assert_eq!(
+                *beside.asked.lock().unwrap(),
+                1,
+                "CONTROL: the open that stands asked for its one block"
+            );
 
             drop(standing);
             assert_eq!(

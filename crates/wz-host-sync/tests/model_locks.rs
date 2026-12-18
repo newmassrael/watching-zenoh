@@ -561,4 +561,89 @@ mod models {
         assert!(drawn.iter().all(|bytes| *bytes == drawn[0]), "{drawn:?}");
         assert_ne!(drawn[0], [0u8; 12], "the run's generator gave no bytes");
     }
+
+    /// A lock whose holder is left notes ([`wz_host_sync::NotedRawMutex`]), its value the count of
+    /// notes made.
+    type Noted = wz_host_sync::in_place::Mutex<u32, wz_host_sync::RawLock>;
+
+    /// Let `held` go, making each note its let go is handed first: one added to the count a note.
+    fn let_go_making(mut held: wz_host_sync::in_place::MutexGuard<'_, u32, wz_host_sync::RawLock>) {
+        loop {
+            match wz_host_sync::in_place::MutexGuard::unlock_noted(held) {
+                Ok(()) => return,
+                Err((back, notes)) => {
+                    held = back;
+                    *held += u32::from(notes);
+                }
+            }
+        }
+    }
+
+    /// Take `lock`, make the notes the take was handed, and let it go as [`let_go_making`] does.
+    fn hold_making(lock: &Noted) {
+        let (mut held, notes) = lock.lock_noted();
+        *held += u32::from(notes);
+        let_go_making(held);
+    }
+
+    /// Leave one note to `lock`'s holder, or make it under the lock this leave took.
+    fn leave_one(lock: &Noted) {
+        if let Some(mut held) = lock.leave(1) {
+            *held += 1;
+            let_go_making(held);
+        }
+    }
+
+    /// A note left beside a holder's take and let go is made once in every schedule: by the leaver,
+    /// which finds the lock free, or by the holder, whose let go fails on the note and is handed it,
+    /// and no note is left after. Turned red by a release that frees a word with a note in it
+    /// (`RawLock::unlock_noted`), a leave that notes a free word or takes a held one
+    /// (`RawLock::leave`), or a note left in the window between a holder's last look and its
+    /// release, which no thread then makes.
+    #[test]
+    fn a_note_left_beside_a_holder_is_made_once() {
+        check(|| {
+            let lock = Noted::const_new(wz_host_sync::RawLock::new(), 0);
+            model::scope(|threads| {
+                threads.spawn(|| hold_making(&lock));
+                leave_one(&lock);
+            });
+            assert_eq!(lock.noted(), 0, "no note left");
+            assert_eq!(*lock.lock(), 1, "made once");
+        });
+    }
+
+    /// A note left while the lock is handed to a sleeper is made once too: the sleeper's take of
+    /// the handed word is handed it. Two holders, one of which may sleep on the other's hold, and a
+    /// leaver. Turned red by a take of a handed word that drops its notes or leaves them in the
+    /// word (`RawLock::take_handed`), or a hand-over made with a note left
+    /// (`RawLock::release_noted`).
+    #[test]
+    fn a_note_left_to_a_handed_lock_is_made_by_the_sleeper_that_takes_it() {
+        check(|| {
+            let lock = Noted::const_new(wz_host_sync::RawLock::new(), 0);
+            model::scope(|threads| {
+                threads.spawn(|| hold_making(&lock));
+                threads.spawn(|| hold_making(&lock));
+                leave_one(&lock);
+            });
+            assert_eq!(lock.noted(), 0, "no note left");
+            assert_eq!(*lock.lock(), 1, "made once");
+        });
+    }
+
+    /// The fault the two above look for, a holder that lets go past a note left to it, is one the
+    /// search reaches: the release that finds the note fails, as a lock is never freed or handed
+    /// with one in it.
+    #[test]
+    #[should_panic(expected = "no note left")]
+    fn a_holder_that_lets_go_past_a_note_is_refused() {
+        check(|| {
+            let lock = Noted::const_new(wz_host_sync::RawLock::new(), 0);
+            model::scope(|threads| {
+                threads.spawn(|| drop(lock.lock()));
+                leave_one(&lock);
+            });
+        });
+    }
 }

@@ -126,7 +126,7 @@ fn names_an_answer(value: u8) -> bool {
 
 /// The C value of an answer.
 fn overload_value(overload: SubscriberOverload) -> u8 {
-    match overload {
+    match wz_session_core::policy_binding::in_build(overload) {
         SubscriberOverload::Block => WZ_CAPI_C_OVERLOAD_BLOCK,
         SubscriberOverload::Reject => WZ_CAPI_C_OVERLOAD_REJECT,
         SubscriberOverload::KeepLatest => WZ_CAPI_C_OVERLOAD_KEEP_LATEST,
@@ -209,7 +209,7 @@ impl SubscriberLane {
         overload: SubscriberOverload,
         callback: impl Fn(&SampleRef<'_>) + Send + 'static,
     ) -> Option<Self> {
-        if overload == SubscriberOverload::Block {
+        if wz_session_core::policy_binding::in_build(overload) == SubscriberOverload::Block {
             return None;
         }
         let shared = Arc::new(Shared {

@@ -6,14 +6,14 @@
 //!
 //! Which entries a chain admits is its document's (`<sce:admission-set>` and `<sce:known>`,
 //! docs/size/steps/codec-parity.md section 11.4): the read judges each entry before it shows it
-//! here, by the set of rules this hook hands it, and hands back the one it refused. What the hook
-//! holds of the rule is the values a codec cannot state
-//! ([`ChainAdmission::refuses`]).
+//! here, by the set of rules this hook names on the read's cursor, which holds the one it refused
+//! ([`ChainAdmission::judged`]). What the hook holds of the rule is the values a codec cannot
+//! state ([`ChainAdmission::refuses`]).
 
 use super::{ChainRules, ExtAdmission, ExtCarrier, ScoutingExtRule};
 use crate::parse_error::InboundParseError;
 use sce_forge_runtime::codec::{
-    AdmissionSet, ChainHook, ChainSite, CodecError, EntryRefused, Refusal, RefusedEntry,
+    AdmissionSet, ChainHook, ChainSite, CodecError, EntryRefused, Refusal, RefusedEntry, SceCursor,
 };
 use wz_codecs::ext_entry::ExtEntryView;
 
@@ -173,6 +173,27 @@ impl<'a> ChainAdmission<'a> {
             scouting: rule,
             ..Self::new(rules, ExtCarrier::Scouting(mid))
         }
+    }
+
+    /// What `read` reads from `cursor`, shown this hook, with the entries of every chain it
+    /// reaches judged by the set this hook's rules choose, and the entry that set refused kept
+    /// here for [`Self::named`]. The cursor's admission is the read's alone: it holds its own
+    /// after it.
+    #[inline(always)]
+    pub(crate) fn judged<T, E>(
+        &mut self,
+        cursor: &mut SceCursor<'a>,
+        read: impl FnOnce(&mut SceCursor<'a>, &mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let set = self.set();
+        let read = wz_codecs::read_judged_by(cursor, Some(set), |cursor| read(cursor, self));
+        // The cursor answers the frame it read last, which is this read's.
+        if read.is_err() {
+            if let Some((_, refused)) = cursor.refused() {
+                self.refuse(refused);
+            }
+        }
+        read
     }
 
     /// What a read shown this hook refused its message for, where it refused it with `error`: the
@@ -443,18 +464,21 @@ const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static
             refuse_unknown_mandatory: false,
             refuse_reserved: false,
             refuse_unread_body: false,
+            refuse_unknown: false,
             bodies: &[],
         },
         (true, ScoutingExtRule::Refuse) => &AdmissionSet {
             refuse_unknown_mandatory: true,
             refuse_reserved: true,
             refuse_unread_body: true,
+            refuse_unknown: false,
             bodies: &[],
         },
         (true, ScoutingExtRule::ReadPast) => &AdmissionSet {
             refuse_unknown_mandatory: false,
             refuse_reserved: true,
             refuse_unread_body: true,
+            refuse_unknown: false,
             bodies: &[],
         },
     }
@@ -509,7 +533,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
 }
 
 /// The hook as the generated read shows it a chain's entries, judged by the set of rules the
-/// message's reader is handed. These impls are the one place the hook names the codec runtime's
+/// read's cursor names ([`ChainAdmission::judged`]). These impls are the one place the hook names the codec runtime's
 /// trait.
 impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'a> {
     #[inline(always)]
@@ -521,21 +545,11 @@ impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'a> {
     ) -> Result<(), EntryRefused> {
         self.show(site, entry)
     }
-
-    #[inline(always)]
-    fn admission(&self, _site: ChainSite) -> &'static AdmissionSet {
-        self.set()
-    }
-
-    #[inline(always)]
-    fn refused(&mut self, _site: ChainSite, refused: RefusedEntry) {
-        self.refuse(refused);
-    }
 }
 
 /// The hook shown a Query's chain, whose entries are the Query's own form of an extension, judged
-/// by its document as every other chain's are: the hook hands the set its rules choose, keeps the
-/// entry the set refused, and under C33's rules judges what the document cannot state.
+/// by its document as every other chain's are, by the set its rules choose, and under C33's rules
+/// the hook judges what the document cannot state.
 #[cfg(all(
     feature = "codec-frame",
     feature = "request-query",
@@ -565,16 +579,6 @@ impl<'a> ChainHook<'a, wz_codecs::query_ext_entry::QueryExtEntryView<'a>> for Ch
         }
         let _ = entry;
         Ok(())
-    }
-
-    #[inline(always)]
-    fn admission(&self, _site: ChainSite) -> &'static AdmissionSet {
-        self.set()
-    }
-
-    #[inline(always)]
-    fn refused(&mut self, _site: ChainSite, refused: RefusedEntry) {
-        self.refuse(refused);
     }
 }
 
@@ -736,11 +740,14 @@ mod tests {
             for chain in chains() {
                 let wire = [&$head[..], &chain[..], &$tail[..]].concat();
                 let seen: Result<View<'_>, _> = SceCursor::new(&wire)
+                    .observing()
                     .read_frame(|reader| View::read_with(reader, &mut wz_codecs::Observer));
                 for &rules in every_rules() {
                     let mut hook = ChainAdmission::new(rules, $own);
                     let mut view = View::default();
-                    let read = View::decode_with(&mut SceCursor::new(&wire), &mut view, &mut hook);
+                    let read = hook.judged(&mut SceCursor::new(&wire), |cursor, hook| {
+                        View::decode_with(cursor, &mut view, hook)
+                    });
                     let Ok($seen) = &seen else {
                         assert!(read.is_err(), "{rules:?} {wire:02x?}");
                         continue;
@@ -919,11 +926,9 @@ mod tests {
             ExtCarrier::Network(NetworkEnvelope::Declare),
         );
         let mut view = DeclareView::default();
-        let read = DeclareView::decode_with(
-            &mut sce_forge_runtime::codec::SceCursor::new(&wire),
-            &mut view,
-            &mut hook,
-        );
+        let read = hook.judged(&mut SceCursor::new(&wire), |cursor, hook| {
+            DeclareView::decode_with(cursor, &mut view, hook)
+        });
         assert_eq!(
             hook.admitted(read),
             Err(InboundParseError::UnknownMandatoryExt { eid: 0x1e })
@@ -951,11 +956,9 @@ mod tests {
             ] {
                 let mut hook = ChainAdmission::scouting(rules, rule, mid);
                 let mut view = ScoutingHelloView::default();
-                let read = ScoutingHelloView::decode_with(
-                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
-                    &mut view,
-                    &mut hook,
-                );
+                let read = hook.judged(&mut SceCursor::new(&wire), |cursor, hook| {
+                    ScoutingHelloView::decode_with(cursor, &mut view, hook)
+                });
                 assert_eq!(read.is_ok(), taken, "{rules:?} {rule:?}");
             }
         }

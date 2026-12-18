@@ -383,17 +383,14 @@ pub enum InterestHeaderCOrF<Body> {
     },
 }
 
-// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
-/// The forms of `Interest` its printed body writes, each read through these
-/// accessors and written by the form the build gives the codec. A length,
-/// a count or the flag a gated field is announced by is not among them;
-/// the encode computes those from what is.
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`InterestSource`], by filling the
-/// parts ([`InterestParts::of`]).
-#[doc(hidden)]
-pub trait InterestForm: ::sce_forge_runtime::__private::Form {
+// ── Source (docs/adr/0232) ───────────────────────────────────────────
+/// What a value of `Interest` says: its presented fields.
+/// The codec's writer reads each accessor once where the value lies and
+/// builds no parts (docs/adr/0232). A consumer's type implements it, as
+/// the codec's own value, view and parts do. A length, a count or the
+/// flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait InterestSource {
     /// The `header` field.
     fn header(&self) -> u8;
     /// The `interest_id` field.
@@ -403,11 +400,18 @@ pub trait InterestForm: ::sce_forge_runtime::__private::Form {
     /// The fields `header.C || header.F` decides, held together (docs/adr/0065 §6 R4).
     fn header_c_or_f(&self) -> Option<InterestHeaderCOrF<&impl super::interest_body::InterestBodyForm>>;
 
-    /// Write the value into `w` by the form the build gives the codec: its
-    /// printed body, or its table. A parent writes a value it holds
-    /// through this, whatever form the value is in.
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
+    /// Write the value into `w` by the codec's printed body, which reads
+    /// each accessor where the value lies. A parent writes a value it
+    /// holds through this, whatever type holds it.
+    #[doc(hidden)]
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        InterestWire::write_printed(self, w)
+    }
 }
+
+#[doc(hidden)]
+pub use self::InterestSource as InterestForm;
 
 impl<T: InterestForm + ?Sized> InterestForm for &T {
     fn header(&self) -> u8 {
@@ -428,24 +432,6 @@ impl<T: InterestForm + ?Sized> InterestForm for &T {
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `Interest` says: its presented fields, each in the type
-/// its parts hold it in.
-/// A consumer's type implements it, and its value reaches the encode through
-/// the parts it fills ([`InterestParts::of`]), the one way in. A length, a count or
-/// the flag a gated field is announced by is not among them; the encode
-/// computes those from what is.
-pub trait InterestSource {
-    /// The `header` field.
-    fn header(&self) -> u8;
-    /// The `interest_id` field.
-    fn interest_id(&self) -> u64;
-    /// The `extensions` field.
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'_, super::ext_entry::ExtEntryParts<'_>>, { usize::MAX }, 1>>;
-    /// The fields `header.C || header.F` decides, held together (docs/adr/0065 §6 R4).
-    fn header_c_or_f(&self) -> Option<InterestHeaderCOrFParts<'_>>;
-}
-
 /// The group `InterestHeaderCOrF` as `InterestParts` holds it.
 #[allow(dead_code)]
 pub type InterestHeaderCOrFParts<'a> = InterestHeaderCOrF<super::interest_body::InterestBodyParts<'a>>;
@@ -453,8 +439,9 @@ pub type InterestHeaderCOrFParts<'a> = InterestHeaderCOrF<super::interest_body::
 /// A value of `Interest` held in the types a caller already has, which the
 /// encode alone reads (docs/adr/0180, D5): each list a slice of its
 /// entries' parts within its bound, each body its own parts in place and
-/// each byte string a run of slices. A consumer's value is read into it
-/// by [`Self::of`], the one way it reaches the encode.
+/// each byte string a run of slices. It is one form of the value, written
+/// by the codec's source trait as a consumer's own value is
+/// (docs/adr/0232).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -468,8 +455,6 @@ pub struct InterestParts<'a> {
     /// The fields `header.C || header.F` decides, held together (docs/adr/0065 §6 R4).
     pub header_c_or_f: Option<InterestHeaderCOrFParts<'a>>,
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for InterestParts<'a> {}
 
 impl<'a> InterestForm for InterestParts<'a> {
     fn header_c_or_f(&self) -> Option<InterestHeaderCOrF<&impl super::interest_body::InterestBodyForm>> {
@@ -488,26 +473,10 @@ impl<'a> InterestForm for InterestParts<'a> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_option().map(|_l| _l.iter())
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        InterestWire::write_printed(self, w)
-    }
 }
 
 #[allow(dead_code)]
 impl<'a> InterestParts<'a> {
-    /// The parts of what `src` says, each accessor of [`InterestSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: InterestSource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            header: src.header(),
-            interest_id: src.interest_id(),
-            extensions: src.extensions().into(),
-            header_c_or_f: src.header_c_or_f(),
-        }
-    }
-
     /// Encode the parts into the caller-owned sink: the bytes the codec's
     /// `encode` writes for the value they hold, by the form the build gives
     /// the codec.
@@ -515,8 +484,6 @@ impl<'a> InterestParts<'a> {
         InterestWire::encode_form(self, w)
     }
 }
-
-impl<S: InterestWrite> ::sce_forge_runtime::__private::Form for InterestOwned<S> {}
 
 impl<S: InterestWrite> InterestForm for InterestOwned<S> {
     fn header_c_or_f(&self) -> Option<InterestHeaderCOrF<&impl super::interest_body::InterestBodyForm>> {
@@ -535,13 +502,7 @@ impl<S: InterestWrite> InterestForm for InterestOwned<S> {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_option().map(|_l| _l.list_iter())
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        InterestWire::write_printed(self, w)
-    }
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for InterestView<'a> {}
 
 impl<'a> InterestForm for InterestView<'a> {
     fn header_c_or_f(&self) -> Option<InterestHeaderCOrF<&impl super::interest_body::InterestBodyForm>> {
@@ -559,10 +520,6 @@ impl<'a> InterestForm for InterestView<'a> {
     }
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>> {
         self.extensions.as_option().map(|_l| _l.iter())
-    }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        InterestWire::write_printed(self, w)
     }
 }
 
@@ -677,6 +634,7 @@ impl InterestWire {
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
+    refuse_unknown: false,
     refuse_reserved: false,
     refuse_unread_body: false,
     bodies: &[],
@@ -687,6 +645,7 @@ pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forg
 /// bytes a known body leaves unread refused.
 pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
+    refuse_unknown: false,
     refuse_reserved: true,
     refuse_unread_body: true,
     bodies: &[],
@@ -701,20 +660,6 @@ pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_fo
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
 pub trait InterestHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::interest_body::InterestBodyHook<'f> + super::ext_entry::ExtEntryHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::interest_body::InterestBodyHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -733,54 +678,17 @@ pub trait InterestHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::interest_body::InterestBodyHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::interest_body::InterestBodyHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::ext_entry::ExtEntryHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 impl<'f, H: ?Sized> InterestHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::interest_body::InterestBodyHook<'f> + super::ext_entry::ExtEntryHook<'f> {}
 
 /// A `InterestHook` as the hook the table of `InterestView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
-/// printed read shows it, and judged by what its chain admits where that hook reads
-/// as a participant.
+/// printed read shows it.
 #[allow(dead_code)]
 pub struct InterestTableHook<'h, H: ?Sized>(pub &'h mut H);
 
 impl<'f, H: ?Sized + InterestHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for InterestTableHook<'_, H> {
-    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
-        <H as InterestHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
-    }
-
     fn entry(
         &mut self,
         site: ::sce_forge_runtime::codec::ChainSite,
@@ -788,24 +696,6 @@ impl<'f, H: ?Sized + InterestHook<'f>> ::sce_forge_runtime::table::TableHook<'f>
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as InterestHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
-    }
-
-    fn admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
-        <H as InterestHook<'f>>::table_admission(self.0, entry, site)
-            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
-    }
-
-    fn refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) {
-        <H as InterestHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -863,23 +753,8 @@ pub const INTEREST_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sc
 #[allow(dead_code)]
 pub type InterestExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-/// What the chain `extensions` admits is the admission other chains of its set
-/// state alike, printed once in its entry codec's module (docs/adr/0225, D1).
-///
-/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth and the bits of its entry's carrier that end it, as data the
-/// runtime's one scan reads, handed beside the site its entries are shown to a
-/// hook at.
-static INTEREST_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        0,
-    ),
-    0,
-).admitting(&super::shared_bodies::CHAIN_ADMIT_A85E52E045513ADA);
+// The chain `extensions` is scanned by the rule other chains of its set state
+// alike, printed once in the set's module of shared bodies (docs/adr/0225, D3).
 /// The group `InterestHeaderCOrF` as `InterestView` holds it.
 #[allow(dead_code)]
 pub type InterestHeaderCOrFView<'a> = InterestHeaderCOrF<InterestBodyView<'a>>;
@@ -975,7 +850,7 @@ impl<'a> InterestView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &INTEREST_EXTENSIONS_SCAN, INTEREST_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::nothing(), None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, &super::shared_bodies::CHAIN_ADMIT_A85E52E045513ADA, &INTEREST_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::nothing(), None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

@@ -8541,32 +8541,14 @@ fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_th
     );
 }
 
-/// A put sent after its take joins the frame its link holds open in the program's batch window
-/// (`wz_window_joins`) in exactly the builds that name `window-joins` among those that send such a
-/// put with nothing of the session taken but its place (`wz_prepared_puts`): each face's own place's
-/// and the send-lock form. Turned red by a script that keeps the join in a build that does not name
-/// the switch, or leaves it out of one of the two forms.
+/// A put is sent after its take with nothing of the session taken but its place
+/// (`wz_prepared_puts`) in exactly the builds that give each face a send place of its own or hold
+/// the session's send lock. Turned red by a script that leaves either form out.
 #[test]
-fn window_joins_are_made_in_exactly_the_prepared_builds_that_name_them() {
-    assert_eq!(
-        cfg!(wz_window_joins),
-        cfg!(feature = "window-joins") && cfg!(wz_prepared_puts)
-    );
+fn prepared_puts_are_sent_in_exactly_the_face_place_and_send_lock_builds() {
     assert_eq!(
         cfg!(wz_prepared_puts),
         cfg!(any(wz_face_places, wz_send_lock))
-    );
-}
-
-/// A put sent after its take on a link at rest is sent in one step (`wz_rest_puts`) in exactly the
-/// builds that name `rest-puts` among those that give each face a send place of its own. Turned red
-/// by a script that keeps the step in a build that does not name the switch, or asks for it under
-/// the session's send lock.
-#[test]
-fn puts_at_rest_are_sent_in_one_step_in_exactly_the_face_place_builds_that_name_them() {
-    assert_eq!(
-        cfg!(wz_rest_puts),
-        cfg!(all(feature = "push", feature = "rest-puts", wz_face_places))
     );
 }
 

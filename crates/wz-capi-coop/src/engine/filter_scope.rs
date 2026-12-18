@@ -60,7 +60,8 @@ impl<'k> FilterMatch<'k> {
     /// under `session` and `off`, which send to every face and group.
     #[cfg(wz_filter_matches)]
     pub(super) fn under(scope: WriteFilterScope, plane: Plane, keyexpr: &'k str) -> Option<Self> {
-        (scope == WriteFilterScope::Link).then_some(Self { plane, keyexpr })
+        (wz_session_core::policy_binding::in_build(scope) == WriteFilterScope::Link)
+            .then_some(Self { plane, keyexpr })
     }
 
     /// What a filter on `plane` counts on `keyexpr`, whatever the session's scope: a querier's

@@ -88,6 +88,7 @@ use crate::limit_binding::Quota;
 #[cfg(feature = "shared-key-ids")]
 use crate::limits::SessionLimits;
 use crate::policy::{KeyWireForm, SessionPolicy};
+use crate::policy_binding::PolicyValue;
 use crate::policy_document::{KeyIdsReason, Origin, Reason, Refusal, Refusals};
 use crate::wire_id::ExprId;
 
@@ -571,7 +572,7 @@ pub fn key_wire<'k>(
     key: &'k str,
     peer_is_router: bool,
 ) -> KeyWire<'k> {
-    match form {
+    match form.in_build() {
         KeyWireForm::Declared => KeyWire::Declared,
         KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
         KeyWireForm::Shared if peer_is_router => KeyWire::Declared,
@@ -635,7 +636,7 @@ pub fn reply_key<'k>(
     query_key: &str,
     reply: &'k str,
 ) -> ReplyKey<'k> {
-    if form != KeyWireForm::Shared || request.id == 0 || reply != query_key {
+    if form.in_build() != KeyWireForm::Shared || request.id == 0 || reply != query_key {
         return ReplyKey::Literal;
     }
     // The request's rest is the tail of the query's key, which is the reply's key.
@@ -708,37 +709,37 @@ impl LinkKeyForms {
 
     /// The session's form, which a link no statement names takes.
     pub fn session(&self) -> KeyWireForm {
-        self.session
+        self.session.in_build()
     }
 
     /// Whether every link of the session names keys by the dictionary: the session's form and each
     /// form stated apart are `shared`.
     pub fn every_link_shared(&self) -> bool {
-        self.session == KeyWireForm::Shared
+        self.session() == KeyWireForm::Shared
             && self
                 .links
                 .iter()
-                .all(|(_, form)| *form == KeyWireForm::Shared)
+                .all(|(_, form)| form.in_build() == KeyWireForm::Shared)
     }
 
     /// Whether the session or any link of it is `on-use`: what an engine that declares every key
     /// expression at once refuses.
     pub fn declares_on_use(&self) -> bool {
-        self.session == KeyWireForm::OnUse
+        self.session() == KeyWireForm::OnUse
             || self
                 .links
                 .iter()
-                .any(|(_, form)| *form == KeyWireForm::OnUse)
+                .any(|(_, form)| form.in_build() == KeyWireForm::OnUse)
     }
 
     /// Whether any link of the session may name a key otherwise than upstream does: a form other
     /// than `declared`, for the session or for a link.
     pub fn departs_from_declared(&self) -> bool {
-        self.session != KeyWireForm::Declared
+        self.session() != KeyWireForm::Declared
             || self
                 .links
                 .iter()
-                .any(|(_, form)| *form != KeyWireForm::Declared)
+                .any(|(_, form)| form.in_build() != KeyWireForm::Declared)
     }
 }
 
@@ -1327,7 +1328,7 @@ impl LinkKeys {
     /// ([`Self::asked_for`]). A link of another form names its keys as its form does.
     #[cfg(feature = "keyexpr-declare-on-interest")]
     pub fn on_interest(mut self, bound: usize) -> Self {
-        if self.form == KeyWireForm::Declared {
+        if self.form() == KeyWireForm::Declared {
             self.asked = Some(AskedKeys {
                 interests: Vec::new(),
                 bound,
@@ -1390,7 +1391,7 @@ impl LinkKeys {
     /// dictionary does not hold, another form and a router are declared as upstream declares.
     #[cfg(feature = "shared-key-ids")]
     pub fn withholds_declaration(&mut self, id: ExprId, key: &str, peer_is_router: bool) -> bool {
-        let by_dictionary = self.form == KeyWireForm::Shared
+        let by_dictionary = self.form() == KeyWireForm::Shared
             && !peer_is_router
             && self
                 .ids
@@ -1435,7 +1436,7 @@ impl LinkKeys {
 
     /// The link's key-wire form.
     pub fn form(&self) -> KeyWireForm {
-        self.form
+        self.form.in_build()
     }
 
     /// How the link names `key` to its peer, which `peer_is_router` says it announced itself as.
@@ -1454,7 +1455,7 @@ impl LinkKeys {
         }
         #[cfg(not(feature = "shared-key-ids"))]
         let _ = (key, peer_is_router);
-        match self.form {
+        match self.form() {
             // A key `on-use` names outside a first use (a token, a get, an Interest) goes whole.
             KeyWireForm::Literal | KeyWireForm::OnUse => KeyWire::Literal,
             _ => KeyWire::Declared,
@@ -1470,7 +1471,7 @@ impl LinkKeys {
         if self.asked.is_some() {
             return true;
         }
-        self.form == KeyWireForm::OnUse
+        self.form() == KeyWireForm::OnUse
     }
 
     /// Keep the key form of the request `rid` that arrived as `(id, suffix)` with the mapping bit
@@ -1486,7 +1487,7 @@ impl LinkKeys {
         sender_mapping: bool,
         peer_is_router: bool,
     ) {
-        if self.form != KeyWireForm::Shared || peer_is_router || id == 0 {
+        if self.form() != KeyWireForm::Shared || peer_is_router || id == 0 {
             return;
         }
         if !self.ids.as_deref().is_some_and(|ids| ids.reserves(id)) {

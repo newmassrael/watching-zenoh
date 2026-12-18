@@ -1,9 +1,8 @@
 title = "the writer reads the session's record: no parts tree"
 design = "docs/size/steps/codec-one-form.md"
 section = "2"
-status = "not-started"
+status = "withdrawn"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
-owner = "ax-form-1216"
-estimate = [2000, 4000]
-after = ["AX-2b"]
+owner = "adv2-file-1218"
+reason = "the parts trees it deletes are gone: codec-tx S2 to S7c (b060226038, 437ceec7d6, 1f1a94378c, d40e64afd3, fac7cbae1b, e881a0b065, 94027ca645, 308f33f66f) write each message from its fields, and the api send side is 14,009 B against zenoh-pico's 14,099 (-90, docs/size/steps/codec-parity.md 14.1)"

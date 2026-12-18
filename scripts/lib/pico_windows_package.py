@@ -751,9 +751,8 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # the same groups as a take sends them.
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
-# so its rows read what the twin's do. `window-joins` has none: a peer is sent the
-# same with it or without, and it is on for what a message costs, as `rest-puts` is, whose put on a
-# link at rest leaves in one step. Section 9.1 names each behaviour the release leaves out, and why.
+# so its rows read what the twin's do. Section 9.1 names each behaviour the release leaves out, and
+# why.
 RELEASE_DOORS = (
     "advanced-lent-storage", "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
     "config-drive", "config-e2e", "config-limits", "config-policy", "conformance-digest",
@@ -784,9 +783,9 @@ RELEASE_BEHAVIOURS = (
     "listen-in-background", "multicast-loopback", "multicast-send-hold", "outbound-key-canon",
     "prepared-group-puts",
     "push-runs", "query-replies-with-final",
-    "reader-never-waits", "reassembly-router", "rest-puts", "rx-key-plans",
+    "reader-never-waits", "reassembly-router", "rx-key-plans",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "thread-names",
-    "tx-fragment-credit", "tx-held-wait", "window-joins",
+    "tx-fragment-credit", "tx-held-wait",
 )
 # Every feature held apart over the twin, the doors first.
 HELD_APART = RELEASE_DOORS + RELEASE_BEHAVIOURS
@@ -5350,7 +5349,7 @@ def build_prefixes(crates: tuple[tuple[str, dict], ...]) -> list[tuple[str, str]
     ship rule maps and the input digest names its reads by (`build_inputs.Roots`)."""
     sysroot, commit = build_normalization.rustc_facts(CRATES)
     return list(dict.fromkeys(prefix for _, metadata in crates
-                              for prefix in build_normalization.ship_prefixes(metadata, os.environ, sysroot, commit)))
+                              for prefix in build_normalization.ship_prefixes(metadata, None, sysroot, commit)))
 
 
 def input_roots(crates: tuple[tuple[str, dict], ...], products: tuple[pathlib.Path, ...] = ()) -> build_inputs.Roots:

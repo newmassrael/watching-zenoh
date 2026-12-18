@@ -28,7 +28,9 @@ pub(super) fn read_request_view<'f>(
     out: &mut RequestRead<'f>,
 ) -> Result<(), InboundParseError> {
     let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Request));
-    let read = RequestView::decode_with(cursor, &mut out.view, &mut hook);
+    let read = hook.judged(cursor, |cursor, hook| {
+        RequestView::decode_with(cursor, &mut out.view, hook)
+    });
     hook.admitted(read)
 }
 
@@ -76,7 +78,7 @@ mod tests {
     fn through_the_codec(
         bytes: &[u8],
     ) -> Result<(RequestView<'_>, usize, ExtAdmission), CodecError> {
-        let mut cursor = SceCursor::new(bytes);
+        let mut cursor = SceCursor::new(bytes).observing();
         let view =
             cursor.read_frame(|reader| RequestView::read_with(reader, &mut wz_codecs::Observer))?;
         let admission =

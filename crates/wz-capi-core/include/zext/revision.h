@@ -18,12 +18,14 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 121
+#define ZEXT_ABI_REVISION 122
 
 /* The retired capability ids, each with the revision that retired it:
  *   15  advanced-miss-self-retract, revision 52
  *   79  tx-probe, revision 18
- *   83  tx-stream-owed, revision 18 */
+ *   83  tx-stream-owed, revision 18
+ *   155  window-joins, revision 122
+ *   159  rest-puts, revision 122 */
 
 /* The id of each capability not retired, the one zext_capability_present
  * takes (zext/version.h). */
@@ -178,11 +180,9 @@
 #define ZEXT_CAP_GROUP_TX_COALESCE ((zext_capability_t)152)
 #define ZEXT_CAP_COMMIT_ROWS ((zext_capability_t)153)
 #define ZEXT_CAP_PUSH_RUNS ((zext_capability_t)154)
-#define ZEXT_CAP_WINDOW_JOINS ((zext_capability_t)155)
 #define ZEXT_CAP_READER_NEVER_WAITS ((zext_capability_t)156)
 #define ZEXT_CAP_LINK_TIMES ((zext_capability_t)157)
 #define ZEXT_CAP_PUBLICATION_REACHED_TARGETS ((zext_capability_t)158)
-#define ZEXT_CAP_REST_PUTS ((zext_capability_t)159)
 #define ZEXT_CAP_ADVANCED_LENT_STORAGE ((zext_capability_t)160)
 #define ZEXT_CAP_E2E_CELL_EXPECT ((zext_capability_t)161)
 #define ZEXT_CAP_SESSION_COUNTS ((zext_capability_t)162)

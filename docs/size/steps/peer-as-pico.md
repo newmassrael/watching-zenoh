@@ -88,6 +88,70 @@ that build compiles none of its code:
 The host lock (P9, 423 B) is read before it is claimed. Both cases are single-threaded, so a lock
 that only the peer case links is a dependency to remove, not a policy.
 
+### 3.1 B1 by body, against zenoh-pico's accept
+
+Read off the explain reports of `docs/design/read-life-by-events.md` 8.4.2 (`a1bca3395f`) by
+body **L**, api / peer; the bytes by line are M3's (that note's 8.4.3), asked with these bodies.
+
+What the accept is in zenoh-pico, `src/transport/unicast/accept.c` @ `_z_fut_fn_result_t _zp_unicast_accept_task_fn(`
+(757 / 516), one task run when the executor gives it its turn:
+
+| step | zenoh-pico's lines | wz's lines doing it now | wz body |
+|---|---|---|---|
+| take one connection | `_z_tcp_accept(&listen_socket, &con_socket)` (284); a closed socket ends the task, any other failure waits 1 s | `next_accepted`'s walk of the ports (inlined), `LinkSupervisor::accept_at`: the port's row, its state (`Ask::Port`, `Not`, `Open`), an open still under way or refused, the found-ready filter, the stack's accept into the place, the port asked at every step after an accept that started work | `accept_links`, `accept_at` 401 / 410 |
+| refuse past the bound | `_z_transport_peer_unicast_slist_len(ztu->_peers) >= Z_LISTEN_MAX_CONNECTION_NB`, close, wait 1 s | `room_for_taken` (`handshakes_full`, `faces_full`, `place_for`), `refuse_unplaced` (the connection taken into a frame and closed, told why under `link-refusal`), `hold_ports_while_handshaking` | `accept_links`, `refuse_unplaced` 389, `hold_ports_while_handshaking` 130 |
+| the handshake | `_z_socket_set_blocking` (83), `_z_unicast_handshake_listen` (610) blocking, then non-blocking again | `take_link` (inlined): the face's slot and the session's lock, the link put in the row's place, `begin_handshake`, the life told `Taken` and armed; the handshake's steps are read by the row's read from then on | `accept_links`; `begin_handshake` 809 / 650 is the dial's too and stays |
+| the peer kept | `_z_transport_peer_unicast_add` (931 / 322), `_z_interest_push_declarations_to_peer` (251 / 78) | `take_face` (the link's times, `push_face`), the replay at the handshake's end | `accept_links` |
+| a port that fails | none: the listen is made at the open, which fails with it | `listen_again` (ports due again), the session's `port_refused` (the retry's pace, `listen_next`), `Ports::settle` (the ports' `asked` and `again` read again at each change) | `port_refused` 801 / 794, `Ports::settle` 255 / 255 |
+
+Of wz's bodies, the accept's own are `accept_links` 2,419 / 2,038, `port_refused` 801 / 794,
+`accept_at` 401 / 410, `refuse_unplaced` 389 / 389, `Ports::settle` 255 / 255,
+`hold_ports_while_handshaking` 130 / 130: 4,395 / 4,016. zenoh-pico's for the same steps, the
+handshake and the peer's add apart: 1,165 / 924 (the task, `_z_tcp_accept`, `_z_socket_set_blocking`,
+`_z_socket_close` 41).
+
+What is over is the same form as the look's (P2) and the session's due (P4): the ports are a state
+machine read at every turn (`Ports::settle` reads every row again at each change, `accept_at`
+asks each row its state, `ports_to_ask` and `port_due_again` are polled by the session's turn), and
+a port's failure after the open has a pacing of its own. In B1 the port is an entry of the session's
+table (read-life-by-events.md 8.4.3), armed by the wait that found it readable and by nothing
+else; `accept_one` takes one connection off it, refuses it past the bound as zenoh-pico does,
+puts it in a row and begins its handshake; a port that fails is judged once, as the open judges
+it, where `listen-in-background` is off (the zenoh-pico preset), and its pacing is that policy's.
+
+M3's lines (`e05fe3eebb`, the explain of the same two cases with these bodies, each line given to
+the body it was written in) **L**, by step, api / peer; B1's bytes after it **R**:
+
+| step | wz's lines | api | peer | zenoh-pico's | B1 after, api / peer |
+|---|---|---:|---:|---|---|
+| take one connection | `accept_at` (out of line 401 / 410, inlined into `accept_links` 220 / 228), `next_accepted`, `ask_for`, the port's hold dropped | 766 | 734 | the task's call of `_z_tcp_accept` | 80 to 150 |
+| refuse past the bound | `place_for`, `faces_full`, `room_free`, the refusal's branch, `refuse_unplaced` 389, `hold_ports_while_handshaking` 130 | 831 | 688 | the peers counted, the socket closed | 200 to 350 |
+| the handshake begun | `take_link`, `drop_taken`, `row_for`, the row's place, the life told `Taken` | 411 | 348 | apart: `_z_unicast_handshake_listen`, blocking | 250 to 350 |
+| the peer kept | `take_face`, the face's id, `placed`, the places' table | 292 | 278 | apart: `_z_transport_peer_unicast_add` | 292 / 278, stays |
+| a port that fails | `listen_again`, `port_due_again`, `Ports::again`, the refusal's calls, `port_refused` 801 / 794, `Ports::settle` 255 / 255 | 1,206 | 1,195 | none | 0 to 60 |
+| the found port's wait | `FoundPorts::pass`, `FoundPorts::row` | 118 | 80 | the task's own turn | 40 to 80 |
+| the loop and its hold | `live`, the lock, `now_us`, the loop's own lines | 363 | 288 | the task | 100 to 200 |
+| no source line (the frames, the spills) | | 408 | 405 | | 150 to 300 |
+| the stack's accept and the link written into the row's place | `accept_at`'s closure: the socket's accept, its `errno` read and its options (`PosixTcpListener::accept` 217), its ends (`learn_ends` 47), the link composed and written (`stream_opening` 71, the buffers 41, `place.link` 179, `InPlace::open` 45, `Taken::written` 28), the rest 53 | 681 | 681 | `_z_tcp_accept` 284, counted in the 1,165 / 924 | 337 to 534 |
+| **all** | | 5,076 | 4,697 | 1,165 / 924 | 1,449 to 2,316 / 1,435 to 2,302 |
+
+Taken back: 2,760 to 3,627 / 2,395 to 3,262, before `listen_row` (B5's) is counted. The lines take
+the **R** written before them (2,895 to 3,495 / 2,616 to 3,216, the stack's accept apart) down by
+the peer kept, which is zenoh-pico's add of a peer and stays. Over half of what goes is the failing
+port's pacing (1,206 / 1,195), which the zenoh-pico preset does not have. Of the stack's accept,
+the socket's part (217) is already under zenoh-pico's 284: what B1 takes there is the link composed
+through four bodies (364) where one write into the row's place does, and the socket's options set
+one call each where one row of them does.
+
+**Folded into B1** (2026-12-18, by the coordinator: the accept cell had two designs, and the other's
+lane had stopped): `AC-1`, `AC-2` and `AC-4` of `docs/size/steps/accept-one-outcome.md` 5 are
+carried by `PF-4`, their bodies with them (`StreamPort::accept_in`, `LinkPort::accept_in`,
+`LinkSupervisor::accept_at`, `PosixTcpListener::accept`); `AC-3` stays folded into WW-ROW R4. B1
+takes that note's tests (its 7) with them, red first: each `errno` class of an accept answers its
+`Taken` (nothing queued, no descriptor, a bad descriptor, a connection reset before its options) and
+a `Gone` port's row is free after it; a held port, a port whose open is under way and a port no
+wait found ready are not asked, and each is asked once what it waits on is written.
+
 ## 4. The estimate
 
 Each new body is estimated at what its zenoh-pico body takes, times the client case's own ratio
@@ -276,7 +340,7 @@ of its classes at the open:
 |---|---:|---:|
 | the at-open bodies deleted (above) | -3,106 | -2,594 |
 | the on-use bodies the form adds (the experiment) | to be read | to be read |
-| the pool's lay at the open (step (1)'s rest) | to be read | to be read |
+| the pool's code and its lay at the open (step (1)'s rest), **R** | 400 to 900 | 400 to 900 |
 | **the step** | the sum | the sum |
 
 The low end of this row's estimate (1,500 B in the peer) holds only where the on-use bodies and the
@@ -284,11 +348,40 @@ lay add less than about 1,100 B in the peer. The on-use client's reading (+3,702
 section 6 above) says they may not: then step (2) is read body by body before it lands, as section 5
 holds every step.
 
+With the lay at 400 to 900, the step reads at most 0 where the on-use bodies add at most 1,694 to
+2,194 B in the peer and 2,206 to 2,706 B in the api: the experiment (`pico-peer-coop-on-use`
+against `pico-peer-coop`, asked of the coordinating session) decides, and no code of step (1)
+lands before it reads. Step (1)'s code, in the order it is written once it does:
+
+1. a pico ABI form of the pool: the on-use tables with `wz-heap/block-pool` and the heap off, as a
+   size case of its own beside `pico-peer-coop-on-use`;
+2. the keys of the on-use form on the session's key arena where the pool is the store (the table
+   below);
+3. a table of pages taking its count's rows at its first row where the pool is the store;
+4. the open laying `POOL` from the plan's counts.
+
 **RAM.** The pool's bytes are `pool_bytes` of the classes the open states, and the classes are cut
 from the counts the region lays out today, so the RAM does not grow where every take has a class.
 Four takes of the census have none yet (the keys by text, the tables of pages, a declaration's copy
 of its key, a subscriber's sink). Until they do, the pool form's RAM is not proven equal to the
 region's; it is read with the experiment's pool form, not claimed.
+
+**The four takes in the pool's form**, each given the store the region gives it today, so the RAM
+is the region's take by take (read in the code at `87d90d9c4e`):
+
+| take | what it asks on use | its store in the pool's form | RAM against the region |
+|---|---|---|---|
+| a key, by its text | `on_use::key_layout`: a `KeyHead` and the text, one block of its own, counted against the `KeyBudget` as the key arena's block (`key_arena::block_bytes`) | the session's key arena (`key_arena`), laid as one block of `KEY_ARENA_BYTES` in the pool: the keys of the pool's form are the arena's keys, which the region's form keeps already | the same: one span of the same bytes, the same budget, the same refusal |
+| a table of pages (`PagedRows`) | a page as a row first reaches it, the list of pages with the first | its count's rows at its first row, as a `FirstUse` column takes them: one class of one block per table | the same: the region lays the count's rows |
+| a declaration's copy of its key | a key's block, given back inside the same call | the key arena, as a key | the same: the arena holds it for the call |
+| a subscriber's sink | a block of the program's in the simulated world's census | the program's in that world; in the pico ABI it is to be read in the pool's build before anything is claimed | to be read |
+
+So the classes the open lays are the columns' (one class each, its blocks the sessions or faces
+that hold one), the tables of pages' (one block each), and the arena's one block. The pool's code
+is the table of chunks' classes (`ChunkTable`'s `class_for_aligned`, `take_place`,
+`give_place`, `id_of`, `class_of`), of which `give_place` and the free lists are linked in
+the peer already (`wz_heap::chunks::give_place` 220, `ChunkPool` 335), and the lay: the classes
+read off the plan's counts once at the open and one `BlockPool::lay`.
 
 **What is already landed of step (1).** `wz_heap::pool` (`BlockPool`, `ClassSpec`,
 `pool_bytes`) and the `block-pool` feature of `wz-heap` that routes `take_block` and

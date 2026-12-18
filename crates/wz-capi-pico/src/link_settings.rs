@@ -581,6 +581,7 @@ fn path_refusal_code(refused: PathRefused) -> ZResult {
         | PathRefused::UnreadDispatch
         | PathRefused::DispatchLaneUnasked
         | PathRefused::DispatchEventsPastSlots => Z_EINVAL,
+        PathRefused::OverloadOutsideDomain { .. } => ZEXT_ERR_POLICY_OFF,
         PathRefused::Settings(refused) => refusal_code(refused),
         PathRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
@@ -1765,6 +1766,13 @@ mod tests {
                 crossing: CrossingLinks::KeepEach
             }),
             ZEXT_ERR_POLICY_OFF
+        );
+        assert_eq!(
+            path_refusal_code(PathRefused::OverloadOutsideDomain {
+                overload: SubscriberOverload::KeepLatest
+            }),
+            ZEXT_ERR_POLICY_OFF,
+            "a lane answer the build leaves out, as a crossing"
         );
     }
 

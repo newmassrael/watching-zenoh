@@ -370,32 +370,31 @@ impl<S: FrameStorage> FrameIn<S> {
     }
 }
 
-// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
-/// The forms of `Frame` its printed body writes, each read through these
-/// accessors and written by the form the build gives the codec. A length,
-/// a count or the flag a gated field is announced by is not among them;
-/// the encode computes those from what is.
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`FrameSource`], by filling the
-/// parts ([`FrameParts::of`]).
-#[doc(hidden)]
-pub trait FrameForm: ::sce_forge_runtime::__private::Form {
+// ── Source (docs/adr/0232) ───────────────────────────────────────────
+/// What a value of `Frame` says: its presented fields.
+/// The codec's writer reads each accessor once where the value lies and
+/// builds no parts (docs/adr/0232). A consumer's type implements it, as
+/// the codec's own value, view and parts do. A length, a count or the
+/// flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait FrameSource {
     /// The `sn` field.
     fn sn(&self) -> u64;
     /// The `payload` field.
     fn payload(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 65536>;
 
-    /// Write the value into `w` by the form the build gives the codec: its
-    /// printed body, or its table. A parent writes a value it holds
-    /// through this, whatever form the value is in.
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
-
-    /// The value read into the parts ([`FrameParts`]), handed to `then`: the
-    /// one form the printed body of a codec that lowers its values writes
-    /// (docs/adr/0058).
-    fn lowered<R>(&self, then: impl FnOnce(&FrameParts<'_>) -> R) -> R;
+    /// Write the value into `w` by the codec's printed body, which reads
+    /// each accessor where the value lies. A parent writes a value it
+    /// holds through this, whatever type holds it.
+    #[doc(hidden)]
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        FrameWire::write_printed(self, w)
+    }
 }
+
+#[doc(hidden)]
+pub use self::FrameSource as FrameForm;
 
 impl<T: FrameForm + ?Sized> FrameForm for &T {
     fn sn(&self) -> u64 {
@@ -408,30 +407,14 @@ impl<T: FrameForm + ?Sized> FrameForm for &T {
     fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         (**self).write_form(w)
     }
-    fn lowered<R>(&self, then: impl FnOnce(&FrameParts<'_>) -> R) -> R {
-        (**self).lowered(then)
-    }
-}
-
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `Frame` says: its presented fields, each in the type
-/// its parts hold it in.
-/// A consumer's type implements it, and its value reaches the encode through
-/// the parts it fills ([`FrameParts::of`]), the one way in. A length, a count or
-/// the flag a gated field is announced by is not among them; the encode
-/// computes those from what is.
-pub trait FrameSource {
-    /// The `sn` field.
-    fn sn(&self) -> u64;
-    /// The `payload` field.
-    fn payload(&self) -> ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'_>, 65536>;
 }
 
 /// A value of `Frame` held in the types a caller already has, which the
 /// encode alone reads (docs/adr/0180, D5): each list a slice of its
 /// entries' parts within its bound, each body its own parts in place and
-/// each byte string a run of slices. A consumer's value is read into it
-/// by [`Self::of`], the one way it reaches the encode.
+/// each byte string a run of slices. It is one form of the value, written
+/// by the codec's source trait as a consumer's own value is
+/// (docs/adr/0232).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -442,8 +425,6 @@ pub struct FrameParts<'a> {
     pub payload: ::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameRun<'a>, 65536>,
 }
 
-impl<'a> ::sce_forge_runtime::__private::Form for FrameParts<'a> {}
-
 impl<'a> FrameForm for FrameParts<'a> {
     fn sn(&self) -> u64 {
         self.sn
@@ -451,27 +432,10 @@ impl<'a> FrameForm for FrameParts<'a> {
     fn payload(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 65536> {
         self.payload
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        FrameWire::write_printed(self, w)
-    }
-    fn lowered<R>(&self, then: impl FnOnce(&FrameParts<'_>) -> R) -> R {
-        then(self)
-    }
 }
 
 #[allow(dead_code)]
 impl<'a> FrameParts<'a> {
-    /// The parts of what `src` says, each accessor of [`FrameSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: FrameSource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            sn: src.sn(),
-            payload: src.payload(),
-        }
-    }
-
     /// Encode the parts into the caller-owned sink: the bytes the codec's
     /// `encode` writes for the value they hold, by the form the build gives
     /// the codec.
@@ -495,22 +459,12 @@ impl<'a> FrameParts<'a> {
     };
 }
 
-impl<S: FrameWrite> ::sce_forge_runtime::__private::Form for FrameOwned<S> {}
-
 impl<S: FrameWrite> FrameForm for FrameOwned<S> {
     fn sn(&self) -> u64 {
         self.sn
     }
     fn payload(&self) -> ::sce_forge_runtime::codec::Bounded<impl ::sce_forge_runtime::codec::ByteRun, 65536> {
         self.payload.as_bytes()
-    }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        FrameWire::write_printed(self, w)
-    }
-    fn lowered<R>(&self, then: impl FnOnce(&FrameParts<'_>) -> R) -> R {
-        let _r_payload = self.payload.as_bytes();
-        then(&FrameParts { sn: self.sn, payload: ::sce_forge_runtime::codec::Bounded::lent(&_r_payload), })
     }
 }
 
@@ -534,16 +488,8 @@ impl FrameWire {
     }
 
     /// [`Self::encode_form`] without the guard a parent has already made.
-    /// `src` is read once into its parts, whatever form it is in, and the
-    /// wire is written from that one form (`write_parts`).
     #[doc(hidden)]
     pub fn write_printed<S: FrameForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        src.lowered(|_p| Self::write_parts(_p, w))
-    }
-
-    /// The wire of `src`, the one form every form of this codec is read
-    /// into: one writer for each sink, however many forms are written.
-    fn write_parts<K: SceSink>(src: &FrameParts<'_>, w: &mut K) -> Result<(), K::Error> {
         w.write_vle_u64(src.sn())?;
         src.payload().write_to(w)?;
         Ok(())
@@ -552,13 +498,8 @@ impl FrameWire {
     /// The bytes [`Self::encode_form`] writes for `src`, found without
     /// writing them: the sum of the widths of its fields, each codec it
     /// holds by its own `size_of` (docs/adr/0200).
-    pub fn size_of<S: FrameForm + ?Sized>(src: &S) -> usize {
-        src.lowered(Self::size_parts)
-    }
-
-    /// The bytes the parts writer writes for the parts `src`.
     #[allow(unused_variables, unused_assignments)]
-    fn size_parts(src: &FrameParts<'_>) -> usize {
+    pub fn size_of<S: FrameForm + ?Sized>(src: &S) -> usize {
         let mut _n: usize = 0;
         _n += ::sce_forge_runtime::codec::vle_width(src.sn(), 64);
         _n += src.payload().len();
@@ -648,14 +589,6 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for FrameParts<'a> {
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
 pub trait FrameHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -668,47 +601,17 @@ pub trait FrameHook<'f> {
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-        _refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        false
-    }
 }
 
 impl<'f, H: ?Sized> FrameHook<'f> for H {}
 
 /// A `FrameHook` as the hook the table of `FrameView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
-/// printed read shows it, and judged by what its chain admits where that hook reads
-/// as a participant.
+/// printed read shows it.
 #[allow(dead_code)]
 pub struct FrameTableHook<'h, H: ?Sized>(pub &'h mut H);
 
 impl<'f, H: ?Sized + FrameHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for FrameTableHook<'_, H> {
-    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
-        <H as FrameHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
-    }
-
     fn entry(
         &mut self,
         site: ::sce_forge_runtime::codec::ChainSite,
@@ -716,24 +619,6 @@ impl<'f, H: ?Sized + FrameHook<'f>> ::sce_forge_runtime::table::TableHook<'f> fo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as FrameHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
-    }
-
-    fn admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
-        <H as FrameHook<'f>>::table_admission(self.0, entry, site)
-            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
-    }
-
-    fn refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) {
-        <H as FrameHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 

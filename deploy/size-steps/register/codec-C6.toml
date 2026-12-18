@@ -1,16 +1,15 @@
-# codec-C6 and codec-C9 wait for SCE's SR11 in the pin: sz-codec-c6-1210 (aa32c6cfe0) holds both.
 title = "the readers and consumers read the entries the view keeps"
 design = "docs/size/steps/codec-parity.md"
 section = "11.5"
-status = "not-started"
 families = ["codec", "inbound"]
 # pico-peer-coop since it reads Requests: its codec cell, 33,174 B at f4a5cf0e13 and 37,248 B at
 # 59a1f16e3d, gained read_request 1,376, QueryExtEntryView::read 1,325 and ::keep_in 459, the
 # entries a reader keeps by hand that this step folds into the view.
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "sz-codec-1210"
+owner = "adv2-file-1218"
 estimate = [1000, 2500]
-# Measured with codec-C8's document and codec-C9 in one verdict: 431b154d12 against 449d101b33,
-# pico-default +4,688 and ship +7,364 beside the two ledger cases.
-measured = ["pico-client-coop-nostd=+5521", "pico-api-coop-nostd=+4149"]
+# Read before it landed with codec-C8's document and codec-C9 in one verdict, 431b154d12 against
+# 449d101b33: pico-client-coop-nostd +5,521, pico-api-coop-nostd +4,149, pico-default +4,688, ship
+# +7,364. It landed after the landing records began, so its landing's record is its measurement.
 after = ["codec-C9"]
+change = "I1c31dcd533350eaf3e9e247ac5fd5e3237ffbc35"

@@ -49,3 +49,19 @@ pub(super) static CHAIN_ADMIT_BFAD0C062E3EAAC2: ::sce_forge_runtime::codec::Chai
     ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
     ::sce_forge_runtime::codec::Span::range(4, 1),
 ).ruled(CHAIN_RULES_BFAD0C062E3EAAC2);
+/// How the chains of the set that state this rule alike are scanned
+/// (docs/adr/0173, docs/adr/0225 D3): where they end, their depth, the bits of
+/// the entry's carrier that end them and the place of that carrier, as data the
+/// runtime's one scan reads, handed beside what each chain admits and the site
+/// its entries are shown to a hook at.
+#[allow(dead_code)]
+pub(super) static CHAIN_SCAN_CEDD7133C16BC925: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
+    ::sce_forge_runtime::codec::ChainTable::new(
+        ::sce_forge_runtime::codec::ChainEnd::Flag,
+        None,
+        ::sce_forge_runtime::codec::Span::range(7, 1),
+        &[],
+        0,
+    ),
+    0,
+);

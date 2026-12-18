@@ -1,0 +1,14 @@
+title = "the read as zenoh-pico's tasks: a link's input a line of the pass, the session's work timed entries"
+design = "docs/design/read-life-by-events.md"
+section = "8.4.1"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "unit-receive"
+# P2, the look, is RD-1-P2's (2026-12-18). The session's own turn (P4), the read whole to at most
+# api 9,800, client 4,100, peer 8,100 with W2's pass (P1); the low is the client's, the high the api's.
+# session_turn's share of WP-1 and OL-8b is counted here, not there.
+estimate = [1700, 11000]
+# P4 first (8.4.3): the session's duties as armed entries, its due written by the arms.
+deletes = ["Session::session_turn", "Session::walk_dues", "Timing::left_dues", "Session::serve_session", "Timing::quiet_dues", "Timing::quiet_due_us", "Timing::due_inputs", "Timing::due_unmoved", "Timing::seat_moved", "DueInputs"]
+after = ["l3-W1", "l3-W2-PW3"]

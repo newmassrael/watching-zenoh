@@ -53,7 +53,7 @@ impl<T, S: Storage> Ports<T, S> {
 
     /// Whether a port is to be asked at the next step: one that listens and is asked at every
     /// step, unless the ports are held; one whose open is under way; and one whose refusal the
-    /// session has not judged yet. A port a wait found ready is asked off that wait (`FoundPorts`).
+    /// session has not judged yet. A port a wait found ready is asked off its mark (`PortsFound`).
     pub(super) fn asked(&self) -> bool {
         self.asked
     }

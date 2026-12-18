@@ -1005,7 +1005,6 @@
 "wz-capi-coop:*:ee1e8921 tls-mbedtls" = ""
 "wz-capi-coop:*:ee1e8921 transport-compression" = ""
 "wz-capi-coop:*:ee1e8921 udp-listen" = ""
-"wz-capi-coop:*:ee1e8921 window-joins" = ""
 
 # The engine in a build that keeps no process table of engines (`engine-rows` off, which the
 # defaults turn on): `tests/no_engine_rows.rs` is `#![cfg(not(feature = "engine-rows"))]`, so no
@@ -1658,7 +1657,6 @@
 "wz-capi-coop:tests::app_listen:::45a9d8b9 queryable" = ""
 "wz-capi-coop:tests::app_listen:::45a9d8b9 std" = ""
 "wz-capi-coop:tests::app_listen:::45a9d8b9 threads" = ""
-"wz-capi-coop:tests::app_listen:::45a9d8b9 window-joins" = ""
 
 # A listen locator tried once behind the open, and a connection past `accept_pending` closed at
 # once, each under its policy and waited for under the policy off (`listen-in-background`,
@@ -2832,9 +2830,9 @@
 "wz-capi-coop:tests::path_lease:::714e0762" = "wz-capi-coop|hook|tests::path_lease::|"
 "wz-capi-coop:tests::path_lease:::714e0762 link-tasks" = ""
 
-# A put on a link at rest written and handed over in one step (`PUSHES_AT_REST`), which only links
-# that lend their one ring record take: `tx-lend-only` where each face has its own send place, as
-# the C library ships it, its puts counted by the network's counters too (`transport-stats`).
+# Puts at rest and in a batch window over links that lend their one ring record (`PUSHES_AT_REST`):
+# `tx-lend-only` where each face has its own send place, as the C library ships it, its puts
+# counted by the network's counters too (`transport-stats`).
 "wz-capi-coop:tests::plain_put:::1473579a" = "wz-capi-coop|hook|tests::plain_put::|"
 "wz-capi-coop:tests::plain_put:::1473579a connectivity" = ""
 "wz-capi-coop:tests::plain_put:::1473579a listen" = ""
@@ -2846,7 +2844,7 @@
 
 # What a plain put through a publisher's write filter costs in the send-lock form (`wz_send_lock`:
 # `listen` and `threads` without the default `face-send-places`), the zenoh-pico preset's
-# library's, which joins no put to a window's open frame (no `window-joins`).
+# library's.
 "wz-capi-coop:tests::plain_put:::511e2576" = "wz-capi-coop|hook|tests::plain_put::|"
 "wz-capi-coop:tests::plain_put:::511e2576 -default" = ""
 "wz-capi-coop:tests::plain_put:::511e2576 key-matching-listener" = ""
@@ -2857,23 +2855,11 @@
 "wz-capi-coop:tests::plain_put:::511e2576 std" = ""
 "wz-capi-coop:tests::plain_put:::511e2576 threads" = ""
 
-# The same with `window-joins`: the window's prepared puts are appended to its link's open frame
-# under the session's send lock.
-"wz-capi-coop:tests::plain_put:::55c6bd9c" = "wz-capi-coop|hook|tests::plain_put::|"
-"wz-capi-coop:tests::plain_put:::55c6bd9c -default" = ""
-"wz-capi-coop:tests::plain_put:::55c6bd9c key-matching-listener" = ""
-"wz-capi-coop:tests::plain_put:::55c6bd9c listen" = ""
-"wz-capi-coop:tests::plain_put:::55c6bd9c push" = ""
-"wz-capi-coop:tests::plain_put:::55c6bd9c query" = ""
-"wz-capi-coop:tests::plain_put:::55c6bd9c queryable" = ""
-"wz-capi-coop:tests::plain_put:::55c6bd9c std" = ""
-"wz-capi-coop:tests::plain_put:::55c6bd9c threads" = ""
-"wz-capi-coop:tests::plain_put:::55c6bd9c window-joins" = ""
-
-# A put of a batch window that states a report (`link-report` with `window-joins`), in the
-# send-lock form: the put the window's open frame takes settles its entry as its send would.
+# A put of a batch window that states a report (`link-report`), in the form of each face's own
+# send place: the put the window's open frame takes settles its entry by its send.
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504" = "wz-capi-coop|hook|tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent|"
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 -default" = ""
+"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 face-send-places" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 key-matching-listener" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 link-report" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 link-sets" = ""
@@ -2883,21 +2869,6 @@
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 queryable" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 std" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 threads" = ""
-"wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 window-joins" = ""
-
-# A put on a link at rest sent in one step (`rest-puts`) in the one-thread form: each face its own
-# place (`face-send-places`) with no `threads`, over links that lend their one ring record.
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8" = "wz-capi-coop|hook|tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step|"
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 -default" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 face-send-places" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 key-matching-listener" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 listen" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 push" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 query" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 queryable" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 rest-puts" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 std" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 tx-lend-only" = ""
 
 # The same in the send-lock form (zenoh-pico's three locks, the multi-threaded library's
 # default): its group legs sent after the take, each noting its group in the write's report.
@@ -3695,7 +3666,6 @@
 "wz-capi-pico:*:24b1f6a5 reassembly-router" = ""
 "wz-capi-pico:*:24b1f6a5 reconnect-pace" = ""
 "wz-capi-pico:*:24b1f6a5 redeclare" = ""
-"wz-capi-pico:*:24b1f6a5 rest-puts" = ""
 "wz-capi-pico:*:24b1f6a5 rx-key-plans" = ""
 "wz-capi-pico:*:24b1f6a5 scout-group-socket" = ""
 "wz-capi-pico:*:24b1f6a5 scout-rx-verdicts" = ""
@@ -3711,7 +3681,6 @@
 "wz-capi-pico:*:24b1f6a5 unheld-token-retraction" = ""
 "wz-capi-pico:*:24b1f6a5 unknown-retraction-count" = ""
 "wz-capi-pico:*:24b1f6a5 unstable-api" = ""
-"wz-capi-pico:*:24b1f6a5 window-joins" = ""
 
 # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
 # tests of the module and the file that drives the doors on a model clock
@@ -3885,7 +3854,6 @@
 "wz-capi-pico:--test-target=it:80ccec16 reassembly-router" = ""
 "wz-capi-pico:--test-target=it:80ccec16 reconnect-pace" = ""
 "wz-capi-pico:--test-target=it:80ccec16 redeclare" = ""
-"wz-capi-pico:--test-target=it:80ccec16 rest-puts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 rx-key-plans" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-group-socket" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
@@ -3901,7 +3869,6 @@
 "wz-capi-pico:--test-target=it:80ccec16 unheld-token-retraction" = ""
 "wz-capi-pico:--test-target=it:80ccec16 unknown-retraction-count" = ""
 "wz-capi-pico:--test-target=it:80ccec16 unstable-api" = ""
-"wz-capi-pico:--test-target=it:80ccec16 window-joins" = ""
 
 # The merged test executable `it` requires the pools' door (`object-pool`), its harness
 # reserving through it the share of the programs it runs in one process (the crate's
@@ -9024,16 +8991,14 @@
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 reply-egress-gate" = ""
 "wz-session-core:session_actions::bundle_tests::reply_egress_gate:::9d482302 session-unicast" = ""
 
-# A Put sent in one step on a conduit at rest (`rest-puts`, the cfg `wz_rest_puts`), over links that
-# each lend their one ring record: its frame is the one a push of it writes, and a refused one takes
-# no number.
+# A Put laid into the ring record its link lends (`PUSHES_AT_REST`), over links that each lend
+# their one ring record: its frame is the one a write of it makes.
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941" = "wz-session-core|hook|session_actions::bundle_tests::ring_lend::|"
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 -default" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 alloc" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-frame" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-init-body" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 codec-push" = ""
-"wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 rest-puts" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast-accept" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 session-unicast-open" = ""
