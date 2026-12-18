@@ -1508,13 +1508,6 @@ config WZ_CAP_READER_NEVER_WAITS
 	  The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them, and the links whose wait is spent are closed; the library links none of the held answers', the kept Requests' or the owed declarations' bodies.
 	  Exported by: pico.
 
-config WZ_CAP_REST_PUTS
-	bool
-	default y if !WZ_CAP_TRANSPORT_MULTILINK
-	help
-	  A publisher's plain put on a link at rest (no frame open, no batch window, nothing kept to go first, and room now) is written into the bytes the link lends and handed over in one step; what reaches the peer is the same either way (wz-own). Held wherever no link runs the multilink extension, whose links each keep their own ring.
-	  Exported by: pico.
-
 config WZ_CAP_PREPARED_GROUP_PUTS
 	bool "prepared-group-puts"
 	default n

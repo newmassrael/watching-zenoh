@@ -1113,12 +1113,6 @@
         "resource-snapshot"
       ]
     },
-    "rest-puts": {
-      "families": [
-        "put-small",
-        "publisher-put"
-      ]
-    },
     "rx-key-plans": {
       "families": [
         "subscriber-receive-declared"

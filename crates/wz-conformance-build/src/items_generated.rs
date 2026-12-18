@@ -207,7 +207,6 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("interface-list-no-heap", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
     ("reader-never-waits", &["core", "pico"]),
-    ("rest-puts", &["core", "pico"]),
     ("prepared-group-puts", &["core", "pico"]),
     ("rx-key-plans", &["core", "pico"]),
     ("push-runs", &["core", "pico"]),

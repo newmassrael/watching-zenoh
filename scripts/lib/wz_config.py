@@ -1028,142 +1028,6 @@ def provider_findings(cap: dict, caps: dict) -> list[str]:
     return out
 
 
-# A capability held where its build is (`held_when`): no switch of its own and no crate feature, its
-# Kconfig symbol a prompt-less `default y if <held_when>`, the condition in capability ids joined by
-# `!`, `&&`, `||` and parentheses, as Kconfig writes it. It names a behaviour every build has whose
-# capabilities the condition holds for, so the C library answers it from what its build is
-# (`wz-capi-pico`'s `capability.rs`) and a program reads it from the header.
-HELD_TOKEN_RE = re.compile(r"\s*(\(|\)|!|&&|\|\||[a-z][a-z0-9_-]*)")
-
-
-def held_tokens(text: str) -> list[str] | None:
-    """The tokens of a `held_when` condition, or None where some of it is no token."""
-    out: list[str] = []
-    at = 0
-    while at < len(text):
-        if text[at:].strip() == "":
-            break
-        m = HELD_TOKEN_RE.match(text, at)
-        if not m:
-            return None
-        out.append(m.group(1))
-        at = m.end()
-    return out
-
-
-def held_holds(text: str, on: set[str]) -> bool:
-    """Whether the `held_when` condition `text` holds for the capabilities `on`, read as Kconfig
-    reads it: `!` before `&&` before `||`. A ValueError where it is no such condition."""
-    tokens = held_tokens(text)
-    if not tokens:
-        raise ValueError(f"`{text}` is no condition")
-    at = 0
-
-    def peek() -> str | None:
-        return tokens[at] if at < len(tokens) else None
-
-    def take() -> str:
-        nonlocal at
-        if at >= len(tokens):
-            raise ValueError(f"`{text}` ends early")
-        at += 1
-        return tokens[at - 1]
-
-    def one() -> bool:
-        word = take()
-        if word == "!":
-            return not one()
-        if word == "(":
-            value = either()
-            if take() != ")":
-                raise ValueError(f"`{text}` leaves a parenthesis open")
-            return value
-        if word in (")", "&&", "||"):
-            raise ValueError(f"`{text}` has `{word}` where a capability goes")
-        return word in on
-
-    def both() -> bool:
-        value = one()
-        while peek() == "&&":
-            take()
-            value = one() and value
-        return value
-
-    def either() -> bool:
-        value = both()
-        while peek() == "||":
-            take()
-            value = both() or value
-        return value
-
-    value = either()
-    if at != len(tokens):
-        raise ValueError(f"`{text}` goes on past its condition")
-    return value
-
-
-def held_kconfig(text: str, caps: dict) -> str:
-    """The `held_when` condition `text` in Kconfig's words: each capability id its symbol."""
-    text = " ".join(caps[t]["kconfig"] if t in caps else t for t in held_tokens(text) or [])
-    return text.replace("! ", "!").replace("( ", "(").replace(" )", ")")
-
-
-def held_findings(cap: dict, caps: dict) -> list[str]:
-    """What is wrong with a capability's `held_when`: a condition of declared capabilities other
-    than itself, well formed, on a capability with no switch's default, no provider and no host,
-    which the pico ABI exports."""
-    cid, text = cap["id"], cap["held_when"]
-    tokens = held_tokens(text) if isinstance(text, str) else None
-    if not tokens:
-        return [f"{cid}: held_when is not a condition of capability ids"]
-    out: list[str] = []
-    names = [t for t in tokens if t not in ("(", ")", "!", "&&", "||")]
-    for name in names:
-        if name not in caps:
-            out.append(f"{cid} is held when `{name}` is, which is not declared")
-        elif name == cid:
-            out.append(f"{cid} is held when it is itself")
-    try:
-        held_holds(text, set())
-    except ValueError as refused:
-        out.append(f"{cid}: held_when is not a condition Kconfig can read: {refused}")
-    for key in ("default", "default_off_abis", "provided_by", "rides_on_any", "upstream_on",
-                "upstream_off"):
-        if key in cap:
-            out.append(f"{cid} is held where its build is, so it states no `{key}`")
-    if cap.get("implies"):
-        out.append(f"{cid} is held where its build is, so it turns nothing on")
-    if KCONFIG_ABI not in cap["abis"]:
-        out.append(f"{cid} is held where its build is, and the {KCONFIG_ABI} ABI does not export it")
-    return out
-
-
-def held(cap: dict) -> bool:
-    """Whether `cap` is held where its build is (`held_when`): no switch, no crate feature."""
-    return "held_when" in cap
-
-
-#: Where the pico ABI answers a capability held where its build is: an arm of its `built!` macro,
-#: which names the engine's answer in place of a feature the crate has not.
-HELD_ANSWERS = ROOT / "crates" / "wz-capi-pico" / "src" / "capability.rs"
-HELD_ARM_RE = re.compile(r'^\s*\("([a-z0-9-]+)"\)\s*=>', re.M)
-
-
-def held_answer_findings(caps: dict, source: str) -> list[str]:
-    """What keeps the arms of `built!` in the pico ABI's capability table (`source`) from being the
-    capabilities held where their build is, one arm each: a held one with no arm would be answered
-    by a feature it has not, false in every build, and an arm of any other would hide its feature."""
-    arms = HELD_ARM_RE.findall(source)
-    want = {cid for cid, cap in caps.items() if held(cap) and KCONFIG_ABI in cap.get("abis", [])}
-    out = [f"{cid} is held where its build is, and {HELD_ANSWERS.name} has no arm of `built!` for it"
-           for cid in sorted(want - set(arms))]
-    out += [f"{HELD_ANSWERS.name} answers `{arm}` by an arm of `built!`, and the catalog holds no "
-            f"such capability where its build is" for arm in sorted(set(arms) - want)]
-    out += [f"{HELD_ANSWERS.name} has two arms of `built!` for `{arm}`"
-            for arm in sorted({a for a in arms if arms.count(a) > 1})]
-    return out
-
-
 # The cfg a capability that rides on others (`rides_on_any`) gates its code under in an ABI crate's
 # lib.rs: all(feature = "<it>", any(feature = "<host>", ...)), the hosts the declaration states.
 RIDER_CFG_RE = re.compile(r'#\[cfg\(all\(\s*feature\s*=\s*"([a-z0-9-]+)"\s*,\s*any\(([^()]*)\)\s*,?\s*\)\)\]')
@@ -1249,8 +1113,6 @@ def validate_caps(data: dict, sources: dict[str, str] | None = None) -> list[str
             out += provider_findings(c, caps)
         if "rides_on_any" in c:
             out += rider_findings(c, caps, abi_lib_sources(c["abis"]) if sources is None else sources)
-        if "held_when" in c:
-            out += held_findings(c, caps)
         if c.get("default_off_abis") and c.get("default", "on") == "off":
             out.append(f"{c['id']}: default_off_abis is stated for a capability that is off by "
                        "default everywhere")
@@ -1867,11 +1729,8 @@ def rustc_cfg(triple: str) -> dict[str, str]:
 def upstream_families(cap: dict) -> set[str]:
     """The originals a capability is judged against: zenoh-pico where the pico ABI exports it,
     zenoh-c and zenoh where the zenoh-c ABI does. A capability of the pico ABI alone (pico's
-    header arms, its admin space) has no counterpart switch in the other two. One held where its
-    build is (`held_when`) is no switch, so no original's choice of one."""
+    header arms, its admin space) has no counterpart switch in the other two."""
     out: set[str] = set()
-    if held(cap):
-        return out
     if "pico" in cap.get("abis", []):
         out.add("zenoh-pico")
     if "c" in cap.get("abis", []):
@@ -4022,7 +3881,7 @@ def validate_profiles(profiles: list[dict], policies: list[dict]) -> list[str]:
 def default_on(cap: dict, abi: str) -> bool:
     """Whether a build of `abi` that names nothing has the capability: on unless declared `off`,
     or unless `default_off_abis` names that ABI."""
-    if abi in cap.get("default_off_abis", []) or held(cap):
+    if abi in cap.get("default_off_abis", []):
         return False
     return cap.get("default", "on") == "on"
 
@@ -4390,8 +4249,7 @@ def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
             raise PresetError(f"`{cid}` is asked for ({asked}) with none of the capabilities it rides "
                               f"on: its code is built only beside one of them, so alone it builds "
                               f"nothing; turn one on with it ({ways})")
-    mine = [cid for cid in decl["order"]
-            if abi in decl["caps"][cid]["abis"] and cid in have and not held(decl["caps"][cid])]
+    mine = [cid for cid in decl["order"] if abi in decl["caps"][cid]["abis"] and cid in have]
     return list(decl["base"][abi]) + mine
 
 
@@ -5641,13 +5499,6 @@ def wz_own_header_features(decl: dict, platform: str | None = None) -> list[str]
     return [cid for cid in decl["order"] if "pico" in decl["caps"][cid]["abis"] and not by_switches(cid)]
 
 
-def built_has(decl: dict, cid: str, enabled: set[str]) -> bool:
-    """Whether a wz-capi-pico build of the features `enabled` has capability `cid`: its feature, or
-    for one held where its build is (`held_when`), its condition over those features."""
-    cap = decl["caps"][cid]
-    return held_holds(cap["held_when"], enabled) if held(cap) else cid in enabled
-
-
 def wz_feature_states(text: str) -> dict[str, int]:
     """Each `ZEXT_FEATURE_*` macro a header defines to 0 or 1, and that value."""
     return {m.group(1): int(m.group(2)) for line in text.splitlines() if (m := ZEXT_DEFINE_RE.match(line))}
@@ -5680,7 +5531,7 @@ def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str
         block += [f"/* {', '.join(unstated)} declare zenoh-pico's own implementation of a plane this\n",
                   " * library carries as its own: each is 0 above, and the capability it names is\n",
                   " * stated here. */\n"]
-    block += [f"#define {wz_feature_macro(cid)} {int(built_has(decl, cid, enabled))}\n"
+    block += [f"#define {wz_feature_macro(cid)} {int(cid in enabled)}\n"
               for cid in wz_own_header_features(decl, platform)]
     return inside_guard(rendered, block)
 
@@ -5821,12 +5672,8 @@ def emit_kconfig_capabilities(decl: dict) -> str:
     for cid in decl["order"]:
         cap = caps[cid]
         lines.append(f"config {cap['kconfig']}")
-        if held(cap):
-            lines.append("\tbool")
-            lines.append(f"\tdefault y if {held_kconfig(cap['held_when'], caps)}")
-        else:
-            lines.append(f'\tbool "{cid}"')
-            lines.append("\tdefault y" if kconfig_default_on(cap) else "\tdefault n")
+        lines.append(f'\tbool "{cid}"')
+        lines.append("\tdefault y" if kconfig_default_on(cap) else "\tdefault n")
         if cap.get("provided_by"):
             lines.append("\tdepends on " + " || ".join(caps[p]["kconfig"] for p in cap["provided_by"]))
         if cap.get("rides_on_any"):
@@ -9375,8 +9222,7 @@ def check_manifest(decl: dict, abi: str, feats: dict) -> list[str]:
     """The capability features of `abi`'s manifest (`feats`) against the declaration, rules 2 to 5."""
     out: list[str] = []
     caps = decl["caps"]
-    # One held where its build is has no feature: a feature of its name is the stray one below.
-    mine = {cid for cid, c in caps.items() if abi in c["abis"] and not held(c)}
+    mine = {cid for cid, c in caps.items() if abi in c["abis"]}
     for cid in sorted(mine):
         if cid not in feats:
             out.append(f"{abi}: capability `{cid}` is declared but is no feature")
@@ -10807,7 +10653,6 @@ def cmd_check() -> int:
             findings.append(f"{own_policies.relative_to(ROOT)} exists, but the declaration names no "
                             f"policy for image {image}: remove it")
     findings += check_caps_rs(decl, CAPS_RS.read_text(encoding="utf-8"))
-    findings += held_answer_findings(decl["caps"], HELD_ANSWERS.read_text(encoding="utf-8"))
     findings += check_policy_binding_rs(POLICY_BINDING_RS.read_text(encoding="utf-8"))
     findings += check_open_facilities_rs(decl, OPEN_FACILITIES_RS.read_text(encoding="utf-8"))
     c_headers = {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8")
@@ -11695,8 +11540,7 @@ def cmd_selftest() -> int:
         expect(f"the header of the {label} build reads back as that build",
                enabled_features(pico_table, back) & header_caps == enabled & header_caps)
         expect(f"the header of the {label} build states each capability of wz's own as it has it",
-               wz_feature_states(rendered)
-               == {wz_feature_macro(cid): int(built_has(decl, cid, enabled)) for cid in own})
+               wz_feature_states(rendered) == {wz_feature_macro(cid): int(cid in enabled) for cid in own})
         flags_on, flags_off = pico_flag_states(rendered)
         expect(f"the header of the {label} build states its threading arm and the unstable API",
                ("Z_FEATURE_MULTI_THREAD" in flags_on) == ("multi-thread" in enabled)
@@ -15257,62 +15101,6 @@ Close early.
            "rides on" in rider_refusal({"b"}) and "ZEXT_FEATURE_A 1" in rider_refusal({"b"})
            and rider_refusal({"a", "b"}) == ""
            and {"a", "b"} <= set(features_for(riding_decl, "pico", {"a", "b"})))
-    # A capability held where its build is: a condition of capability ids, read as Kconfig reads it.
-    expect("a held condition is read with ! before && before ||, and over the capabilities on",
-           held_holds("!m", set()) and not held_holds("!m", {"m"})
-           and held_holds("f || t && x", {"f"}) and not held_holds("(f || t) && x", {"f"})
-           and held_holds("(f || t) && x", {"t", "x"}) and held_holds("!(f && t)", {"f"}))
-    malformed = []
-    for text in ("", "f &&", "(f", "f)", "&& f", "f g", "F"):
-        try:
-            held_holds(text, set())
-        except ValueError:
-            malformed.append(text)
-    expect("a held condition that is no condition is refused, each malformed one by itself",
-           malformed == ["", "f &&", "(f", "f)", "&& f", "f g", "F"])
-    held_caps = {"f": {"id": "f", "kconfig": "WZ_CAP_F", "abis": ["core", "pico"], "implies": []},
-                 "m": {"id": "m", "kconfig": "WZ_CAP_M", "abis": ["core", "c"], "implies": []},
-                 "h": {"id": "h", "kconfig": "WZ_CAP_H", "abis": ["core", "pico"], "implies": [],
-                       "held_when": "f && !m"}}
-    expect("a held condition is written in Kconfig's words, each id its symbol",
-           held_kconfig("f && !m", held_caps) == "WZ_CAP_F && !WZ_CAP_M"
-           and held_kconfig("!(f || m)", held_caps) == "!(WZ_CAP_F || WZ_CAP_M)")
-    expect("a held capability of declared others, exported by the pico ABI, is accepted",
-           held_findings(held_caps["h"], held_caps) == [])
-    expect("a held capability that names an undeclared one or itself, states a switch's default, "
-           "turns something on, or is not the pico ABI's is refused, each by name",
-           any("not declared" in f for f in held_findings({**held_caps["h"], "held_when": "z"}, held_caps))
-           and any("itself" in f for f in held_findings({**held_caps["h"], "held_when": "h"}, held_caps))
-           and any("no `default`" in f for f in held_findings({**held_caps["h"], "default": "off"},
-                                                              held_caps))
-           and any("no `upstream_off`" in f for f in held_findings(
-               {**held_caps["h"], "upstream_off": ["zenoh-pico"]}, held_caps))
-           and any("turns nothing on" in f for f in held_findings({**held_caps["h"], "implies": ["f"]},
-                                                                held_caps))
-           and any("does not export" in f for f in held_findings({**held_caps["h"], "abis": ["core"]},
-                                                               held_caps))
-           and any("not a condition" in f for f in held_findings({**held_caps["h"], "held_when": "f &&"},
-                                                               held_caps)))
-    held_decl = {"caps": held_caps}
-    expect("a build has a held capability where its condition holds over its features, and any other "
-           "where it has its feature",
-           built_has(held_decl, "h", {"f"}) and not built_has(held_decl, "h", {"f", "m"})
-           and not built_has(held_decl, "h", {"h"}) and built_has(held_decl, "f", {"f"}))
-    expect("a held capability is no switch: off in a build that names nothing, judged against no "
-           "original, and no feature of its ABIs' manifests",
-           not default_on(held_caps["h"], "pico") and upstream_families(held_caps["h"]) == set()
-           and check_manifest({"caps": held_caps, "base": {"pico": []}, "axes": [], "options": []},
-                              "pico", {"f": [], "default": ["f"]}) == []
-           and any("does not give this ABI" in f for f in check_manifest(
-               {"caps": held_caps, "base": {"pico": []}, "axes": [], "options": []}, "pico",
-               {"f": [], "h": [], "default": ["f"]})))
-    arms = '    ("h") => {\n        x\n    };\n    ($name:tt) => {\n        y\n    };\n'
-    expect("each held capability has one arm of the table's built!, and no other capability has one",
-           held_answer_findings(held_caps, arms) == []
-           and any("no arm" in f for f in held_answer_findings(held_caps, ""))
-           and any("holds no such" in f for f in held_answer_findings(
-               held_caps, arms + '    ("f") => {\n        z\n    };\n'))
-           and any("two arms" in f for f in held_answer_findings(held_caps, arms + arms)))
     expect("a macro on a zenoh-pico row, or a sense with no macro, is refused",
            row_refused(with_row.replace('note = "a"', 'note = "a"\nmacro = "Z_FEATURE_A"'), "names a macro")
            and row_refused(with_row.replace('note = "a"', 'note = "a"\nsense = "inverse"'), "sense"))

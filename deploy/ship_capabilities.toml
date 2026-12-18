@@ -12,4 +12,3 @@
 "prepared-group-puts" = "flash 1300, ram 0: a put of 8 B to one group takes 2,946 instructions where it took 3,585 (18% fewer, callgrind, this profile on Linux); it is still 1.15 times zenoh-pico's 2,563, where it was 1.40"
 "publication-reached-targets" = "flash 2236, ram 0: a put goes to those of a list of nodes that are reached and tells what each link made of it, where publication-targets sends to every node of a set or to none"
 "reader-never-waits" = "flash 0, ram 0: the read never waits for a link's room, so two sessions that fill each other's streams both go on; the release did this before the capability had a name"
-"rest-puts" = "flash 2028, ram 0: a plain put of 8 B to one face takes 1,987 instructions where zenoh-pico takes 2,227, and one of a batch window of 16 takes 1,655 where zenoh-pico takes 1,640 (callgrind, this profile on Linux, both built by the pinned compiler)"

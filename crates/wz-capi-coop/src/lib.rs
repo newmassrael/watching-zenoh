@@ -468,15 +468,6 @@ pub const CARRIES_ADMISSION_RETRY: bool =
 /// name, whatever the session's policy.
 pub const CARRIES_ATOMIC_TX: bool = cfg!(wz_atomic_tx);
 
-/// Whether a plain put to a link at rest is written into the bytes the link lends and handed over
-/// in one step (capability `rest-puts`): wherever the session core's links each lend their one
-/// ring record, in every form of the faces' places.
-#[cfg(feature = "push")]
-pub const CARRIES_REST_PUTS: bool = wz_session_core::session_actions::PUSHES_AT_REST;
-/// A build that writes no Push sends no put.
-#[cfg(not(feature = "push"))]
-pub const CARRIES_REST_PUTS: bool = false;
-
 /// The word of the calling thread, as the engine names its threads: the reader a C ABI whose
 /// sessions the application may drive makes its transports with (`program_port::transport`),
 /// and names a session's drive thread by.

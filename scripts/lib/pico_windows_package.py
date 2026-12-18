@@ -751,9 +751,8 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # the same groups as a take sends them.
 # `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
 # from and none of its entries, and a Windows library reads the system's adapter table either way,
-# so its rows read what the twin's do. `rest-puts` is no feature: it is held where its build
-# is (`held_when`), so no row holds it apart over the twin. Section 9.1 names
-# each behaviour the release leaves out, and why.
+# so its rows read what the twin's do. Section 9.1 names each behaviour the release leaves out, and
+# why.
 RELEASE_DOORS = (
     "advanced-lent-storage", "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
     "config-drive", "config-e2e", "config-limits", "config-policy", "conformance-digest",
