@@ -968,9 +968,9 @@ mod how {
 /// canonizing store ([`key_make`]), where each door carried the copy it reached inlined.
 ///
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
-/// key cannot read; `Z_EINVAL` for a text that is not UTF-8, and for a text not in canon
-/// form where no object is made (`z_keyexpr_is_canon`); `Z_EINVAL` for an object of a text not in
-/// canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound ([`fits`]); the
+/// key cannot read; `Z_EINVAL` for a text that is not UTF-8; [`not_canon_status`] for a text not
+/// in canon form where no object is made (`z_keyexpr_is_canon`); `Z_EINVAL` for an object of a
+/// text not in canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound ([`fits`]); the
 /// canonizer's status for a text no canonizing makes a key of. A key made checked or canonized
 /// carries in slot 2 of its loan what was proved of its text ([`proof_of_canon`]), one made
 /// unchecked nothing.
@@ -1071,7 +1071,7 @@ unsafe fn key_from(
             Ok(judged) if has(how::VIEW) => proof_of_canon(judged.as_str()),
             Ok(_) => 0,
             Err(code) if has(how::VIEW) => return code,
-            Err(_) => return Z_EINVAL,
+            Err(_) => return not_canon_status(form),
         }
     };
     if has(how::VIEW) {
@@ -1904,8 +1904,9 @@ pub unsafe extern "C" fn z_keyexpr_relation_to(
 
 /// Whether `start[..len]` is already canonical (pico `z_keyexpr_is_canon`).
 ///
-/// `Z_OK` for canon, an error otherwise — pico returns a `z_result_t` rather
-/// than a bool here, and a caller writes `if (z_keyexpr_is_canon(s, n) == 0)`.
+/// `Z_OK` for canon, zenoh-pico's canon status for a text the grammar refuses, `Z_EINVAL` for
+/// any other text not in canon form — pico returns a `z_result_t`
+/// rather than a bool here, and a caller writes `if (z_keyexpr_is_canon(s, n) == 0)`.
 ///
 /// # Safety
 /// `start` must be null or point at `len` readable bytes.
@@ -1918,6 +1919,22 @@ pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) ->
         core::ptr::null_mut(),
         how::CHECK,
     )
+}
+
+/// What `z_keyexpr_is_canon` answers for a text not in canon form: zenoh-pico's canon status for
+/// a text the grammar refuses, which its door returns as its walk gives it
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `zp_keyexpr_canon_status_t _z_keyexpr_is_canon(const char *start, size_t len) {`), and
+/// `Z_EINVAL` for a text the grammar admits whose form differs, or one past the bound. For the
+/// former zenoh-pico answers the rewrite its walk stops at, which this walk does not report.
+#[inline(never)]
+fn not_canon_status(text: &str) -> ZResult {
+    match wz_session_core::keyexpr_canon::canon_verdict(text, KeyexprDialect::Pico) {
+        Err(wz_session_core::keyexpr_canon::KeyexprCanonError::ExceedsCapacity) | Ok(()) => {
+            Z_EINVAL
+        }
+        Err(err) => pico_canon_status(&err),
+    }
 }
 
 /// wz's typed canon error as pico's `zp_keyexpr_canon_status_t`
@@ -2635,7 +2652,7 @@ mod key_from_tests {
                 [
                     (OK, None, 3, 0),
                     (EINVAL, None, 9, 0),
-                    (EINVAL, None, 10, 0),
+                    (EMPTY_CHUNK, None, 10, 0),
                     (EINVAL, None, 3, 0),
                     (NULL, None, 0, 0),
                 ],
@@ -2705,6 +2722,34 @@ mod key_from_tests {
             assert_eq!(z_keyexpr_canonize(at, core::ptr::null_mut()), Z_ERR_NULL);
         }
         assert_eq!(&text, b"demo/$*/x\0", "the text as it was");
+    }
+
+    /// A text the grammar refuses is answered by `z_keyexpr_is_canon` with zenoh-pico's canon
+    /// status for it, as zenoh-pico's door returns its canon walk's status
+    /// (`vendor/zenoh-pico/src/api/api.c` @
+    /// `z_result_t z_keyexpr_is_canon(const char *start, size_t len) { return _z_keyexpr_is_canon(start, len); }`).
+    /// Turned red by the door answering one code for every refusal.
+    #[test]
+    fn is_canon_answers_picos_status_for_a_text_the_grammar_refuses() {
+        use crate::result::{
+            Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK, Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR,
+            Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR, Z_KEYEXPR_CANON_EMPTY_CHUNK,
+            Z_KEYEXPR_CANON_STARS_IN_CHUNK,
+        };
+        for (text, code) in [
+            ("a/b", Z_OK),
+            ("a//b", Z_KEYEXPR_CANON_EMPTY_CHUNK),
+            ("/a", Z_KEYEXPR_CANON_EMPTY_CHUNK),
+            ("a/b/", Z_KEYEXPR_CANON_EMPTY_CHUNK),
+            ("a*b", Z_KEYEXPR_CANON_STARS_IN_CHUNK),
+            ("a$$*", Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR),
+            ("a#b", Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK),
+            ("a$b", Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR),
+        ] {
+            // SAFETY: the bytes of a literal, read where they lie.
+            let got = unsafe { z_keyexpr_is_canon(text.as_ptr().cast(), text.len()) };
+            assert_eq!(got, code, "{text}");
+        }
     }
 
     /// A text canonized is in canon form, and canonized again it is unchanged, by the in-place
