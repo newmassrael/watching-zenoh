@@ -301,7 +301,7 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
 /// is off and on one whose policy admits the set with its subscriber table full, and on a session
 /// that closed. The CONTROL is a key within the bound, refused by the set, the table and the close.
 /// Turned red by a key measured after the set's, the table's or the close's refusal
-/// (`DeclareOrder::refused`, `SessionTables::name_key`).
+/// (`DeclareOrder::refused`, `SessionTables::judge_key`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_key_past_the_bound_is_refused_at_the_key_before_a_set_a_table_or_a_close() {
