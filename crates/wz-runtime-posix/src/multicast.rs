@@ -3023,12 +3023,12 @@ mod tests {
             assert_eq!(plan, wildcard);
             assert_eq!(plan.require_chosen_interface(&system), Ok(()));
             assert_eq!(
-                LinkPlan::laid(plan, None, None, unasked, no_holders),
-                Ok(LinkPlan {
-                    plan: wildcard,
+                plan.laid(None, None, unasked, no_holders),
+                Ok(Plan {
                     hops: None,
                     local: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
                     egress: None,
+                    ..wildcard
                 })
             );
             assert_eq!(
