@@ -218,6 +218,24 @@ pub enum GetOf<'a> {
     },
 }
 
+/// One get of a query as the door the program called writes it, on its own frame, from what the
+/// program handed: the key as the program lent it, the form the door read it must be asked in, how
+/// the wire names it, and the query. The engine's one issue of a get reads it where it lies
+/// (the cooperative engine's `Session::issue_get`): the door adds no record of its own, and the
+/// engine none before the get's row.
+pub struct GetOrder<'a> {
+    /// The key as the program lent it.
+    pub keyexpr: &'a str,
+    /// The dialect whose canon form of [`Self::keyexpr`] the get is asked under, which the issue
+    /// writes on its own frame and names whole on the wire; `None` for a key the door read in
+    /// canon form, asked as it is. The door measured the form within the build's bound.
+    pub canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
+    /// How the wire names [`Self::keyexpr`]; a key asked in its canon form is named whole.
+    pub wire: WireKey,
+    /// What the get asks of the peers and of the session's own queryables.
+    pub query: QueryAsk<'a>,
+}
+
 /// The operations of one session that every ABI calls in the session core's terms, whatever engine
 /// runs it: the one engine trait the doors call (`docs/design/d3-one-call-path.md` 11.11), beside
 /// the two narrow seams the port's handles bind, [`KeyHolds`] (a key's hold gives itself back

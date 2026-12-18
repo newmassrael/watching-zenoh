@@ -461,6 +461,50 @@ fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
     });
 }
 
+/// A get whose door read its key out of canon form is asked under the key's canon form, named
+/// whole; one the door read in canon form is asked as the door wrote it. The CONTROL is the second.
+/// Turned red by `Session::issue_get` asking an order's key as given where the order states a form
+/// (`issue_canonized` passed over), or by a rewritten key named by the order's wire.
+#[test]
+fn an_order_is_asked_in_the_form_its_door_read() {
+    use wz_session_core::keyexpr_canon::KeyexprDialect;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let opts = remote_get();
+        for (keyexpr, canon) in [
+            ("demo/g/a", None),
+            ("demo/g/**/*", Some(KeyexprDialect::Pico)),
+        ] {
+            let leg = Arc::new(Mutex::new(Leg::default()));
+            let ends = Ends::mint(&leg);
+            let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+                ends.0.lock().unwrap().replies.push((
+                    view.kind,
+                    view.keyexpr.to_owned(),
+                    view.payload.to_vec(),
+                ));
+            });
+            let order = wz_capi_port::GetOrder {
+                keyexpr,
+                canon,
+                wire: WireKey::literal(),
+                query: opts.ask(),
+            };
+            assert_eq!(engine.issue_get(&order, None, callback), Ok(1), "{keyexpr}");
+            sim.reads_until(&engine, "the get to end", || ended(&leg));
+        }
+        assert_eq!(
+            router.seen(|s| s.request_wire.clone()),
+            vec![
+                (0, Some("demo/g/a".to_owned())),
+                (0, Some("demo/g/*/**".to_owned()))
+            ],
+            "the CONTROL as the door wrote it, the other under its canon form"
+        );
+    });
+}
+
 /// A get's leg carries the request id of the get's row in the session's tables, and a get asked
 /// in the row the first gave back carries the row's next generation. The CONTROL is the first get's
 /// end. Turned red by a leg asked under an id its face counts itself, which numbers the two gets

@@ -1861,6 +1861,152 @@ pub(crate) fn fan_get_told(
     }
 }
 
+/// The body of `z_get`: the get written once, on this frame, as its engine reads it
+/// (`wz_capi_port::GetOrder`), from the options as zenoh-pico's door reads them
+/// (`vendor/zenoh-pico/src/api/api.c` @ `z_get_options_default(&opt);`), and handed to the
+/// engine's one issue of a get (`wz_capi_coop::Session::issue_get`), which asks the key in the
+/// form read here.
+///
+/// What the options move in is taken first, before any refusal, and let go of on every path with
+/// this frame, as zenoh-pico drops the moved bytes, the encoding and the token at every exit; the
+/// closure is adopted next, so every refusal after it reports the get over by its drop. The
+/// session is read open, the request's congestion admitted, the key judged by the session's gate
+/// and its form read (`crate::keyexpr::declared_form`) before the session's life is: a key with no
+/// form is refused whatever the session is. A session driven by the program with no link up asks
+/// nobody, and the get ends at once as zenoh-pico's with no peer does.
+///
+/// # Safety
+/// `zs` and `keyexpr` are null or live loans; `parameters` is the caller's; `callback` is null
+/// or a valid moved reply closure; `options` is null or a live `z_get_options_t` whose moved
+/// fields are null or moved values this crate produced.
+#[inline(never)]
+unsafe fn order_get(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    parameters: &[u8],
+    callback: *mut z_moved_closure_reply_t,
+    options: *mut z_get_options_t,
+) -> Result<ZResult, ZResult> {
+    let mut defaults = core::mem::MaybeUninit::<z_get_options_t>::uninit();
+    // SAFETY: the caller's; the defaults are written whole before they are read.
+    let opt: &z_get_options_t = unsafe {
+        if options.is_null() {
+            z_get_options_default(defaults.as_mut_ptr());
+            defaults.assume_init_ref()
+        } else {
+            &*options
+        }
+    };
+    // SAFETY: each moved field is null or a moved value of its kind, as the caller says.
+    let (payload, attachment, encoding) = unsafe {
+        (
+            crate::pubsub::take_moved_bytes(opt.payload),
+            crate::pubsub::take_moved_bytes(opt.attachment),
+            crate::encoding::take_moved_encoding(opt.encoding.cast()),
+        )
+    };
+    // SAFETY: as above.
+    #[cfg(feature = "unstable-api")]
+    let (source_info, token) = unsafe {
+        (
+            crate::pubsub::source_info_hint_of(opt.source_info.cast_const()),
+            crate::cancellation::take_moved_cancellation_token(opt.cancellation_token),
+        )
+    };
+    #[cfg(not(feature = "unstable-api"))]
+    let (source_info, token) = (
+        None::<wz_session_core::sample::SourceInfo>,
+        None::<Strong<CancellationToken>>,
+    );
+    if callback.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    // SAFETY: the caller's: a valid moved reply closure.
+    let closure = unsafe { adopt_reply_closure(callback) };
+    // A payload or an attachment the program moved out of a callback's sample had no room to be
+    // copied: the get is refused with its code, once its closure is adopted.
+    fn lent(
+        slot: &Result<Option<crate::bytes::Flat>, crate::bytes::NoRoom>,
+    ) -> Result<&[u8], ZResult> {
+        match slot {
+            Ok(Some(bytes)) => Ok(bytes),
+            Ok(None) => Ok(&[]),
+            Err(no_room) => Err(no_room.code()),
+        }
+    }
+    let (payload, attachment) = (lent(&payload)?, lent(&attachment)?);
+    // SAFETY: the caller's: a live loan or null.
+    let handle = unsafe { crate::session::open_session_handle(zs) }?;
+    #[cfg(feature = "congestion-control-check")]
+    crate::qos::congestion_admitted(Some(opt.congestion_control), &handle.ext.policy)?;
+    // SAFETY: the caller's: a live loan or null, whose text the gate reads first.
+    let key = unsafe { crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate()) }?;
+    // SAFETY: as above; `key` is its text.
+    let canon = unsafe { crate::keyexpr::declared_form(keyexpr, key) }?;
+    let engine = crate::session::engine_held(handle);
+    // A get on a prepared session has no one to ask, and one on a closed session, or one whose
+    // close has begun, is refused as every call on it is.
+    let refused = crate::pubsub::life_refusal(engine);
+    if refused != Z_OK {
+        return Err(refused);
+    }
+    if engine.write_unlinked() {
+        return Ok(Z_OK);
+    }
+    // Held last, once nothing is left to refuse the get but its engine, which lets it go with the
+    // callback.
+    // SAFETY: `zs` was read open above, and its handle is not let go of within this call.
+    let then = unsafe { crate::session::session_let_go(zs) };
+    let callback = reply_callback(closure, Some(then));
+    let mut parts = QueryParts::PLAIN;
+    parts.parameters = parameters;
+    parts.anyke = appends_anyke(parameters_has_anyke(parameters), opt.accept_replies);
+    parts.consolidation = Some(consolidation_from_pico(opt.consolidation.mode, parameters));
+    parts.target = match opt.target {
+        Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
+        Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),
+        _ => None,
+    };
+    parts.timeout_ms = get_timeout_ms(opt.timeout_ms);
+    parts.qos = QosLevel::from_parts(
+        crate::qos::priority_from_pico(opt.priority),
+        crate::qos::congestion_from_pico(opt.congestion_control),
+        opt.is_express,
+    );
+    let encoding = match encoding.as_ref() {
+        Some(encoding) => encoding.view(),
+        None => EncodingRef {
+            packed_id: 0,
+            schema: None,
+        },
+    };
+    parts.value = Some((encoding, payload));
+    parts.source_info = source_info.as_ref();
+    parts.attachment = attachment;
+    let order = wz_capi_port::GetOrder {
+        keyexpr: key,
+        canon,
+        wire: match canon {
+            // SAFETY: the caller's: a live loan.
+            None => unsafe { wire_key_of(keyexpr, EngineHold::as_ref(engine)) },
+            Some(_) => WireKey::literal(),
+        },
+        query: QueryAsk {
+            parts: parts.composed(),
+            #[cfg(feature = "locality-options-query")]
+            allowed_destination: crate::locality::locality_from_pico(opt.allowed_destination),
+            #[cfg(not(feature = "locality-options-query"))]
+            allowed_destination: crate::locality::default_locality!("local-queryable"),
+            deadline_told: wz_session_core::reply_sink::DeadlineTold::Silent,
+            ..QueryAsk::PLAIN
+        },
+    };
+    match engine.issue_get(&order, token.map(TokenRef::shared), callback) {
+        Ok(_) => Ok(Z_OK),
+        Err(refused) => Err(refusal_code(refused, Door::Get)),
+    }
+}
+
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the
 /// moved `options->payload` / `options->attachment`.
 ///
@@ -1894,16 +2040,15 @@ pub unsafe extern "C" fn z_get(
 ) -> ZResult {
     guarded(|| {
         let len = crate::abi::c_str_len(parameters);
-        get_family(
-            GetFrom::Session {
-                on: OnSession::of(zs, keyexpr),
-                options,
-            },
-            parameters,
-            len,
+        match order_get(
+            zs,
+            keyexpr,
+            parameters_in(parameters, len),
             callback,
-            crate::get_end::GetExt::NONE,
-        )
+            options,
+        ) {
+            Ok(code) | Err(code) => code,
+        }
     })
 }
 

@@ -20461,6 +20461,77 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// The core's issue of the get `order` names, read where its door wrote it, under `token`
+    /// when it has one, its replies handed to `callback`: as [`Self::get`] asks, of every link it
+    /// may use, the key in the form the door read it must be asked in. A key asked in its canon form
+    /// is written on a cold frame of its own (`Self::issue_canonized`), so the frame of a get of a
+    /// key in canon form, the common one, holds no room for it.
+    #[cfg(feature = "query")]
+    #[inline(never)]
+    pub fn issue_get(
+        &self,
+        order: &wz_capi_port::GetOrder<'_>,
+        token: Option<TokenRef>,
+        callback: Abi::Reply,
+    ) -> Result<usize, Declined> {
+        match order.canon {
+            None => self.issue_query(order.keyexpr, &order.wire, &order.query, token, callback),
+            Some(dialect) => {
+                self.issue_canonized(order.keyexpr, dialect, &order.query, token, callback)
+            }
+        }
+    }
+
+    /// [`Self::issue_get`] of a key not in canon form: its canon form in `dialect`, in a room of
+    /// the build's bound on this frame alone, asked whole, as it names no declaration (the one the
+    /// key begins with covers the text as given). The door measured the form within the bound, so
+    /// none past it reaches here; one that did would be refused as a key no row holds.
+    #[cfg(feature = "query")]
+    #[cold]
+    #[inline(never)]
+    fn issue_canonized(
+        &self,
+        keyexpr: &str,
+        dialect: KeyexprDialect,
+        query: &QueryAsk<'_>,
+        token: Option<TokenRef>,
+        callback: Abi::Reply,
+    ) -> Result<usize, Declined> {
+        let mut room = [core::mem::MaybeUninit::<u8>::uninit(); caps::MAX_KEYEXPR_BYTES];
+        match wz_session_core::keyexpr_canon::canonize_parts_as(
+            &[keyexpr.as_bytes()],
+            &mut room,
+            dialect,
+            wz_session_core::keyexpr_canon::PartsForm::Canonized,
+        ) {
+            Ok(form) => self.issue_query(form, &WireKey::literal(), query, token, callback),
+            Err(_) => Err(Declined::KeyTooLong),
+        }
+    }
+
+    /// The query `query` asked on `keyexpr`, named on the wire as `wire` says, of every link
+    /// it may use ([`Self::get_on`]).
+    #[cfg(feature = "query")]
+    fn issue_query(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        query: &QueryAsk<'_>,
+        token: Option<TokenRef>,
+        callback: Abi::Reply,
+    ) -> Result<usize, Declined> {
+        let of = wz_capi_port::GetOf::Query(query);
+        self.get_on(
+            wz_capi_port::GetAsk { keyexpr, wire, of },
+            wz_session_core::link_restriction::RowLinks::ANY,
+            None,
+            #[cfg(feature = "transport-shm")]
+            None,
+            token,
+            callback,
+        )
+    }
+
     /// [`Self::get`] of a liveliness snapshot asked on the links of `snapshot_links` alone; a
     /// query is asked on the links it states, whatever this says, and, for a querier
     /// whose write filter counts `filtered` (`write-filter-scope = link`), of the faces and
