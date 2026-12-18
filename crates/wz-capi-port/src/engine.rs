@@ -218,11 +218,11 @@ pub enum GetOf<'a> {
     },
 }
 
-/// One get of a query as the door the program called writes it, on its own frame, from what the
-/// program handed: the key as the program lent it, the form the door read it must be asked in, how
-/// the wire names it, and the query. The engine's one issue of a get reads it where it lies
-/// (the cooperative engine's `Session::issue_get`): the door adds no record of its own, and the
-/// engine none before the get's row.
+/// One get as the door the program called writes it, on its own frame, from what the program
+/// handed: the key as the program lent it, the form the door read it must be asked in, how the
+/// wire names it, what the get asks, and where it is asked. The engine's one issue of a get, of
+/// every door and kind, reads it where it lies (the cooperative engine's `Session::issue_get`):
+/// the door adds no record of its own, and the engine none before the get's row.
 pub struct GetOrder<'a> {
     /// The key as the program lent it.
     pub keyexpr: &'a str,
@@ -232,8 +232,16 @@ pub struct GetOrder<'a> {
     pub canon: Option<wz_session_core::keyexpr_canon::KeyexprDialect>,
     /// How the wire names [`Self::keyexpr`]; a key asked in its canon form is named whole.
     pub wire: WireKey,
-    /// What the get asks of the peers and of the session's own queryables.
-    pub query: QueryAsk<'a>,
+    /// What the get asks: a query, which states the links it is asked on itself, or a snapshot of
+    /// the liveliness tokens.
+    pub of: GetOf<'a>,
+    /// The set of links a snapshot is asked on; [`LinkRestriction::Any`] for every link, and for
+    /// a query.
+    pub links: LinkRestriction,
+    /// The write filter of the querier the get is asked through, by which the engine decides the
+    /// links it goes out on as the session's `write-filter-scope` says
+    /// ([`SessionApi::get_through_filter`]); `None` for a get of the session.
+    pub filter: Option<FilterId>,
 }
 
 /// The operations of one session that every ABI calls in the session core's terms, whatever engine

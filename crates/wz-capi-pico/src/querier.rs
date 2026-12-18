@@ -26,7 +26,7 @@
 //! `z_querier_get` issues a query with them. wz's `Querier` is the same three
 //! fields (`wz-runtime-tokio/src/session/querier.rs`), so the C handle is that
 //! triple against the face registry, and `z_querier_get` delegates to the very
-//! body `z_get` uses (`crate::get::get_family`). Restating the get instead of
+//! body `z_get` uses (`crate::get::order_get`). Restating the get instead of
 //! sharing it would have put the `_anyke` selector normalisation and the
 //! receive-side reply gate in two places, and those two must agree or a reply is
 //! silently dropped.
@@ -45,14 +45,14 @@
 use core::ffi::{c_char, c_void};
 use core::ptr::NonNull;
 
-use wz_capi_port::{FilterPlane, GetsOwner};
+use wz_capi_port::{FilterId, FilterPlane, GetsOwner, WireKey};
 // The cooperative engine is its own type, so its operations are the trait's methods in scope.
 use wz_capi_port::SessionApi as _;
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 
 use crate::abi::{impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::guarded;
-use crate::get::{z_moved_closure_reply_t, GetFacts, GetFrom, GetShape, GetSource, ShapeFacts};
+use crate::get::{z_moved_closure_reply_t, GetFacts, GetFrom, GetShape, ShapeFacts};
 use crate::get::{z_query_consolidation_t, z_query_target_t};
 use crate::matching::{
     declare_on_filter, status_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
@@ -102,7 +102,7 @@ pub struct z_querier_options_t {
 /// without it the struct is the 24 B head). Both are HONOURED — `source_info`
 /// since R311y562, `cancellation_token` since R311y575, which is also when it
 /// stopped being a `c_void` that leaked one token per get. The two entry points
-/// describe the same query and share `crate::get::get_family`, so the
+/// describe the same query and share `crate::get::order_get`, so the
 /// cancellation semantics here are the same ones `z_get` has by construction
 /// rather than by a second implementation.
 #[repr(C)]
@@ -137,6 +137,9 @@ pub(crate) static QUERIER_GET_MOVED: GetFacts = GetFacts {
         z_querier_get_options_t,
         cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
     )),
+    // A querier's get is asked with its querier's shape.
+    shape: None,
+    timeout_ms: None,
 };
 
 /// One pointer of the host: every field of this struct is one, so its layout is a count of them on
@@ -573,7 +576,7 @@ crate::abi::retire_doors! {
 }
 
 /// Issue a get through a querier (pico `z_querier_get`): a row of the one get body
-/// (`crate::get::get_family`).
+/// (`crate::get::order_get`).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get(
     querier: *const z_loaned_querier_t,
@@ -582,10 +585,9 @@ pub unsafe extern "C" fn z_querier_get(
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
     let len = crate::abi::c_str_len(parameters);
-    crate::get::get_family(
+    crate::get::order_get(
         GetFrom::Querier { querier, options },
-        parameters,
-        len,
+        crate::get::parameters_in(parameters, len),
         callback,
         crate::get_end::GetExt::NONE,
     )
@@ -607,19 +609,30 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
     callback: *mut z_moved_closure_reply_t,
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
-    crate::get::get_family(
+    crate::get::order_get(
         GetFrom::Querier { querier, options },
-        parameters,
-        parameters_len,
+        crate::get::parameters_in(parameters, parameters_len),
         callback,
         crate::get_end::GetExt::NONE,
     )
 }
 
-/// Ask `get` through the querier `querier` names: under the querier's key, shape and encoding, with
-/// the querier's write filter as the owner the querier's release ends the get by, and the get's
-/// callback made of `closure`, which the engine's row of the get holds until the closure's drop has
-/// run, whatever the querier does meanwhile.
+/// What a get through a querier is asked under, read off the querier for the door's call
+/// ([`through`]): a hold of its session's engine, its key and how the wire names it, its shape and
+/// encoding, the owner its release ends the get by, its write filter and its set of links.
+pub(crate) struct Through<'a> {
+    pub(crate) engine: EngineHold,
+    pub(crate) keyexpr: &'a str,
+    pub(crate) wire: WireKey,
+    pub(crate) shape: GetShape,
+    pub(crate) encoding: Option<&'a crate::encoding::OwnedEncoding>,
+    pub(crate) owner: GetsOwner,
+    pub(crate) filter: FilterId,
+    pub(crate) links: wz_session_core::link_restriction::EntityLinks,
+}
+
+/// What a get through the querier `querier` names is asked under: the querier's key, shape and
+/// encoding, with the querier's write filter as the owner the querier's release ends the get by.
 ///
 /// pico checks the session first, then the write filter, and on either refusal runs the closure's
 /// `drop` (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session and a querier
@@ -631,45 +644,35 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
 ///
 /// # Safety
 /// `querier` is null or a live loaned querier, which stands for the call.
-pub(crate) unsafe fn get_through(
+#[inline(always)]
+pub(crate) unsafe fn through<'a>(
     querier: *const z_loaned_querier_t,
-    closure: crate::get::CReplyClosure,
-    get: &mut crate::get::Getting<'_>,
-) -> Result<ZResult, ZResult> {
+) -> Result<Through<'a>, ZResult> {
     // SAFETY: the caller's.
-    let handle = unsafe { querier_at(querier.cast()) }
+    let handle: &'a QuerierHandle = unsafe { querier_at(querier.cast()) }
         .ok_or_else(|| crate::abi::vacant_code(querier, Z_ERR_SESSION_CLOSED))?;
-    let engine = &handle.engine.hold().ok_or(Z_ERR_SESSION_CLOSED)?;
+    let engine = handle.engine.hold().ok_or(Z_ERR_SESSION_CLOSED)?;
     if engine.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
-    if handle.filter.holds_back(engine) {
+    if handle.filter.holds_back(&engine) {
         return Err(Z_OK);
     }
-    let asks = crate::get::Asks::Query {
-        shape: handle.shape.get(),
-        // A get's own encoding wins; without one the value is sent with the encoding the querier
-        // was declared with.
-        fallback: handle.encoding.as_ref(),
+    // SAFETY: the loan is the filter's row's, which stands while the querier does, on the session
+    // it names.
+    let wire = unsafe {
+        crate::keyexpr::wire_key_of(handle.loan.as_ptr().cast(), EngineHold::as_ref(&engine))
     };
-    let source = GetSource {
+    Ok(Through {
         engine,
         keyexpr: handle.keyexpr(),
-        // SAFETY: the loan is the filter's row's, which stands while the querier does, on the
-        // session it names.
-        wire: unsafe {
-            crate::keyexpr::wire_key_of(handle.loan.as_ptr().cast(), EngineHold::as_ref(engine))
-        },
-        asks: &asks,
-        asked_for: crate::get::GetFor {
-            owner: Some(handle.owner()),
-            target_peer: None,
-            node_fallback: wz_session_core::peer_target::NodeFallback::Nothing,
-            filter: Some(handle.filter.id()),
-            links: handle.links(),
-        },
-    };
-    Ok(get.ask(&source, crate::get::reply_callback(closure, None)))
+        wire,
+        shape: handle.shape.get(),
+        encoding: handle.encoding.as_ref(),
+        owner: handle.owner(),
+        filter: handle.filter.id(),
+        links: handle.links(),
+    })
 }
 
 // --- matching (the R311y527 asymmetry, closed) ------------------------------

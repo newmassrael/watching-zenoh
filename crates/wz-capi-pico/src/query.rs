@@ -3899,7 +3899,7 @@ mod kept_query_tests {
     /// `_z_unregister_pending_queries_from_querier(_Z_RC_IN_VAL(&s), querier->_id);`), and returns
     /// after their drops ran: a get a kept query holds open past its Final ends with it. The
     /// CONTROL is that get, open before the undeclaration. Turned red by a querier's get asked for
-    /// no owner (`GetFor::owner` left null, so the engine ends none by the querier), or by a
+    /// no owner (`Asked::owner` left null, so the engine ends none by the querier), or by a
     /// release that ends none (`release_querier`).
     #[cfg(feature = "unstable-api")]
     #[test]

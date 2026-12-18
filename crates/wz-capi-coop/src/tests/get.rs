@@ -464,7 +464,7 @@ fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
 /// A get whose door read its key out of canon form is asked under the key's canon form, named
 /// whole; one the door read in canon form is asked as the door wrote it. The CONTROL is the second.
 /// Turned red by `Session::issue_get` asking an order's key as given where the order states a form
-/// (`issue_canonized` passed over), or by a rewritten key named by the order's wire.
+/// (`in_canon_form` passed over), or by a rewritten key named by the order's wire.
 #[test]
 fn an_order_is_asked_in_the_form_its_door_read() {
     use wz_session_core::keyexpr_canon::KeyexprDialect;
@@ -472,6 +472,7 @@ fn an_order_is_asked_in_the_form_its_door_read() {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
         let opts = remote_get();
+        let query = opts.ask();
         for (keyexpr, canon) in [
             ("demo/g/a", None),
             ("demo/g/**/*", Some(KeyexprDialect::Pico)),
@@ -489,7 +490,9 @@ fn an_order_is_asked_in_the_form_its_door_read() {
                 keyexpr,
                 canon,
                 wire: WireKey::literal(),
-                query: opts.ask(),
+                of: wz_capi_port::GetOf::Query(&query),
+                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                filter: None,
             };
             assert_eq!(engine.issue_get(&order, None, callback), Ok(1), "{keyexpr}");
             sim.reads_until(&engine, "the get to end", || ended(&leg));
@@ -502,6 +505,93 @@ fn an_order_is_asked_in_the_form_its_door_read() {
             ],
             "the CONTROL as the door wrote it, the other under its canon form"
         );
+    });
+}
+
+/// The engine's issue of a get reads its session's life first: a session held for its start
+/// refuses it as not started and one whose close has begun as closed, and a query on a session its
+/// program drives with no link up yet asks nobody and is counted, over at once. Each lets the get's
+/// callback go within the call. The CONTROL is the open session, which asks the get and lets its
+/// callback go at its end. Turned red by an issue that reads no life (`Session::issue_get` asking a
+/// prepared or a closing session) or that asks a driven session with no link up.
+#[test]
+fn an_order_is_refused_by_the_life_of_its_session() {
+    use crate::{AfterStart, OpenUntil};
+    /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
+    struct Dropped(Arc<AtomicUsize>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    each_seed(|seed| {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let callback = || {
+            let dropped = Dropped(Arc::clone(&drops));
+            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let _ = &dropped;
+            })
+        };
+        let opts = remote_get();
+        let query = opts.ask();
+        let order = wz_capi_port::GetOrder {
+            keyexpr: "demo/g/a",
+            canon: None,
+            wire: WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(&query),
+            links: wz_session_core::link_restriction::LinkRestriction::Any,
+            filter: None,
+        };
+
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        assert_eq!(
+            engine.issue_get(&order, None, callback()),
+            Ok(1),
+            "CONTROL: seed {seed:#x}: the open session asks the get"
+        );
+        sim.reads_until(&engine, "the get to end", || {
+            drops.load(Ordering::SeqCst) == 1
+        });
+        SessionDrive::close(&*engine);
+
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let held = sim.assembled(sim.config());
+        held.hold_links_to_start(AfterStart::Open(OpenUntil::DialBegun));
+        assert_eq!(
+            held.issue_get(&order, None, callback()),
+            Err(Refusal::NotStarted),
+            "seed {seed:#x}: the session held for its start"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        held.mark_closing();
+        assert_eq!(
+            held.issue_get(&order, None, callback()),
+            Err(Refusal::Closed),
+            "seed {seed:#x}: the session whose close began"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
+        SessionDrive::close(&*held);
+
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let driven = sim.open_begun(CoopConfig {
+            whatami: WhatAmI::Peer,
+            ..sim.config()
+        });
+        assert_eq!(
+            driven.issue_get(&order, None, callback()),
+            Ok(0),
+            "seed {seed:#x}: the driven session with no link up asks nobody"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            driven.take_writes_not_sent(),
+            1,
+            "seed {seed:#x}: counted once"
+        );
+        SessionDrive::close(&*driven);
     });
 }
 

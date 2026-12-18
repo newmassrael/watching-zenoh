@@ -1646,7 +1646,7 @@ pub(crate) mod tests {
         /// and its snapshot on slot 0, asked after it on the one link the dialler has, hears it.
         /// The CONTROL is that second snapshot. Turned red by a door that drops the set
         /// (`zext_liveliness_get`'s `links`, `GetFrom::Liveliness`'s `links`), or by a body
-        /// that asks a snapshot of every link (`get_family`'s `get_on_link_set`). The listener
+        /// that asks a snapshot of every link (`order_get`'s `GetOrder::links`). The listener
         /// answers a peer's Interest under its `interest-answer` policy, which zenoh-pico's
         /// unicast session does not, so the build has that policy.
         #[cfg(all(feature = "get-options", feature = "interest-answer"))]

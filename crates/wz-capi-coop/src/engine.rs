@@ -2821,6 +2821,31 @@ pub(crate) fn heap_refused(bytes: usize) -> ArenaRefused {
     ArenaRefused::NoMemory { bytes }
 }
 
+/// `keyexpr`'s canon form in `dialect`, written in a room of the build's bound on a cold frame of
+/// its own and handed to `then`; `false`, `then` not called, for a text with no form within the
+/// bound. The one rewriting of a key a session sends in a form other than its text, a get's or a
+/// put's: a rewritten text names no declaration, as the one the key begins with covers the text as
+/// given, so the caller sends it whole. Kept off the frame of every send of a key in canon form,
+/// the common one, which holds no room for it.
+#[cfg(any(feature = "query", feature = "push"))]
+#[cold]
+#[inline(never)]
+pub fn in_canon_form(keyexpr: &str, dialect: KeyexprDialect, then: &mut dyn FnMut(&str)) -> bool {
+    let mut room = [core::mem::MaybeUninit::<u8>::uninit(); caps::MAX_KEYEXPR_BYTES];
+    match wz_session_core::keyexpr_canon::canonize_parts_as(
+        &[keyexpr.as_bytes()],
+        &mut room,
+        dialect,
+        wz_session_core::keyexpr_canon::PartsForm::Canonized,
+    ) {
+        Ok(form) => {
+            then(form);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// The key ids every node of a deployment shares that an open hands the session, and the
 /// endpoints whose key-wire form is stated apart from the session's
 /// (`Session::open_with_key_ids`). A build without `key-wire-forms` hands none, one without
@@ -20461,11 +20486,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// The core's issue of the get `order` names, read where its door wrote it, under `token`
-    /// when it has one, its replies handed to `callback`: as [`Self::get`] asks, of every link it
-    /// may use, the key in the form the door read it must be asked in. A key asked in its canon form
-    /// is written on a cold frame of its own (`Self::issue_canonized`), so the frame of a get of a
-    /// key in canon form, the common one, holds no room for it.
+    /// The core's issue of the get `order` names, of every door and kind, read where its door wrote
+    /// it, under `token` when it has one, its replies handed to `callback`. The session's life is
+    /// read first: a closed session, or one whose close has begun, refuses it
+    /// ([`Declined::Closed`]), and a session held for its program to start has no link to ask
+    /// ([`Declined::NotStarted`]). A query on a session its program drives while no link of it is
+    /// up asks nobody and is counted (`Self::write_unlinked`): it is over at once, its callback
+    /// let go within the call, as zenoh-pico's get with no peer to ask ends
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`). Otherwise it is
+    /// asked as [`Self::get`] asks, the key in the form the door read it must be asked in: a key
+    /// asked in its canon form is written on a cold frame of its own ([`in_canon_form`]), so the
+    /// frame of a get of a key in canon form, the common one, holds no room for it.
     #[cfg(feature = "query")]
     #[inline(never)]
     pub fn issue_get(
@@ -20474,57 +20506,67 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        match order.canon {
-            None => self.issue_query(order.keyexpr, &order.wire, &order.query, token, callback),
-            Some(dialect) => {
-                self.issue_canonized(order.keyexpr, dialect, &order.query, token, callback)
+        let life = self.life();
+        if life.is_closed() {
+            return Err(Declined::Closed);
+        }
+        if life.waits_for_start() {
+            return Err(Declined::NotStarted);
+        }
+        if matches!(order.of, wz_capi_port::GetOf::Query(_)) && self.write_unlinked() {
+            return Ok(0);
+        }
+        let Some(dialect) = order.canon else {
+            return self.issue_on(order, order.keyexpr, &order.wire, token, callback);
+        };
+        // The door measured the form within the bound, so none past it reaches here; one that did
+        // would be refused as a key no row holds.
+        let mut issued = Err(Declined::KeyTooLong);
+        let mut handed = Some((token, callback));
+        in_canon_form(order.keyexpr, dialect, &mut |form| {
+            if let Some((token, callback)) = handed.take() {
+                issued = self.issue_on(order, form, &WireKey::literal(), token, callback);
             }
-        }
+        });
+        issued
     }
 
-    /// [`Self::issue_get`] of a key not in canon form: its canon form in `dialect`, in a room of
-    /// the build's bound on this frame alone, asked whole, as it names no declaration (the one the
-    /// key begins with covers the text as given). The door measured the form within the bound, so
-    /// none past it reaches here; one that did would be refused as a key no row holds.
+    /// The get `order` names asked on `keyexpr`, named on the wire as `wire` says: a querier's
+    /// through its write filter, a snapshot on its set of links, refused by name where the session
+    /// honours no set, and each of them of the links it may use ([`Self::get_on`]).
     #[cfg(feature = "query")]
-    #[cold]
     #[inline(never)]
-    fn issue_canonized(
+    fn issue_on(
         &self,
-        keyexpr: &str,
-        dialect: KeyexprDialect,
-        query: &QueryAsk<'_>,
-        token: Option<TokenRef>,
-        callback: Abi::Reply,
-    ) -> Result<usize, Declined> {
-        let mut room = [core::mem::MaybeUninit::<u8>::uninit(); caps::MAX_KEYEXPR_BYTES];
-        match wz_session_core::keyexpr_canon::canonize_parts_as(
-            &[keyexpr.as_bytes()],
-            &mut room,
-            dialect,
-            wz_session_core::keyexpr_canon::PartsForm::Canonized,
-        ) {
-            Ok(form) => self.issue_query(form, &WireKey::literal(), query, token, callback),
-            Err(_) => Err(Declined::KeyTooLong),
-        }
-    }
-
-    /// The query `query` asked on `keyexpr`, named on the wire as `wire` says, of every link
-    /// it may use ([`Self::get_on`]).
-    #[cfg(feature = "query")]
-    fn issue_query(
-        &self,
+        order: &wz_capi_port::GetOrder<'_>,
         keyexpr: &str,
         wire: &WireKey,
-        query: &QueryAsk<'_>,
         token: Option<TokenRef>,
         callback: Abi::Reply,
     ) -> Result<usize, Declined> {
-        let of = wz_capi_port::GetOf::Query(query);
+        if order.links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        // Under `write-filter-scope = link` a querier's get is asked only of the faces and groups
+        // whose peers declared a queryable its filter counts; under the other scopes, and for a
+        // filter the tables hold no more, as a get of the session is.
+        let filtered = order.filter.and_then(|filter| {
+            let core = self.live()?;
+            if core.0.engine.policy.write_filter_scope() != WriteFilterScope::Link {
+                return None;
+            }
+            Self::filter_row(&core.0, Some(filter)).map(|row| row.plane())
+        });
         self.get_on(
-            wz_capi_port::GetAsk { keyexpr, wire, of },
-            wz_session_core::link_restriction::RowLinks::ANY,
-            None,
+            wz_capi_port::GetAsk {
+                keyexpr,
+                wire,
+                of: order.of,
+            },
+            link_sets::of_set(order.links),
+            filtered,
             #[cfg(feature = "transport-shm")]
             None,
             token,

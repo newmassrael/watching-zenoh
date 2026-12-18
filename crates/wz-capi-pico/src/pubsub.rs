@@ -5421,7 +5421,9 @@ unsafe fn send_on_session<'a>(
     }
     stated.apply(opts);
     // A key made of a text not in canon form is sent in its canon form, which a router matches,
-    // and refused where it has none, which no router delivers (`crate::keyexpr::with_sent_key`).
+    // and refused where it has none within the bound, which no router delivers
+    // (`crate::keyexpr::declared_form`): measured here, written by the engine on a cold frame of
+    // its own (`wz_capi_coop::Session::publish_in_form`).
     let Some(held) = keyexpr_str(keyexpr) else {
         return Z_EINVAL;
     };
@@ -5429,54 +5431,67 @@ unsafe fn send_on_session<'a>(
         return code;
     }
     // SAFETY: the caller's: `keyexpr` is a live loan, whose text `held` was read above.
-    unsafe {
-        crate::keyexpr::with_sent_key(keyexpr, held, |ke, rewritten| {
-            let engine = engine_ref(state);
-            // A session closed by `z_close`, or whose close has begun, is refused as closed, a write
-            // meant for its own subscribers alone too (`life_refusal`). A prepared session takes no
-            // write before its start (`zext_session_start`): its links are not opened, and the write
-            // is refused rather than taken as one sent to no link; the prepared state is the
-            // extension's own, so no write of zenoh-pico's meets it. A write on an open session that
-            // holds no transport, a client's whose link was lost, is the engine's to answer by the
-            // session's policy, whoever drives the session.
-            let refused = life_refusal(engine);
-            if refused != Z_OK {
-                return refused;
-            }
-            // A write addressed to a node no established link reaches is sent nothing, and is not widened
-            // to the others; one that falls back to its groups is the engine's to send where a group the
-            // session joined holds the node, as the engine reads its members.
-            #[cfg(feature = "publication-options")]
-            if let Some(node) = stated.destination() {
-                if !opts.allowed_destination.allows_remote()
-                    || !crate::publication::reaches(engine, node, stated.falls_back())
-                {
-                    stated.no_route();
-                    return Z_OK;
-                }
-            }
-            let wire = if rewritten {
-                wz_capi_port::WireKey::literal()
-            } else {
-                wire_key_of(keyexpr, engine)
-            };
-            // A put on a message the session protects puts the frame that protects it.
-            #[cfg(feature = "config-e2e")]
-            if opts.kind == SampleKind::Put {
-                if let Some(judge) = engine.sample_judge() {
-                    return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
-                        let sent = engine.publish_on_wire_all(ke, &wire, frame, opts);
-                        stated.sent(&sent);
-                        publish_code(sent)
-                    });
-                }
-            }
-            let sent = engine.publish_on_wire_all(ke, &wire, payload, opts);
-            stated.sent(&sent);
-            publish_code(sent)
-        })
+    let canon = match unsafe { crate::keyexpr::declared_form(keyexpr, held) } {
+        Ok(canon) => canon,
+        Err(code) => return code,
+    };
+    let engine = engine_ref(state);
+    // A session closed by `z_close`, or whose close has begun, is refused as closed, a write
+    // meant for its own subscribers alone too (`life_refusal`). A prepared session takes no
+    // write before its start (`zext_session_start`): its links are not opened, and the write
+    // is refused rather than taken as one sent to no link; the prepared state is the
+    // extension's own, so no write of zenoh-pico's meets it. A write on an open session that
+    // holds no transport, a client's whose link was lost, is the engine's to answer by the
+    // session's policy, whoever drives the session.
+    let refused = life_refusal(engine);
+    if refused != Z_OK {
+        return refused;
     }
-    .unwrap_or_else(|code| code)
+    // A write addressed to a node no established link reaches is sent nothing, and is not widened
+    // to the others; one that falls back to its groups is the engine's to send where a group the
+    // session joined holds the node, as the engine reads its members.
+    #[cfg(feature = "publication-options")]
+    if let Some(node) = stated.destination() {
+        if !opts.allowed_destination.allows_remote()
+            || !crate::publication::reaches(engine, node, stated.falls_back())
+        {
+            stated.no_route();
+            return Z_OK;
+        }
+    }
+    // A key sent in its canon form names no declaration: the one the key begins with covers the
+    // text as given, so it is named whole.
+    let wire = match canon {
+        // SAFETY: the caller's: a live loan.
+        None => unsafe { wire_key_of(keyexpr, engine) },
+        Some(_) => wz_capi_port::WireKey::literal(),
+    };
+    // A put on a message the session protects puts the frame that protects it, under the key in
+    // the form it is sent in.
+    #[cfg(feature = "config-e2e")]
+    if opts.kind == SampleKind::Put {
+        if let Some(judge) = engine.sample_judge() {
+            let shared: &PublishOptions<'_> = opts;
+            let put = |ke: &str, wire: &wz_capi_port::WireKey| {
+                crate::config_e2e::put_protected(judge, ke, payload, |frame| {
+                    let sent = engine.publish_on_wire_all(ke, wire, frame, shared);
+                    stated.sent(&sent);
+                    publish_code(sent)
+                })
+            };
+            let Some(dialect) = canon else {
+                return put(held, &wire);
+            };
+            let mut code = Z_EINVAL;
+            wz_capi_coop::in_canon_form(held, dialect, &mut |form| {
+                code = put(form, &wz_capi_port::WireKey::literal());
+            });
+            return code;
+        }
+    }
+    let sent = engine.publish_in_form(held, canon, &wire, payload, opts);
+    stated.sent(&sent);
+    publish_code(sent)
 }
 
 /// Send a write through a declared publisher, [`write_family`]'s for a publisher. Options that
