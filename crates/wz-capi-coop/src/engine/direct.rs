@@ -80,7 +80,7 @@ use wz_runtime_coop::faces::PortsFound;
 use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(
     wz_transmit_hold,
-    wz_face_places,
+    wz_face_writes,
     feature = "group",
     wz_owes_answers,
     not(feature = "listen")
@@ -2585,7 +2585,7 @@ type DirectSite<L, C, Abi> = FaceSite<DirectLock, DirectParts<L, C, Abi>>;
 /// group's row's, and the place one leg of a publish is sent under.
 #[cfg(any(
     wz_transmit_hold,
-    wz_face_places,
+    wz_face_writes,
     feature = "group",
     not(feature = "listen")
 ))]
@@ -4211,7 +4211,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     /// The wire of the face a publish's leg holds alone, while its place holds one: what the
     /// leg's send writes with that face's send place held and nothing of the session. `None`
     /// for a hold that reaches every face, or a place that holds no link.
-    #[cfg(wz_face_places)]
+    #[cfg(wz_face_writes)]
     pub(super) fn alone_wire(&self) -> Option<&'a LinkSession<C, D>> {
         match self.held {
             Held::Alone { wire, .. } => wire,
@@ -14982,7 +14982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `whole` (`held-publish-drop = every-face`): its first face is judged by the try its own leg
     /// is sent under, the publish sent to none where that drops it, and the place of each face
     /// after it is waited for, as it was judged before (`Self::held_past_first`).
-    #[cfg(wz_face_places)]
+    #[cfg(wz_face_writes)]
     #[inline(always)]
     fn walk_face_legs(
         &self,
@@ -15181,7 +15181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::leg_place_of`), a `droppable` one's place tried. `Ok(None)`, with `leg` not run,
     /// while the place holds no parts, or holds a link the take that read `reached` did not find
     /// up; `Err` as `Self::leg_place_of` answers it.
-    #[cfg(wz_face_places)]
+    #[cfg(wz_face_writes)]
     #[inline(always)]
     fn face_leg(
         &self,
@@ -15219,7 +15219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place found held is a transmit lock found taken. `Ok(None)` while the place holds no parts;
     /// `Err` where the leg is dropped on this row, with whether the caller is told.
     // Out of line: every leg of a put takes its row's place through this one body.
-    #[cfg(any(wz_face_places, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
+    #[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
     #[inline(never)]
     fn leg_place_of<'f>(
         &self,
@@ -15903,7 +15903,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// another holder has, counted as the transport's drop as a drop behind the session is: a leg
     /// the one take of the session decided, its filter asked there. The dial role's face alone is
     /// tried before the session is taken, so its drop is answered by its caller (`Self::on_faces`).
-    #[cfg(wz_face_places)]
+    #[cfg(wz_face_writes)]
     fn dropped_on_face(&self, told: bool) -> Result<usize, FanoutError> {
         #[cfg(feature = "transport-stats")]
         self.unsent_drops.fetch_add(1, Ordering::Relaxed);

@@ -385,6 +385,7 @@ use open::{image_block_layout, lend_session, LentBeside, OpenPlaces};
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
 // Which faces and groups a write or a get goes to, by its set of links and its write filter.
+#[cfg(any(wz_reaches, all(test, feature = "std")))]
 mod filter_scope;
 // The gates of the session's publishers on its links, in a table beside its write filters'.
 #[cfg(feature = "link-history-gate")]
@@ -398,6 +399,7 @@ use crate::region::RegionField;
 use crate::region::StateRegion;
 #[cfg(wz_row_reaches)]
 use filter_scope::FilterMatch;
+#[cfg(any(wz_reaches, all(test, feature = "std")))]
 use filter_scope::Reach;
 #[cfg(wz_rows_held)]
 pub(crate) use registry::placed::app_table;
@@ -12670,14 +12672,7 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     ) -> bool;
 
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
-    #[cfg(any(
-        all(test, feature = "std"),
-        not(any(wz_face_places, wz_send_lock)),
-        feature = "lease-beside-read",
-        feature = "key-wire-forms",
-        feature = "static-key-ids",
-        feature = "transport-stats",
-    ))]
+    #[cfg(any(all(test, feature = "std"), wz_walks_up_wires))]
     fn up_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)>;
 
     /// The links that are established, each with its place: each face's and each link that joined
@@ -12690,6 +12685,7 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// of links admits and, under `write-filter-scope = link`, those whose peer declared what its
     /// filter counts; of a put addressed to one node, that node's face alone, read off what the
     /// face's link said of its peer as it came up.
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
@@ -12750,14 +12746,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     // Compiled where a walk of every face reads it; the duties of each link walk every link that
     // is established (`Self::established_wires_at`).
-    #[cfg(any(
-        all(test, feature = "std"),
-        not(any(wz_face_places, wz_send_lock)),
-        feature = "lease-beside-read",
-        feature = "key-wire-forms",
-        feature = "static-key-ids",
-        feature = "transport-stats",
-    ))]
+    #[cfg(any(all(test, feature = "std"), wz_walks_up_wires))]
     fn up_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)> {
         self.up_wires_on(Reach::every())
     }
@@ -12824,6 +12813,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         report.note_face(at, link, node, outcome);
     }
 
+    #[cfg(any(wz_reaches, all(test, feature = "std")))]
     fn up_wires_on<'r>(
         &'r self,
         reach: Reach<'r>,
