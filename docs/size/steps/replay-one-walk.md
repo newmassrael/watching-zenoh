@@ -84,7 +84,7 @@ replay (3,086) is within about 400 B of zenoh-pico's 1,936 plus those three (2,8
 | part | step (owner) | deletes | estimate, api |
 |---|---|---|---:|
 | the group's second path | `G0-L`, `OL-8c`, the told row of `group-one-face.md` (`group-one`) | `tell_groups_declared`, `tell_groups`, `answer_owed`, `StageReplies::offer` | theirs (G0-L -500 to -1,000) |
-| the walk compiled per caller | `RXD-P1` (this lane) | the copy of `next_declared` in `answer_owed` | 0 to 290 |
+| the walk compiled per caller | `RXD-P1` (this lane), withdrawn by its measure (section 5) | the copy of `next_declared` in `answer_owed` | - |
 | a new face told by the owed writer | `WP-5` | withdrawn: the images tell at once, where `tell_rows` already tells a new face and a change by one walk; the owed writer is built in none of them, and taking it in keeps what each face was told | - |
 | the replay's send through the core's one send | `S2-R1` | withdrawn: in api `send_change` already calls `send_declare_entity_in` (441, out of line); in client and peer the send has one caller and is inlined once (77, 229 by line) | - |
 
@@ -92,7 +92,7 @@ RXD-P1: one body of the walk (`next_told` in `crates/wz-capi-coop/src/engine/rep
 what it asks of each row handed as `&dyn Fn`, so `next_declared` is instantiated once; out of line
 only where a session tells its faces at once and answers a group's member (`wz_told_at_once` and
 `group`, the two callers of the api image), inlined into the one caller elsewhere, so client and
-peer hold the same code. A diet.
+peer hold the same code. A diet, withdrawn by its measure (section 5).
 
 ## 5. Completion proof
 
@@ -113,11 +113,17 @@ a loopback router (`every_form_of_the_replay_tells_the_new_peer_the_same_declara
 open (`HandshakeEnded(Unanswered)`), before any replay, in both forms; their run on the parent
 was refused to this lane and is the main session's to read.
 
+The size verdict the coordinating session ran on `103705c7e4` against its parent: api +300, pdef
++316, nostd +32. The one body with its asks handed as values costs more than the second copy of
+the walk it deletes, so no image is smaller; a diet lands only when no image grows, and RXD-P1 is
+withdrawn. The api row of the share accepted in client and peer stays a losing row no step of
+this lane reaches.
+
 ## 6. Steps
 
 | step | what | kind | estimate |
 |---|---|---|---|
-| `RXD-P1` | the walk of what a peer is told one body (section 4) | diet | api 0 to 290, client and peer 0 |
+| `RXD-P1` | the walk of what a peer is told one body (section 4) | withdrawn: api +300, pdef +316, nostd +32 (section 5) | - |
 | `WP-5` | a new face told by the owed writer | withdrawn (section 4) | - |
 | `S2-R1` | the replay's send through the core's one send | withdrawn (section 4) | - |
 

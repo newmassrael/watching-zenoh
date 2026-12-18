@@ -1,11 +1,13 @@
 title = "rows proven by their handle: no per-access check, no atomic of a threadless image"
-design = "docs/size/win-design/sessions-one-layer.md"
+design = "docs/size/steps/cells-and-checks.md"
 section = "4"
 status = "not-started"
 families = ["rest", "language"]
 cases = ["*"]
 owner = "rx-deliver-1218"
-estimate = [3000, 6000]
+estimate = [500, 1500]
 after = ["OL-2a"]
 # Reassigned 2026-12-18 to rx-deliver-1218 by the coordinating session's decision, its lane having no
 # branch and no worktree.
+# Re-read by measure (cells-and-checks.md sections 3 and 5): the estimate it carried was read off
+# owners whose bytes are the operations themselves, not the indirection or the check.

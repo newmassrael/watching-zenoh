@@ -67,14 +67,17 @@ use crate::tx_buf::{TxBuf, TxSink};
 // Every handshake and close message is laid out over the session's one sink and stored by its one
 // store, so each writer is one body for the count and the store, and no transmit sink is made a
 // trait object.
+#[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+use crate::lent_layout::Entry;
 #[cfg(any(
     feature = "codec-init-body",
     feature = "codec-open-body",
     feature = "codec-close"
 ))]
 use crate::lent_layout::{store_tx, Layout};
-#[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
-use crate::lent_layout::{Entry, EntryBody};
+// Every writer of an Init's chain is of an Init build; an Open's writer imports it in its body.
+#[cfg(feature = "codec-init-body")]
+use crate::lent_layout::EntryBody;
 #[cfg(any(
     feature = "codec-init-body",
     feature = "codec-open-body",
@@ -596,6 +599,7 @@ pub(crate) fn encode_open_bound_into(
     buf: &mut crate::tx_buf::EncodeBuf<'_>,
     bound: Option<crate::extbound::Bound>,
 ) -> Result<(), CodecError> {
+    use crate::lent_layout::EntryBody;
     let Some(bound) = bound else {
         return Ok(());
     };

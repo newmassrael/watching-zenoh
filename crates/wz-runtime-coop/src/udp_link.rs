@@ -3416,57 +3416,76 @@ mod tests {
         }
     }
 
-    /// A socket of a stack whose dial connects it to its peer where `CONNECTS` says so, and
-    /// otherwise as [`Loop`] alone: what it was connected to is kept in its [`LoopState`].
-    #[derive(Default)]
-    struct Connecting<const CONNECTS: bool>(Loop);
+    /// A place a test's link over the loop socket is made in. Every test of such a link runs over
+    /// each of four (`over_each_place!`): one that composes the loop with another socket and one
+    /// that names the loop's type alone, each over a loop whose dial connects its socket and one
+    /// whose dial does not, as a link reads whether its socket's dial connects only where its place
+    /// names one datagram type (`PlacedSockets::DATAGRAM`).
+    trait LoopPlace: PlacedSockets {
+        /// The loop socket the place holds.
+        type Socket: DatagramSocket<Error = Refused>
+            + core::ops::Deref<Target = LoopState>
+            + From<LoopState>
+            + Default
+            + 'static;
 
-    impl<const CONNECTS: bool> DatagramSocket for Connecting<CONNECTS> {
-        type Error = Refused;
-        type Carried = crate::erased_socket::Present;
+        /// Whether a dialled link over the place takes what its socket hands it unjudged: where
+        /// the place names one datagram type, whose dial connects.
+        const TRUSTS_A_DIAL: bool;
+    }
 
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        type Waits = crate::session_drive::NoWaits;
+    impl<const CONNECTS: bool, B: 'static> LoopPlace
+        for crate::erased_socket::OneOf<LoopOf<CONNECTS>, B>
+    {
+        type Socket = LoopOf<CONNECTS>;
 
-        type Net = ();
+        const TRUSTS_A_DIAL: bool = false;
+    }
 
-        const CONNECTS: bool = CONNECTS;
+    impl<const CONNECTS: bool, S, T, Q> LoopPlace
+        for crate::erased_socket::StackSockets<LoopOf<CONNECTS>, S, T, Q>
+    where
+        S: crate::stream_link::StreamSocket + 'static,
+        T: crate::stream_link::StreamSocket + 'static,
+        Q: DatagramSocket + 'static,
+    {
+        type Socket = LoopOf<CONNECTS>;
 
-        fn bind(net: &(), at: SocketAddr) -> Result<Self, Refused> {
-            Loop::bind(net, at).map(Self)
-        }
+        // A place that carries a sealed datagram socket beside the loop names no one type.
+        const TRUSTS_A_DIAL: bool = CONNECTS && !<Q::Carried as crate::erased_socket::Carry>::IS;
+    }
 
-        fn connect(&self, peer: SocketAddr) -> Result<(), Refused> {
-            if self.0.refuses_connect {
-                return Err(Refused::Failed);
+    /// The link the tests make in the place `P`.
+    type LinkIn<P> = crate::stream_link::StreamFlow<P>;
+
+    /// The tests of the body `$body`, a function generic over a [`LoopPlace`], in a module of its
+    /// name: one for each place a link over the loop socket is made in.
+    macro_rules! over_each_place {
+        ($body:ident) => {
+            mod $body {
+                #[test]
+                fn composed() {
+                    super::$body::<super::Tested>();
+                }
+
+                #[test]
+                fn composed_connecting() {
+                    super::$body::<
+                        crate::erased_socket::OneOf<super::ConnectingLoop, super::Lending>,
+                    >();
+                }
+
+                #[test]
+                fn one_type() {
+                    super::$body::<crate::erased_socket::OneDatagram<super::Loop>>();
+                }
+
+                #[test]
+                fn one_type_connecting() {
+                    super::$body::<crate::erased_socket::OneDatagram<super::ConnectingLoop>>();
+                }
             }
-            self.0.connected.set(Some(peer));
-            Ok(())
-        }
-
-        fn local(&self) -> SocketAddr {
-            self.0.local()
-        }
-
-        fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Refused> {
-            self.0.send_to(to, bytes)
-        }
-
-        fn wait_readable(&self, timeout_ms: c_int) {
-            self.0.wait_readable(timeout_ms);
-        }
-
-        fn times_out(&self) -> bool {
-            self.0.times_out()
-        }
-
-        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
-            self.0.recv_waiting(buf)
-        }
-
-        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
-            self.0.try_recv(buf)
-        }
+        };
     }
 
     /// A dial over a stack whose sockets connect connects its socket to the peer it dials, and a
@@ -3480,81 +3499,43 @@ mod tests {
         let node = IpAddr::from([10, 0, 0, 2]);
         let address = UdpInterfaceBind::Address;
         let connected =
-            dial_socket::<Connecting<true>>(&(), node, PEER, "udp/10.0.0.1:7447", address)
+            dial_socket::<ConnectingLoop>(&(), node, PEER, "udp/10.0.0.1:7447", address)
                 .expect("connected");
-        assert_eq!(connected.0.connected.get(), Some(PEER));
+        assert_eq!(connected.connected.get(), Some(PEER));
         assert_eq!(connected.local(), LOCAL);
         let unconnected =
-            dial_socket::<Connecting<false>>(&(), node, PEER, "udp/10.0.0.1:7447", address)
-                .expect("CONTROL");
-        assert_eq!(unconnected.0.connected.get(), None, "CONTROL");
-        let refused = Connecting::<true>(Loop::from(LoopState {
+            dial_socket::<Loop>(&(), node, PEER, "udp/10.0.0.1:7447", address).expect("CONTROL");
+        assert_eq!(unconnected.connected.get(), None, "CONTROL");
+        let refused = ConnectingLoop::from(LoopState {
             refuses_connect: true,
             ..LoopState::default()
-        }));
+        });
         assert_eq!(
             refused.connect(PEER).err(),
             Some(Refused::Failed),
             "the refusal the dial meets"
         );
         assert_eq!(
-            bind_refused::<Connecting<true>>(Refused::Failed),
+            bind_refused::<ConnectingLoop>(Refused::Failed),
             LinkOpenError::Exhausted
         );
     }
 
-    /// A link over a socket the dial connected takes what the socket hands it whatever source it
-    /// names and counts no stray, as the stack has dropped every other source; a link over a
-    /// socket that does not connect (the CONTROL) passes over the stranger's datagram and counts
-    /// it. Turned red by a link over a connected socket that still judges a source, or by one
-    /// over an unconnected socket that does not.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn a_link_over_a_connected_socket_judges_no_source() {
-        use crate::erased_socket::OneDatagram;
-        use crate::stream_link::StreamFlow;
-        let connected = StreamFlow::<OneDatagram<Connecting<true>>>::initiator(
-            Connecting::<true>::default(),
-            PEER,
-        );
-        queued_at(&connected.held::<Connecting<true>>().0, b"any", STRANGER);
-        assert_eq!(received(&connected).as_deref(), Some(&b"any"[..]));
-        assert_eq!(connected.foreign().strays, 0);
-
-        let judged = StreamFlow::<OneDatagram<Connecting<false>>>::initiator(
-            Connecting::<false>::default(),
-            PEER,
-        );
-        queued_at(&judged.held::<Connecting<false>>().0, b"stray", STRANGER);
-        queued_at(&judged.held::<Connecting<false>>().0, b"peer", PEER);
-        assert_eq!(received(&judged).as_deref(), Some(&b"peer"[..]), "CONTROL");
-        assert_eq!(judged.foreign().strays, 1, "CONTROL");
+    /// A dialled link takes what its socket hands it unjudged, whatever source it names, and counts
+    /// no stray, where its place names one socket type whose dial connects, as the stack has
+    /// dropped every other source; over any other place, a composed one whose loop connects among
+    /// them, the link passes over the stranger's datagram and counts it. Each datagram is handed
+    /// past the stack's own drop ([`handed`]). Turned red by a link over a connected socket of one
+    /// type that still judges a source, or by one over any other place that does not.
+    fn a_dialled_link_judges_no_source_where_its_one_socket_type_connects<P: LoopPlace>() {
+        let link = driver::<P>(LoopState::default());
+        handed(link.looped(), b"stray", STRANGER);
+        handed(link.looped(), b"peer", PEER);
+        let first: &[u8] = if P::TRUSTS_A_DIAL { b"stray" } else { b"peer" };
+        assert_eq!(received(&link).as_deref(), Some(first));
+        assert_eq!(link.foreign().strays, u32::from(!P::TRUSTS_A_DIAL));
     }
-
-    /// An accepting link over a socket of a type whose dial connects is bound by its first
-    /// `InitSyn` and judges every source after it, as its socket is not connected: a stranger's
-    /// datagram is passed over and counted, and the peer's is taken. Turned red by an accepting
-    /// link that takes the type's connect for its own, which binds no peer, so its replies go
-    /// nowhere and no session opens on a listener of a stack that connects.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn an_accepting_link_over_a_socket_type_that_connects_binds_its_peer_and_judges() {
-        use crate::erased_socket::OneDatagram;
-        use crate::stream_link::StreamFlow;
-        let link =
-            StreamFlow::<OneDatagram<Connecting<true>>>::acceptor(Connecting::<true>::default());
-        queued_at(&link.held::<Connecting<true>>().0, SYN, PEER);
-        assert_eq!(received(&link).as_deref(), Some(SYN));
-        assert_eq!(link.peer(), Some(PEER), "the first InitSyn binds the link");
-        queued_at(&link.held::<Connecting<true>>().0, b"stray", STRANGER);
-        queued_at(&link.held::<Connecting<true>>().0, b"peer", PEER);
-        assert_eq!(received(&link).as_deref(), Some(&b"peer"[..]));
-        assert_eq!(
-            link.foreign().strays,
-            1,
-            "the stranger's datagram is counted"
-        );
-    }
+    over_each_place!(a_dialled_link_judges_no_source_where_its_one_socket_type_connects);
 
     /// A datagram the test queues for the driver to receive: its bytes and its source.
     type Datagram = (Vec<u8>, SocketAddr);
@@ -3563,9 +3544,17 @@ mod tests {
 
     /// A socket that is two queues: what the test queues for the driver to receive, and what the
     /// driver sent. The datagram a `recv_waiting` takes is the same one `try_recv` would, so the
-    /// driver's two receive paths are told apart by which method was called.
+    /// driver's two receive paths are told apart by which method was called. Of a stack whose dial
+    /// connects its socket to the peer where `CONNECTS` says so ([`DatagramSocket::CONNECTS`]):
+    /// once connected, it is handed that peer's datagrams alone ([`queued_at`]).
     #[derive(Default)]
-    struct Loop(Box<LoopState>);
+    struct LoopOf<const CONNECTS: bool>(Box<LoopState>);
+
+    /// The loop of a stack whose dial does not connect its socket.
+    type Loop = LoopOf<false>;
+
+    /// The loop of a stack whose dial connects its socket to the peer it dials.
+    type ConnectingLoop = LoopOf<true>;
 
     /// What a [`Loop`] holds, boxed so the socket fits the words a link holds its socket in.
     #[derive(Default)]
@@ -3582,9 +3571,12 @@ mod tests {
         local: Option<SocketAddr>,
         /// Whether the socket was bound to the loopback device (`bind_to_device`).
         on_device: Cell<bool>,
-        /// The peer a dial connected the socket to (`Connecting`), and whether it refuses to.
+        /// The peer a dial connected the socket to (`ConnectingLoop`), and whether it refuses to.
         connected: Cell<Option<SocketAddr>>,
         refuses_connect: bool,
+        /// The datagrams of another source than the peer the socket is connected to, which its
+        /// stack dropped before any link could read them.
+        dropped: Cell<u32>,
         /// What every send is refused with while set.
         refusing: Cell<Option<Refused>>,
         /// Whether the socket holds its caller (`hold_for`), and each hold it was asked for.
@@ -3594,13 +3586,13 @@ mod tests {
         holds: core::cell::RefCell<Vec<u64>>,
     }
 
-    impl From<LoopState> for Loop {
+    impl<const CONNECTS: bool> From<LoopState> for LoopOf<CONNECTS> {
         fn from(state: LoopState) -> Self {
             Self(Box::new(state))
         }
     }
 
-    impl core::ops::Deref for Loop {
+    impl<const CONNECTS: bool> core::ops::Deref for LoopOf<CONNECTS> {
         type Target = LoopState;
 
         fn deref(&self) -> &LoopState {
@@ -3617,14 +3609,18 @@ mod tests {
         TooLong,
     }
 
-    impl<P: crate::erased_socket::PlacedSockets> crate::stream_link::StreamFlow<P> {
-        /// The test's socket the link holds.
-        fn looped(&self) -> &Loop {
-            self.held::<Loop>()
+    /// The test's loop socket a link over it holds.
+    trait Looped {
+        fn looped(&self) -> &LoopState;
+    }
+
+    impl<P: LoopPlace> Looped for crate::stream_link::StreamFlow<P> {
+        fn looped(&self) -> &LoopState {
+            self.held::<P::Socket>()
         }
     }
 
-    impl Loop {
+    impl<const CONNECTS: bool> LoopOf<CONNECTS> {
         fn take(&self, buf: &mut [u8]) -> Option<Received> {
             let (bytes, from) = self.inbound.borrow_mut().pop_front()?;
             let got = Received::copied(bytes.len(), buf.len(), from);
@@ -3633,7 +3629,7 @@ mod tests {
         }
     }
 
-    impl DatagramSocket for Loop {
+    impl<const CONNECTS: bool> DatagramSocket for LoopOf<CONNECTS> {
         type Error = Refused;
         type Carried = crate::erased_socket::Present;
 
@@ -3642,8 +3638,18 @@ mod tests {
 
         type Net = ();
 
+        const CONNECTS: bool = CONNECTS;
+
         fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Refused> {
-            Ok(Loop::default())
+            Ok(Self::default())
+        }
+
+        fn connect(&self, peer: SocketAddr) -> Result<(), Refused> {
+            if self.refuses_connect {
+                return Err(Refused::Failed);
+            }
+            self.connected.set(Some(peer));
+            Ok(())
         }
 
         // Out of the loopback NIC a socket is bound to its address; the test's host has no other.
@@ -3653,7 +3659,7 @@ mod tests {
             iface: &str,
         ) -> Option<Result<Self, Refused>> {
             Some(match iface {
-                "lo" => Ok(Loop::from(LoopState {
+                "lo" => Ok(Self::from(LoopState {
                     local: Some(SocketAddr::from(([127, 0, 0, 1], at.port()))),
                     ..LoopState::default()
                 })),
@@ -4028,7 +4034,7 @@ mod tests {
     /// is read, by the binding.
     const SYN: &[u8] = &[0x01, 0x09];
 
-    fn queued(socket: &Loop, bytes: &[u8]) {
+    fn queued(socket: &LoopState, bytes: &[u8]) {
         queued_from(socket, bytes, Sender::Peer);
     }
 
@@ -4038,7 +4044,7 @@ mod tests {
         Stranger,
     }
 
-    fn queued_from(socket: &Loop, bytes: &[u8], from: Sender) {
+    fn queued_from(socket: &LoopState, bytes: &[u8], from: Sender) {
         let from = match from {
             Sender::Peer => PEER,
             Sender::Stranger => STRANGER,
@@ -4046,53 +4052,97 @@ mod tests {
         queued_at(socket, bytes, from);
     }
 
-    fn queued_at(socket: &Loop, bytes: &[u8], from: SocketAddr) {
+    /// Queue `bytes` from `from` as the socket's stack takes them: a socket connected to its peer
+    /// is handed that peer's datagrams alone, as the stack drops every other source, which it
+    /// counts ([`LoopState::dropped`]).
+    fn queued_at(socket: &LoopState, bytes: &[u8], from: SocketAddr) {
+        if socket.connected.get().is_some_and(|peer| peer != from) {
+            socket.dropped.set(socket.dropped.get() + 1);
+            return;
+        }
+        handed(socket, bytes, from);
+    }
+
+    /// Hand the link `bytes` from `from` past the stack's drop of a source its socket is not
+    /// connected to: what a socket would hand a link only if its stack let every source through.
+    fn handed(socket: &LoopState, bytes: &[u8], from: SocketAddr) {
         socket
             .inbound
             .borrow_mut()
             .push_back((bytes.to_vec(), from));
     }
 
-    /// The driver the tests of the wait and of the link's behaviour are made over, a link that
-    /// dialled [`PEER`]: the heap profile's, with two outbound slots...
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn driver(socket: Loop) -> DatagramLink {
-        DatagramLink::initiator_with_buffers(socket, PEER, 64, TxRegion::heap(2, 32))
+    /// The loop socket of the place `P` over `state` as a dial to [`PEER`] hands it to its link:
+    /// connected to the peer where its type connects, as [`dial_socket`] leaves it.
+    fn dialled<P: LoopPlace>(state: LoopState) -> P::Socket {
+        let socket = P::Socket::from(state);
+        if <P::Socket as DatagramSocket>::CONNECTS {
+            socket.connect(PEER).expect("the loop connects");
+        }
+        socket
     }
 
-    /// ...or the slot profile's, whose two buffers are claimed from tables the test declares
-    /// (more cells than tests run at once) and go back when the driver is dropped.
+    /// The driver the tests of the wait and of the link's behaviour are made over, a link in the
+    /// place `P` that dialled [`PEER`] over a loop of `state`: the heap profile's, with two
+    /// outbound slots...
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn driver<P: LoopPlace>(state: LoopState) -> LinkIn<P> {
+        LinkIn::initiator_with_buffers(dialled::<P>(state), PEER, 64, TxRegion::heap(2, 32))
+    }
+
+    /// ...or the slot profile's, whose two buffers are claimed from tables of the test's thread
+    /// ([`slot_buffers`]) and go back when the driver is dropped.
     #[cfg(feature = "session-slot")]
-    fn driver(socket: Loop) -> DatagramLink {
+    fn driver<P: LoopPlace>(state: LoopState) -> LinkIn<P> {
         let (rx, tx) = slot_buffers();
-        DatagramLink::initiator_in(socket, PEER, RxRegion::table(rx), TxRegion::whole(tx))
+        LinkIn::initiator_in(
+            dialled::<P>(state),
+            PEER,
+            RxRegion::table(rx),
+            TxRegion::whole(tx),
+        )
     }
 
-    /// An accepting link, of the heap profile...
+    /// An accepting link in the place `P` over a loop of `state`, of the heap profile...
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn acceptor(socket: Loop) -> DatagramLink {
-        DatagramLink::acceptor_with_buffers(socket, 64, TxRegion::heap(2, 32))
+    fn acceptor<P: LoopPlace>(state: LoopState) -> LinkIn<P> {
+        LinkIn::acceptor_with_buffers(P::Socket::from(state), 64, TxRegion::heap(2, 32))
     }
 
     /// ...or of the slot profile.
     #[cfg(feature = "session-slot")]
-    fn acceptor(socket: Loop) -> DatagramLink {
+    fn acceptor<P: LoopPlace>(state: LoopState) -> LinkIn<P> {
         let (rx, tx) = slot_buffers();
-        DatagramLink::acceptor_in(socket, RxRegion::table(rx), TxRegion::whole(tx))
+        LinkIn::acceptor_in(
+            P::Socket::from(state),
+            RxRegion::table(rx),
+            TxRegion::whole(tx),
+        )
     }
 
+    /// A receive buffer and a frame buffer, claimed from tables of the calling thread's own. A
+    /// table is one task's to claim from and release to (`ByteCells`), and the tests run on
+    /// threads of their own at once, so tables two threads share would race; each thread's are
+    /// made once and kept for the run, with more cells than one test holds at once.
     #[cfg(feature = "session-slot")]
     fn slot_buffers() -> (
         wz_session_core::byte_cells::ByteBuf,
         wz_session_core::byte_cells::ByteBuf,
     ) {
         use wz_session_core::byte_cells::{ByteCells, ByteSource};
-        static RX: ByteCells<64, 64> = ByteCells::new();
-        static TX: ByteCells<32, 64> = ByteCells::new();
-        (
-            RX.claim().expect("a receive buffer"),
-            TX.claim().expect("a frame buffer"),
-        )
+        type Tables = (&'static ByteCells<64, 8>, &'static ByteCells<32, 8>);
+        std::thread_local! {
+            static TABLES: Tables = (
+                Box::leak(Box::new(ByteCells::new())),
+                Box::leak(Box::new(ByteCells::new())),
+            );
+        }
+        TABLES.with(|&(rx, tx)| {
+            (
+                rx.claim().expect("a receive buffer"),
+                tx.claim().expect("a frame buffer"),
+            )
+        })
     }
 
     /// The locator pair a reader of the link writes its ends as, `None` while it names none.
@@ -4273,9 +4323,8 @@ mod tests {
     /// refused send is the writer's end. The CONTROL is the send before the refusal. Turned red by
     /// a `send_datagram` that answers every refused send as `WriterGone`, by one that reads a
     /// failed send as a lost datagram, and by one that reads a datagram too long as a full buffer.
-    #[test]
-    fn a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on() {
-        let link = driver(Loop::default());
+    fn a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on<P: LoopPlace>() {
+        let link = driver::<P>(LoopState::default());
         assert_eq!(
             link.send_blocking(b"first", Reliability::Reliable),
             LinkSendOutcome::Sent,
@@ -4320,15 +4369,15 @@ mod tests {
             [b"first".to_vec(), b"after".to_vec(), b"shorter".to_vec()]
         );
     }
+    over_each_place!(a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on);
 
     #[test]
     fn the_test_syn_is_an_init_syn() {
         assert!(wz_session_core::datagram_peer::is_init_syn(SYN));
     }
 
-    #[test]
-    fn an_acceptor_is_bound_by_the_first_init_syn_and_answers_its_source() {
-        let link = acceptor(Loop::default());
+    fn an_acceptor_is_bound_by_the_first_init_syn_and_answers_its_source<P: LoopPlace>() {
+        let link = acceptor::<P>(LoopState::default());
         assert_eq!(link.peer(), None);
         assert!(endpoints(&link).is_none());
         assert_eq!(
@@ -4367,18 +4416,20 @@ mod tests {
             }
         );
     }
+    over_each_place!(an_acceptor_is_bound_by_the_first_init_syn_and_answers_its_source);
 
     /// The same binding over IPv6: an accepting link is bound by the first `InitSyn` from an IPv6
     /// end, names both ends in zenoh's bracketed text, answers that end, and passes over an IPv6
     /// stranger on the same port as it passes over an IPv4 one.
-    #[test]
-    fn an_ipv6_acceptor_is_bound_by_its_first_init_syn_and_names_its_ends_in_brackets() {
+    fn an_ipv6_acceptor_is_bound_by_its_first_init_syn_and_names_its_ends_in_brackets<
+        P: LoopPlace,
+    >() {
         let peer = SocketAddr::from((Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1), 7447));
         let stranger = SocketAddr::from((Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 9), 7447));
-        let link = acceptor(Loop::from(LoopState {
+        let link = acceptor::<P>(LoopState {
             local: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 4000))),
             ..LoopState::default()
-        }));
+        });
         queued_at(link.looped(), SYN, peer);
         assert_eq!(received(&link).as_deref(), Some(SYN));
         assert_eq!(link.peer(), Some(peer));
@@ -4399,14 +4450,16 @@ mod tests {
         );
         assert_eq!(link.foreign().strays, 1);
     }
+    over_each_place!(
+        an_ipv6_acceptor_is_bound_by_its_first_init_syn_and_names_its_ends_in_brackets
+    );
 
     /// A receive asked from inside the lend finds the buffer lent and reads nothing, and the next
     /// datagram waits for the next receive. Turned red by a receive that borrows its buffer with
     /// `borrow_mut`, which panics there.
     #[cfg(feature = "alloc")]
-    #[test]
-    fn a_receive_from_inside_the_lend_reads_nothing() {
-        let link = driver(Loop::default());
+    fn a_receive_from_inside_the_lend_reads_nothing<P: LoopPlace>() {
+        let link = driver::<P>(LoopState::default());
         queued(link.looped(), b"first");
         queued(link.looped(), b"second");
         let mut inner = None;
@@ -4414,20 +4467,21 @@ mod tests {
         assert_eq!(inner, Some(None), "the inner receive reads nothing");
         assert_eq!(received(&link).as_deref(), Some(&b"second"[..]));
     }
+    #[cfg(feature = "alloc")]
+    over_each_place!(a_receive_from_inside_the_lend_reads_nothing);
 
     /// The defect this rule exists for: one datagram from another address used to point the
     /// session's replies and keep-alives at that address until the peer next spoke. Now the
     /// session never sees it, on either receive, and every send still goes to the peer.
-    #[test]
-    fn a_strangers_datagram_reaches_no_session_and_moves_no_reply() {
+    fn a_strangers_datagram_reaches_no_session_and_moves_no_reply<P: LoopPlace>() {
         for accepted in [false, true] {
             let link = if accepted {
-                let link = acceptor(Loop::default());
+                let link = acceptor::<P>(LoopState::default());
                 queued(link.looped(), SYN);
                 assert_eq!(received(&link).as_deref(), Some(SYN));
                 link
             } else {
-                driver(Loop::default())
+                driver::<P>(LoopState::default())
             };
             queued_from(link.looped(), b"stray", Sender::Stranger);
             queued_from(link.looped(), SYN, Sender::Stranger);
@@ -4447,39 +4501,51 @@ mod tests {
                 Some(PEER),
                 "the reply goes to the peer, accepted={accepted}"
             );
+            // A socket the dial connected is handed nothing of the stranger's: its stack dropped
+            // both, so the link judges and counts neither.
+            let connected = !accepted && <P::Socket as DatagramSocket>::CONNECTS;
+            let judged = u32::from(!connected);
             assert_eq!(
                 link.foreign(),
                 ForeignCounts {
-                    strays: 1,
-                    refused: 1,
+                    strays: judged,
+                    refused: judged,
                     cut: 0
                 },
                 "accepted={accepted}"
             );
+            assert_eq!(
+                link.looped().dropped.get(),
+                2 - 2 * judged,
+                "the stack's drop, accepted={accepted}"
+            );
         }
     }
+    over_each_place!(a_strangers_datagram_reaches_no_session_and_moves_no_reply);
 
     /// A datagram the wait already took into the buffer is judged as one the receive takes.
-    #[test]
-    fn a_strangers_datagram_the_wait_took_is_passed_over_too() {
-        let socket = Loop::from(LoopState {
+    fn a_strangers_datagram_the_wait_took_is_passed_over_too<P: LoopPlace>() {
+        let socket = LoopState {
             timeouts: true,
             ..LoopState::default()
-        });
-        let link = driver(socket);
+        };
+        let link = driver::<P>(socket);
         queued_from(link.looped(), b"stray", Sender::Stranger);
         link.service();
         assert_eq!(link.looped().waiting_reads.get(), 1, "the wait read it");
         assert_eq!(received(&link), None);
-        assert_eq!(link.foreign().strays, 1);
+        // A socket the dial connected is handed none of it: its stack dropped it.
+        let connected = <P::Socket as DatagramSocket>::CONNECTS;
+        assert_eq!(link.foreign().strays, u32::from(!connected));
+        assert_eq!(link.looped().dropped.get(), u32::from(connected));
     }
+    over_each_place!(a_strangers_datagram_the_wait_took_is_passed_over_too);
 
     /// An `InitSyn` longer than the link's receive buffer (64 bytes here) arrives cut: it is
     /// counted as cut, binds nothing and is handed to nobody, and the whole one after it binds the
     /// link. Turned red by a link that judges or lends the head of a cut datagram.
-    #[test]
-    fn a_cut_init_syn_binds_nothing_and_is_counted_as_cut() {
-        let link = acceptor(Loop::default());
+    fn a_cut_init_syn_binds_nothing_and_is_counted_as_cut<P: LoopPlace>() {
+        let link = acceptor::<P>(LoopState::default());
         let mut long = SYN.to_vec();
         long.resize(65, 0);
         queued(link.looped(), &long);
@@ -4497,15 +4563,15 @@ mod tests {
             }
         );
     }
+    over_each_place!(a_cut_init_syn_binds_nothing_and_is_counted_as_cut);
 
     /// An `InitSyn` one byte past the zenoh preset's MTU, at an accepting link of that preset's
     /// buffer, is refused as cut and binds nothing, as zenoh's listener reads none of it past its
     /// MTU; the `InitSyn` after it binds the link (the CONTROL). Turned red by an acceptor whose
     /// buffer is not the MTU, or one that judges the head of a datagram cut to it.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn a_handshake_past_the_zenoh_mtu_is_refused_as_zenoh_refuses_it() {
-        let link: DatagramLink = DatagramLink::acceptor(Loop::default());
+    fn a_handshake_past_the_zenoh_mtu_is_refused_as_zenoh_refuses_it<P: LoopPlace>() {
+        let link = LinkIn::<P>::acceptor(P::Socket::default());
         assert_eq!(link.link_rx_capacity(), UDP_RX_CAPACITY);
         let mut long = SYN.to_vec();
         long.resize(UDP_RX_CAPACITY + 1, 0);
@@ -4517,14 +4583,15 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(SYN));
         assert_eq!(link.peer(), Some(PEER));
     }
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    over_each_place!(a_handshake_past_the_zenoh_mtu_is_refused_as_zenoh_refuses_it);
 
     /// The peer's datagram longer than the buffer is passed over in the receive that took it,
     /// counted as cut, and the receive reads on to the whole one behind it; one exactly as long as
     /// the buffer is whole. The same holds of one the wait took into the buffer. Turned red by a
     /// receive that lends a cut datagram or stops at it.
-    #[test]
-    fn the_peers_cut_datagram_is_passed_over_and_counted() {
-        let link = driver(Loop::default());
+    fn the_peers_cut_datagram_is_passed_over_and_counted<P: LoopPlace>() {
+        let link = driver::<P>(LoopState::default());
         queued(link.looped(), &[7; 65]);
         queued(link.looped(), &[8; 64]);
         assert_eq!(
@@ -4534,33 +4601,39 @@ mod tests {
         );
         assert_eq!(link.foreign().cut, 1);
 
-        let waiting = driver(Loop::from(LoopState {
+        let waiting = driver::<P>(LoopState {
             timeouts: true,
             ..LoopState::default()
-        }));
+        });
         queued(waiting.looped(), &[7; 65]);
         waiting.service();
         assert_eq!(waiting.looped().waiting_reads.get(), 1, "the wait read it");
         assert_eq!(received(&waiting), None, "and kept none of it");
         assert_eq!(waiting.foreign().cut, 1);
     }
+    over_each_place!(the_peers_cut_datagram_is_passed_over_and_counted);
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn an_initiator_sends_to_its_peer_before_it_has_heard_from_it() {
-        let link = DatagramLink::initiator_with_capacity(Loop::default(), PEER, 64);
+    fn an_initiator_sends_to_its_peer_before_it_has_heard_from_it<P: LoopPlace>() {
+        let link =
+            LinkIn::<P>::initiator_with_capacity(dialled::<P>(LoopState::default()), PEER, 64);
         assert_eq!(link.peer(), Some(PEER));
         assert_eq!(
             link.send_blocking(b"init", Reliability::Reliable),
             LinkSendOutcome::Sent
         );
     }
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    over_each_place!(an_initiator_sends_to_its_peer_before_it_has_heard_from_it);
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn the_session_encodes_into_a_lent_slot_and_the_slot_returns_at_the_send() {
-        let link =
-            DatagramLink::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(2, 32));
+    fn the_session_encodes_into_a_lent_slot_and_the_slot_returns_at_the_send<P: LoopPlace>() {
+        let link = LinkIn::<P>::initiator_with_buffers(
+            dialled::<P>(LoopState::default()),
+            PEER,
+            64,
+            TxRegion::heap(2, 32),
+        );
         assert_eq!(
             link.link_mtu(),
             32,
@@ -4595,12 +4668,17 @@ mod tests {
             "the frame's room is back once it is sent"
         );
     }
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    over_each_place!(the_session_encodes_into_a_lent_slot_and_the_slot_returns_at_the_send);
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn a_send_past_the_slot_is_dropped_oversize_and_gives_the_slot_back() {
-        let link =
-            DatagramLink::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(1, 8));
+    fn a_send_past_the_slot_is_dropped_oversize_and_gives_the_slot_back<P: LoopPlace>() {
+        let link = LinkIn::<P>::initiator_with_buffers(
+            dialled::<P>(LoopState::default()),
+            PEER,
+            64,
+            TxRegion::heap(1, 8),
+        );
         let grant = link.tx_lend(4, Priority::Data).expect("a slot").grant;
         assert_eq!(
             link.tx_slot_send(grant.slot, 4, 5, Reliability::Reliable, Priority::Data),
@@ -4609,6 +4687,8 @@ mod tests {
         assert!(link.looped().sent.borrow().is_empty());
         assert!(link.tx_lend(4, Priority::Data).is_some());
     }
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    over_each_place!(a_send_past_the_slot_is_dropped_oversize_and_gives_the_slot_back);
 
     /// The pacing of a datagram link's fragments (`fragment-pacing`), on the time the test tells
     /// the link and the holds its socket is asked for.
@@ -4629,9 +4709,14 @@ mod tests {
 
         /// A link over a socket of `state` whose ring holds `records` slots, pacing `burst`
         /// fragments then `gap_us`, told the time 10 000 us.
-        fn paced(state: LoopState, records: usize, burst: u32, gap_us: u64) -> DatagramLink {
-            let link = DatagramLink::initiator_with_buffers(
-                Loop::from(state),
+        fn paced<P: LoopPlace>(
+            state: LoopState,
+            records: usize,
+            burst: u32,
+            gap_us: u64,
+        ) -> LinkIn<P> {
+            let link = LinkIn::initiator_with_buffers(
+                dialled::<P>(state),
                 PEER,
                 64,
                 TxRegion::heap(records, 32),
@@ -4642,7 +4727,12 @@ mod tests {
         }
 
         /// Write a datagram of `header` and `tag` into the slot `lent` and hand it back.
-        fn hand_in(link: &DatagramLink, lent: TxLent, header: u8, tag: u8) -> LinkSendOutcome {
+        fn hand_in<P: LoopPlace>(
+            link: &LinkIn<P>,
+            lent: TxLent,
+            header: u8,
+            tag: u8,
+        ) -> LinkSendOutcome {
             // SAFETY: the slot was lent to this test alone and is 32 bytes long.
             unsafe { core::slice::from_raw_parts_mut(lent.base, 2) }
                 .copy_from_slice(&[header, tag]);
@@ -4650,13 +4740,13 @@ mod tests {
         }
 
         /// Hand the link a datagram of `header` and `tag` in a slot it lends.
-        fn hand(link: &DatagramLink, header: u8, tag: u8) -> LinkSendOutcome {
+        fn hand<P: LoopPlace>(link: &LinkIn<P>, header: u8, tag: u8) -> LinkSendOutcome {
             let lent = link.tx_lend(32, Priority::Data).expect("a slot");
             hand_in(link, lent, header, tag)
         }
 
         /// The tags of the datagrams on the wire, in the order they were written.
-        fn tags(link: &DatagramLink) -> Vec<u8> {
+        fn tags<P: LoopPlace>(link: &LinkIn<P>) -> Vec<u8> {
             link.looped()
                 .sent
                 .borrow()
@@ -4670,9 +4760,8 @@ mod tests {
         /// the time the link is told reaches its due. Turned red by a link that writes a fragment
         /// whose wait is not 0 (`keep_paced`'s test of the pacer), or one that writes it before
         /// its due (`write_due`'s).
-        #[test]
-        fn a_burst_leaves_at_once_and_the_next_fragment_waits_for_the_gap() {
-            let link = paced(LoopState::default(), 4, 2, 1_000);
+        fn a_burst_leaves_at_once_and_the_next_fragment_waits_for_the_gap<P: LoopPlace>() {
+            let link = paced::<P>(LoopState::default(), 4, 2, 1_000);
             assert_eq!(hand(&link, FRAGMENT, 1), LinkSendOutcome::Sent);
             assert_eq!(hand(&link, FRAGMENT, 2), LinkSendOutcome::Sent);
             assert_eq!(
@@ -4692,15 +4781,15 @@ mod tests {
             assert_eq!(tags(&link), [1, 2, 3], "written at its due");
             assert_eq!(link.paced_due_us(), None, "nothing kept");
         }
+        over_each_place!(a_burst_leaves_at_once_and_the_next_fragment_waits_for_the_gap);
 
         /// A frame handed behind a kept fragment waits for it, as a writer's queue keeps its order,
         /// and leaves with it at its due; a frame that is not a fragment, with nothing kept, leaves
         /// at once and ends the run of fragments before it. Turned red by a link that writes a
         /// frame past a kept one (`keep_paced`'s `front().is_none()`), or that holds a
         /// frame that is not a fragment.
-        #[test]
-        fn a_frame_behind_a_kept_fragment_leaves_after_it() {
-            let link = paced(LoopState::default(), 4, 1, 1_000);
+        fn a_frame_behind_a_kept_fragment_leaves_after_it<P: LoopPlace>() {
+            let link = paced::<P>(LoopState::default(), 4, 1, 1_000);
             assert_eq!(hand(&link, FRAGMENT, 1), LinkSendOutcome::Sent);
             assert_eq!(hand(&link, FRAME, 2), LinkSendOutcome::Sent);
             assert_eq!(hand(&link, FRAGMENT, 3), LinkSendOutcome::Sent);
@@ -4719,15 +4808,15 @@ mod tests {
                 "both in the order they were handed"
             );
         }
+        over_each_place!(a_frame_behind_a_kept_fragment_leaves_after_it);
 
         /// A sender asks for room: answered at once while the ring has a slot beside the kept
         /// fragment, with no hold; held by the socket until the kept fragment's due once the ring
         /// is full, which writes it and frees its slot, the wait it took answered. Turned red by
         /// a link that holds its sender while it has room (`wait_paced`'s `room()` first), or
         /// that answers a full ring with room before its due.
-        #[test]
-        fn a_sender_waits_only_while_the_paced_ring_is_full() {
-            let link = paced(
+        fn a_sender_waits_only_while_the_paced_ring_is_full<P: LoopPlace>() {
+            let link = paced::<P>(
                 LoopState {
                     can_hold: true,
                     ..LoopState::default()
@@ -4774,15 +4863,17 @@ mod tests {
                 "its slot is free"
             );
         }
+        over_each_place!(a_sender_waits_only_while_the_paced_ring_is_full);
 
         /// A full ring whose first kept frame is due past the sender's wait holds the sender for
         /// the wait and answers congestion, nothing written; over a socket that cannot hold, it
         /// answers congestion at once. Turned red by a wait past its budget (`wait_paced`'s
         /// `left_us`), or one that answers room on a socket that did not hold.
-        #[test]
-        fn a_full_ring_past_the_wait_or_over_a_socket_that_cannot_hold_is_congested() {
+        fn a_full_ring_past_the_wait_or_over_a_socket_that_cannot_hold_is_congested<
+            P: LoopPlace,
+        >() {
             for can_hold in [true, false] {
-                let link = paced(
+                let link = paced::<P>(
                     LoopState {
                         can_hold,
                         ..LoopState::default()
@@ -4812,15 +4903,17 @@ mod tests {
                 assert_eq!(tags(&link), [1], "nothing written before the due");
             }
         }
+        over_each_place!(a_full_ring_past_the_wait_or_over_a_socket_that_cannot_hold_is_congested);
 
         /// A paced link keeps a fragment not due yet in the record it was lent, so its ring is its
         /// writer's queue: once the kept fragments fill it no slot is lent; and its Close writes all
         /// it keeps, in order, the pacing set aside, which gives the records back. Turned red by a
         /// link that keeps a frame outside its record, or a close that leaves kept frames behind
         /// (`write_kept_now`).
-        #[test]
-        fn a_paced_links_kept_fragments_fill_its_ring_and_its_close_writes_them_all() {
-            let link = paced(LoopState::default(), PACED_FRAMES, 1, 1_000);
+        fn a_paced_links_kept_fragments_fill_its_ring_and_its_close_writes_them_all<
+            P: LoopPlace,
+        >() {
+            let link = paced::<P>(LoopState::default(), PACED_FRAMES, 1, 1_000);
             assert_eq!(hand(&link, FRAGMENT, 0), LinkSendOutcome::Sent);
             let mut tag = 1u8;
             while let Some(lent) = link.tx_lend(32, Priority::Data) {
@@ -4844,6 +4937,7 @@ mod tests {
                 "their records are given back"
             );
         }
+        over_each_place!(a_paced_links_kept_fragments_fill_its_ring_and_its_close_writes_them_all);
     }
 
     /// A datagram handed over as bytes is copied into a slot the link lends and sent from there:
@@ -4851,10 +4945,13 @@ mod tests {
     /// oversize past a slot with the slot given back, and sent once a slot is free. Turned red by a
     /// byte send that writes to the socket without a slot, or keeps the slot of an oversize one.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn a_datagram_of_bytes_is_sent_from_a_slot_the_link_lends() {
-        let link =
-            DatagramLink::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(1, 8));
+    fn a_datagram_of_bytes_is_sent_from_a_slot_the_link_lends<P: LoopPlace>() {
+        let link = LinkIn::<P>::initiator_with_buffers(
+            dialled::<P>(LoopState::default()),
+            PEER,
+            64,
+            TxRegion::heap(1, 8),
+        );
         let held = link.tx_lend(8, Priority::Data).expect("the whole ring");
         assert_eq!(
             link.send_blocking(b"init", Reliability::Reliable),
@@ -4879,14 +4976,17 @@ mod tests {
             "the slot is back once it is sent"
         );
     }
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    over_each_place!(a_datagram_of_bytes_is_sent_from_a_slot_the_link_lends);
 
     /// A driver given no storage lends its session the slots it needs, each as long as what its
     /// buffer receives, and none past them while they are out. Turned red by a driver that lends
     /// fewer (`TxRegion::for_link` without its `max`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn a_driver_given_no_storage_lends_its_sessions_slots_of_what_its_buffer_receives() {
-        let link = DatagramLink::acceptor_with_capacity(Loop::default(), 64);
+    fn a_driver_given_no_storage_lends_its_sessions_slots_of_what_its_buffer_receives<
+        P: LoopPlace,
+    >() {
+        let link = LinkIn::<P>::acceptor_with_capacity(P::Socket::default(), 64);
         let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
             link.tx_lend(64, Priority::Data)
                 .expect("a frame its session needs")
@@ -4908,6 +5008,10 @@ mod tests {
             "the advertised batch is held to the receive buffer, lent storage or not"
         );
     }
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    over_each_place!(
+        a_driver_given_no_storage_lends_its_sessions_slots_of_what_its_buffer_receives
+    );
 
     /// A link whose storage is longer than UDP's link MTU sends frames of that MTU at most and
     /// still receives, and advertises, the whole datagram: a link of the largest datagram, one
@@ -4915,34 +5019,39 @@ mod tests {
     /// the MTU stays the bound (the control). Turned red by a `link_mtu` without its
     /// `min(UDP_LINK_MTU)`, which answers 65,535 for the first three.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn a_link_with_storage_past_the_udp_mtu_sends_frames_of_that_mtu() {
-        let whole = DatagramLink::initiator(Loop::default(), PEER);
+    fn a_link_with_storage_past_the_udp_mtu_sends_frames_of_that_mtu<P: LoopPlace>() {
+        let whole = LinkIn::<P>::initiator(dialled::<P>(LoopState::default()), PEER);
         assert_eq!(whole.link_mtu(), UDP_LINK_MTU);
         assert_eq!(
             whole.link_rx_capacity(),
             UDP_RX_CAPACITY,
             "it receives the largest datagram"
         );
-        let accepting = DatagramLink::acceptor(Loop::default());
+        let accepting = LinkIn::<P>::acceptor(P::Socket::default());
         assert_eq!(accepting.link_mtu(), UDP_LINK_MTU);
         let batch = usize::from(u16::MAX);
-        let lent = DatagramLink::initiator_with_buffers(
-            Loop::default(),
+        let lent = LinkIn::<P>::initiator_with_buffers(
+            dialled::<P>(LoopState::default()),
             PEER,
             batch,
             TxRegion::heap(wz_session_core::link::SESSION_TX_SLOTS, batch),
         );
         assert_eq!(lent.link_mtu(), UDP_LINK_MTU);
         assert_eq!(lent.link_rx_capacity(), batch);
-        let short =
-            DatagramLink::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(2, 32));
+        let short = LinkIn::<P>::initiator_with_buffers(
+            dialled::<P>(LoopState::default()),
+            PEER,
+            64,
+            TxRegion::heap(2, 32),
+        );
         assert_eq!(
             short.link_mtu(),
             32,
             "CONTROL: a shorter slot stays the bound"
         );
     }
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    over_each_place!(a_link_with_storage_past_the_udp_mtu_sends_frames_of_that_mtu);
 
     /// The test's socket, whose datagrams a layer of its own seals: a `dtls/` link's records of
     /// at most [`SEALED_MTU`] bytes of frame each.
@@ -5046,13 +5155,14 @@ mod tests {
         assert_eq!(plain.link_mtu(), UDP_LINK_MTU);
     }
 
-    #[test]
-    fn a_socket_whose_reads_time_out_is_read_once_by_the_wait_and_not_again_by_the_receive() {
-        let socket = Loop::from(LoopState {
+    fn a_socket_whose_reads_time_out_is_read_once_by_the_wait_and_not_again_by_the_receive<
+        P: LoopPlace,
+    >() {
+        let socket = LoopState {
             timeouts: true,
             ..LoopState::default()
-        });
-        let link = driver(socket);
+        };
+        let link = driver::<P>(socket);
         queued(link.looped(), b"one");
         link.service();
         assert_eq!(link.looped().waiting_reads.get(), 1);
@@ -5072,18 +5182,20 @@ mod tests {
         link.service();
         assert_eq!(link.looped().waiting_reads.get(), 2);
     }
+    over_each_place!(
+        a_socket_whose_reads_time_out_is_read_once_by_the_wait_and_not_again_by_the_receive
+    );
 
     /// A datagram the session keeps lies where a wait would read the next one: the wait reads
     /// none while it is held, the next receive lends it again, and the one behind it follows.
     /// Turned red by a wait that reads into the buffer over a kept datagram, which then lends the
     /// later datagram's bytes as the kept one.
-    #[test]
-    fn a_wait_reads_nothing_over_a_datagram_the_session_kept() {
-        let socket = Loop::from(LoopState {
+    fn a_wait_reads_nothing_over_a_datagram_the_session_kept<P: LoopPlace>() {
+        let socket = LoopState {
             timeouts: true,
             ..LoopState::default()
-        });
-        let link = driver(socket);
+        };
+        let link = driver::<P>(socket);
         queued(link.looped(), b"one");
         assert!(link.recv_with(&mut |bytes| {
             assert_eq!(bytes, b"one");
@@ -5105,10 +5217,10 @@ mod tests {
         assert_eq!(got, b"two");
         assert!(!link.holds_input());
     }
+    over_each_place!(a_wait_reads_nothing_over_a_datagram_the_session_kept);
 
-    #[test]
-    fn a_socket_with_no_timeout_waits_and_the_receive_reads() {
-        let link = driver(Loop::default());
+    fn a_socket_with_no_timeout_waits_and_the_receive_reads<P: LoopPlace>() {
+        let link = driver::<P>(LoopState::default());
         queued(link.looped(), b"one");
         link.service();
         assert_eq!(link.looped().waits.get(), 1);
@@ -5118,18 +5230,20 @@ mod tests {
         assert_eq!(got, b"one");
         assert!(!link.recv_with(&mut |_| unreachable!("nothing is queued")));
     }
+    over_each_place!(a_socket_with_no_timeout_waits_and_the_receive_reads);
 
-    fn arming_socket() -> Loop {
-        Loop::from(LoopState {
+    fn arming_socket() -> LoopState {
+        LoopState {
             timeouts: true,
             can_arm: true,
             ..LoopState::default()
-        })
+        }
     }
 
-    #[test]
-    fn a_link_waits_in_the_largest_power_of_two_not_above_what_is_due_and_arms_once_per_step() {
-        let link = driver(arming_socket()).with_idle_wait_ms(1000);
+    fn a_link_waits_in_the_largest_power_of_two_not_above_what_is_due_and_arms_once_per_step<
+        P: LoopPlace,
+    >() {
+        let link = driver::<P>(arming_socket()).with_idle_wait_ms(1000);
         for (due, armed) in [
             (5000u64, 512),
             (1000, 512),
@@ -5153,11 +5267,15 @@ mod tests {
             "every pass waited once, in the read"
         );
     }
+    over_each_place!(
+        a_link_waits_in_the_largest_power_of_two_not_above_what_is_due_and_arms_once_per_step
+    );
 
-    #[test]
-    fn a_wait_never_ends_after_the_deadline_it_came_from_and_is_more_than_half_of_it() {
+    fn a_wait_never_ends_after_the_deadline_it_came_from_and_is_more_than_half_of_it<
+        P: LoopPlace,
+    >() {
         for due in 2..=1000u64 {
-            let link = driver(arming_socket()).with_idle_wait_ms(1000);
+            let link = driver::<P>(arming_socket()).with_idle_wait_ms(1000);
             link.service_within(due * 1000);
             let armed = link.armed_wait_ms() as u64;
             assert!(
@@ -5170,14 +5288,14 @@ mod tests {
             );
         }
     }
+    over_each_place!(a_wait_never_ends_after_the_deadline_it_came_from_and_is_more_than_half_of_it);
 
     /// The time due comes in microseconds and the socket's timeout is armed in milliseconds: the
     /// part of a millisecond is dropped, so a wait never ends after what is due, and what is due
     /// in less than two milliseconds is waited on for the tick. Turned red by a conversion that
     /// rounds up, which arms 4 ms for a deadline 3,999 us away.
-    #[test]
-    fn a_wait_due_in_microseconds_is_armed_at_the_milliseconds_below_it() {
-        let link = driver(arming_socket()).with_idle_wait_ms(1000);
+    fn a_wait_due_in_microseconds_is_armed_at_the_milliseconds_below_it<P: LoopPlace>() {
+        let link = driver::<P>(arming_socket()).with_idle_wait_ms(1000);
         link.service_within(3_999);
         assert_eq!(link.armed_wait_ms(), 2, "3,999 us is 3 whole ms, so 2");
         link.service_within(8_500);
@@ -5196,24 +5314,24 @@ mod tests {
         );
         assert_eq!(*link.looped().arms.borrow(), [2, 8, 1]);
     }
+    over_each_place!(a_wait_due_in_microseconds_is_armed_at_the_milliseconds_below_it);
 
-    #[test]
-    fn the_image_caps_the_wait_and_without_its_leave_a_link_waits_the_tick() {
-        let capped = driver(arming_socket()).with_idle_wait_ms(100);
+    fn the_image_caps_the_wait_and_without_its_leave_a_link_waits_the_tick<P: LoopPlace>() {
+        let capped = driver::<P>(arming_socket()).with_idle_wait_ms(100);
         capped.service_within(60_000_000);
         assert_eq!(capped.armed_wait_ms(), 64, "capped at 100 ms, so 64");
 
         // The default is the tick: a deadline an hour away does not make this link wait.
-        let default = driver(arming_socket());
+        let default = driver::<P>(arming_socket());
         default.service_within(3_600_000_000);
         assert!(default.looped().arms.borrow().is_empty(), "no re-arming");
         assert_eq!(default.armed_wait_ms(), SERVICE_WAIT_MS);
         assert_eq!(default.looped().waiting_reads.get(), 1, "one tick's read");
     }
+    over_each_place!(the_image_caps_the_wait_and_without_its_leave_a_link_waits_the_tick);
 
-    #[test]
-    fn a_budget_of_nothing_waits_for_nothing_and_the_receive_reads_what_is_queued() {
-        let link = driver(arming_socket()).with_idle_wait_ms(1000);
+    fn a_budget_of_nothing_waits_for_nothing_and_the_receive_reads_what_is_queued<P: LoopPlace>() {
+        let link = driver::<P>(arming_socket()).with_idle_wait_ms(1000);
         queued(link.looped(), b"queued");
         link.service_within(0);
         assert_eq!(link.looped().waiting_reads.get(), 0, "no read to wait on");
@@ -5227,25 +5345,25 @@ mod tests {
         link.service_within(5_000);
         assert_eq!(link.looped().waiting_reads.get(), 1);
     }
+    over_each_place!(a_budget_of_nothing_waits_for_nothing_and_the_receive_reads_what_is_queued);
 
-    #[test]
-    fn a_service_asked_for_after_a_long_wait_puts_the_tick_back() {
-        let link = driver(arming_socket()).with_idle_wait_ms(1000);
+    fn a_service_asked_for_after_a_long_wait_puts_the_tick_back<P: LoopPlace>() {
+        let link = driver::<P>(arming_socket()).with_idle_wait_ms(1000);
         link.service_within(1_000_000);
         assert_eq!(link.armed_wait_ms(), 512);
         link.service();
         assert_eq!(link.armed_wait_ms(), SERVICE_WAIT_MS);
         assert_eq!(*link.looped().arms.borrow(), [512, 1]);
     }
+    over_each_place!(a_service_asked_for_after_a_long_wait_puts_the_tick_back);
 
-    #[test]
-    fn a_socket_that_cannot_be_armed_is_waited_on_for_the_tick() {
-        let socket = Loop::from(LoopState {
+    fn a_socket_that_cannot_be_armed_is_waited_on_for_the_tick<P: LoopPlace>() {
+        let socket = LoopState {
             timeouts: true,
             can_arm: false,
             ..LoopState::default()
-        });
-        let link = driver(socket).with_idle_wait_ms(1000);
+        };
+        let link = driver::<P>(socket).with_idle_wait_ms(1000);
         link.service_within(1_000_000);
         assert_eq!(link.armed_wait_ms(), SERVICE_WAIT_MS, "nothing was armed");
         assert_eq!(
@@ -5254,28 +5372,31 @@ mod tests {
             "the tick's read, once"
         );
     }
+    over_each_place!(a_socket_that_cannot_be_armed_is_waited_on_for_the_tick);
 
-    #[test]
-    fn a_socket_with_no_read_timeout_is_polled_for_the_tick_whatever_is_due() {
-        let link = driver(Loop::default()).with_idle_wait_ms(1000);
+    fn a_socket_with_no_read_timeout_is_polled_for_the_tick_whatever_is_due<P: LoopPlace>() {
+        let link = driver::<P>(LoopState::default()).with_idle_wait_ms(1000);
         link.service_within(1_000_000);
         assert_eq!(link.looped().waits.get(), 1);
         assert!(link.looped().arms.borrow().is_empty());
     }
+    over_each_place!(a_socket_with_no_read_timeout_is_polled_for_the_tick_whatever_is_due);
 
-    #[test]
-    fn a_link_asks_the_loop_for_the_deadline_only_when_its_image_let_it_wait_longer() {
+    fn a_link_asks_the_loop_for_the_deadline_only_when_its_image_let_it_wait_longer<
+        P: LoopPlace,
+    >() {
         assert!(
-            !driver(arming_socket()).uses_wake_budget(),
+            !driver::<P>(arming_socket()).uses_wake_budget(),
             "the default is the tick"
         );
-        assert!(!driver(arming_socket())
+        assert!(!driver::<P>(arming_socket())
             .with_idle_wait_ms(1)
             .uses_wake_budget());
-        assert!(driver(arming_socket())
+        assert!(driver::<P>(arming_socket())
             .with_idle_wait_ms(1000)
             .uses_wake_budget());
     }
+    over_each_place!(a_link_asks_the_loop_for_the_deadline_only_when_its_image_let_it_wait_longer);
 
     /// A datagram link keeps the NICs its stack names for the address it answers its peer from
     /// (`DatagramSocket::local_toward`), or for the socket's own address while it has no peer; a
@@ -5517,13 +5638,12 @@ mod tests {
     /// by value. Turned red by a field `with_peer_in` writes otherwise than `with_peer` did, or a
     /// driver answered from elsewhere than its place.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn a_link_written_where_it_lies_is_the_link_a_value_is() {
-        let mut place = core::mem::MaybeUninit::<DatagramLink>::uninit();
+    fn a_link_written_where_it_lies_is_the_link_a_value_is<P: LoopPlace>() {
+        let mut place = core::mem::MaybeUninit::<LinkIn<P>>::uninit();
         let at = place.as_ptr();
-        let link = DatagramLink::with_peer_in(
+        let link = LinkIn::<P>::with_peer_in(
             &mut place,
-            Loop::default(),
+            dialled::<P>(LoopState::default()),
             Some(PEER),
             RxRegion::own(vec![0u8; 64]),
             TxRegion::heap(2, 32),
@@ -5541,6 +5661,8 @@ mod tests {
         // SAFETY: `with_peer_in` wrote the driver whole in `place`, dropped once, here.
         unsafe { place.assume_init_drop() };
     }
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    over_each_place!(a_link_written_where_it_lies_is_the_link_a_value_is);
 
     /// A socket of a type with values is handed whole to what keeps it, the maker of every link
     /// over a socket. Turned red by a provided `kept_by` that does not hand `keep` the socket.
@@ -5553,18 +5675,18 @@ mod tests {
         assert_eq!(socket.kept_by(|kept| kept.local()), PEER);
     }
 
-    #[test]
-    fn a_wait_asked_for_from_inside_a_receive_falls_back_to_the_socket_wait() {
-        let socket = Loop::from(LoopState {
+    fn a_wait_asked_for_from_inside_a_receive_falls_back_to_the_socket_wait<P: LoopPlace>() {
+        let socket = LoopState {
             timeouts: true,
             ..LoopState::default()
-        });
-        let link = driver(socket);
+        };
+        let link = driver::<P>(socket);
         queued(link.looped(), b"one");
         assert!(link.recv_with(&mut |_| link.service()));
         assert_eq!(link.looped().waits.get(), 1);
         assert_eq!(link.looped().waiting_reads.get(), 0);
     }
+    over_each_place!(a_wait_asked_for_from_inside_a_receive_falls_back_to_the_socket_wait);
 
     /// The slot profile's stack over datagram sockets alone: the one stack of every slot
     /// profile's links, named with no stream dial, whose links are the one body in the slot.
@@ -5586,7 +5708,9 @@ mod tests {
 
         const NODE: IpAddr = LOCAL.ip();
 
-        type Stack = IpStack<Loop, NoDial>;
+        /// The stack over a loop whose dial connects its socket where `CONNECTS` says so. Each test
+        /// runs over both, one after the other, as each of its tables holds one buffer.
+        type Stack<const CONNECTS: bool> = IpStack<LoopOf<CONNECTS>, NoDial>;
 
         /// The datagram flow of a link the stack opened as one.
         fn datagram<P: crate::erased_socket::PlacedSockets, X>(
@@ -5602,20 +5726,29 @@ mod tests {
         /// keeps its buffers past the link.
         #[test]
         fn a_dial_claims_both_buffers_and_a_table_with_none_free_refuses() {
-            let mut stack = Stack::new(NODE, &RX, &TX, NoDial);
-            let link = stack.bind(Locator::udp(TO_PEER)).expect("the first dial");
-            assert_eq!(datagram(&link).peer(), Some(PEER));
-            assert_eq!(link.link_mtu(), 32);
-            assert_eq!(link.link_rx_capacity(), 64);
-            assert!(matches!(
-                stack.bind(Locator::udp(TO_PEER)),
-                Err(LinkOpenError::Exhausted)
-            ));
-            drop(link);
-            assert!(
-                stack.bind(Locator::udp(TO_PEER)).is_ok(),
-                "the buffers go back with the link"
-            );
+            fn over<const CONNECTS: bool>() {
+                let mut stack = Stack::<CONNECTS>::new(NODE, &RX, &TX, NoDial);
+                let link = stack.bind(Locator::udp(TO_PEER)).expect("the first dial");
+                assert_eq!(datagram(&link).peer(), Some(PEER));
+                assert_eq!(
+                    datagram(&link).looped().connected.get(),
+                    CONNECTS.then_some(PEER),
+                    "the dial connects the socket of a stack that connects"
+                );
+                assert_eq!(link.link_mtu(), 32);
+                assert_eq!(link.link_rx_capacity(), 64);
+                assert!(matches!(
+                    stack.bind(Locator::udp(TO_PEER)),
+                    Err(LinkOpenError::Exhausted)
+                ));
+                drop(link);
+                assert!(
+                    stack.bind(Locator::udp(TO_PEER)).is_ok(),
+                    "the buffers go back with the link"
+                );
+            }
+            over::<false>();
+            over::<true>();
         }
 
         static TCP_RX: ByteCells<64, 1> = ByteCells::new();
@@ -5625,19 +5758,23 @@ mod tests {
         /// buffer before it is refused, or is not refused as unsupported.
         #[test]
         fn a_stack_of_datagram_sockets_refuses_a_stream_and_claims_nothing() {
-            let mut stack = Stack::new(NODE, &TCP_RX, &TCP_TX, NoDial);
-            assert!(matches!(
-                stack.bind(Locator::tcp(TO_PEER)),
-                Err(LinkOpenError::Unsupported)
-            ));
-            assert!(matches!(
-                stack.bind(Locator::tls(TO_PEER)),
-                Err(LinkOpenError::Unsupported)
-            ));
-            assert!(
-                stack.bind(Locator::udp(TO_PEER)).is_ok(),
-                "both buffers still free"
-            );
+            fn over<const CONNECTS: bool>() {
+                let mut stack = Stack::<CONNECTS>::new(NODE, &TCP_RX, &TCP_TX, NoDial);
+                assert!(matches!(
+                    stack.bind(Locator::tcp(TO_PEER)),
+                    Err(LinkOpenError::Unsupported)
+                ));
+                assert!(matches!(
+                    stack.bind(Locator::tls(TO_PEER)),
+                    Err(LinkOpenError::Unsupported)
+                ));
+                assert!(
+                    stack.bind(Locator::udp(TO_PEER)).is_ok(),
+                    "both buffers still free"
+                );
+            }
+            over::<false>();
+            over::<true>();
         }
 
         static LEND_RX: ByteCells<64, 1> = ByteCells::new();
@@ -5645,37 +5782,41 @@ mod tests {
 
         #[test]
         fn the_fixed_driver_lends_its_one_slot_and_takes_it_back_at_the_send() {
-            let mut stack = Stack::new(NODE, &LEND_RX, &LEND_TX, NoDial);
-            let link = stack.bind(Locator::udp(TO_PEER)).expect("a dial");
-            let lent = link.tx_lend(32, Priority::Data).expect("the one frame");
-            assert!(
-                link.tx_lend(1, Priority::Data).is_none(),
-                "a byte buffer is one frame, and it is out"
-            );
-            assert_eq!(lent.len, 32);
-            // SAFETY: the slot was lent to this test alone and is 32 bytes long.
-            unsafe { core::slice::from_raw_parts_mut(lent.base, 3) }.copy_from_slice(b"abc");
-            assert_eq!(
-                link.tx_slot_send(lent.grant.slot, 0, 3, Reliability::Reliable, Priority::Data),
-                LinkSendOutcome::Sent
-            );
-            assert_eq!(datagram(&link).looped().sent.borrow()[0].1, b"abc");
+            fn over<const CONNECTS: bool>() {
+                let mut stack = Stack::<CONNECTS>::new(NODE, &LEND_RX, &LEND_TX, NoDial);
+                let link = stack.bind(Locator::udp(TO_PEER)).expect("a dial");
+                let lent = link.tx_lend(32, Priority::Data).expect("the one frame");
+                assert!(
+                    link.tx_lend(1, Priority::Data).is_none(),
+                    "a byte buffer is one frame, and it is out"
+                );
+                assert_eq!(lent.len, 32);
+                // SAFETY: the slot was lent to this test alone and is 32 bytes long.
+                unsafe { core::slice::from_raw_parts_mut(lent.base, 3) }.copy_from_slice(b"abc");
+                assert_eq!(
+                    link.tx_slot_send(lent.grant.slot, 0, 3, Reliability::Reliable, Priority::Data),
+                    LinkSendOutcome::Sent
+                );
+                assert_eq!(datagram(&link).looped().sent.borrow()[0].1, b"abc");
 
-            let again = link
-                .tx_lend(32, Priority::Data)
-                .expect("the frame's room is back once it is sent")
-                .grant;
-            assert_eq!(
-                link.tx_slot_send(again.slot, 30, 5, Reliability::Reliable, Priority::Data),
-                LinkSendOutcome::Dropped(LinkDropCause::Oversize),
-                "a frame past the slot is refused, not truncated"
-            );
-            assert_eq!(
-                datagram(&link).looped().sent.borrow().len(),
-                1,
-                "and nothing was sent"
-            );
-            assert!(link.tx_lend(10, Priority::Data).is_some());
+                let again = link
+                    .tx_lend(32, Priority::Data)
+                    .expect("the frame's room is back once it is sent")
+                    .grant;
+                assert_eq!(
+                    link.tx_slot_send(again.slot, 30, 5, Reliability::Reliable, Priority::Data),
+                    LinkSendOutcome::Dropped(LinkDropCause::Oversize),
+                    "a frame past the slot is refused, not truncated"
+                );
+                assert_eq!(
+                    datagram(&link).looped().sent.borrow().len(),
+                    1,
+                    "and nothing was sent"
+                );
+                assert!(link.tx_lend(10, Priority::Data).is_some());
+            }
+            over::<false>();
+            over::<true>();
         }
     }
 }
