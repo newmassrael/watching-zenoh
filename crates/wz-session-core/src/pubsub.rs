@@ -6023,6 +6023,9 @@ impl<P: Storage> SubscriberPeer<P> {
         feature = "interest-future",
         feature = "declare-undeclare"
     ))]
+    // Out of line: one body every caller of the read shares, whichever other read inlines the
+    // same body.
+    #[inline(never)]
     fn read_link_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,

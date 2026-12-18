@@ -1856,14 +1856,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let notes = &group.notes;
         let face = self.records.face;
         // Chosen before either closure is made: neither carries the other's code, and a build
-        // without `answer-once` makes the second alone.
+        // without `answer-once` makes the first alone.
         let once = super::replay::ANSWER_ONCE_ALLOWED && self.engine.answers_current_once();
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
-        if once {
+        if !once {
             notes.hold_row(
                 key,
                 super::group::LendTx::new(&mut |tx| {
+                    // Every Interest but its end, the CURRENT half answered or not.
                     if record
                         .interest()
                         .is_some_and(|asked| asked.c() || asked.f())
@@ -1871,11 +1872,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         tx.join_ahead();
                     }
                     if let Some(mut held) = session.live() {
-                        if let Some(asked) = record.interest().filter(|asked| !asked.c()) {
-                            notes.let_go_member_ask(record.sender(), asked.interest_id);
-                        }
                         held.0.hand().member_ask(face, record, |tables, ask| {
-                            notes.put_off_member(tx, tables, ask, record.sender());
+                            notes.answer_member(tx, tables, ask);
                         });
                     }
                 }),
@@ -1885,7 +1883,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         notes.hold_row(
             key,
             super::group::LendTx::new(&mut |tx| {
-                // Every Interest but its end, the CURRENT half answered or not.
                 if record
                     .interest()
                     .is_some_and(|asked| asked.c() || asked.f())
@@ -1893,8 +1890,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     tx.join_ahead();
                 }
                 if let Some(mut held) = session.live() {
+                    if let Some(asked) = record.interest().filter(|asked| !asked.c()) {
+                        notes.let_go_member_ask(record.sender(), asked.interest_id);
+                    }
                     held.0.hand().member_ask(face, record, |tables, ask| {
-                        notes.answer_member(tx, tables, ask);
+                        notes.put_off_member(tx, tables, ask, record.sender());
                     });
                 }
             }),
