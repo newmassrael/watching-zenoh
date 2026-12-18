@@ -112,9 +112,11 @@ constant there, so the consumer's `take_record` (`LentRecords::take_record` and
 `report_lent_record`, both inlined) folds to that kind's hand alone, and no kind is asked of the
 record at run time. Each kind's hand is in one read only, as each case of one `switch` is: the copies
 hold what differs by kind (the read, the hand of the kind), and what does not is one body for each
-consumer or sink, out of every read: the refusal of a record the namespace drops (`refuse`, AX-6)
-and the middle of `report_lent_record` (the member tag, the alias literal, the admission and its QoS,
-AX-11). `EachRecord::take_record_apart` and `LentView::HANDED_IN_PLACE` go: every kind is handed in
+consumer or sink, out of every read: the refusal of a record the namespace drops (`refuse`), the
+sink's admission (`EventSink::admit`, called by `admission_of`) and the alias literal of a group
+member (`member_literal`). What `report_lent_record` keeps in a copy is of the kind: the record's
+facts (`JudgedFacts::of_record`) and its fields set in place (`sent_by`, `with_literal_key`,
+`set_effective_qos`), so the step that would have moved its middle out (AX-11) is withdrawn. `EachRecord::take_record_apart` and `LentView::HANDED_IN_PLACE` go: every kind is handed in
 place, as only Declare was. It is built on today's walk (`lend_next`), so it does not wait on
 codec-C8; the generated record pull changes what calls `lend_view`, not this body.
 
