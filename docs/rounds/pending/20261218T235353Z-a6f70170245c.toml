@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement of the sub entity, one step: a subscriber's state is held by its owners alone. SubscriberHolder kept a copy of the session's zid beside the engine handle it holds; z_subscriber_id now reads the zid from that engine, and the copy, the advanced subscriber's copy that fed it and the lines that filled them are deleted. The entity-holders gate reads sub GREEN: its holders are its owners, SessionTables and SubscriberRow, in one place per form.
+'''
+changes = '''
+crates/wz-capi-c/src/sub.rs, liveliness.rs and advanced.rs: SubscriberHolder keeps the engine and the row, AdvSubState keeps no zid; deploy/fact_owners.json: sub's seeds and holders no longer name the handle types.
+'''
+verification = '''
+On the tip a6f7017024 (merged with origin/main 50c50744e4): fact_owner_gate --entities reads sub GREEN; --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy of wz-capi-c --all-targets -D warnings in the default, zenoh-c-no-unstable-api and advanced forms rc 0; sub::tests:: 5 passed, among them a_subscribers_id_names_its_engines_zid_past_close_and_drop; static gates 14 rc 0.
+'''
+carry = '''
+A flaky test seen while checking it, node_advanced's replay of history and what follows (1 of 50 runs loses a sample), is being attributed by the same lane.
+'''
