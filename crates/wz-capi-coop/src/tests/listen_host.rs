@@ -749,9 +749,8 @@ fn a_pass_on_the_seat_reads_the_faces_dues_once() {
 /// once: the port is in what the quiet read waits on, so the quiet read under way when the client
 /// dials ends at a wait that found the port ready, and none ends at its deadline before the
 /// second face stands. The first client's lease is long, so the listener's keep-alive to it is
-/// due past that deadline too. A wait bounded at nothing runs to no deadline and is not counted
-/// so; none is spent on a due word only to read it, and the one there is serves a due
-/// (`assert_polls_spent`). CONTROL: the first face was found quiet and its quiet read was
+/// due past that deadline too. No wait is bounded at nothing, and none is spent on a due word
+/// only to read it (`assert_polls_spent`). CONTROL: the first face was found quiet and its quiet read was
 /// waiting. Turned red by a quiet pass's wait on its face's link alone
 /// (`LinkSupervisor::idle_wait` leaving the port out), which takes the connection only at its
 /// deadline.
@@ -772,31 +771,20 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
     assert_polls_spent(&arrival);
 }
 
-/// No quiet wait in `arrival` was spent on a link's due word only to read it: a word to be read
-/// anew is read where it lies (`LinkRecord::due_ms`) as the wait is bounded (`DirectFace::hold_word`),
-/// so a step after a wait finds one only where that reading found a deadline reached, which it
-/// leaves to be read anew for the turn that judges it (`TransportTimers::due_ms`) and the wait
-/// bounds at nothing. The one quiet wait bounded at nothing is the second face's first, as its link
-/// came up: the step that brought it up leaves its row due at once and its link a deadline reached,
-/// which the pass after the wait serves; the deadlines the establishment moved, the opening
-/// keep-alive tick ending at it, are served in the walk that took the establishing unit.
-/// Turned red by a wait that leaves an unread word to the pass after it, which bounds that wait at
-/// nothing too, by any other wait bounded at nothing, a spin, and by a step after a wait that finds
-/// a word to be read anew where no wait was bounded at nothing.
+/// No quiet wait in `arrival` was spent on a link's due word only to read it, and none was bounded
+/// at nothing: a word to be read anew is read where it lies (`LinkRecord::due_ms`) as the wait is
+/// bounded (`DirectFace::hold_word`); the deadlines a link's establishment moved, its opening
+/// keep-alive tick ending at it, are served in the walk that took the establishing unit; and a pass
+/// whose rows brought the second face up binds its read anew where they end it, so no step after a
+/// wait finds a word to be read anew and no wait is a poll. Turned red by a wait that leaves an
+/// unread word to the pass after it, by an establishing walk that leaves its deadlines to the face's
+/// wait, which finds them reached, and by any other wait bounded at nothing, a spin.
 #[cfg(not(wz_owners))]
 fn assert_polls_spent(arrival: &Arrival) {
-    assert!(
-        arrival.rearms_read <= arrival.polls,
-        "{} due words found to be read anew by a step after a wait, past the {} waits bounded at \
-         nothing that found a deadline reached",
-        arrival.rearms_read,
-        arrival.polls
-    );
     assert_eq!(
-        arrival.polls, 1,
-        "{} quiet waits bounded at nothing, where only the second face's first, its row due at once \
-         as its link came up, is one",
-        arrival.polls
+        (arrival.rearms_read, arrival.polls),
+        (0, 0),
+        "due words found to be read anew by a step after a wait, and quiet waits bounded at nothing"
     );
 }
 
