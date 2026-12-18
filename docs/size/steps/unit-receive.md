@@ -1,10 +1,14 @@
 # The receive of a unit: what wz does after a unit is decoded, against zenoh-pico's
 
-Status: reading and step RXU-1 built, 2026-12-18, lane unit-receive. Every figure is read from the
+Status: closed 2026-12-18 with steps RXU-1 and RXU-2 built, lane unit-receive. Every figure is read from the
 size ledger's explain reports of the three cases (`pico-api-coop-nostd`, `pico-client-coop-nostd`,
 `pico-peer-coop`; measured commit `f11c06562588`, zenoh-pico pin `6a881c21dad1`), bytes given as
 api / client / peer. A wz body's bytes are its symbol's; a line's bytes are the report's line table.
-Nothing in this note was measured by this lane: the size of RXU-1 is the coordinator's to read.
+Nothing in this note was measured by this lane: the size of each step is the coordinator's to read.
+
+**Closed, and why** (the coordinator's ruling of 2026-12-18 on this reading): the cell is work and
+not form, the non-blocking establishment's checks, the stray-message policy, the kept datagram's
+read on and the QoS gate (part 3); no structural replacement is opened for it past RXU-1 and RXU-2.
 
 The cell is `docs/size/steps/one-drive.md` part 2's D6. That part listed in it the send's dispatch
 (`SessionLinkActions::dispatch_network_message_in` 1,070 / 989 / 1,010, `dispatch_asked`,
@@ -92,17 +96,18 @@ work. What is form is the verdict's handling, about 400 to 700 B api, 300 to 500
 
 ## 4. The target
 
-One body takes every unit that is not read on: `control_unit`. It already steps the machine and
-reports once for a control message and a refused unit; the target gives it the unit out of its
-link's step (RXU-1) and the units the gates end the link on (RXU-2), so the machine's step and the
-report are compiled once in the receive.
+Two bodies step the machine and report for a unit that is not read on, where five did. `control_unit`
+already does it for a control message and a refused unit, and takes the unit out of its link's step
+(RXU-1). The units a gate ends the link on and the batch that does not decode share one cold body,
+`end_by` (RXU-2); they are not handed to `control_unit`, whose step is the receive's deepest path
+(the answer to a handshake written and sent), so a call more there would deepen it.
 
 | step | what it changes | deletes | target, api / client / peer |
 |---|---|---|---:|
 | RXU-1 (built) | a unit off an open session is judged by the step table as one arm of `control_unit` (`step_verdict`), which steps and reports it; the control read asks the open row alone (`link_step::open_takes`), since a unit off an open session was judged before it was read | `drive::unit_out_of_step` (315 / 299 / 299); the second copy of `judge` in `read_control_in_place` (35) | -150 to -250 each |
-| RXU-2 | the link ended by a gate (`refuse_frame`'s `LinkLost`) and a batch that does not decode (`end_unread`) handed to `control_unit` as an arm, `refuse_frame` keeping only the verdict | `drive::end_unread` (153 / 127 / 127), `refuse_frame`'s step and report (about 90) | -100 to -250 each |
+| RXU-2 (built) | the link ended by a gate (`refuse_frame`'s `LinkLost`) and a batch that does not decode, from the frame, the lean batch and the inflate, end through one cold body `end_by` over a small reason (`UnitEnd`), `refuse_frame` keeping only the verdict | `drive::end_unread` (its 153 / 127 / 127 become `end_by`'s), `refuse_frame`'s step and report (about 90 / 30 / 30) | -40 to -90 api, -10 to -30 the others |
 
-Sum -250 to -500 per image. The work of part 3 stays: it is the establishment a non-blocking engine
+Sum -190 to -340 api, -160 to -280 the others. The work of part 3 stays: it is the establishment a non-blocking engine
 runs in its receive, and policies zenoh-pico's preset already fixes to one value. The bodies of
 other steps are not this note's (part 2).
 
@@ -127,8 +132,10 @@ machine's step rather than after it, as the control read and a refused unit alre
    (the row the control read asks), and the dispatch's own, `handshake_stray_message` in
    `wz-runtime-tokio`'s `it` target (each step's message out of its step under each value of the
    policy, through the real dispatch).
-2. RXU-2 once RXU-1 is measured at or under zero; its tests are the gate's (`refuse_frame`'s
-   reliable gap and unknown priority) and the undecodable batch's.
-3. The cell then reads as work: what is left is listed in part 3 with its bytes, for a step that
-   would make a piece of it a capability of its own, off in the zenoh-pico preset, where its owner
-   rules that a preset may go without it.
+2. RXU-2, built on RXU-1. Its red-making tests are the gate's through the real dispatch,
+   `session_fsm_driver_loop` in `wz-runtime-tokio`'s `it` target (a forward gap on the reliable
+   channel ends the link only as the policy says, never on the best-effort one), and the
+   undecodable batch's.
+3. Closed: what is left is listed in part 3 with its bytes, for a step that would make a piece of
+   it a capability of its own, off in the zenoh-pico preset, where its owner rules that a preset
+   may go without it.
