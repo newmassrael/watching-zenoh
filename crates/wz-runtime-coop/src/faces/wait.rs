@@ -47,7 +47,7 @@ impl WaitRows {
     }
 
     /// Write `wait` after the last entry, or say the rows are full.
-    fn put(&mut self, wait: LinkWait) -> bool {
+    pub fn put(&mut self, wait: LinkWait) -> bool {
         if self.len >= self.room {
             return false;
         }
@@ -270,6 +270,21 @@ pub enum FaceEntry {
 }
 
 impl FaceEntry {
+    /// The time left on a timer the link's stack keeps of its own, in microseconds: what bounds
+    /// a wait on the entry beside its input. `None` for an entry that names none, and in a build
+    /// whose stacks keep none.
+    pub fn stack_left_us(&self) -> Option<u64> {
+        #[cfg(wz_link_steps)]
+        if let FaceEntry::Wait {
+            left_ms: Some(left_ms),
+            ..
+        } = self
+        {
+            return Some(left_ms.saturating_mul(1_000));
+        }
+        None
+    }
+
     /// What the link of the face at the row `at` gives, as its read last told it (`look`), `on`
     /// what its input is waited on by (none for a link that waits in its own loop), in the order
     /// the wait takes them. A link that owes its stack a write, or whose reader answers it had no
@@ -797,6 +812,13 @@ impl WaitRoom {
     pub fn holds_buffer(&self) -> bool {
         self.waits.is_some()
     }
+
+    /// The buffer itself, for a read that puts its entries in it and waits on them with no
+    /// gather apart (a session whose one face is its dial role's): the read clears it once its
+    /// wait is made, so the next finds it empty. `None` while a wait gathered in it is out.
+    pub fn rows(&mut self) -> Option<&mut WaitRows> {
+        self.waits.as_mut()
+    }
 }
 
 impl<
@@ -841,21 +863,7 @@ impl<
         let stack_left_us: Option<u64> = None;
         #[cfg(not(all(feature = "listen", any(feature = "quic", feature = "serial"))))]
         let _ = wakes;
-        if self.dials_name_answers() {
-            let WaitedFaces { table, lent } = dials;
-            for (at, place) in table.placed() {
-                if lent.holds(at) || place.face.link().wire().is_some() {
-                    continue;
-                }
-                if let Some(on) = place
-                    .dials
-                    .as_ref()
-                    .and_then(|dial| dial.pending.answer_wait())
-                {
-                    look_again |= !waits.put(LinkWait::room(on).of_face(at));
-                }
-            }
-        }
+        self.dial_answers(dials, |on| look_again |= !waits.put(on));
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
         // that takes no connection now gives no wait on its port until that changes. Held ports
         // give none either, nor a look again: what waits on them is taken once they are let go.
@@ -1086,6 +1094,35 @@ impl<
     pub fn dials_name_answers(&self) -> bool {
         <L::Dial as PendingDial<L::Body, N>>::NAMES_ANSWER
     }
+
+    /// Each dial's answer a read waits on, handed to `each` as its entry, named by its face's row:
+    /// the dial of each face of `dials` whose row is not lent and whose link has no wire yet, where
+    /// the stack's dials name their answers ([`Self::dials_name_answers`]), and none elsewhere.
+    /// One body for the session's half a read gathers apart (`Self::put_session_waits`) and the
+    /// entries a read whose one face is its dial role's puts in its rows itself
+    /// ([`WaitRoom::rows`]).
+    pub fn dial_answers<P: FacePlaces<F, N, Dial = L::Dial>, R: RowsLent>(
+        &self,
+        dials: WaitedFaces<'_, P, R>,
+        mut each: impl FnMut(LinkWait),
+    ) {
+        if !self.dials_name_answers() {
+            return;
+        }
+        let WaitedFaces { table, lent } = dials;
+        for (at, place) in table.placed() {
+            if lent.holds(at) || place.face.link().wire().is_some() {
+                continue;
+            }
+            if let Some(on) = place
+                .dials
+                .as_ref()
+                .and_then(|dial| dial.pending.answer_wait())
+            {
+                each(LinkWait::room(on).of_face(at));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1118,6 +1155,38 @@ mod tests {
         rows.clear();
         assert!(rows.is_empty());
         assert_eq!(rows.room(), 2, "the rows are kept");
+    }
+
+    /// A read that puts its entries in the room's buffer itself finds the room's own rows there,
+    /// writes and clears them in place, and finds none while a wait gathered in the room is out;
+    /// an entry that names no timer of its stack bounds no wait by one. Turned red by rows that
+    /// are not the room's place, rows handed while a wait holds them, or a timer read off an
+    /// entry that names none.
+    #[test]
+    fn a_rooms_rows_are_handed_in_place_and_not_while_a_wait_holds_them() {
+        let mut place = [LinkWait::input(WaitOn::Socket(0)); 2];
+        let at = core::ptr::NonNull::from(&mut place).cast::<LinkWait>();
+        // SAFETY: the place is two waits, aligned for them, reached through the room alone until
+        // it goes.
+        let mut room = unsafe { WaitRoom::over(at, 2) };
+        let rows = room.rows().expect("the rows are in the room");
+        assert!(rows.put(LinkWait::input(WaitOn::Socket(3))));
+        assert_eq!(rows.len(), 1);
+        assert!(
+            core::ptr::eq(rows.as_ptr(), at.as_ptr()),
+            "the place's rows"
+        );
+        rows.clear();
+        let out = room.waits.take();
+        assert!(room.rows().is_none(), "no rows while a wait holds them");
+        room.waits = out;
+        assert!(
+            room.rows().is_some_and(|rows| rows.is_empty()),
+            "CONTROL: the rows back, empty"
+        );
+        assert_eq!(FaceEntry::Holds.stack_left_us(), None);
+        assert_eq!(FaceEntry::OwnLoop.stack_left_us(), None);
+        assert_eq!(FaceEntry::Unnamed.stack_left_us(), None);
     }
 
     /// A room over a place gathers its waits there and takes nothing of the heap, and a wait put

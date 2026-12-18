@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement ONE (one owner per entity), link step 1a: a one-face client session reads its link in one body, Session::pump, waiting on the dial face entry and the session deadline directly; judged at the completed replacement.
+'''
+changes = '''
+wz-capi-coop: new cfg wz_one_face_read (client form). Deleted in that form: Session::seat_wait, pump_wait, turn_rows, walk_rows, the general pump, face_entries, pass_wait_due, SeatTarget, Timing::seat_waits; runtime IdleWait::wait, FacesWaited, SeatHead and put_session_waits leave the client image. The listen, group and leader forms keep the old path until step 1c.
+'''
+verification = '''
+Lane: cargo check and clippy -D warnings rc 0 per crate and form; client-form tests run by name with the bridge features (ran 1+1+3+5+15+5 plus one new test, all ok). Coordinator: explain pico-client-coop-nostd with the pinned cc, base 0629f6b7f2~1 194,803 B, tip 194,323 B, delta -480 B (seat_wait -978, IdleWait::wait -581, pump +1,079).
+'''
+carry = '''
+reader_room test a_callbacks_declaration_with_no_room_is_told_over_the_next_link fails in the bridge-feature form on the parent too; owned by the doors lane. Next ONE-link step: link making in one body (step 5).
+'''
