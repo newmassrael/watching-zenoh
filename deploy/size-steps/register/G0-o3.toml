@@ -1,0 +1,12 @@
+title = "walk 3 of the group's open: a group's parameters read off its plan before the table takes it"
+design = "docs/size/steps/group-one-face.md"
+section = "2.4"
+status = "branch"
+branch = "g0o-w2b"
+change = "Ic13d55a5040868d43c133af6d1659521dae6e4a3"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group-one"
+# The open looked the plan up in the table it had just put it in; read off the plan it holds, the
+# look and its refusal go.
+after = ["G0-o2"]
