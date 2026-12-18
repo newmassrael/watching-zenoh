@@ -61,13 +61,20 @@
 //! field of which holds a record, a table or an owner's type in an array, a slice or a collection.
 //! An id, alone or in a collection, is a handle; a borrow (`&`, `&mut`), a raw pointer, `Rc`,
 //! `Arc`, `Weak` and `NonNull` are views of what another keeps, so a type of borrows alone keeps
-//! nothing; a type that holds a table by value only keeps that table (a session keeps its tables)
+//! nothing, but for a raw pointer or a `NonNull` in a field the type's `Drop` gives back (the
+//! field reaches `dealloc`, `drop_in_place`, `from_raw`, `from_raw_parts`, or a function that
+//! passes a parameter to one): that pointer owns what it points at, as a `Box` does, unless the
+//! type is `Clone`, whose clones give the pointer back too: counted and shared, as an `Arc`'s; a type that holds a table by value only keeps that table (a session keeps its tables)
 //! and is neither. The owner's types hold the state and spread it to none: the field that holds
 //! the owner's outermost type (one no type of the owner holds and none keeps in a collection) by
 //! value PLACES it, and that type and the types around it are holders only by a record of their
 //! own; a `#[repr(transparent)]` type is the owner under another name and places nothing. The
 //! owner's other types are its rows, records: one held by value outside the owner is kept twice. A
-//! second placement is the state kept twice. A VALUE is carried,
+//! generic table that keeps the rows it is given places them. The tables the impls of one
+//! associated type give one field (`SlotMap`'s `P::SlotColumns`) are one place, one per build,
+//! and so are the fields of one type of one name (each under its own `cfg`); the report names
+//! the field or the `cfg` that makes them one. A second place, live in the same build beside the
+//! first, is the state kept twice. A VALUE is carried,
 //! not kept: its forms are its seeds and owner's types and each type of one field that holds a form
 //! by value (the value again under another name); a type of more fields that holds one contains
 //! it, as a sample contains its payload. A name list or a list of field names sees only what its
@@ -86,15 +93,15 @@
 //! workspace, half or more of all either holds (a type more than fifty types hold is the
 //! workspace's vocabulary, not counted), of which one holds an entity's state: a name or a set of
 //! fields two crates share is evidence of a state kept twice only beside a type known to keep one.
-//! `--list entities` prints what the stage finds, a line for each holder, form, placement and
-//! group.
+//! `--list entities` prints what the stage finds, a line for each holder, form, placement, the
+//! placements that are one place (`one`) and group.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::Value;
 use wz_corpus::shapes::{DefKind, Shape, SiteKind};
-use wz_corpus::type_graph::{DefId, TypeGraph};
+use wz_corpus::type_graph::{DefId, Placement, TypeGraph};
 use wz_corpus::Corpus;
 
 use crate::gate::{
@@ -1156,8 +1163,11 @@ pub struct EntityVerdict {
     pub owner: Vec<(String, bool)>,
     /// Each holder (of a value: each form) by its key: why it holds, and where it is.
     pub holders: BTreeMap<String, (String, String)>,
-    /// Each field that places the owner, `<type>.<field>`.
+    /// Each field that places the owner, `<type>.<field>`, or generic table, `<type>`.
     pub placements: Vec<String>,
+    /// The placements grouped where they are one field's in every build (the tables one
+    /// associated type gives, the fields of one name under exclusive `cfg`s), each with why.
+    pub groups: Vec<(Vec<String>, Option<String>)>,
     /// The seeds the tree defines no more: folded into the owner.
     pub gone: Vec<String>,
 }
@@ -1166,7 +1176,7 @@ impl EntityVerdict {
     /// The entity's state is kept in one place, its owner's, placed once at most.
     pub fn green(&self) -> bool {
         let owner: BTreeSet<&String> = self.owner.iter().map(|(key, _)| key).collect();
-        self.holders.keys().collect::<BTreeSet<_>>() == owner && self.placements.len() <= 1
+        self.holders.keys().collect::<BTreeSet<_>>() == owner && self.groups.len() <= 1
     }
 }
 
@@ -1303,21 +1313,41 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
         .into_iter()
         .filter(|(id, _)| in_image.contains(&graph.defs[*id].krate))
         .collect();
-        let placements: Vec<String> = match entity.kind {
+        let places: Vec<Placement> = match entity.kind {
             EntityKind::Record => graph
                 .placements(&holdings, &owner)
                 .into_iter()
-                .filter(|(id, _)| in_image.contains(&graph.defs[*id].krate))
-                .map(|(id, field)| {
-                    let def = &graph.defs[id];
-                    match field {
-                        Some(field) => format!("{}.{}", def.key(), def.fields[field].name),
-                        None => def.key(),
-                    }
-                })
+                .filter(|p| in_image.contains(&graph.defs[p.at].krate))
                 .collect(),
             EntityKind::Value => Vec::new(),
         };
+        let name = |p: &Placement| {
+            let def = &graph.defs[p.at];
+            match p.field {
+                Some(field) => format!("{}.{}", def.key(), def.fields[field].name),
+                None => def.key(),
+            }
+        };
+        let groups: Vec<(Vec<String>, Option<String>)> = graph
+            .placement_groups(&places)
+            .into_iter()
+            .map(|(members, why)| {
+                let mut names: Vec<String> = Vec::new();
+                for &member in &members {
+                    let place = name(&places[member]);
+                    if !names.contains(&place) {
+                        names.push(place);
+                    }
+                }
+                (names, why)
+            })
+            .collect();
+        let mut placements: Vec<String> = Vec::new();
+        for place in places.iter().map(name) {
+            if !placements.contains(&place) {
+                placements.push(place);
+            }
+        }
         let placed: BTreeSet<&str> = entity.placement.iter().map(String::as_str).collect();
         for place in &placements {
             if !placed.contains(place.as_str()) {
@@ -1371,6 +1401,7 @@ fn grade_entities(corpus: &Corpus, register: &Register) -> Result<Entities, Stri
             id: entity.id.clone(),
             kind: entity.kind,
             placements,
+            groups,
             gone,
             pico: entity.pico.clone(),
             lane: entity.lane.clone(),
@@ -1446,6 +1477,15 @@ fn entity_list(corpus: &Corpus) -> Report {
         for place in &verdict.placements {
             report.out(format!("placed\t{}\t{place}", verdict.id));
         }
+        for (places, why) in &verdict.groups {
+            if let Some(why) = why {
+                report.out(format!(
+                    "one\t{}\t{}\t{why}",
+                    verdict.id,
+                    places.join(" | ")
+                ));
+            }
+        }
         for key in &verdict.gone {
             report.out(format!("gone\t{}\t{key}", verdict.id));
         }
@@ -1517,10 +1557,20 @@ fn entity_report(corpus: &Corpus) -> Report {
             if verdict.green() { "GREEN" } else { "RED" },
             verdict.holders.len(),
             verdict.kind.listed(),
-            match (verdict.kind, verdict.placements.as_slice()) {
+            match (verdict.kind, verdict.groups.as_slice()) {
                 (EntityKind::Value, _) => "a value".to_string(),
                 (EntityKind::Record, []) => "placed nowhere".to_string(),
-                (EntityKind::Record, places) => format!("placed at {}", places.join(", ")),
+                (EntityKind::Record, groups) => format!(
+                    "placed at {}",
+                    groups
+                        .iter()
+                        .map(|(places, why)| match why {
+                            Some(why) => format!("{} (one place: {why})", places.join(" | ")),
+                            None => places.join(" | "),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             },
             if owner.is_empty() {
                 "none named".to_string()
@@ -2600,6 +2650,56 @@ mod tests {
             report.stdout.contains(
                 "  link: RED -- 3 holder(s); placed at wz-capi-demo::engine::Home.peers, \
                  wz-capi-demo::engine::Spare.peers;"
+            ),
+            "{}",
+            report.stdout
+        );
+    }
+
+    #[test]
+    fn fact_owner_gate_holds_the_fields_of_one_name_under_exclusive_cfgs_one_place() {
+        let mut files = fixture();
+        edit(
+            &mut files,
+            CAPI_LINK,
+            "flow: wz_core_demo::link::Flow",
+            "flow: u32",
+        );
+        edit(&mut files, REGISTER, "\"wz-capi-demo::link::Face\", ", "");
+        append(
+            &mut files,
+            ENGINE,
+            "pub struct Home {\n    #[cfg(feature = \"a\")]\n    peers: wz_core_demo::link::Peers,\n    \
+             #[cfg(not(feature = \"a\"))]\n    peers: wz_core_demo::link::Peers,\n}\n",
+        );
+        edit(
+            &mut files,
+            REGISTER,
+            "\"placement\": [],\n     \"lane\": \"ONE-link\"",
+            "\"placement\": [\"wz-capi-demo::engine::Home.peers\"],\n     \"lane\": \"ONE-link\"",
+        );
+        let corpus = Corpus::in_memory(files);
+        let mut ignored = Vec::new();
+        let register =
+            read_register(&corpus, Scope::Whole, &mut ignored).expect("the register reads");
+        let graded = grade_entities(&corpus, &register).expect("the fixture grades");
+        assert_eq!(graded.findings, Vec::<String>::new());
+        let link = &graded.verdicts[0];
+        assert_eq!(link.placements, ["wz-capi-demo::engine::Home.peers"]);
+        assert_eq!(link.groups.len(), 1);
+        let report = entity_report(&corpus);
+        assert!(
+            report.stdout.contains(
+                "placed at wz-capi-demo::engine::Home.peers (one place: \
+                 wz-capi-demo::engine::Home.peers under exclusive cfgs);"
+            ),
+            "{}",
+            report.stdout
+        );
+        assert!(
+            entity_list(&corpus).stdout.contains(
+                "one\tlink\twz-capi-demo::engine::Home.peers\t\
+                 wz-capi-demo::engine::Home.peers under exclusive cfgs"
             ),
             "{}",
             report.stdout

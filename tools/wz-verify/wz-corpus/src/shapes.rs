@@ -158,6 +158,8 @@ pub struct TypeDef {
     pub end: usize,
     /// Whether some build that is not a test build derives `Copy` for it.
     pub derives_copy: bool,
+    /// Whether some build that is not a test build derives `Clone` for it.
+    pub derives_clone: bool,
     /// Whether it is `#[repr(transparent)]`: its one field under another name.
     pub transparent: bool,
     /// What an alias stands for.
@@ -209,8 +211,8 @@ pub struct InlineMod {
     pub name: String,
 }
 
-/// An `impl Copy for <Type>` of the file: the type's last segment, in the inline modules the
-/// `impl` is inside.
+/// An `impl Copy for <Type>` (or, among [`Shapes::clone_impls`], an `impl Clone`) of the file:
+/// the type's last segment, in the inline modules the `impl` is inside.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CopyImpl {
     pub inline: Vec<String>,
@@ -285,6 +287,179 @@ pub struct Constant {
     pub end: usize,
 }
 
+/// What a body reads, as far as a value is followed from where it is read to a call: a name
+/// (a parameter, a local) or a field of `self`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Read {
+    Name(String),
+    SelfField(String),
+}
+
+/// Where a body passes what it reads: each binding (the names a pattern binds and what the
+/// value bound is read from: `let`, `for`, `if let`, `while let`, a `match` arm) and each
+/// call (the function's or the method's last name, and what its arguments and its receiver are
+/// read from). The items the body declares are left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flow {
+    pub binds: Vec<(Vec<String>, Vec<Read>)>,
+    pub calls: Vec<(String, Vec<Read>)>,
+}
+
+impl Flow {
+    /// What `source` names among the reads that reach a call `calls` takes: each read is a
+    /// source itself, or a name bound from reads, followed through the bindings to a fixpoint.
+    pub fn reaching<S: Ord + Clone>(
+        &self,
+        source: impl Fn(&Read) -> Option<S>,
+        calls: impl Fn(&str) -> bool,
+    ) -> std::collections::BTreeSet<S> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut names: BTreeMap<&str, BTreeSet<S>> = BTreeMap::new();
+        let of = |read: &Read, names: &BTreeMap<&str, BTreeSet<S>>| -> BTreeSet<S> {
+            let mut out: BTreeSet<S> = source(read).into_iter().collect();
+            if let Read::Name(name) = read {
+                out.extend(names.get(name.as_str()).into_iter().flatten().cloned());
+            }
+            out
+        };
+        loop {
+            let mut changed = false;
+            for (bound, reads) in &self.binds {
+                let from: BTreeSet<S> = reads.iter().flat_map(|r| of(r, &names)).collect();
+                if from.is_empty() {
+                    continue;
+                }
+                for name in bound {
+                    let known = names.entry(name.as_str()).or_default();
+                    let before = known.len();
+                    known.extend(from.iter().cloned());
+                    changed |= known.len() != before;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.calls
+            .iter()
+            .filter(|(callee, _)| calls(callee))
+            .flat_map(|(_, reads)| reads.iter().flat_map(|r| of(r, &names)))
+            .collect()
+    }
+}
+
+/// Reads a body's [`Flow`].
+#[derive(Default)]
+struct Flows(Flow);
+
+/// What `expr` reads: each single name it names and each field of `self` it names.
+fn reads_of(expr: &syn::Expr) -> Vec<Read> {
+    #[derive(Default)]
+    struct Reads(Vec<Read>);
+    impl<'ast> Visit<'ast> for Reads {
+        fn visit_item(&mut self, _item: &'ast syn::Item) {}
+        fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+            if expr.qself.is_none() {
+                if let Some(ident) = expr.path.get_ident() {
+                    self.0.push(Read::Name(ident.unraw().to_string()));
+                }
+            }
+        }
+        fn visit_expr_field(&mut self, expr: &'ast syn::ExprField) {
+            let of_self = matches!(&*expr.base, syn::Expr::Path(p) if p.path.is_ident("self"));
+            if of_self {
+                let name = match &expr.member {
+                    syn::Member::Named(ident) => ident.unraw().to_string(),
+                    syn::Member::Unnamed(index) => index.index.to_string(),
+                };
+                self.0.push(Read::SelfField(name));
+            } else {
+                visit::visit_expr_field(self, expr);
+            }
+        }
+    }
+    let mut reads = Reads::default();
+    reads.visit_expr(expr);
+    reads.0
+}
+
+/// The names `pat` binds.
+fn bound_by(pat: &syn::Pat) -> Vec<String> {
+    #[derive(Default)]
+    struct Bound(Vec<String>);
+    impl<'ast> Visit<'ast> for Bound {
+        fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+            self.0.push(pat.ident.unraw().to_string());
+            visit::visit_pat_ident(self, pat);
+        }
+    }
+    let mut bound = Bound::default();
+    bound.visit_pat(pat);
+    bound.0
+}
+
+impl<'ast> Visit<'ast> for Flows {
+    fn visit_item(&mut self, _item: &'ast syn::Item) {}
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let Some(init) = &local.init {
+            self.0
+                .binds
+                .push((bound_by(&local.pat), reads_of(&init.expr)));
+        }
+        visit::visit_local(self, local);
+    }
+
+    fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
+        self.0
+            .binds
+            .push((bound_by(&expr.pat), reads_of(&expr.expr)));
+        visit::visit_expr_for_loop(self, expr);
+    }
+
+    fn visit_expr_let(&mut self, expr: &'ast syn::ExprLet) {
+        self.0
+            .binds
+            .push((bound_by(&expr.pat), reads_of(&expr.expr)));
+        visit::visit_expr_let(self, expr);
+    }
+
+    fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
+        let reads = reads_of(&expr.expr);
+        for arm in &expr.arms {
+            self.0.binds.push((bound_by(&arm.pat), reads.clone()));
+        }
+        visit::visit_expr_match(self, expr);
+    }
+
+    fn visit_expr_call(&mut self, expr: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*expr.func {
+            if let Some(last) = path.path.segments.last() {
+                let reads = expr.args.iter().flat_map(reads_of).collect();
+                self.0.calls.push((last.ident.unraw().to_string(), reads));
+            }
+        }
+        visit::visit_expr_call(self, expr);
+    }
+
+    fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
+        let reads: Vec<Read> = std::iter::once(&*expr.receiver)
+            .chain(expr.args.iter())
+            .flat_map(reads_of)
+            .collect();
+        // A closure given to a method (`pages.iter().for_each(|page| ..)`) is handed what the
+        // receiver reads.
+        for arg in &expr.args {
+            if let syn::Expr::Closure(closure) = arg {
+                let names = closure.inputs.iter().flat_map(bound_by).collect();
+                self.0.binds.push((names, reads_of(&expr.receiver)));
+            }
+        }
+        self.0.calls.push((expr.method.unraw().to_string(), reads));
+        visit::visit_expr_method_call(self, expr);
+    }
+}
+
 /// A function or a method, outside a test build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
@@ -302,6 +477,10 @@ pub struct Function {
     /// `Self { .. }` as `Self`), in the order of the text; the items its body declares are
     /// left out.
     pub builds: Vec<String>,
+    /// The name each other parameter's pattern binds, in order; empty for a pattern of more.
+    pub param_names: Vec<String>,
+    /// Where its body passes what it reads.
+    pub flow: Flow,
     /// Whether it is inside the body of another function.
     pub in_fn: bool,
     /// The offset of its name.
@@ -317,6 +496,7 @@ pub struct Shapes {
     pub uses: Vec<UseDecl>,
     pub mods: Vec<InlineMod>,
     pub copy_impls: Vec<CopyImpl>,
+    pub clone_impls: Vec<CopyImpl>,
     pub assoc_types: Vec<AssocType>,
     pub variants: Vec<Variant>,
     pub constants: Vec<Constant>,
@@ -603,8 +783,10 @@ impl Reader<'_> {
         walk: impl FnOnce(&mut Self),
     ) {
         let mut builds = Builds::default();
+        let mut flows = Flows::default();
         if let Some(block) = block {
             builds.visit_block(block);
+            flows.visit_block(block);
         }
         self.shapes.functions.push(Function {
             inline: self.inline.clone(),
@@ -624,6 +806,18 @@ impl Reader<'_> {
                 ReturnType::Default => None,
             },
             builds: builds.0,
+            param_names: sig
+                .inputs
+                .iter()
+                .filter_map(|input| match input {
+                    syn::FnArg::Typed(typed) => Some(match &*typed.pat {
+                        syn::Pat::Ident(ident) => ident.ident.unraw().to_string(),
+                        _ => String::new(),
+                    }),
+                    syn::FnArg::Receiver(_) => None,
+                })
+                .collect(),
+            flow: flows.0,
             in_fn: self.in_fn > 0,
             at: sig.ident.span().byte_range().start,
         });
@@ -653,6 +847,7 @@ impl Reader<'_> {
             item_start: span.start,
             end: span.end,
             derives_copy: cfg::derives(attrs, "Copy"),
+            derives_clone: cfg::derives(attrs, "Clone"),
             transparent: cfg::repr_transparent(attrs),
             alias,
         });
@@ -848,18 +1043,21 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 });
             }
         }
-        let copy = item
+        let implemented = item
             .trait_
             .as_ref()
             .and_then(|(_, path, _)| path.segments.last())
-            .is_some_and(|segment| segment.ident == "Copy");
-        if copy {
-            if let Type::Path(ty) = &*item.self_ty {
-                if let Some(last) = ty.path.segments.last() {
-                    self.shapes.copy_impls.push(CopyImpl {
-                        inline: self.inline.clone(),
-                        name: last.ident.unraw().to_string(),
-                    });
+            .map(|segment| segment.ident.unraw().to_string());
+        if let (Some(implemented), Type::Path(ty)) = (implemented, &*item.self_ty) {
+            if let Some(last) = ty.path.segments.last() {
+                let found = CopyImpl {
+                    inline: self.inline.clone(),
+                    name: last.ident.unraw().to_string(),
+                };
+                match implemented.as_str() {
+                    "Copy" => self.shapes.copy_impls.push(found),
+                    "Clone" => self.shapes.clone_impls.push(found),
+                    _ => {}
                 }
             }
         }
