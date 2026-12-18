@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement AX-6, step 1 of 1 (complete): every record kind is handed over by one body (hand_over); take_record_apart and HANDED_IN_PLACE are deleted. Judged on the completed replacement: api -80, RAM 0, no old path left.
+'''
+changes = '''
+crates/wz-session-core/src/network_message/pull.rs, network_message.rs trait; test a_record_the_namespace_drops_is_refused_and_the_pull_reads_on.
+'''
+verification = '''
+Coordinator size-verdict at 9063c43b16 against the merge-base: api -80, RAM 0; pdef not comparable (bx debt 644, base and head linked by different crt), nostd not reached. Lane: clippy wz-session-core three forms rc 0; the new test 1 passed; static gates and size_register_gate rc 0.
+'''
+carry = '''
+pdef and nostd reading after bx debt 644; AX-7 lend_view one body.
+'''
