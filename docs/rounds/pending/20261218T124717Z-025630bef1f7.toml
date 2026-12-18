@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: lane_digest red on main; wz_package named the ship rule as a default argument, so plan modes that build nothing reached a whole-environment read and lost their key.
+'''
+changes = '''
+wz_package library_ship_rule calls ship_remap in its body; build_normalization reads CARGO_HOME, HOME, USERPROFILE by name; pico_windows_package passes None.
+'''
+verification = '''
+lane_digest selftest 522 with two new cases red on the old code; build_normalization 99, wz_package and pico_windows_package selftests; 15 static gates; coordinator lane_digest --check rc 0.
+'''
+carry = '''
+none
+'''
