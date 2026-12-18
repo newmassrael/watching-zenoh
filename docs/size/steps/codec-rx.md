@@ -42,7 +42,7 @@ The largest receive bodies, every owner's lines summed:
 
 | body | B |
 |---|---:|
-| `pull::lend_view`, seven copies (Declare 3,971, Interest 1,091, Response final 505, OAM 364, ...) | 6,841 |
+| `pull::lend_view`, seven copies, with the three readers they call (Declare 3,971, Interest 1,091, Response final 505, OAM 364, ...) | 11,477 |
 | `inbound::read_control` | 2,414 |
 | `network_message::read_response`, `read_request`, `read_push` | 1,891, 1,409, 1,152 |
 | `MsgPutView::read_into_with` | 1,498 |
@@ -80,10 +80,13 @@ and `ChainAdmit::admit`, a table interpreter of identity rank, repeat, reserved 
 (1,149 B). zenoh-pico has one walker of three register arguments (120 B) and the judgement as a
 `switch` a message whose `default` is the M-flag check.
 
-**C3, a message read twice.** The generated view is read, then the session reads it again into its
-own record: `read_request`, `read_response`, `read_push` and `read_control` (6,866 B), and
-`lend_view` wraps each view kind in its own copy (6,841 B), each consumer matching the kind again.
-zenoh-pico decodes into the `_z_network_message_t` its receivers read.
+**C3, a shell a record kind.** Each kind's view is read once, where it lies: of the 11,477 B of the
+`lend_view` copies and the three readers they call, 9,279 B is that one read (generated and SCE
+runtime lines). The rest, 2,198 B in api (1,523 client, 1,685 peer), is a shell each kind repeats:
+its record's default made before the read (`PushRead`, `RequestRead`, `ResponseRead`, 670 B, C1's
+shape again), the walk's hand-over (`pull.rs`, 740 B), the chain hook made and named a kind
+(`ext_admit/chain.rs`, 272 B) and the engine's hand (`direct.rs`, 125 B). zenoh-pico decodes into
+the one `_z_network_message_t` its receivers read, behind one `switch`.
 
 **What a read written by hand deletes beyond SR31** (all *est.*, none measured):
 
@@ -92,9 +95,11 @@ zenoh-pico decodes into the `_z_network_message_t` its receivers read.
 | C2 | one walker generic over nothing: reader, a `&'static` rule table, the hook as one trait object; two arguments at a site | the second `walk_chain_with` copy and most of the per-site tuple: about -3,000 B *est.* |
 | C2 | the admission printed as a `match` on the identity a chain, its default the mandatory-bit check | `ChainAdmit::admit` against the printed matches: -0 to -600 B *est.* |
 | C1 | a step that stops at the first refusal, its value never made | the `settle` defaults and the per-frame verdict: -500 to -1,000 B *est.* |
-| C3 | the codec's read writes the session's record; one lend for every kind | part of the four `read_*` bodies and six of the seven `lend_view` copies: -4,000 to -7,000 B *est.*; the lend is the R1 structure of `docs/size/steps/codec-one-form.md` section 3 and is not designed again here |
+| C3 | one lend for every kind, its record read with no default | at most the 2,198 B shell, less one copy of it: -1,000 to -1,700 B *est.*; the lend is the R1 structure of `docs/size/steps/codec-one-form.md` section 3 (register row AX-6) and is not designed again here |
 
-Together about -7,500 to -11,600 B *est.* beyond SR31, against a receive-side gap of about 20,000 B.
+Together about -4,500 to -6,300 B *est.* beyond SR31, against a receive-side gap of about 20,000 B:
+most of the gap is the reads themselves, generated and runtime lines that a hand read of zenoh-pico's
+shape writes in fewer bytes, not a second read.
 C2 and C1 are SCE's runtime and templates (requests to SCE, not wz edits); C3 is wz's side of the seam.
 
 ## Not in this note
