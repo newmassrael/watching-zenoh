@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement G0-s and G0-o design: the two-stage join serves one transport; a group session opens at its join, the late answer of the program transport a pending dial.
+'''
+changes = '''
+docs group-one-face.md section 2.8; register new rows G0-s1 to G0-s3.
+'''
+verification = '''
+Docs only; 15 static gates rc 0.
+'''
+carry = '''
+G0-s1 code; seat deleted in the app-link build too at completion.
+'''
