@@ -446,10 +446,14 @@ code may stop waiting for it. Decided, by the statechart's own composition rules
 4. **The host's words are data, not events.** `heard_ms` and `sent_ms` are written by the host with no
    event and no timer operation (6.8 question 1); the chart reads them in guards. The due seam is the
    earliest pending delayed send as one value of the session's clock (6.8 question 3).
-5. **Compiled, not interpreted.** The chart ships as SCE's compiled form (ADR 0168; the delayed sends
-   are its stage 2 class). It moves up beside the four documents it replaces at the SCE pin move that
-   compiles it, and those four, their generated forms and their table-engine instances are deleted in
-   that commit. No image carries both.
+5. **Compiled, not interpreted.** The chart ships as SCE's compiled form (ADR 0168; its delayed sends
+   wait in the slots of the amendment of 2026-12-17). Deleting the four documents it replaces, their
+   generated forms and their table-engine instances is the replacement's completion condition, read
+   under the owner's ruling of 2026-12-17 on structural replacements: once the replacement is
+   finished, no image carries both. Its steps land as they are ready, so an intermediate step may run
+   one kind of row on the chart and another on its old machines (a unicast row before a group's), and
+   each step's measured deltas go into the replacement's register row
+   (`deploy/size-steps/register/WW-E.toml`).
 6. **The contract is zenoh-pico's.** The chart adds no behaviour a preset can see beyond what 6.4
    already ruled; a capability that removes a delayed send (`transport-keepalive`) removes it by
    `sce:requires` on the `<send>` and its `<cancel>` (6.8 question 2), not by a second chart.

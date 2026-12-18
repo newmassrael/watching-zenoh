@@ -28,7 +28,7 @@ pub(super) enum Besides {
     /// is up or held.
     Owed,
     /// The dial role's face is up or held: the endpoints besides the one it settled on are owed
-    /// their faces now, dialled where the session's own entry is served (`Session::dial_besides`).
+    /// their faces now, dialled by the look that found it so (`Session::look`).
     Due,
     /// They were dialled, every endpoint but the one in row `settled`, of whose faces those whose
     /// rows `up` holds came up.
@@ -715,28 +715,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// Dial each of the session's own endpoints besides the one its dial role's face settled on as
-    /// a face of its own, under the session's lock, once the look found that face up or held
-    /// ([`Besides::Due`]): called once a pass whose session's entry said so has turned its rows
-    /// (`Session::session_turn`), and by the open. One past `max_faces`, or not reached, is passed
-    /// over, as pico's peer open goes on past a peer it could not add.
-    pub(super) fn dial_besides(&self) {
-        // Asked once for the pass, ahead of the lock: a closing session dials none of them.
-        if !self.begins_dials() {
-            return;
-        }
-        let Some(mut live) = self.live() else {
-            return;
-        };
-        let core = &mut live.0;
-        let Some((settled, retry)) = core.besides_dialled() else {
-            return;
-        };
-        for row in (0..core.engine.transport.endpoints.dials()).filter(|row| *row != settled) {
-            let _ = self.dial_face(core, Beside::Row { row, retry });
-        }
-    }
-
     /// Have the read turn the face at `at`, whose dial was just begun under the session's lock,
     /// from its next turn on, its life looked at once: the dial holds the session's lock and not
     /// the face's read slot, so only a look notes when the dial is next asked and given up, and
@@ -774,6 +752,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn faces_full_now(&self) -> bool {
         self.live().is_some_and(|mut core| core.0.faces_full())
+    }
+
+    /// Whether the endpoints besides the one the dial role's face settled on were dialled
+    /// ([`Besides::Dialled`]), as the tests of the dial set read it.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn besides_were_dialled(&self) -> bool {
+        self.live()
+            .is_some_and(|core| matches!(core.0.engine.besides, Besides::Dialled { .. }))
     }
 }
 

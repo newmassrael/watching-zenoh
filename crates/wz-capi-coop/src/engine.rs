@@ -13602,10 +13602,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owed = self.engine.ledger.owed()
             || self.engine.ledger.counts_moved(self.seen())
             || self.engine.transport.links.ports_to_ask();
-        // Endpoints owed their faces are dialled where the session's own entry is served
-        // (`Session::session_turn`).
-        #[cfg(feature = "listen")]
-        let owed = owed || matches!(self.engine.besides, faces_added::Besides::Due);
         #[cfg(feature = "liveliness")]
         let owed = owed || self.faces.retracting();
         // What the session's gossip answered is carried out where its own entry is served.

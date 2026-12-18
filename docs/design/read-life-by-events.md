@@ -625,15 +625,16 @@ the session's own work: a duty is told by a poll, not by the event that makes it
 
 **The structure.** The session's own work is a short table of timed entries, one for each kind
 of duty, each cfg-gated as its duty is: the ledger (its due time, or now where it is owed), the
-program's jobs (the tickers' next due), a port to ask or listen on again, the endpoints owed their
-faces, the tokens to retract, the gossip, the router's tick, the seat. The event that makes a duty arms its
+program's jobs (the tickers' next due), a port to ask or listen on again, the tokens to retract,
+the gossip, the router's tick, the seat. The endpoints owed their faces are not an entry (the
+boundaries below). The event that makes a duty arms its
 entry where it is made, as zenoh-pico's task returns its wake time: `Ledger::owe`,
 `Ledger::owe_leg_due` and the counts' writers arm the ledger; a ticker's start and rearm the jobs;
-a port's refusal and a connection waiting the port's; `Besides::Due` the endpoints; a lost link's
+a port's refusal and a connection waiting the port's; a lost link's
 retraction the tokens. An arm lowers the entry and the session's due word together, so the word is
 written where a duty is made and read nowhere else: the let-go's copy and compare of the due's
 inputs, and `left_dues`, have nothing left to do. The session's turn is one walk of the table: each
-entry come by the reading is cleared and its one body called (`accept_links`, `dial_besides`,
+entry come by the reading is cleared and its one body called (`accept_links`,
 `hand_lost_tokens`, `run_due_tickers`, the ledger's sweep). The rows' bound is not a second walk:
 the pass already walks the rows, and lowers the bound as it turns each (`walk_dues` folded into it).
 
@@ -643,7 +644,7 @@ the pass already walks the rows, and lowers the bound as it turns each (`walk_du
 | what the word says today | why | in the table |
 |---|---|---|
 | the seat is stale (`Timing::seat_moved`) | the reader's seat holds the session's own entries of a wait (`Timing::seat_waits`, `SeatTarget::Kept`) at a count of them (`EngineHalf::seat_at`) the links' count (`entries_moves`) has moved past, or before the handshakes under way asked the ports held | an entry of its own, the seat's: armed where the links' entries move and where the ports' hold is asked, due now; its body writes the seat again and nothing else. The seat is written in one body, `seat_waits`' `Kept` arm, by the open and the session's turn (l3-readturn's PW-2a); the line that sets `seat_at` there is where the seat's entry is let go of |
-| a turn is owed now | the ledger is owed or its counts moved, a port is to be asked, endpoints are owed their faces, tokens are to be retracted, the gossip owes its answer | the entry of each such duty, armed due now by the event that makes it; the turn serves those come and no other |
+| a turn is owed now | the ledger is owed or its counts moved, a port is to be asked, tokens are to be retracted, the gossip owes its answer | the entry of each such duty, armed due now by the event that makes it; the turn serves those come and no other |
 | no wait can be bounded by the session's clock | the program moves the clock and gave no wake (`time-base`, `clock_moves` with no `SessionWake`), so every pass must read the session | not an entry: a fact of the session's open. The word is written so once at the open and no arm lowers it past that. A due past the word's bits (`DUE_READING`) is written so by the arm that makes it |
 
 So a stale seat no longer has the whole of the session's work read to rewrite it, and a duty made
@@ -660,9 +661,10 @@ same run's report:
 | the program's jobs run (`take_next_due`, `rearm`, `run_due_tickers`, `jobs_due_at`, the queue's `Vec`, the callback called and dropped) | `session_turn` | 1,087 | 0 | stays, the jobs' entry's body |
 | the ledger's work (`wake_standing_by`, the gets ended, `owes`, the matching read and told, the ledger settled) | `session_turn` | 240 | 163 | stays, the ledger's entry's body |
 | the lost tokens handed and the deliveries they make (`make_seat_calls`) | `session_turn` | 72 | 0 | stays, the tokens' entry's body |
-| the calls of `accept_links` and `dial_besides` | `session_turn` | 47 | 40 | stays, called by the ports' and the endpoints' entries |
+| the call of `accept_links` | `session_turn` | 28 | 26 | stays, called by the ports' entry |
+| the endpoints' flag read (`serve_session`'s `besides`), its branch and the call of `dial_besides` | `session_turn` | 57 | 61 | WP-1a's: it dials the endpoints where the dial role's life goes `Up` or `Held` |
 | the waits put back and told, the found port's row (`FoundPorts`, `port_row`, the rows' slots read) | `session_turn` | 324 | 333 | PW-3's lines, written there |
-| the dispatch: the flags read (`serve_session`'s `accepts`, `besides`, `lost_tokens`), `port_due_again`, `Ports::again`, the turn's own branches and its hold | `session_turn` | 217 | 173 | goes: the walk of the entries |
+| the dispatch: the flags read (`serve_session`'s `accepts`, `lost_tokens`), `port_due_again`, `Ports::again`, the turn's own branches and its hold | `session_turn` | 179 | 126 | goes: the walk of the entries |
 | no source line (the frame, the spills) | `session_turn` | 375 | 77 | in part |
 | the due read whole (`left_dues` 111, `quiet_due_us` 103, the ledger's `holds` 77, `quiet_dues` 38, the rest the sources asked) | `Timing::left_dues` | 462 | - | goes |
 | the inputs copied at a let-go | `Timing::due_inputs` | 83 | - | goes |
@@ -670,7 +672,7 @@ same run's report:
 | the rows' due walked (`walk_dues` 146, the rows' slots 86, `word_due_us` 45, the words loaded) | `Session::walk_dues` | 466 | 456 | folded into the pass's walk |
 
 Most of `session_turn` is the bodies the entries call, which stay; what the entries replace in it
-is its dispatch and part of its frame. The peer's dispatch (173) is about the size of the walk
+is its dispatch and part of its frame. The peer's dispatch (126) is about the size of the walk
 that replaces it, so the peer's part is the fold of `walk_dues`.
 
 **The target**, by those lines **L** and by what the table adds **R**, api / client / peer:
@@ -678,15 +680,16 @@ that replaces it, so the peer's part is the fold of `walk_dues`.
 | | api | client | peer |
 |---|---:|---:|---:|
 | now: the bodies of the M3 table | 3,482 | 0 | 1,242 |
-| stays: the jobs, the ledger, the tokens, the entries' calls **L** | 1,446 | 0 | 203 |
+| WP-1a's: the endpoints' flag and dial **L** | 57 | 0 | 61 |
+| stays: the jobs, the ledger, the tokens, the ports' call **L** | 1,427 | 0 | 189 |
 | stays: PW-3's lines as they read now **L** | 324 | 0 | 333 |
 | the turn's frame **R** | 200 to 375 | 0 | 40 to 77 |
 | the turn's walk of the entries, each calling its body **R** | 100 to 250 | 0 | 80 to 200 |
 | the head of the table written at an arm **R** | 40 to 80 | 0 | 30 to 60 |
-| the arms, one line each where a duty is made: nine kinds in the api, three in the peer (zenoh-pico's lease expiry is 30 B, 8.4.2) **R** | 135 to 270 | 0 | 45 to 150 |
+| the arms, one line each where a duty is made: eight kinds in the api, two in the peer (zenoh-pico's lease expiry is 30 B, 8.4.2) **R** | 120 to 240 | 0 | 30 to 100 |
 | the rows' bound in the pass's walk **R** | 30 to 60 | 0 | 30 to 60 |
-| **after** | 2,275 to 2,805 | 0 | 761 to 1,083 |
-| **taken back** | 677 to 1,207 | 0 | 159 to 481 |
+| **after** | 2,241 to 2,756 | 0 | 732 to 1,019 |
+| **taken back** by RD-1, WP-1a's apart | 669 to 1,184 | 0 | 162 to 449 |
 
 The lines take the target down from the **R** written before them (925 to 1,295 / 486 to 736),
 which counted the frame and the peer's dispatch as going whole. Two parts are not in it yet, both
@@ -706,8 +709,10 @@ written by the arms), `Session::walk_dues`.
 **The boundaries.** l3-readturn's PW-3 rewrites `session_turn`'s `back`, `told` and `FoundPorts`
 lines; the port's entry takes the place of `served.accepts` there, so its line becomes
 `entry came || own.ports.row().is_some()`, and the seat (PW-2) arms its own entry where it writes the
-seat. `PF-4`'s accept and `WP-1`'s besides are called by their entries and keep their own bodies'
-steps. `make_seat_calls` and the deliveries it makes stay where they are.
+seat. `PF-4`'s accept is called by its entry and keeps its own body's steps. The endpoints owed
+their faces are no entry of the table: l3-readturn's WP-1a dials them at the edge where the dial
+role's life goes `Up` or `Held` and deletes `SeatCalls::besides`, with the besides' flag and
+call in `session_turn` (57 / 61 of M3's lines). `make_seat_calls` and the deliveries it makes stay where they are.
 
 **The steps.** (1) **M3**, the explain reading with `--bodies` of the api and the peer, by source
 line: wz `Session<.*>::(session_turn|serve_session|walk_dues|run_due_tickers|make_seat_calls|let_go_moved)$|Timing.*::(left_dues|quiet_dues|quiet_due_us|due_inputs|due_unmoved)`,
