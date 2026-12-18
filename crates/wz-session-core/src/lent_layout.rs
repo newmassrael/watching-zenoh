@@ -185,6 +185,7 @@ impl<'w> Layout<'w> {
 #[cfg(any(
     feature = "codec-response",
     feature = "request-query",
+    feature = "codec-declare",
     all(feature = "codec-push", feature = "alloc")
 ))]
 pub(crate) const fn chained(header: u8, more: usize) -> u8 {
@@ -199,6 +200,7 @@ pub(crate) const fn chained(header: u8, more: usize) -> u8 {
 #[cfg(any(
     feature = "codec-response",
     feature = "request-query",
+    feature = "codec-declare",
     all(feature = "codec-push", feature = "alloc")
 ))]
 const EXT_FLAG_Z: u8 = 0x80;
@@ -207,6 +209,7 @@ const EXT_FLAG_Z: u8 = 0x80;
 #[cfg(any(
     feature = "codec-response",
     feature = "request-query",
+    feature = "codec-declare",
     all(feature = "codec-push", feature = "alloc")
 ))]
 pub(crate) fn len_of(len: usize) -> u64 {
@@ -777,6 +780,7 @@ mod tests {
     #[cfg(any(
         feature = "codec-response",
         feature = "request-query",
+        feature = "codec-declare",
         all(feature = "codec-push", feature = "alloc")
     ))]
     #[test]
