@@ -499,7 +499,9 @@ pub enum RowAsk<'k, 's, C> {
     /// A write filter, as [`EntityAsk::WriteFilter`] states one: what it counts, whether the
     /// session's own entities and the peers' declarations count, how its Interest names its key
     /// where the filter's own declaration does not ([`DeclareOrder::interest_name`]), when the
-    /// session's faces are asked it, and the schema of its entity's encoding.
+    /// session's faces are asked it, and the schema of its entity's encoding; and how a write of
+    /// its entity that brings nothing of its own is sent plain, `None` for the general way, which
+    /// its row keeps where the entity's own declaration names its key.
     WriteFilter {
         plane: Plane,
         count_local: bool,
@@ -507,6 +509,8 @@ pub enum RowAsk<'k, 's, C> {
         name: InterestName<'k>,
         asks: Asking,
         schema: Option<&'k [u8]>,
+        #[cfg(feature = "alloc")]
+        plain: Option<crate::publish_options::PlainPutParams>,
     },
 }
 
@@ -834,14 +838,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 name,
                 asks,
                 schema,
+                #[cfg(feature = "alloc")]
+                plain,
             } => {
                 let rules = self.declare_rules;
+                // The row keeps the entity's id and its plain way as it is put, under this take:
+                // the way only where the entity's own declaration names its key, whose head a
+                // plain Put writes.
                 let filter = FilterAsk {
                     plane,
                     key: order.key,
                     count_local: count_local && rules.counts_own(plane),
                     count_peers,
                     schema,
+                    entity: step.entity,
+                    #[cfg(feature = "alloc")]
+                    plain: plain
+                        .zip(step.own.filter(|own| own.id != 0))
+                        .map(|(params, own)| super::PlainWay::of(params, own, order.key)),
                 };
                 interest = (!rules.filters_ask_none()).then(|| order.interest_name(step.own, name));
                 // A publisher's filter an aggregate includes asks nothing of its own where it would

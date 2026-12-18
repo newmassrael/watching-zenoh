@@ -1654,6 +1654,54 @@ fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
     });
 }
 
+/// A filtered declaration stating a plain way takes the session's lock as often as a subscriber's
+/// declaration: the row's id, its plain way and the words its key is lent in are written as the
+/// tables put the row, under the one take that declares it. The CONTROL is the plain way read back,
+/// so the take counted is one that kept it. Turned red by a `Session::declare_filtered` that keeps
+/// any of them under a take of its own.
+#[test]
+fn a_filtered_declaration_keeps_its_row_under_the_take_that_declares_it() {
+    use wz_session_core::publish_options::PublishOptions;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a put with no options of its own is plain");
+        let (subscribing, subscriber) = takes_of(&engine, || {
+            engine.declare_entity(subscriber_request(
+                "demo/take/s",
+                OwnPrefix::Whole,
+                None,
+                &dropped,
+            ))
+        });
+        let subscriber = subscriber.expect("declared").id;
+        let (publishing, publisher) = takes_of(&engine, || {
+            engine.declare_filtered(FilteredRequest {
+                plain: Some(params),
+                ..publisher_request("demo/take/p", None)
+            })
+        });
+        let publisher = publisher.expect("a filter with room");
+        let kept = engine.read_tables(|tables| {
+            core::num::NonZeroU32::new(publisher.filter)
+                .and_then(wz_session_core::session_tables::WriteFilterHandle::from_bits)
+                .and_then(|handle| tables.write_filter(handle))
+                .and_then(|row| row.plain())
+                .map(|way| way.params)
+        });
+        assert_eq!(kept, Some(params), "CONTROL: the way kept");
+        assert_eq!(publishing, subscribing, "no take of its own for the row");
+        engine.undeclare_write_filter(publisher.filter);
+        engine.undeclare_entity(subscriber);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    });
+}
+
 /// A publisher's request on `keyexpr`, a client's: it always asks, for an aggregated answer.
 fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRequest<'_> {
     FilteredRequest {
