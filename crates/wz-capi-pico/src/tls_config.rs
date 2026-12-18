@@ -68,12 +68,6 @@ const KEY_IDS: [u8; TLS_MATERIAL.len()] = [
     Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
 ];
 
-/// The key of a `tls/` endpoint that names the transport its link runs on: `tls`, a stream, as
-/// with no such key, or `dtls`, the `dtls/` link of the same address and key. Read from the
-/// endpoint alone, as its pre-shared key is, so two endpoints of one session may name two.
-#[cfg(feature = "link-tls-psk")]
-pub(crate) const TRANSPORT_KEY: &str = "transport";
-
 /// Whether `scheme` names a link whose config is TLS material: pico's `tls/` link, and with
 /// `link-dtls` wz's `dtls/` link, whose material is a pre-shared key alone.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]

@@ -530,7 +530,7 @@ fn reading(endpoint: &str, opens: bool) -> Reading<'_> {
 /// which no link here opens, state none; a value its key's row refuses is that reading's refusal,
 /// [`DialRefused::BadAddress`].
 pub fn link_config(endpoint: &str) -> Result<LinkConfigRow, DialRefused> {
-    match reading(endpoint) {
+    match reading(endpoint, true) {
         Reading::Ip(_, _, row) => Ok(row),
         Reading::Read(Err(DialRefused::BadAddress)) => Err(DialRefused::BadAddress),
         Reading::Read(_) => Ok(LinkConfigRow::default()),
@@ -630,7 +630,15 @@ fn read_by_stop<'a>(
 /// rule the keys of pico's own links too, which its reading reads past to the keys after them: a
 /// `udp/` link's interface and groups, and a `tls/` link's material and pre-shared key, read with
 /// the session's apart from the text (`wz_session_core::endpoint::Scheme::pico_config_keys`).
-fn link_keys(link: NamedLink) -> LinkKeys {
+/// The text of a `udp/` link to open (`opens`), a dial's or a port's to listen on, reads the
+/// interface its socket is bound by too (`iface`), as zenoh-pico's unicast UDP open does
+/// (`vendor/zenoh-pico/src/link/unicast/udp.c` @
+/// `const char *iface = _z_str_intmap_get(&self->_endpoint._config, UDP_CONFIG_IFACE_KEY);`) and
+/// zenoh's dial and listener do (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @
+/// `let iface = config.get(BIND_INTERFACE);`), which the stack binds the socket by as the session's
+/// `udp-interface-bind` says (`crate::udp_link::dial_socket`, `crate::udp_link::listen_socket`);
+/// an address read alone refuses the key, as nothing binds a socket for it.
+fn link_keys(link: NamedLink, opens: bool) -> LinkKeys {
     let pico = PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop;
     let tout = LinkKeys::NONE.with(LinkKey::Tout);
     let buffers = if cfg!(feature = "stream-socket-buffers") {
@@ -646,6 +654,7 @@ fn link_keys(link: NamedLink) -> LinkKeys {
         NamedLink::Ip(LinkProto::Udp) if pico => {
             tout.with(LinkKey::Iface).with(LinkKey::Join).and(batches)
         }
+        NamedLink::Ip(LinkProto::Udp) if opens => tout.with(LinkKey::Iface).and(batches),
         NamedLink::Ip(LinkProto::Udp) => tout.and(batches),
         NamedLink::Ip(LinkProto::Tls) if pico => buffers
             .and(batches)
