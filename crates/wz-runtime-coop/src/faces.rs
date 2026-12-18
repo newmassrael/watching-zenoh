@@ -62,7 +62,7 @@ use crate::stream_link::DialPeer;
 #[cfg(feature = "listen")]
 use crate::stream_link::Taken;
 use crate::sync::{Lend, LockKind, PlaceHold, PlaceLock};
-#[cfg(feature = "listen")]
+#[cfg(feature = "listen-in-background")]
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::{EndpointAt, HandshakeLoss, Refusal};
@@ -2975,7 +2975,10 @@ struct Listening<T> {
     /// first answered, for a port whose open was under way then (`LinkListener::opening`).
     state: PortState,
     /// The pace the port is listened on again at, from its first refusal after the session
-    /// listened on it until it listens ([`LinkSupervisor::port_refused`]).
+    /// listened on it until it listens ([`LinkSupervisor::port_refused`]): only under
+    /// `listen-in-background`, whose policy listens on a port refused after the open again; a
+    /// build without it lets such a port go, as zenoh-pico's accept task ends with its socket.
+    #[cfg(feature = "listen-in-background")]
     pace: Option<RetryPace>,
 }
 
@@ -3139,6 +3142,7 @@ enum PortState {
     Refused,
     /// It is listened on again at this time, in microseconds of the session's clock; its
     /// listener, refused, is asked for nothing.
+    #[cfg(feature = "listen-in-background")]
     Again(u64),
 }
 
@@ -3700,7 +3704,8 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask, S: Stor
     /// The ports the session listens on, one row for each endpoint the configuration lists, of
     /// the storage `S` of the session's own state ([`ListenRows`]): never grown. Whether they are
     /// held ([`Self::hold_ports`]), whether one is to be asked ([`Self::ports_to_ask`]) and when
-    /// the first is to be listened on again ([`Self::ports_again_at`]) are kept with them, the two
+    /// the first is to be listened on again (`Self::ports_again_at`, under `listen-in-background`)
+    /// are kept with them, the two
     /// readings written by each change of a row as it ends, so every hold of the session reads them
     /// with no walk of the rows.
     #[cfg(feature = "listen")]
@@ -4264,6 +4269,7 @@ impl<
             again.on = None;
             again.sleep(false);
             again.state = state;
+            #[cfg(feature = "listen-in-background")]
             if state == PortState::Listening {
                 again.pace = None;
             }
@@ -4276,8 +4282,6 @@ impl<
             PortRow::Apart { pace, .. } if state != PortState::Listening => Some(pace),
             _ => None,
         };
-        #[cfg(not(feature = "listen-in-background"))]
-        let pace = None;
         *slot = PortRow::Held(Listening {
             listener: Some(listener),
             endpoint,
@@ -4285,6 +4289,7 @@ impl<
             #[cfg(any(feature = "quic", feature = "serial"))]
             asleep: false,
             state,
+            #[cfg(feature = "listen-in-background")]
             pace,
         });
         Ok(())
@@ -4322,7 +4327,9 @@ impl<
                 .listener
                 .as_ref()
                 .is_some_and(|listener| listener.opening() == PortOpen::Listening),
-            PortState::Refused | PortState::Again(_) => false,
+            PortState::Refused => false,
+            #[cfg(feature = "listen-in-background")]
+            PortState::Again(_) => false,
         }
     }
 
@@ -4343,7 +4350,8 @@ impl<
     /// next try read by `next` off the pace the port's row keeps (`None` for its first refusal),
     /// the port kept, asked for nothing, to be listened on again then; once `next` answers none
     /// the port is let go of. Whether the port is kept. A row past the ports' rows keeps nothing.
-    #[cfg(feature = "listen")]
+    /// Only the `listen-in-background` policy listens on a refused port again.
+    #[cfg(feature = "listen-in-background")]
     pub fn port_refused(
         &mut self,
         row: usize,
@@ -4351,7 +4359,6 @@ impl<
     ) -> bool {
         let kept = match self.ports.rows().get(row) {
             Some(PortRow::Held(listening)) => listening.pace,
-            #[cfg(feature = "listen-in-background")]
             Some(PortRow::Apart { pace, .. }) => Some(*pace),
             _ => None,
         };
@@ -4377,19 +4384,16 @@ impl<
                 count_port(&mut self.moves, &mut self.ports_moves);
             }
             // A port that never listened has no listener to hold its row: it is kept apart.
-            #[cfg(feature = "listen-in-background")]
             _ => {
                 Self::keep_apart(ports.rows(), row, pace, at_us);
                 count_port(&mut self.moves, &mut self.ports_moves);
             }
-            #[cfg(not(feature = "listen-in-background"))]
-            _ => {}
         }
         true
     }
 
     /// When the first port to be listened on again is, on the session's clock: `None` for none.
-    #[cfg(feature = "listen")]
+    #[cfg(feature = "listen-in-background")]
     #[inline]
     pub fn ports_again_at(&self) -> Option<u64> {
         let (at_us, _) = self.ports.again();
@@ -4423,7 +4427,7 @@ impl<
 
     /// The row of the first port to be listened on again whose time came by `now_us`, on the
     /// session's clock (`Self::ports_again_at`).
-    #[cfg(feature = "listen")]
+    #[cfg(feature = "listen-in-background")]
     #[inline]
     pub fn port_due_again(&self, now_us: u64) -> Option<usize> {
         let (at_us, row) = self.ports.again();
@@ -4517,7 +4521,10 @@ impl<
                 // Listening from this step, and asked at once if it is asked as one that listens.
                 PortOpen::Listening => {
                     listening.state = PortState::Listening;
-                    listening.pace = None;
+                    #[cfg(feature = "listen-in-background")]
+                    {
+                        listening.pace = None;
+                    }
                     if !listening.asked_now(held) {
                         return Some(Accepted::Idle);
                     }
@@ -14361,7 +14368,7 @@ mod tests {
     /// of its listener at once, so the one the stack gives again takes the room it held: each
     /// listener holds a clone of `open`, beside the test's and the network's. Turned red by a
     /// refused listener kept until the port is listened on again.
-    #[cfg(feature = "listen")]
+    #[cfg(feature = "listen-in-background")]
     #[test]
     fn a_port_listened_on_again_is_due_at_its_time_and_takes_the_refused_ones_place() {
         let open = Rc::new(Cell::new(PortOpen::UnderWay));
@@ -14432,7 +14439,7 @@ mod tests {
     /// listened on again, the port let go of once its pace is over, and the rows cleared with the
     /// links. CONTROL: the port is refused at its open. Turned red by any of those changes that
     /// leaves the word as it was (a change of the rows that ends with no `Ports::settle`).
-    #[cfg(feature = "listen")]
+    #[cfg(feature = "listen-in-background")]
     #[test]
     fn a_ports_next_try_is_written_by_every_change_of_its_row() {
         let pace = RetryPace::from(

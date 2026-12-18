@@ -787,7 +787,9 @@ mod under_way {
     /// by a port listened on again before its time or never (`LinkSupervisor::port_due_again`,
     /// the port's time left out of the session's dues), and by a refused port's listener held
     /// until the next replaces it (`LinkSupervisor::port_refused`), whose row the port's own
-    /// reservation did not count.
+    /// reservation did not count. Only under the session's `listen-in-background` policy, which a
+    /// build without the capability does not hold.
+    #[cfg(feature = "listen-in-background")]
     #[test]
     fn a_port_refused_after_the_open_is_listened_on_again_at_the_opens_pace() {
         let sim = Sim::new(SEED);
@@ -797,7 +799,13 @@ mod under_way {
             listen: OpenRetry::For { ms },
             ..OpenPersistence::default()
         };
-        let engine = open_listening(&sim, &transport, vec![late.clone()], retried(1_000));
+        let engine = open_listening_under(
+            &sim,
+            &transport,
+            vec![late.clone()],
+            retried(1_000),
+            background_on(),
+        );
         assert_eq!(transport.link_count(), 1, "CONTROL: the port's row");
         transport
             .event(asked.port(&late), ProgramEvent::Closed)
@@ -834,7 +842,13 @@ mod under_way {
 
         // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
         let (transport, asked, word) = bound_transport();
-        let engine = open_listening(&sim, &transport, vec![late.clone()], retried(150));
+        let engine = open_listening_under(
+            &sim,
+            &transport,
+            vec![late.clone()],
+            retried(150),
+            background_on(),
+        );
         for (wait_ms, opens) in [(100, 2), (50, 3)] {
             transport
                 .event(asked.port(&late), ProgramEvent::Closed)
@@ -868,6 +882,17 @@ mod under_way {
                 .expect("a build carrying listen-in-background admits off");
             policy
         };
+        policy
+    }
+
+    /// The session's policy with `listen-in-background` on, as the zenoh and zenoh-c presets
+    /// state it.
+    #[cfg(feature = "listen-in-background")]
+    fn background_on() -> wz_session_core::policy::SessionPolicy {
+        let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+        policy
+            .select_listen_in_background(wz_session_core::policy::ListenInBackground::On)
+            .expect("a build carrying listen-in-background admits on");
         policy
     }
 

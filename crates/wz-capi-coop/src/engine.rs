@@ -778,7 +778,7 @@ impl OpenPersistence {
     /// paced by its row's life, given the same pace (`group_link_times`).
     // Out of line: a port refused as it is listened on again and one refused while it listens
     // read the one pace.
-    #[cfg(feature = "listen")]
+    #[cfg(feature = "listen-in-background")]
     #[inline(never)]
     pub(crate) fn listen_next(
         &self,
@@ -1383,12 +1383,14 @@ enum Without {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PortRetry {
     /// A refusal of the network is listened on again behind, at `now_us` on the session's clock
-    /// and the pace of the open's persistence: a port refused after the open, and one the open
-    /// tries once under the session's `listen-in-background` policy.
+    /// and the pace of the open's persistence, under the session's `listen-in-background` policy:
+    /// a port refused after the open, and one the open tries once.
+    #[cfg(feature = "listen-in-background")]
     Behind { now_us: u64 },
     /// The open retried the port in the call (`LinkPlan::listen_retrying`) and the retry is
-    /// over: the port is let go of, and the session judged with what the open still opens past
-    /// it (`ahead`: a port after it, the dial role's walk, or a group).
+    /// over, or the port was refused after the open with the policy off: the port is let go of,
+    /// and the session judged with what the open still opens past it (`ahead`: a port after it,
+    /// the dial role's walk, or a group; nothing after the open).
     Spent { ahead: bool },
 }
 
@@ -11673,11 +11675,19 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// Listen again, at `now_us` on the session's clock, on each port whose time came
     /// (`LinkSupervisor::port_due_again`), each refusal judged as a port refused after the open
     /// returned is (`Self::port_refused`): `Err` when that ends the session.
-    #[cfg(feature = "listen")]
+    #[cfg(feature = "listen-in-background")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal>;
 
+    /// How a port refused after the open returned is retried: listened on again behind at the
+    /// pace of the open's persistence under the session's `listen-in-background` policy
+    /// (`PortRetry::Behind`); otherwise let go of and the session judged with nothing ahead,
+    /// as zenoh-pico's accept task ends with its socket (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `_z_fut_fn_result_t _zp_unicast_accept_task_fn(void *ctx, _z_executor_t *executor) {`).
+    #[cfg(feature = "listen")]
+    fn after_open(&self) -> PortRetry;
+
     /// Judge a port refused with `refused`, at the open, its open under way after it, or a listen
-    /// again's, retried as `retry` says: under [`PortRetry::Behind`] a refusal of the network of
+    /// again's, retried as `retry` says: under `PortRetry::Behind` a refusal of the network of
     /// the port in the row it names is the port's to pace (`LinkSupervisor::port_refused`, at
     /// `OpenPersistence::listen_next`), counted from its first such refusal, the port listened on
     /// again when the wait is over (`Self::listen_again`); once the retry is over, the open's
@@ -11772,14 +11782,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Err(refused) = listened else {
                     continue;
                 };
+                let retry = PortRetry::Spent {
+                    ahead: row.saturating_add(1) < rows || opens_else,
+                };
+                #[cfg(feature = "listen-in-background")]
                 let retry = if behind {
                     PortRetry::Behind {
                         now_us: self.now_us(),
                     }
                 } else {
-                    PortRetry::Spent {
-                        ahead: row.saturating_add(1) < rows || opens_else,
-                    }
+                    retry
                 };
                 self.port_refused(refused, retry)?;
             }
@@ -11896,7 +11908,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         link_times(&self.engine.config)
     }
 
-    #[cfg(feature = "listen")]
+    #[cfg(feature = "listen-in-background")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal> {
         while let Some(row) = self.engine.transport.links.port_due_again(now_us) {
             if let Err(refused) = self.engine.transport.listen_row(row) {
@@ -11904,6 +11916,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         Ok(())
+    }
+
+    #[cfg(feature = "listen")]
+    fn after_open(&self) -> PortRetry {
+        #[cfg(feature = "listen-in-background")]
+        if self.engine.policy.listen_in_background() {
+            return PortRetry::Behind {
+                now_us: self.now_us(),
+            };
+        }
+        PortRetry::Spent { ahead: false }
     }
 
     // Out of line: a port refused is rare, and inlined it carried the supervisor's pacing into the
@@ -11917,17 +11940,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), TransportRefusal> {
         let TransportRefusal::Listen(EndpointRefusal {
             endpoint: EndpointAt::Listen(row),
-            why,
+            ..
         }) = &refused
         else {
             return self.judge_ports(refused, false);
         };
         let row = *row;
-        #[cfg(feature = "link-times")]
+        #[cfg(all(feature = "listen-in-background", feature = "link-times"))]
         let listen_pace = self.engine.port_pace(row);
         let links = &mut self.engine.transport.links;
         let ahead = match retry {
-            PortRetry::Behind { now_us } if matches!(why, Refusal::Link(_)) => {
+            #[cfg(feature = "listen-in-background")]
+            PortRetry::Behind { now_us }
+                if matches!(
+                    refused,
+                    TransportRefusal::Listen(EndpointRefusal {
+                        why: Refusal::Link(_),
+                        ..
+                    })
+                ) =>
+            {
                 let persistence = self.engine.config.persistence;
                 #[cfg(feature = "link-times")]
                 let persistence = OpenPersistence {
@@ -11939,6 +11971,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 false
             }
+            #[cfg(feature = "listen-in-background")]
             PortRetry::Behind { .. } => {
                 links.let_go_port(row);
                 false
@@ -13539,7 +13572,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
         // A port refused after the open is listened on again at its time; listening on it again
         // moves the links' count, which has the due read anew.
-        #[cfg(feature = "listen")]
+        #[cfg(feature = "listen-in-background")]
         let timers_us = self
             .engine
             .transport
@@ -13724,7 +13757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The one link the read steps itself, by its life and its session's deadlines.
             (faces_due_us != u64::MAX).then_some(faces_due_us),
             // A port refused after the open is listened on again at its time.
-            #[cfg(all(feature = "listen", not(feature = "threads")))]
+            #[cfg(all(feature = "listen-in-background", not(feature = "threads")))]
             self.engine.transport.links.ports_again_at(),
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             (timers_us != u64::MAX).then_some(timers_us),
