@@ -1,0 +1,11 @@
+title = "a link's buffers claimed once its socket is made, by one body"
+design = "docs/size/steps/links-open.md"
+section = "5"
+status = "branch"
+branch = "links-open-e1-1218"
+change = "I0445286c04748a1bdb491ae6bcf626a490318ea9"
+families = ["links"]
+cases = ["*"]
+owner = "driver-links"
+estimate = [250, 450]
+deletes = ["LinkShape::buffers", "LinkShape::datagram_buffers", "IpLinks::dial_buffers (outside dial-in-flight)"]

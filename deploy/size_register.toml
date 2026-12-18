@@ -409,6 +409,10 @@ path = "docs/size/steps/cells-and-checks.md"
 about = "OL-4b and OL-5 measured before they are designed: the session's cells, placed tables, atomics and lookup checks by owner and by line, against zenoh-pico's fields and its gets"
 
 [[document]]
+path = "docs/size/steps/codec-rx.md"
+about = "the codec's receive side against zenoh-pico's decode: where its bytes are and the steps that cut them"
+
+[[document]]
 path = "docs/size/steps/conn-one-reader.md"
 about = "Replacement RXD, its CONN part: the faces' rows read by one body, against zenoh-pico's walks of the peers"
 
@@ -579,6 +583,10 @@ about = "the sessions area's rest cell by body: the families its bodies are read
 [[document]]
 path = "docs/size/steps/links-map.md"
 about = "the links job of the three images by work, wz body against zenoh-pico body, each work's owning steps: a reading, not a cell"
+
+[[document]]
+path = "docs/size/steps/links-open.md"
+about = "the links job's open: one connect, one claim after the socket, one datagram open; structural replacement links-open"
 
 [[document]]
 path = "docs/size/steps/unicast-map.md"

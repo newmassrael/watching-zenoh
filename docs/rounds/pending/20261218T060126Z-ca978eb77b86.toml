@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Design note codec receive (codec-rx.md) registered as a size document, with the AX-6 spike measurement and the split of receive bodies between AX-6 and the RXH rows.
+'''
+changes = '''
+docs/size/steps/codec-rx.md; deploy/size_register.toml [[document]] row; AX-6 register comment.
+'''
+verification = '''
+Docs only; size_register_gate --check rc 0 and 15 static gates rc 0 (lane).
+'''
+carry = '''
+AX-6 step; SR31 waits on SCE.
+'''

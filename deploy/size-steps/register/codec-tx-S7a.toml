@@ -7,6 +7,8 @@ change = "Idbfbfa9a80f7c94d57edcbc56689e58611e9097d"
 families = ["codec"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "reds-1215"
+# Read at ebc5c4a84d against its merge-base with main, S4 to S7c together: api -6,840,
+# pdef -6,576, nostd -4,464, RAM 0. S7a, S7b and S7c were not read apart.
 estimate = [400, 1200]
 deletes = ["TransportInitWire::write_printed", "TransportOpenWire::write_printed_in", "TransportCloseWire::write_printed", "InitBodyWire::write_printed", "OpenBodyWire::write_printed", "handshake_encode::with_parts", "handshake_encode::project_parts", "handshake_encode::HeldChain", "handshake_encode::HeldBody", "handshake_encode::HANDSHAKE_CHAIN_MAX"]
 after = ["codec-tx-S6"]

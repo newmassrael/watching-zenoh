@@ -1,0 +1,9 @@
+title = "a datagram socket opened by one body, its interface walked there"
+design = "docs/size/steps/links-open.md"
+section = "5"
+status = "not-started"
+families = ["links"]
+cases = ["*"]
+owner = "driver-links"
+estimate = [150, 300]
+deletes = ["PosixUdpSocket::bind_on_interface"]

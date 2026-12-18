@@ -9516,6 +9516,126 @@
       "carry_forward_bullets": [
         "size of FD-2, DS-6, D1-a into their rows; advanced publisher canon form; put/get canon in the tx buffer after codec-tx S7."
       ]
+    },
+    "Round 6296": {
+      "decision_summary": "Docs: map the sessions area rest cell by body and owner (sessions-rest-map.md): 17,288 is a stale reading; under main family patterns the cell is 3,362/721/849 against 0; misfiled bodies named; largest unowned work is faces tell and listener (connectivity 5,339 api against pico 100).",
+      "changes_bullets": [
+        "docs/size/steps/sessions-rest-map.md; size_register [[document]] row; README view. Stacked on 4762b1f38a (item 2813)."
+      ],
+      "verification_bullets": [
+        "Docs only. size_register --check, prose_dep_graph, reason_citation, row_table, gate_provenance, prose_feature rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "family pattern moves and two one-body-two-rows cases, by the same lane."
+      ]
+    },
+    "Round 6297": {
+      "decision_summary": "Structural replacement PF-2 step (1) preparation: every heap block is taken by wz_heap's own name (8bebfeb5e7 of the stalled pool lane, cherry-picked with its Change-Id), and a size case pico-peer-coop-on-use (peer with tables-on-use) for the E1 spike.",
+      "changes_bullets": [
+        "wz-heap and wz-session-core on_use: take_block and give_block private, Block re-exported alone (wz-runtime-tokio uses it); scripts capability_cost_gate pico-peer-coop-on-use case (NOSTD_FORM, require ON_USE_ROWS, budget of pico-peer-coop until its first reading)."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings rc 0: session-core default, capi-coop default, capi-pico default and peer+tables-on-use; 14 static gates rc 0. size_register --check fails only on main's own WS-2c and interest-replay rows (items 2811, 2813)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "first reading of pico-peer-coop-on-use by size_register --refresh; capability_cost_gate --selftest red on main is owned by the group lane."
+      ]
+    },
+    "Round 6298": {
+      "decision_summary": "Register: give the connectivity cell rows (OL-8f, OL-4b, OL-5, OL-8j) to a live lane; move the rest cell's misplaced bodies to their families by pattern; send_by_passes named by WP-4 alone.",
+      "changes_bullets": [
+        "deploy/size_register.toml family patterns (connectivity, scouting, tasks, declare, open-close, publish-tx, query); register rows OL-8f, OL-4b, OL-5, OL-8j owners and OL-8f families; OL-8d deletes; docs/size/win-design/sessions-one-layer.md owners; sessions-rest-map.md."
+      ],
+      "verification_bullets": [
+        "Every area of the three explain reports reclassified by old and new patterns: only the bodies the map names move. size_register --check, prose_dep_graph, reason_citation, row_table, gate_provenance, prose_feature rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "readings --refresh by the coordinator after landing."
+      ]
+    },
+    "Round 6299": {
+      "decision_summary": "Diet: read the rows owed a face a byte of bits at a time (besides-fold-1217, triaged).",
+      "changes_bullets": [
+        "wz-capi-coop: the owed-rows walk reads a byte of the bit set per step."
+      ],
+      "verification_bullets": [
+        "size-verdict 96312b53a5 against its merge-base: api -80, pdef -112, nostd 0, RAM 0. ship not measured (the size-ship action fails on main; item 2810 repairs it)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ship reading after 2810."
+      ]
+    },
+    "Round 6300": {
+      "decision_summary": "Design note close-P1: the pico preset closes as zenoh-pico does (no read to the peer end, no linger); the present drain becomes the named policy close-drain (zenoh and zenoh-c on, pico off). Estimate 130..260 B per image.",
+      "changes_bullets": [
+        "docs/size/steps/close-drain.md section 5; deploy/size-steps/register/close-P1.toml."
+      ],
+      "verification_bullets": [
+        "Docs and register only; 14 static gates rc 0, pre-commit passed (lane). Stacked on item 2817."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "close-P1 implementation with its tests."
+      ]
+    },
+    "Round 6301": {
+      "decision_summary": "Register: record what codec-tx S4 to S7c measured together into the S7a, S7b, S7c rows.",
+      "changes_bullets": [
+        "deploy/size-steps/register S7a, S7b, S7c comments."
+      ],
+      "verification_bullets": [
+        "size-verdict ebc5c4a84d against its merge-base: api -6840, pdef -6576, nostd -4464, RAM 0. size_register_gate --check ok (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6302": {
+      "decision_summary": "Defect fix: zenoh-c declared four group capabilities its binary carries as absent (abis core and pico only), so its conformance statement differed from its binary and capability_cost_gate --selftest failed on the shm-arm statement case. The binary is the truth: the four capabilities name ABI c.",
+      "changes_bullets": [
+        "deploy capability declarations of multicast-send-hold, group-own-source-filter, group-port-kept, multicast-loopback: abis core, pico, c; upstream_off zenoh and zenoh-c with the pinned 1.10.2 source as ground; wz-capi-c features of the same names, os-host turns them on; Kconfig.capabilities and items_generated.rs written again."
+      ],
+      "verification_bullets": [
+        "capability_cost_gate --selftest rc 0 (coordinator; red on origin/main); the statement case unchanged and now stated; 15 static gates rc 0 including census, abi_register, wz_config --check; check wz-capi-c and wz-conformance-build rc 0; clippy wz-capi-c --all-targets rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "about ten more capabilities os-host turns on whose abis lack c: same treatment, and a gate refusing the mismatch."
+      ]
+    },
+    "Round 6303": {
+      "decision_summary": "Design note of the links OPEN cell (links-open.md, six parts) with rows lo-1 (E2 one bounded connect), lo-2 (E1 one claim once the socket is made), lo-3 (one datagram open, not started).",
+      "changes_bullets": [
+        "docs/size/steps/links-open.md; deploy/size-steps/register lo-1, lo-2, lo-3; size_register [[document]] row."
+      ],
+      "verification_bullets": [
+        "Docs and register only; size_register_gate --check rc 0, 14 static gates rc 0 (lane)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "E1 and E2 measurements into lo-1 and lo-2."
+      ]
     }
   },
   "inventory_entries": {
