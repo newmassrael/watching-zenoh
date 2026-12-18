@@ -8105,6 +8105,7 @@ mod member_interest {
 
     use super::in_place::{beacon, hand_in};
     use super::{member_config, open_member, subscribe, CoopConfig, Engine, Network, GROUP};
+    use crate::tests::group_stack::open_member_under;
 
     /// The member that asks, known to the session by its beacon alone.
     const ASKING: u8 = 7;
@@ -8255,6 +8256,155 @@ mod member_interest {
                 "{told:?}: a JOIN ahead of the answer, {said:?}"
             );
             SessionDrive::close(&*session);
+        }
+    }
+
+    /// Hand the session the asking member's beacon with one frame of sequence number 0 behind it
+    /// that carries `interests` in order: each after the first written past its own frame's
+    /// header and sequence number, a byte each.
+    fn ask_in_frame(network: &Network, interests: impl IntoIterator<Item = InterestOwned>) {
+        let mut datagram = beacon(ASKING);
+        for (at, interest) in interests.into_iter().enumerate() {
+            let frame = encode_frame_with_interest(0, interest, true);
+            datagram.extend_from_slice(if at == 0 { &frame } else { &frame[2..] });
+        }
+        hand_in(network, 1, ASKING, &datagram);
+    }
+
+    /// What a session of member 1 open under `value` as its `repeated-current-interest`, which
+    /// subscribes `keys`, answers `interests`, one frame of the asking member: the declarations of
+    /// each of `ids`, read once each has its Final and a few reads more.
+    fn answered_in_one_frame(
+        value: wz_session_core::policy::RepeatedCurrentInterest,
+        keys: &[&'static str],
+        interests: impl IntoIterator<Item = InterestOwned>,
+        ids: &[u64],
+    ) -> Vec<Vec<Said>> {
+        let network = Arc::new(Network::default());
+        let mut config: CoopConfig = member_config(1, GROUP);
+        config.groups[0].declarations = GroupDeclarations::Entities;
+        let mut policy = crate::engine::resolve_policy(&config);
+        // Both values are in the domain of a build whose policies a document selects.
+        policy
+            .select_repeated_current_interest(value)
+            .expect("a test build admits either value");
+        let session = open_member_under(&network, 1, config, policy).expect("the member joins");
+        let _subscribed: Vec<_> = keys.iter().map(|key| subscribe(&session, key)).collect();
+        let since = network.datagrams.lock().unwrap().len();
+        ask_in_frame(&network, interests);
+        read_until(&session, "each answer's Final", || {
+            ids.iter()
+                .all(|id| said(&network, since, Some(*id)).contains(&Said::Final))
+        });
+        for _ in 0..4 {
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        let answered = ids
+            .iter()
+            .map(|id| declarations(&said(&network, since, Some(*id))))
+            .collect();
+        SessionDrive::close(&*session);
+        answered
+    }
+
+    /// Two CURRENT Interests of one id on one key that one frame of a member carries are answered
+    /// as the session's `repeated-current-interest` says: each with its subscriber and its Final
+    /// under `answer-each`, as zenoh-pico's multicast session answers, and once under
+    /// `answer-once`, the second asking what the first, not begun, asks. Turned red by a group's
+    /// read that answers the second under `answer-once` (`OwedAnswer::asks_as_member` passed
+    /// over, or `Session::answer_member` answering as it reads), or once under `answer-each`.
+    #[test]
+    fn two_current_interests_of_one_id_in_a_frame_are_answered_as_the_sessions_policy_says() {
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        const INTEREST: u64 = 8;
+        for value in [
+            RepeatedCurrentInterest::AnswerEach,
+            RepeatedCurrentInterest::AnswerOnce,
+        ] {
+            let answered = answered_in_one_frame(
+                value,
+                &["demo/answer/a"],
+                [
+                    subscribers_on(INTEREST, "demo/answer/**"),
+                    subscribers_on(INTEREST, "demo/answer/**"),
+                ],
+                &[INTEREST],
+            );
+            let expected: &[Said] = match value {
+                RepeatedCurrentInterest::AnswerEach => {
+                    &[Said::Subscriber, Said::Final, Said::Subscriber, Said::Final]
+                }
+                RepeatedCurrentInterest::AnswerOnce => &[Said::Subscriber, Said::Final],
+            };
+            assert_eq!(answered, [expected], "{value:?}");
+        }
+    }
+
+    /// Two CURRENT Interests of one id on two keys that one frame of a member carries are each
+    /// answered under `answer-each`, and under `answer-once` the second alone, which takes the
+    /// place of the first, not begun: the first's key meets one of the session's two subscribers
+    /// and the second's both. Turned red by a group's read that answers as it reads under
+    /// `answer-once`, or by an end of the frame that writes nothing put off
+    /// (`DirectSink::answer_put_off`, then written only by the row's walk after its step).
+    #[test]
+    fn the_last_of_two_current_interests_of_one_id_on_two_keys_in_a_frame_is_answered_once() {
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        const INTEREST: u64 = 8;
+        for value in [
+            RepeatedCurrentInterest::AnswerEach,
+            RepeatedCurrentInterest::AnswerOnce,
+        ] {
+            let answered = answered_in_one_frame(
+                value,
+                &["demo/answer/a", "demo/answer/b"],
+                [
+                    subscribers_on(INTEREST, "demo/answer/a"),
+                    subscribers_on(INTEREST, "demo/answer/**"),
+                ],
+                &[INTEREST],
+            );
+            let expected: &[Said] = match value {
+                RepeatedCurrentInterest::AnswerEach => &[
+                    Said::Subscriber,
+                    Said::Final,
+                    Said::Subscriber,
+                    Said::Subscriber,
+                    Said::Final,
+                ],
+                RepeatedCurrentInterest::AnswerOnce => {
+                    &[Said::Subscriber, Said::Subscriber, Said::Final]
+                }
+            };
+            assert_eq!(answered, [expected], "{value:?}");
+        }
+    }
+
+    /// A frame of a member that asks two ids, more than the one answer a group keeps owed, has
+    /// each answered once under either value: under `answer-once` the answer put off for the first
+    /// is written as the second is read, as the answer owed is gone on with before a new ask, and
+    /// the second at the frame's end. Turned red by a put-off ask that finds the group's one answer
+    /// owed taken and drops its own (`GroupNotes::put_off_member` counting a dropped reply where
+    /// the owed answer was written whole).
+    #[test]
+    fn a_frame_of_two_ids_has_each_answered_once_where_a_group_keeps_one_answer() {
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        const FIRST: u64 = 8;
+        const SECOND: u64 = 9;
+        for value in [
+            RepeatedCurrentInterest::AnswerEach,
+            RepeatedCurrentInterest::AnswerOnce,
+        ] {
+            let answered = answered_in_one_frame(
+                value,
+                &["demo/answer/a"],
+                [
+                    subscribers_on(FIRST, "demo/answer/**"),
+                    subscribers_on(SECOND, "demo/answer/**"),
+                ],
+                &[FIRST, SECOND],
+            );
+            let once: &[Said] = &[Said::Subscriber, Said::Final];
+            assert_eq!(answered, [once, once], "{value:?}");
         }
     }
 

@@ -2324,6 +2324,10 @@ pub(super) struct OwedAnswer {
     /// holder wakes it (`FaceSite::tell_reader_or_next`). Its room is not what it waits for.
     #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
     waits_place: bool,
+    /// The member whose Interest a group's answer answers ([`Self::asked_by`]), kept where the
+    /// build's domain holds `answer-once`, for the next Interest of that member's id to be known.
+    #[cfg(feature = "group")]
+    asker: [u64; ANSWER_ONCE_ALLOWED as usize],
 }
 
 /// What a link's read owes the Interests its peer asked: the answer it goes on with (`head`), the
@@ -2337,6 +2341,8 @@ pub(super) struct OwedAnswer {
 pub(super) struct OwedAnswers {
     pub(super) head: Option<OwedAnswer>,
     pub(super) full: bool,
+    /// Whether the frame the face reads put off answers its end writes ([`PutOff`]).
+    pub(super) put_off: PutOff,
 }
 
 #[cfg(feature = "interest-answer")]
@@ -2347,9 +2353,42 @@ impl OwedAnswers {
     }
 
     /// Whether the read stops before its next record: an answer is owed and no other Interest
-    /// could be kept owed beside it.
+    /// could be kept owed beside it. Answers a frame put off stop nothing: an Interest no row
+    /// could keep owed beside them has them written first, and is answered as it is read.
     pub(super) fn stops(&self) -> bool {
         self.head.is_some() && self.full
+    }
+}
+
+/// Whether the build's domain of `repeated-current-interest` holds `answer-once`: where it does
+/// not, no face puts off the answers of its frames ([`PutOff`]) nor keeps who asked an owed answer
+/// of a group, and none of it is in the image.
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+pub(super) const ANSWER_ONCE_ALLOWED: bool =
+    <wz_session_core::policy::RepeatedCurrentInterest as wz_session_core::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce as usize);
+
+/// Whether a face put off to the end of the frame it reads the answers of the CURRENT Interests
+/// that frame asked, as a session whose `repeated-current-interest` is `answer-once` answers
+/// them: every Interest of the frame is then not begun when the next of its id is read, which
+/// stands beside it or takes its place. In no byte where the build's domain leaves `answer-once`
+/// out, where it never is.
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+#[derive(Clone, Copy, Default)]
+pub(super) struct PutOff([bool; ANSWER_ONCE_ALLOWED as usize]);
+
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+impl PutOff {
+    /// Note that the frame put an answer off.
+    pub(super) fn put_off(&mut self) {
+        if let Some(put_off) = self.0.first_mut() {
+            *put_off = true;
+        }
+    }
+
+    /// Whether the frame put an answer off.
+    pub(super) fn any(self) -> bool {
+        self.0.contains(&true)
     }
 }
 
@@ -2393,6 +2432,7 @@ impl OwedAnswer {
             progress,
             #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
             waits_place: false,
+            asker: [0; ANSWER_ONCE_ALLOWED as usize],
         });
         if let Some(key) = asked.key {
             if kept.key_text.push_str(key).is_err() {
@@ -2433,6 +2473,33 @@ impl OwedAnswer {
             },
         };
         (asked, progress)
+    }
+
+    /// Note `member` as the member whose Interest it answers, where the build keeps it.
+    #[cfg(feature = "group")]
+    pub(super) fn asked_by(&mut self, member: u64) {
+        self.asker.fill(member);
+    }
+
+    /// Whether it answers the Interest `id` of `member` ([`Self::asked_by`]).
+    #[cfg(feature = "group")]
+    pub(super) fn answers_member(&self, member: u64, id: u64) -> bool {
+        self.id == id && self.asker.iter().all(|asker| *asker == member)
+    }
+
+    /// Whether `ask` asks what the member's Interest it keeps asks: the same kinds, under the same
+    /// key.
+    #[cfg(feature = "group")]
+    pub(super) fn asks_as_member(&self, ask: &MemberAsk<'_>) -> bool {
+        let key = match self.key {
+            OwedKey::Key => Some(self.key_text.as_str()),
+            _ => None,
+        };
+        self.keyexprs == ask.keyexprs
+            && self.subscribers == ask.subscribers
+            && self.queryables == ask.queryables
+            && self.tokens == ask.tokens
+            && key == ask.key
     }
 
     /// The member's Interest it keeps, as it was asked ([`Self::keep_member`]), read alone.
@@ -2496,6 +2563,8 @@ impl OwedAnswer {
             progress,
             #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
             waits_place: false,
+            #[cfg(feature = "group")]
+            asker: [0; ANSWER_ONCE_ALLOWED as usize],
         })
     }
 

@@ -11659,6 +11659,103 @@
       "carry_forward_bullets": [
         "The size-ship action's first run is the first proof that its copy reads deploy/image_forms.toml. Entities stay RED until one holder remains; the session lane adds the CoopConfig carried row when it merges this."
       ]
+    },
+    "Round 6438": {
+      "decision_summary": "Gate fix: the entity-holders gate's carried check ended in a stack overflow on the real tree as soon as the register named one carried row, because the walk of an impl's associated type that projects itself or another projection recursed with no mark. The carriers are now answered to a fixpoint on a work list and a field's shape is walked from a list, each alias once, so the depth no longer follows the tree's size and a cycle carries nothing.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: carriers computes what each impl associated type carries on a work list with askers edges; carried_in walks (holder, suffix, field) from an explicit list instead of recursing. New test a_projection_that_comes_back_to_itself_ends_and_carries_nothing (self projection, mutual projection, a chain that carries only its tail). Meaning of who is a carrier is unchanged."
+      ],
+      "verification_bullets": [
+        "On the tip (based on origin/main 3a0dd0cf41): fact_owner_gate --check rc 0; prose_feature_gate --check rc 0 (2535); facade_forward_gate rc 0 (162). Lane: wz-corpus carried tests 4 passed; clippy wz-corpus --all-targets -D warnings rc 0; on a throwaway merge with a register carrying two rows, fact_owner_gate_lists_the_entities_of_this_repository --include-ignored passed in 22.9 s and over_this_repository ended in 31 s with no overflow."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A field that projects an impl associated alias whose body names a generic carrier (type Cfg = Head<Value>) is not marked as carrying by the old or the new walk; that hole is the gate lane's next item."
+      ]
+    },
+    "Round 6439": {
+      "decision_summary": "Gate fix: the entity-holders gate's carried check now marks the generic carriers inside an impl associated type a field projects (type Cfg = Head<Value> carries through Head), and counts a generic as carrying its parameter only when it keeps that parameter by value under the same rules the holders follow: a pointer, a borrow, a shared count or a marker keeps nothing, and a NonNull a Drop frees keeps.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: each impl associated type is walked once for whether it carries, the generics its body gives a value and what it projects; the projections a field reaches are gathered on a work list and their generics become carriers. params_kept computes which parameters a generic keeps by value to a fixpoint; carried_in follows only those arguments. Tests for both, positive and negative."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0 (2535); facade_forward_gate rc 0 (162). Lane: wz-corpus carried tests pass; clippy wz-corpus -D warnings rc 0; on a throwaway merge with a register carrying two rows, the entity listing passed with carried findings 0 (the pointer handle that was counted as carrying a row is no longer)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Counting a place nested in another place once, and counting an owner's parts by part, are the gate lane's next items."
+      ]
+    },
+    "Round 6440": {
+      "decision_summary": "A gate that asks cargo of a tree read from git answers from the repository's work tree when every file cargo reads there holds the blob the tree holds (each Cargo.toml, Cargo.lock, rust-toolchain, .cargo/config) and the same target files exist; otherwise it names the first path that parts. The commit hook judges the tree a commit carries, so the fact-owner entity stage, which lists each image form with cargo tree, could judge no commit that moved a crate.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/tree.rs: cargo on a git tree corpus runs in the work tree once the files cargo reads are the tree's",
+        "tools/wz-verify/wz-verify/src/change.rs, scripts/lib/change-gates.sh: the fixtures' register lists entities, duplicates and carriers, with crate layers and image forms"
+      ],
+      "verification_bullets": [
+        "wz-corpus cargo_ tests 7 pass (4 new), wz-verify change::tests 13 pass; clippy -D warnings of each crate rc 0",
+        "change-gates.sh --selftest 17/17; wz-verify change on a merge of this fix and a crate-moving commit: fact_owner_gate OK, where it refused before"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "a commit that moves a manifest cannot have its parent judged by the entity stage, so a finding its parent already had is charged to it",
+        "the entity stage takes about 20 s on a whole-register change"
+      ]
+    },
+    "Round 6441": {
+      "decision_summary": "A peer that asks a CURRENT Interest again under the same id is answered as the session's policy repeated-current-interest says: answer-each (the default, zenoh-pico and zenoh 1.10.2) answers every Interest as read; answer-once answers once while the same (id, kind, aggregate, key) is still owed, and a later Interest of that id on another key replaces the owed one, so the last is answered; the answers of a frame are put off to its end. The bound is the existing owed-answer rows; no approximation.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: policy repeated-current-interest (answer-each, answer-once), generated tables",
+        "crates/wz-session-core/src/pubsub.rs: one Interest read body shared by both answers; owe keys a FUTURE row by its key",
+        "crates/wz-capi-coop: link and group answers put off to the frame's end out of line"
+      ],
+      "verification_bullets": [
+        "size-verdict.sh: nostd +0, pdef +0, api +0 (the policy off); ship +5832 flash, the release DLL holds answer-once in its domain; RAM +0 on all four",
+        "link 3 and group 3 tests pass under both values; clippy of wz-session-core and wz-capi-coop in six forms rc 0"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/2-naming-convention/2-2-presets"
+      ],
+      "carry_forward_bullets": [
+        "the package's reference-comparison profile selects answer-once after the next pin move",
+        "the answer-once read keeps one instance of the shared read body in the images that allow it"
+      ]
+    },
+    "Round 6442": {
+      "decision_summary": "Build fix: the size-ship action stopped on main because the generator it runs, wz-config-write, looked at vendor/sce without declaring it. The generator resolved each path dependency cargo metadata reported, and resolve() lstat'ed the vendored engine's crate directories. It reads nothing under them, so the fix stops looking: a dependency's directory is the path cargo wrote, normalised as text.",
+      "changes_bullets": [
+        "scripts/lib/wz_config.py: dependency_dir(dep) normalises cargo's absolute path with os.path.normpath and touches no file; build_dependencies, host_graph and workspace_packages use it; excluded_crates is its own function with a selftest arm (vendor paths and members leave, a/../slot normalises)."
+      ],
+      "verification_bullets": [
+        "On the tip: wz_config --selftest 1028/1028; wz_config --check rc 0. Lane, under strace on two copies holding only the action's inputs, one with vendor/sce filled and one without: before the fix both rc 0 with 265 accesses under vendor/sce; after, both rc 0 with none, and the 147 outputs byte-equal across both copies and the committed files. Static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first size verdict after this lands shows whether the ship image is measured again; the earlier landing copy had no vendor/sce, which is why the derive there did not see the read."
+      ]
+    },
+    "Round 6443": {
+      "decision_summary": "Gate rule: the entity-holders gate counts a table that holds an owner's rows inside the place that keeps the owner by value, when every linked type that holds the table is the owner, an alias that holds it by value, or a layout the owner lends. Such a place is one place, and the line names the chain (AppHold.app > SessionTables > SessionRows lent > SlotRows). A table is counted in a form only when a type that holds its rows is linked there, so a crate's other forms no longer count it. An owner's parts are counted together: an entity is placed at most once, as zenoh-pico keeps a query's replies inside the query.",
+      "changes_bullets": [
+        "tools/wz-verify/wz-corpus/src/type_graph.rs: a census table line for each type that holds an owner's rows and the types it is held within. tools/wz-verify/wz-verify/src/gates/fact_owner_gate.rs: fold a table into the place that keeps its owner by value (an alias or a lent layout counts), and count a table only in the forms that link a type that holds it; lines print the chain. Tests for a lent layout, an owner fold and a table of its own."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check rc 0; prose_feature_gate --check rc 0; facade_forward_gate rc 0. On the tip merged with the declaration lane's branch: the declaration entity is GREEN, three holders equal to its owners and one place in every form. Lane: the new corpus and gate tests pass and the gate's other tests pass; clippy of both crates rc 0; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The query entity keeps GetSend's fields that hold rows by value as a second place; that is the query lane's. The declaration branch lands next, as the first entity with one holder and one place."
+      ]
     }
   },
   "inventory_entries": {

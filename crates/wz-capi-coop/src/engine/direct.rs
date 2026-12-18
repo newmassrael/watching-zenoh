@@ -1835,7 +1835,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// no plane (`Dispatch::member_ask`): under the group row's send place and the session's lock,
     /// taken as every send on the row takes them (`PlaceTurn`), with the read's slot held, so
     /// the answer is written under that place whole or up to the reply its socket refused, and
-    /// owed from there (`group::GroupNotes::answer_member`). A closed session answers nothing.
+    /// owed from there (`group::GroupNotes::answer_member`). Where the session answers an id once
+    /// while its answer is owed (`repeated-current-interest`), the answer is put off to the end of
+    /// its frame instead (`group::GroupNotes::put_off_member`), by a closure of its own, and an
+    /// Interest that asks no CURRENT half lets go of the one of its member's id. A closed session
+    /// answers nothing.
     #[cfg(feature = "group")]
     fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         let Some(group) = &self.group else {
@@ -1851,12 +1855,34 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let notes = &group.notes;
         let face = self.records.face;
+        // Chosen before either closure is made: neither carries the other's code, and a build
+        // without `answer-once` makes the first alone.
+        let once = super::replay::ANSWER_ONCE_ALLOWED && self.engine.answers_current_once();
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
+        if !once {
+            notes.hold_row(
+                key,
+                super::group::LendTx::new(&mut |tx| {
+                    // Every Interest but its end, the CURRENT half answered or not.
+                    if record
+                        .interest()
+                        .is_some_and(|asked| asked.c() || asked.f())
+                    {
+                        tx.join_ahead();
+                    }
+                    if let Some(mut held) = session.live() {
+                        held.0.hand().member_ask(face, record, |tables, ask| {
+                            notes.answer_member(tx, tables, ask);
+                        });
+                    }
+                }),
+            );
+            return AfterRecord::NOTHING;
+        }
         notes.hold_row(
             key,
             super::group::LendTx::new(&mut |tx| {
-                // Every Interest but its end, the CURRENT half answered or not.
                 if record
                     .interest()
                     .is_some_and(|asked| asked.c() || asked.f())
@@ -1864,8 +1890,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     tx.join_ahead();
                 }
                 if let Some(mut held) = session.live() {
+                    if let Some(asked) = record.interest().filter(|asked| !asked.c()) {
+                        notes.let_go_member_ask(record.sender(), asked.interest_id);
+                    }
                     held.0.hand().member_ask(face, record, |tables, ask| {
-                        notes.answer_member(tx, tables, ask);
+                        notes.put_off_member(tx, tables, ask, record.sender());
                     });
                 }
             }),
@@ -1978,6 +2007,44 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(all(wz_plans, wz_face_places))]
             None,
         );
+    }
+
+    /// Write the answers the frame just read put off to its end, where its session answers an id
+    /// once while its answer is owed (`repeated-current-interest`): a group's under its row's send
+    /// place (`Session::answer_owed`), a link's under its face's (`Self::answer_under_place`),
+    /// the step's hold let go of first, as each takes the session's lock after its place, and a
+    /// link's taken again after it where the step is made under it.
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
+    #[inline(never)]
+    fn answer_put_off(&mut self) {
+        // A group's records owe through its notes, and never through the link's mark.
+        #[cfg(feature = "group")]
+        if self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.notes.take_put_off())
+        {
+            #[cfg(feature = "threads")]
+            self.let_go();
+            if let Some(group) = &self.group {
+                self.engine.answer_owed(&group.notes);
+            }
+        }
+        #[cfg(feature = "interest-answer")]
+        if self.records.owed_answer.put_off.any() {
+            #[cfg(wz_one_lock)]
+            let link_held = self.link_held();
+            #[cfg(feature = "threads")]
+            self.let_go();
+            self.answer_under_place(
+                #[cfg(all(wz_plans, wz_face_places))]
+                None,
+            );
+            #[cfg(wz_one_lock)]
+            if link_held {
+                self.take_again();
+            }
+        }
     }
 
     /// Hand `record` where it is a Push and the step is made under a hold of the session's lock,
@@ -2396,8 +2463,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // A group's frame ends as a link's does: a member's answer was written as its record was
-    // handed, under the row's send place, so the end owes nothing the step's lock keeps out.
+    // handed, under the row's send place, so the end owes nothing the step's lock keeps out but
+    // the answers its frame put off (`Self::answer_put_off`).
     fn end_records(&mut self) {
+        #[cfg(any(feature = "interest-answer", feature = "group"))]
+        if super::replay::ANSWER_ONCE_ALLOWED {
+            self.answer_put_off();
+        }
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.end_push_run(false);
         #[cfg(wz_push_runs)]
@@ -13407,8 +13479,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `held` through the face's actions (`Dispatch::step_link_answer`): `read`, an Interest it
     /// read, lent where its frame lies, or, with none, the rest of the answer `owed` says is under
     /// way. What the face owes them after it. An Interest's FUTURE half is kept where the face's
-    /// peer is a client of a session that asks its faces (`EngineHalf::asks_faces`). A group's
-    /// Interest is answered through its row's send place (`Self::answer_member`), never here.
+    /// peer is a client of a session that asks its faces (`EngineHalf::asks_faces`). Where the
+    /// session answers an id once while its answer is owed (`repeated-current-interest`), its
+    /// CURRENT half is put off to the end of its frame (`Dispatch::owe_link_interest_once`,
+    /// `DirectSink::answer_put_off`), or answered as it is read where no row could keep it owed. A
+    /// group's Interest is answered through its row's send place (`Self::answer_member`), never
+    /// here.
     #[cfg(feature = "interest-answer")]
     // Out of the record's dispatch, which a Push takes; where the answer is written under the face's
     // place, the body that tries it is out of it already and this is its one call.
@@ -13431,10 +13507,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return super::replay::OwedAnswers::default();
         };
         let keeps = held.0.engine.asks_faces() && records.answer.peer_is_client();
+        // Put off out of line where the session answers an id once while its answer is owed; one
+        // no row could keep owed is answered as it is read, by the step every session makes.
+        let head = match read {
+            Some(record) if super::replay::ANSWER_ONCE_ALLOWED && self.answers_current_once() => {
+                match held
+                    .0
+                    .hand()
+                    .owe_link_interest_once(records.face, record, owed.head, keeps)
+                {
+                    Ok(put_off) => return put_off,
+                    Err(head) => head,
+                }
+            }
+            _ => owed.head,
+        };
         held.0.hand().step_link_answer(
             records.face,
             read,
-            owed.head,
+            head,
             keeps,
             sink,
             #[cfg(all(wz_plans, wz_face_places))]

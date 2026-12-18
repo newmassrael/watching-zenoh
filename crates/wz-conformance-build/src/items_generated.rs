@@ -1135,6 +1135,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "repeated-current-interest",
+        "WZ_POLICY_REPEATED_CURRENT_INTEREST",
+        &["answer-each", "answer-once"],
+        "answer-each",
+    ),
+    (
         "lookup-after-loss",
         "WZ_POLICY_LOOKUP_AFTER_LOSS",
         &["off", "on"],

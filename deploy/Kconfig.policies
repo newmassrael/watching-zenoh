@@ -2847,6 +2847,54 @@ config WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_REPEATED_CURRENT_INTEREST
+	prompt "repeated-current-interest"
+	default WZ_POLICY_REPEATED_CURRENT_INTEREST_ANSWER_EACH
+	help
+	  What a session answers when a peer asks again, under an id whose answer is
+	  not done, for the declarations held now. `answer-each`, as zenoh-pico and
+	  zenoh do, answers each Interest as it is read, with the declarations it
+	  reaches and its DeclareFinal. `answer-once` puts the answers of a frame's
+	  Interests off to the frame's end, so none of them is begun while the frame
+	  is read. One that asks what the answer not done under its id asks, from the
+	  same peer and under the same key, is not answered again; one that asks
+	  otherwise, or asks no current half, takes that answer's place, so of two
+	  Interests of one id and two keys in a frame the last is answered. What is
+	  put off is kept in the rows that keep a link's Interests while an answer is
+	  under way, and an Interest no row could keep is answered as it is read; a
+	  group keeps the one answer it keeps owed, so an Interest of another id in
+	  the frame first writes the answer put off before it. Decided when the
+	  session opens, and fixed for its life.
+	  Upstream: Answers each Interest a face sends as it handles it and keeps
+	  nothing of one that asks for the declarations held now alone, so each of two
+	  such Interests of one id that one frame carries is answered
+	  (`zenoh/src/net/routing/dispatcher/interests.rs` @
+	  `pub(crate) fn interest(&self, msg: &mut Interest, send_declare: &mut SendDeclare) {`).
+
+config WZ_POLICY_REPEATED_CURRENT_INTEREST_ANSWER_EACH
+	bool "answer-each"
+
+config WZ_POLICY_REPEATED_CURRENT_INTEREST_ANSWER_ONCE
+	bool "answer-once"
+
+endchoice
+
+config WZ_POLICY_REPEATED_CURRENT_INTEREST_ALLOWS_ANSWER_EACH
+	bool "repeated-current-interest allows answer-each" if !WZ_POLICY_REPEATED_CURRENT_INTEREST_ANSWER_EACH
+	default y
+	help
+	  Whether `answer-each` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REPEATED_CURRENT_INTEREST_ALLOWS_ANSWER_ONCE
+	bool "repeated-current-interest allows answer-once" if !WZ_POLICY_REPEATED_CURRENT_INTEREST_ANSWER_ONCE
+	default y
+	help
+	  Whether `answer-once` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_LOOKUP_AFTER_LOSS
 	bool "lookup-after-loss"
 	default y
