@@ -405,6 +405,10 @@ path = "docs/size/steps/codec-one-form.md"
 about = "one form a message: the writer reads the record, the reader hands the record, a reply is a publication"
 
 [[document]]
+path = "docs/size/steps/cells-and-checks.md"
+about = "OL-4b and OL-5 measured before they are designed: the session's cells, placed tables, atomics and lookup checks by owner and by line, against zenoh-pico's fields and its gets"
+
+[[document]]
 path = "docs/size/steps/conn-one-reader.md"
 about = "Replacement RXD, its CONN part: the faces' rows read by one body, against zenoh-pico's walks of the peers"
 

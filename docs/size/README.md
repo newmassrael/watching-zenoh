@@ -15,7 +15,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 488,822 B against zenoh-pico 300,900 B (1.62); at 1.0 wz is 300,900 B, 187,922 B less.
 
-Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 124,582 to 208,378 B.
+Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 120,382 to 201,578 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -97,7 +97,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 182,415 B against zenoh-pico 171,429 B (1.06); at 1.0 wz is 171,429 B, 10,986 B less.
 
-Over zenoh-pico in its losing cells: 63,432 B. The steps still to land that name this case estimate 46,694 to 84,113 B.
+Over zenoh-pico in its losing cells: 63,432 B. The steps still to land that name this case estimate 42,494 to 77,313 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -167,7 +167,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 189,178 B against zenoh-pico 171,429 B (1.10); at 1.0 wz is 171,429 B, 17,749 B less.
 
-Over zenoh-pico in its losing cells: 73,014 B. The steps still to land that name this case estimate 38,870 to 65,507 B.
+Over zenoh-pico in its losing cells: 73,014 B. The steps still to land that name this case estimate 34,670 to 58,707 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -237,7 +237,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 231,300 B against zenoh-pico 180,071 B (1.28); at 1.0 wz is 180,071 B, 51,229 B less.
 
-Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name this case estimate 56,480 to 102,116 B.
+Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name this case estimate 52,280 to 95,316 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -546,8 +546,8 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | OL-3a: the op once: a put one method of the core | not-started | publish-tx | * | 6,000 to 9,000 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | perf-tx |
 | OL-3b: the op once: the read one method of the core | not-started | read-turn, inbound | * | 5,000 to 7,000 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | readturn |
 | OL-3e: the op once: a declaration one method of the core | not-started | declare | * | 500 to 1,500 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | decl-table-1218 |
-| OL-4b: fields, not cells: the runtime cells and the state places | not-started | rest | * | 2,000 to 3,000 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | rx-deliver-1218 |
-| OL-5: rows proven by their handle: no per-access check, no atomic of a threadless image | not-started | rest, language | * | 3,000 to 6,000 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | rx-deliver-1218 |
+| OL-4b: fields, not cells: the runtime cells and the state places | not-started | rest | * | 300 to 700 | - | - | - | - | - | [steps/cells-and-checks.md 4](steps/cells-and-checks.md) | rx-deliver-1218 |
+| OL-5: rows proven by their handle: no per-access check, no atomic of a threadless image | not-started | rest, language | * | 500 to 1,500 | - | - | - | - | - | [steps/cells-and-checks.md 4](steps/cells-and-checks.md) | rx-deliver-1218 |
 | OL-6a: transport in the transport: the read's turn and the face table (a move) | not-started | read-turn, transport | * | 9,000 to 11,000 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | readturn |
 | OL-6b: transport in the transport: the put's send place (a move) | not-started | publish-tx, transport | * | 0 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | perf-tx |
 | OL-6c: transport in the transport: the group's session (a move) | not-started | multicast | * | 6,000 to 7,600 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | group-one |
@@ -756,6 +756,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | [steps/adv-doors.md](steps/adv-doors.md) | ADV-1 to ADV-3 and WS-4: the advanced doors paired with zenoh-pico's job by job, the cache with them | - |
 | [steps/b1-read-turn.md](steps/b1-read-turn.md) | B1: the read turn, read against zenoh-pico's read task | - |
 | [steps/byte-writer-loop.md](steps/byte-writer-loop.md) | BW: the doors' byte writer as zenoh-pico's fill-and-open loop, and the byte chain after it | - |
+| [steps/cells-and-checks.md](steps/cells-and-checks.md) | OL-4b and OL-5 measured before they are designed: the session's cells, placed tables, atomics and lookup checks by owner and by line, against zenoh-pico's fields and its gets | - |
 | [steps/close-drain.md](steps/close-drain.md) | a link's close by one path, and the read turn's wait | - |
 | [steps/codec-one-form.md](steps/codec-one-form.md) | one form a message: the writer reads the record, the reader hands the record, a reply is a publication | - |
 | [steps/codec-parity.md](steps/codec-parity.md) | Codec parity: the codec job at zenoh-pico's bytes | - |
