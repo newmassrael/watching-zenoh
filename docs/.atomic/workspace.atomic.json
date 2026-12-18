@@ -11771,6 +11771,21 @@
       "carry_forward_bullets": [
         "The red came in with 4c37a08e9e, landed by another session; its forms were not among those it checked."
       ]
+    },
+    "Round 6445": {
+      "decision_summary": "Two clippy reds on main in the pico-ship-dll form. Dispatch::owe_link_interest_once took the owed answer by value and handed the 320-byte answer back in Err when no row could keep it owed; its owner is the caller, so it now borrows the answer, takes it only when it puts the answer off, and the Err type is gone. The canon get's helper get_key had no cfg while its one test did; both now sit in one module under that cfg, so the predicate is in one place.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/registry.rs and engine/direct.rs (the owed answer borrowed); crates/wz-capi-pico/src/query/door_tests.rs (mod canon_get holds get_key and its test)."
+      ],
+      "verification_bullets": [
+        "On the tip: fact_owner_gate --check, prose_feature_gate --check, facade_forward_gate and merge_keeps_parents_gate rc 0. Lane: clippy of wz-capi-pico in the pico-ship-dll form with --all-targets -D warnings rc 0, and in that form without outbound-key-canon rc 0; canon_get 1 passed; clippy of wz-capi-coop default rc 0; current_interest 5 passed; static gates 14 rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The reds came in with ff4d54a8e7 and 3f9a22d68f, landed by other sessions."
+      ]
     }
   },
   "inventory_entries": {
