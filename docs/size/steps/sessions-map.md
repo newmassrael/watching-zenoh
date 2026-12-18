@@ -70,7 +70,9 @@ DUES (`_zp_unicast_keep_alive_task_fn` ...). Their figures above are by name ove
 CONN is two areas on both sides: zenoh-pico's listeners and their history are in the doors area
 (`vendor/zenoh-pico/src/api/connectivity.c` @ `static void _z_connectivity_replay_link_history(`, 4,789 B by line
 over the image), wz's pico door `connectivity.rs` holds 3,799 B by line over the image beside the
-8,862 here. Read over both areas the job is about 12,661 against 5,785: over by about 6,900.
+8,862 here. Read over both areas the job is about 12,661 against 5,785: over by about 6,900. Read as
+whole bodies, which counts zenoh-pico's containers too, it is 14,522 against 12,580: over by 1,942
+(`docs/size/steps/conn-one-reader.md` section 2, which replaces both figures).
 
 ## 3. The owners
 

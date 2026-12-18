@@ -4,6 +4,6 @@ section = "4"
 status = "not-started"
 families = ["declare", "inbound", "interest-replay"]
 cases = ["*"]
-owner = "perf-rx"
+owner = "rx-deliver-1218"
 estimate = [8000, 11000]
 after = ["OL-2a"]
