@@ -1382,7 +1382,7 @@ config WZ_CAP_MULTICAST_SEND_HOLD
 	default n
 	help
 	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_GROUP_TX_COALESCE
 	bool "group-tx-coalesce"
@@ -1403,21 +1403,21 @@ config WZ_CAP_GROUP_OWN_SOURCE_FILTER
 	default n
 	help
 	  A group's joined socket is given a filter the kernel runs on each datagram before it is queued, which drops the member's own, so they never wake its reader, on a host whose sockets take one (Linux) (wz-own). Off, the member's own datagrams reach the joined socket and its receive drops each by its source address and port, as zenoh-pico's group read drops them.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_GROUP_PORT_KEPT
 	bool "group-port-kept"
 	default n
 	help
 	  The port a group named on port 0 was given at its first join is kept for its joins again, so the group is addressed by one port for as long as the session holds it (wz-own). Off, each join binds the port the group's endpoint names, as zenoh-pico's open binds its locator's, and the session keeps no table of its groups' ports.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_MULTICAST_LOOPBACK
 	bool "multicast-loopback"
 	default n
 	help
 	  The multicast-loopback policy's on and off, each set on the sockets of a session's groups (wz-own). Off, the policy holds os-default alone, as no socket of zenoh-pico's sets the loopback, and a document that states on or off is refused by name.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_MULTICAST_BESIDE_UNICAST
 	bool "multicast-beside-unicast"
