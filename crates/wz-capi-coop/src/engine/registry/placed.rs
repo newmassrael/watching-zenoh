@@ -605,6 +605,7 @@ mod tests {
         type Site = ();
         type Session = ();
         type Body = ();
+        type Group = ();
     }
 
     /// Where faces come and go the head keeps no place of a face: its registry is the same bytes

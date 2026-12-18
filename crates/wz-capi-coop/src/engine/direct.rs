@@ -6204,6 +6204,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.last_reading).write(wz_host_sync::Mutex::new(None));
             addr_of_mut!((*at).session).write(RowRoom::empty());
             addr_of_mut!((*at).body).write(RowRoom::empty());
+            addr_of_mut!((*at).group).write(());
             #[cfg(wz_face_joins)]
             {
                 addr_of_mut!((*at).words.kernel_holds).write(AtomicUsize::new(0));

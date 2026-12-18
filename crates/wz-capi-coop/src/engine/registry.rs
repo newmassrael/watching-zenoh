@@ -1018,6 +1018,7 @@ impl PeerParts for NoLink {
     type Site = ();
     type Session = ();
     type Body = ();
+    type Group = ();
 }
 
 /// See the lent form: an allocation of its own for each place, made at its first face.

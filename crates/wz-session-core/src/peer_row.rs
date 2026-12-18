@@ -353,6 +353,8 @@ pub trait PeerParts: 'static {
     type Session: 'static;
     /// Where the link placed in the row lies.
     type Body: 'static;
+    /// What the row holds of the group a group's row stands for: its members' rows.
+    type Group: 'static;
 
     /// Let go of what the row holds that its fields do not drop by themselves, before they drop:
     /// the row's last act ([`PeerRow`]'s drop).
@@ -410,6 +412,8 @@ pub struct PeerRow<K: PeerParts> {
     pub session: K::Session,
     /// Where the link placed in the row lies.
     pub body: K::Body,
+    /// What the row holds of the group a group's row stands for: its members' rows.
+    pub group: K::Group,
     /// What the engine keeps beside the row's parts. Declared last, so the parts whose drop may
     /// reach the words (the read slot's, the send place's) go before them; what the words hold that
     /// must go before the send place, the engine lets go of first ([`PeerParts::drop_row`]).
@@ -427,6 +431,7 @@ where
     K::Site: Sync,
     K::Session: Sync,
     K::Body: Sync,
+    K::Group: Sync,
 {
 }
 
@@ -440,6 +445,7 @@ where
     K::Site: Send,
     K::Session: Send,
     K::Body: Send,
+    K::Group: Send,
 {
 }
 
@@ -632,6 +638,7 @@ mod tests {
         type Site = ();
         type Session = ();
         type Body = ();
+        type Group = ();
     }
 
     /// The times a test's row counts its life in: none of them is reached, as nothing steps the
@@ -722,6 +729,7 @@ mod tests {
         type Site = ();
         type Session = ();
         type Body = ();
+        type Group = ();
 
         fn drop_row(row: &mut PeerRow<Self>) {
             assert_eq!(row.words, 9, "the engine's drop sees the row whole");
@@ -742,6 +750,7 @@ mod tests {
             site: (),
             session: (),
             body: (),
+            group: (),
         };
         // SAFETY: the row is this test's alone and its locked part is written once through the
         // place, then read through the cell.
