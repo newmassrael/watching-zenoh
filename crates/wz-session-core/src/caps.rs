@@ -586,6 +586,18 @@ const _: () = assert!(
 /// more is refused when the identity is built, never dropped.
 pub const MAX_ADMIN_LOCATORS: usize = generated::MAX_ADMIN_LOCATORS;
 
+/// The local addresses a session listens on, counted over every listener entry of its config
+/// (the pico ABI's `listen-set`): a config naming more is refused at its door, and an open whose
+/// listen addresses are more is refused before anything is bound.
+pub const MAX_LISTENS: usize = generated::MAX_LISTENS;
+
+// Every address is a port row of the engine's table and a locator the admin space reports, whose
+// rows `MAX_ADMIN_LOCATORS` sizes.
+const _: () = assert!(
+    MAX_LISTENS <= MAX_ADMIN_LOCATORS,
+    "MAX_LISTENS is past MAX_ADMIN_LOCATORS, the listening locators a node reports"
+);
+
 /// Maximum number of links one admin `sessions[]` row lists (the deploy
 /// `session_pool.process.admin_session_links` key). A unicast transport has one;
 /// the number covers a session that holds a second. A row with more links than this

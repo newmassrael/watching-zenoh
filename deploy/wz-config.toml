@@ -3424,6 +3424,23 @@ implies = ["peer"]
 help = "A connection that arrives while as many handshakes are under way as accept_pending admits is taken and closed at once, as zenoh closes it. Off, it waits on its port until a handshake ends, as zenoh-pico's accept task leaves the next connection queued while it runs a handshake."
 
 [[capability]]
+id = "listen-set"
+kconfig = "WZ_CAP_LISTEN_SET"
+# Off in a build that names nothing and in the zenoh-pico preset, whose open refuses a second listen
+# locator (`vendor/zenoh-pico/src/net/session.c` @
+# `_Z_ERROR("Multiple listen locators are not supported in zenoh-pico");`). zenoh binds every
+# endpoint of listen/endpoints (`zenoh/src/net/runtime/orchestrator.rs` @
+# `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`), and zenoh-c's
+# session is zenoh's. Input-gated: only a config document that states a second listen address
+# reaches it, so it implies the document's door (docs/design/session-listen-set.md).
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["peer", "config-document"]
+help = "A pico session listens on several local addresses: each unicast locator of the config document's listen/endpoints is a listener entry, which zext/listen-entries may give further addresses of its scheme (binds) and a handshake budget of its own (accept-pending); an entry that states none shares the session's accept_pending, as zenoh's listeners share its manager's (wz-own past zenoh-pico). Off, a second listen locator is refused, as zenoh-pico refuses it."
+
+[[capability]]
 id = "link-takeover"
 kconfig = "WZ_CAP_LINK_TAKEOVER"
 default = "off"
@@ -7122,6 +7139,36 @@ reason = "zenoh-pico's session holds one transport, so it joins at most the one 
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the groups a session joins: zenoh opens a multicast transport for each multicast endpoint of its listen list, and zenoh-pico's session holds one transport, a group or its unicast links. The default holds four, a session's group beside three more."
+
+[[limit]]
+id = "MAX_LISTENS"
+kconfig = "WZ_LIMIT_MAX_LISTENS"
+kind = "bound"
+open_count = true
+driven = "local"
+on_heap = "advisory"
+default = 1
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
+wire = "none"
+help = '''
+The local addresses a session listens on, counted over every listener entry
+of its config: the unicast locators of listen/endpoints and the binds of
+zext/listen-entries (the pico ABI's listen-set). A document naming more is
+refused at its door, and an open whose listen addresses are more is refused
+before anything is bound. At most MAX_ADMIN_LOCATORS, which a build asserts.
+'''
+
+[limit.pico]
+bound = "same"
+reason = "zenoh-pico's open refuses a second listen locator (`vendor/zenoh-pico/src/net/session.c` @ `_Z_ERROR(\"Multiple listen locators are not supported in zenoh-pico\");`)."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds how many locators listen/endpoints lists: zenoh binds each (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`). The bound reserves nothing: a session lays out the rows of the addresses it states."
 
 [[limit]]
 id = "MAX_MEMBER_KEYEXPRS"

@@ -570,6 +570,10 @@ group-shared-port = []
 # One pico session in several groups (`wz-capi-pico/session-groups`): a door of the pico ABI's
 # config over the groups this engine already holds beside its links, so the feature only carries
 # the capability's name.
+# A pico session that listens on several local addresses (`wz-capi-pico/listen-set`): the tokio
+# engine binds every endpoint of its listen list as zenoh does whatever is named, so the feature
+# only carries the capability's name.
+listen-set = ["peer", "config-document"]
 session-groups = [
     "unstable-api",
     "multicast-transport",

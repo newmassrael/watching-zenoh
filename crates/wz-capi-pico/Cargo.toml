@@ -1037,6 +1037,12 @@ listen-in-background = [
     "wz-capi-coop?/listen-in-background",
     "wz-session-core/carries-listen-in-background",
 ]
+# `listen-set`: a session listens on several local addresses, each unicast locator of its config
+# document's `listen/endpoints` a listener entry, which `zext/listen-entries` may give further
+# addresses of its scheme and a handshake budget of its own (`docs/design/session-listen-set.md`).
+# wz's own past zenoh-pico, whose open refuses a second listen locator, so off as the reference
+# build is; the document is its one door.
+listen-set = ["peer", "config-document"]
 # `accept-pending-close`: a connection that arrives while as many handshakes are under way as
 # `accept_pending` admits is taken and closed at once, for a session whose policy of the same name
 # is on, as zenoh closes it. Off, or with the policy off, it waits on its port until a handshake
@@ -2029,6 +2035,7 @@ pinning-lock = [
     "dial-in-flight",
     "dial-address-reader",
     "listen-in-background",
+    "listen-set",
     "accept-pending-close",
     "link-takeover",
     "handshake-regions",

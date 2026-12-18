@@ -885,6 +885,28 @@ const _: LimitDomain = MaxSessionGroups::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxSessionGroupsHeld = Limited<MaxSessionGroups, { MaxSessionGroups::HELD }>;
 
+/// `MAX_LISTENS`: The local addresses a session listens on, counted over every listener
+/// entry of its config: the unicast locators of listen/endpoints and the binds of
+/// zext/listen-entries (the pico ABI's listen-set).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaxListens;
+
+impl LimitSpec for MaxListens {
+    type Value = Quota;
+    const LIMIT: &'static str = "MAX_LISTENS";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_LISTENS);
+    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = MaxListens::DOMAIN;
+
+/// How `MAX_LISTENS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type MaxListensHeld = Limited<MaxListens, { MaxListens::HELD }>;
+
 /// `MAX_STATIC_CONNECT`: The locators a node is told to connect to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxStaticConnect;
@@ -2193,6 +2215,7 @@ impl SessionLimits {
         limits.keep(&MaxAdvancedPublishersHeld::build_default());
         limits.keep(&MaxAdvancedSubscribersHeld::build_default());
         limits.keep(&MaxSessionGroupsHeld::build_default());
+        limits.keep(&MaxListensHeld::build_default());
         limits.keep(&MaxFacesHeld::build_default());
         limits.keep(&MaxAcceptPendingHeld::build_default());
         limits.keep(&RouterMaxSubscribersHeld::build_default());
@@ -2921,6 +2944,23 @@ impl SessionLimits {
     /// Selects `MAX_SESSION_GROUPS`, when the build's domain holds `value`.
     pub fn select_max_session_groups(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&MaxSessionGroupsHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `MAX_LISTENS` as this snapshot holds it.
+    pub const fn max_listens(&self) -> Quota {
+        self.max_listens_held().get()
+    }
+
+    /// `MAX_LISTENS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn max_listens_held(&self) -> MaxListensHeld {
+        self.limit()
+    }
+
+    /// Selects `MAX_LISTENS`, when the build's domain holds `value`.
+    pub fn select_max_listens(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&MaxListensHeld::select(value)?);
         Ok(())
     }
 
@@ -3924,8 +3964,14 @@ unsafe impl LimitField<SessionLimits> for MaxSessionGroups {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for MaxFaces {
+unsafe impl LimitField<SessionLimits> for MaxListens {
     const WORD: usize = word_after::<MaxSessionGroups, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for MaxFaces {
+    const WORD: usize = word_after::<MaxListens, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -4163,7 +4209,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 77;
+pub const SESSION_LIMIT_COUNT: usize = 78;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4206,6 +4252,7 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "MAX_ADVANCED_PUBLISHERS",
     "MAX_ADVANCED_SUBSCRIBERS",
     "MAX_SESSION_GROUPS",
+    "MAX_LISTENS",
     "MAX_FACES",
     "MAX_ACCEPT_PENDING",
     "ROUTER_MAX_SUBSCRIBERS",
@@ -4288,6 +4335,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<MaxAdvancedPublishers>(),
     LimitEntry::of::<MaxAdvancedSubscribers>(),
     LimitEntry::of::<MaxSessionGroups>(),
+    LimitEntry::of::<MaxListens>(),
     LimitEntry::of::<MaxFaces>(),
     LimitEntry::of::<MaxAcceptPending>(),
     LimitEntry::of::<RouterMaxSubscribers>(),

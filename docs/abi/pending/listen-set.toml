@@ -1,0 +1,8 @@
+summary = '''
+A pico session that listens on several local addresses (the listen-set capability): the config
+document's listen/endpoints names up to MAX_LISTENS unicast locators, each a listener entry, and
+its zext/listen-entries member gives an entry further addresses of its scheme (binds) and a
+handshake budget of its own (accept-pending).
+'''
+change = "addition"
+adds = ["listen-set"]

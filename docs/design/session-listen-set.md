@@ -84,8 +84,8 @@ tree).
   sees nothing new and no policy is needed. It implies `config-document` because the document is
   its one door (section 2.2). The engine crates carry a feature of the same name for the budget of
   section 2.4; the zenoh-c ABI does not turn it on, and keeps the one budget zenoh's manager has.
-- A limit `MAX_LISTENS` (Kconfig `WZ_LIMIT_MAX_LISTENS`, `kind = "bound"`, `scope = "session"`,
-  `binding_fixed = "build"`, default 1): the most local addresses a session listens on, counted
+- A limit `MAX_LISTENS` (Kconfig `WZ_LIMIT_MAX_LISTENS`, `kind = "bound"`, `open_count = true`,
+  `scope = "session"`, bound at the open in every build, default 1, as `MAX_SESSION_GROUPS`): the most local addresses a session listens on, counted
   over every entry of section 2.2, so an entry of three addresses takes three. Its `[limit.pico]`
   is `bound = 1` (the refusal of section 1), its `[limit.upstream]` `zenoh = "none"`. A build
   asserts `MAX_LISTENS <= MAX_ADMIN_LOCATORS`: every address is a port row of the engine's table
