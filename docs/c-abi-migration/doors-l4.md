@@ -668,3 +668,52 @@ keep, the channels' rows), from the bodies of section 12.1.
 Each step deletes the old bodies in the commit that adds the new one, and is measured in the three
 images against its base; a step that leaves any image larger is undone, not kept beside a later
 one. Payload has no step: it is at zenoh-pico's bytes.
+
+### 12.6 D1 read again on the explain of 2026-12-18
+
+Status: reading, lane edge-doors, nothing built. Readings: the size ledger's explain (function bytes
+by area and by job) of `pico-client-coop-nostd` and `pico-api-coop-nostd` on `658235b02c` and of
+`pico-peer-coop` on `03ed6315f0` for the jobs, and of all three on `f11c065625` / `03ed6315f0` for
+the bodies; each body counted whole over every area its lines are placed in.
+
+**What of D1 is already on main.** The one form of a key's loan landed with `024c3ef4db`
+(2026-12-17): `lent_of`, `Lent`, `Covering`, `ROW_TAG`, `kept_with` and `extended_from` are
+gone, and `key_compose`, `store_canonized`, `kept_text` and `owned_text` are folded into
+`key_make`. The estimate of 12.5 was read before that, on the bodies of 12.1; it is not the
+remainder.
+
+**What the losing family is.** The doors' `keyexpr` family loses, the key's own job wins:
+
+| case | doors/keyexpr wz | zenoh-pico | keyexpr job wz | zenoh-pico | both wz | both zenoh-pico | both, wz less zenoh-pico |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| client | 3,757 | 1,538 | 8,757 | 12,387 | 12,514 | 13,925 | -1,411 |
+| api | 4,645 | 1,730 | 9,863 | 13,237 | 14,508 | 14,967 | -459 |
+| peer | 3,840 | 1,538 | 8,804 | 12,387 | 12,644 | 13,925 | -1,281 |
+
+zenoh-pico's key doors are calls into `src/session/keyexpr.c` and `src/protocol/keyexpr.c`, whose
+bytes the `keyexpr` job counts (`z_declare_keyexpr` 5 B, `z_keyexpr_clone` 5 B in its api.c); wz
+makes the key in the door (`key_make`, `key_from`, `DeclaredKeyexpr::keeping` and `made_of`), so
+the same work is counted in the doors. Most of the family's excess is that placement, not a second
+form: the key's work as a whole is already under zenoh-pico's in each case. So D1 deletes neither
+the key engine (`wz_keyexpr_match`, `wz_session_core::keyexpr_canon`) nor the door's making of a
+key, which is that work; it deletes only what the door holds twice.
+
+**The bodies, whole (api / client / peer).**
+
+| body | bytes | what it is |
+|---|---:|---|
+| `key_make` | 600 / 954 / 954 | making an owned key (the canonizing walk inlined where it has one caller) |
+| `key_from` | 591 / 589 / 589 | the constructors' judgement and keep |
+| `DeclaredKeyexpr::keeping` | 489 / 489 / 489 | the declaration's hold of the text |
+| `z_declare_keyexpr` | 432 / 428 / 428 | the declaration |
+| `key_pair` | 376 / 376 / 376 | reading two keys for a relation |
+| `DeclaredKeyexpr::made_of` | 347 / 347 / 347 | a made key kept with the declaration it begins with |
+| `judge_canon`, `let_go`, `z_undeclare_keyexpr`, `z_keyexpr_clone`, `wire_key_on` | 941 / 906 / 906 | the rest of the key's own work |
+| `canonized_then`, one copy per caller of `with_sent_key` | 1,662 / 532 / 532 | each caller's whole operation compiled a second time behind the rewriting of a key not in canon form: `session_get` 508, `declare_advanced_publisher` 345, `send_on_session` 331 (305), `declare_querier_into` 251, `declare_publisher_into` 227 |
+
+The only body held twice is the last: `canonized_then` is generic over the caller's operation, so
+each caller's put, get or declaration is laid out once in the caller and once again in the cold
+copy. Folding it so the operation is one body leaves one call of the canonizer in each copy
+(about 60 to 100 B each). What D1 can still delete: about -350 to -450 (client and peer) and
+-1,100 to -1,400 (api), less what the one body costs in the call it adds; to be read on a spike
+before a step is drawn, as 12.5 asks of every step.
