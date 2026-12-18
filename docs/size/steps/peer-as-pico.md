@@ -132,14 +132,25 @@ the body it was written in) **L**, by step, api / peer; B1's bytes after it **R*
 | the found port's wait | `FoundPorts::pass`, `FoundPorts::row` | 118 | 80 | the task's own turn | 40 to 80 |
 | the loop and its hold | `live`, the lock, `now_us`, the loop's own lines | 363 | 288 | the task | 100 to 200 |
 | no source line (the frames, the spills) | | 408 | 405 | | 150 to 300 |
-| **all** | | 4,395 | 4,016 | 1,165 / 924 | 1,112 to 1,782 / 1,098 to 1,768 |
+| the stack's accept and the link written into the row's place | `accept_at`'s closure: the socket's accept, its `errno` read and its options (`PosixTcpListener::accept` 217), its ends (`learn_ends` 47), the link composed and written (`stream_opening` 71, the buffers 41, `place.link` 179, `InPlace::open` 45, `Taken::written` 28), the rest 53 | 681 | 681 | `_z_tcp_accept` 284, counted in the 1,165 / 924 | 337 to 534 |
+| **all** | | 5,076 | 4,697 | 1,165 / 924 | 1,449 to 2,316 / 1,435 to 2,302 |
 
-Taken back: 2,613 to 3,283 / 2,248 to 2,918, before `listen_row` (B5's) is counted. The lines take
-the **R** written before them (2,895 to 3,495 / 2,616 to 3,216) down by the peer kept, which is
-zenoh-pico's add of a peer and stays. Over half of what goes is the failing port's pacing (1,206 /
-1,195), which the zenoh-pico preset does not have. Apart from B1 and read with it: the stack's
-accept the step calls (`accept_at`'s closure, 681 / 681: `accept_in` 220, the stream's `accept`
-118, `stream_opening` 71, `learn_ends` 47) against `_z_tcp_accept` 284.
+Taken back: 2,760 to 3,627 / 2,395 to 3,262, before `listen_row` (B5's) is counted. The lines take
+the **R** written before them (2,895 to 3,495 / 2,616 to 3,216, the stack's accept apart) down by
+the peer kept, which is zenoh-pico's add of a peer and stays. Over half of what goes is the failing
+port's pacing (1,206 / 1,195), which the zenoh-pico preset does not have. Of the stack's accept,
+the socket's part (217) is already under zenoh-pico's 284: what B1 takes there is the link composed
+through four bodies (364) where one write into the row's place does, and the socket's options set
+one call each where one row of them does.
+
+**Folded into B1** (2026-12-18, by the coordinator: the accept cell had two designs, and the other's
+lane had stopped): `AC-1`, `AC-2` and `AC-4` of `docs/size/steps/accept-one-outcome.md` 5 are
+carried by `PF-4`, their bodies with them (`StreamPort::accept_in`, `LinkPort::accept_in`,
+`LinkSupervisor::accept_at`, `PosixTcpListener::accept`); `AC-3` stays folded into WW-ROW R4. B1
+takes that note's tests (its 7) with them, red first: each `errno` class of an accept answers its
+`Taken` (nothing queued, no descriptor, a bad descriptor, a connection reset before its options) and
+a `Gone` port's row is free after it; a held port, a port whose open is under way and a port no
+wait found ready are not asked, and each is asked once what it waits on is written.
 
 ## 4. The estimate
 
