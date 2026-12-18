@@ -1279,7 +1279,7 @@ impl TypeGraph {
     /// Of each of `placements`, whether it is a part of another place rather than a place of its
     /// own. A place is the owner's where the rows it keeps are found only in the owner's types:
     /// a generic table whose rows are found (`Placement::within`) in a type of the owner, an alias
-    /// that stands for one, or a layout of rows one lends through its handle
+    /// or a transparent view that stands for one, or a layout of rows one lends through its handle
     /// (`TypeGraph::lent_layouts`); a field of such a layout. It lies in a place whose field keeps
     /// that type of the owner by value, or, for a table, keeps the table itself by value and is
     /// among the types its rows are found in; a type that finds them and is none of those stays a
@@ -1297,15 +1297,20 @@ impl TypeGraph {
         let keeps =
             |at: DefId, field: usize, held: DefId| keeps_by_value(holdings, at, field, held);
         // The owner's types each alias stands for by value, through the aliases it names, to a
-        // fixpoint (`App` for an associated type that is `SessionTables`).
+        // fixpoint (`App` for an associated type that is `SessionTables`); and each
+        // `#[repr(transparent)]` view, which is its one field under another name (`OwnTokens`).
         let mut stands: BTreeMap<DefId, BTreeSet<DefId>> = BTreeMap::new();
         loop {
             let mut changed = false;
             for (id, def) in self.defs.iter().enumerate() {
-                if def.kind != DefKind::Alias {
+                let view = def.transparent && def.kind != DefKind::Alias;
+                if def.kind != DefKind::Alias && !view {
                     continue;
                 }
-                for h in holdings[id].iter().filter(|h| h.mode == Mode::Value) {
+                for h in holdings[id]
+                    .iter()
+                    .filter(|h| h.mode == Mode::Value && (!view || h.field.is_some()))
+                {
                     let found: Vec<DefId> = if owner.contains(&h.held) {
                         vec![h.held]
                     } else {
@@ -3299,6 +3304,95 @@ mod tests {
         );
     }
 
+    /// How `nesting` tells each place of the owner `owner` names, of those `keep` keeps: a place of
+    /// its own, or in the place or the owner's type it lies in, with the way down.
+    fn nests_of(g: &TypeGraph, owner: &[&str], keep: &dyn Fn(&str) -> bool) -> Vec<String> {
+        let holdings = g.holdings(&BTreeSet::new());
+        let owner: BTreeSet<usize> = owner.iter().map(|key| id(g, key)).collect();
+        let name = |p: &Placement| match p.field {
+            Some(f) => format!("{}.{}", g.defs[p.at].name, g.defs[p.at].fields[f].name),
+            None => g.defs[p.at].name.clone(),
+        };
+        let places: Vec<Placement> = g
+            .placements(&holdings, &owner)
+            .into_iter()
+            .filter(|p| keep(&name(p)))
+            .collect();
+        let mut out: Vec<String> = g
+            .nesting(&holdings, &owner, &places, &|_| true)
+            .into_iter()
+            .zip(&places)
+            .map(|(nest, place)| match nest {
+                None => format!("{}: a place", name(place)),
+                Some(Nest {
+                    outer: Outer::Place(index),
+                    chain,
+                }) => format!(
+                    "{}: in {} by {}",
+                    name(place),
+                    name(&places[index]),
+                    chain.join(" > ")
+                ),
+                Some(Nest {
+                    outer: Outer::Owner(kept),
+                    chain,
+                }) => format!(
+                    "{}: in {} by {}",
+                    name(place),
+                    g.defs[kept].name,
+                    chain.join(" > ")
+                ),
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_table_a_transparent_view_of_the_owner_finds_lies_in_the_place_that_keeps_the_owner() {
+        let lib = |extra: &'static str| -> &'static str {
+            Box::leak(
+                format!(
+                    "pub trait Presence {{ type Table<T>; }}\n\
+                     pub enum Present {{}}\n\
+                     pub enum Absent {{}}\n\
+                     impl Presence for Present {{ type Table<T> = T; }}\n\
+                     impl Presence for Absent {{ type Table<T> = Option<Box<T>>; }}\n\
+                     pub struct Rows<T> {{ rows: [T; 4] }}\n\
+                     pub struct Gets<T> {{ slots: Rows<T> }}\n\
+                     pub struct Tables<P: Presence> {{ gets: <P as Presence>::Table<Gets<Get>>, \
+                     keys: Rows<Get> }}\n\
+                     pub struct Get {{ sn: u32 }}\n\
+                     pub struct Hold {{ app: Tables<Present> }}\n{extra}"
+                )
+                .into_boxed_str(),
+            )
+        };
+        let owner = ["a::Tables", "a::Get"];
+        // A view of the tables under another name finds their rows as the tables do: the table
+        // lies in the place that keeps the tables.
+        let viewed = with(&[(
+            "crates/a/src/lib.rs",
+            lib("#[repr(transparent)]\npub struct View<P: Presence>(Tables<P>);\n"),
+        )]);
+        assert_eq!(
+            nests_of(&viewed, &owner, &|_| true),
+            [
+                "Hold.app: a place",
+                "Rows: in Hold.app by Hold.app > Tables > Rows"
+            ]
+        );
+        // A transparent type of the table itself is no view of the owner: the table stays a place.
+        let bare = with(&[(
+            "crates/a/src/lib.rs",
+            lib("#[repr(transparent)]\npub struct Bare(Rows<Get>);\n"),
+        )]);
+        assert_eq!(
+            nests_of(&bare, &owner, &|_| true),
+            ["Hold.app: a place", "Rows: a place"]
+        );
+    }
+
     #[test]
     fn a_place_of_the_owner_s_rows_lies_in_the_place_that_keeps_the_owner() {
         let lib = |extra: &'static str| -> &'static str {
@@ -3322,49 +3416,8 @@ mod tests {
                 .into_boxed_str(),
             )
         };
-        let nests = |g: &TypeGraph, keep: &dyn Fn(&str) -> bool| -> Vec<String> {
-            let holdings = g.holdings(&BTreeSet::new());
-            let owner: BTreeSet<usize> = ["a::Tables", "a::Row", "a::Reply"]
-                .iter()
-                .map(|key| id(g, key))
-                .collect();
-            let name = |p: &Placement| match p.field {
-                Some(f) => format!("{}.{}", g.defs[p.at].name, g.defs[p.at].fields[f].name),
-                None => g.defs[p.at].name.clone(),
-            };
-            let places: Vec<Placement> = g
-                .placements(&holdings, &owner)
-                .into_iter()
-                .filter(|p| keep(&name(p)))
-                .collect();
-            let mut out: Vec<String> = g
-                .nesting(&holdings, &owner, &places, &|_| true)
-                .into_iter()
-                .zip(&places)
-                .map(|(nest, place)| match nest {
-                    None => format!("{}: a place", name(place)),
-                    Some(Nest {
-                        outer: Outer::Place(index),
-                        chain,
-                    }) => format!(
-                        "{}: in {} by {}",
-                        name(place),
-                        name(&places[index]),
-                        chain.join(" > ")
-                    ),
-                    Some(Nest {
-                        outer: Outer::Owner(kept),
-                        chain,
-                    }) => format!(
-                        "{}: in {} by {}",
-                        name(place),
-                        g.defs[kept].name,
-                        chain.join(" > ")
-                    ),
-                })
-                .collect();
-            out.sort();
-            out
+        let nests = |g: &TypeGraph, keep: &dyn Fn(&str) -> bool| {
+            nests_of(g, &["a::Tables", "a::Row", "a::Reply"], keep)
         };
         // The rows the owner's tables lend lie in the place that keeps the tables by value.
         let held = with(&[(
