@@ -913,17 +913,21 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out += [f'{_P}_size({key}, "ret", (size_t){fn}({args}));', f"int {_P}_ok = 1;"]
     elif ret.endswith("*"):
         out.append(f"const void *{_P}_p = (const void *){fn}({args});")
-        where = " else ".join(
-            f'if ({_P}_p == (const void *){b}) {_P}_say({key}, "ret", "arg{i}"); '
-            f'else if ((const char *){_P}_p > (const char *){b} && (const char *){_P}_p < (const char *){b} + sizeof *{b}) '
-            f'{_P}_say({key}, "ret", "inside-arg{i}");' for i, b in bases)
-        out.append(f'if ({_P}_p == NULL) {_P}_say({key}, "ret", "null"); else {where + " else " if where else ""}'
-                   f'{_P}_say({key}, "ret", "other");')
         loaned = _STEM.fullmatch(ret)
         if loaned and loaned.group(1) == "loaned":
-            out += [f"if ({_P}_p != NULL) {{",
+            # A loan is read through its readers and placed as null or not: where it points is
+            # the library's representation, which zenoh-pico's header documents no promise of.
+            out += [f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");',
+                    f"if ({_P}_p != NULL) {{",
                     *("    " + r for r in _readers(loaned.group(2), f"(const z_loaned_{loaned.group(2)}_t *){_P}_p", "ret", key)),
                     "}"]
+        else:
+            where = " else ".join(
+                f'if ({_P}_p == (const void *){b}) {_P}_say({key}, "ret", "arg{i}"); '
+                f'else if ((const char *){_P}_p > (const char *){b} && (const char *){_P}_p < (const char *){b} + sizeof *{b}) '
+                f'{_P}_say({key}, "ret", "inside-arg{i}");' for i, b in bases)
+            out.append(f'if ({_P}_p == NULL) {_P}_say({key}, "ret", "null"); else {where + " else " if where else ""}'
+                       f'{_P}_say({key}, "ret", "other");')
         out.append(f"int {_P}_ok = 1;")
     else:
         return [f'{_P}_say({key}, "unmade", "the return type {ret} is not read yet");']
@@ -1349,11 +1353,11 @@ def selftest() -> int:
 
 
 #: The functions whose program the runner's selftest writes from the tree: one of each kind of
-#: parameter the runner makes, one whose live values only a session makes, and one whose argument
-#: aliases another.
+#: parameter the runner makes, one whose live values only a session makes, one whose argument
+#: aliases another, and one that returns a pointer that is no loan.
 _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
                      "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf",
-                     "z_reply_err_take_from_loaned")
+                     "z_reply_err_take_from_loaned", "z_string_data")
 
 
 def _runner_selftest() -> list[str]:
@@ -1415,7 +1419,9 @@ def _runner_selftest() -> list[str]:
         ('z_string_copy_from_str(&a1, "")', "the empty text is a cell"),
         ('"z_reply_err_loan 1 live", "unmade", "no live reply_err is made without a session"',
          "a value only a session makes is unmade, and says why"),
-        ('"z_reply_err_loan 1 gravestone", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
+        ('"z_string_data 1 typical", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
+        ('"z_reply_err_loan 1 gravestone", "ret", ' + _P + '_p == NULL ? "null" : "non-null"',
+         "a returned loan is placed as null or not, never against the arguments"),
         ('z_bytes_empty(&o1)', "the empty payload is made for the contiguous view"),
         ('z_reply_err_take_from_loaned(&a1, z_reply_err_loan_mut(&a1))',
          "an aliased argument is the loan of the object the other argument of its type holds"),

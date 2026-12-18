@@ -204,7 +204,9 @@ The outcome of a cell is a record: the return value; for each out and in-out par
 child died. The observation of a value is defined once per family from the readers the inventory
 holds: for an owned value, its check and, when live, the readers of its loan (lengths, bytes,
 strings, the encoding's text, the key's view); a pointer is observed as a relation only (NULL, the
-caller's buffer, inside an argument, other), never as an address. A reader observes only after
+caller's buffer, inside an argument, other), never as an address; a returned loan only as NULL or
+not, and through its readers, as where a loan points is a library's representation, of which
+zenoh-pico's header promises nothing. A reader observes only after
 its own cells are green, and an input of a class is made only by calls whose cells are green: the
 harness checks its own fixtures first, constructors and readers before verbs.
 
@@ -500,7 +502,7 @@ cells run are the cells counted. A cell's varied parameter takes its class, ever
 the first class of its family the runner can make (`TYPICAL`), and the record says which (`with`).
 A cell runs in a child the program forks, under an alarm, and its record is one line a field: the
 return code or value, a returned pointer placed against the arguments (`null`, `argN`,
-`inside-argN`, `other`), the readers of a returned loan, an owned target's check and readers, a
+`inside-argN`, `other`), a returned loan as `null` or `non-null` and its readers, an owned target's check and readers, a
 moved source's check, whether an out value or view was left untouched, and the signal or exit of a
 child that did not end by itself. A cell whose row exempts it is not run.
 
