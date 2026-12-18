@@ -67,7 +67,7 @@ impl GetShown {
     }
 
     /// The get shown so, with a link for its token when `cancellable`, which the get's issue
-    /// registers once the row lies where it stays (`Session::begin_issue`).
+    /// registers once the row lies where it stays (`Session::ask_legs`).
     pub(crate) fn linked(self, cancellable: bool) -> Self {
         Self {
             link: cancellable.then(TokenLink::new),

@@ -1088,7 +1088,7 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
 /// One token cancels each get registered on it, each link naming its own get's row, and no get of
 /// another token: two gets under one token both end with its cancel, and a third under another
 /// token stands until that token's. The CONTROL is the third get, open after the first cancel.
-/// Turned red by a link that names a row other than its own get's (`Session::begin_issue`),
+/// Turned red by a link that names a row other than its own get's (`Session::ask_legs`),
 /// which leaves one of the token's gets open or ends the other token's.
 #[test]
 fn a_token_ends_each_get_its_fans_name_and_no_other() {
@@ -1122,7 +1122,7 @@ fn a_token_ends_each_get_its_fans_name_and_no_other() {
 /// One token reaches the gets of two sessions, each link naming its get by its own session: the
 /// cancel ends both gets, which lie in the same row of their sessions' tables. The CONTROL is a
 /// get of the second session under no token, open after the cancel. Turned red by a link that
-/// names a session other than the one its get was asked of (`Session::begin_issue`), which leaves
+/// names a session other than the one its get was asked of (`Session::ask_legs`), which leaves
 /// one of the two gets open.
 #[test]
 fn a_token_over_two_sessions_ends_the_get_of_each() {
@@ -2629,7 +2629,7 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
 /// refused is told it was refused, its refusal being the call's answer. The CONTROLs are the get
 /// that asked nobody, answered `Ok(0)`, and the refused get's callback, dropped in the call all
 /// the same. Turned red by the issue dropping a callback its cancelled token never let stand
-/// without noting it (`Session::begin_issue`), by a get that reached nobody let go of with no
+/// without noting it (`Session::ask_legs`), by a get that reached nobody let go of with no
 /// end noted (`Session::ask_legs`), or by a refusal told as an end the get never had.
 #[test]
 fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_refused() {
