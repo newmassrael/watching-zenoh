@@ -14,7 +14,9 @@
 //! 1. A TYPE OR VALUE TWIN: a group of kind 2 (one type in two crates) or of kind 4 (one constant,
 //!    one table of codes, one list) read over the hand-written and the generated files together,
 //!    with at least one place of each: the generator states the fact and a hand states it again.
-//!    The key is that kind's key.
+//!    A type twin keeps only the hand places that share members with a generated one (at least
+//!    one, and as many as the smaller has up to three) and those generated ones: a name alone
+//!    is a collision here, not a copy. The key is that kind's key.
 //! 2. A STATE TWIN (`scxml:<source>#states=<Enum>` or `#events=`): an enum written by hand whose
 //!    variants are the states (`state`, `parallel`, `final` ids) or the events of a statechart
 //!    under `sources/`, three or more and at least four in five of the smaller list, compared
@@ -34,7 +36,7 @@
 //! no statechart and no Rust (`docs/abi/*/register.toml`, read by kind 4 only through the code
 //! generated from it).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wz_corpus::argparse::Cli;
 use wz_corpus::Corpus;
@@ -76,6 +78,44 @@ struct GeneratedTwin;
 /// Whether a group has a generated place and a hand-written one.
 fn mixed(flags: &[bool]) -> bool {
     flags.iter().any(|g| *g) && flags.iter().any(|g| !*g)
+}
+
+/// The type twin `item` over the places a generated place and a hand one share the members of,
+/// or none when no hand place is left: a hand type that only shares a generated one's name (a
+/// session's `PushParts` beside the codec's wire parts of a Push) states nothing the generator
+/// writes. Two places share when they have at least one member and as many in common as the
+/// smaller has, up to three.
+fn kin(
+    mut item: Item,
+    members: &BTreeMap<Place, BTreeSet<String>>,
+    is_generated: &dyn Fn(&str) -> bool,
+) -> Option<Item> {
+    let none = BTreeSet::new();
+    let of = |place: &Place| members.get(place).unwrap_or(&none);
+    let share = |a: &Place, b: &Place| {
+        let (a, b) = (of(a), of(b));
+        let least = a.len().min(b.len()).min(3);
+        least >= 1 && a.intersection(b).count() >= least
+    };
+    let (generated, hand): (Vec<Place>, Vec<Place>) = item
+        .places
+        .iter()
+        .cloned()
+        .partition(|place| is_generated(&place.path));
+    let hand: Vec<Place> = hand
+        .into_iter()
+        .filter(|h| generated.iter().any(|g| share(h, g)))
+        .collect();
+    if hand.is_empty() {
+        return None;
+    }
+    let generated: Vec<Place> = generated
+        .into_iter()
+        .filter(|g| hand.iter().any(|h| share(h, g)))
+        .collect();
+    item.places = hand.into_iter().chain(generated).collect();
+    item.places.sort();
+    Some(item)
 }
 
 /// A statechart's names: its states and its events, each as its words joined by `_`.
@@ -144,19 +184,15 @@ impl Kind for GeneratedTwin {
         let read = ssot::Crates::read(corpus, true)?;
         let is_generated = |path: &str| read.generated(path);
         // 1. Twins of kinds 2 and 4 over the hand-written and the generated files together.
-        let mut items: Vec<Item> =
-            ssot_type_twin_gate::twins(&ssot_type_twin_gate::crate_types(&read)?)
-                .into_iter()
-                .filter(|item| {
-                    mixed(
-                        &item
-                            .places
-                            .iter()
-                            .map(|p| is_generated(&p.path))
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .collect();
+        let types = ssot_type_twin_gate::crate_types(&read)?;
+        let members: BTreeMap<Place, BTreeSet<String>> = types
+            .iter()
+            .map(|(place, _, members, _)| (place.clone(), members.clone()))
+            .collect();
+        let mut items: Vec<Item> = ssot_type_twin_gate::twins(&types)
+            .into_iter()
+            .filter_map(|item| kin(item, &members, &is_generated))
+            .collect();
         let files = ssot_value_table_gate::value_files(&read);
         let (data, codes) = ssot_value_table_gate::read_values(&files)?;
         items.extend(ssot_value_table_gate::groups(&data, &codes, &mixed));
@@ -207,10 +243,8 @@ impl Kind for GeneratedTwin {
         }
         let mut enums = Vec::new();
         for file in read.files.iter().filter(|f| !f.generated) {
-            let mut by_enum: std::collections::BTreeMap<
-                (Vec<String>, String),
-                Vec<&wz_corpus::shapes::Variant>,
-            > = Default::default();
+            let mut by_enum: BTreeMap<(Vec<String>, String), Vec<&wz_corpus::shapes::Variant>> =
+                Default::default();
             for variant in file.shapes.variants.iter().filter(|v| !v.in_fn) {
                 by_enum
                     .entry((variant.inline.clone(), variant.item.clone()))
@@ -295,6 +329,43 @@ impl Kind for GeneratedTwin {
                 "a group is kind 5's unless it has a generated place and a hand one".to_string(),
             );
         }
+        let place = |path: &str| Place {
+            path: path.to_string(),
+            line: 1,
+            name: "TimestampParts".to_string(),
+        };
+        let (hand, other, generated) = (
+            place("crates/a/src/x.rs"),
+            place("crates/b/src/y.rs"),
+            place("out/c/z.rs"),
+        );
+        let set = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        let members = BTreeMap::from([
+            (hand.clone(), set(&["time", "zid"])),
+            (other.clone(), set(&["kind", "value", "meta"])),
+            (generated.clone(), set(&["time", "zid"])),
+        ]);
+        let twin = Item::new(
+            "name:TimestampParts".to_string(),
+            vec![hand.clone(), other.clone(), generated.clone()],
+            String::new(),
+        );
+        let is_out = |path: &str| path.starts_with("out/");
+        let kept = kin(twin, &members, &is_out).map(|item| item.places);
+        if kept != Some(vec![hand.clone(), generated.clone()]) {
+            failures.push(format!(
+                "a hand type with the generated one's members is not kept alone: {kept:?}"
+            ));
+        }
+        let name_only = Item::new(
+            "name:TimestampParts".to_string(),
+            vec![other, generated],
+            String::new(),
+        );
+        if kin(name_only, &members, &is_out).is_some() {
+            failures
+                .push("a hand type that only shares a generated one's name is kept".to_string());
+        }
         if joined_words("link-up") != joined_words("LinkUp") {
             failures
                 .push("a chart's name and a variant's are not compared word by word".to_string());
@@ -303,7 +374,7 @@ impl Kind for GeneratedTwin {
     }
 
     fn selftest_cases(&self) -> usize {
-        4
+        6
     }
 }
 
