@@ -103,6 +103,7 @@ Rows at the gate's tip (on lopen-4 and origin/main): 90 branches in 83 rows.
 | ib-3 | links, handshake, group (5.3) | branch ib3-1218 | measured |
 | ib-4 | declarations, keys, interests (5.4) | branch ib4-1218 | measured |
 | ib-5 | delivery, replies, queries, replay (5.5) | branch ib5-1218 | measured |
+| ib-5b | a path's lane answer held to the domain (5.5b) | branch ib6-1218 | measured |
 | 6 | crates outside the pico images | not started | none in a case |
 
 The target, per case, is that a build whose domain is one value links no body of any other value.
@@ -198,3 +199,12 @@ Where each value comes from, and what the step did (branch `ib5-1218`):
 | `policy.rs::drops`, `::lost_at`, `reply_sink.rs::on_timeout`, `session_tables.rs::hands_held`, `reply_stage.rs::with_err_form` (ReplyErrQos), `get.rs::lend_parts` | the snapshot's value | kept: a rule its test reads for every value in a test build of one |
 
 What is left in `sites` (15 rows) is in crates the pico images do not link (step 6).
+
+### 5.5b ib-5b: a path's lane answer held to the domain
+
+A path's `dispatch_overload` (`zext_path_tasks_t`) was the one value of `subscriber-overload`
+that reached the lane unjudged: a subscriber's own is held to the domain at its door. A path now
+refuses an answer the domain leaves out (`PathRefused::OverloadOutsideDomain`, which the pico
+path door answers `ZEXT_ERR_POLICY_OFF`, as a link's crossing), and `copied.rs::admit_with` (2)
+and `link_settings.rs::states_dispatch_lane` read it by the domain. Their kept rows leave the
+table: 24 kept.
