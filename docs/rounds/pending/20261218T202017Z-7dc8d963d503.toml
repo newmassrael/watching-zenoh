@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (landing derive inputs): the wz-config-write action resolves session profiles, but its inputs named neither configs/profiles nor the session-profile files a profile points at, so a landing copy that holds only the declared inputs could not resolve a profile. The action now takes configs/profiles/** and configs/session-profiles/**.
+'''
+changes = '''
+bx.toml: wz-config-write inputs.
+'''
+verification = '''
+A scratch copy holding only the action's declared inputs and the zenoh-pico submodule files: wz_config.py --write rc 1 with main's inputs ("no registered profile"), rc 0 with these, and its 22 derived files byte-equal to the tree.
+'''
+carry = '''
+No gate checks that a generator reads only its inputs and first-stage outputs; the landing's own derive is the check. Item 2973 returned on this.
+'''
