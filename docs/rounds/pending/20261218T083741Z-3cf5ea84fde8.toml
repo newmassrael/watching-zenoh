@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the B1 poll assertion flaked under load (polls up to 2) from two clock defects. (i) A face's pump due was taken from the pass reading's sub-ms part, up to 1 ms after the link's due word, so waits ended at the word and spun with zero bounds until the pump instant; listen|group forms now arm the pump at epoch + due_ms*1000 like the word. (ii) A walk that established its link served the opening keep-alive at the pass's now_ms while the establishment stamp could cross a ms boundary after the read, so the tick fell to the face's wait; such a walk now serves at a fresh reading after the unit.
+'''
+changes = '''
+crates/wz-session-core face_read walk; crates/wz-capi-coop pump due (listen|group), cfg(test) accessor rows_pump_and_link_dues_us.
+'''
+verification = '''
+Lane: deterministic tests a_unit_that_establishes_its_link_is_served_at_a_reading_after_it and listen::a_faces_pump_is_due_where_its_links_word_is (red on the old formula: 20000437 vs 20000000); face_read::walk 19 passed; capi-coop listen 94 passed; clippy session-core and capi-coop forms rc 0; 14 static gates rc 0. Under 4x-core busy load, 150 runs: polls 0.
+'''
+carry = '''
+none
+'''
