@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement l3-W2 (seat and standing waits), step B1 of n: the seat waits replace the link waits' standing state on the read turn; lands as ready, its size measured into the row.
+'''
+changes = '''
+wz-capi-coop faces.rs, wait.rs, engine.rs (SeatWaits); a_connection tightened to (rearms_read, polls) == (0, 0).
+'''
+verification = '''
+Lane: B1 seat tests c3 and c1, a_round_trip, reads_on_held, a_wait_says_an_instant ok; runtime-coop seat 3/3; clippy coop c3, c1 and runtime-coop rc 0; 14 static gates rc 0. Coordinator: size_register_gate --check rc 0 on the merged tree.
+'''
+carry = '''
+B2 (link_wait and Timing::idle_wait deleted); size of B1.
+'''
