@@ -145,7 +145,11 @@ pub trait LockKind: 'static {
     /// time reaches every place. A send on a face waits for a send on the same face whatever the
     /// kind's values are held by, so the place has a lock of its own.
     #[cfg(feature = "session-unicast")]
-    type PlaceLock: PlaceNext + Send + Sync + 'static;
+    type PlaceLock: wz_host_sync::ConstRawMutex
+        + wz_host_sync::NotedRawMutex
+        + Send
+        + Sync
+        + 'static;
 
     /// How the handles on the parts of one link of a session of this kind are counted (its pump,
     /// its actions, its sink): each such handle is held by its face alone, so they are counted for
@@ -515,29 +519,6 @@ macro_rules! holders_of {
     };
 }
 
-/// How a face's place locked by this lock keeps the change left to it for its next holder
-/// (`crate::faces::FaceSite`): where a take of the lock can wait for another thread's hold, a word
-/// another thread writes beside the holder; where it is a flag, which one holder at a time takes,
-/// a plain byte, read and written by whichever holder reaches the place, the change left there by
-/// the holder's own thread inside its hold; nothing where no change is asked inside a hold.
-#[cfg(feature = "session-unicast")]
-pub trait PlaceNext: wz_host_sync::ConstRawMutex {
-    /// The word the change is kept in.
-    type Next: NextWord;
-}
-
-/// The host's lock: other threads leave a change while one holds the place.
-#[cfg(all(feature = "session-unicast", any(unix, windows)))]
-impl PlaceNext for wz_host_sync::RawLock {
-    type Next = crate::atomic::AtomicU8;
-}
-
-/// One holder at a time: the change is left by the thread that holds the place.
-#[cfg(feature = "session-unicast")]
-impl PlaceNext for wz_host_sync::Flag {
-    type Next = OneHolderByte;
-}
-
 /// A flag that locks a face's place no change of which is asked inside a hold of it: the owner
 /// asks each under the lock every hold lies under, or on the one thread of a build whose holds run
 /// none of the program's code. Every change finds the place free, so none is kept for its next
@@ -581,163 +562,43 @@ unsafe impl wz_host_sync::ConstRawMutex for UnnestedFlag {
     const INIT: Self = Self(wz_host_sync::Flag::new());
 }
 
+// SAFETY: no note is ever left to such a place: every leave finds it free (the owner's contract
+// above), takes it as a try of the flag does, and makes what it would have left; a debug build
+// fails one that finds it held.
 #[cfg(feature = "session-unicast")]
-impl PlaceNext for UnnestedFlag {
-    type Next = NoNext;
-}
-
-/// The word a face's place keeps its next change in ([`PlaceNext`]): bits a holder carries out as
-/// it takes the place and as it lets go.
-#[cfg(feature = "session-unicast")]
-pub trait NextWord: Send + Sync + 'static {
-    /// Whether the word keeps a change at all: false where none is ever left to a next holder.
-    const KEEPS: bool = true;
-
-    /// A word with no change in it.
-    fn new() -> Self;
-
-    /// The word as a holder reads it, ordered by its hold of the place alone.
-    fn get(&self) -> u8;
-
-    /// The word read after a fence of the reader's (`FaceSite`'s look as a holder lets go).
-    fn get_ordered(&self) -> u8;
-
-    /// Write `word` over the word.
-    fn set(&self, word: u8);
-
-    /// Add `bits` to the word.
-    fn add(&self, bits: u8);
-
-    /// The word, left with no change in it.
-    fn take(&self) -> u8;
-
-    /// Take `bits` out of the word, the rest left as they are, and answer the word before.
-    fn clear(&self, bits: u8) -> u8;
-}
-
-#[cfg(all(feature = "session-unicast", any(unix, windows)))]
-impl NextWord for crate::atomic::AtomicU8 {
-    #[inline]
-    fn new() -> Self {
-        crate::atomic::AtomicU8::new(0)
-    }
-
-    #[inline]
-    fn get(&self) -> u8 {
-        self.load(core::sync::atomic::Ordering::Relaxed)
-    }
-
-    #[inline]
-    fn get_ordered(&self) -> u8 {
-        self.load(core::sync::atomic::Ordering::SeqCst)
-    }
-
-    #[inline]
-    fn set(&self, word: u8) {
-        self.store(word, core::sync::atomic::Ordering::SeqCst);
-    }
-
-    #[inline]
-    fn add(&self, bits: u8) {
-        self.fetch_or(bits, core::sync::atomic::Ordering::SeqCst);
-    }
-
-    #[inline]
-    fn take(&self) -> u8 {
-        self.swap(0, core::sync::atomic::Ordering::SeqCst)
-    }
-
-    #[inline]
-    fn clear(&self, bits: u8) -> u8 {
-        self.fetch_and(!bits, core::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-/// The next change of a place a flag locks ([`PlaceNext`]): a byte with no atomics, reached by one
-/// holder of the place at a time.
-#[cfg(feature = "session-unicast")]
-pub struct OneHolderByte(core::cell::Cell<u8>);
-
-// SAFETY: the byte is reached only by a holder of the place a flag locks, or by the thread that
-// holds it leaving a change inside its hold, and a flag's build makes no two holders at once (its
-// contract, `wz_host_sync::Flag`): whatever orders the flag's takes orders every access of the byte.
-#[cfg(feature = "session-unicast")]
-unsafe impl Sync for OneHolderByte {}
-
-#[cfg(feature = "session-unicast")]
-impl NextWord for OneHolderByte {
-    #[inline]
-    fn new() -> Self {
-        Self(core::cell::Cell::new(0))
-    }
-
-    #[inline]
-    fn get(&self) -> u8 {
-        self.0.get()
-    }
-
-    #[inline]
-    fn get_ordered(&self) -> u8 {
-        self.0.get()
-    }
-
-    #[inline]
-    fn set(&self, word: u8) {
-        self.0.set(word);
-    }
-
-    #[inline]
-    fn add(&self, bits: u8) {
-        self.0.set(self.0.get() | bits);
-    }
-
-    #[inline]
-    fn take(&self) -> u8 {
-        self.0.replace(0)
-    }
-
-    #[inline]
-    fn clear(&self, bits: u8) -> u8 {
-        self.0.replace(self.0.get() & !bits)
-    }
-}
-
-/// The next change of a place no change of which is asked inside a hold ([`UnnestedFlag`]): none.
-#[cfg(feature = "session-unicast")]
-pub struct NoNext;
-
-#[cfg(feature = "session-unicast")]
-impl NextWord for NoNext {
+unsafe impl wz_host_sync::NotedRawMutex for UnnestedFlag {
     const KEEPS: bool = false;
 
     #[inline]
-    fn new() -> Self {
-        Self
-    }
-
-    #[inline]
-    fn get(&self) -> u8 {
+    fn lock_noted(&self) -> u8 {
+        self.0.lock();
         0
     }
 
     #[inline]
-    fn get_ordered(&self) -> u8 {
+    fn leave(&self, _notes: u8) -> bool {
+        let took = self.0.try_lock();
+        debug_assert!(
+            took,
+            "a change of a place that keeps none is asked inside a hold of it"
+        );
+        took
+    }
+
+    #[inline]
+    unsafe fn unlock_noted(&self) -> u8 {
+        // SAFETY: the caller holds the flag (the trait's contract).
+        unsafe { self.0.unlock() };
         0
     }
 
     #[inline]
-    fn set(&self, _word: u8) {}
-
-    #[inline]
-    fn add(&self, _bits: u8) {}
-
-    #[inline]
-    fn take(&self) -> u8 {
+    unsafe fn take_notes(&self) -> u8 {
         0
     }
 
     #[inline]
-    fn clear(&self, _bits: u8) -> u8 {
+    fn noted(&self) -> u8 {
         0
     }
 }
@@ -870,7 +731,11 @@ pub unsafe trait ConfinedOwner: 'static {
     /// where the owner's lock keeps every send to one thread at a time, the host's lock where a
     /// send on a face is made beside that lock.
     #[cfg(feature = "session-unicast")]
-    type PlaceLock: PlaceNext + Send + Sync + 'static;
+    type PlaceLock: wz_host_sync::ConstRawMutex
+        + wz_host_sync::NotedRawMutex
+        + Send
+        + Sync
+        + 'static;
 
     /// How the owner's sessions hold what their holders write without a lock: one task's cells
     /// where one thread at a time reaches every value, atomics where several threads each reach
@@ -1401,12 +1266,38 @@ impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
     }
 
     /// [`Self::hold_place`] that waits for nothing, as [`Self::try_with_place`] finds the place:
-    /// `None` while another thread holds it or the calling thread is inside a hold of it.
+    /// `None` while another thread holds it or the calling thread is inside a hold of it. A
+    /// place found free keeps no note ([`wz_host_sync::NotedRawMutex`]).
     #[inline]
     pub fn try_hold_place(&self) -> Option<PlaceHold<'_, K, T>> {
         let hold = self.place.try_lock()?;
         let rank = place_tried::<K, _>(&self.place);
         Some(PlaceHold { hold, _rank: rank })
+    }
+
+    /// [`Self::hold_place`], with the notes left to the hold the take was handed, which the holder
+    /// makes before it lets go ([`wz_host_sync::NotedRawMutex::lock_noted`]).
+    #[inline]
+    pub fn hold_place_noted(&self) -> (PlaceHold<'_, K, T>, u8) {
+        let rank = place_waited::<K, _>(&self.place);
+        let (hold, notes) = self.place.lock_noted();
+        (PlaceHold { hold, _rank: rank }, notes)
+    }
+
+    /// Leave `notes` to the place's holder ([`wz_host_sync::NotedRawMutex::leave`]), waiting for
+    /// nothing: `None` while one holds it, whose let go is handed them ([`PlaceHold::let_go_noted`]);
+    /// the place, held by this leave, where none did, the notes the caller's to make.
+    #[inline]
+    pub fn leave(&self, notes: u8) -> Option<PlaceHold<'_, K, T>> {
+        let hold = self.place.leave(notes)?;
+        let rank = place_tried::<K, _>(&self.place);
+        Some(PlaceHold { hold, _rank: rank })
+    }
+
+    /// The notes left to the place now: none while no thread holds it.
+    #[cfg(test)]
+    pub(crate) fn noted(&self) -> u8 {
+        self.place.noted()
     }
 }
 
@@ -1540,6 +1431,31 @@ pub struct PlaceHold<'a, K: LockKind, T: Send + 'static> {
     hold: wz_host_sync::in_place::MutexGuard<'a, T, K::PlaceLock>,
     /// Dropped last, once the hold is let go of.
     _rank: RankHeld,
+}
+
+#[cfg(all(
+    feature = "session-unicast",
+    any(feature = "alloc", feature = "session-slot")
+))]
+impl<'a, K: LockKind, T: Send + 'static> PlaceHold<'a, K, T> {
+    /// Let the place go where no note was left to the hold
+    /// ([`wz_host_sync::NotedRawMutex::unlock_noted`]): `Err` is the hold, still held, with the
+    /// notes taken out of it, which the holder makes before it lets go again.
+    #[inline]
+    pub fn let_go_noted(hold: Self) -> Result<(), (Self, u8)> {
+        let PlaceHold { hold, _rank } = hold;
+        match wz_host_sync::in_place::MutexGuard::unlock_noted(hold) {
+            Ok(()) => Ok(()),
+            Err((hold, notes)) => Err((PlaceHold { hold, _rank }, notes)),
+        }
+    }
+
+    /// The notes left to the hold so far, taken out of the place: what a holder that lets go of
+    /// what they were left about clears.
+    #[inline]
+    pub fn take_notes(hold: &Self) -> u8 {
+        wz_host_sync::in_place::MutexGuard::take_notes(&hold.hold)
+    }
 }
 
 #[cfg(all(

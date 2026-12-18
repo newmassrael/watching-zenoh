@@ -7210,8 +7210,7 @@ impl Drop for SendTell<'_> {
     fn drop(&mut self) {
         // I15: the let go of the lock before this and the read of the tell after it are a store
         // and a load of two words, as the read's tell and its second try are: with a fence on
-        // each side, as `FaceSite::leave` and `FaceSite::after_let_go` pair (I13), either the read
-        // takes the lock or this holder finds its tell.
+        // each side, either the read takes the lock or this holder finds its tell.
         core::sync::atomic::fence(Ordering::SeqCst);
         if self.marks.take_send_tell() {
             #[cfg(test)]
