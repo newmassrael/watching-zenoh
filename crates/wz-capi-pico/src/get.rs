@@ -406,11 +406,11 @@ impl ReplyMarshal {
         unsafe {
             (*at).sample.held = crate::pubsub::Held::OfReply;
             let sample = &(*at).sample;
-            let cell = match payload {
-                Some(payload) => sample.cell_over(payload),
-                None => sample.cell(),
-            };
-            UnsafeCell::raw_get(core::ptr::addr_of!((*at).sample_cell)).write(cell);
+            let cell = UnsafeCell::raw_get(core::ptr::addr_of!((*at).sample_cell));
+            match payload {
+                Some(payload) => sample.write_cell_over(cell, payload),
+                None => sample.write_cell(cell),
+            }
             UnsafeCell::raw_get(core::ptr::addr_of!((*at).err_cell))
                 .write(crate::abi::Cell::lending(at.cast_const()));
         }
@@ -549,12 +549,10 @@ pub(crate) unsafe fn keep_reply_into(dst: *mut u8, marshal: &ReplyMarshal) -> ZR
 /// [`keep_reply_into`] of the reply the loaned cell `src` names.
 ///
 /// # Safety
-/// `dst` is a nulled owned reply; `src` a reply's cell whose handle is not null.
+/// `dst` is a nulled owned reply; `src` a reply's cell whose handle is not null, which every
+/// caller has checked, so it is read without a check of its own.
 unsafe fn keep_reply(dst: *mut u8, src: *const c_void) -> ZResult {
-    match reply_marshal(src.cast()) {
-        Some(marshal) => keep_reply_into(dst, marshal),
-        None => crate::result::Z_ERR_GENERIC,
-    }
+    keep_reply_into(dst, &*src.cast::<*const ReplyMarshal>().read())
 }
 
 /// How the reply cell `cell` holds the reply it names: an owned reply's is one of the owners of
@@ -1874,7 +1872,7 @@ pub unsafe extern "C" fn z_reply_clone(
         dst.cast(),
         this_.cast(),
         <z_owned_reply_t>::facts(),
-        <z_owned_reply_t>::keep_copy,
+        <z_owned_reply_t>::KEEP_COPY,
     )
 }
 

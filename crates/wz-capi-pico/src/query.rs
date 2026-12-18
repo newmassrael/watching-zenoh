@@ -896,15 +896,15 @@ unsafe fn free_query_marshal(handle: *mut c_void) {
 /// and write at `dst` the owned cell that names it.
 ///
 /// # Safety
-/// `dst` is a nulled owned query; `src` a query's cell whose handle is not null.
+/// `dst` is a nulled owned query; `src` a query's cell whose handle is not null, which every
+/// caller has checked, so it is read without a check of its own.
 unsafe fn keep_query(dst: *mut u8, src: *const c_void) -> ZResult {
-    match query_marshal(src.cast()).map(clone_query_marshal) {
-        Some(Ok(kept)) => {
+    match clone_query_marshal(&*src.cast::<*const QueryMarshal>().read()) {
+        Ok(kept) => {
             dst.cast::<*mut c_void>().write(kept);
             crate::result::Z_OK
         }
-        Some(Err(code)) => code,
-        None => crate::result::Z_ERR_GENERIC,
+        Err(code) => code,
     }
 }
 
@@ -1827,7 +1827,7 @@ pub unsafe extern "C" fn z_query_clone(
         dst.cast(),
         this_.cast(),
         <z_owned_query_t>::facts(),
-        <z_owned_query_t>::keep_copy,
+        <z_owned_query_t>::KEEP_COPY,
     )
 }
 

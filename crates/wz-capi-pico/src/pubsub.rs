@@ -464,30 +464,62 @@ impl SampleMarshal {
         }
     }
 
-    /// The cell naming this marshal with `payload` as the sample's payload: a reply's lent as a
-    /// chain of the pieces it lies in ([`crate::get`]), which a kept copy lays whole
-    /// ([`SampleParts::write_kept`]), or the sample's own slice ([`Self::cell`]).
+    /// Write at `dst` the cell naming this marshal with `payload` as the sample's payload: a
+    /// reply's lent as a chain of the pieces it lies in ([`crate::get`]), which a kept copy lays
+    /// whole ([`SampleParts::write_kept`]), or the sample's own slice ([`Self::write_cell`]).
     ///
-    /// Out of line, as every delivery, keep and reply writes a cell through it.
+    /// Out of line and written in place, as every delivery, keep and reply writes a cell through
+    /// it: a cell returned by value is a copy of it more in each caller that stores it.
     ///
     /// # Safety
-    /// `payload` and what it lends outlive the cell, which the marshal outlives.
+    /// `dst` is valid for writes of a cell; `payload` and what it lends outlive the cell, which
+    /// the marshal outlives.
     #[inline(never)]
-    pub(crate) unsafe fn cell_over(&self, payload: &ByteBuf) -> SampleCell {
-        SampleCell {
-            handle: core::ptr::from_ref(self).cast_mut().cast::<c_void>(),
-            shape: SampleShape::viewing(payload),
+    pub(crate) unsafe fn write_cell_over(&self, dst: *mut SampleCell, payload: &ByteBuf) {
+        // SAFETY: the caller's.
+        unsafe {
+            dst.write(SampleCell {
+                handle: core::ptr::from_ref(self).cast_mut().cast::<c_void>(),
+                shape: SampleShape::viewing(payload),
+            });
         }
     }
 
-    /// The cell naming this marshal with the sample's own payload, where it lies: a callback's, and
-    /// a kept sample's, whose parts hold their payload in one slice. Out of line, as
-    /// [`Self::cell_over`] is.
+    /// Write at `dst` the cell naming this marshal with the sample's own payload, where it lies:
+    /// a callback's, and a kept sample's, whose parts hold their payload in one slice. Out of line,
+    /// as [`Self::write_cell_over`] is.
+    ///
+    /// # Safety
+    /// `dst` is valid for writes of a cell.
     #[inline(never)]
-    pub(crate) fn cell(&self) -> SampleCell {
+    pub(crate) unsafe fn write_cell(&self, dst: *mut SampleCell) {
         let parts = self.parts();
-        // SAFETY: the sample outlives the marshal, and the cell the marshal (`Self::viewing`).
-        unsafe { self.cell_over(&ByteBuf::lent_in(parts.payload, parts.payload_cell)) }
+        // SAFETY: the caller's; the sample outlives the marshal, and the cell the marshal.
+        unsafe { self.write_cell_over(dst, &ByteBuf::lent_in(parts.payload, parts.payload_cell)) }
+    }
+
+    /// [`Self::write_cell_over`] into a cell of the caller's frame.
+    ///
+    /// # Safety
+    /// As [`Self::write_cell_over`]'s.
+    #[cfg(feature = "advanced")]
+    pub(crate) unsafe fn cell_over(&self, payload: &ByteBuf) -> SampleCell {
+        let mut cell = MaybeUninit::<SampleCell>::uninit();
+        // SAFETY: the caller's; the cell is written whole before it is read.
+        unsafe {
+            self.write_cell_over(cell.as_mut_ptr(), payload);
+            cell.assume_init()
+        }
+    }
+
+    /// [`Self::write_cell`] into a cell of the caller's frame.
+    pub(crate) fn cell(&self) -> SampleCell {
+        let mut cell = MaybeUninit::<SampleCell>::uninit();
+        // SAFETY: the cell is written whole before it is read.
+        unsafe {
+            self.write_cell(cell.as_mut_ptr());
+            cell.assume_init()
+        }
     }
 
     /// A marshal viewing nothing, for the tests of its views' claims. No accessor may read it.
@@ -860,12 +892,11 @@ pub(crate) unsafe fn cell_payload<'a>(cell: *const SampleCell) -> &'a ByteBuf {
 /// for its bytes or the pool of samples is full.
 ///
 /// # Safety
-/// `dst` is a nulled owned sample; `src` a sample's cell whose handle is not null.
+/// `dst` is a nulled owned sample; `src` a sample's cell whose handle is not null, which every
+/// caller has checked, so it is read without a check of its own.
 unsafe fn keep_sample(dst: *mut u8, src: *const c_void) -> ZResult {
     let cell = src.cast::<SampleCell>();
-    let Some(marshal) = sample_marshal(cell.cast()) else {
-        return crate::result::Z_ERR_GENERIC;
-    };
+    let marshal = &*(*cell).handle.cast::<SampleMarshal>();
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Sample) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
@@ -886,8 +917,9 @@ unsafe fn keep_sample(dst: *mut u8, src: *const c_void) -> ZResult {
 /// # Safety
 /// `dst` is a nulled owned sample; `handle` a live kept sample's.
 pub(crate) unsafe fn lay_kept_sample(dst: *mut u8, handle: *mut c_void) {
-    dst.cast::<SampleCell>()
-        .write((*handle.cast::<KeptSample>()).marshal.cell());
+    (*handle.cast::<KeptSample>())
+        .marshal
+        .write_cell(dst.cast::<SampleCell>());
 }
 
 /// How the sample cell `cell` holds the marshal it names: an owned sample's owns its kept sample,
@@ -6505,7 +6537,7 @@ pub unsafe extern "C" fn z_sample_clone(
         dst.cast(),
         this_.cast(),
         <z_owned_sample_t>::facts(),
-        <z_owned_sample_t>::keep_copy,
+        <z_owned_sample_t>::KEEP_COPY,
     )
 }
 

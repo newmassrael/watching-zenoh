@@ -1329,17 +1329,9 @@ macro_rules! impl_boxed_element {
             pub(crate) const CELL: usize = ::core::mem::size_of::<$crate::abi::Cell<$Shape>>();
 
             /// The kept copy of the element the loaned cell at `src` names, written as an owned
-            /// cell at `dst`, as `crate::abi::element_copy_into` reads its type's copy.
-            ///
-            /// # Safety
-            /// `dst` is a nulled owned block of this type; `src` a loaned cell of it whose handle
-            /// is not null.
-            pub(crate) unsafe fn keep_copy(
-                dst: *mut u8,
-                src: *const ::core::ffi::c_void,
-            ) -> $crate::result::ZResult {
-                $keep(dst, src)
-            }
+            /// cell at `dst`, as `crate::abi::element_copy_into` reads its type's copy: the keep
+            /// itself, so no function of its own stands between a door and it.
+            pub(crate) const KEEP_COPY: $crate::abi::KeepCopy = $keep;
         }
 
         $crate::abi::impl_type_facts!(

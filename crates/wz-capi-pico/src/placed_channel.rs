@@ -183,10 +183,9 @@ impl Kind {
         unsafe {
             match self {
                 Self::Sample => crate::pubsub::lay_kept_sample(dst, handle),
-                #[cfg(feature = "queryable")]
-                Self::Query => dst.cast::<*mut c_void>().write(handle),
-                #[cfg(feature = "query")]
-                Self::Reply => dst.cast::<*mut c_void>().write(handle),
+                // A query's and a reply's owned cell is the handle alone.
+                #[cfg(any(feature = "queryable", feature = "query"))]
+                _ => dst.cast::<*mut c_void>().write(handle),
             }
         }
     }
@@ -205,11 +204,11 @@ impl Kind {
     /// The copy `z_*_take_from_loaned` keeps of a lent element.
     fn keep(self) -> KeepCopy {
         match self {
-            Self::Sample => <crate::pubsub::z_owned_sample_t>::keep_copy,
+            Self::Sample => <crate::pubsub::z_owned_sample_t>::KEEP_COPY,
             #[cfg(feature = "queryable")]
-            Self::Query => <crate::query::z_owned_query_t>::keep_copy,
+            Self::Query => <crate::query::z_owned_query_t>::KEEP_COPY,
             #[cfg(feature = "query")]
-            Self::Reply => <crate::get::z_owned_reply_t>::keep_copy,
+            Self::Reply => <crate::get::z_owned_reply_t>::KEEP_COPY,
         }
     }
 
@@ -439,9 +438,12 @@ unsafe fn slot(base: *mut c_void, index: usize) -> *mut *mut c_void {
 /// The element held at place `index` moved out, laid out as an owned element of `kind` at `out`,
 /// and its payload bytes; the place is free after.
 ///
+/// Out of line: the receive, the eviction of a full ring and every door over them share it.
+///
 /// # Safety
 /// As [`slot`], the place holding an element of `kind`; `out` is a writable owned element of
 /// `kind`, nulled before.
+#[inline(never)]
 unsafe fn move_out(base: *mut c_void, index: usize, out: *mut u8, kind: Kind) -> usize {
     // SAFETY: the caller's.
     unsafe {
@@ -765,10 +767,11 @@ unsafe fn handle_drop(handle: *mut *mut c_void) {
 unsafe fn drop_held(base: *mut c_void, placed: &Placed, head: usize, len: usize, kind: Kind) {
     for step in 0..len {
         let mut held = Spare::new();
-        // SAFETY: the caller's; the spare, nulled, takes the element and drops it once.
+        // SAFETY: the caller's; the spare takes the place's handle alone, all a drop reads of an
+        // owned element before it lets go of what the handle names, once.
         unsafe {
-            obj_null(held.at(), kind.facts());
-            move_out(base, placed.place_after(head, step), held.at(), kind);
+            let handle = slot(base, placed.place_after(head, step)).replace(ptr::null_mut());
+            held.at().cast::<*mut c_void>().write(handle);
             obj_drop(held.at(), kind.facts());
         }
     }
