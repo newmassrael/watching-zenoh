@@ -90,6 +90,14 @@ pub trait FaceRx {
     /// its walk, the face's life bringing the link up at its next look.
     fn established(&self) -> bool;
 
+    /// Whether the link's session stands in its establishment now, its handshake over and the
+    /// session not closed: a unit that takes it out (the peer's Close) has the session served
+    /// after it. Provided as [`Self::established`], for a receive whose session is told closed by
+    /// its end alone.
+    fn stands(&self) -> bool {
+        self.established()
+    }
+
     /// The walk's end, whatever it took: what the receive settles once a walk, after its last
     /// unit and with the walk's hand (a group's step's due, `group_step::StepReads`). Nothing for
     /// a link, whose bookkeeping is its service's ([`Self::serve`]).
@@ -402,6 +410,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // Read before the walk: a link the walk establishes is brought up by the next look at its
     // life, before which nothing behind its handshake is read.
     let settled = rx.established();
+    let stood = settled && rx.stands();
     let due = matches!(input, ReadInput::Due);
     if due {
         rx.begin(now_ms, hand);
@@ -437,14 +446,20 @@ fn run_rx<R: FaceRx, H: EventSink>(
         *taken = taken.wrapping_add(1);
     }
     let opened = took && !settled && rx.established();
+    // A unit that took the session out of its establishment (the peer's Close) is served after
+    // it as well, so the walk that took it finds the session ended and ends the link, as
+    // zenoh-pico's read ends its transport on the Close it processed: a walk that left the end to
+    // the next one would leave the link's due at once, for a wait that ends at once only to have
+    // the next pass end it.
+    let left = took && stood && !rx.stands();
     // The session stamps its establishment by its own reading of the clock as it takes the unit,
     // which may lie a millisecond or more past the walk's: what the establishment moved is served
     // at a reading taken after it, which has reached it.
     let serve_ms = if opened { rx.time_now().0 } else { now_ms };
-    if (due || !took || opened) && rx.serve(serve_ms, hand) {
+    if (due || !took || opened || left) && rx.serve(serve_ms, hand) {
         return Walked::Ended;
     }
-    while took && settled && rx.holds_whole_unit() && hand.reads_on() {
+    while took && settled && !left && rx.holds_whole_unit() && hand.reads_on() {
         let (now_ms, due_now) = rx.time_now();
         if due_now && rx.serve(now_ms, hand) {
             return Walked::Ended;
@@ -488,6 +503,10 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
         (**self).established()
     }
 
+    fn stands(&self) -> bool {
+        (**self).stands()
+    }
+
     fn end<F: EventSink>(&mut self, sink: &mut F) {
         (**self).end(sink);
     }
@@ -512,12 +531,14 @@ mod tests {
     use crate::driver_loop::{InPlaceRecord, IterationEvent};
 
     /// A face's receive that hands one event a unit: `held` units in its link, a session that
-    /// ends at a serve where `ends`, established or not, and established by its next unit where
-    /// `opens`.
+    /// ends at a serve where `ends`, established or not, established by its next unit where
+    /// `opens`, and taken out of its establishment by its next unit where `closes`.
     struct Rx {
         held: usize,
         established: bool,
         opens: bool,
+        closes: bool,
+        closed: bool,
         ends: bool,
         served: usize,
         batches: usize,
@@ -531,6 +552,8 @@ mod tests {
                 held,
                 established,
                 opens: false,
+                closes: false,
+                closed: false,
                 ends: false,
                 served: 0,
                 batches: 0,
@@ -546,6 +569,7 @@ mod tests {
             }
             self.held -= 1;
             self.established |= self.opens;
+            self.closed |= self.closes;
             sink.event(IterationEvent::AppWake);
             true
         }
@@ -565,6 +589,10 @@ mod tests {
 
         fn established(&self) -> bool {
             self.established
+        }
+
+        fn stands(&self) -> bool {
+            self.established && !self.closed
         }
 
         fn end<F: EventSink>(&mut self, _sink: &mut F) {
@@ -774,6 +802,33 @@ mod tests {
             [Some(Asked::Take(7)), Some(Asked::Serve(7))],
             "CONTROL: no unit taken, served at the walk's reading"
         );
+    }
+
+    /// A unit that takes an established link's session out of its establishment (the peer's
+    /// Close) has the session served after it, in its walk, and no unit after it read: the walk
+    /// that took it ends the link, and the link's due is not left at once for a pass that ends it.
+    /// CONTROL: a run on an established link that stays so serves nothing and reads every unit.
+    /// Turned red by a walk that serves only after a unit that establishes (`run_rx`'s `left`),
+    /// or that reads a session closed by a unit as standing (`FaceRx::stands`).
+    #[test]
+    fn a_unit_that_ends_its_links_session_has_the_walk_end_the_link() {
+        for input in [ReadInput::Resume, ReadInput::Due] {
+            let mut rx = Rx::holding(3, true);
+            rx.closes = true;
+            rx.ends = true;
+            let mut hand = Hand::default();
+            let mut read = FaceRead::over(&mut rx);
+            assert_eq!(read.walk(input, 0, &mut hand), Walked::Ended);
+            assert_eq!(read.taken(), 1, "no unit read after the Close");
+            assert_eq!((rx.held, rx.served), (2, 1), "served once, after it");
+        }
+        let mut rx = Rx::holding(3, true);
+        rx.ends = true;
+        let mut hand = Hand::default();
+        let mut read = FaceRead::over(&mut rx);
+        assert_eq!(read.walk(ReadInput::Resume, 0, &mut hand), Walked::Done);
+        assert_eq!(read.taken(), 3, "CONTROL: every unit read");
+        assert_eq!(rx.served, 0, "CONTROL: and nothing served");
     }
 
     /// Turned red by a walk that takes nothing and leaves the session unserved, so a link that is

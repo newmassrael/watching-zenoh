@@ -3594,6 +3594,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         // SAFETY: as `Self::lent`'s.
         unsafe { self.column.link() }.handshake_completed()
     }
+
+    fn stands(&self) -> bool {
+        // SAFETY: as `Self::lent`'s.
+        unsafe { self.column.link() }.is_established()
+    }
 }
 
 /// The read column of a face's row (`wz_session_core::face_read`), behind the face's read slot,
