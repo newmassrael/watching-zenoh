@@ -2273,7 +2273,8 @@ static NULL_PAYLOAD: ByteBuf = ByteBuf::new();
 
 /// Read the payload a loaned bytes value holds for a door that only reads it: a null value reads
 /// as the empty payload, as zenoh-pico's null payload is one of no slice
-/// (`vendor/zenoh-pico/src/collections/bytes.c` @ `_z_bytes_t _z_bytes_null(void) {`), and only a
+/// (`vendor/zenoh-pico/include/zenoh-pico/collections/bytes.h` @
+/// `static inline _z_bytes_t _z_bytes_null(void) { return (_z_bytes_t){0}; }`), and only a
 /// null pointer is refused, which zenoh-pico reads unchecked.
 unsafe fn bytes_read<'a>(ptr: *const z_loaned_bytes_t) -> Option<&'a ByteBuf> {
     if ptr.is_null() {
