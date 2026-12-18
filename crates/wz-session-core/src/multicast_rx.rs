@@ -790,7 +790,7 @@ where
     // A frame read on from where an earlier walk stopped was counted and admitted then.
     if resume.is_none() {
         stats.transport_message_received();
-        let head = crate::peer_rx::RxHead {
+        let head = crate::peer_row::RxHead {
             priority,
             reliable,
             sn,

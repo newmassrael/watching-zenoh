@@ -1498,7 +1498,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/passive_messages.rs` | S3 | |
 | `crates/wz-session-core/src/peer_init_caps.rs` | S1 | |
 | `crates/wz-session-core/src/peer_planner.rs` | S1 | |
-| `crates/wz-session-core/src/peer_rx.rs` | S1 | |
 | `crates/wz-session-core/src/peer_table.rs` | S1 | |
 | `crates/wz-session-core/src/peer_tables.rs` | S1 | |
 | `crates/wz-session-core/src/peer_target.rs` | S1 | |

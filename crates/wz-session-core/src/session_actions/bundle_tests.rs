@@ -10181,7 +10181,7 @@ mod rx_sn_gate {
 
     use super::{bundle, holds_in};
     use crate::peer_init_caps::PeerInitCaps;
-    use crate::peer_rx::RxHead;
+    use crate::peer_row::RxHead;
     use crate::qos::Priority;
     use crate::sn::RxAdmit;
 

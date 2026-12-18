@@ -792,13 +792,13 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// frame is judged here, and a hold of the row for each was a lock taken per message. Read
     /// whole through [`Self::rx_sn()`].
     ///
-    /// They are the gates of the session's one peer row (`crate::peer_rx::PeerRx`), the row a group
+    /// They are the gates of the session's one peer row (`crate::peer_row::PeerCommon`), the row a group
     /// keeps for each member, beside the patch level its fragment chains are read under: written
     /// from the negotiated level with the gates' seed when an Open is admitted, cleared with them by
     /// a reopen, and read by a fragment under no lock. The peer's identity is in the facts, and its
     /// receipts are each link's ([`LinkStamps`]): a link that aggregates keeps its own lease, so the
     /// row's own instant and lease are left unread here.
-    peer: crate::peer_rx::PeerRx<R::Word>,
+    peer: crate::peer_row::PeerCommon<R::Word>,
     /// Every fact the session keeps under a lock, under ONE lock: [`SessionFacts`]. Reached
     /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller. A lock of
     /// its own ([`crate::link::OwnLocked`]): the read's step judges a handshake and a frame by
@@ -4336,7 +4336,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 namespace_egress: namespace_egress,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
                 // No Open admitted, no rule: the gates' seed writes it.
-                peer: crate::peer_rx::PeerRx::new(own_sn_mask),
+                peer: crate::peer_row::PeerCommon::new(own_sn_mask),
                 // Every fact under one lock of its own (`SessionFacts`).
                 facts: R::own_lock(SessionFacts {
                     handshake: HandshakeFacts {
@@ -10813,7 +10813,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// pico's dbuf-clear (rx.c:112-113).
     pub fn admit_rx_frame_sn(&self, priority: Priority, reliable: bool, sn: u64) -> bool {
         !matches!(
-            self.admit_rx_head(crate::peer_rx::RxHead {
+            self.admit_rx_head(crate::peer_row::RxHead {
                 priority,
                 reliable,
                 sn
@@ -10830,7 +10830,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "codec-frame")]
     pub(crate) fn first_frame_since_open(
         &self,
-        head: crate::peer_rx::RxHead,
+        head: crate::peer_row::RxHead,
         missing: u32,
     ) -> bool {
         if !self
@@ -10859,8 +10859,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// conduit and the same baseline move, and a forward jump of the sequence
     /// number reported as [`crate::sn::RxAdmit::Gap`] instead of folded into a
     /// pass. The head is judged by the session's one peer row, as a group's
-    /// member's is by its own ([`crate::peer_rx::PeerRx::admit_head`]).
-    pub fn admit_rx_head(&self, head: crate::peer_rx::RxHead) -> crate::sn::RxAdmit {
+    /// member's is by its own ([`crate::peer_row::PeerCommon::admit_head`]).
+    pub fn admit_rx_head(&self, head: crate::peer_row::RxHead) -> crate::sn::RxAdmit {
         // R311y215 — the SN gate is per-(priority, reliable) conduit; a non-QoS
         // session passes `Priority::DEFAULT` and gates on the single conduit. The conduit's
         // baseline and the ring the peer's capabilities give are words of the gates', so a frame
