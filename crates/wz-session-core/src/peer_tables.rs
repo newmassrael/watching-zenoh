@@ -942,13 +942,16 @@ pub fn lend_peer_pools(
     Ok(())
 }
 
-/// [`lend_peer_pools`] over the span at `at` of `laid`, which the plan the arena was reserved by
-/// laid out for the pools `rows` states: the span is the bytes [`PeerPoolRows::arena_bytes`]
-/// counts, by that plan, so nothing is refused and the open that lays the pools out has no refusal
-/// past its take. Out of line, so every open calls the one body.
+/// [`lend_peer_pools`] over the `bytes` at `at` of `laid`, which the plan the arena was
+/// reserved by laid out for the pools `rows` states: the span is the bytes
+/// [`PeerPoolRows::arena_bytes`] counts, by that plan, so nothing is refused and the open that
+/// lays the pools out has no refusal past its take. Out of line, so every open calls the one body.
 #[inline(never)]
-pub fn lay_peer_pools(laid: &Laid, at: At, keys: KeySpace, rows: PeerPoolRows) {
-    let bytes = rows.arena_bytes().unwrap_or(0);
+pub fn lay_peer_pools(laid: &Laid, at: At, bytes: usize, keys: KeySpace, rows: PeerPoolRows) {
+    debug_assert!(
+        rows.arena_bytes().is_some_and(|whole| whole <= bytes),
+        "the plan laid out the pools' span"
+    );
     let lent = lend_peer_pools(&mut laid.arena_at(at, bytes), keys, rows);
     debug_assert!(lent.is_ok(), "the span its plan laid out holds the pools");
 }
@@ -1912,7 +1915,7 @@ mod lent_tests {
         // is laid once.
         let laid = unsafe { Laid::over(&arena) };
         let space = keys(1024);
-        lay_peer_pools(&laid, at, space, rows);
+        lay_peer_pools(&laid, at, bytes, space, rows);
         let counts = peer_pool_counts(space).expect("the pools were laid");
         assert_eq!(
             (counts.aliases.rows, counts.subscribers.rows),

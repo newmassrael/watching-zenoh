@@ -339,9 +339,11 @@ pub(in crate::engine) fn lend_session<
     // a face first takes the place.
     #[cfg(wz_face_spans)]
     let sets = {
+        let (pools_at, pools_bytes) = plan.session().pools_at();
         wz_session_core::peer_tables::lay_peer_pools(
             &laid,
-            plan.session().pools_at().0,
+            pools_at,
+            pools_bytes,
             keys,
             plan.peers().pools,
         );
