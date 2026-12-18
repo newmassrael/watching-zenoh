@@ -3872,6 +3872,106 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
     });
 }
 
+/// The id of the first message of each batch `stream` carries, in order.
+#[cfg(feature = "push")]
+fn batch_heads(stream: &[u8]) -> Vec<u8> {
+    let mut heads = Vec::new();
+    let mut at = 0;
+    while let Some(head) = stream.get(at..at + 2) {
+        let len = usize::from(u16::from_le_bytes([head[0], head[1]]));
+        if let Some(&id) = stream.get(at + 2) {
+            heads.push(id & 0x1f);
+        }
+        at += 2 + len;
+    }
+    heads
+}
+
+/// Each side of a link sends one KeepAlive as the link comes up, for its opening keep-alive tick,
+/// which ends at the establishment, and the listener's leaves ahead of the declaration its
+/// bring-up replays to the client: with the clock standing still, the listener's stream carries
+/// after its Open one KeepAlive and then the Frame of its declaration, and each side counts one
+/// KeepAlive sent; the next comes only once the clock moved on. CONTROL: the listener answered
+/// the Open, and its declaration was replayed after the KeepAlive. Turned red by a walk that
+/// leaves the deadlines its establishing unit moved to the face's wait
+/// (`face_read::walk::run_rx`), whose next pass serves them after the bring-up's replay, which
+/// holds the opening KeepAlive back, or by an opening tick that ends a tick after the
+/// establishment. Run under each seed of `SEEDS`, both sessions handed to the world.
+#[test]
+#[cfg(feature = "push")]
+fn each_side_sends_one_keep_alive_as_its_link_comes_up() {
+    use wz_codecs::wire_const::{T_MID_FRAME, T_MID_KEEP_ALIVE, T_MID_OPEN};
+    let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(SESSION_HOST);
+        let (listener, endpoint) = world_listening(&sim, |config| config.lease_ms = 60_000);
+        listener
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("the listener declares the subscriber");
+        let client = sim.open_handed(
+            host(3),
+            CoopConfig {
+                endpoints: vec![endpoint],
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..client_config()
+            },
+        );
+        sim.turns_until("the client's face", || {
+            listener.faces_up() == 1 && client.faces_up() == 1
+        });
+        sim.turns_to_rest();
+        let heads = sim
+            .recorded_writes()
+            .first()
+            .map(|stream| batch_heads(stream))
+            .unwrap_or_default();
+        let opened = heads
+            .iter()
+            .position(|&id| id == T_MID_OPEN)
+            .unwrap_or_else(|| panic!("CONTROL seed {seed:#x}: no Open answered: {heads:?}"));
+        let after = &heads[opened + 1..];
+        assert_eq!(
+            after.first(),
+            Some(&T_MID_KEEP_ALIVE),
+            "seed {seed:#x}: the batch after the Open is the opening KeepAlive: {heads:?}"
+        );
+        assert!(
+            after[1..].contains(&T_MID_FRAME),
+            "CONTROL seed {seed:#x}: the declaration replayed after it: {heads:?}"
+        );
+        assert_eq!(
+            after.iter().filter(|&&id| id == T_MID_KEEP_ALIVE).count(),
+            1,
+            "seed {seed:#x}: one KeepAlive as the link came up: {heads:?}"
+        );
+        assert_eq!(
+            (keep_alives(&listener), keep_alives(&client)),
+            (1, 1),
+            "seed {seed:#x}: one KeepAlive a side"
+        );
+        sim.advance_ms(1_000);
+        sim.turns_to_rest();
+        assert_eq!(
+            (keep_alives(&listener), keep_alives(&client)),
+            (1, 1),
+            "seed {seed:#x}: none more within the tick"
+        );
+        sim.turns_with_time(1_000, "the next tick's KeepAlives", || {
+            keep_alives(&listener) >= 2 && keep_alives(&client) >= 2
+        });
+    });
+}
+
 /// A face an owner of the read team holds sends its KeepAlives at their due: a listener whose
 /// lease is short and whose wait bound is long keeps its client's link up across eight
 /// KeepAlives with the face owned throughout, and no owner's wait is bounded past the lease
