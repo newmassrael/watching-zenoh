@@ -2808,9 +2808,14 @@ impl From<ArenaRefused> for OpenError {
 }
 
 /// The refusal of an open that had no room left for `asked` bytes it would hold for the session
-/// (the faces' claims, and the waits a read gathers where the tables take their memory on use), as
-/// the arena refuses a lend past what it has.
-#[cfg(any(wz_leaders, wz_on_use, test))]
+/// (the faces' claims, the seat's entries, and the waits a read gathers where the tables take
+/// their memory on use), as the arena refuses a lend past what it has.
+#[cfg(any(
+    wz_leaders,
+    wz_on_use,
+    test,
+    all(feature = "threads", any(feature = "listen", feature = "group"))
+))]
 #[inline(always)]
 pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
     ArenaRefused::Lend(wz_session_core::bounded::LendRefused::Exhausted {
@@ -15603,8 +15608,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     OpenError::NoWait { code }
                 }
             })?;
-        // The session's own entries of a read's wait, kept in the reader's seat: reserved here as
-        // the room is (`seat_wait_room`).
+        // The session's own entries of a read's wait, kept in the reader's seat: reserved here of
+        // the heap (`seat_wait_room`), apart from the room of the read's waits, which the image
+        // holds.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let seat = {
             let names_answer = <<L as SessionLinks<LinkCount>>::Dial as wz_runtime_coop::session_drive::PendingDial<

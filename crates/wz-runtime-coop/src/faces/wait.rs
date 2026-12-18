@@ -400,7 +400,9 @@ struct SessionLooks {
 /// buffer is, and never grown.
 pub struct SeatWaits {
     /// The entries, each naming its face's row where it has one (a dial's answer).
-    waits: Vec<LinkWait>,
+    waits: WaitRows,
+    /// The block of the heap the entries lie in, held as long as the seat.
+    _rows: wz_heap::Block<[LinkWait]>,
     /// Whether an entry was left out for want of room, or a port gives no wait: the wait is
     /// bounded at a look.
     look_again: bool,
@@ -418,8 +420,13 @@ pub struct SeatWaits {
 impl SeatWaits {
     /// A seat for `waits` entries, reserved now; `None` when the heap refuses it.
     pub fn reserved(waits: usize) -> Option<Self> {
+        let mut rows = wz_heap::Block::try_from_fn(waits, |_| LinkWait::input(WaitOn::Socket(0)))?;
+        let at = core::ptr::NonNull::from(&mut *rows).cast::<LinkWait>();
         Some(Self {
-            waits: WaitRoom::reserved(waits)?.waits?,
+            // SAFETY: the rows are the block's, `waits` of them, which moves none of them as it
+            // moves and which the seat holds beside them for as long as they are read.
+            waits: unsafe { WaitRows::over(at, waits) },
+            _rows: rows,
             look_again: false,
             #[cfg(wz_link_steps)]
             stack_due_us: None,
@@ -468,7 +475,7 @@ fn lost_buffer(most_us: u64) -> IdleWait {
 /// that takes no buffer leaves it in the room.
 fn finish_wait(
     room: &mut WaitRoom,
-    mut waits: Vec<LinkWait>,
+    mut waits: WaitRows,
     look: bool,
     most_us: u64,
     beside: Option<LinkWait>,
@@ -481,7 +488,7 @@ fn finish_wait(
     // A sleep a wake beside it ends is a wait on the wake. Refused, the wait still ends at its
     // bound, which is no longer than the sleep.
     if let (Some(_), Some(wake)) = (us, beside) {
-        put_wait(&mut waits, wake);
+        waits.put(wake);
     }
     match us {
         Some(us) if !waits.is_empty() => IdleWait::on(waits, us),
@@ -531,13 +538,13 @@ pub fn seat_wait(
         .iter()
         .filter(|entry| !entry.face_row().is_some_and(|at| lent.holds(at)))
     {
-        look_again |= !put_wait(&mut waits, *entry);
+        look_again |= !waits.put(*entry);
     }
     let beside = if lent.none() {
         seat.beside
     } else {
         if let Some(wake) = seat.beside {
-            look_again |= !put_wait(&mut waits, wake);
+            look_again |= !waits.put(wake);
         }
         None
     };
@@ -771,7 +778,7 @@ impl<
     /// stack keeps a timer of its own, are answered.
     fn put_session_waits<P: FacePlaces<F, N, Dial = L::Dial>, R: RowsLent>(
         &mut self,
-        waits: &mut Vec<LinkWait>,
+        waits: &mut WaitRows,
         dials: WaitedFaces<'_, P, R>,
         others: impl IntoIterator<Item = LinkWait>,
         wakes: bool,
