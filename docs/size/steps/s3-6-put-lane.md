@@ -276,9 +276,11 @@ is stale builds it and takes the same body. 2 and 2b are each one replacement of
 ## 8. The replacement as approved (2026-12-18)
 
 The coordinator approved steps 1b, 1c, 2, 3 and the window's door as one structural replacement,
-each landed as it is ready and the whole judged when it is done, in the order 1c, 4, 2, 3, 1b:
-1c and 4 move the two arms' largest losses, 1b moves the package arm alone. Each is a row of the
-size register:
+each landed as it is ready and the whole judged when it is done, in the order 1c, 2, 1b, 4, 3,
+the largest loss first: after 1c's first two steps (main `6eb30e98ae`, the default arm 2,712 to
+2,520 a put) the hold of each face's place a put takes (2b) costs about 222 a put in both arms,
+the lane's front (1b) about 150, and the window's door (4) about 70 a put of the window alone.
+Each is a row of the size register:
 
 | row | step | what it is | where |
 |---|---|---|---|

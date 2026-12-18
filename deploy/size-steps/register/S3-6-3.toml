@@ -7,4 +7,4 @@ cases = ["*"]
 owner = "perf-tx"
 estimate = [0, 500]
 deletes = ["StreamFlow::hand_over"]
-after = ["S3-6-2"]
+after = ["S3-6-4"]

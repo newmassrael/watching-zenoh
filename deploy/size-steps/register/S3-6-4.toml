@@ -7,4 +7,4 @@ cases = ["*"]
 owner = "perf-tx"
 estimate = [0, 800]
 deletes = ["batch_link", "BatchSteps"]
-after = ["S3-6-1c"]
+after = ["S3-6-1b"]
