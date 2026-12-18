@@ -2863,20 +2863,6 @@
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 std" = ""
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504 threads" = ""
 
-# A put on a link at rest sent in one step (`rest-puts`) in the one-thread form: each face its own
-# place (`face-send-places`) with no `threads`, over links that lend their one ring record.
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8" = "wz-capi-coop|hook|tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step|"
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 -default" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 face-send-places" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 key-matching-listener" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 listen" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 push" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 query" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 queryable" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 rest-puts" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 std" = ""
-"wz-capi-coop:tests::plain_put::a_put_on_a_link_at_rest_is_sent_in_one_step:0e703ff8 tx-lend-only" = ""
-
 # The same in the send-lock form (zenoh-pico's three locks, the multi-threaded library's
 # default): its group legs sent after the take, each noting its group in the write's report.
 "wz-capi-coop:tests::publish_fallback:::88fb8192" = "wz-capi-coop|hook|tests::publish_fallback::|"
