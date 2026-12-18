@@ -3627,17 +3627,17 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
     });
 }
 
-/// A batch step of a listener with two clients takes the session once, to read which faces are
-/// up, and steps each face's window under a hold of that face's send place alone
-/// (`Session::on_face_legs`), so a step waits behind no send on another face; the dial role's
-/// row, which holds no link, is passed over with its place untried. Counted at the start and at
-/// the stop of a window: the takes of the session and the places tried. Turned red by a step that
-/// steps every face under the session's lock, which tries no place alone, or one that takes the
-/// session for each face. Run under each seed of `SEEDS`,
-/// every session handed to the world.
-#[cfg(wz_face_places)]
+/// A batch step of a listener with two clients takes nothing of the session's lock and steps each
+/// face's window under a hold of that face's send place alone (`Session::step_face_windows`), as
+/// zenoh-pico's batch takes its transmit lock alone, so a step waits behind no send on another face
+/// nor behind the session's read. The rows a read walks are each tried once: the two clients' and
+/// the dial role's, which holds no link and takes no step. Counted at the start and at the stop of
+/// a window: the takes of the session and the places tried. Turned red by a step that reads which
+/// faces are up under the session's lock (`Session::window_step`), or one that steps a face twice.
+/// Run under each seed of `SEEDS`, every session handed to the world.
+#[cfg(any(wz_face_places, all(wz_send_lock, feature = "push")))]
 #[test]
-fn a_listeners_batch_step_takes_the_session_once_and_each_face_alone() {
+fn a_listeners_batch_step_takes_no_session_and_each_face_alone() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
@@ -3657,8 +3657,8 @@ fn a_listeners_batch_step_takes_the_session_once_and_each_face_alone() {
             let (takes_after, tries_after) = counts();
             assert_eq!(
                 (takes_after - takes, tries_after - tries),
-                (1, 2),
-                "one take of the session and each face's place alone as the window {what}"
+                (0, 3),
+                "no take of the session, and each walked row's place once, as the window {what}"
             );
         }
     });
