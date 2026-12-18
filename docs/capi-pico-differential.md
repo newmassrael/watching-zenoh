@@ -113,7 +113,13 @@ connectivity and advanced planes on), not the release reference: 792 functions (
 `ze_`, 17 `zp_`, and 19 of the internal plane that bodies of the headers call:
 `_z_fifo_mt_*`, `_z_ring_mt_*`, `_z_rc_*`, `_z_cancellation_token_*`,
 `_z_sync_group_notifier_drop`), 91 header bodies, 4 unlinkable, 2,406 unreached. The release
-reference's figures are the committed file's.
+reference, drawn at pin `6a881c21dad1` on Layer Zpu's tree: 794 functions (649 `z_`, 107 `ze_`,
+19 `zp_`, the same 19 of the internal plane), none wz does not export, 91 header bodies, 4
+unlinkable (`z_cancellation_token_take_from_loaned`, `z_liveliness_token_clone`,
+`z_liveliness_token_take_from_loaned`, `z_scout_options_default`: declared by zenoh-pico's headers
+and defined by no build of it there), 2,391 unreached. Its control states `Z_FRAG_MAX_SIZE` 300000,
+the release profile's `CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES`; a value switch gates no declaration
+or definition of zenoh-pico (no `#if` reads it), so it moves no function of the drawing.
 
 ### 2.2 What it does not hold
 
@@ -297,7 +303,9 @@ of `scripts/lib/land_preflight.py`), as it asks `abi_register.py --added`; no la
 can, since a lane reads one tree.
 
 It started at every function of the inventory as wz's baselines read it, 748 of 748, 4,661 cells,
-none compared through this table. The twice-and-diff
+none compared through this table. Drawn from the reference (2.1) it is 791 of 794, 5,005 cells: 80
+functions left the list (bodies zenoh-pico's headers define, which its library does not export)
+and 126 entered it (the `ze_` API and the internal functions the header bodies call). The twice-and-diff
 legs of section 0 compare some cells already; they enter the table when a row names the test that
 shows each cell, never by a count.
 
