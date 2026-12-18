@@ -8074,9 +8074,8 @@ mod group_rules;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
-// The bytes the holders of a group's state take, and the endpoint a session reads its group by, in
-// a form whose changes are told at once.
-#[cfg(all(feature = "group-host", feature = "connectivity", target_os = "linux"))]
+// The endpoint a session reads its group by, over a group transport the program supplies.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "connectivity"))]
 mod group_held;
 // A session over the host's links driven as a program of its build drives it (`Driven`).
 #[cfg(all(
