@@ -5473,11 +5473,10 @@ unsafe fn send_on_session<'a>(
             let Some(dialect) = canon else {
                 return put(held, &wire);
             };
-            let mut code = Z_EINVAL;
-            wz_capi_port::in_canon_form(held, dialect, &mut |form| {
-                code = put(form, &wz_capi_port::WireKey::literal());
-            });
-            return code;
+            return wz_capi_port::in_canon_form(held, dialect, |form| {
+                put(form, &wz_capi_port::WireKey::literal())
+            })
+            .unwrap_or(Z_EINVAL);
         }
     }
     let sent = engine.publish_in_form(held, canon, &wire, payload, opts);
