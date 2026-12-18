@@ -185,6 +185,46 @@ The rest above zenoh-pico's 2,743 is the work wz does that it does not: a column
 face's leg ends at once where `get-legs-by-face` is built), the groups' places, the key's form per
 link (`names_on_wire`), the ledger's deadline.
 
+### 5.1 Where a leg not taken is settled, weighed against the lock form
+
+The structure above writes the Request under the session's lock, as `Replays::tell_owed` writes a
+declaration. The api image is the send-lock form (`wz_send_lock`, `wz_request_after_take`): the
+first hold decides and owes the legs, the hold is let go of, and each face is written the Request
+under the send lock with the session's lock not held. Holding the session's lock over a wait for a
+link's room is the coupling that form exists to remove, so the walk-writes-it structure is not
+taken there.
+
+The second column (`planned`, `took`, `untaken`, `back`) is weighed against the row settling
+itself: each write clears its place in one word of the row under the face's send lock, and the
+next hold takes back what is left. Read off the line table of `get_on` at 3f9a22d68f:
+
+| what the row's word would delete | bytes |
+|---|---:|
+| `planned`, `untaken`, `back` in `ask_legs` | 114 |
+| `OwedLegs::less` | 63 |
+| `took` and its `OwedLegs::places_owing` (the count of legs issued, kept as a count) | about 80 |
+| total | about 260 |
+
+What it would add: the next hold still takes back the leg and reads the get's end under the
+session's lock (the row is written only there), so `settle_get_issue` stays; the write reaches the
+row with the session's lock not held, so the leg's writer holds a pointer into the arena, and a
+token's cancel or the deadline's sweep on another thread can retire the row and a new get reserve
+it between the decision and the write: a stale write would clear the new get's place (a leg lost)
+unless the row stays unreusable while its issue writes (a mark per row, and its clear on every
+path out of the issue). The word is one per pending row (`MAX_PENDING_QUERIES` words), where
+`took` is a word on the issue's stack. The writer's settle is already that one word: `took`, set
+by `GetSend::told` at the write, read by the next hold, which is the only reader. So the row's
+word moves the word, grows RAM, and adds the retirement guard, for at most 260 B.
+
+Correctness the guard would need pinned, which no test pins today because no write reaches a row
+with the session's lock let go of: a get whose row its token's cancel retires on another thread
+while its Request is written, a new get reserving that row before the write returns, the new get's
+leg on that face still owed afterwards (lost otherwise), and the first get's callback told once
+(`a_cancel_racing_its_get_on_another_thread_returns` pins the second half alone).
+
+Not taken: the second column stays in the send-lock form, and `GI-2` and `GI-3` are re-read
+against it (section 6.2).
+
 ## 6. Completion proof and steps
 
 ### 6.1 What completion deletes
