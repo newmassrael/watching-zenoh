@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (test): a_join_states_the_width_its_policy_names selected JoinSnResolution::Default unconditionally, but fd58894f21 put join-sn-resolution under the zenoh-session-rules capability, so a build without it has only own in its domain.
+'''
+changes = '''
+wz-session-core multicast_join tests: own selected in every build; the default assertions run only where select accepts it; without carries-zenoh-session-rules the test asserts default is refused; the wide-width loop skips values outside the domain.
+'''
+verification = '''
+Reproduced on origin/main 585b67887c: session-multicast,codec-join,storage-profile FAILED (OutsideDomain Default), with carries-zenoh-session-rules ok. After: both forms 1 passed; clippy session-core --all-targets rc 0 in both; 14 static gates rc 0. Test only, no image change.
+'''
+carry = '''
+none
+'''

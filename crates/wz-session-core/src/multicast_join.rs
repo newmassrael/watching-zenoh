@@ -1011,20 +1011,26 @@ mod tests {
 
     /// A Join states the group's own width under `join-sn-resolution` = `own` and the protocol
     /// default under `default`, the batch beside it either way; a group at the default width
-    /// writes the same Join under both. Turned red by `encode_join_into` packing
-    /// `params.seq_num_res` in place of [`MulticastParams::join_seq_num_res`].
+    /// writes the same Join under both. `default` is a value of a build that carries zenoh's
+    /// session rules alone, and one that does not refuses it. Turned red by `encode_join_into`
+    /// packing `params.seq_num_res` in place of [`MulticastParams::join_seq_num_res`].
     #[test]
     fn a_join_states_the_width_its_policy_names() {
         use crate::policy::JoinSnResolution;
-        let narrow = |value| {
-            let mut p = MulticastParams {
-                seq_num_res: 0x00,
-                ..protocol_default_params(&[0x01, 0x02, 0x03, 0x04])
-            };
+        let selected = |mut p: MulticastParams, value| {
             p.policy
                 .select_join_sn_resolution(value)
-                .expect("inside the domain");
-            p
+                .is_ok()
+                .then_some(p)
+        };
+        let narrow = |value| {
+            selected(
+                MulticastParams {
+                    seq_num_res: 0x00,
+                    ..protocol_default_params(&[0x01, 0x02, 0x03, 0x04])
+                },
+                value,
+            )
         };
         let stated = |p: &MulticastParams| {
             decode_join(&join0(p))
@@ -1032,28 +1038,34 @@ mod tests {
                 .s
                 .map(|s| unpack_res_cbyte(s.sn_res).0)
         };
-        let own = narrow(JoinSnResolution::Own);
+        let own = narrow(JoinSnResolution::Own).expect("own is every build's");
         assert_eq!(stated(&own), Some(own.seq_num_res), "the group's own width");
-        let default = narrow(JoinSnResolution::Default);
-        assert_eq!(
-            stated(&default),
-            None,
-            "the default width at the default batch is the minimal Join"
+        #[cfg(not(feature = "carries-zenoh-session-rules"))]
+        assert!(
+            narrow(JoinSnResolution::Default).is_none(),
+            "a build without zenoh's session rules refuses `default`"
         );
-        let batched = MulticastParams {
-            batch_size: 2_048,
-            ..narrow(JoinSnResolution::Default)
-        };
-        assert_eq!(
-            stated(&batched),
-            Some(PROTOCOL_DEFAULT_RESOLUTION),
-            "the default width beside a batch of its own"
-        );
+        if let Some(default) = narrow(JoinSnResolution::Default) {
+            assert_eq!(
+                stated(&default),
+                None,
+                "the default width at the default batch is the minimal Join"
+            );
+            let batched = MulticastParams {
+                batch_size: 2_048,
+                ..default
+            };
+            assert_eq!(
+                stated(&batched),
+                Some(PROTOCOL_DEFAULT_RESOLUTION),
+                "the default width beside a batch of its own"
+            );
+        }
         for value in [JoinSnResolution::Own, JoinSnResolution::Default] {
-            let mut wide = protocol_default_params(&[0x01, 0x02, 0x03, 0x04]);
-            wide.policy
-                .select_join_sn_resolution(value)
-                .expect("inside the domain");
+            let Some(wide) = selected(protocol_default_params(&[0x01, 0x02, 0x03, 0x04]), value)
+            else {
+                continue;
+            };
             assert_eq!(
                 join0(&wide),
                 join0(&protocol_default_params(&[0x01, 0x02, 0x03, 0x04])),
