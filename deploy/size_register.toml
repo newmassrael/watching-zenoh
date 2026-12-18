@@ -677,6 +677,10 @@ path = "docs/size/steps/one-filtered-declaration.md"
 about = "One filtered declaration: the engine keeps a publisher's id and plain way (replacement FD)"
 
 [[document]]
+path = "docs/size/steps/query-path.md"
+about = "The query path: each query job one record from the door to the wire (replacement query-path)"
+
+[[document]]
 path = "docs/size/steps/one-get-method.md"
 about = "One get method: the get's issue, its replies and its end once each, in the core (replacement GQ)"
 
