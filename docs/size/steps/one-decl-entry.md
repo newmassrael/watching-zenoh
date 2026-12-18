@@ -53,7 +53,7 @@ nostd / pdef / api, B:
 | `DeclareOrder::new` | inlined twice -> 588 | 588 | 588 |
 | `EntityParts::admit_filter` | inlined -> 1,717 | 1,965 | 1,717 |
 | `EntityPlace::write`, a filter's row | inlined -> 622 | 650 | 622 |
-| `EntityPlace::write`, a listener's row | inlined twice -> 705 | 615 | 717 |
+| `EntityPlace::write`, a listener's row | inlined -> 705 | 615 | 717 |
 | `SubscriberPlace::write_listener` | 756 -> 215 | 712 -> 241 | 784 -> 259 |
 | `judge_key` | inlined -> 369 | 343 | 372 |
 | `FilterPlace::put` | inlined -> 339 | 342 | 339 |
@@ -63,10 +63,12 @@ nostd / pdef / api, B:
 | `hold_again`, `KeyexprPlace::put`, `tell_own` | inlined twice -> 403 | 419 | 406 |
 | the declaration's bodies, all | 22,247 -> 21,107 | 29,747 -> 28,837 | 29,159 -> 27,920 |
 
-So the probe alone is -1,140 / -910 / -1,239 B: three bodies were inlined at two callers each.
-`DeclareOrder::new` at the two arms of `Session::declare_row` (the row's body -1,500 with one
-588 B copy beside it), a listener's `EntityPlace::write` in `SubscriberPlace::write_listener` and
-in the declaration, and the key's write in `declare_own` and in the declaration. The write
+So the probe alone is -1,140 / -910 / -1,239 B. By body, nostd: `DeclareOrder::new` was inlined
+at the two arms of `Session::declare_row` and in `DeclareOrder::keyed`, -912 once it is one 588 B
+body; the key's write (`hold_again`, `KeyexprPlace::put`, `tell_own`) was inlined in
+`declare_own` and in the declaration, which with the rest of the declaration's callees out of line
+are -392 net; a listener's `EntityPlace::write` had one caller, `write_listener`, and costs +164
+out of line. The write
 filter's arm of the declaration is 3,134 B nostd (`admit_filter`, its `EntityPlace::write`,
 `FilterPlace::put`, `filter_room`, `interest_name`); the listener's is 776 B
 (`EntityParts::admit_listener` 679 is a body of its own already, `put_entity` 92).
@@ -119,21 +121,22 @@ the one path; none moves a body. The "after" bytes are estimates from the probe'
 
 ### 4.1 D1: the order made once, the key written by one body
 
-- `Session::declare_row` makes its `DeclareOrder` in a closure that each arm of `RowOrder` calls,
-  so `DeclareOrder::new` is inlined twice. The wire key is read off the arm first and the order
-  made once after the match. Deletes one copy: about -900 B nostd (the probe: the row's body -1,500, one 588 B copy beside it).
-- The key's declaration is written by two bodies, `SessionTables::declare_own` (the program's
-  `z_declare_keyexpr`) and `SessionTables::declare` (an entity's own key), each with its own
-  inlined `KeyexprPlace::put`, `hold_again`, `owe_evicted` and `tell_own`; `judge_own` and
-  `place_keyexpr` are one body for both already. One out-of-line `write_key` takes the judged key
-  (`KeyJudged`) and answers the declaration written or the refusal with what it evicted; both
-  callers and `declare_keyexpr_on` (kept in the images with the heap form) call it. Deletes one
-  copy: about -300 B nostd (the probe: `declare_own` -304, the three bodies 403 once).
-- A listener's `EntityPlace::write` is written by `write_listener` and by the declaration's
-  `put_entity`: one out-of-line body for both, about -500 B nostd (the probe: `write_listener`
-  -541, the body 705 once).
-- D1 is the probe's own measure less the call costs of the bodies it put out of line that have one
-  caller: -1,140 / -910 / -1,239 B or better.
+- `Session::declare_row` made its `DeclareOrder` in a closure that each arm of `RowOrder` called,
+  and `DeclareOrder::keyed` makes one again for a key kept in its canon form, so
+  `DeclareOrder::new` was inlined three times. The wire key is read off the arm first and the
+  order made once before the match, and `DeclareOrder::new` is one body for its two makers.
+  About -900 B nostd (the probe: the row's body -1,500, one 588 B body beside it).
+- The key's declaration is written by `SessionTables::declare_own` (the program's
+  `z_declare_keyexpr`), `SessionTables::declare` (an entity's own key) and
+  `declare_keyexpr_on` (a key on links, in the images with the heap form); `judge_own` and
+  `place_keyexpr` are one body for them already, but each inlined `KeyexprPlace::put`,
+  `hold_again` and `tell_own`. The write is in two steps (the declaration's place is taken before
+  the entity's row is admitted and written after it), so the three are one body each, not one
+  `write_key`. About -400 B nostd (the probe: `declare_own` -304 and the declaration's share,
+  the three bodies 403 once).
+- D1 is the probe's own measure without the one body it put out of line at a loss
+  (`EntityPlace::write` of a listener, +164): about -1,300 B nostd. Built on
+  `one-decl-fold-1218` as one commit; measured with the branch's next verdict.
 
 ### 4.2 D2: the matching listener a kind of the one declaration
 
@@ -190,15 +193,15 @@ decide before it is built.
 
 | step | deletes (nostd B now) | estimate nostd |
 |---|---|---:|
-| D1 | one copy each of `DeclareOrder::new`, a listener's `EntityPlace::write`, the key's write | -1,140 (measured as the probe) |
+| D1 | one copy each of `DeclareOrder::new` and the key's write | about -1,300 (from the probe) |
 | D2 | `Session::declare_matching` 741, `SessionTables::admit_listener` 400, the core's matching declaration | -500 to -800 |
 | D3 | `Session::declare_entity` 301, `Session::declare_filtered` 653, `door::declare_entity` 685 (its ABI part stays) | -400 to -700 |
 | D4 | the door's second read of the key (`wire_key_on` 148 and its leg) | -150 to -300 |
 | D5 | the kind's variant and its matches | -200 to -500 |
 
-The five steps' estimates sum to -2,390 to -3,440 B nostd (D1 as measured, D2 to D5 as
+The five steps' estimates sum to -2,550 to -3,600 B nostd (D1 from the probe, D2 to D5 as
 estimated), against the declaration's +4,993. So these steps alone leave the nostd image about
-+1,550 to +2,600 B over the merge-base, and the other images by the same order: **the four
++1,400 to +2,450 B over the merge-base, and the other images by the same order: **the four
 images do not reach the merge-base's bytes by D1 to D5 alone.** What is left is the own body of
 `SessionTables::declare` (4,252 B nostd once its callees are out) with `judge_own` (1,233) against
 the base's `SessionTables::declare` (4,831 with its callees inlined) and `declare_keyexpr_on`
