@@ -1554,7 +1554,15 @@ fn write_document(
     {
         return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
     }
-    state.insert_each(values.iter().copied())
+    // The shares of the listen addresses are kept with them, all or none.
+    #[cfg(feature = "listen-set")]
+    let shares = written.listen_shares();
+    let code = state.insert_each(values.iter().copied());
+    #[cfg(feature = "listen-set")]
+    if let Some(shares) = shares.filter(|_| code == Z_OK) {
+        state.listen_shares = shares;
+    }
+    code
 }
 
 /// The most bytes a config file holds (`zext_config_apply_file`): the read stops one past it.
@@ -3204,6 +3212,7 @@ mod tests {
                 r#"{ listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo",
                                            "udp/239.10.0.9:7459#iface=lo;join=192.0.2.1"] } }"#,
             ),
+            #[cfg(not(feature = "listen-set"))]
             String::from(
                 r#"{ listen: { endpoints: ["tcp/192.0.2.1:7447", "udp/239.10.0.1:7450#iface=lo",
                                            "tcp/192.0.2.2:7447"] } }"#,
@@ -3277,6 +3286,37 @@ mod tests {
     /// A build without the capability refuses a document that states `zext/groups`, by name,
     /// and keeps the config as it was; its listen list names one locator, the key's, however many
     /// of them are groups, as the key holds one.
+    // The listen list of a build with `listen-set` and its `zext/listen-entries`.
+    #[cfg(all(feature = "config-document", feature = "listen-set"))]
+    mod listen_entries;
+
+    /// A build without `listen-set` refuses `zext/listen-entries` by its name and a listen
+    /// list of two unicast locators, as the key holds one. CONTROL: one locator is the key's.
+    /// Turned red by a reader that takes the member or the list in a build without the
+    /// capability.
+    #[cfg(all(feature = "config-document", not(feature = "listen-set")))]
+    #[test]
+    fn the_document_door_refuses_listen_entries_without_the_capability() {
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(
+                r#"{ listen: { endpoints: ["tcp/192.0.2.1:7447"] }, zext: { "listen-entries": [] } }"#
+            ),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(
+            config.document(
+                r#"{ listen: { endpoints: ["tcp/192.0.2.1:7447", "tcp/192.0.2.1:7448"] } }"#
+            ),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(
+            config.document(r#"{ listen: { endpoints: ["tcp/192.0.2.1:7447"] } }"#),
+            Z_OK,
+            "the CONTROL"
+        );
+    }
+
     #[cfg(all(feature = "config-document", not(feature = "session-groups")))]
     #[test]
     fn the_document_door_refuses_group_rows_without_the_capability() {
@@ -4381,7 +4421,10 @@ mod tests {
             r#"{ mode: "router" }"#,
             r#"{ mode: "Peer" }"#,
             r#"{ mode: { peer: "peer" } }"#,
+            // A build with `listen-set` takes several addresses (`listen_entries`'s tests).
+            #[cfg(not(feature = "listen-set"))]
             r#"{ listen: { endpoints: ["tcp/127.0.0.1:1", "tcp/127.0.0.1:2"] } }"#,
+            #[cfg(not(feature = "listen-set"))]
             r#"{ mode: "client", listen: { endpoints: { client: ["tcp/127.0.0.1:1", "tcp/127.0.0.1:2"] } } }"#,
             r#"{ connect: { endpoints: ["tcp/192.0.2.1:1", 7447] } }"#,
             r#"{ connect: { endpoints: [7447] } }"#,

@@ -35,7 +35,11 @@ use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
 use wz_session_core::json5::number_as_u64;
 use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer};
+#[cfg(feature = "listen-set")]
+use wz_session_core::json5_rows::{after_element, next_element, open_list, read_whole};
 use wz_session_core::json5_rows::{after_member, next_member, open_object, Refused};
+#[cfg(feature = "listen-set")]
+use wz_session_core::listen_shares::{ListenShare, ListenShares};
 use wz_session_core::policy_document::EXT_MEMBER;
 
 use crate::config::{
@@ -81,6 +85,11 @@ enum Node {
     /// An object of members read into the rows, or `null`, which states nothing as the zenoh-c
     /// ABI's reader of the same document takes it: `zext`.
     RowsObject(&'static [Member]),
+    /// `zext/listen-entries`: the listener entries of the listen list, kept as the document's
+    /// text beside its keys and resolved with the listen list they name
+    /// ([`DocumentKeys::listen_set`]).
+    #[cfg(feature = "listen-set")]
+    ListenEntries,
 }
 
 /// A member read into the rows of the document, which no key of a config holds: what each form
@@ -175,6 +184,8 @@ const ZEXT: &[Member] = &[
     member("groups", Node::Rows(RowsForm::Groups)),
     #[cfg(feature = "config-e2e")]
     member("e2e", Node::Rows(RowsForm::E2e)),
+    #[cfg(feature = "listen-set")]
+    member("listen-entries", Node::ListenEntries),
 ];
 
 /// The names of the document's object.
@@ -281,6 +292,8 @@ const fn lists_below(members: &[Member]) -> usize {
             }
         }
         Node::Key { .. } | Node::Unset(_) | Node::Over | Node::Rows(_) | Node::RowsObject(_) => 0,
+        #[cfg(feature = "listen-set")]
+        Node::ListenEntries => 0,
     };
     here.saturating_add(lists_below(rest))
 }
@@ -294,6 +307,8 @@ const fn keys_below(members: &[Member]) -> usize {
         Node::Object(inner) => keys_below(inner),
         Node::Key { .. } => 1,
         Node::Unset(_) | Node::Over | Node::Rows(_) | Node::RowsObject(_) => 0,
+        #[cfg(feature = "listen-set")]
+        Node::ListenEntries => 0,
     };
     here.saturating_add(keys_below(rest))
 }
@@ -345,7 +360,27 @@ enum Stated<'t> {
 pub(crate) struct DocumentKeys<'t> {
     rows: BoundedVec<(u8, Stated<'t>), KEYS, Static>,
     lists: Lists<'t>,
+    /// The objects of `zext/listen-entries`, in the document's order: each names an address of
+    /// its own, so a session's addresses bound them.
+    #[cfg(feature = "listen-set")]
+    entries: BoundedVec<EntryStated<'t>, { caps::MAX_LISTENS }, Static>,
 }
+
+/// One object of `zext/listen-entries` as the document states it: the unicast locator of the
+/// listen list it names, its list of further addresses kept past its `[`, and the handshakes
+/// its addresses admit at once, 0 for an entry that takes from the session's.
+#[cfg(feature = "listen-set")]
+#[derive(Clone)]
+struct EntryStated<'t> {
+    endpoint: Json5Str<'t>,
+    binds: Option<Lexer<'t>>,
+    accept_pending: u16,
+}
+
+/// The addresses the listen key takes in a build with `listen-set`, in the order the session
+/// binds them, each with the share of its listener entry.
+#[cfg(feature = "listen-set")]
+type ListenRows<'t> = BoundedVec<(Json5Str<'t>, ListenShare), { caps::MAX_LISTENS }, Static>;
 
 /// The lists of locators a document states, each kept as a lexer past its `[`, so a list is read
 /// again where it is written and nothing of it is copied.
@@ -368,11 +403,11 @@ impl<'t> Lists<'t> {
 }
 
 /// The locators of a list the reader read already, read again from its first.
-#[cfg(feature = "session-groups")]
+#[cfg(any(feature = "session-groups", feature = "listen-set"))]
 #[derive(Clone)]
 struct Locators<'t>(Option<Lexer<'t>>);
 
-#[cfg(feature = "session-groups")]
+#[cfg(any(feature = "session-groups", feature = "listen-set"))]
 impl<'t> Iterator for Locators<'t> {
     type Item = Value<'t>;
 
@@ -391,9 +426,13 @@ pub(crate) struct Written<'k, 't> {
     rows: BoundedVec<(u8, Value<'t>), KEYS, Static>,
     lists: &'k Lists<'t>,
     /// The listen list of more than one locator, by its place among the lists, and the place in
-    /// it of the one the listen key takes: its other locators are groups joined beside the key's.
+    /// it of the one the listen key takes, none where the key takes its unicast locators: its
+    /// other groups are joined beside the key's.
     #[cfg(feature = "session-groups")]
-    beside: Option<(usize, usize)>,
+    beside: Option<(usize, Option<usize>)>,
+    /// The addresses the listen key takes, where its list names a unicast locator.
+    #[cfg(feature = "listen-set")]
+    listens: Option<ListenRows<'t>>,
 }
 
 impl<'t> Written<'_, 't> {
@@ -406,6 +445,15 @@ impl<'t> Written<'_, 't> {
         mut each: impl FnMut(u8, Value<'t>) -> Result<(), E>,
     ) -> Result<(), E> {
         for &(key, value) in self.rows.iter() {
+            #[cfg(feature = "listen-set")]
+            if key == Z_CONFIG_LISTEN_KEY {
+                if let Some(rows) = self.listens.as_ref() {
+                    for &(locator, _) in rows.iter() {
+                        each(key, Value::Locator(locator))?;
+                    }
+                    continue;
+                }
+            }
             let list = match value {
                 Value::Endpoints { list, .. } => self.lists.read(list),
                 _ => None,
@@ -426,14 +474,37 @@ impl<'t> Written<'_, 't> {
     #[cfg(feature = "session-groups")]
     pub(crate) fn listened_beside(&self) -> impl Iterator<Item = Json5Str<'t>> + '_ {
         let (list, kept) = self.beside.unzip();
+        let kept = kept.flatten();
         let list = list.and_then(|list| self.lists.read(list));
-        Locators(list)
+        let beside = Locators(list)
             .enumerate()
             .filter(move |(at, _)| Some(*at) != kept)
             .filter_map(|(_, value)| match value {
                 Value::Locator(locator) => Some(locator),
                 _ => None,
-            })
+            });
+        // The unicast locators of the list are the key's own rows.
+        #[cfg(feature = "listen-set")]
+        let beside = beside.filter(|locator| {
+            decoded(*locator).is_ok_and(|text| crate::session::is_group_endpoint(&text))
+        });
+        beside
+    }
+
+    /// The shares of the listen key's addresses, in their order, where the document writes the
+    /// key: each address of a listener entry that states a budget shares it, every other takes
+    /// from the session's. None where the document leaves the key as the config holds it.
+    #[cfg(feature = "listen-set")]
+    pub(crate) fn listen_shares(&self) -> Option<ListenShares> {
+        if !self.rows.iter().any(|(key, _)| *key == Z_CONFIG_LISTEN_KEY) {
+            return None;
+        }
+        let mut shares = [ListenShare::default(); caps::MAX_LISTENS];
+        let rows = self.listens.as_ref().map_or(&[][..], |rows| &rows[..]);
+        for (share, (_, row)) in shares.iter_mut().zip(rows) {
+            *share = *row;
+        }
+        ListenShares::of(shares.get(..rows.len()).unwrap_or_default())
     }
 }
 
@@ -445,6 +516,8 @@ impl<'t> DocumentKeys<'t> {
             lists: Lists {
                 at: BoundedVec::new_static(),
             },
+            #[cfg(feature = "listen-set")]
+            entries: BoundedVec::new_static(),
         }
     }
 
@@ -467,10 +540,134 @@ impl<'t> DocumentKeys<'t> {
         &self.rows
     }
 
+    /// `zext/listen-entries`, next in `lex` and nesting at most `depth` deep: a list of objects,
+    /// each `{ endpoint, binds, "accept-pending" }`, `endpoint` a string and required, `binds` a
+    /// list of locators, `accept-pending` 1 to `MAX_ACCEPT_PENDING`, each member at most once.
+    /// What they name is judged where the listen list is written ([`Self::listen_set`]). More
+    /// objects than a session listens on addresses are refused, as each names one of its own.
+    #[cfg(feature = "listen-set")]
+    fn read_entries(&mut self, lex: &mut Lexer<'t>, depth: usize) -> Result<(), Refused> {
+        const MEMBERS: [&str; 3] = ["endpoint", "binds", "accept-pending"];
+        // The list, each object and its list of binds: three levels.
+        if depth < 3 {
+            return Err(Refused);
+        }
+        open_list(lex, depth)?;
+        while next_element(lex)? {
+            open_object(lex)?;
+            let mut seen = 0u64;
+            let (mut endpoint, mut binds, mut accept_pending) = (None, None, 0);
+            while let Some(name) = next_member(lex)? {
+                let at = MEMBERS
+                    .iter()
+                    .position(|known| name.eq_str(known))
+                    .ok_or(Refused)?;
+                mark(&mut seen, at)?;
+                match at {
+                    0 if lex.at_string() => endpoint = Some(lex.string()?),
+                    1 => {
+                        lex.consume(b'[', "[ opening a list of locators")?;
+                        binds = Some(lex.clone());
+                        while next_locator(lex)?.is_some() {}
+                    }
+                    2 => {
+                        accept_pending = u16::try_from(read_whole(lex)?)
+                            .ok()
+                            .filter(|&most| {
+                                most != 0 && usize::from(most) <= caps::MAX_ACCEPT_PENDING
+                            })
+                            .ok_or(Refused)?;
+                    }
+                    _ => return Err(Refused),
+                }
+                after_member(lex)?;
+            }
+            let endpoint = endpoint.ok_or(Refused)?;
+            self.entries
+                .push(EntryStated {
+                    endpoint,
+                    binds,
+                    accept_pending,
+                })
+                .map_err(|_| Refused)?;
+            after_element(lex)?;
+        }
+        Ok(())
+    }
+
+    /// Listen list `list` resolved with the document's listener entries: its unicast locators,
+    /// each followed by the binds of the entry that names it, each address with the share of its
+    /// entry, and the place of its first group. Refused with `Z_ERR_CONFIG_INVALID_VALUE`, as the
+    /// door refuses every listen list it does not take: more addresses than `MAX_LISTENS`, one
+    /// address twice (by its text up to `#`), a bind of another scheme than its entry's locator
+    /// or that is a group, an entry that names no unicast locator of the list or one another entry
+    /// names, and, without `session-groups`, a group beside a unicast locator or a second group.
+    #[cfg(feature = "listen-set")]
+    #[allow(clippy::type_complexity)]
+    fn listen_set(
+        &self,
+        list: usize,
+    ) -> Result<(ListenRows<'t>, Option<(usize, Json5Str<'t>)>), ZResult> {
+        let mut rows = ListenRows::new_static();
+        let mut named = [false; caps::MAX_LISTENS];
+        let mut first_group = None;
+        let mut groups = 0usize;
+        for (at, value) in Locators(self.lists.read(list)).enumerate() {
+            let Value::Locator(locator) = value else {
+                continue;
+            };
+            let text = decoded(locator)?;
+            if crate::session::is_group_endpoint(&text) {
+                groups = groups.saturating_add(1);
+                first_group = first_group.or(Some((at, locator)));
+                continue;
+            }
+            let entry = u8::try_from(rows.len()).map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+            let stated = self
+                .entries
+                .iter()
+                .position(|stated| stated.endpoint.eq_str(&text));
+            let (binds, accept_pending) =
+                match stated.and_then(|at| Some((at, self.entries.get(at)?))) {
+                    Some((at, stated)) => {
+                        if let Some(named) = named.get_mut(at) {
+                            *named = true;
+                        }
+                        (stated.binds.clone(), stated.accept_pending)
+                    }
+                    None => (None, 0),
+                };
+            let share = ListenShare {
+                entry,
+                accept_pending,
+            };
+            push_listen(&mut rows, locator, &text, share)?;
+            for bind in Locators(binds) {
+                let Value::Locator(bind) = bind else {
+                    continue;
+                };
+                let bind_text = decoded(bind)?;
+                if crate::session::is_group_endpoint(&bind_text)
+                    || scheme_of(&bind_text) != scheme_of(&text)
+                {
+                    return Err(Z_ERR_CONFIG_INVALID_VALUE);
+                }
+                push_listen(&mut rows, bind, &bind_text, share)?;
+            }
+        }
+        let every_entry_named = named.iter().take(self.entries.len()).all(|named| *named);
+        let groups_taken =
+            cfg!(feature = "session-groups") || groups == 0 || (rows.is_empty() && groups == 1);
+        if !every_entry_named || !groups_taken {
+            return Err(Z_ERR_CONFIG_INVALID_VALUE);
+        }
+        Ok((rows, first_group))
+    }
+
     /// The place in listen list `list` of the locator the listen key takes, and the locator: its
     /// one unicast locator, else its first group (`crate::session::is_group_endpoint`). A list of
     /// two unicast locators is refused, as the key holds one.
-    #[cfg(feature = "session-groups")]
+    #[cfg(all(feature = "session-groups", not(feature = "listen-set")))]
     fn listen_kept(&self, list: usize) -> Result<(usize, Json5Str<'t>), ZResult> {
         let mut first_group = None;
         let mut unicast = None;
@@ -512,6 +709,8 @@ impl<'t> DocumentKeys<'t> {
             lists: &self.lists,
             #[cfg(feature = "session-groups")]
             beside: None,
+            #[cfg(feature = "listen-set")]
+            listens: None,
         };
         for &(key, stated) in self.read() {
             let value = match stated {
@@ -523,10 +722,28 @@ impl<'t> DocumentKeys<'t> {
             };
             let value = match value {
                 Value::Nothing => continue,
-                #[cfg(feature = "session-groups")]
+                // Every unicast locator is the key's, with the binds of its entry; a list of
+                // groups alone gives the key its first, as a build without the capability does.
+                #[cfg(feature = "listen-set")]
+                Value::Endpoints { list, .. } if key == Z_CONFIG_LISTEN_KEY => {
+                    let (rows, first_group) = self.listen_set(list)?;
+                    let alone = rows.is_empty().then_some(first_group).flatten();
+                    #[cfg(feature = "session-groups")]
+                    {
+                        written.beside = Some((list, alone.map(|(at, _)| at)));
+                    }
+                    match alone {
+                        Some((_, group)) => Value::Locator(group),
+                        None => {
+                            written.listens = Some(rows);
+                            value
+                        }
+                    }
+                }
+                #[cfg(all(feature = "session-groups", not(feature = "listen-set")))]
                 Value::Endpoints { list, count } if count > 1 && key == Z_CONFIG_LISTEN_KEY => {
                     let (kept, locator) = self.listen_kept(list)?;
-                    written.beside = Some((list, kept));
+                    written.beside = Some((list, Some(kept)));
                     Value::Locator(locator)
                 }
                 Value::Endpoints { count, .. } if count > 1 && key != Z_CONFIG_CONNECT_KEY => {
@@ -539,8 +756,55 @@ impl<'t> DocumentKeys<'t> {
                 .push((key, value))
                 .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
         }
+        // Listener entries name locators of the listen list the document writes.
+        #[cfg(feature = "listen-set")]
+        if !self.entries.is_empty() && written.listens.is_none() {
+            return Err(Z_ERR_CONFIG_INVALID_VALUE);
+        }
         Ok(written)
     }
+}
+
+/// `locator` decoded, or `Z_ERR_CONFIG_INVALID_VALUE` for one that does not decode.
+#[cfg(feature = "listen-set")]
+fn decoded(locator: Json5Str<'_>) -> Result<alloc::string::String, ZResult> {
+    let mut text = alloc::string::String::new();
+    locator
+        .decode_into(&mut text)
+        .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+    Ok(text)
+}
+
+/// The address of a locator's text: the text up to its first `#`, before which no setting of
+/// the endpoint's is written.
+#[cfg(feature = "listen-set")]
+fn address_of(text: &str) -> &str {
+    text.split_once('#').map_or(text, |(address, _)| address)
+}
+
+/// The scheme of a locator's text, before its first `/`.
+#[cfg(feature = "listen-set")]
+fn scheme_of(text: &str) -> Option<&str> {
+    text.split_once('/').map(|(scheme, _)| scheme)
+}
+
+/// `locator`, whose text is `text`, held after `rows` with `share`, or
+/// `Z_ERR_CONFIG_INVALID_VALUE` where its address, its text up to `#`, is one `rows` holds
+/// already or `rows` holds `MAX_LISTENS` addresses.
+#[cfg(feature = "listen-set")]
+fn push_listen<'t>(
+    rows: &mut ListenRows<'t>,
+    locator: Json5Str<'t>,
+    text: &str,
+    share: ListenShare,
+) -> Result<(), ZResult> {
+    for &(held, _) in rows.iter() {
+        if address_of(&decoded(held)?) == address_of(text) {
+            return Err(Z_ERR_CONFIG_INVALID_VALUE);
+        }
+    }
+    rows.push((locator, share))
+        .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
 }
 
 /// How deep a member of the document's object may nest, the object being the first level: a
@@ -667,6 +931,11 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 keys.read_key(key, form, per_mode, lex, depth)
             }
             Node::Rows(form) => self.rows.read_rows(form, lex),
+            #[cfg(feature = "listen-set")]
+            Node::ListenEntries => {
+                let keys = self.keys.as_deref_mut().ok_or(Refused)?;
+                keys.read_entries(lex, depth)
+            }
         }
     }
 
@@ -1056,9 +1325,14 @@ mod tests {
         assert_eq!(form("e2e"), Some(RowsForm::E2e));
         #[cfg(not(feature = "config-e2e"))]
         assert_eq!(form("e2e"), None);
-        assert!(ZEXT
-            .iter()
-            .all(|member| matches!(member.node, Node::Rows(_))));
+        #[cfg(not(feature = "listen-set"))]
+        assert_eq!(form("listen-entries"), None);
+        assert!(ZEXT.iter().all(|member| match member.node {
+            Node::Rows(_) => true,
+            #[cfg(feature = "listen-set")]
+            Node::ListenEntries => member.name == "listen-entries",
+            _ => false,
+        }));
     }
 
     /// One walk reads a config's document: the keys into the keys, the members of `zext` into the

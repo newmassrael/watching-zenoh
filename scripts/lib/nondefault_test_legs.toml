@@ -4534,6 +4534,10 @@
 "wz-capi-pico:config_members::tests:::8437c704 config-document" = ""
 "wz-capi-pico:config_members::tests:::8437c704 session-groups" = ""
 
+# The walker's table with `zext/listen-entries` (`listen-set`).
+"wz-capi-pico:config_members::tests:::cb16041a" = "wz-capi-pico|hook|config_members::tests::|"
+"wz-capi-pico:config_members::tests:::cb16041a listen-set" = ""
+
 # The table of a document's members a pico config's keys take (`config_members`).
 "wz-capi-pico:config_members::tests:::f5c1be69" = "wz-capi-pico|hook|config_members::tests::|"
 "wz-capi-pico:config_members::tests:::f5c1be69 config-document" = ""
@@ -4598,6 +4602,12 @@
 "wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff key-wire-forms" = ""
 "wz-capi-pico:config_policy::tests::each_document_reads_as_it_did_before_the_table_walked_zext:ce6c6dff session-groups" = ""
 
+# The listen list of a build with `listen-set`: its addresses and binds in order, each with its
+# entry's share, and what the door refuses (`config_policy::tests::listen_entries`).
+"wz-capi-pico:config_policy::tests::listen_entries:::130fd7f2" = "wz-capi-pico|hook|config_policy::tests::listen_entries::|"
+"wz-capi-pico:config_policy::tests::listen_entries:::130fd7f2 @env:WZ_LIMIT_MAX_LISTENS=4" = ""
+"wz-capi-pico:config_policy::tests::listen_entries:::130fd7f2 listen-set" = ""
+
 # The document door reads `zext/e2e` and answers each refusal by its kind (`config-e2e`), and a
 # build without the capability refuses the member.
 "wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_e2e|"
@@ -4608,6 +4618,12 @@
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_group_rows|"
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704 config-document" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704 session-groups" = ""
+
+# The groups of a listen list beside its unicast addresses, in a build with `listen-set`.
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows_and_the_groups_of_the_listen_list:d05758af" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_group_rows_and_the_groups_of_the_listen_list|"
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows_and_the_groups_of_the_listen_list:d05758af @env:WZ_LIMIT_MAX_LISTENS=4" = ""
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows_and_the_groups_of_the_listen_list:d05758af listen-set" = ""
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows_and_the_groups_of_the_listen_list:d05758af session-groups" = ""
 
 # The document door's sets of links (`config-document` with `entity-link-table`).
 "wz-capi-pico:config_policy::tests::the_document_door_reads_link_sets_as_the_lent_sets_are_judged:6693e228" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_link_sets_as_the_lent_sets_are_judged|"

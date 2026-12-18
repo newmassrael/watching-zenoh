@@ -675,6 +675,15 @@ mod entries {
         }
     }
 
+    /// A value the program hands whole: the listen key's, which takes the place of every listen
+    /// value a document wrote (`ConfigState::insert`).
+    #[cfg(feature = "listen-set")]
+    impl ValueText for str {
+        fn write_text(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+            out.write_str(self)
+        }
+    }
+
     /// The length of the bytes a value writes, whether they are those its key holds, and a
     /// refusal of a NUL.
     #[cfg(feature = "config-document")]
@@ -947,6 +956,10 @@ pub(crate) struct ConfigState {
     /// in (`zext_config_set_session_region`), in place of the build's memory.
     #[cfg(feature = "object-pool-region")]
     pub(crate) region: Option<crate::session_region::SessionRegion>,
+    /// The share of each listen address the config holds, in their order: the budget of
+    /// handshakes of its listener entry, or the session's (`zext/listen-entries`).
+    #[cfg(feature = "listen-set")]
+    pub(crate) listen_shares: wz_session_core::listen_shares::ListenShares,
 }
 
 impl ConfigState {
@@ -984,6 +997,16 @@ impl ConfigState {
                 return code;
             }
         }
+        // A document's listen addresses and their entries give way together to the one value,
+        // as zenoh-pico's insert replaces the key's value.
+        #[cfg(feature = "listen-set")]
+        if key == Z_CONFIG_LISTEN_KEY {
+            let code = self.entries.insert_each(core::iter::once((key, value)));
+            if code == Z_OK {
+                self.listen_shares = Default::default();
+            }
+            return code;
+        }
         if key == Z_CONFIG_CONNECT_KEY {
             self.entries.push(key, value)
         } else {
@@ -1010,8 +1033,14 @@ impl ConfigState {
         {
             return crate::result::Z_ERR_CONFIG_INVALID_VALUE;
         }
+        // The listen key holds each address of a session that listens on several
+        // (`listen-set`).
+        let several = |key: u8| {
+            key == Z_CONFIG_CONNECT_KEY
+                || (cfg!(feature = "listen-set") && key == Z_CONFIG_LISTEN_KEY)
+        };
         let twice = values.clone().enumerate().any(|(at, (key, _))| {
-            key != Z_CONFIG_CONNECT_KEY && values.clone().take(at).any(|(before, _)| before == key)
+            !several(key) && values.clone().take(at).any(|(before, _)| before == key)
         });
         if twice {
             return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
@@ -1057,6 +1086,8 @@ impl ConfigState {
             addr_of_mut!((*at).peer_slots).write(&[]);
             #[cfg(feature = "object-pool-region")]
             addr_of_mut!((*at).region).write(None);
+            #[cfg(feature = "listen-set")]
+            addr_of_mut!((*at).listen_shares).write(Default::default());
             return;
         };
         // Destructured whole, so a field added to the struct is refused here until it is written
@@ -1086,6 +1117,8 @@ impl ConfigState {
             peer_slots,
             #[cfg(feature = "object-pool-region")]
             region,
+            #[cfg(feature = "listen-set")]
+            listen_shares,
         } = from;
         entries.write_copy(addr_of_mut!((*at).entries));
         addr_of_mut!((*at).policies).write(policies.clone());
@@ -1111,6 +1144,8 @@ impl ConfigState {
         addr_of_mut!((*at).peer_slots).write(*peer_slots);
         #[cfg(feature = "object-pool-region")]
         addr_of_mut!((*at).region).write(*region);
+        #[cfg(feature = "listen-set")]
+        addr_of_mut!((*at).listen_shares).write(*listen_shares);
     }
 }
 

@@ -1042,7 +1042,7 @@ listen-in-background = [
 # addresses of its scheme and a handshake budget of its own (`docs/design/session-listen-set.md`).
 # wz's own past zenoh-pico, whose open refuses a second listen locator, so off as the reference
 # build is; the document is its one door.
-listen-set = ["peer", "config-document", "wz-capi-coop?/listen-set"]
+listen-set = ["peer", "config-document", "wz-session-core/listen-set", "wz-capi-coop?/listen-set"]
 # `accept-pending-close`: a connection that arrives while as many handshakes are under way as
 # `accept_pending` admits is taken and closed at once, for a session whose policy of the same name
 # is on, as zenoh closes it. Off, or with the policy off, it waits on its port until a handshake
