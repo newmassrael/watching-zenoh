@@ -311,7 +311,7 @@ of its classes at the open:
 |---|---:|---:|
 | the at-open bodies deleted (above) | -3,106 | -2,594 |
 | the on-use bodies the form adds (the experiment) | to be read | to be read |
-| the pool's lay at the open (step (1)'s rest) | to be read | to be read |
+| the pool's code and its lay at the open (step (1)'s rest), **R** | 400 to 900 | 400 to 900 |
 | **the step** | the sum | the sum |
 
 The low end of this row's estimate (1,500 B in the peer) holds only where the on-use bodies and the
@@ -319,11 +319,40 @@ lay add less than about 1,100 B in the peer. The on-use client's reading (+3,702
 section 6 above) says they may not: then step (2) is read body by body before it lands, as section 5
 holds every step.
 
+With the lay at 400 to 900, the step reads at most 0 where the on-use bodies add at most 1,694 to
+2,194 B in the peer and 2,206 to 2,706 B in the api: the experiment (`pico-peer-coop-on-use`
+against `pico-peer-coop`, asked of the coordinating session) decides, and no code of step (1)
+lands before it reads. Step (1)'s code, in the order it is written once it does:
+
+1. a pico ABI form of the pool: the on-use tables with `wz-heap/block-pool` and the heap off, as a
+   size case of its own beside `pico-peer-coop-on-use`;
+2. the keys of the on-use form on the session's key arena where the pool is the store (the table
+   below);
+3. a table of pages taking its count's rows at its first row where the pool is the store;
+4. the open laying `POOL` from the plan's counts.
+
 **RAM.** The pool's bytes are `pool_bytes` of the classes the open states, and the classes are cut
 from the counts the region lays out today, so the RAM does not grow where every take has a class.
 Four takes of the census have none yet (the keys by text, the tables of pages, a declaration's copy
 of its key, a subscriber's sink). Until they do, the pool form's RAM is not proven equal to the
 region's; it is read with the experiment's pool form, not claimed.
+
+**The four takes in the pool's form**, each given the store the region gives it today, so the RAM
+is the region's take by take (read in the code at `87d90d9c4e`):
+
+| take | what it asks on use | its store in the pool's form | RAM against the region |
+|---|---|---|---|
+| a key, by its text | `on_use::key_layout`: a `KeyHead` and the text, one block of its own, counted against the `KeyBudget` as the key arena's block (`key_arena::block_bytes`) | the session's key arena (`key_arena`), laid as one block of `KEY_ARENA_BYTES` in the pool: the keys of the pool's form are the arena's keys, which the region's form keeps already | the same: one span of the same bytes, the same budget, the same refusal |
+| a table of pages (`PagedRows`) | a page as a row first reaches it, the list of pages with the first | its count's rows at its first row, as a `FirstUse` column takes them: one class of one block per table | the same: the region lays the count's rows |
+| a declaration's copy of its key | a key's block, given back inside the same call | the key arena, as a key | the same: the arena holds it for the call |
+| a subscriber's sink | a block of the program's in the simulated world's census | the program's in that world; in the pico ABI it is to be read in the pool's build before anything is claimed | to be read |
+
+So the classes the open lays are the columns' (one class each, its blocks the sessions or faces
+that hold one), the tables of pages' (one block each), and the arena's one block. The pool's code
+is the table of chunks' classes (`ChunkTable`'s `class_for_aligned`, `take_place`,
+`give_place`, `id_of`, `class_of`), of which `give_place` and the free lists are linked in
+the peer already (`wz_heap::chunks::give_place` 220, `ChunkPool` 335), and the lay: the classes
+read off the plan's counts once at the open and one `BlockPool::lay`.
 
 **What is already landed of step (1).** `wz_heap::pool` (`BlockPool`, `ClassSpec`,
 `pool_bytes`) and the `block-pool` feature of `wz-heap` that routes `take_block` and
