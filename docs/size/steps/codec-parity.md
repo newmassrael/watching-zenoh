@@ -909,6 +909,11 @@ user); codec-tx-S5 declare (it deletes `DeclareWire::write_envelope`, each
 send, and `KeyexprExt`'s parts entry); codec-tx-S6 the Interest and the `ResponseFinal`, whose QoS
 chain is the last parts chain of a session's control messages (it deletes the parts forms of
 `InterestWire::write_printed`, the Interest body's, the wireexpr's and `ResponseFinalWire::write_printed`
-on the send, and `local_parts`, `qos_entry_parts` and `DECLARE_QOS_CHAIN`); codec-tx-S7 the handshake's chain;
+on the send, and `local_parts`, `qos_entry_parts` and `DECLARE_QOS_CHAIN`); codec-tx-S7 the transport
+messages' chains in three steps: S7a the Init, the Open and the Close (it deletes the transport
+writers of the three and their bodies' on the send, and the holders a chain was copied into to be
+written, with the refusal of a chain longer than they held), S7b the Join and the OAM, S7c the
+Frame's QoS entry and the Fragment's head, after which no image holds
+`ExtEntryWire::write_printed_in<ExtEntryParts>`;
 codec-tx-W the generated writers in place of the
 hand bodies, once SR30 is in the pin.
