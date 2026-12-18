@@ -2281,7 +2281,7 @@ mod reply_tallies {
                 body,
                 encoding: None,
                 timestamp: None,
-                attachment: attachment.map(crate::byte_run::RunRef::of),
+                attachment: attachment.map(crate::byte_run::ReplyRun::of),
                 source_info: None,
             },
         )
@@ -2296,7 +2296,7 @@ mod reply_tallies {
         let mut compared = 0usize;
         for keyexpr in ["demo/a", "@/a"] {
             for body in [
-                PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                 PartsBody::Del,
             ] {
                 for attachment in [None, Some(&b"att"[..])] {
@@ -2326,7 +2326,7 @@ mod reply_tallies {
                 &multicast_tx_reply_parts(
                     parts(
                         "@/a",
-                        PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
+                        PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                         Some(&b"att"[..])
                     ),
                     |m| m.count

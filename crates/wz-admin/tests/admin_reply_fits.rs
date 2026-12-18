@@ -223,7 +223,7 @@ impl Written {
                 ..
             } => (run, None),
             PartsKind::Err { encoding, payload } => (
-                wz_session_core::byte_run::RunRef::of(payload),
+                wz_session_core::byte_run::ReplyRun::of(payload),
                 Some(encoding.is_some()),
             ),
             PartsKind::Reply { .. } => panic!("an admin reply is a Put"),
