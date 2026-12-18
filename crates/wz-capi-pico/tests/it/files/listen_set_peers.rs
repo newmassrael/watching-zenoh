@@ -9,17 +9,35 @@
 //!
 //! `world`: two `tcp/` addresses, on sessions of the simulated world (`crate::world`) over the
 //! streams of the program's transport (`crate::streams`), each address a listener of the streams,
-//! so the outcome is the same on every host. `sockets`: the loopback twin over the host's sockets,
-//! a `tcp/` and a `udp/` address, and an entry of two `udp/` addresses.
+//! so the outcome is the same on every host. The loopback twin over the host's sockets is
+//! `listen_set_sockets`, which shares the doors' helpers below.
 //!
 //! ```text
-//! cargo test -p wz-capi-pico --features object-pool,listen-set,app-transport,time-base,session-step,config-drive,udp-listen --test wz_capi_pico_it files::listen_set_peers::
+//! cargo test -p wz-capi-pico --features object-pool,listen-set,app-transport,time-base,session-step,config-drive --test wz_capi_pico_it files::listen_set_peers::
 //! ```
 //!
 //! Every test reads the build's `MAX_LISTENS`: a build that admits one address refuses the
 //! document, which is what it asserts there.
 
-#![cfg(all(feature = "listen-set", feature = "link-tcp"))]
+// The helpers are compiled where a test of this file or of the sockets' twin reads them.
+#![cfg(all(
+    feature = "listen-set",
+    feature = "link-tcp",
+    any(
+        all(
+            feature = "app-transport",
+            feature = "time-base",
+            feature = "session-step",
+            feature = "config-drive"
+        ),
+        all(
+            feature = "os-host",
+            feature = "multi-thread",
+            feature = "link-udp",
+            feature = "udp-listen"
+        )
+    )
+))]
 
 use std::ffi::{c_void, CStr, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,33 +52,33 @@ use wz_capi_pico::{
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan,
     z_view_string_t, ZResult, Z_OK,
 };
-use wz_session_core::caps::MAX_LISTENS;
+pub(super) use wz_session_core::caps::MAX_LISTENS;
 
 /// The key each peer puts on, which the listener's subscriber hears, and the one the listener
 /// puts on, which each peer's hears.
-const UP_FIRST: &CStr = c"demo/listen/up/first";
-const UP_SECOND: &CStr = c"demo/listen/up/second";
-const UP: &CStr = c"demo/listen/up/*";
-const DOWN: &CStr = c"demo/listen/down";
+pub(super) const UP_FIRST: &CStr = c"demo/listen/up/first";
+pub(super) const UP_SECOND: &CStr = c"demo/listen/up/second";
+pub(super) const UP: &CStr = c"demo/listen/up/*";
+pub(super) const DOWN: &CStr = c"demo/listen/down";
 
 /// What a subscriber heard, by the key of each sample.
 #[derive(Default)]
-struct Heard {
+pub(super) struct Heard {
     first: AtomicUsize,
     second: AtomicUsize,
     down: AtomicUsize,
 }
 
 impl Heard {
-    fn first(&self) -> usize {
+    pub(super) fn first(&self) -> usize {
         self.first.load(Ordering::SeqCst)
     }
 
-    fn second(&self) -> usize {
+    pub(super) fn second(&self) -> usize {
         self.second.load(Ordering::SeqCst)
     }
 
-    fn down(&self) -> usize {
+    pub(super) fn down(&self) -> usize {
         self.down.load(Ordering::SeqCst)
     }
 }
@@ -94,7 +112,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
 unsafe extern "C" fn on_drop(_ctx: *mut c_void) {}
 
 /// A subscriber of `session` on `key` that counts into `heard`, which outlives it.
-unsafe fn subscribe(
+pub(super) unsafe fn subscribe(
     session: &z_owned_session_t,
     key: &CStr,
     heard: &Heard,
@@ -122,7 +140,7 @@ unsafe fn subscribe(
 }
 
 /// A put of one byte on `key` from `session`.
-unsafe fn put(session: &z_owned_session_t, key: &CStr) -> ZResult {
+pub(super) unsafe fn put(session: &z_owned_session_t, key: &CStr) -> ZResult {
     let mut ke: z_view_keyexpr_t = std::mem::zeroed();
     assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
     let mut bytes = std::mem::zeroed();
@@ -140,7 +158,7 @@ unsafe extern "C" fn count_peer(_id: *const z_id_t, context: *mut c_void) {
 }
 
 /// How many peers `session` lists (`z_info_peers_zid`).
-unsafe fn peers(session: &z_owned_session_t) -> usize {
+pub(super) unsafe fn peers(session: &z_owned_session_t) -> usize {
     let peers = AtomicUsize::new(0);
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -158,7 +176,7 @@ unsafe fn peers(session: &z_owned_session_t) -> usize {
 
 /// A config at its defaults that `document` states, or the code the document door refused it
 /// with.
-unsafe fn config_of(document: &str) -> Result<z_owned_config_t, ZResult> {
+pub(super) unsafe fn config_of(document: &str) -> Result<z_owned_config_t, ZResult> {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     let text = CString::new(document).expect("no NUL in a document");
@@ -173,13 +191,13 @@ unsafe fn config_of(document: &str) -> Result<z_owned_config_t, ZResult> {
 
 /// The listen list `first` and `second`, each an entry of its own, as zenoh's document states
 /// it.
-fn two_entries(first: &str, second: &str) -> String {
+pub(super) fn two_entries(first: &str, second: &str) -> String {
     format!(r#"{{ mode: "peer", listen: {{ endpoints: ["{first}", "{second}"] }} }}"#)
 }
 
 /// The listen list of `first` alone, and an entry that gathers `second` under it, its
 /// handshakes one at a time.
-fn one_entry(first: &str, second: &str) -> String {
+pub(super) fn one_entry(first: &str, second: &str) -> String {
     format!(
         r#"{{ mode: "peer", listen: {{ endpoints: ["{first}"] }},
              zext: {{ "listen-entries": [
@@ -332,187 +350,5 @@ mod world {
     #[test]
     fn a_peer_on_each_address_of_one_entry_exchanges_with_the_listener() {
         unsafe { two_peers_exchange(&one_entry("tcp/192.0.2.1:7447", "tcp/192.0.2.1:7448")) };
-    }
-}
-
-/// The loopback twin over the host's sockets, each session driving itself.
-#[cfg(all(
-    feature = "os-host",
-    feature = "multi-thread",
-    feature = "link-udp",
-    feature = "udp-listen"
-))]
-mod sockets {
-    use super::*;
-    use std::time::{Duration, Instant};
-    use wz_capi_pico::{
-        z_close, z_config_move, z_open, z_session_drop, z_session_loan_mut, z_session_move,
-        zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    };
-    use wz_host_test_support::free_port;
-
-    /// How long the sessions are given to open, find each other and carry a put.
-    const BOUND: Duration = Duration::from_secs(20);
-
-    /// An open session, closed and let go of once, when dropped.
-    struct Session(z_owned_session_t);
-
-    impl Drop for Session {
-        fn drop(&mut self) {
-            // SAFETY: the handle is live: only an open that answered `Z_OK` makes one.
-            unsafe {
-                let _ = z_close(z_session_loan_mut(&mut self.0), std::ptr::null());
-                z_session_drop(z_session_move(&mut self.0));
-            }
-        }
-    }
-
-    /// A session opened from `cfg`.
-    unsafe fn open(mut cfg: z_owned_config_t) -> Session {
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK,
-            "the session opens"
-        );
-        Session(session)
-    }
-
-    /// A peer that dials `endpoint`, dialled again until it opens or the bound passes.
-    unsafe fn dialler(endpoint: &str) -> Session {
-        let endpoint = CString::new(endpoint).expect("no NUL in an endpoint");
-        let deadline = Instant::now() + BOUND;
-        loop {
-            let mut cfg: z_owned_config_t = std::mem::zeroed();
-            assert_eq!(z_config_default(&mut cfg), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut cfg),
-                    Z_CONFIG_CONNECT_KEY,
-                    endpoint.as_ptr()
-                ),
-                Z_OK
-            );
-            let mut session: z_owned_session_t = std::mem::zeroed();
-            match z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) {
-                Z_OK => return Session(session),
-                refused => assert!(
-                    Instant::now() < deadline,
-                    "the dial of {endpoint:?} never opened: {refused}"
-                ),
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-
-    /// Whether `done` holds by the bound, `act` done first and again every 25 ms.
-    fn until(what: &str, mut act: impl FnMut(), done: impl Fn() -> bool) {
-        let deadline = Instant::now() + BOUND;
-        while !done() {
-            assert!(Instant::now() < deadline, "STALL: {what} within {BOUND:?}");
-            act();
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    }
-
-    /// As `world::two_peers_exchange`, over the host's sockets: a listener of `document`'s
-    /// listen list and a peer dialling each of `first` and `second`.
-    unsafe fn two_peers_exchange(document: &str, first: &str, second: &str) {
-        let _program = crate::programs::admit();
-        let cfg = match config_of(document) {
-            Ok(cfg) => cfg,
-            Err(refused) => {
-                assert!(MAX_LISTENS < 2, "the document is refused: {refused}");
-                return;
-            }
-        };
-        assert!(
-            MAX_LISTENS >= 2,
-            "a build of one address refuses the document"
-        );
-        let listener = open(cfg);
-        let up = Heard::default();
-        let mut up_subscriber = subscribe(&listener.0, UP, &up);
-        let first = dialler(first);
-        let second = dialler(second);
-        until(
-            "the listener lists both peers",
-            || {},
-            || peers(&listener.0) == 2,
-        );
-
-        let down_first = Heard::default();
-        let down_second = Heard::default();
-        let mut first_subscriber = subscribe(&first.0, DOWN, &down_first);
-        let mut second_subscriber = subscribe(&second.0, DOWN, &down_second);
-        until(
-            "the first peer's put",
-            || {
-                let _ = put(&first.0, UP_FIRST);
-            },
-            || up.first() > 0,
-        );
-        until(
-            "the second peer's put",
-            || {
-                let _ = put(&second.0, UP_SECOND);
-            },
-            || up.second() > 0,
-        );
-        until(
-            "the listener's put at each peer",
-            || {
-                let _ = put(&listener.0, DOWN);
-            },
-            || down_first.down() > 0 && down_second.down() > 0,
-        );
-
-        z_undeclare_subscriber(z_subscriber_move(&mut first_subscriber));
-        drop(first);
-        until(
-            "the listener lets the first peer go",
-            || {},
-            || peers(&listener.0) == 1,
-        );
-        let (heard_up, heard_down) = (up.second(), down_second.down());
-        until(
-            "the second peer's put after the close",
-            || {
-                let _ = put(&second.0, UP_SECOND);
-            },
-            || up.second() > heard_up,
-        );
-        until(
-            "the listener's put after the close",
-            || {
-                let _ = put(&listener.0, DOWN);
-            },
-            || down_second.down() > heard_down,
-        );
-
-        z_undeclare_subscriber(z_subscriber_move(&mut second_subscriber));
-        z_undeclare_subscriber(z_subscriber_move(&mut up_subscriber));
-        drop(second);
-        drop(listener);
-    }
-
-    /// A `tcp/` and a `udp/` address of one listen list, a peer on each. Turned red by an
-    /// open that binds the list's first address alone, or a datagram port of the list laid out
-    /// as a stream's (`Counted::of`).
-    #[test]
-    fn a_tcp_and_a_udp_address_each_hold_a_peer() {
-        let first = format!("tcp/127.0.0.1:{}", free_port());
-        let second = format!("udp/127.0.0.1:{}", free_port());
-        unsafe { two_peers_exchange(&two_entries(&first, &second), &first, &second) };
-    }
-
-    /// One entry of two `udp/` addresses, a peer on each: the entry's sockets share the session's
-    /// book of datagram peers, each link the socket's it was taken on. Turned red by a bind of
-    /// the entry handed no port, or a datagram of the second socket read as the first's.
-    #[test]
-    fn an_entry_of_two_udp_addresses_holds_a_peer_on_each() {
-        let first = format!("udp/127.0.0.1:{}", free_port());
-        let second = format!("udp/127.0.0.1:{}", free_port());
-        unsafe { two_peers_exchange(&one_entry(&first, &second), &first, &second) };
     }
 }

@@ -5018,16 +5018,23 @@
 "wz-capi-pico:files::link_facts_doors:::37120f9b time-base" = ""
 
 # A peer on each address of a listen list exchanges with the listener, in the simulated world
-# of `it` and over the host's sockets (`files::listen_set_peers::`, `listen-set`).
-"wz-capi-pico:files::listen_set_peers:::06535fb3" = "wz-capi-pico|hook|files::listen_set_peers::|"
-"wz-capi-pico:files::listen_set_peers:::06535fb3 @env:WZ_LIMIT_MAX_LISTENS=4" = ""
-"wz-capi-pico:files::listen_set_peers:::06535fb3 app-transport" = ""
-"wz-capi-pico:files::listen_set_peers:::06535fb3 config-drive" = ""
-"wz-capi-pico:files::listen_set_peers:::06535fb3 listen-set" = ""
-"wz-capi-pico:files::listen_set_peers:::06535fb3 object-pool" = ""
-"wz-capi-pico:files::listen_set_peers:::06535fb3 session-step" = ""
-"wz-capi-pico:files::listen_set_peers:::06535fb3 time-base" = ""
-"wz-capi-pico:files::listen_set_peers:::06535fb3 udp-listen" = ""
+# of `it` (`files::listen_set_peers::`, `listen-set`).
+"wz-capi-pico:files::listen_set_peers:::46c0a8d7" = "wz-capi-pico|hook|files::listen_set_peers::|"
+"wz-capi-pico:files::listen_set_peers:::46c0a8d7 @env:WZ_LIMIT_MAX_LISTENS=4" = ""
+"wz-capi-pico:files::listen_set_peers:::46c0a8d7 app-transport" = ""
+"wz-capi-pico:files::listen_set_peers:::46c0a8d7 config-drive" = ""
+"wz-capi-pico:files::listen_set_peers:::46c0a8d7 listen-set" = ""
+"wz-capi-pico:files::listen_set_peers:::46c0a8d7 object-pool" = ""
+"wz-capi-pico:files::listen_set_peers:::46c0a8d7 session-step" = ""
+"wz-capi-pico:files::listen_set_peers:::46c0a8d7 time-base" = ""
+
+# The same exchange over the host's sockets: a `tcp/` and a `udp/` address of one list, and an
+# entry of two `udp/` addresses (`files::listen_set_sockets::`, `listen-set`).
+"wz-capi-pico:files::listen_set_sockets:::7d1ac5bd" = "wz-capi-pico|hook|files::listen_set_sockets::|"
+"wz-capi-pico:files::listen_set_sockets:::7d1ac5bd @env:WZ_LIMIT_MAX_LISTENS=4" = ""
+"wz-capi-pico:files::listen_set_sockets:::7d1ac5bd listen-set" = ""
+"wz-capi-pico:files::listen_set_sockets:::7d1ac5bd object-pool" = ""
+"wz-capi-pico:files::listen_set_sockets:::7d1ac5bd udp-listen" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7" = "wz-capi-pico|hook|files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr|"
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 -default" = ""
 "wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 app-transport" = ""
