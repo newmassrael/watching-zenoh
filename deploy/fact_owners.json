@@ -1354,7 +1354,10 @@
       ],
       "placement": [
         "wz-capi-coop::engine::registry::AppHold.app",
-        "wz-capi-core::faces::Inner.tables"
+        "wz-capi-core::faces::Inner.tables",
+        "wz-session-core::reply_hold::HeldReplies",
+        "wz-session-core::slot_map::Chunked",
+        "wz-session-core::slot_map::SlotRows"
       ],
       "lane": "ONE-query",
       "lane_owner": "one-owner-1218",
