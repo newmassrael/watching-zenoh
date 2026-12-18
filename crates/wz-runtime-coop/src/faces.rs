@@ -4511,7 +4511,7 @@ impl<
     }
 
     /// Hold the ports while `held`, or let them go: a held port has no connection taken off it
-    /// ([`Self::accept_at`]) and no wait names it ([`Self::idle_wait`]), so a connection that
+    /// ([`Self::accept_at`]) and no wait names it ([`Self::seat_waits`], [`Self::seat_into`]), so a connection that
     /// arrives meanwhile waits on the port, in its stack's queue of connections not yet taken,
     /// and none is taken only to be closed. What a session states while it runs as many
     /// handshakes of taken links as it takes at once, as zenoh-pico's accept task takes no
@@ -6082,7 +6082,7 @@ mod tests {
                 .links
                 .wire_waits(&mut self.room, WaitedFaces::every(&self.table));
             self.links
-                .idle_wait(faces, WaitedFaces::every(&self.table), most, others, beside)
+                .wait_anew(faces, WaitedFaces::every(&self.table), most, others, beside)
         }
 
         /// Keep the ports `wait` found ready to ask and put its buffer back, as the reader does.
@@ -7469,7 +7469,7 @@ mod tests {
     /// due now makes no wait at all (`IdleWait::None`), so the read steps every face, as for a
     /// link that holds input: what another user of the socket took off the port waits in the
     /// stack, where a look at the port finds nothing. Turned red by a wait that reads no link's
-    /// timer (`FaceWire::step_due_ms` unread in `LinkSupervisor::idle_wait`), one that lets a
+    /// timer (`FaceWire::step_due_ms` unread in `face_waits`, or its bound dropped by `head_wait`), one that lets a
     /// later timer stretch the bound, or one that makes a stack due now a look of no time on its
     /// port (`holds |= left_ms == 0` dropped: a QUIC link's input a listener's drive took is not
     /// read until the next datagram).
@@ -7494,7 +7494,7 @@ mod tests {
                 links, room, table, ..
             } = &mut faces;
             let half = links.wire_waits(room, WaitedFaces::beside(&*table, LentRows::of(&[0])));
-            let wait = links.idle_wait(
+            let wait = links.wait_anew(
                 half,
                 WaitedFaces::beside(&*table, LentRows::of(&[0])),
                 10_000,
@@ -7581,7 +7581,7 @@ mod tests {
     /// A read's wait on a port whose stack has a timer of its own (a handshake's flight to send
     /// again) ends when the timer falls due, sooner than the read's own bound, and at once for one
     /// due now; a port with no timer leaves the bound as it is. Turned red by a wait that reads no
-    /// port's timer (`LinkListener::step_due_ms` unread in `LinkSupervisor::idle_wait`), or one
+    /// port's timer (`LinkListener::step_due_ms` unread in `LinkSupervisor::put_session_waits`), or one
     /// that lets a later timer stretch the bound.
     #[cfg(all(feature = "listen", feature = "quic", not(feature = "session-slot")))]
     #[test]
@@ -7746,7 +7746,7 @@ mod tests {
     /// A port whose own work waits for room on what it names is waited on for room there as well
     /// as for input, gathered anew once that work is under way. CONTROL: a port with no work
     /// under way is waited on for input alone. Turned red by a gather that waits on a port for
-    /// input alone (`LinkSupervisor::idle_wait` reading no `LinkListener::waits_for_room`).
+    /// input alone (`LinkSupervisor::put_session_waits` reading no `LinkListener::waits_for_room`).
     #[cfg(all(feature = "listen", feature = "secure-stream"))]
     #[test]
     fn a_port_whose_work_waits_for_room_is_waited_on_for_room() {
@@ -7905,7 +7905,7 @@ mod tests {
     /// nothing, is no port to ask, and the read waits its whole bound for the wake. CONTROL: given
     /// no wake, the same port is asked at every look and bounds the read at a look of a
     /// millisecond. Turned red by a sleeping port that is asked (`accept_at`), counted to ask
-    /// (`ports_to_ask`), or that bounds the wait at a look (`idle_wait`), and by one that sleeps
+    /// (`ports_to_ask`), or that bounds the wait at a look (`LinkSupervisor::put_session_waits`), and by one that sleeps
     /// with no wake to end its sleep.
     #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     #[test]
@@ -9716,7 +9716,7 @@ mod tests {
     /// entry past the room's buffer, or a link in its own loop, leaves the wait a look; and the
     /// buffer goes back to the room whatever the wait comes to. Turned red by a gather that goes
     /// on past held input or grows the buffer (`face_waits`), or a supervisor that drops what
-    /// the faces' half found (`LinkSupervisor::idle_wait`).
+    /// the faces' half found (`head_wait`).
     #[test]
     fn the_faces_half_stops_at_held_input_and_never_grows_its_buffer() {
         use crate::session_drive::{WaitOn, LOOK_US};
@@ -9733,7 +9733,7 @@ mod tests {
             left_ms: None,
         };
         let mut wait = |room: &mut WaitRoom, entries: &[FaceEntry]| {
-            links.idle_wait(
+            links.wait_anew(
                 face_waits(room, entries.iter().copied()),
                 WaitedFaces::every(&*table),
                 10_000,
@@ -13387,7 +13387,7 @@ mod tests {
     /// its look at held input: its input and what its link holds are that step's. What is waited on
     /// beside the links (a group's input) is waited on still. CONTROL: the same face, not lent, is
     /// waited on, and its held input makes no wait. Turned red by a wait that reads a lent row
-    /// (`RowsLent::holds` unread in `LinkSupervisor::idle_wait`).
+    /// (`RowsLent::holds` unread in `LinkSupervisor::put_session_waits` or `face_waits`).
     #[test]
     fn a_lent_face_is_passed_over_by_the_wait_and_the_look_at_held_input() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -13403,7 +13403,7 @@ mod tests {
                 links, room, table, ..
             } = faces;
             let half = links.wire_waits(room, WaitedFaces::beside(&*table, LentRows::of(rows)));
-            links.idle_wait(
+            links.wait_anew(
                 half,
                 WaitedFaces::beside(&*table, LentRows::of(rows)),
                 10,
@@ -14596,7 +14596,7 @@ mod tests {
     /// read that waits on nothing else does not spin on it. Let go, the port is asked and waited
     /// on as before. Each change of the hold is a move of the ports; holding them again is none.
     /// CONTROL: before the hold, the port, asked at every look, is asked and waited on. Turned red
-    /// by a held port that is asked (`accept_at`), waited on or looked at again (`idle_wait`), or
+    /// by a held port that is asked (`accept_at`), waited on or looked at again (`LinkSupervisor::put_session_waits`), or
     /// counted to ask, or by a hold that is not let go. A hold the ports do not have is owed
     /// (`hold_owed`), which a seat that keeps the session's own entries reads to know they moved
     /// before the hold is made, and the seat written after a change names the port exactly where
@@ -14933,7 +14933,7 @@ mod tests {
     /// A read bounded at nothing waits on its links all the same, for no time, so what the look
     /// finds ready is told to them as any wait's is; with nothing to look at it makes no wait.
     /// CONTROL: a bound above nothing waits on the same link for that long. Turned red by a wait
-    /// bounded at nothing that is none (the last arm of `idle_wait`'s match on its waits answering
+    /// bounded at nothing that is none (the last arm of `finish_wait`'s match on its waits answering
     /// `None`): a link a read passed over is then read again only once the links move.
     #[test]
     fn a_read_bounded_at_nothing_looks_at_its_links_for_no_time() {
