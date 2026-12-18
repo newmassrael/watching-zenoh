@@ -1837,7 +1837,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// the answer is written under that place whole or up to the reply its socket refused, and
     /// owed from there (`group::GroupNotes::answer_member`). Where the session answers an id once
     /// while its answer is owed (`repeated-current-interest`), the answer is put off to the end of
-    /// its frame instead (`group::GroupNotes::put_off_member`), and an Interest that asks no
+    /// its frame instead (`group::GroupNotes::answer_member`), and an Interest that asks no
     /// CURRENT half lets go of the one of its member's id. A closed session answers nothing.
     #[cfg(feature = "group")]
     fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
@@ -1854,7 +1854,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let notes = &group.notes;
         let face = self.records.face;
-        let once = self.engine.answers_current_once();
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
         notes.hold_row(
@@ -1867,19 +1866,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 {
                     tx.join_ahead();
                 }
-                // Called through a pointer, where the session's flag is not known: the domain's
-                // constant leaves the put-off path out of a build without `answer-once`.
-                let once = super::replay::ANSWER_ONCE_ALLOWED && once;
                 if let Some(mut held) = session.live() {
+                    // Read here, under the lock, and not captured from before: a capture is a
+                    // field of the closure, which a build without `answer-once` would carry.
+                    let once = super::replay::ANSWER_ONCE_ALLOWED
+                        && held.0.engine.policy.repeated_current_interest()
+                            == wz_session_core::policy::RepeatedCurrentInterest::AnswerOnce;
                     if let Some(asked) = record.interest().filter(|asked| once && !asked.c()) {
                         notes.let_go_member_ask(record.sender(), asked.interest_id);
                     }
                     held.0.hand().member_ask(face, record, |tables, ask| {
-                        if once {
-                            notes.put_off_member(tx, tables, ask, record.sender());
-                        } else {
-                            notes.answer_member(tx, tables, ask);
-                        }
+                        notes.answer_member(tx, tables, ask, once.then(|| record.sender()));
                     });
                 }
             }),
@@ -13501,19 +13498,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 keeps,
             ) {
                 Ok(put_off) => return put_off,
-                // No row of the peer's side could keep it owed: the answers its frame put off
-                // before it are written first, and it is then answered as it is read.
-                Err(head) => {
-                    owed = held.0.hand().step_link_answer(
-                        records.face,
-                        None,
-                        head,
-                        keeps,
-                        sink,
-                        #[cfg(all(wz_plans, wz_face_places))]
-                        held_off,
-                    );
-                }
+                // No row of the peer's side could keep it owed: it is answered as it is read, as
+                // a session that answers each one answers it, by the one step below.
+                Err(head) => owed.head = head,
             }
         }
         held.0.hand().step_link_answer(

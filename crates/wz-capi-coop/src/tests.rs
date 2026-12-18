@@ -3964,11 +3964,10 @@ fn the_last_of_two_current_interests_of_one_id_on_two_keys_in_a_frame_is_answere
 
 /// A frame of more CURRENT Interests of distinct ids than the rows of the peer's side keep has
 /// each answered once with its subscriber and its Final under either value: under `answer-once`
-/// the Interest that finds the rows that keep what is put off at their quota has those answers
-/// written first and is answered as it is read, as a read with nothing owed answers it, and the
-/// ones after it are put off again. Turned red by an Interest no row could keep owed that is
-/// answered by nothing (`OnceRead::NoRoom` taken as kept, or `InterestSide::room_to_owe`
-/// passed over, which counts it refused).
+/// an Interest that finds the rows that keep what is put off at their quota is answered as it is
+/// read, as a read with nothing owed answers it, and those put off at the frame's end. Turned red
+/// by an Interest no row could keep owed that is answered by nothing (`OnceRead::NoRoom` taken
+/// as kept).
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",

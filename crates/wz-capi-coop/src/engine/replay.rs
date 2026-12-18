@@ -2668,18 +2668,6 @@ impl OwedAnswer {
             kept: self.kept,
         }
     }
-
-    /// Whether `read` asks what the Interest it keeps asks: the same id, kinds and aggregation,
-    /// under the same key. Whatever else of the Interest differs changes nothing of the answer.
-    pub(super) fn asks_as(&self, read: &LinkInterest<'_>) -> bool {
-        LinkInterest {
-            kept: None,
-            ..self.asked()
-        } == LinkInterest {
-            kept: None,
-            ..*read
-        }
-    }
 }
 
 /// A linked peer's Interest as [`answer_interest`] answers it: through its face's actions, and,

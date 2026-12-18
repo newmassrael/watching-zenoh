@@ -770,7 +770,7 @@ pub(super) struct RowCells {
     /// that slot held, and by one of their bodies at a time (`GroupNotes::owed`).
     owed: core::cell::UnsafeCell<Option<OwedAnswer>>,
     /// Whether the frame the group's read reads put off an answer its end writes
-    /// (`GroupNotes::put_off_member`).
+    /// (`GroupNotes::answer_member`).
     put_off: Cell<super::replay::PutOff>,
     /// How many times an operation's send reached the group's send part through its row's send
     /// place (`GroupTx::count_told`), which the tests count across the row's joins.
@@ -3753,46 +3753,26 @@ impl<
     /// still refused is answered with nothing, no Final, and counted as a dropped reply, so its
     /// member's Interest ends unanswered rather than wrong; a group's read, which serves every
     /// member, does not stop for it as a link's does.
+    ///
+    /// Where the session answers an id once while its answer is owed (`repeated-current-interest`),
+    /// `put_off` names the member that asked, and the answer is put off to the end of the frame it
+    /// came in, owed for that end to write: one that asks what the answer owed to that member's
+    /// Interest of its id asks, under its key, leaves that answer standing, and one that asks
+    /// otherwise takes its place.
     pub(super) fn answer_member(
         &self,
         tx: &GroupTx<K, C, G>,
         tables: &super::CoopTables<Abi>,
         ask: &MemberAsk<'_>,
+        put_off: Option<u64>,
     ) {
-        if !self.answer_owed(tx, tables) {
-            tx.count_reply_drop();
-            return;
-        }
-        // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended, and this
-        // one ends before the next.
-        let owed = unsafe { self.owed() };
-        if !OwedAnswer::keep_member(owed, ask, AnswerProgress::start(tables)) {
-            tx.count_reply_drop();
-            return;
-        }
-        let _ = self.answer_owed(tx, tables);
-    }
-
-    /// Put off the answer to `ask`, an Interest of `member` the group's read hands out, to the end
-    /// of the frame it came in, as a session that answers an id once while its answer is owed
-    /// answers it (`repeated-current-interest`): owed whole in the row's cells (`RowCells::owed`)
-    /// for that end to write (`Self::answer_owed`). One that asks what the answer owed to that
-    /// member's Interest of its id asks, under its key, leaves that answer standing, and one that
-    /// asks otherwise takes its place. An answer owed to another Interest is gone on with first,
-    /// as [`Self::answer_member`] goes on with it, and one it leaves owed has this one answered
-    /// with nothing and counted as a dropped reply.
-    pub(super) fn put_off_member(
-        &self,
-        tx: &GroupTx<K, C, G>,
-        tables: &super::CoopTables<Abi>,
-        ask: &MemberAsk<'_>,
-        member: u64,
-    ) {
-        // SAFETY: as `Self::owed`'s; this reach ends with the statement.
-        let same = unsafe { self.owed() }
-            .as_ref()
-            .filter(|kept| kept.answers_member(member, ask.id))
-            .map(|kept| kept.asks_as_member(ask));
+        let same = put_off.and_then(|member| {
+            // SAFETY: as `Self::owed`'s; this reach ends with the statement.
+            unsafe { self.owed() }
+                .as_ref()
+                .filter(|kept| kept.answers_member(member, ask.id))
+                .map(|kept| kept.asks_as_member(ask))
+        });
         match same {
             Some(true) => return,
             Some(false) => {}
@@ -3803,12 +3783,17 @@ impl<
                 }
             }
         }
-        // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended.
+        // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended, and this
+        // one ends before the next.
         let owed = unsafe { self.owed() };
         if !OwedAnswer::keep_member(owed, ask, AnswerProgress::start(tables)) {
             tx.count_reply_drop();
             return;
         }
+        let Some(member) = put_off else {
+            let _ = self.answer_owed(tx, tables);
+            return;
+        };
         if let Some(kept) = owed.as_mut() {
             kept.asked_by(member);
         }
@@ -3832,7 +3817,7 @@ impl<
         }
     }
 
-    /// Whether the frame the group's read read put off an answer (`Self::put_off_member`), the
+    /// Whether the frame the group's read read put off an answer (`Self::answer_member`), the
     /// note let go of.
     pub(super) fn take_put_off(&self) -> bool {
         self.cells()

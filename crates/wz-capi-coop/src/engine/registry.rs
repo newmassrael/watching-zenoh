@@ -2479,7 +2479,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             record.sender(),
             keeps,
             made_from,
-            &|asked| owed.as_ref().is_some_and(|head| head.asks_as(asked)),
+            owed.as_ref().map(super::replay::OwedAnswer::asked),
         );
         let head = match read {
             OnceRead::NoRoom => return Err(owed),

@@ -991,7 +991,7 @@ enum LinkAnswer<'a, L: ?Sized> {
     Owed(Option<crate::wire_id::EntityId>),
     /// Later, once the frame it came in is read, as a session that answers an id once while its
     /// answer is owed reads it (`TableViewMut::owe_link_interest_once`): kept owed from this entity
-    /// id on, unless the body says the answer under way asks what it asks.
+    /// id on, unless the answer under way, the Interest it holds, asks what it asks.
     #[cfg(all(
         feature = "storage-profile",
         feature = "declare-subscriber",
@@ -999,10 +999,7 @@ enum LinkAnswer<'a, L: ?Sized> {
         feature = "declare-undeclare",
         feature = "carries-interest-answer"
     ))]
-    Once(
-        Option<crate::wire_id::EntityId>,
-        &'a dyn Fn(&LinkInterest<'_>) -> bool,
-    ),
+    Once(Option<crate::wire_id::EntityId>, Option<LinkInterest<'a>>),
 }
 
 /// Whether the build's domain of `repeated-current-interest` holds `answer-once`, the one
@@ -3771,8 +3768,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// its CURRENT half is kept owed from `made_from` on, for
     /// [`Self::answer_owed_link_interest`] to hand. One that asks what one of its id kept owed
     /// asks, under its key, leaves that one standing; one that asks otherwise takes its place.
-    /// `under_way` says whether the answer under way asks what its CURRENT half asks, which then
-    /// is kept owed nowhere. One no row could keep owed is left to the caller
+    /// `under_way` is the Interest the answer under way answers: one whose CURRENT half asks what
+    /// it asks is kept owed nowhere. One no row could keep owed is left to the caller
     /// ([`OnceRead::NoRoom`]).
     #[cfg(all(
         feature = "storage-profile",
@@ -3788,7 +3785,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         sender: u64,
         keeps: bool,
         made_from: Option<crate::wire_id::EntityId>,
-        under_way: &dyn Fn(&LinkInterest<'_>) -> bool,
+        under_way: Option<LinkInterest<'_>>,
     ) -> OnceRead {
         let (table, keys) = self.parts();
         table.read_link_interest(
@@ -5956,6 +5953,15 @@ impl<P: Storage> SubscriberPeer<P> {
             LinkKey::Key(key) => Some(Some(key)),
             LinkKey::PastBound => None,
         };
+        let asked = LinkInterest {
+            id,
+            subscribers: body.su(),
+            queryables: body.qu(),
+            tokens: body.to(),
+            aggregate: body.ag(),
+            key,
+            kept: None,
+        };
         // Settled before anything of it is kept: one that asks what the answer under way or one
         // kept owed of its id asks is kept owed nowhere, and any other takes the place of what was
         // kept owed of its id.
@@ -5968,16 +5974,12 @@ impl<P: Storage> SubscriberPeer<P> {
         ))]
         let settled = match &answer {
             LinkAnswer::Once(_, under_way) if ANSWER_ONCE_ALLOWED && interest.c() => {
-                let asked = LinkInterest {
-                    id,
-                    subscribers: body.su(),
-                    queryables: body.qu(),
-                    tokens: body.to(),
-                    aggregate: body.ag(),
-                    key,
-                    kept: None,
-                };
-                if under_way(&asked) {
+                if under_way.is_some_and(|under_way| {
+                    LinkInterest {
+                        kept: None,
+                        ..under_way
+                    } == asked
+                }) {
                     Some(OnceRead::AsUnderWay)
                 } else if interests.owes_as(keys, &asked) {
                     Some(OnceRead::Taken)
@@ -6006,15 +6008,16 @@ impl<P: Storage> SubscriberPeer<P> {
         if !interest.c() {
             return OnceRead::Taken;
         }
-        let read = LinkInterest {
-            id,
-            subscribers: body.su(),
-            queryables: body.qu(),
-            tokens: body.to(),
-            aggregate: body.ag(),
-            key,
-            kept,
-        };
+        let read = LinkInterest { kept, ..asked };
+        // Where it is kept owed, and whether a read once its frame is read made it.
+        #[cfg(all(
+            feature = "storage-profile",
+            feature = "declare-subscriber",
+            feature = "interest-future",
+            feature = "declare-undeclare",
+            feature = "carries-interest-answer"
+        ))]
+        let mut owe = None;
         match answer {
             LinkAnswer::Now(answer) => {
                 if answer(&*subs, &read) {
@@ -6028,11 +6031,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 feature = "declare-undeclare",
                 feature = "carries-interest-answer"
             ))]
-            LinkAnswer::Owed(made_from) => {
-                if !interests.owe(keys, &read, made_from) {
-                    interests.count_unkept_owed();
-                }
-            }
+            LinkAnswer::Owed(made_from) => owe = Some((made_from, false)),
             #[cfg(all(
                 feature = "storage-profile",
                 feature = "declare-subscriber",
@@ -6042,8 +6041,7 @@ impl<P: Storage> SubscriberPeer<P> {
             ))]
             LinkAnswer::Once(made_from, _) if ANSWER_ONCE_ALLOWED => match settled {
                 Some(settled) => return settled,
-                None if !interests.owe(keys, &read, made_from) => return OnceRead::NoRoom,
-                None => {}
+                None => owe = Some((made_from, true)),
             },
             // Never made where the domain leaves `answer-once` out.
             #[cfg(all(
@@ -6054,6 +6052,22 @@ impl<P: Storage> SubscriberPeer<P> {
                 feature = "carries-interest-answer"
             ))]
             LinkAnswer::Once(..) => {}
+        }
+        // One body keeps it owed, for either read to take inline.
+        #[cfg(all(
+            feature = "storage-profile",
+            feature = "declare-subscriber",
+            feature = "interest-future",
+            feature = "declare-undeclare",
+            feature = "carries-interest-answer"
+        ))]
+        if let Some((made_from, once)) = owe {
+            if !interests.owe(keys, &read, made_from) {
+                if once {
+                    return OnceRead::NoRoom;
+                }
+                interests.count_unkept_owed();
+            }
         }
         OnceRead::Taken
     }
