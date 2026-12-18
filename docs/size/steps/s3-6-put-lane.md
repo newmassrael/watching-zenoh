@@ -33,9 +33,9 @@ The release library is read in the package arm: `PICO_CMP_PACKAGE_PROFILE=host-p
 (`face-send-places`, `reader-never-waits`) given to the run's own environment
 (`bx -- env PICO_CMP_PACKAGE_PROFILE=... bash scripts/pico-compare.sh opcount ...`; a variable
 set before `bx` does not reach a run on another machine, whose environment `bx.toml` `[env]`
-passes). Its zenoh-pico is built over that profile's `config.h`, so its pair is another: P 2,548,
-W 1,968 a put and P 1,820, W 1,183 a put of the window of 144 (section 7.2). The two arms are
-judged apart (section 8).
+passes). Both arms build zenoh-pico by the pinned compiler, and it reads the same in each: at main
+`b7a12b4b06` (2026-12-18) P 2,227, W 1,987 a put and P 1,640, W 1,655 a put of the window of 16
+(section 8.1). The two arms are judged apart (section 8).
 
 The bytes a put writes cost the two sides about the same. wz loses where each put decides again
 what was already decided: the session walks its faces through the checks of a general fan-out
@@ -244,9 +244,10 @@ build.
 
 ### 7.2 The steps, with what each deletes and what a put of the window costs after it
 
-Instructions a put of the window, 8 B, one link, 144 a batch, on the host profile: 1,183 before
-S3-5's one send, the twin 1,329, zenoh-pico 1,820. The figures after each step are estimates read
-from the bodies above and are replaced by the reading of each tip.
+Instructions a put of the window, 8 B, one link, 16 a window, at main `b7a12b4b06` (2026-12-18):
+the default arm 2,028, the package arm 1,655, zenoh-pico 1,640 in both. The column below was
+estimated, from the bodies above, against an older reading that built zenoh-pico by another
+compiler, and is replaced by the reading of each tip.
 
 | step | what is built | what goes, whole | a put after |
 |---|---|---|---:|
