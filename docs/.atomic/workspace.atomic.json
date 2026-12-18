@@ -10990,6 +10990,51 @@
       "carry_forward_bullets": [
         "Step 1 client spike; itemize what stays over pico."
       ]
+    },
+    "Round 6394": {
+      "decision_summary": "Structural replacement G0-L design: each preset keeps its upstream wire for a rejoin and for retractions, read from the group face facts; no new policy row.",
+      "changes_bullets": [
+        "docs group-one-face.md section 2.9 policy reading with zenoh-pico and upstream line citations."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-L1 code with the three tests."
+      ]
+    },
+    "Round 6395": {
+      "decision_summary": "Structural replacement WP-1 step 1 (WP-1a): the endpoints besides are dialled where the dial role face comes up; the session turn no longer owes a besides dial.",
+      "changes_bullets": [
+        "wz-capi-coop: look dials besides in the same hold through dial_face; Session::dial_besides, SessionServed.besides, the session_turn call and the Besides::Due arm deleted."
+      ],
+      "verification_bullets": [
+        "cargo test wz-capi-coop listen dial_set besides 14 of 14 (new test red without the look block); clippy default and listen rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "WP-1b one table; peer check without threads; size verdict."
+      ]
+    },
+    "Round 6396": {
+      "decision_summary": "Defect fix: the model watchdog counted moving points as progress, so a run whose threads repeated short waits outside the model hung; a run whose model clock stands still for the stuck bound now fails.",
+      "changes_bullets": [
+        "wz-host-sync search watchdog keyed on the model clock alone; tests model_outside red and control."
+      ],
+      "verification_bullets": [
+        "model_outside 3, model_locks 27, capi-pico app_transport_doors 16 pass; clippy wz-host-sync model; a probe with the R2b fix reverted fails at 60 s instead of hanging."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "C1mc long model searches run at night; a red there that is a standing clock with a correct run is this change to adjust."
+      ]
     }
   },
   "inventory_entries": {
