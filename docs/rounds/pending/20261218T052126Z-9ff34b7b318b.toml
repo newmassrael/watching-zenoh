@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Design note of the links TX cell (link-tx-ring.md section 6): one-batch form as one record and four bodies, other forms keep TxRegion; completion table deletes 3,935/3,322/3,340 against an estimated 850..1,150 added.
+'''
+changes = '''
+docs/size/steps/link-tx-ring.md section 6; register rows ltx-S5r owner perf-tx, ltx-T1, ltx-T2, ltx-T3.
+'''
+verification = '''
+Docs and register only; reason_citation rc 0 (lane).
+'''
+carry = '''
+spike 7734439313 measured by the coordinator.
+'''
