@@ -347,8 +347,10 @@ impl RawLock {
     }
 
     /// [`Self::lock`], answering the notes left to the hold the take was handed
-    /// ([`NotedRawMutex::lock_noted`]): none for a take of a free word.
-    #[inline(never)]
+    /// ([`NotedRawMutex::lock_noted`]): none for a take of a free word. Inline where `lock` is a
+    /// call: its takers are the few bodies that hold a face's place, each a call of its own, so
+    /// the take is that body's exchange, and the wait is out of line beyond it.
+    #[inline(always)]
     pub fn lock_noted(&self) -> u8 {
         preempt();
         if self.take_free() {
@@ -520,9 +522,11 @@ impl RawLock {
     /// word's exchange fails on a note as it does on a sleeper, so a release that finds neither is
     /// the one exchange it is without notes.
     ///
+    /// Inline as [`Self::lock_noted`] is, the release beyond the exchange out of line.
+    ///
     /// # Safety
     /// The calling thread holds the lock.
-    #[inline(never)]
+    #[inline(always)]
     pub unsafe fn unlock_noted(&self) -> u8 {
         preempt();
         if self

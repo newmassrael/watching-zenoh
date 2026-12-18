@@ -707,6 +707,59 @@ fn a_clients_flush_returns_once_its_link_wrote_the_batch_whole() {
     });
 }
 
+/// A client's batch door takes nothing of the session's lock where its link writes all it is
+/// handed: the start and the stop each step the link's window under a hold of the link's send
+/// place alone, and the stop reads what the link owes its stack under that same hold
+/// (`Session::step_face_windows`), as zenoh-pico's batch takes its transmit lock alone. CONTROL:
+/// the stop answers the window written, and the router hears each of its puts. Turned red by a
+/// door that asks the session for its transport ahead of the step (`Session::batch_door`), or a
+/// stop that reads what its link owes under the session's lock (`Session::batch_written`). Run
+/// under each seed of `SEEDS`.
+#[cfg(any(wz_face_places, wz_send_lock))]
+#[test]
+fn a_clients_batch_door_takes_no_session_where_its_link_owes_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = sim.open_ip(CoopConfig {
+            whatami: WhatAmI::Client,
+            ..publisher_config(&sim)
+        });
+        sim.rest(&client);
+        let takes = || client.takes.core.load(std::sync::atomic::Ordering::SeqCst);
+        let before = takes();
+        assert_eq!(client.batch_door(BatchStep::Start), Some(true));
+        assert_eq!(takes() - before, 0, "the start took the session's lock");
+        let expected: Vec<_> = (0..3)
+            .map(|n| {
+                let payload = payload(9, n, PAYLOAD);
+                client
+                    .publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &payload,
+                        &put(CongestionControl::Block),
+                    )
+                    .expect("a put into the window is taken");
+                payload
+            })
+            .collect();
+        let before = takes();
+        assert_eq!(
+            client.batch_door(BatchStep::Stop),
+            Some(true),
+            "CONTROL: the stop wrote the window"
+        );
+        assert_eq!(takes() - before, 0, "the stop took the session's lock");
+        sim.rest(&client);
+        assert_heard(
+            &heard(&router),
+            &expected,
+            "the router hears every put of the window, each whole",
+        );
+    });
+}
+
 /// A client's flush whose peer reads nothing within the wait of a message that may not be dropped
 /// answers that its link did not write the batch, once that wait is spent, and the rest is
 /// written whole once the peer reads again: the router hears every put of the window and keeps

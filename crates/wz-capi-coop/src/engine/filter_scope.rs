@@ -129,6 +129,8 @@ pub(super) struct Reach<'k> {
 
 impl<'k> Reach<'k> {
     /// Every face and every group: a write that states no set and no filter decides per link.
+    /// Asked by the walk of every face that is up (`EngineState::up_wires_at`), built where it is.
+    #[cfg(any(test, wz_walks_up_wires))]
     pub(super) const fn every() -> Self {
         Self {
             links: RowLinks::ANY,

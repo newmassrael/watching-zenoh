@@ -80,7 +80,7 @@ use wz_runtime_coop::faces::PortsFound;
 use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(
     wz_transmit_hold,
-    wz_face_places,
+    wz_face_writes,
     feature = "group",
     wz_owes_answers,
     not(feature = "listen")
@@ -2585,7 +2585,7 @@ type DirectSite<L, C, Abi> = FaceSite<DirectLock, DirectParts<L, C, Abi>>;
 /// group's row's, and the place one leg of a publish is sent under.
 #[cfg(any(
     wz_transmit_hold,
-    wz_face_places,
+    wz_face_writes,
     feature = "group",
     not(feature = "listen")
 ))]
@@ -4211,7 +4211,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     /// The wire of the face a publish's leg holds alone, while its place holds one: what the
     /// leg's send writes with that face's send place held and nothing of the session. `None`
     /// for a hold that reaches every face, or a place that holds no link.
-    #[cfg(wz_face_places)]
+    #[cfg(wz_face_writes)]
     pub(super) fn alone_wire(&self) -> Option<&'a LinkSession<C, D>> {
         match self.held {
             Held::Alone { wire, .. } => wire,
@@ -7241,9 +7241,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         if let Some(records) = records_of(self.slot) {
-            // The program's open window is the link's too, before its replay is sent: read under
-            // the session's lock, which the window's step reads the faces that are up under after
-            // writing it (`Session::batching`).
+            // The program's open window is the link's too, before its replay is sent. The step of
+            // the window writes the word and then reads the faces, under the session's lock or,
+            // where each face's place is a lock, after a fence with nothing of the session held
+            // (`Session::window_step`): the fence here, after the link was placed and its
+            // session established, has the step find the link or this read find its word.
+            crate::atomic::fence(Ordering::SeqCst);
             if self.engine.batching.load(Ordering::SeqCst) {
                 // A start opens the window and sends nothing, so it has no loss to answer.
                 let _ = records.actions.batch_start();
@@ -14943,6 +14946,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached
     }
 
+    /// Step the batch window of each face's link (`batch_link`) under a hold of that face's send
+    /// place alone, with nothing of the session's lock taken, as zenoh-pico's batch steps each
+    /// peer's transport under its transmit lock alone: the rows a read walks
+    /// (`PumpRows::walked_at`), each face's link whose session is established now. A group's row
+    /// is the groups' step's (`Self::on_group_rows`). Where `owes` is asked, the same hold has
+    /// the link write what it owes its stack (`LentLink::write_owed_now`), and `owes` keeps
+    /// whether a stack failed that write and whether a link still owes once its hold told it.
+    #[cfg(any(wz_face_places, wz_send_lock))]
+    pub(super) fn step_face_windows(
+        &self,
+        step: BatchStep,
+        steps: &BatchSteps,
+        #[cfg(wz_blocking_waits)] mut owes: Option<&mut WindowOwes>,
+    ) {
+        for (_, face) in self.direct.walked_at() {
+            if face.read.marks.kind() != RowKind::Face {
+                continue;
+            }
+            #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
+            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+            let site = &face.site;
+            let stepped = site.lend(|parts| {
+                let mark = site.facts().write_mark();
+                let stepped = parts
+                    .tx
+                    .wire()
+                    .filter(|wire| wire.actions.is_established())
+                    .map(|wire| {
+                        batch_link(&wire.actions, step, steps);
+                    });
+                #[cfg(wz_blocking_waits)]
+                if let (Some(()), Some(owes)) = (stepped, owes.as_deref_mut()) {
+                    if parts
+                        .link()
+                        .is_some_and(|link| link.write_owed_now().is_err())
+                    {
+                        owes.failed = true;
+                    }
+                }
+                site.tell_written(mark, parts);
+                stepped
+            });
+            #[cfg(wz_blocking_waits)]
+            if let (Some(Some(())), Some(owes)) = (stepped, owes.as_deref_mut()) {
+                owes.owing |= site.facts().owes_write();
+            }
+            #[cfg(not(wz_blocking_waits))]
+            let _ = stepped;
+        }
+    }
+
     /// The faces' legs of a publish whose take read `reached` (`Self::put_on_faces`): `leg`
     /// on each face that take found up (`Self::faces_reached`), in the order of the face table,
     /// under a hold of the face's send place taken as [`Self::live_on_link`] takes each and let go
@@ -14952,8 +15006,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// up, one at rest among them, is passed over and its place not tried; a face whose place holds
     /// no parts, or a link it was given after the take, is not handed to `leg`. A pass made again
     /// for the faces `again` names passes over every other. What the last leg that failed came
-    /// to, else `Ok(0)`.
-    #[cfg(wz_face_places)]
+    /// to, else `Ok(0)`. What a test counts the legs of a publish by.
+    #[cfg(all(wz_face_places, test, feature = "std"))]
     #[inline(always)]
     pub(super) fn on_face_legs(
         &self,
@@ -14969,7 +15023,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `whole` (`held-publish-drop = every-face`): its first face is judged by the try its own leg
     /// is sent under, the publish sent to none where that drops it, and the place of each face
     /// after it is waited for, as it was judged before (`Self::held_past_first`).
-    #[cfg(wz_face_places)]
+    #[cfg(wz_face_writes)]
     #[inline(always)]
     fn walk_face_legs(
         &self,
@@ -15168,7 +15222,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::leg_place_of`), a `droppable` one's place tried. `Ok(None)`, with `leg` not run,
     /// while the place holds no parts, or holds a link the take that read `reached` did not find
     /// up; `Err` as `Self::leg_place_of` answers it.
-    #[cfg(wz_face_places)]
+    #[cfg(wz_face_writes)]
     #[inline(always)]
     fn face_leg(
         &self,
@@ -15206,7 +15260,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place found held is a transmit lock found taken. `Ok(None)` while the place holds no parts;
     /// `Err` where the leg is dropped on this row, with whether the caller is told.
     // Out of line: every leg of a put takes its row's place through this one body.
-    #[cfg(any(wz_face_places, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
+    #[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
     #[inline(never)]
     fn leg_place_of<'f>(
         &self,
@@ -15890,7 +15944,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// another holder has, counted as the transport's drop as a drop behind the session is: a leg
     /// the one take of the session decided, its filter asked there. The dial role's face alone is
     /// tried before the session is taken, so its drop is answered by its caller (`Self::on_faces`).
-    #[cfg(wz_face_places)]
+    #[cfg(wz_face_writes)]
     fn dropped_on_face(&self, told: bool) -> Result<usize, FanoutError> {
         #[cfg(feature = "transport-stats")]
         self.unsent_drops.fetch_add(1, Ordering::Relaxed);
