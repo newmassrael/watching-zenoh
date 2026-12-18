@@ -6,3 +6,9 @@ commit = "2fe304cbbcde8b0cd5c4805e74d9e94b92ca3ef1"
 base = "ac836a76465e0e8efc8bf5cbfee684970955d7e6"
 machine = "mf977c53d872e"
 at = 1797599929
+
+[return]
+reason = "derive-failed"
+detail = "the actions abi-file file-round: the judge ended with status 2"
+report = "m4ebcafa55b94:0000002931-ec5130a14a84/attempt-2.log"
+at = 1797600873
