@@ -762,6 +762,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | [steps/one-store-of-chunks.md](steps/one-store-of-chunks.md) | WW-H: one free list of chunks taken under a lock and with none, the byte cells its holders | - |
 | [steps/open-close-one-image.md](steps/open-close-one-image.md) | OI: the open and the close as one image, the open-close cell's replacement | - |
 | [steps/panic-report-parts.md](steps/panic-report-parts.md) | a panic's report written as its parts, with no buffer and no formatting state | - |
+| [steps/peer-as-pico.md](steps/peer-as-pico.md) | the peer step rebuilt as zenoh-pico's bodies: the 24 bodies against wz's 207 | - |
 | [steps/peer-one-form.md](steps/peer-one-form.md) | The peer and the client in one form: one body for each duty, the client a table of one face | - |
 | [steps/peer-proportion.md](steps/peer-proportion.md) | The peer step in proportion: what it adds over the client, by owner, and the structure that brings it to zenoh-pico's order (peer-proportion) | - |
 | [steps/peer-rows.md](steps/peer-rows.md) | Faces as rows of one transport: one body for every face, the state as data (peer-rows) | - |
