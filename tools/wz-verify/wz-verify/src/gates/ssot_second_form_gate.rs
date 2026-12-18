@@ -140,7 +140,18 @@ fn forms(records: &[Record], translations: &[Translation]) -> Vec<Item> {
             }
         }
     }
-    let mut items = Vec::new();
+    // A type stated once per cfg is one record per statement and one fact: its pairs meet under
+    // one key, the bytes of each statement counted once.
+    #[derive(Default)]
+    struct Form {
+        places: Vec<Place>,
+        // record index -> its key, on each side
+        sides: [BTreeMap<usize, usize>; 2],
+        originals: BTreeSet<usize>,
+        shared: usize,
+        names: BTreeSet<String>,
+    }
+    let mut forms: BTreeMap<String, Form> = BTreeMap::new();
     for ((x, y), (originals, shared, names)) in pairs {
         let (first, second) = if records[x].key <= records[y].key {
             (x, y)
@@ -148,22 +159,34 @@ fn forms(records: &[Record], translations: &[Translation]) -> Vec<Item> {
             (y, x)
         };
         let key = format!("form:{}~{}", records[first].key, records[second].key);
+        let form = forms.entry(key).or_default();
+        form.places.push(records[x].place.clone());
+        form.places.push(records[y].place.clone());
+        form.sides[0].insert(first, records[first].bytes);
+        form.sides[1].insert(second, records[second].bytes);
+        // which side read the other: 0 the first key's, 1 the second's
+        for original in originals {
+            form.originals.insert(usize::from(original == second));
+        }
+        form.shared = form.shared.max(shared);
+        form.names.extend(names);
+    }
+    let mut items = Vec::new();
+    for (key, form) in forms {
         let why = format!(
-            "{shared} field(s) copied by {}",
-            names.into_iter().collect::<Vec<_>>().join(", ")
+            "{} field(s) copied by {}",
+            form.shared,
+            form.names.into_iter().collect::<Vec<_>>().join(", ")
         );
-        let mut item = Item::new(
-            key,
-            vec![records[x].place.clone(), records[y].place.clone()],
-            why,
-        );
-        if originals.len() == 1 {
-            let original = *originals.iter().next().expect("one original");
-            let copy = if original == x { y } else { x };
-            item.source = Some(records[original].place.path.clone());
-            item.bytes = records[copy].bytes;
+        let side_bytes = |side: usize| -> usize { form.sides[side].values().sum() };
+        let mut item = Item::new(key, form.places, why);
+        if form.originals.len() == 1 {
+            let original = *form.originals.iter().next().expect("one original");
+            let source = form.sides[original].keys().next().expect("a record");
+            item.source = Some(records[*source].place.path.clone());
+            item.bytes = side_bytes(1 - original);
         } else {
-            item.bytes = records[x].bytes.min(records[y].bytes);
+            item.bytes = side_bytes(0).min(side_bytes(1));
         }
         items.push(item);
     }
@@ -351,6 +374,14 @@ impl Kind for SecondForm {
                     .collect(),
                 ..record("SampleView", &["key", "payload", "encoding"])
             },
+            Record {
+                place: Place {
+                    path: "crates/a/src/SampleParts_cfg.rs".to_string(),
+                    line: 1,
+                    name: "SampleParts".to_string(),
+                },
+                ..record("SampleParts", &["key", "payload", "encoding", "extra"])
+            },
         ];
         let translate = |reads: &[usize], builds: &[usize]| Translation {
             reads: reads.iter().copied().collect(),
@@ -388,6 +419,11 @@ impl Kind for SecondForm {
                 vec![translate(&[0], &[4])],
                 vec![],
             ),
+            (
+                "a type stated once per cfg is one fact with each statement a place",
+                vec![translate(&[0], &[1]), translate(&[0], &[6])],
+                vec!["form:a::Sample~a::SampleParts"],
+            ),
             ("no function between the two is none", vec![], vec![]),
         ];
         for (what, translations, want) in &cases {
@@ -406,11 +442,22 @@ impl Kind for SecondForm {
             failures
                 .push("a one-way translation does not name its original as the source".to_string());
         }
+        let per_cfg = forms(&records, &cases[6].1);
+        if per_cfg
+            .first()
+            .is_none_or(|i| i.places.len() != 3 || i.bytes != 14)
+        {
+            failures.push(
+                "a type stated once per cfg is not one item over each statement, its copies' bytes \
+                 summed"
+                    .to_string(),
+            );
+        }
         failures
     }
 
     fn selftest_cases(&self) -> usize {
-        8
+        10
     }
 }
 

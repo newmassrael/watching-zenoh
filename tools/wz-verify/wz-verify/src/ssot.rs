@@ -198,6 +198,14 @@ pub fn main<G: Gate + ?Sized>(gate: &G, kind: &dyn Kind, cx: &Context, argv: &[S
         Ok(items) => items,
         Err(e) => return Report::refused(format!("{}: FAIL -- cannot grade: {e}", kind.label())),
     };
+    let mut keys = BTreeSet::new();
+    if let Some(twice) = items.iter().find(|item| !keys.insert(item.key.as_str())) {
+        return Report::refused(format!(
+            "{}: FAIL -- the reader gave two items the key `{}`: one fact is one item",
+            kind.label(),
+            twice.key
+        ));
+    }
     let census = census(corpus, kind.section());
     match (mode, census) {
         (Mode::Table, census) => {
