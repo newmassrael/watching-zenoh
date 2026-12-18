@@ -612,6 +612,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."entity_image_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."entity_image_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."facility_trace.py"]
 mem_mb = 512
 where = "local"
