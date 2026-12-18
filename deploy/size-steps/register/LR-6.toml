@@ -4,7 +4,9 @@ section = "14.4"
 status = "not-started"
 families = ["read-turn", "inbound", "transport", "query", "declare", "open-close"]
 cases = ["pico-api-coop-nostd"]
-owner = "a27f"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 after = ["LR-1"]
 # The ceiling, every cold copy a call of 20 B, and a fifth of it.
 estimate = [250, 1270]

@@ -6,7 +6,9 @@ branch = "go3-1218"
 change = "Ic8b96162eaab1ad8e4dd8c6c49fe31ddf053cb0c"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
-owner = "door-query"
+# A step of ONE-query (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [0, 0]
 deletes = ["wz_capi_port::GetAsk", "SessionApi::get, get_through_filter, get_on_link_set", "Session::get, get_on and the inherent get_through_filter, get_on_link_set", "SharedSession::get_reaching and its three gets", "RouterState::get"]
 after = ["GO-2"]

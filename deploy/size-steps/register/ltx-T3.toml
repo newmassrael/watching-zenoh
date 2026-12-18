@@ -4,7 +4,9 @@ section = "6.6"
 status = "not-started"
 families = ["publish-tx"]
 cases = ["*"]
-owner = "perf-tx"
+# A step of ONE-put (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # RingLend::lend 682 / 663 / 667 at main 40e52bfc holds the record at its conduit; read by T1's spike
 estimate = [0, 300]
 after = ["ltx-T1"]

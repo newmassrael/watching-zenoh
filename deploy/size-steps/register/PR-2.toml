@@ -4,7 +4,9 @@ section = "6.2"
 status = "not-started"
 families = ["peers"]
 cases = ["*"]
-owner = "preset-wire"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 # Read again by its completion proof (link-set-life 6.3, explain of 40e52bfc6e): the end's own
 # structure deletes at most api 174, client 14, peer 157 B (frames and one walk). The layers' clears
 # go with WW-ROW's one record and the rows' close with the life; the send place's protocol is

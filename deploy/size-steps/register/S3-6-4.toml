@@ -6,7 +6,9 @@ branch = "s36-4"
 change = "I8b9bd5f8095562891fb029b4fee3a2275a681648"
 families = ["transport"]
 cases = ["*"]
-owner = "perf-tx"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [0, 800]
 deletes = ["batch_link", "BatchSteps"]
 after = []

@@ -4,6 +4,8 @@ section = "4"
 status = "not-started"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
-owner = "sz-get-1215"
+# A step of ONE-query (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [400, 800]
 after = ["F5-1"]

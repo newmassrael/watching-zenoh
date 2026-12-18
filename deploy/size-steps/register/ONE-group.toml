@@ -1,0 +1,12 @@
+title = "one owner of a group: a peer row of kind group, its members a column, the scout its read"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "not-started"
+families = ["multicast", "scouting"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
+# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
+# the owner's one body. The spike of note 6.3 measures the new body before the next step.
+estimate = [3432, 4292]
+deletes = ["StepReads::take", "Session::group_life", "DirectSink::retract_member", "MulticastDispatcher::meet_join_seated", "Session::next_group_member", "GroupNotes::tell_member"]

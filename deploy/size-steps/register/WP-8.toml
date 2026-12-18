@@ -4,7 +4,9 @@ section = "5.8"
 status = "not-started"
 families = ["scouting", "rest"]
 cases = ["pico-peer-coop", "pico-api-coop-nostd"]
-owner = "win-peer"
+# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [300, 700]
 after = ["WP-1"]
 deletes = ["lookup_place", "cell_holding", "PlaceHolder::over", "LookPlace::placed", "ArenaPlan::lay_lookup"]

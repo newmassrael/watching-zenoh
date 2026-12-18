@@ -4,7 +4,9 @@ section = "4"
 status = "not-started"
 families = ["peers", "declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
-owner = "rx-deliver-1218"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [0, 200]
 # A diet: the walks stay bodies, the vtables and the indirect calls go. Not built: of the size the
 # coordinating session defers.

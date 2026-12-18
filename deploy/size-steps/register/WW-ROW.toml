@@ -4,7 +4,9 @@ section = "5"
 status = "not-started"
 families = ["peers", "read-turn", "links", "transport"]
 cases = ["pico-api-coop-nostd"]
-owner = "link-slots"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [1750, 2600]
 # R2 read by line against api: only the loop's runtime handed to a step and its cap leave the
 # read, so -50 to -150 and not the note's -200 to -400; a row keeps 4 words fewer of RAM.

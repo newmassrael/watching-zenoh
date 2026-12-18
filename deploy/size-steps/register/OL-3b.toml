@@ -4,7 +4,9 @@ section = "4"
 status = "not-started"
 families = ["read-turn", "inbound"]
 cases = ["*"]
-owner = "readturn"
+# A step of ONE-link (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [5000, 7000]
 after = ["OL-2a"]
 

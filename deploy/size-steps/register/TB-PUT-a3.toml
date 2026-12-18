@@ -4,6 +4,8 @@ section = "6.3"
 status = "not-started"
 families = ["publish-tx"]
 cases = ["*"]
-owner = "doors-struct-1218"
+# A step of ONE-put (docs/size/steps/one-owner.md 6.1): its lane stopped, its
+# branch is taken by cherry-pick.
+owner = "one-owner-1218"
 estimate = [-600, 0]
 after = ["TB-PUT-a2"]
