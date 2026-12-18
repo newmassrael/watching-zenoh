@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The cells of the functions named below, each run against the real libzenohpico and against
+//! wz's pico ABI (docs/capi-pico-differential.md, sections 4.1 and 4.2).
+//!
+//! The program and the judgement are `scripts/lib/capi_pico_differential.py`'s (`--program`,
+//! `--compare`), which read the inventory, the families and the cell rows, so the cells run here
+//! are the cells its check counts. This file compiles the program once, links it twice, runs both
+//! and hands the two records to the judgement. A cell whose row says compared, stronger or
+//! pico-defect is held to that row; a cell of a function still in not-compared.toml is told with
+//! both records and judges nothing, which is what its rows are written from.
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use wz_integration_tests::bounded::BoundedOutput as _;
+use wz_integration_tests::common::{
+    compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
+    zenoh_pico_shared_library,
+};
+
+/// The functions whose cells run here. One leaves not-compared.toml when every cell of it has a
+/// row in cells.toml that names this file's test.
+const FUNCTIONS: [&str; 10] = [
+    "z_keyexpr_is_canon",
+    "z_reply_err_clone",
+    "z_reply_err_loan",
+    "z_reply_err_loan_mut",
+    "z_reply_err_take",
+    "z_reply_err_take_from_loaned",
+    "z_bytes_get_contiguous_view",
+    "z_entity_global_id_new",
+    "z_string_copy_from_str",
+    "z_slice_copy_from_buf",
+];
+
+/// `capi_pico_differential.py` with `args`, run to its end.
+fn differential(args: &[&OsStr]) -> Output {
+    // What the program and the judgement read of the tree, besides the module itself.
+    wz_codegen_build::data("deploy/capi-pico-differential/families.toml");
+    wz_codegen_build::data("deploy/capi-pico-differential/cells.toml");
+    wz_codegen_build::data("deploy/capi-pico-differential/not-compared.toml");
+    wz_codegen_build::data_dir("docs/abi/capi-pico");
+    Command::new("python3")
+        .arg("-I")
+        .arg("-B")
+        .arg(wz_codegen_build::data(
+            "scripts/lib/capi_pico_differential.py",
+        ))
+        .args(args)
+        .output_bounded()
+        .unwrap_or_else(|e| panic!("python3 could not be started: {e}"))
+}
+
+/// The cell program, compiled once and linked twice, both run: the two stdouts.
+fn run_both_arms(dir: &Path) -> (String, String) {
+    let src = dir.join("pico_cells.c");
+    let mut args = vec![OsStr::new("--program"), src.as_os_str()];
+    args.extend(FUNCTIONS.iter().map(OsStr::new));
+    let written = differential(&args);
+    assert!(
+        written.status.success(),
+        "capi_pico_differential.py --program did not write the cell program:\n{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+
+    let includes = zenoh_pico_include_dirs();
+    let cdylib = wz_capi_pico_cdylib();
+    let wz_libdir = cdylib.parent().expect("cdylib has a parent").to_path_buf();
+    let on_wz = compile_pico_source(&src, dir, &includes, &wz_libdir, "wz_capi_pico")
+        .unwrap_or_else(|diag| {
+            panic!("the cell program does not link against wz's pico cdylib:\n{diag}")
+        });
+    // Through the registered resolver, not a path join: Layer A4 reads a file's foreign class
+    // off the resolver functions it names.
+    let reference = zenoh_pico_shared_library();
+    assert!(
+        reference.is_file(),
+        "the reference libzenohpico.so vanished between resolution and use"
+    );
+    let ref_libdir = zenoh_pico_library_dir();
+    let ref_dir = dir.join("reference");
+    std::fs::create_dir_all(&ref_dir).expect("reference build dir");
+    let on_ref = compile_pico_source(&src, &ref_dir, &includes, &ref_libdir, "zenohpico")
+        .unwrap_or_else(|diag| {
+            panic!("the cell program does not link against the REAL libzenohpico.so:\n{diag}")
+        });
+
+    let run = |exe: &Path, libdir: &Path| -> (bool, String) {
+        let out = Command::new(exe)
+            .env("LD_LIBRARY_PATH", libdir)
+            .output_bounded()
+            .unwrap_or_else(|why| panic!("spawn {}: {why}", exe.display()));
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (ref_ok, ref_stdout) = run(&on_ref, &ref_libdir);
+    let (wz_ok, wz_stdout) = run(&on_wz, &wz_libdir);
+    // A cell that crashes ends its own child; the program itself ends 0 on both arms.
+    assert!(
+        ref_ok,
+        "the REFERENCE arm's program failed, so the oracle cannot serve here.\n{ref_stdout}"
+    );
+    assert!(
+        wz_ok,
+        "the wz arm's program failed. Its stdout up to the failure:\n{wz_stdout}"
+    );
+    (ref_stdout, wz_stdout)
+}
+
+/// THE GATE of the cells of `FUNCTIONS`: each cell's row holds on wz's pico ABI against the real
+/// library, and the records of the cells no row names yet are told.
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico() {
+    zenoh_pico_shared_library();
+    let dir = tempfile::tempdir().expect("tempdir for the cell program");
+    let (ref_stdout, wz_stdout) = run_both_arms(dir.path());
+
+    // Before the judgement: a canon key is canon on the reference, so the cells ran and their
+    // records are read. Two empty runs would otherwise agree on every cell.
+    assert!(
+        ref_stdout
+            .lines()
+            .any(|line| line == "z_keyexpr_is_canon 2 typical\trc=0"),
+        "the reference does not say a canon key is canon, so no record below is informative.\n\
+         {ref_stdout}"
+    );
+
+    let reference = dir.path().join("reference.txt");
+    let wz = dir.path().join("wz.txt");
+    std::fs::write(&reference, &ref_stdout).expect("write the reference records");
+    std::fs::write(&wz, &wz_stdout).expect("write the wz records");
+    let judged = differential(&[
+        OsStr::new("--compare"),
+        reference.as_os_str(),
+        wz.as_os_str(),
+    ]);
+    let said = String::from_utf8_lossy(&judged.stdout);
+    println!("{said}");
+    assert!(
+        judged.status.success(),
+        "the cells' rows do not hold on wz's pico ABI:\n{said}\n{}",
+        String::from_utf8_lossy(&judged.stderr)
+    );
+}

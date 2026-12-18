@@ -5,11 +5,15 @@
 held to a table of the input classes of its parameters, each cell compared against zenoh-pico or
 exempt with a reason, and the number of functions not yet compared, held as a ratchet.
 
-Design: docs/capi-pico-differential.md, sections 2, 3 and 5.
+Design: docs/capi-pico-differential.md, sections 2, 3, 5 and 9.4 (the cell runner).
 
     capi_pico_differential.py --check      the findings of the tree, then the number
     capi_pico_differential.py --selftest   every rule on fixtures, and the two mutations of the
                                            real tables that must turn the check red
+    capi_pico_differential.py --program OUT FUNCTION...
+                                           the C program of every cell of the functions
+    capi_pico_differential.py --compare REFERENCE WZ
+                                           the two arms' records judged by each cell's row
 
 ## The inventory
 
@@ -403,6 +407,450 @@ def run_check(root: pathlib.Path) -> int:
     return 0
 
 
+# --- the cell runner: one C program for both arms, and the judgement of its records ---------------
+#
+# Design sections 4.1 and 4.2. The program is written from the inventory, the families and the rows,
+# compiled once against zenoh-pico's headers and linked twice, against the oracle libzenohpico and
+# against wz's library of the same arm; each cell runs in a child of its own, so a crash is an
+# outcome. Its records are compared by --compare under the verdict of each cell's row.
+
+#: The prefix of every name the program defines, so none meets a name of zenoh-pico.
+_P = "wzd"
+#: The byte an object of the junk class is filled with, and the length of the over-limit text.
+JUNK = 0xA5
+OVER_LIMIT = 65536
+#: How long a cell's child may run before it is stopped, in seconds: a stop is its outcome.
+CELL_SECONDS = 10
+
+#: The class a parameter takes in a cell that varies another: the first of these the runner can
+#: make. A family absent here is not made yet, and its functions' cells are unmade.
+TYPICAL = {
+    "owned-target": ("gravestone", "junk"),
+    "owned-read": ("live", "live-empty", "gravestone"),
+    "moved": ("live", "gravestone"),
+    "loaned-read": ("typical", "boundary", "live-empty", "loan-of-gravestone"),
+    "loaned-write": ("typical", "boundary", "live-empty", "loan-of-gravestone"),
+    "view-target": ("junk",),
+    "text": ("typical",),
+    "bytes-read": ("typical",),
+    "unsigned": ("typical",),
+    "signed": ("one",),
+    "out-value": ("valid",),
+    "value-read": ("typical",),
+}
+
+#: A role (design, 3.2): a parameter that is the length of the buffer another one points to, by
+#: (function, parameter): its classes are read against that buffer, and a length past it reads
+#: memory neither library owns, so such a cell is not run.
+LENGTH_OF = {
+    ("z_bytes_copy_from_buf", 3): 2,
+    ("z_keyexpr_is_canon", 2): 1,
+    ("z_slice_copy_from_buf", 3): 2,
+    ("z_string_copy_from_substr", 3): 2,
+    ("z_view_slice_from_buf", 3): 2,
+}
+PAST_BUFFER = "a length past its buffer reads memory neither library owns"
+
+#: How a value of an owned type is made, by the type's stem: live, live-empty and boundary (one
+#: byte). A stem absent here (a reply error, which only a session makes) has those classes unmade.
+_LIVE = {
+    "string": ('z_string_copy_from_str(&{v}, "live")', "z_string_empty(&{v})", 'z_string_copy_from_str(&{v}, "a")'),
+    "slice": ('z_slice_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_slice_empty(&{v})",
+              'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
+    "bytes": ('z_bytes_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_bytes_empty(&{v})",
+              'z_bytes_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
+}
+#: What is read of a loaned value, by its stem: each a field and the C that prints it from the
+#: loan {l} under the record key {k}.
+_READERS = {
+    "string": ('{p}_size({k}, "{f}.len", z_string_len({l}));',
+               '{p}_hex({k}, "{f}.data", z_string_data({l}), z_string_len({l}));'),
+    "slice": ('{p}_size({k}, "{f}.len", z_slice_len({l}));',
+              '{p}_hex({k}, "{f}.data", z_slice_data({l}), z_slice_len({l}));'),
+    "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));',),
+    "reply_err": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_reply_err_payload({l})));',),
+}
+#: What is read of a plain value an out parameter receives, by its type.
+_VALUE_READERS = {
+    "z_entity_global_id_t": ('{p}_size({k}, "{f}.eid", (size_t)z_entity_global_id_eid({v}));',
+                             '{{ z_id_t {p}_z = z_entity_global_id_zid({v}); {p}_hex({k}, "{f}.zid", &{p}_z, sizeof {p}_z); }}'),
+}
+#: A text or a buffer of each class, and its length; NULL is given the typical length, so the
+#: cell asks what a NULL where the buffer was does.
+_TEXT = {"null": ("NULL", 14), "empty": ('""', 0), "one-byte": ('"a"', 1), "typical": ('"demo/example/a"', 14),
+         "invalid-utf8": ('"\\xff\\xfe"', 2), "over-limit": (f"{_P}_over_limit", OVER_LIMIT)}
+_BYTES = {"null": ("NULL", 10), "one-byte": ('(const uint8_t *)"\\x01"', 1), "typical": ('(const uint8_t *)"live-bytes"', 10)}
+_UNSIGNED_MAX = {"size_t": "SIZE_MAX", "unsigned long": "ULONG_MAX", "uint32_t": "UINT32_MAX", "uint8_t": "UINT8_MAX"}
+_SIGNED = {"int": ("INT_MIN", "INT_MAX"), "int64_t": ("INT64_MIN", "INT64_MAX")}
+_STEM = re.compile(r"(?:const )?z_(owned|loaned|moved|view)_([a-z0-9_]+)_t [*]")
+_PLAIN = re.compile(r"(?:const )?([a-z_0-9]+) [*]")
+
+
+@dataclass
+class Made:
+    """One argument of a cell: the C that makes it, the expression passed, the object behind it a
+    returned pointer is placed against, what is read of it after the call, and, for a buffer, its
+    length."""
+
+    decls: list[str]
+    arg: str
+    base: str | None = None
+    after: list[str] | None = None
+    length: int | None = None
+
+
+def _readers(stem: str, loan: str, field: str, key: str) -> list[str]:
+    return [r.format(p=_P, k=key, f=field, l=loan) for r in _READERS.get(stem, ())]
+
+
+def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffers: dict[int, int]) -> Made | str:
+    """The argument of parameter 'at' of 'fn' in the class 'cls', or why it cannot be made."""
+    v, f = f"a{at}", f"a{at}"
+    stem_m = _STEM.fullmatch(spelling)
+    stem = stem_m.group(2) if stem_m else ""
+    if family == "text":
+        text, length = _TEXT[cls]
+        return Made([], text, length=length)
+    if family == "bytes-read":
+        data, length = _BYTES[cls]
+        return Made([], data, length=length)
+    if cls == "null":
+        return Made([], "NULL")
+    if family in ("unsigned", "signed"):
+        ctype = spelling
+        if (fn, at) in LENGTH_OF:
+            own = buffers.get(LENGTH_OF[(fn, at)], 0)
+            value = {"zero": 0, "one": 1, "typical": own}.get(cls)
+            if value is None or value > own:
+                return PAST_BUFFER
+            return Made([], f"({ctype}){value}")
+        if family == "unsigned":
+            top = _UNSIGNED_MAX[ctype]
+            value = {"zero": "0", "one": "1", "typical": "42", "max-minus-one": f"{top} - 1", "max": top}[cls]
+        else:
+            low, top = _SIGNED[ctype]
+            value = {"min": low, "minus-one": "-1", "zero": "0", "one": "1", "max": top}[cls]
+        return Made([], f"({ctype})({value})")
+    if family in ("owned-target", "owned-read", "moved", "loaned-read", "loaned-write"):
+        owned = f"z_owned_{stem}_t"
+        o = v if family == "owned-target" else f"o{at}"
+        decls = [f"{owned} {o};", f"z_internal_{stem}_null(&{o});"]
+        made = {"live": 0, "typical": 0, "live-empty": 1, "boundary": 2}
+        if cls == "junk":
+            decls = [f"{owned} {o};", f"memset(&{o}, {JUNK}, sizeof {o});"]
+        elif cls in made:
+            if stem not in _LIVE:
+                return f"no {cls} {stem} is made without a session"
+            decls.append(_LIVE[stem][made[cls]].format(v=o) + ";")
+        elif cls in ("moved-from", "dropped"):
+            if stem in _LIVE:
+                decls.append(_LIVE[stem][0].format(v=o) + ";")
+            if cls == "moved-from":
+                decls += [f"{owned} {o}_to;", f"z_{stem}_take(&{o}_to, z_{stem}_move(&{o}));"]
+            else:
+                decls.append(f"z_{stem}_drop(z_{stem}_move(&{o}));")
+        elif cls not in ("gravestone", "loan-of-gravestone"):
+            return f"the class {cls} of {family} is not made yet"
+        if family == "owned-target":
+            after = [f'{_P}_int({key}, "{f}.check", z_internal_{stem}_check(&{o}));',
+                     f"if (z_internal_{stem}_check(&{o}) && {_P}_ok) {{",
+                     *("    " + r for r in _readers(stem, f"z_{stem}_loan(&{o})", f, key)), "}"]
+            return Made(decls, f"&{o}", f"&{o}", after)
+        if family == "owned-read":
+            return Made(decls, f"&{o}", f"&{o}")
+        if family == "moved":
+            return Made(decls, f"z_{stem}_move(&{o})", f"&{o}",
+                        [f'{_P}_int({key}, "{f}.source-check", z_internal_{stem}_check(&{o}));'])
+        loan = f"z_{stem}_loan(&{o})" if family == "loaned-read" else f"z_{stem}_loan_mut(&{o})"
+        return Made(decls, loan, f"&{o}")
+    if family == "view-target":
+        if cls != "junk":
+            return f"the class {cls} of {family} is not made yet"
+        view = f"z_view_{stem}_t"
+        decls = [f"{view} {v};", f"memset(&{v}, {JUNK}, sizeof {v});", f"{view} {v}_was;",
+                 f"memcpy(&{v}_was, &{v}, sizeof {v});"]
+        after = [f'{_P}_int({key}, "{f}.untouched", memcmp(&{v}, &{v}_was, sizeof {v}) == 0);',
+                 f"if ({_P}_ok) {{", *("    " + r for r in _readers(stem, f"z_view_{stem}_loan(&{v})", f, key)), "}"]
+        return Made(decls, f"&{v}", f"&{v}", after)
+    plain = _PLAIN.fullmatch(spelling)
+    if family in ("out-value", "value-read") and plain:
+        ctype = plain.group(1)
+        decls = [f"{ctype} {v};"]
+        if family == "out-value":
+            decls += [f"memset(&{v}, {JUNK}, sizeof {v});", f"{ctype} {v}_was;", f"memcpy(&{v}_was, &{v}, sizeof {v});"]
+            readers = [r.format(p=_P, k=key, f=f, v=f"&{v}") for r in _VALUE_READERS.get(ctype, ())]
+            after = [f'{_P}_int({key}, "{f}.untouched", memcmp(&{v}, &{v}_was, sizeof {v}) == 0);',
+                     f"if ({_P}_ok) {{", *("    " + r for r in readers or (f'{_P}_hex({key}, "{f}.value", &{v}, sizeof {v});',)), "}"]
+            return Made(decls, f"&{v}", f"&{v}", after)
+        fill = {"zero": f"memset(&{v}, 0, sizeof {v});", "all-ones": f"memset(&{v}, 0xff, sizeof {v});",
+                "typical": f"for (size_t {v}_i = 0; {v}_i < sizeof {v}; {v}_i++) ((uint8_t *)&{v})[{v}_i] = (uint8_t)({v}_i + 1);"}
+        decls.append(fill[cls])
+        return Made(decls, f"&{v}", f"&{v}")
+    return f"the family {family} is not made yet"
+
+
+def _family(spelling: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]]) -> str:
+    return next(name for name, (pattern, _) in families.items() if pattern.fullmatch(spelling))
+
+
+def _return_type(fn: str, proto: str) -> str:
+    return proto[:proto.index(f"{fn}(")].strip()
+
+
+def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]]) -> list[str]:
+    """The C statements of one cell, which print its record under the key '<fn> <cell>'."""
+    key = f'"{fn} {cell}"'
+    params = parameters(fn, proto) or []
+    at, _, cls = cell.partition(" ")
+    varied = int(at)
+    # A length is made after the buffer it is the length of.
+    order = sorted(range(1, len(params) + 1), key=lambda i: ((fn, i) in LENGTH_OF, i))
+    made: dict[int, Made] = {}
+    buffers: dict[int, int] = {}
+    used = []
+    for i in order:
+        spelling = params[i - 1]
+        family = _family(spelling, families)
+        if i == varied:
+            got = make(fn, i, spelling, family, cls, key, buffers)
+            if isinstance(got, str):
+                return [f'{_P}_say({key}, "unmade", "{got}");']
+        else:
+            got = "no typical class is made"
+            for typical in TYPICAL.get(family, ()):
+                got = make(fn, i, spelling, family, typical, key, buffers)
+                if isinstance(got, Made):
+                    used.append(f"{i}:{typical}")
+                    break
+            if isinstance(got, str):
+                return [f'{_P}_say({key}, "unmade", "parameter {i}: {got}");']
+        if got.length is not None:
+            buffers[i] = got.length
+        made[i] = got
+    ret = _return_type(fn, proto)
+    args = ", ".join(made[i].arg for i in range(1, len(params) + 1))
+    out = [d for i in range(1, len(params) + 1) for d in made[i].decls]
+    if used:
+        out.append(f'{_P}_say({key}, "with", "{" ".join(used)}");')
+    bases = [(i, made[i].base) for i in range(1, len(params) + 1) if made[i].base]
+    if ret == "void":
+        out += [f"{fn}({args});", f"int {_P}_ok = 1;"]
+    elif ret == "z_result_t":
+        out += [f"z_result_t {_P}_r = {fn}({args});", f'{_P}_int({key}, "rc", (long long){_P}_r);',
+                f"int {_P}_ok = {_P}_r == 0;"]
+    elif ret in ("_Bool", "bool", "int"):
+        out += [f'{_P}_int({key}, "ret", (long long){fn}({args}));', f"int {_P}_ok = 1;"]
+    elif ret in _UNSIGNED_MAX:
+        out += [f'{_P}_size({key}, "ret", (size_t){fn}({args}));', f"int {_P}_ok = 1;"]
+    elif ret.endswith("*"):
+        out.append(f"const void *{_P}_p = (const void *){fn}({args});")
+        where = " else ".join(
+            f'if ({_P}_p == (const void *){b}) {_P}_say({key}, "ret", "arg{i}"); '
+            f'else if ((const char *){_P}_p > (const char *){b} && (const char *){_P}_p < (const char *){b} + sizeof *{b}) '
+            f'{_P}_say({key}, "ret", "inside-arg{i}");' for i, b in bases)
+        out.append(f'if ({_P}_p == NULL) {_P}_say({key}, "ret", "null"); else {where + " else " if where else ""}'
+                   f'{_P}_say({key}, "ret", "other");')
+        loaned = _STEM.fullmatch(ret)
+        if loaned and loaned.group(1) == "loaned":
+            out += [f"if ({_P}_p != NULL) {{",
+                    *("    " + r for r in _readers(loaned.group(2), f"(const z_loaned_{loaned.group(2)}_t *){_P}_p", "ret", key)),
+                    "}"]
+        out.append(f"int {_P}_ok = 1;")
+    else:
+        return [f'{_P}_say({key}, "unmade", "the return type {ret} is not read yet");']
+    for i in range(1, len(params) + 1):
+        out += made[i].after or []
+    out.append(f"(void){_P}_ok;")
+    return out
+
+
+_PRELUDE = r'''// Written by scripts/lib/capi_pico_differential.py --program; compiled once and linked twice.
+#include <limits.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "zenoh-pico.h"
+
+static char @_over_limit[@OVER + 1];
+
+static void @_say(const char *k, const char *f, const char *v) { printf("%s\t%s=%s\n", k, f, v); }
+static void @_int(const char *k, const char *f, long long v) { printf("%s\t%s=%lld\n", k, f, v); }
+static void @_size(const char *k, const char *f, size_t v) { printf("%s\t%s=%zu\n", k, f, v); }
+static void @_hex(const char *k, const char *f, const void *p, size_t n) {
+    const unsigned char *b = (const unsigned char *)p;
+    printf("%s\t%s=", k, f);
+    if (b == NULL) {
+        printf("null\n");
+        return;
+    }
+    if (n > 64) {
+        printf("%zu:", n);
+        n = 64;
+    }
+    printf("[");
+    for (size_t i = 0; i < n; i++) printf("%02x", b[i]);
+    printf("]\n");
+}
+'''
+
+
+def program(inputs: Inputs, functions: list[str]) -> str:
+    """The C program of every cell of 'functions': one child a cell, a record line a field, the
+    cells an exemption row names left out, and a last line that counts the cells."""
+    families, _ = families_of(inputs.families)
+    cells, _ = cells_of(inputs)
+    out = [_PRELUDE.replace("@OVER", str(OVER_LIMIT)).replace("@", _P)]
+    table = []
+    for fn in functions:
+        for n, cell in enumerate(cells[fn]):
+            name = f"{_P}_{fn}_{n}"
+            key = f"{fn} {cell}"
+            if inputs.cells.get(key, "").startswith("exempt "):
+                body = [f'{_P}_say("{key}", "skipped", "exempt");']
+            else:
+                body = cell_body(fn, inputs.inventory[fn], cell, families)
+            out += [f"static void {name}(void) {{", *("    " + line for line in body), "}", ""]
+            table.append((key, name))
+    out += ["static const struct {", "    const char *key;", "    void (*run)(void);", f"}} {_P}_cells[] = {{",
+            *(f'    {{"{key}", {name}}},' for key, name in table), "};", "",
+            "int main(void) {",
+            "    setvbuf(stdout, NULL, _IONBF, 0);",
+            f"    memset({_P}_over_limit, 'a', {OVER_LIMIT});",
+            f'    printf("{_P}\\terr-null=%d\\terr-invalid=%d\\n", (int)_Z_ERR_NULL, (int)_Z_ERR_INVALID);',
+            f"    size_t n = sizeof {_P}_cells / sizeof {_P}_cells[0];",
+            "    for (size_t i = 0; i < n; i++) {",
+            "        pid_t child = fork();",
+            "        if (child == 0) {",
+            f"            alarm({CELL_SECONDS});",
+            f"            {_P}_cells[i].run();",
+            "            _exit(0);",
+            "        }",
+            "        int status = 0;",
+            "        if (child < 0 || waitpid(child, &status, 0) != child) {",
+            f'            printf("%s\\tharness=no child\\n", {_P}_cells[i].key);',
+            "            continue;",
+            "        }",
+            "        if (WIFSIGNALED(status)) {",
+            f'            printf("%s\\tsignal=%d\\n", {_P}_cells[i].key, WTERMSIG(status));',
+            "        } else if (WEXITSTATUS(status) != 0) {",
+            f'            printf("%s\\texit=%d\\n", {_P}_cells[i].key, WEXITSTATUS(status));',
+            "        }",
+            "    }",
+            f'    printf("{_P}\\tcells=%zu\\n", n);',
+            "    return 0;",
+            "}", ""]
+    return "\n".join(out)
+
+
+def records(text: str) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """The records of a run (cell key to its fields in order) and the program's own fields."""
+    cells: dict[str, list[str]] = {}
+    own: dict[str, str] = {}
+    for line in text.splitlines():
+        key, tab, rest = line.partition("\t")
+        if not tab:
+            continue
+        if key == _P:
+            own.update(part.partition("=")[::2] for part in rest.split("\t"))
+        else:
+            cells.setdefault(key, []).append(rest)
+    return cells, own
+
+
+def _stronger(record: list[str], cls: str, own: dict[str, str]) -> str | None:
+    """Why 'record', wz's in a cell zenoh-pico leaves undefined, is not the stronger guarantee."""
+    fields = dict(part.partition("=")[::2] for part in record)
+    if "signal" in fields or "exit" in fields:
+        return "it ended by a signal or an exit"
+    want = own.get("err-null") if cls == "null" else own.get("err-invalid")
+    if "rc" in fields and fields["rc"] != want:
+        return f"rc={fields['rc']}, not {want}"
+    held = [name for name, value in fields.items() if name.endswith(".check") and value != "0"]
+    if held:
+        return f"{', '.join(held)} is not the gravestone"
+    return None
+
+
+def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], list[str]]:
+    """What the two runs say under each cell's row: the lines to print, and the failures. A cell
+    with no row is told and judges nothing; its function is in the not-compared list."""
+    ref, ref_own = records(reference)
+    got, got_own = records(wz)
+    told, failed = [], []
+    if "cells" not in ref_own or int(ref_own["cells"]) != len(ref):
+        failed.append(f"the reference arm recorded {len(ref)} cell(s) and said {ref_own.get('cells', 'nothing')}: it did not run whole")
+    if got_own.get("cells") != ref_own.get("cells"):
+        failed.append(f"the wz arm said {got_own.get('cells', 'nothing')} cell(s), the reference {ref_own.get('cells', 'nothing')}")
+    for key in sorted(set(got) - set(ref)):
+        failed.append(f"{key}: the wz arm recorded a cell the reference did not")
+    counts = {"equal": 0, "differ": 0, "unmade": 0}
+    for key, expected in ref.items():
+        actual = got.get(key)
+        row = rows.get(key, "")
+        verdict = row.split(" ", 1)[0] if row else ""
+        unmade = any(f.startswith(("unmade=", "skipped=")) for f in expected)
+        if actual is None:
+            failed.append(f"{key}: the wz arm recorded nothing")
+            continue
+        if unmade:
+            counts["unmade"] += 1
+            if actual != expected:
+                failed.append(f"{key}: an unmade cell reads otherwise on the two arms: {actual} and {expected}")
+            told.append(f"{key}: {'; '.join(expected)}")
+            continue
+        same = actual == expected
+        counts["equal" if same else "differ"] += 1
+        said = f"{key}: {'equal' if same else 'DIFFER'} ({verdict or 'no row'})\n    pico: {'; '.join(expected)}"
+        if not same:
+            said += f"\n    wz:   {'; '.join(actual)}"
+        told.append(said)
+        if verdict == "compared" and not same:
+            failed.append(f"{key}: its row says compared and the records differ")
+        elif verdict == "pico-defect" and same:
+            failed.append(f"{key}: its row says pico-defect and the records are equal: the row is stale")
+        elif verdict == "stronger":
+            why = _stronger(actual, key.rsplit(" ", 1)[1], got_own)
+            if why:
+                failed.append(f"{key}: its row says stronger and wz's record is not: {why}")
+    told.append(f"{len(ref)} cell(s): {counts['equal']} equal, {counts['differ']} differ, {counts['unmade']} unmade or skipped")
+    return told, failed
+
+
+def run_program(root: pathlib.Path, out: str, functions: list[str]) -> int:
+    try:
+        inputs, findings = load(root)
+    except (OSError, ValueError) as err:
+        print(f"capi-pico-differential: FAIL: {err}", file=sys.stderr)
+        return 2
+    unknown = [fn for fn in functions if fn not in inputs.inventory]
+    if findings or unknown:
+        for line in findings + [f"{fn} is not a function of the inventory" for fn in unknown]:
+            print(f"capi-pico-differential: {line}", file=sys.stderr)
+        return 2
+    pathlib.Path(out).write_text(program(inputs, functions), encoding="utf-8")
+    return 0
+
+
+def run_compare(root: pathlib.Path, reference: str, wz: str) -> int:
+    try:
+        inputs, _ = load(root)
+        told, failed = compare(pathlib.Path(reference).read_text(encoding="utf-8"),
+                               pathlib.Path(wz).read_text(encoding="utf-8"), inputs.cells)
+    except (OSError, ValueError) as err:
+        print(f"capi-pico-differential: FAIL: {err}")
+        return 2
+    for line in told:
+        print(line)
+    for line in failed:
+        print(f"capi-pico-differential: FAIL {line}")
+    return 1 if failed else 0
+
+
 # --- selftest -------------------------------------------------------------------------------------
 
 _FIXTURE_FAMILIES = {
@@ -559,6 +1007,7 @@ def selftest() -> int:
             if added_findings(base_list, real.not_compared, _drop(real.inventory, gone), "a", "b"):
                 failures.append(f"a line ({gone}) a pin move brought turned --added red")
 
+    failures.extend(_runner_selftest())
     for line in failures:
         print(f"capi-pico-differential selftest: FAIL: {line}")
     if failures:
@@ -567,15 +1016,97 @@ def selftest() -> int:
     return 0
 
 
+#: The functions whose program the runner's selftest writes from the tree: one of each kind of
+#: parameter the runner makes, and one whose live values only a session makes.
+_RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
+                     "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf")
+
+
+def _runner_selftest() -> list[str]:
+    failures = []
+    own = f"{_P}\terr-null=-127\terr-invalid=-75\n"
+
+    def run(*cells: tuple[str, str]) -> str:
+        return own + "".join(f"{key}\t{field}\n" for key, field in cells) + f"{_P}\tcells={len({k for k, _ in cells})}\n"
+
+    k = "z_f 1 null"
+    for what, ref, wz, rows, needle in (
+        ("equal records and no row", run((k, "rc=0")), run((k, "rc=0")), {}, None),
+        ("records that differ and no row", run((k, "signal=11")), run((k, "rc=-127")), {}, None),
+        ("a compared row whose records are equal", run((k, "rc=0")), run((k, "rc=0")), {k: "compared t::x"}, None),
+        ("a compared row whose records differ", run((k, "rc=0")), run((k, "rc=-1")), {k: "compared t::x"},
+         "its row says compared"),
+        ("a pico-defect row whose records are equal", run((k, "rc=0")), run((k, "rc=0")), {k: "pico-defect x"},
+         "the row is stale"),
+        ("a stronger row wz holds", run((k, "signal=11")), run((k, "rc=-127"), (k, "a1.check=0")), {k: "stronger t::x"}, None),
+        ("a stronger row with the code of another class", run((k, "signal=11")), run((k, "rc=-75")),
+         {k: "stronger t::x"}, "rc=-75, not -127"),
+        ("a stronger row wz crashes in", run((k, "signal=11")), run((k, "signal=11")), {k: "stronger t::x"},
+         "by a signal"),
+        ("a stronger row whose target is not the gravestone", run((k, "signal=11")),
+         run((k, "rc=-127"), (k, "a1.check=1")), {k: "stronger t::x"}, "a1.check is not the gravestone"),
+        ("a reference that did not run whole", own + f"{k}\trc=0\n", run((k, "rc=0")), {}, "did not run whole"),
+        ("a cell the wz arm did not record", run((k, "rc=0")), own + f"{_P}\tcells=1\n", {}, "recorded nothing"),
+        ("a cell only the wz arm recorded", run((k, "rc=0")), run((k, "rc=0"), ("z_g 0 call", "rc=0")), {},
+         "the reference did not"),
+        ("an unmade cell read otherwise", run((k, "unmade=x")), run((k, "unmade=y")), {}, "an unmade cell"),
+    ):
+        told, failed = compare(ref, wz, rows)
+        if (needle is None and failed) or (needle is not None and not any(needle in line for line in failed)):
+            failures.append(f"--compare, {what}: expected {needle or 'no failure'}, got {failed}")
+        if not told or "cell(s):" not in told[-1]:
+            failures.append(f"--compare, {what}: no count of the cells was told")
+
+    try:
+        real, _ = load(ROOT)
+    except (OSError, ValueError) as err:
+        return failures + [f"the tree's tables do not load for the runner: {err}"]
+    cells, _ = cells_of(real)
+    text = program(real, list(_RUNNER_FUNCTIONS))
+    keys = [f"{fn} {cell}" for fn in _RUNNER_FUNCTIONS for cell in cells[fn]]
+    missing = [key for key in keys if f'{{"{key}", ' not in text]
+    if missing:
+        failures.append(f"--program: cells with no entry in the program's table: {missing[:3]}")
+    for needle, what in (
+        ('z_keyexpr_is_canon(NULL, (size_t)14)', "a NULL text is given the typical length"),
+        ('"z_keyexpr_is_canon 2 max", "unmade", "' + PAST_BUFFER, "a length past its buffer is not run"),
+        ('z_slice_copy_from_buf(&a1, (const uint8_t *)"live-bytes", (size_t)0)', "a length of zero is run"),
+        ('z_string_copy_from_str(&a1, "")', "the empty text is a cell"),
+        ('"z_reply_err_loan 1 live", "unmade", "no live reply_err is made without a session"',
+         "a value only a session makes is unmade, and says why"),
+        ('"z_reply_err_loan 1 gravestone", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
+        ('z_bytes_empty(&o1)', "the empty payload is made for the contiguous view"),
+        ('"z_entity_global_id_new 1 valid", "a1.untouched"', "an out value is read for being untouched"),
+        ('"z_string_copy_from_str 1 gravestone", "a1.check"', "an owned target's check is recorded"),
+        ("pid_t child = fork();", "each cell runs in a child"),
+        (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
+    ):
+        if needle not in text:
+            failures.append(f"--program: {what}: {needle!r} is not in the program")
+    first = keys[0]
+    skipped = program(_with(real, cells={**real.cells, first: "exempt a reason of words"}), list(_RUNNER_FUNCTIONS))
+    if f'{_P}_say("{first}", "skipped", "exempt");' not in skipped:
+        failures.append("--program: a cell an exemption row names is run")
+    return failures
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--added", metavar="BASE..HEAD")
+    mode.add_argument("--program", nargs="+", metavar=("OUT", "FUNCTION"))
+    mode.add_argument("--compare", nargs=2, metavar=("REFERENCE", "WZ"))
     args = parser.parse_args(argv)
     if args.added is not None:
         return run_added(ROOT, args.added)
+    if args.program is not None:
+        if len(args.program) < 2:
+            parser.error("--program takes the file to write and one function at least")
+        return run_program(ROOT, args.program[0], args.program[1:])
+    if args.compare is not None:
+        return run_compare(ROOT, *args.compare)
     return selftest() if args.selftest else run_check(ROOT)
 
 

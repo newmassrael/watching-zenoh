@@ -430,7 +430,11 @@ red.
 4. Cell generator and runner, constructors and readers first, then the owned families; the
    owned-type walk of `pico_owned_gravestone_twice_and_diff.rs` is then a subset of the cells and is
    deleted in the same step, so the old path does not stay beside the new; the scoreboard's fifth
-   criterion.
+   criterion. Built so far: the program writer and the judgement of the gate's module
+   (`--program`, `--compare`, 9.4) and the test that runs them,
+   `crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs`, for its first ten
+   functions; not yet: the lane's own declaration (the test is an ignored one Layer E selects
+   meanwhile), the walk's deletion, the scoreboard criterion.
 5. Classification of the families without a session: bytes, slice, string, key expression,
    encoding, ids, closures, options. Each step lowers the number.
 6. The world: the `ZENOH_GENERIC` oracle arm, the world's C source, wz's attach; session cells,
@@ -440,6 +444,32 @@ red.
 7. Sequence generator, minimiser, corpus replay at landing.
 8. Mutation scope with the differential oracle.
 9. Windows.
+
+### 9.4 The cell runner as built
+
+`capi_pico_differential.py --program OUT FUNCTION...` writes one C program of every cell of the
+functions named, from the same reading of the inventory, families and rows the check makes, so the
+cells run are the cells counted. A cell's varied parameter takes its class, every other parameter
+the first class of its family the runner can make (`TYPICAL`), and the record says which (`with`).
+A cell runs in a child the program forks, under an alarm, and its record is one line a field: the
+return code or value, a returned pointer placed against the arguments (`null`, `argN`,
+`inside-argN`, `other`), the readers of a returned loan, an owned target's check and readers, a
+moved source's check, whether an out value or view was left untouched, and the signal or exit of a
+child that did not end by itself. A cell whose row exempts it is not run.
+
+The makers are the families' and grow by family: text, bytes, unsigned and signed values, ids and
+out values, every owned type's gravestone, moved-from and dropped states, and the live, empty and
+one-byte values of strings, slices and payloads. A value only a session makes (a reply error's live
+states) is unmade and says so, as is a length past its buffer (`LENGTH_OF`, the first of the roles
+of 3.2): neither library owns that memory, so such a cell is an exemption row, never a comparison.
+An unmade cell must read alike on the two arms.
+
+`--compare REFERENCE WZ` judges the two records by each cell's row: `compared` holds them equal,
+`stronger` holds wz's to the guarantee of 4.3 (no signal, the code of the class from the oracle's
+own header constants, an owned target left the gravestone), `pico-defect` holds them different,
+and a cell with no row is told with both records and judges nothing: that told output is what a
+function's rows are written from, after which its line leaves `not-compared.toml`. A reference
+that did not run whole, and a cell one arm recorded and the other did not, are failures of the run.
 
 ## 10. What each part would have caught, and what it still would not
 
