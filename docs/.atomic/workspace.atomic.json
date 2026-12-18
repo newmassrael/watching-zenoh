@@ -10506,6 +10506,205 @@
       "carry_forward_bullets": [
         "GO-1 (door writes GetOrder once in place) follows."
       ]
+    },
+    "Round 6362": {
+      "decision_summary": "Defect fix: three items unused in feature forms whose users are gated more narrowly, each cfg set to the union of its users (no allow).",
+      "changes_bullets": [
+        "transport_tx room_within: any(tx-held-wait, all(codec-push, session-unicast)); lent_control FLAG_DECL_M: any of the five declaration features whose arms write the M bit; test fixture peer_token_reply: the union of its two tests cfg."
+      ],
+      "verification_bullets": [
+        "Lane: clippy -p wz-session-core --all-targets -D warnings rc 0 in the red forms and the default; 15 static gates rc 0. Causes 551be926e7, d40e64afd3, 4c2172151e."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6363": {
+      "decision_summary": "Defect fix: the refused-open test expected rows back from an open now refused at its zid before it takes any memory (28e43f405e drew the zid first, as zenoh-pico does).",
+      "changes_bullets": [
+        "app_listen test renamed an_open_refused_at_its_zid_asks_no_memory_and_lends_no_row: counts reserves (refused open asks 0, returns 0), the table holds only the other session rows, a standing session asks one block and gives its rows back first."
+      ],
+      "verification_bullets": [
+        "Lane: reproduced red on origin/main via bx (0/1, left [] right [4]); after the fix 1/1 in listen,query,queryable,app-transport; clippy -D warnings that form; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6364": {
+      "decision_summary": "Structural replacement RD-1, design steps (docs and rows only): the read as zenoh-pico tasks, the line read of M1, and P4 the session duties as armed entries.",
+      "changes_bullets": [
+        "read-life-by-events.md 8.4.2 and 8.4.3: bodies by line against zenoh-pico, P4 structure (one time entry per duty kind, armed where the duty arises), targets, every body deleted; RD-1 row and its deletes."
+      ],
+      "verification_bullets": [
+        "Lane: 14 static gates rc 0, pre-commit passes; docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "M3 explain for P4 line table, then api and peer spike."
+      ]
+    },
+    "Round 6365": {
+      "decision_summary": "Structural replacement l3-W2, design (docs only): PW-2 split into 2a (threads images, after RD-1 entries) and 2b (single-threaded, after a spike), PW-3 delete list and marks, group receive keeps one receive per datagram.",
+      "changes_bullets": [
+        "docs/size/steps/pass-wait.md sections 3, 5, 6, 7: steps, order, the three cases the due word merges, syscall table per group case, PW-3 marks table."
+      ],
+      "verification_bullets": [
+        "Lane: 15 static gates rc 0 including size_register_gate --check; docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "PW-3 code next, before RD-1 moves session_turn."
+      ]
+    },
+    "Round 6366": {
+      "decision_summary": "Structural replacement S3-6 (put send), steps landing as ready, and the retirement of capability rest-puts (159), a break the owner approved on 2026-12-18.",
+      "changes_bullets": [
+        "put-one step 0, the design notes, p6, 1c steps 1 and 2, 2b design and step 1 (place word with note bits; FaceSite next word and ten bodies deleted), 1b design and the send-half holder table; rest-puts macro, Kconfig symbol and catalog row removed, pending record change=break."
+      ],
+      "verification_bullets": [
+        "Lane: 17 static gates rc 0, named tests pass (host-sync note 3 handed 5 model note 3, runtime-coop place 82 searches 22). Coordinator: capi_abi_baseline_gate PASS 42 baselines, abi_register --check PASS. Opcount INCLUSIVE 150: 1c put 2712.4 to 2520.0; 2b step 1 put 2523.0 to 2517.0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S3-6 step 4 (window door), 1b with line data, 2b step 2 after the reader place hold table."
+      ]
+    },
+    "Round 6367": {
+      "decision_summary": "Structural step RXD-G1.",
+      "changes_bullets": [
+        "As committed on the lane tip."
+      ],
+      "verification_bullets": [
+        "Measured merged with main: nostd 0, ship 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6368": {
+      "decision_summary": "Structural replacement RD-1 and PF-4, design steps (docs and rows only).",
+      "changes_bullets": [
+        "read-life-by-events.md 8.4.3 seat entry and the three cases of the due word; RD-1 after l3-W2-PW3; peer-as-pico.md 3.1 the accept read by body against zenoh-pico."
+      ],
+      "verification_bullets": [
+        "Lane: 14 static gates rc 0 per commit, pre-commit passes; docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "M3 line tables replace the estimates."
+      ]
+    },
+    "Round 6369": {
+      "decision_summary": "Move the SCE pin to 49224fe337e and take what it makes: a read's admission is its cursor's and a hook answers only the entries it is shown (ADR 0229 D2), a chain's kept entries are by one rank in every build (D8), a printed Rust codec is written from its source where it lies (ADR 0171), and the TLS provider and Mesh build moves that touch no wz crate.",
+      "changes_bullets": [
+        "vendor/sce to 49224fe337e alone; Cargo.lock refreshed; out/ regenerated by the pinned binary (77 files).",
+        "47 read sites adapted: 18 participant reads name the hook's set on the cursor (ChainAdmission::judged, wz_codecs::read_judged_by), 20 observer reads observe from their cursor, ChainHook impls lose admission/refused, three AdmissionSet literals state refuse_unknown.",
+        "Merged with origin/main (d867def21a): no conflict, no source, pin or generated file moved."
+      ],
+      "verification_bullets": [
+        "check wz-codecs, wz-session-core (default, unicast lane form, unicast+multicast+scouting+slot, no-default multicast+slot), wz-runtime-tokio, wz-capi-coop, wz-capi-pico rc0; static gates rc0.",
+        "On the merge d867def21a: clippy -D warnings wz-codecs, wz-session-core rc0; codecs judged_by 2; session-core lane form chain 4, push_read 8, request_read 5, in_place 30, scout 5, join 40, inbound 28 passed.",
+        "Kind: required feature (SCE pin)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "SR31 S1 (aa72fee72fd) and S2 (0ea24c0cf19) measured on this pin as sr31-s1-931 and sr31-s2-931."
+      ]
+    },
+    "Round 6370": {
+      "decision_summary": "Defect fix: wz-capi-coop linked wz-session-mcu in builds without groups, which cargo 1.100 reports as an unused dependency.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/Cargo.toml: wz-session-mcu optional, enabled by group; the session-core and runtime-coop features it carried are named directly; dev-dependency for the unit test; four deploy lock files lose the entries."
+      ],
+      "verification_bullets": [
+        "Lane: cargo tree -e features shows the session-core, runtime-coop and codecs feature sets unchanged in default and no-default; check and clippy -D warnings capi-coop default and group rc 0; check capi-pico; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6371": {
+      "decision_summary": "Defect fix (bx debt 644): the pinned host C compiler is built to the same bytes on any machine, so a toolchain fingerprint names the recipe, not the machine.",
+      "changes_bullets": [
+        "scripts/toolchain/cc: deterministic install (manifest and digest), --disable-fixincludes, LEX=: for binutils, the PCH checksum line rewritten to a fixed build path, NEEDED check of every ELF; bx.toml command cc-repro; docs/design/pinned-host-cc.md cause table."
+      ],
+      "verification_bullets": [
+        "Coordinator: bx --command cc-repro on pc6 (2396 s) and pc2 (3319 s), both rc 0; manifests identical, digest 2c31a3623e96c046 over 1742 paths on both (the previous run differed in 17 paths). Lane: 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "bx-00 can bind runs to the recipe digest."
+      ]
+    },
+    "Round 6372": {
+      "decision_summary": "Structural step AX-6.",
+      "changes_bullets": [
+        "As committed on the lane tip."
+      ],
+      "verification_bullets": [
+        "Measured merged with main (94097dca72): api -148, pdef -180, nostd -1,048, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6373": {
+      "decision_summary": "Structural replacement l3-W2, step PW-3: the read marks what its wait found once and the session turn runs only when a port, a scout socket or a session came.",
+      "changes_bullets": [
+        "Session::mark_found marks face rows in ReadyRows, ports in ReaderOwn PortsFound, scout sockets in ReaderOwn; dial answers without the lock; session_turn loses back, told and room. Deleted: Session::end_wait, tell_found, look_at_answered_dials, TELLS_WAITS, LinkSupervisor::dials_answered, FoundPorts, RowWalk.untold, RowsWalked.told, Waited.wait, the wait argument of look, group_look and group_life."
+      ],
+      "verification_bullets": [
+        "Lane: runtime-coop three forms pass with two new tests; capi-coop listen,push 1, listen,query,queryable,push 1, listen,scout-answer 7 pass; clippy -D warnings in eight forms rc 0; 15 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Whole capi-coop sim and listen suites run once after landing (session turns are fewer)."
+      ]
+    },
+    "Round 6374": {
+      "decision_summary": "Defect fix: a session over the program transport alone parked on system waits the model cannot see (R2b, ef84dcb1e2), so the model run hung; it now parks on its own waits. Lane C1mq judges the model-run doors at every landing.",
+      "changes_bullets": [
+        "wz-runtime-coop either_links JoinedWaits states System, Program, Both(link-settings); no eventfd or IOCP port for a program-only session; A::Waits: Default and JoinedWake removed; StackWake. Lane C1mq (presubmit) with per-leg timeout; the doors and group-declarations legs move from C1mc. Docs feature-cells, win-io-structure, zext-link-settings."
+      ],
+      "verification_bullets": [
+        "Lane: the hanging test 1 passed 0.26 s; C1mq legs doors 16 and group-declarations 1 pass; either_links 19 and link-settings,model 33 pass; clippy two forms; 14 static gates and size_register_gate rc 0. Coordinator: lanes_gate and lane_digest report the same findings on origin/main (pre-existing red, owner assigned), no new finding from this tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "model STUCK watchdog that fails when only host time moves (driver-links)."
+      ]
     }
   },
   "inventory_entries": {

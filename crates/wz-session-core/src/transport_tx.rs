@@ -2121,7 +2121,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     #[cfg(all(
         feature = "alloc",
         wz_data_send,
-        any(feature = "tx-held-wait", feature = "codec-push")
+        any(
+            feature = "tx-held-wait",
+            all(feature = "codec-push", feature = "session-unicast")
+        )
     ))]
     pub(crate) fn room_within(
         &self,

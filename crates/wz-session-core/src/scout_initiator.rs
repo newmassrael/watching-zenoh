@@ -187,6 +187,7 @@ pub fn classify_ignored_scout_rx(zid: &[u8], datagram: &[u8]) -> ScoutRxIgnored 
     match header & 0x1F {
         wire_const::S_MID_SCOUT => {
             let Ok(scout) = SceCursor::new(datagram)
+                .observing()
                 .read_frame(|reader| ScoutingScoutView::read_with(reader, &mut Observer))
             else {
                 return ScoutRxIgnored::Undecodable;
@@ -204,6 +205,7 @@ pub fn classify_ignored_scout_rx(zid: &[u8], datagram: &[u8]) -> ScoutRxIgnored 
         }
         wire_const::S_MID_HELLO => {
             let Ok(hello) = SceCursor::new(datagram)
+                .observing()
                 .read_frame(|reader| ScoutingHelloView::read_with(reader, &mut Observer))
             else {
                 return ScoutRxIgnored::Undecodable;

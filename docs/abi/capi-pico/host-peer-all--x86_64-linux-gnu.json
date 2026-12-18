@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 121,
+ "revision": 122,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -100,6 +100,17 @@
     "type struct <zext_entity_links_row_t> removed",
     "type zext_entity_links_row_t removed",
     "type zext_pfn_config_set_entity_links_t removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 122,
+   "reason": "rest-puts-in-every-build: A break, approved by the owner, 2026-12-18: Every put of a link is sent by one body, the send place's, which writes the frame's header and\nlays the put behind it into what the link lends; where that is a record of the link's ring it is\nhanded over in the same call. The capability chose a second way of sending such a put, which is\ngone, and what a build does there is a fact of its links, not a choice a program makes: no switch,\nno crate feature and no policy are left for it. A name that chooses nothing would be a false\nsurface, so the capability goes.; window-joins-in-every-build: A break, approved by the owner, 2026-12-17: Every build of the library compiles the batch window, and the one send of a put joins the frame its\nlink holds open with no room asked and no number taken, whatever form the faces' send places take.\nThe capability chose a second body for such a put, which is gone with it: a name that chooses\nnothing would be a false surface, so the capability goes. Its header value of 0 in the zenoh-pico\narm said that arm had no such body, which now no arm has.",
+   "breaks": [
+    "macro ZEXT_CAP_REST_PUTS removed",
+    "macro ZEXT_CAP_WINDOW_JOINS removed",
+    "macro ZEXT_FEATURE_REST_PUTS removed",
+    "macro ZEXT_FEATURE_WINDOW_JOINS removed"
    ]
   }
  ],
@@ -2881,7 +2892,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 121",
+  "ZEXT_ABI_REVISION": "= 122",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -3027,7 +3038,6 @@
   "ZEXT_CAP_REMOTE_DECLARATION_WATCH": "= 24",
   "ZEXT_CAP_REPLAY_CACHE": "= 55",
   "ZEXT_CAP_RESOURCE_SNAPSHOT": "= 21",
-  "ZEXT_CAP_REST_PUTS": "= 159",
   "ZEXT_CAP_RX_KEY_PLANS": "= 144",
   "ZEXT_CAP_SCOUT": "= 2",
   "ZEXT_CAP_SCOUTING_EXT_READ_PAST": "= 99",
@@ -3066,7 +3076,6 @@
   "ZEXT_CAP_UNHELD_TOKEN_RETRACTION": "= 150",
   "ZEXT_CAP_UNKNOWN_RETRACTION_COUNT": "= 186",
   "ZEXT_CAP_UNSTABLE_API": "= 26",
-  "ZEXT_CAP_WINDOW_JOINS": "= 155",
   "ZEXT_CHANNEL_FULL_DROP_OLDEST": "= 1",
   "ZEXT_CHANNEL_FULL_REFUSE": "= 0",
   "ZEXT_CLOCK_HOLDOVER_EXPIRED": "= 2",
@@ -3336,7 +3345,6 @@
   "ZEXT_FEATURE_REMOTE_DECLARATION_WATCH": "= 1",
   "ZEXT_FEATURE_REPLAY_CACHE": "= 1",
   "ZEXT_FEATURE_RESOURCE_SNAPSHOT": "= 1",
-  "ZEXT_FEATURE_REST_PUTS": "= 1",
   "ZEXT_FEATURE_RX_KEY_PLANS": "= 1",
   "ZEXT_FEATURE_SCOUTING_EXT_READ_PAST": "= 1",
   "ZEXT_FEATURE_SCOUT_GROUP_SOCKET": "= 1",
@@ -3373,7 +3381,6 @@
   "ZEXT_FEATURE_UDP_LISTEN": "= 1",
   "ZEXT_FEATURE_UNHELD_TOKEN_RETRACTION": "= 1",
   "ZEXT_FEATURE_UNKNOWN_RETRACTION_COUNT": "= 1",
-  "ZEXT_FEATURE_WINDOW_JOINS": "= 1",
   "ZEXT_GET_ANSWERED": "= 0",
   "ZEXT_GET_CANCELLED": "= 2",
   "ZEXT_GET_CLOSED": "= 3",

@@ -54,38 +54,6 @@ pub(super) static CHAIN_ADMIT_F7EDDBFD3D4BB126: ::sce_forge_runtime::codec::Chai
     ::sce_forge_runtime::codec::Span::range(4, 1),
 ).ruled(CHAIN_RULES_F7EDDBFD3D4BB126);
 
-/// How the chains of the set over this codec that state it alike are scanned
-/// (docs/adr/0173, docs/adr/0225 D3): where they end, their depth and the bits
-/// of the entry's carrier that end them, as data the runtime's one scan reads,
-/// handed beside the site of each chain.
-#[allow(dead_code)]
-pub(super) static CHAIN_SCAN_DC83D59E350A5C15: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        0,
-    ),
-    0,
-).admitting(&CHAIN_ADMIT_969097BE8EC00A80);
-
-/// How the chains of the set over this codec that state it alike are scanned
-/// (docs/adr/0173, docs/adr/0225 D3): where they end, their depth and the bits
-/// of the entry's carrier that end them, as data the runtime's one scan reads,
-/// handed beside the site of each chain.
-#[allow(dead_code)]
-pub(super) static CHAIN_SCAN_0F5B74AEE97857A4: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        0,
-    ),
-    0,
-).admitting(&CHAIN_ADMIT_F7EDDBFD3D4BB126);
-
 /// A tag `ExtEntry` names no arm for, which its default arm holds: a
 /// value inside the 2 bits the tag is read from and outside
 /// every arm's tag (docs/adr/0065 §6 R3). A default arm is written with the tag
@@ -670,44 +638,50 @@ impl ExtEntryOverrides {
     }
 }
 
-// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
-/// What a form of `ExtEntry` says beside the arm of its variant: its presented
-/// fields, which the entry of an arm (`ExtEntryWire::encode_{arm}`) reads
-/// apart from the arm's body (docs/adr/0171).
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`ExtEntrySource`], by filling the
-/// parts ([`ExtEntryParts::of`]).
-#[doc(hidden)]
-pub trait ExtEntryEnvelopeForm: ::sce_forge_runtime::__private::Form {
+// ── Source (docs/adr/0232) ───────────────────────────────────────────
+/// What a value of `ExtEntry` says beside the arm of its variant: its
+/// presented fields, which the entry of an arm (`ExtEntryWire::encode_{arm}`)
+/// reads apart from the arm's body (docs/adr/0171).
+/// The codec's writer reads each accessor once where the value lies and
+/// builds no parts (docs/adr/0232). A consumer's type implements it, as
+/// the codec's own value, view and parts do. A length, a count or the
+/// flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait ExtEntryEnvelopeSource {
     /// The `header` field.
     fn header(&self) -> u8;
 }
 
-/// The forms of `ExtEntry` its printed body writes: their fields
-/// ([`ExtEntryEnvelopeForm`]) and the arm of the variant each holds, written by the
-/// form the build gives the codec.
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`ExtEntrySource`], by filling the
-/// parts ([`ExtEntryParts::of`]).
-#[doc(hidden)]
-pub trait ExtEntryForm: ExtEntryEnvelopeForm {
+/// What a value of `ExtEntry` says: its presented fields
+/// ([`ExtEntryEnvelopeSource`]) and the arm of its variant it holds, each
+/// arm's body a source of the arm's codec.
+pub trait ExtEntrySource: ExtEntryEnvelopeSource {
     /// The arm of the variant this value holds.
     fn body(&self) -> ExtEntryVariantForm<'_, impl super::ext_unit::ExtUnitForm, impl super::ext_zint::ExtZintForm, impl super::ext_zbuf::ExtZbufForm, impl super::ext_unit::ExtUnitForm>;
 
     /// [`Self::write_form`] with the flags a parent sets in place of the
     /// ones the value holds.
-    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error>;
+    #[doc(hidden)]
+    #[inline]
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
+        ExtEntryWire::write_printed_in(self, w, over)
+    }
 
-    /// Write the value into `w` by the form the build gives the codec: its
-    /// printed body, or its table. A parent writes a value it holds
-    /// through this, whatever form the value is in.
+    /// Write the value into `w` by the codec's printed body, which reads
+    /// each accessor where the value lies. A parent writes a value it
+    /// holds through this, whatever type holds it.
+    #[doc(hidden)]
     #[inline]
     fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         self.write_form_in(w, &ExtEntryOverrides::default())
     }
 }
+
+#[doc(hidden)]
+pub use self::ExtEntryEnvelopeSource as ExtEntryEnvelopeForm;
+
+#[doc(hidden)]
+pub use self::ExtEntrySource as ExtEntryForm;
 
 impl<T: ExtEntryEnvelopeForm + ?Sized> ExtEntryEnvelopeForm for &T {
     fn header(&self) -> u8 {
@@ -723,25 +697,6 @@ impl<T: ExtEntryForm + ?Sized> ExtEntryForm for &T {
     fn write_form_in<K: SceSink>(&self, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         (**self).write_form_in(w, over)
     }
-}
-
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `ExtEntry` says beside the arm of its variant: its presented
-/// fields, each in the type its parts hold it in.
-/// A consumer's type implements it, and its value reaches the encode through
-/// the parts it fills ([`ExtEntryParts::of`]), the one way in. A length, a count or
-/// the flag a gated field is announced by is not among them; the encode
-/// computes those from what is.
-pub trait ExtEntryEnvelopeSource {
-    /// The `header` field.
-    fn header(&self) -> u8;
-}
-
-/// What a value of `ExtEntry` says: its presented fields ([`ExtEntryEnvelopeSource`]) and
-/// the arm of its variant it holds, as its parts hold it.
-pub trait ExtEntrySource: ExtEntryEnvelopeSource {
-    /// The arm of the variant this value holds.
-    fn body(&self) -> ExtEntryPartsBody<'_>;
 }
 
 /// The arm of `ExtEntry`'s variant that [`ExtEntryParts`] holds, its body in place.
@@ -761,8 +716,9 @@ pub enum ExtEntryPartsBody<'a> {
 /// A value of `ExtEntry` held in the types a caller already has, which the
 /// encode alone reads (docs/adr/0180, D5): each list a slice of its
 /// entries' parts within its bound, each body its own parts in place and
-/// each byte string a run of slices. A consumer's value is read into it
-/// by [`Self::of`], the one way it reaches the encode.
+/// each byte string a run of slices. It is one form of the value, written
+/// by the codec's source trait as a consumer's own value is
+/// (docs/adr/0232).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -784,10 +740,6 @@ pub struct ExtEntryEnvelopeParts {
     pub header: u8,
 }
 
-impl<'a> ::sce_forge_runtime::__private::Form for ExtEntryParts<'a> {}
-
-impl ::sce_forge_runtime::__private::Form for ExtEntryEnvelopeParts {}
-
 impl<'a> ExtEntryEnvelopeForm for ExtEntryParts<'a> {
     fn header(&self) -> u8 {
         self.header
@@ -803,10 +755,6 @@ impl<'a> ExtEntryForm for ExtEntryParts<'a> {
             ExtEntryPartsBody::Default { tag, body } => ExtEntryVariantForm::Default { tag: *tag, body },
         }
     }
-    #[inline]
-    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
-        ExtEntryWire::write_printed_in(self, w, over)
-    }
 }
 
 impl ExtEntryEnvelopeForm for ExtEntryEnvelopeParts {
@@ -817,33 +765,11 @@ impl ExtEntryEnvelopeForm for ExtEntryEnvelopeParts {
 
 #[allow(dead_code)]
 impl<'a> ExtEntryParts<'a> {
-    /// The parts of what `src` says, each accessor of [`ExtEntrySource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: ExtEntrySource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            header: src.header(),
-            body: src.body(),
-        }
-    }
-
     /// Encode the parts into the caller-owned sink: the bytes the codec's
     /// `encode` writes for the value they hold, by the form the build gives
     /// the codec.
     pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         ExtEntryWire::encode_form(self, w)
-    }
-}
-
-#[allow(dead_code)]
-impl ExtEntryEnvelopeParts {
-    /// The parts of what `src` says, each accessor of [`ExtEntryEnvelopeSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: ExtEntryEnvelopeSource + ?Sized>(src: &S) -> Self {
-        Self {
-            header: src.header(),
-        }
     }
 }
 
@@ -862,8 +788,6 @@ impl<'a> ExtEntryParts<'a> {
     };
 }
 
-impl<S: ExtEntryWrite> ::sce_forge_runtime::__private::Form for ExtEntryOwned<S> {}
-
 impl<S: ExtEntryWrite> ExtEntryEnvelopeForm for ExtEntryOwned<S> {
     fn header(&self) -> u8 {
         self.header
@@ -879,13 +803,7 @@ impl<S: ExtEntryWrite> ExtEntryForm for ExtEntryOwned<S> {
             ExtEntryOwnedVariant::Default { tag, body } => ExtEntryVariantForm::Default { tag: *tag, body },
         }
     }
-    #[inline]
-    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
-        ExtEntryWire::write_printed_in(self, w, over)
-    }
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for ExtEntryView<'a> {}
 
 impl<'a> ExtEntryEnvelopeForm for ExtEntryView<'a> {
     fn header(&self) -> u8 {
@@ -901,10 +819,6 @@ impl<'a> ExtEntryForm for ExtEntryView<'a> {
             ExtEntryViewVariant::CodecZenohExtZbuf(_b) => ExtEntryVariantForm::CodecZenohExtZbuf(_b),
             ExtEntryViewVariant::Default { tag, body } => ExtEntryVariantForm::Default { tag: *tag, body },
         }
-    }
-    #[inline]
-    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
-        ExtEntryWire::write_printed_in(self, w, over)
     }
 }
 
@@ -997,20 +911,20 @@ impl ExtEntryWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_ext_unit<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_ext_unit<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_unit(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_ext_unit`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_unit<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_unit<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_unit_in(src, body, w, &ExtEntryOverrides::default())
     }
 
     /// [`Self::write_codec_zenoh_ext_unit`] with the flags a parent sets in place of the
     /// ones `src` holds.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_unit_in<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_unit::ExtUnitParts, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_unit_in<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         let _d_header_enc: u8 = 0;
         let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
         if let Some(_o) = over.header_m {
@@ -1029,7 +943,7 @@ impl ExtEntryWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_codec_zenoh_ext_unit(src: &ExtEntryEnvelopeParts, body: &super::ext_unit::ExtUnitParts) -> usize {
+    pub fn count_codec_zenoh_ext_unit<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized>(src: &S, body: &B) -> usize {
         let over = &ExtEntryOverrides::default();
         let mut _n: usize = 0;
         let _d_header_enc: u8 = 0;
@@ -1050,20 +964,20 @@ impl ExtEntryWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_ext_zint<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_zint::ExtZintParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_ext_zint<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_zint::ExtZintForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_zint(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_ext_zint`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_zint<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_zint::ExtZintParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_zint<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_zint::ExtZintForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_zint_in(src, body, w, &ExtEntryOverrides::default())
     }
 
     /// [`Self::write_codec_zenoh_ext_zint`] with the flags a parent sets in place of the
     /// ones `src` holds.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_zint_in<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_zint::ExtZintParts, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_zint_in<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_zint::ExtZintForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         let _d_header_enc: u8 = 1;
         let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
         if let Some(_o) = over.header_m {
@@ -1082,7 +996,7 @@ impl ExtEntryWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_codec_zenoh_ext_zint(src: &ExtEntryEnvelopeParts, body: &super::ext_zint::ExtZintParts) -> usize {
+    pub fn count_codec_zenoh_ext_zint<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_zint::ExtZintForm + ?Sized>(src: &S, body: &B) -> usize {
         let over = &ExtEntryOverrides::default();
         let mut _n: usize = 0;
         let _d_header_enc: u8 = 1;
@@ -1103,20 +1017,20 @@ impl ExtEntryWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_ext_zbuf<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_zbuf::ExtZbufParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_ext_zbuf<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_zbuf::ExtZbufForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_zbuf(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_ext_zbuf`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_zbuf<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_zbuf::ExtZbufParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_zbuf<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_zbuf::ExtZbufForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_ext_zbuf_in(src, body, w, &ExtEntryOverrides::default())
     }
 
     /// [`Self::write_codec_zenoh_ext_zbuf`] with the flags a parent sets in place of the
     /// ones `src` holds.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_ext_zbuf_in<K: SceSink>(src: &ExtEntryEnvelopeParts, body: &super::ext_zbuf::ExtZbufParts<'_>, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_ext_zbuf_in<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_zbuf::ExtZbufForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         let _d_header_enc: u8 = 2;
         let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
         if let Some(_o) = over.header_m {
@@ -1135,7 +1049,7 @@ impl ExtEntryWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_codec_zenoh_ext_zbuf(src: &ExtEntryEnvelopeParts, body: &super::ext_zbuf::ExtZbufParts<'_>) -> usize {
+    pub fn count_codec_zenoh_ext_zbuf<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_zbuf::ExtZbufForm + ?Sized>(src: &S, body: &B) -> usize {
         let over = &ExtEntryOverrides::default();
         let mut _n: usize = 0;
         let _d_header_enc: u8 = 2;
@@ -1156,20 +1070,20 @@ impl ExtEntryWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_default<K: SceSink>(src: &ExtEntryEnvelopeParts, tag: ExtEntryUnknownTag, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_default<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized, K: SceSink>(src: &S, tag: ExtEntryUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_default(src, tag, body, w)
     }
 
     /// [`Self::encode_default`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_default<K: SceSink>(src: &ExtEntryEnvelopeParts, tag: ExtEntryUnknownTag, body: &super::ext_unit::ExtUnitParts, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_default<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized, K: SceSink>(src: &S, tag: ExtEntryUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_default_in(src, tag, body, w, &ExtEntryOverrides::default())
     }
 
     /// [`Self::write_default`] with the flags a parent sets in place of the
     /// ones `src` holds.
     #[doc(hidden)]
-    pub fn write_default_in<K: SceSink>(src: &ExtEntryEnvelopeParts, tag: ExtEntryUnknownTag, body: &super::ext_unit::ExtUnitParts, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
+    pub fn write_default_in<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized, K: SceSink>(src: &S, tag: ExtEntryUnknownTag, body: &B, w: &mut K, over: &ExtEntryOverrides) -> Result<(), K::Error> {
         let _d_header_enc: u8 = tag.get();
         let mut _c_header: u8 = (src.header() & !0x60) | (_d_header_enc << 5);
         if let Some(_o) = over.header_m {
@@ -1188,7 +1102,7 @@ impl ExtEntryWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_default(src: &ExtEntryEnvelopeParts, tag: ExtEntryUnknownTag, body: &super::ext_unit::ExtUnitParts) -> usize {
+    pub fn count_default<S: ExtEntryEnvelopeForm + ?Sized, B: super::ext_unit::ExtUnitForm + ?Sized>(src: &S, tag: ExtEntryUnknownTag, body: &B) -> usize {
         let over = &ExtEntryOverrides::default();
         let mut _n: usize = 0;
         let _d_header_enc: u8 = tag.get();
@@ -1313,23 +1227,6 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ExtEntryParts<'a> {
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
 pub trait ExtEntryHook<'f>: super::ext_unit::ExtUnitHook<'f> + super::ext_zint::ExtZintHook<'f> + super::ext_zbuf::ExtZbufHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::ext_unit::ExtUnitHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::ext_zint::ExtZintHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -1351,58 +1248,17 @@ pub trait ExtEntryHook<'f>: super::ext_unit::ExtUnitHook<'f> + super::ext_zint::
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::ext_unit::ExtUnitHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::ext_zint::ExtZintHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::ext_unit::ExtUnitHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::ext_zint::ExtZintHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::ext_zbuf::ExtZbufHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 impl<'f, H: ?Sized> ExtEntryHook<'f> for H where H: super::ext_unit::ExtUnitHook<'f> + super::ext_zint::ExtZintHook<'f> + super::ext_zbuf::ExtZbufHook<'f> {}
 
 /// A `ExtEntryHook` as the hook the table of `ExtEntryView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
-/// printed read shows it, and judged by what its chain admits where that hook reads
-/// as a participant.
+/// printed read shows it.
 #[allow(dead_code)]
 pub struct ExtEntryTableHook<'h, H: ?Sized>(pub &'h mut H);
 
 impl<'f, H: ?Sized + ExtEntryHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for ExtEntryTableHook<'_, H> {
-    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
-        <H as ExtEntryHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
-    }
-
     fn entry(
         &mut self,
         site: ::sce_forge_runtime::codec::ChainSite,
@@ -1410,24 +1266,6 @@ impl<'f, H: ?Sized + ExtEntryHook<'f>> ::sce_forge_runtime::table::TableHook<'f>
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as ExtEntryHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
-    }
-
-    fn admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
-        <H as ExtEntryHook<'f>>::table_admission(self.0, entry, site)
-            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
-    }
-
-    fn refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) {
-        <H as ExtEntryHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 

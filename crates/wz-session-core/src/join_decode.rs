@@ -65,9 +65,13 @@ pub(crate) fn join_at<'a>(
             crate::ext_admit::ChainRules::BUILD,
             wire_const::T_MID_JOIN,
         );
-        return cursor.read_frame(|reader| TransportJoinView::read_with(reader, &mut made));
+        return made.judged(cursor, |cursor, hook| {
+            cursor.read_frame(|reader| TransportJoinView::read_with(reader, hook))
+        });
     };
-    cursor.read_frame(|reader| TransportJoinView::read_with(reader, hook))
+    hook.judged(cursor, |cursor, hook| {
+        cursor.read_frame(|reader| TransportJoinView::read_with(reader, hook))
+    })
 }
 
 /// If `bytes` is a multicast JOIN datagram, its body (a borrowed view into

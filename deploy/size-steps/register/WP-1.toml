@@ -5,5 +5,6 @@ status = "not-started"
 families = ["read-turn", "peers", "lease", "rest"]
 cases = ["pico-peer-coop"]
 owner = "l3-readturn-1215"
-estimate = [9000, 15000]
-deletes = ["Session::session_turn", "PumpRows::hold_face", "PumpRows::any_awake", "Session::walk_dues", "AddedFaces::dial_besides", "Session::walk", "DirectFace::step_look", "DirectFace::begin_look"]
+# session_turn and walk_dues (3,340 and 456 B, peer) went to RD-1, which owns the session's own turn.
+estimate = [5200, 11200]
+deletes = ["PumpRows::hold_face", "PumpRows::any_awake", "AddedFaces::dial_besides", "Session::walk", "DirectFace::step_look", "DirectFace::begin_look"]

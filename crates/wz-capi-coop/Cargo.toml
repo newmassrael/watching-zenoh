@@ -99,6 +99,12 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "keyexpr-wildcard-double",
     "keyexpr-dollar-star",
     "keyexpr-includes",
+    # The unicast session the engine dials and keeps alive.
+    "connect-endpoints",
+    "session-unicast-open",
+    "codec-init-body",
+    "codec-open-body",
+    "transport-keepalive",
 ] }
 # The late commits of a block whose tables commit their rows as they first reach them
 # (`commit-rows`).
@@ -112,8 +118,10 @@ wz-heap = { path = "../wz-heap", default-features = false }
 # (`reassembly-slots`): a fragment is copied once, from where the link holds it into its slot.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = [
     "alloc",
+    "reassembly",
     "reassembly-slots",
     "transport-batching",
+    "transport-keepalive",
 ] }
 # The runtime's refusal of a spawn, which an open that had no task for a link answers with.
 wz-runtime-core = { path = "../wz-runtime-core", default-features = false }
@@ -129,8 +137,8 @@ sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", def
 wz-router-core = { path = "../wz-router-core", optional = true }
 # The node id the router is made with (`router`).
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
-# The session shell's action bundle, its group session and the application layer's dispatch.
-wz-session-mcu = { path = "../wz-session-mcu", default-features = false, features = [
+# The session shell's group session (`group`).
+wz-session-mcu = { path = "../wz-session-mcu", optional = true, default-features = false, features = [
     "alloc",
     "dial",
     "transport-keepalive",
@@ -465,8 +473,8 @@ queryable = [
     "wz-session-core/request-query",
     "wz-session-core/codec-response",
     "wz-session-core/codec-response-final",
-    "wz-session-mcu/codec-response",
-    "wz-session-mcu/codec-response-final",
+    "wz-session-mcu?/codec-response",
+    "wz-session-mcu?/codec-response-final",
 ]
 # Delivery to the session's own subscribers (zenoh-pico's `Z_FEATURE_LOCAL_SUBSCRIBER`), carried
 # into the build: a session whose `local-subscriber` policy is on has a put reach the subscribers
@@ -911,7 +919,7 @@ lease-expiry-close = ["wz-session-core/lease-expiry-close"]
 fragment-pacing = [
     "wz-session-core/fragment-pacing",
     "wz-runtime-coop/fragment-pacing",
-    "wz-session-mcu/fragment-pacing",
+    "wz-session-mcu?/fragment-pacing",
     "wz-runtime-posix?/fragment-pacing",
     "wz-tls-mbedtls?/fragment-pacing",
 ]
@@ -1000,7 +1008,7 @@ query-replies-with-final = [
 # `carries-multicast-send-hold`): the build carries the hold's code, so a session of it, a test's
 # among them, may turn it on. It changes nothing in a build that joins no group.
 multicast-send-hold = [
-    "wz-session-mcu/multicast-send-hold",
+    "wz-session-mcu?/multicast-send-hold",
     "wz-session-core/carries-multicast-send-hold",
 ]
 # `group-tx-coalesce`: a message a session sends on a group may leave its frame open for the
@@ -1013,7 +1021,7 @@ multicast-send-hold = [
 # engine's part of it is built where reads wait on another thread (`threads`) and groups are
 # joined (`group`). It changes nothing in a build that joins no group.
 group-tx-coalesce = [
-    "wz-session-mcu/group-tx-coalesce",
+    "wz-session-mcu?/group-tx-coalesce",
     "wz-session-core/carries-group-tx-coalesce",
 ]
 # `group-rx-burst`: a group joined on the host's sockets read in bursts, one call of a host that
@@ -1154,6 +1162,7 @@ app-transport = [
 group = [
     # A group's stage writes and reads the Pushes of its members.
     "push",
+    "dep:wz-session-mcu",
     "wz-runtime-coop/group",
     "wz-session-control/group",
     "wz-session-mcu/transport-multicast",
@@ -1391,7 +1400,7 @@ metrics-gzip = ["wz-admin?/metrics-gzip"]
 link-facts = [
     "connectivity",
     "wz-session-core/link-loss-count",
-    "wz-session-mcu/link-loss-count",
+    "wz-session-mcu?/link-loss-count",
     "wz-runtime-coop/link-loss-count",
 ]
 # What a session counted since its open, read with no callback (`Session::session_counts`): the
@@ -1415,7 +1424,7 @@ link-loss-detail = [
     "link-facts",
     "wz-capi-port/link-loss-detail",
     "wz-session-core/link-loss-detail",
-    "wz-session-mcu/link-loss-detail",
+    "wz-session-mcu?/link-loss-detail",
     "wz-runtime-coop/link-loss-detail",
 ]
 # `held-close`: a close that waits for its session's threads under one deadline over every call of
@@ -1446,7 +1455,7 @@ liveliness = [
     "wz-session-core/declare-token",
     "wz-session-core/liveliness-token",
     "wz-session-core/liveliness-subscriber",
-    "wz-session-mcu/liveliness-token",
+    "wz-session-mcu?/liveliness-token",
     # The router role's tokens and liveliness subscribers are its router's local tokens.
     "wz-router-core?/routing-token-tables",
 ]
@@ -1578,7 +1587,7 @@ transport-stats = [
     # With `admin-space`, the registry its metrics leg is written from.
     "wz-admin?/adminspace-stats",
     "wz-session-core/transport-stats",
-    "wz-session-mcu/transport-stats",
+    "wz-session-mcu?/transport-stats",
     "wz-router-core?/transport-stats",
     "wz-open-plan?/transport-stats",
 ]
@@ -1917,6 +1926,9 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 # one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A host build's sections
 # take no lock (`single-context`) and reach none of it.
 critical-section = { version = "1", features = ["std"] }
+# The tests drive a session with the application layer's dispatch (`app_layer::dispatch_to`),
+# which a build without `group` links none of.
+wz-session-mcu = { path = "../wz-session-mcu", default-features = false, features = ["alloc"] }
 # The stand-in names the subscriber of each declaration it is told, in both forms its session reads
 # one in (owned and where its frame lies), so a test of the replay reads what was told in order.
 wz-codecs = { path = "../wz-codecs", default-features = false }

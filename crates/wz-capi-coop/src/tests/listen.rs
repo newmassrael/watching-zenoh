@@ -1867,12 +1867,13 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
 }
 
 /// A listener's reads of a client's puts, each found by the read's wait and read by the face's
-/// step with no look, run no turn of the session's own for the wait in a build where a wait has
-/// nothing to tell under the session's lock (`Session::TELLS_WAITS`): the session's entry is
-/// served where it came alone, and the session's clock stands. CONTROL: every put heard. Turned red
-/// by a pass that runs the session's turn for a wait no look told (`Session::end_pass`), which takes
-/// the session's lock once a read. Run under each seed of `SEEDS`.
-#[cfg(all(feature = "threads", feature = "push", not(feature = "scout-answer")))]
+/// step with no look, run no turn of the session's own for the wait: what the wait found is marked
+/// where its readers read it (`Session::mark_found`), and the session's entry is served where it
+/// came alone, a port or the scouting group's input found, and the session's clock stands. CONTROL:
+/// every put heard. Turned red by a pass that runs the session's turn for a wait that found only a
+/// face's input (`Session::end_pass`), which takes the session's lock once a read. Run under each
+/// seed of `SEEDS`.
+#[cfg(all(feature = "threads", feature = "push"))]
 #[test]
 fn a_read_whose_wait_no_look_told_runs_no_session_turn_for_it() {
     each_seed(|seed| {

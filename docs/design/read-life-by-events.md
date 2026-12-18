@@ -537,9 +537,160 @@ the look's form alone (8.4, at most 880 B).
 So the carry (P3) is not the read's main replacement in any case. W1 as written takes back at most
 880 B of P2; the read's main replacement is P2 and P4 together: the life's inputs told by the pass's
 lines and the session's own work as timed entries, each body one of zenoh-pico's (the read task,
-the lease and keep-alive tasks, the accept task). W1 folds into it as its first step.
+the lease and keep-alive tasks, the accept task), the register's row `RD-1`. W1 folds into it as
+its first step.
 `session_turn` is named by three rows (`WP-1` 9,000 to 15,000, `OL-8b` 3,354 to 3,764, and W1's
 before 8): its bytes are counted once here, in P4.
+
+#### 8.4.2 The M1 reading, by line
+
+The explain reading of origin/main `a1bca3395f` with `--bodies` (the patterns of 8.6), read
+2026-12-18 **L**. Between 8's reading and this one the read's seat landed, which moved
+`accept_links` out of `session_turn` into a body of its own and the session's entries into
+`seat_wait`. The parts of 8.4.1 again, api / client / peer:
+
+| part | wz | zenoh-pico | over |
+|---|---:|---:|---:|
+| P1 (`pump`, `link_wait`, `seat_wait`, `end_wait`) | 7,974 / 1,301 / 3,107 | 2,648 / 1,273 / 2,453 | 5,326 / 28 / 654 |
+| P2 (`look`, `look_input`, `row_turn`) | 4,776 / 2,290 / 3,473 | 0 | 4,776 / 2,290 / 3,473 |
+| P3 (`SessionState::look`, `begin_handshake`) | 6,084 / 1,581 / 2,932 | 2,828 / 1,876 / 2,326 | 3,256 / -295 / 606 |
+| P4 (`session_turn` 2,379 / none / 805, `accept_links` 2,419 / none / 2,038, the besides, tokens, tickers, dues and matching) | 9,045 / 350 / 4,962 | 3,116 / 472 / 2,341 | 5,929 / -122 / 2,621 |
+| the read | 27,879 / 5,522 / 14,474 | 8,592 / 3,621 / 7,120 | 19,287 / 1,901 / 7,354 |
+
+**P2 by line.** The lines of the look that are its own, choosing an input apart from the event:
+`Session::look`'s own lines and the reads of a face, a node and a link it makes to choose
+(`direct::look`, `faces::read_face`, `faces::read_node`, `faces::node_is_held`,
+`link_life::read_link`, `link_life::first_row`), `look_input`'s and `next_input`'s own with
+`link_life::read_departure` and `group::life_input`, and `row_turn`'s own lines, where its test
+to look is:
+
+| | api | client | peer |
+|---|---:|---:|---:|
+| `Session::look`, own | 701 of 1,787 | 598 of 1,433 | 894 of 2,419 |
+| `Session::look_input`, own | 712 of 1,689 | in `look` | in `look` |
+| `Session::row_turn`, `direct::row_turn`'s lines | 150 of 1,300 | 202 of 857 | 150 of 1,054 |
+| at most deleted | 1,563 | 800 | 1,044 |
+
+The rest of P2 is work that moves to the event that makes it: the replay's turn (`turn_replay`
+60 to 83), the place read after the carry, the life's next due (`arm_life`, `session_timers::arm`),
+the dial a life owes (`dial_left`, `dial_in_room`, `dial_row`), the facts a loss ends
+(`end_closed_facts`), the standing-by read (`standing`). `direct::look`'s own lines hold the
+carry's call too, which stays in the one body each event calls.
+
+**P4 by line**, `session_turn` of the api (2,379): the periodic jobs inlined, 928
+(`periodic_jobs::take_next_due` 403, `run_due_tickers` 158, `rearm` 153, `jobs_due_at` 57,
+the rest of `periodic_jobs` 124, `take_next_where` 33); the wiring, 637 (`session_turn`'s own 243,
+no line 164, the wait's buffer put back 82, `serve_session` 71, `make_seat_calls` 33, the wait's
+reads 44); the ledger's work (`wake_standing_by` 77, `ledger::owes`, the gets ended, the
+deliveries) the rest. Peer (805): the wiring about 470, the ledger's work the rest.
+
+zenoh-pico's same lines: the client's read task tells its loss in three lines,
+`src/transport/unicast/read.c` @ `if (_z_unicast_process_messages(ztu, curr_peer, to_read) != _Z_RES_OK) {`
+and the return after it, 49 B; its lease task tells an expiry in two lines,
+`src/transport/unicast/lease.c` @ `if (curr_peer->common._received) {` (17 B) and the call of
+`_zp_unicast_failed_result` (13 B). That is the size an event's call is to be.
+
+**8.4's bounds read again.** (a), at most: api 1,563 + 637 = 2,200, client 800, peer 1,044 + 470 =
+1,514, less the carry's call each `direct::look` keeps (**M2**). (b) as 8.4. So (b) - (a) is
+-2,100 to -1,950 api, -600 to -250 client, -1,414 to -1,264 peer, at most, before the carry's
+call is counted back: the client is now read to win, and the spike of 8.5 measures it.
+
+#### 8.4.3 P4 by body: the session's own work as timed entries
+
+P4 is taken first: it is the largest part over in the api (5,929) and the second in the peer
+(2,621) (8.4.2). Its bodies, by the explain reports of 8.4.2 (`a1bca3395f`) **L**, api / client /
+peer, and who takes each:
+
+| wz body | api | client | peer | zenoh-pico's body for the same work | api | client | peer | taken by |
+|---|---:|---:|---:|---|---:|---:|---:|---|
+| `accept_links` | 2,419 | - | 2,038 | `_zp_unicast_accept_task_fn` | 757 | - | 516 | `PF-4` (B1 of `docs/size/steps/peer-as-pico.md` 3) |
+| `dial_besides` | 1,663 | - | 1,313 | `_zp_add_peers_task_fn`, `_z_add_peers`, `_z_add_peers_impl` | 1,119 | - | 1,119 | `WP-1` (B4 there) |
+| `session_turn` | 2,379 | - | 805 | the executor's choice of the next task (`_z_executor_get_next_fut`), shared with the read and lease tasks | 760 | 760 | 760 | this section |
+| `Timing::left_dues` (`quiet_dues`, `quiet_due_us`, `due_inputs` inlined) | 462 | - | - | none: a task's wake time is written as the task returns (`_z_fut_fn_result_wake_up_after`) | 0 | 0 | 0 | this section |
+| `Session::walk_dues` | 466 | - | 456 | the lease task's walk of its peers (`src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_lease_task_fn(`) | in P3 | in P3 | in P3 | this section, into the pass's walk |
+| `start_ticker`, `stop_ticker`, `next_due_ms` | 1,294 | - | - | `_z_executor_spawn`, `_z_executor_cancel_fut` | 739 | 739 | 739 | stays (the program's periodic jobs) |
+| `hand_lost_tokens` | 659 | - | - | `_z_liveliness_subscription_undeclare_all`, `_z_interest_peer_disconnected` | 505 | 178 | 178 | stays, called by its entry |
+| `read_matching`, `tell_matching` | 401 | 350 | 350 | `_z_write_filter_callback` | 530 | 471 | 471 | stays, called by its entry |
+| `time_out_gets` | 295 | - | - | `_z_pending_query_process_timeout` and its task | 135 | 1 | 1 | stays, called by its entry |
+
+zenoh-pico's executor bodies (8.4.1 leaves them out on both sides) are named here only as the
+shape wz's own work takes: zenoh-pico has one queue of tasks, each with the time it asked to run
+again, and nothing that reads every duty to find when the session is next due. wz reads every
+duty at every hold that moved one: `Timing::quiet_due_us` asks nine sources (the ledger owed or
+its counts moved, a port to ask, endpoints owed their faces, tokens to retract, the gossip, the
+seat, the ledger's time, the jobs' time, a port's time again, the router's tick), `due_inputs` and
+`due_unmoved` copy and compare them at each let-go (`Session::let_go_moved`), and `serve_session`
+reads them again as flags for `session_turn` to dispatch. That is the look's form again (P2), on
+the session's own work: a duty is told by a poll, not by the event that makes it.
+
+**The structure.** The session's own work is a short table of timed entries, one for each kind
+of duty, each cfg-gated as its duty is: the ledger (its due time, or now where it is owed), the
+program's jobs (the tickers' next due), a port to ask or listen on again, the endpoints owed their
+faces, the tokens to retract, the gossip, the router's tick, the seat. The event that makes a duty arms its
+entry where it is made, as zenoh-pico's task returns its wake time: `Ledger::owe`,
+`Ledger::owe_leg_due` and the counts' writers arm the ledger; a ticker's start and rearm the jobs;
+a port's refusal and a connection waiting the port's; `Besides::Due` the endpoints; a lost link's
+retraction the tokens. An arm lowers the entry and the session's due word together, so the word is
+written where a duty is made and read nowhere else: the let-go's copy and compare of the due's
+inputs, and `left_dues`, have nothing left to do. The session's turn is one walk of the table: each
+entry come by the reading is cleared and its one body called (`accept_links`, `dial_besides`,
+`hand_lost_tokens`, `run_due_tickers`, the ledger's sweep). The rows' bound is not a second walk:
+the pass already walks the rows, and lowers the bound as it turns each (`walk_dues` folded into it).
+
+**The seat's entry, and the three things `DUE_READ_ANEW` holds today.** The session's word reads
+`DUE_READ_ANEW` (`Timing::quiet_due_us`) for three different things, which the table tells apart:
+
+| what the word says today | why | in the table |
+|---|---|---|
+| the seat is stale (`Timing::seat_moved`) | the reader's seat holds the session's own entries of a wait (`Timing::seat_waits`, `SeatTarget::Kept`) at a count of them (`EngineHalf::seat_at`) the links' count (`entries_moves`) has moved past, or before the handshakes under way asked the ports held | an entry of its own, the seat's: armed where the links' entries move and where the ports' hold is asked, due now; its body writes the seat again and nothing else. The seat is written in one body, `seat_waits`' `Kept` arm, by the open and the session's turn (l3-readturn's PW-2a); the line that sets `seat_at` there is where the seat's entry is let go of |
+| a turn is owed now | the ledger is owed or its counts moved, a port is to be asked, endpoints are owed their faces, tokens are to be retracted, the gossip owes its answer | the entry of each such duty, armed due now by the event that makes it; the turn serves those come and no other |
+| no wait can be bounded by the session's clock | the program moves the clock and gave no wake (`time-base`, `clock_moves` with no `SessionWake`), so every pass must read the session | not an entry: a fact of the session's open. The word is written so once at the open and no arm lowers it past that. A due past the word's bits (`DUE_READING`) is written so by the arm that makes it |
+
+So a stale seat no longer has the whole of the session's work read to rewrite it, and a duty made
+now no longer has the seat compared to serve it. Until PW-2a lands, the seat's entry is armed where
+`seat_moved` reads today, and moves with the seat's one writer when it lands.
+
+**The target**, **R**, by what each line does there, api / client / peer:
+
+| | api | client | peer |
+|---|---:|---:|---:|
+| now: `session_turn`, `left_dues`, `walk_dues` | 3,307 | 0 | 1,261 |
+| the ledger's work (the gets ended, the matching read, the standing by woken, the settle) | 814 | 0 | 335 |
+| the jobs' run (`take_next_due`, `rearm`, `run_due_tickers`), as now | 928 | 0 | 0 |
+| the turn's walk of the entries, each calling its body | 100 to 250 | 0 | 80 to 200 |
+| the head of the table written at an arm | 40 to 80 | 0 | 30 to 60 |
+| the arms, one line each where a duty is made (zenoh-pico's lease expiry is 30 B, 8.4.2) | 100 to 250 | 0 | 50 to 120 |
+| the rows' bound in the pass's walk | 30 to 60 | 0 | 30 to 60 |
+| **after** | 2,012 to 2,382 | 0 | 525 to 775 |
+| **taken back** | 925 to 1,295 | 0 | 486 to 736 |
+
+The client has no P4 of its own (its bookkeeping is the look's, P2) and takes no step of it. Where
+`threads` and `listen` or `group` are on (the api), every hold of the session's lock that moved
+something also inlines the due's half of the let-go compare; those lines go too, and are read by M3
+before they are counted.
+
+**What it deletes**: `Session::session_turn` (its dispatch becomes the walk of the entries),
+`Session::serve_session`, `Timing::left_dues`, `Timing::quiet_dues`, `Timing::quiet_due_us`,
+`Timing::due_inputs`, `Timing::due_unmoved`, `Timing::seat_moved` (the seat's entry is armed
+where it moved), `DueInputs` and the engine's `due_left`, `SessionDue`'s `due_of` (the word is
+written by the arms), `Session::walk_dues`.
+`SessionServed` is `l3-W1-L4`'s and goes with it.
+
+**The boundaries.** l3-readturn's PW-3 rewrites `session_turn`'s `back`, `told` and `FoundPorts`
+lines; the port's entry takes the place of `served.accepts` there, so its line becomes
+`entry came || found.row().is_some()`, and the seat (PW-2) arms its own entry where it writes the
+seat. `PF-4`'s accept and `WP-1`'s besides are called by their entries and keep their own bodies'
+steps. `make_seat_calls` and the deliveries it makes stay where they are.
+
+**The steps.** (1) **M3**, the explain reading with `--bodies` of the api and the peer, by source
+line: wz `Session<.*>::(session_turn|serve_session|walk_dues|run_due_tickers|make_seat_calls|let_go_moved)$|Timing.*::(left_dues|quiet_dues|quiet_due_us|due_inputs|due_unmoved)`,
+zenoh-pico `_z_executor_get_next_fut|_z_executor_spawn|_zp_unicast_lease_task_fn|_z_pending_query_process_timeout_task_fn`;
+it replaces the **R** of the target by the lines' bytes. (2) The spike, the table and its arms in
+the api and the peer, measured against its merge base in the four images (**M4**): it is the
+completion proof of 8.5 for P4, and no step lands before it reads at most 0 in every image with no
+RAM grown. (3) `walk_dues` folded into the pass's walk, with `PF-2`'s pass. The order with
+l3-readturn (c9, 2026-12-18): its PW-3 rewrites `session_turn`'s `back`, `told` and `FoundPorts`
+lines and lands first; the code of (2) that moves `session_turn` is written on it.
 
 ### 8.5 The proof
 

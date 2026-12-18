@@ -13516,10 +13516,11 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// in its row by the look that answered it, so the wait reads no face's life.
     fn until_due_us(&self, bound: u64, due_us: Option<u64>) -> u64;
 
-    /// Answer the Scouts `wait` found on the scouting group the session answers on
-    /// (`scout-answer`), as the session stands now: its role, its zid and the ports it listens on.
+    /// Answer the Scouts queued on the scouting group the session answers on (`scout-answer`),
+    /// where the read's wait `found` its socket ready, as the session stands now: its role, its
+    /// zid and the ports it listens on.
     #[cfg(feature = "scout-answer")]
-    fn answer_scouts(&mut self, wait: &IdleWait);
+    fn answer_scouts(&mut self, found: bool);
 
     /// The counts of the changes the step's bookkeeping follows, as they stand.
     fn seen(&self) -> Seen;
@@ -13888,14 +13889,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "scout-answer")]
-    fn answer_scouts(&mut self, wait: &IdleWait) {
+    fn answer_scouts(&mut self, found: bool) {
         let engine = &mut self.engine;
         let Some(answer) = engine.scout_answer.as_mut() else {
             return;
         };
         let whatami = engine.config.whatami;
         let transport = &engine.transport;
-        answer.answer_found(wait, || {
+        answer.answer_found(found, || {
             crate::scout_answer::identity(
                 whatami,
                 transport.wire_zid.as_slice(),
@@ -21756,7 +21757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         self.end_answer(generation, rid, release, replies);
         #[cfg(not(wz_owes_answers))]
-        self.end_answer(generation, rid, replies, || {
+        self.end_answer(generation, rid, replies, &|| {
             self.end_hold(generation, rid, release, false)
         });
         #[cfg(test)]
@@ -21873,13 +21874,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it. The Final joins the frame the turn's replies were held in, waiting for its link's room
     /// there, and the hold the turn raised is let go of after it. One whose place holds another
     /// session than its query came on is dropped and counted.
+    // `due` is a reference to a call, not a type of it: the answer's turn and the Final of a
+    // dispatch are its two callers, and a body for each, with the sends it hands the place, would
+    // be two copies of everything but the one call that differs.
     #[cfg(all(feature = "queryable", not(wz_owes_answers)))]
     fn end_answer(
         &self,
         generation: u64,
         rid: wz_session_core::wire_id::RequestId,
         replies: bool,
-        due: impl Fn() -> (Option<usize>, Option<wz_session_core::sample::QosLevel>),
+        due: &dyn Fn() -> (Option<usize>, Option<wz_session_core::sample::QosLevel>),
     ) {
         let owes = core::cell::Cell::new(None);
         let end = |actions: &LinkActions<C, SinkOf<L>>| {
@@ -21931,7 +21935,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         to: wz_session_core::query_plane::UnsentFinal,
     ) {
         let final_due = || (Some(to.place()), Some(to.qos()));
-        self.end_answer(generation, to.rid(), false, final_due);
+        self.end_answer(generation, to.rid(), false, &final_due);
     }
 
     /// Hand `sample` to the liveliness subscriber `row` is the record of, a call of it begun, made

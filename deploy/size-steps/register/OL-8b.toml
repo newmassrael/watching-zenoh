@@ -5,8 +5,9 @@ status = "not-started"
 families = ["read-turn", "inbound"]
 cases = ["pico-api-coop-nostd"]
 owner = "readturn"
-estimate = [3354, 3764]
-deletes = ["face_link_at", "session_turn", "place_link_session", "engine_of"]
+# session_turn (its 1,468 B in the area, api) went to RD-1, which owns the session's own turn.
+estimate = [1886, 2296]
+deletes = ["face_link_at", "place_link_session", "engine_of"]
 # l3-W1 folds the look (Session::look, SessionState::look, link_wait) first, in the read-turn lane
 # that owns it; this step finds it gone.
 after = ["OL-3b", "l3-W1"]

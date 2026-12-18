@@ -1,0 +1,8 @@
+title = "one hand for every record kind's read: the kind's read alone generic"
+design = "docs/size/steps/codec-rx.md"
+section = "4"
+status = "withdrawn"
+families = ["codec", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "codec-rx-sr31"
+reason = "the hand a dyn object loses the record's kind: declare-recv read 3314.0 Ir an operation against 3157.5 (x1.05), get +38; replaced by AX-6's shape, each kind handed where it is read"

@@ -414,12 +414,11 @@ impl<'k> KeyPieces<'k> {
 }
 
 /// The `M` bit of a declaration body's header: its key is in the sender's space (the `Local` arm),
-/// as every key a [`LentDeclaration`] writes is. A keyexpr's declaration has no such bit.
+/// as every key a [`LentDeclaration`] writes is. A keyexpr's declaration has no such bit, so a
+/// build that declares keyexprs alone writes none.
 #[cfg(all(
     feature = "codec-declare",
     any(
-        all(feature = "session-multicast", feature = "alloc"),
-        feature = "declare-keyexpr",
         feature = "declare-subscriber",
         feature = "declare-queryable",
         feature = "declare-token",
@@ -1685,8 +1684,30 @@ mod tests {
     }
 
     /// A peer's answer to the interest `interest_id` declaring the token `token_id` on `keyexpr`,
-    /// inline: what a token responder's reply is held to, with no `ext_qos` in either form.
-    #[cfg(feature = "liveliness-token")]
+    /// inline: what a token responder's reply is held to, with no `ext_qos` in either form. Built
+    /// where a test that reads it is: `a_token_reply_of_one_kind_is_a_peers_reply` and
+    /// `the_one_writer_of_a_declaration_writes_its_kind_alone`.
+    #[cfg(all(
+        feature = "liveliness-token",
+        feature = "declare-subscriber",
+        any(
+            all(
+                feature = "declare-queryable",
+                any(
+                    feature = "session-multicast",
+                    all(
+                        feature = "declare-keyexpr",
+                        feature = "declare-token",
+                        feature = "declare-undeclare"
+                    )
+                )
+            ),
+            all(
+                feature = "alloc",
+                any(feature = "session-multicast", feature = "tx-lend-only")
+            )
+        )
+    ))]
     fn peer_token_reply(token_id: u64, keyexpr: &str, interest_id: u64) -> Vec<u8> {
         fx::answering(
             fx::declare(fx::decl_token(token_id, 0, Some(keyexpr))),

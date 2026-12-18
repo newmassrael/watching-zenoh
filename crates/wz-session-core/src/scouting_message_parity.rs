@@ -49,7 +49,7 @@ fn upstream_hello_with_locator() -> Vec<u8> {
 macro_rules! read_whole {
     ($view:ident, $frame:expr) => {{
         let frame: &[u8] = $frame;
-        let mut cursor = SceCursor::new(frame);
+        let mut cursor = SceCursor::new(frame).observing();
         let value = cursor
             .read_frame(|reader| $view::read_with(reader, &mut wz_codecs::Observer))
             .expect("the document reads the frame");

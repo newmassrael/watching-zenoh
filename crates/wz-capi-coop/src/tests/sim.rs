@@ -5887,7 +5887,7 @@ fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
 /// A face the session dials beside its own after the open (`Session::attach_face`), over a dial
 /// the network answers while a read waits, comes up by the reads with the clock standing where it
 /// was when the dial began, every wait at rest spending its bound: the answer ends the read's wait
-/// and the read looks at the face's life at once (`LinkSupervisor::dials_answered`), where its
+/// and the read looks at the face's life at once (`Session::dial_answered`), where its
 /// own look at a dial under way is a look of the clock away. The CONTROL is the one dial. Turned
 /// red by a read that leaves the face of an answered dial unlooked at: a face new beside the
 /// session's is stepped with no look until its life's time comes, so each read after the answer

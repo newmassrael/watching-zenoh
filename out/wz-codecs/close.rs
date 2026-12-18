@@ -186,30 +186,29 @@ impl Close {
     }
 }
 
-// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
-/// The forms of `Close` its printed body writes, each read through these
-/// accessors and written by the form the build gives the codec. A length,
-/// a count or the flag a gated field is announced by is not among them;
-/// the encode computes those from what is.
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`CloseSource`], by filling the
-/// parts ([`CloseParts::of`]).
-#[doc(hidden)]
-pub trait CloseForm: ::sce_forge_runtime::__private::Form {
+// ── Source (docs/adr/0232) ───────────────────────────────────────────
+/// What a value of `Close` says: its presented fields.
+/// The codec's writer reads each accessor once where the value lies and
+/// builds no parts (docs/adr/0232). A consumer's type implements it, as
+/// the codec's own value, view and parts do. A length, a count or the
+/// flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait CloseSource {
     /// The `reason` field.
     fn reason(&self) -> u8;
 
-    /// Write the value into `w` by the form the build gives the codec: its
-    /// printed body, or its table. A parent writes a value it holds
-    /// through this, whatever form the value is in.
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
-
-    /// The value read into the parts ([`CloseParts`]), handed to `then`: the
-    /// one form the printed body of a codec that lowers its values writes
-    /// (docs/adr/0058).
-    fn lowered<R>(&self, then: impl FnOnce(&CloseParts) -> R) -> R;
+    /// Write the value into `w` by the codec's printed body, which reads
+    /// each accessor where the value lies. A parent writes a value it
+    /// holds through this, whatever type holds it.
+    #[doc(hidden)]
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        CloseWire::write_printed(self, w)
+    }
 }
+
+#[doc(hidden)]
+pub use self::CloseSource as CloseForm;
 
 impl<T: CloseForm + ?Sized> CloseForm for &T {
     fn reason(&self) -> u8 {
@@ -219,28 +218,14 @@ impl<T: CloseForm + ?Sized> CloseForm for &T {
     fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         (**self).write_form(w)
     }
-    fn lowered<R>(&self, then: impl FnOnce(&CloseParts) -> R) -> R {
-        (**self).lowered(then)
-    }
-}
-
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `Close` says: its presented fields, each in the type
-/// its parts hold it in.
-/// A consumer's type implements it, and its value reaches the encode through
-/// the parts it fills ([`CloseParts::of`]), the one way in. A length, a count or
-/// the flag a gated field is announced by is not among them; the encode
-/// computes those from what is.
-pub trait CloseSource {
-    /// The `reason` field.
-    fn reason(&self) -> u8;
 }
 
 /// A value of `Close` held in the types a caller already has, which the
 /// encode alone reads (docs/adr/0180, D5): each list a slice of its
 /// entries' parts within its bound, each body its own parts in place and
-/// each byte string a run of slices. A consumer's value is read into it
-/// by [`Self::of`], the one way it reaches the encode.
+/// each byte string a run of slices. It is one form of the value, written
+/// by the codec's source trait as a consumer's own value is
+/// (docs/adr/0232).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -249,32 +234,14 @@ pub struct CloseParts {
     pub reason: u8,
 }
 
-impl ::sce_forge_runtime::__private::Form for CloseParts {}
-
 impl CloseForm for CloseParts {
     fn reason(&self) -> u8 {
         self.reason
-    }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        CloseWire::write_printed(self, w)
-    }
-    fn lowered<R>(&self, then: impl FnOnce(&CloseParts) -> R) -> R {
-        then(self)
     }
 }
 
 #[allow(dead_code)]
 impl CloseParts {
-    /// The parts of what `src` says, each accessor of [`CloseSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: CloseSource + ?Sized>(src: &S) -> Self {
-        Self {
-            reason: src.reason(),
-        }
-    }
-
     /// Encode the parts into the caller-owned sink: the bytes the codec's
     /// `encode` writes for the value they hold, by the form the build gives
     /// the codec.
@@ -297,18 +264,9 @@ impl CloseParts {
     };
 }
 
-impl ::sce_forge_runtime::__private::Form for Close {}
-
 impl CloseForm for Close {
     fn reason(&self) -> u8 {
         self.reason
-    }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        CloseWire::write_printed(self, w)
-    }
-    fn lowered<R>(&self, then: impl FnOnce(&CloseParts) -> R) -> R {
-        then(&CloseParts { reason: self.reason, })
     }
 }
 
@@ -332,16 +290,8 @@ impl CloseWire {
     }
 
     /// [`Self::encode_form`] without the guard a parent has already made.
-    /// `src` is read once into its parts, whatever form it is in, and the
-    /// wire is written from that one form (`write_parts`).
     #[doc(hidden)]
     pub fn write_printed<S: CloseForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        src.lowered(|_p| Self::write_parts(_p, w))
-    }
-
-    /// The wire of `src`, the one form every form of this codec is read
-    /// into: one writer for each sink, however many forms are written.
-    fn write_parts<K: SceSink>(src: &CloseParts, w: &mut K) -> Result<(), K::Error> {
         ::sce_forge_runtime::cold::put_u8(w, src.reason())?;
         Ok(())
     }
@@ -435,14 +385,6 @@ unsafe impl ::sce_forge_runtime::table::TableType for CloseParts {
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
 pub trait CloseHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, _entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -455,47 +397,17 @@ pub trait CloseHook<'f> {
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        _entry: &'static ::sce_forge_runtime::table::TableKey,
-        _site: ::sce_forge_runtime::codec::ChainSite,
-        _refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        false
-    }
 }
 
 impl<'f, H: ?Sized> CloseHook<'f> for H {}
 
 /// A `CloseHook` as the hook the table of `CloseView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
-/// printed read shows it, and judged by what its chain admits where that hook reads
-/// as a participant.
+/// printed read shows it.
 #[allow(dead_code)]
 pub struct CloseTableHook<'h, H: ?Sized>(pub &'h mut H);
 
 impl<'f, H: ?Sized + CloseHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for CloseTableHook<'_, H> {
-    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
-        <H as CloseHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
-    }
-
     fn entry(
         &mut self,
         site: ::sce_forge_runtime::codec::ChainSite,
@@ -503,24 +415,6 @@ impl<'f, H: ?Sized + CloseHook<'f>> ::sce_forge_runtime::table::TableHook<'f> fo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as CloseHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
-    }
-
-    fn admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
-        <H as CloseHook<'f>>::table_admission(self.0, entry, site)
-            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
-    }
-
-    fn refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) {
-        <H as CloseHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
