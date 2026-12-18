@@ -594,16 +594,16 @@ impl<'s, A0: ?Sized, A1: ?Sized, D: ?Sized> PushVariantForm<'s, A0, A1, D> {
     }
 }
 
-// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
-/// What a form of `Push` says beside the arm of its variant: its presented
-/// fields, which the entry of an arm (`PushWire::encode_{arm}`) reads
-/// apart from the arm's body (docs/adr/0171).
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`PushSource`], by filling the
-/// parts ([`PushParts::of`]).
-#[doc(hidden)]
-pub trait PushEnvelopeForm: ::sce_forge_runtime::__private::Form {
+// ── Source (docs/adr/0232) ───────────────────────────────────────────
+/// What a value of `Push` says beside the arm of its variant: its
+/// presented fields, which the entry of an arm (`PushWire::encode_{arm}`)
+/// reads apart from the arm's body (docs/adr/0171).
+/// The codec's writer reads each accessor once where the value lies and
+/// builds no parts (docs/adr/0232). A consumer's type implements it, as
+/// the codec's own value, view and parts do. A length, a count or the
+/// flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait PushEnvelopeSource {
     /// The `header` field.
     fn header(&self) -> u8;
     /// The `keyexpr` field.
@@ -612,23 +612,28 @@ pub trait PushEnvelopeForm: ::sce_forge_runtime::__private::Form {
     fn extensions(&self) -> Option<::sce_forge_runtime::codec::BoundedIter<impl ExactSizeIterator<Item = impl super::ext_entry::ExtEntryForm> + Clone, { usize::MAX }, 1>>;
 }
 
-/// The forms of `Push` its printed body writes: their fields
-/// ([`PushEnvelopeForm`]) and the arm of the variant each holds, written by the
-/// form the build gives the codec.
-/// Sealed: the codec's own unit alone implements it, for its value, its view
-/// and its parts, so no writer is generic over a consumer's type; a
-/// consumer's value reaches the encode through [`PushSource`], by filling the
-/// parts ([`PushParts::of`]).
-#[doc(hidden)]
-pub trait PushForm: PushEnvelopeForm {
+/// What a value of `Push` says: its presented fields
+/// ([`PushEnvelopeSource`]) and the arm of its variant it holds, each
+/// arm's body a source of the arm's codec.
+pub trait PushSource: PushEnvelopeSource {
     /// The arm of the variant this value holds.
     fn body(&self) -> PushVariantForm<'_, impl super::msg_put::MsgPutForm, impl super::msg_del::MsgDelForm, impl super::msg_put::MsgPutForm>;
 
-    /// Write the value into `w` by the form the build gives the codec: its
-    /// printed body, or its table. A parent writes a value it holds
-    /// through this, whatever form the value is in.
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error>;
+    /// Write the value into `w` by the codec's printed body, which reads
+    /// each accessor where the value lies. A parent writes a value it
+    /// holds through this, whatever type holds it.
+    #[doc(hidden)]
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        PushWire::write_printed(self, w)
+    }
 }
+
+#[doc(hidden)]
+pub use self::PushEnvelopeSource as PushEnvelopeForm;
+
+#[doc(hidden)]
+pub use self::PushSource as PushForm;
 
 impl<T: PushEnvelopeForm + ?Sized> PushEnvelopeForm for &T {
     fn header(&self) -> u8 {
@@ -652,29 +657,6 @@ impl<T: PushForm + ?Sized> PushForm for &T {
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `Push` says beside the arm of its variant: its presented
-/// fields, each in the type its parts hold it in.
-/// A consumer's type implements it, and its value reaches the encode through
-/// the parts it fills ([`PushParts::of`]), the one way in. A length, a count or
-/// the flag a gated field is announced by is not among them; the encode
-/// computes those from what is.
-pub trait PushEnvelopeSource {
-    /// The `header` field.
-    fn header(&self) -> u8;
-    /// The `keyexpr` field.
-    fn keyexpr(&self) -> super::wireexpr::WireexprParts<'_>;
-    /// The `extensions` field.
-    fn extensions(&self) -> Option<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'_, super::ext_entry::ExtEntryParts<'_>>, { usize::MAX }, 1>>;
-}
-
-/// What a value of `Push` says: its presented fields ([`PushEnvelopeSource`]) and
-/// the arm of its variant it holds, as its parts hold it.
-pub trait PushSource: PushEnvelopeSource {
-    /// The arm of the variant this value holds.
-    fn body(&self) -> PushPartsBody<'_>;
-}
-
 /// The arm of `Push`'s variant that [`PushParts`] holds, its body in place.
 // The arms hold bodies of different sizes in place, as the value's enum
 // does, which a table reads by its layout.
@@ -691,8 +673,9 @@ pub enum PushPartsBody<'a> {
 /// A value of `Push` held in the types a caller already has, which the
 /// encode alone reads (docs/adr/0180, D5): each list a slice of its
 /// entries' parts within its bound, each body its own parts in place and
-/// each byte string a run of slices. A consumer's value is read into it
-/// by [`Self::of`], the one way it reaches the encode.
+/// each byte string a run of slices. It is one form of the value, written
+/// by the codec's source trait as a consumer's own value is
+/// (docs/adr/0232).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -722,10 +705,6 @@ pub struct PushEnvelopeParts<'a> {
     pub extensions: ::sce_forge_runtime::codec::Maybe<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>,
 }
 
-impl<'a> ::sce_forge_runtime::__private::Form for PushParts<'a> {}
-
-impl<'a> ::sce_forge_runtime::__private::Form for PushEnvelopeParts<'a> {}
-
 impl<'a> PushEnvelopeForm for PushParts<'a> {
     fn header(&self) -> u8 {
         self.header
@@ -746,10 +725,6 @@ impl<'a> PushForm for PushParts<'a> {
             PushPartsBody::Default { tag, body } => PushVariantForm::Default { tag: *tag, body },
         }
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        PushWire::write_printed(self, w)
-    }
 }
 
 impl<'a> PushEnvelopeForm for PushEnvelopeParts<'a> {
@@ -766,37 +741,11 @@ impl<'a> PushEnvelopeForm for PushEnvelopeParts<'a> {
 
 #[allow(dead_code)]
 impl<'a> PushParts<'a> {
-    /// The parts of what `src` says, each accessor of [`PushSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: PushSource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            header: src.header(),
-            keyexpr: src.keyexpr(),
-            extensions: src.extensions().into(),
-            body: src.body(),
-        }
-    }
-
     /// Encode the parts into the caller-owned sink: the bytes the codec's
     /// `encode` writes for the value they hold, by the form the build gives
     /// the codec.
     pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
         PushWire::encode_form(self, w)
-    }
-}
-
-#[allow(dead_code)]
-impl<'a> PushEnvelopeParts<'a> {
-    /// The parts of what `src` says, each accessor of [`PushEnvelopeSource`] read
-    /// once: the one way a consumer's value reaches the encode
-    /// (docs/adr/0180, D5).
-    pub fn of<S: PushEnvelopeSource + ?Sized>(src: &'a S) -> Self {
-        Self {
-            header: src.header(),
-            keyexpr: src.keyexpr(),
-            extensions: src.extensions().into(),
-        }
     }
 }
 
@@ -816,8 +765,6 @@ impl<'a> PushParts<'a> {
         body: PushPartsBody::CodecZenohMsgDel(<super::msg_del::MsgDelParts<'a>>::VACANT),
     };
 }
-
-impl<S: PushWrite> ::sce_forge_runtime::__private::Form for PushOwned<S> {}
 
 impl<S: PushWrite> PushEnvelopeForm for PushOwned<S> {
     fn header(&self) -> u8 {
@@ -839,13 +786,7 @@ impl<S: PushWrite> PushForm for PushOwned<S> {
             PushOwnedVariant::Default { tag, body } => PushVariantForm::Default { tag: *tag, body },
         }
     }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        PushWire::write_printed(self, w)
-    }
 }
-
-impl<'a> ::sce_forge_runtime::__private::Form for PushView<'a> {}
 
 impl<'a> PushEnvelopeForm for PushView<'a> {
     fn header(&self) -> u8 {
@@ -866,10 +807,6 @@ impl<'a> PushForm for PushView<'a> {
             PushViewVariant::CodecZenohMsgDel(_b) => PushVariantForm::CodecZenohMsgDel(_b),
             PushViewVariant::Default { tag, body } => PushVariantForm::Default { tag: *tag, body },
         }
-    }
-    #[inline]
-    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        PushWire::write_printed(self, w)
     }
 }
 
@@ -963,13 +900,13 @@ impl PushWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_msg_put<K: SceSink>(src: &PushEnvelopeParts<'_>, body: &super::msg_put::MsgPutParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_msg_put<S: PushEnvelopeForm + ?Sized, B: super::msg_put::MsgPutForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_msg_put(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_msg_put`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_msg_put<K: SceSink>(src: &PushEnvelopeParts<'_>, body: &super::msg_put::MsgPutParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_msg_put<S: PushEnvelopeForm + ?Sized, B: super::msg_put::MsgPutForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_envelope(src.header(), src.keyexpr(), src.extensions(), w)?;
         super::msg_put::MsgPutForm::write_form(body, w)?;
         Ok(())
@@ -980,7 +917,7 @@ impl PushWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_codec_zenoh_msg_put(src: &PushEnvelopeParts<'_>, body: &super::msg_put::MsgPutParts<'_>) -> usize {
+    pub fn count_codec_zenoh_msg_put<S: PushEnvelopeForm + ?Sized, B: super::msg_put::MsgPutForm + ?Sized>(src: &S, body: &B) -> usize {
         let mut _n: usize = 0;
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _n_d_header_n_0: usize = usize::from(super::wireexpr::WireexprWire::input_n(src.keyexpr()));
@@ -1004,13 +941,13 @@ impl PushWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_msg_del<K: SceSink>(src: &PushEnvelopeParts<'_>, body: &super::msg_del::MsgDelParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_msg_del<S: PushEnvelopeForm + ?Sized, B: super::msg_del::MsgDelForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_msg_del(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_msg_del`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_msg_del<K: SceSink>(src: &PushEnvelopeParts<'_>, body: &super::msg_del::MsgDelParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_msg_del<S: PushEnvelopeForm + ?Sized, B: super::msg_del::MsgDelForm + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_envelope(src.header(), src.keyexpr(), src.extensions(), w)?;
         super::msg_del::MsgDelForm::write_form(body, w)?;
         Ok(())
@@ -1021,7 +958,7 @@ impl PushWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_codec_zenoh_msg_del(src: &PushEnvelopeParts<'_>, body: &super::msg_del::MsgDelParts<'_>) -> usize {
+    pub fn count_codec_zenoh_msg_del<S: PushEnvelopeForm + ?Sized, B: super::msg_del::MsgDelForm + ?Sized>(src: &S, body: &B) -> usize {
         let mut _n: usize = 0;
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
         let _n_d_header_n_0: usize = usize::from(super::wireexpr::WireexprWire::input_n(src.keyexpr()));
@@ -1045,13 +982,13 @@ impl PushWire {
     /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_default<K: SceSink>(src: &PushEnvelopeParts<'_>, tag: PushUnknownTag, body: &super::msg_put::MsgPutParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_default<S: PushEnvelopeForm + ?Sized, B: super::msg_put::MsgPutForm + ?Sized, K: SceSink>(src: &S, tag: PushUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
         Self::write_default(src, tag, body, w)
     }
 
     /// [`Self::encode_default`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_default<K: SceSink>(src: &PushEnvelopeParts<'_>, tag: PushUnknownTag, body: &super::msg_put::MsgPutParts<'_>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_default<S: PushEnvelopeForm + ?Sized, B: super::msg_put::MsgPutForm + ?Sized, K: SceSink>(src: &S, tag: PushUnknownTag, body: &B, w: &mut K) -> Result<(), K::Error> {
         let _ = tag;
         Self::write_envelope(src.header(), src.keyexpr(), src.extensions(), w)?;
         super::msg_put::MsgPutForm::write_form(body, w)?;
@@ -1063,7 +1000,7 @@ impl PushWire {
     /// (docs/adr/0200).
     #[allow(unused_variables, unused_assignments)]
     #[doc(hidden)]
-    pub fn count_default(src: &PushEnvelopeParts<'_>, tag: PushUnknownTag, body: &super::msg_put::MsgPutParts<'_>) -> usize {
+    pub fn count_default<S: PushEnvelopeForm + ?Sized, B: super::msg_put::MsgPutForm + ?Sized>(src: &S, tag: PushUnknownTag, body: &B) -> usize {
         let _ = tag;
         let mut _n: usize = 0;
         let _k_extensions: usize = src.extensions().map_or(0, |_l| _l.len());
@@ -1124,6 +1061,7 @@ impl PushWire {
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
+    refuse_unknown: false,
     refuse_reserved: false,
     refuse_unread_body: false,
     bodies: &[],
@@ -1134,6 +1072,7 @@ pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forg
 /// bytes a known body leaves unread refused.
 pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
+    refuse_unknown: false,
     refuse_reserved: true,
     refuse_unread_body: true,
     bodies: &[],
@@ -1148,26 +1087,6 @@ pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_fo
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
 pub trait PushHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::wireexpr::WireexprHook<'f> + super::ext_entry::ExtEntryHook<'f> + super::msg_put::MsgPutHook<'f> + super::msg_del::MsgDelHook<'f> {
-    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
-    /// reads, judges the entries of a chain by what it admits; `None` for an entry
-    /// of a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
-        if let Some(admits) = <Self as super::wireexpr::WireexprHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::msg_put::MsgPutHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        if let Some(admits) = <Self as super::msg_del::MsgDelHook<'f>>::table_admits(self, entry) {
-            return Some(admits);
-        }
-        None
-    }
-
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -1192,62 +1111,17 @@ pub trait PushHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_ent
         }
         None
     }
-
-    /// The set of rules the `ChainHook` of the type of `entry` judges the entries
-    /// of the chain `site` by (docs/adr/0199, D1); `None` for an entry of a type no
-    /// chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> Option<&'static ::sce_forge_runtime::codec::AdmissionSet> {
-        if let Some(set) = <Self as super::wireexpr::WireexprHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::ext_entry::ExtEntryHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::msg_put::MsgPutHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        if let Some(set) = <Self as super::msg_del::MsgDelHook<'f>>::table_admission(self, entry, site) {
-            return Some(set);
-        }
-        None
-    }
-
-    /// Hand `refused`, the entry of the chain `site` its admission refused, to the
-    /// `ChainHook` of the type of `entry` (docs/adr/0199, D5); false for an entry of
-    /// a type no chain the read reaches holds.
-    #[doc(hidden)]
-    fn table_refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) -> bool {
-        <Self as super::wireexpr::WireexprHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::ext_entry::ExtEntryHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::msg_put::MsgPutHook<'f>>::table_refused(self, entry, site, refused)
-            || <Self as super::msg_del::MsgDelHook<'f>>::table_refused(self, entry, site, refused)
-    }
 }
 
 impl<'f, H: ?Sized> PushHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::wireexpr::WireexprHook<'f> + super::ext_entry::ExtEntryHook<'f> + super::msg_put::MsgPutHook<'f> + super::msg_del::MsgDelHook<'f> {}
 
 /// A `PushHook` as the hook the table of `PushView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
-/// printed read shows it, and judged by what its chain admits where that hook reads
-/// as a participant.
+/// printed read shows it.
 #[allow(dead_code)]
 pub struct PushTableHook<'h, H: ?Sized>(pub &'h mut H);
 
 impl<'f, H: ?Sized + PushHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for PushTableHook<'_, H> {
-    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
-        <H as PushHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
-    }
-
     fn entry(
         &mut self,
         site: ::sce_forge_runtime::codec::ChainSite,
@@ -1255,24 +1129,6 @@ impl<'f, H: ?Sized + PushHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as PushHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
-    }
-
-    fn admission(
-        &self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-    ) -> &'static ::sce_forge_runtime::codec::AdmissionSet {
-        <H as PushHook<'f>>::table_admission(self.0, entry, site)
-            .unwrap_or(&::sce_forge_runtime::codec::AdmissionSet::DOCUMENT)
-    }
-
-    fn refused(
-        &mut self,
-        entry: &'static ::sce_forge_runtime::table::TableKey,
-        site: ::sce_forge_runtime::codec::ChainSite,
-        refused: ::sce_forge_runtime::codec::RefusedEntry,
-    ) {
-        <H as PushHook<'f>>::table_refused(self.0, entry, site, refused);
     }
 }
 
@@ -1390,20 +1246,8 @@ static PUSH_EXTENSIONS_ADMIT: ::sce_forge_runtime::codec::ChainAdmit = ::sce_for
     ::sce_forge_runtime::codec::Span::range(4, 1),
 ).ruled(PUSH_EXTENSIONS_RULES);
 
-/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth and the bits of its entry's carrier that end it, as data the
-/// runtime's one scan reads, handed beside the site its entries are shown to a
-/// hook at.
-static PUSH_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable<&'static ::sce_forge_runtime::codec::ChainAdmit> = ::sce_forge_runtime::codec::ChainScanTable::new(
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        0,
-    ),
-    0,
-).admitting(&PUSH_EXTENSIONS_ADMIT);
+// The chain `extensions` is scanned by the rule other chains of its set state
+// alike, printed once in the set's module of shared bodies (docs/adr/0225, D3).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1501,7 +1345,7 @@ impl<'a> PushView<'a> {
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &PUSH_EXTENSIONS_SCAN, PUSH_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { PUSH_EXTENSIONS_ADMIT.by_rank::<4>(&[(0x21, 0), (0x47, 1)]) }, &mut _slots_extensions), None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, &PUSH_EXTENSIONS_ADMIT, &PUSH_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { PUSH_EXTENSIONS_ADMIT.kept_by_rank::<4>(&[(0x21, 0), (0x47, 1)]) }, &mut _slots_extensions), None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1566,7 +1410,7 @@ impl<'a> PushView<'a> {
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &PUSH_EXTENSIONS_SCAN, PUSH_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { PUSH_EXTENSIONS_ADMIT.by_rank::<4>(&[(0x21, 0), (0x47, 1)]) }, &mut _slots_extensions), None);
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, &PUSH_EXTENSIONS_ADMIT, &PUSH_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { PUSH_EXTENSIONS_ADMIT.kept_by_rank::<4>(&[(0x21, 0), (0x47, 1)]) }, &mut _slots_extensions), None);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
