@@ -21138,7 +21138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let shown = shown.arriving(by.arrival);
         let row = ReplyRow::<Abi>::for_get(by.callback, shown.linked(by.token.is_some()));
         let due = (ask.deadline != u64::MAX).then_some(ask.deadline);
-        let (begun, kept) = match tables_mut(&mut hand.state.app).begin_get_row(ask, row) {
+        let begun = match tables_mut(&mut hand.state.app).begin_get(ask, row) {
             Ok(begun) => begun,
             Err(refused) => {
                 *unbegun = Some(refused.callback);
@@ -21149,9 +21149,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         hand.state.engine.ledger.owe_leg_due(due);
+        let row = tables(&hand.state.app).pending_get(begun.request());
         // The engine took the get: its callback, let go of with no end noted
         // from here, is told closed.
-        kept.callback().sink.accept();
+        if let Some((_, row)) = row {
+            row.callback().sink.accept();
+        }
         if let Some(token) = by.token {
             // Registered where the row lies, before any leg is asked, as zenoh-pico
             // registers a query's cancellation on its pending query before it
@@ -21159,7 +21162,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // `ret = _z_pending_query_register_cancellation(pq, opt_cancellation_token, session);`),
             // naming this engine and the row: from here the token's cancel ends
             // the get, whenever it comes (`Self::cancel_get`).
-            let link = kept.callback().shown.link();
+            let link = row.and_then(|(_, row)| row.callback().shown.link());
             let key = FanKey::of_row(begun.handle.to_word());
             // SAFETY: the link lies in the row in the session's arena, which never
             // moves a standing row, and stays there until the row is retired,
