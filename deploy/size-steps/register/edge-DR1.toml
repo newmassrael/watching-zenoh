@@ -1,8 +1,6 @@
 title = "the get family"
 design = "docs/design/edge-parity-2.md"
 section = "8.9"
-status = "branch"
-branch = "sz-edge-dr1c"
 families = ["doors"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-edge"

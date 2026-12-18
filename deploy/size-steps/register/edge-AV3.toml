@@ -1,8 +1,6 @@
 title = "one admission over the source row"
 design = "docs/design/edge-parity-2.md"
 section = "8.11"
-status = "branch"
-branch = "sz-edge-land"
 families = ["advanced", "doors"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-edge"

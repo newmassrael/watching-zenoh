@@ -1,8 +1,6 @@
 title = "the doors of the api image, counted by the work against zenoh-pico's and taken under it"
 design = "docs/c-abi-migration/doors-l4.md"
 section = "11"
-status = "branch"
-branch = "left-doors-1217c"
 change = "I6ce19f6ba9c663568974a34c7998501f891100c7"
 families = ["doors"]
 cases = ["pico-api-coop-nostd"]

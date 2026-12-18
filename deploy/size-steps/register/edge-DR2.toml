@@ -1,8 +1,6 @@
 title = "the reply and the held query"
 design = "docs/design/edge-parity-2.md"
 section = "8.8"
-status = "branch"
-branch = "sz-edge-land"
 families = ["doors"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-edge"

@@ -21,11 +21,11 @@ job, which part is that.
 
 | job | wz | zenoh-pico | wz bodies a row names | rows (owner) |
 |---|---:|---:|---:|---|
-| advanced publisher and subscriber | 35,558 | 25,738 | 5,510 | ADV-1, ADV-2, ADV-3, ADV-B (doors-struct-1218), WS-4 (ws-adv-1216), OL-8h (preset-api-b), abi-6a-1d (sessionsback), edge-AV2, edge-AV3 (sz-edge), left-advanced (unowned) |
+| advanced publisher and subscriber | 35,558 | 25,738 | 5,510 | ADV-1, ADV-2, ADV-3, ADV-B (doors-struct-1218), WS-4 (ws-adv-1216), OL-8h (preset-api-b), abi-6a-1d (sessionsback), left-advanced (unowned); edge-AV2, edge-AV3 landed |
 | bytes and serialisation (BW, left out) | 16,823 | 1,702 | 0 | BW-1 to BW-4, TB-1 to TB-4, TB-PUT (doors-struct-1218) |
 | open, close, config, scout | 12,618 | 2,106 | 68 | none in api; D4 of left-doors-small (doors-struct-1218) in client and peer |
-| query, get, reply | 11,132 | 4,140 | 0 | edge-DR1, edge-DR2 (sz-edge) |
-| put, publisher, subscriber, sample | 9,458 | 3,547 | 136 | edge-DR3, edge-DR4, edge-DS1 (sz-edge); D2, D3, D5 of left-doors-small in client and peer |
+| query, get, reply | 11,132 | 4,140 | 0 | edge-DR1, edge-DR2 landed (sz-edge); the rest no row |
+| put, publisher, subscriber, sample | 9,458 | 3,547 | 136 | edge-DR3, edge-DR4, edge-DS1 landed (sz-edge); D2, D3, D5 of left-doors-small in client and peer |
 | ownership, closures, the port | 8,506 | 1,523 | 747 | lines of engine bodies whose rows are the engine's (G0-L, GQ-4, OL-3a); D6 of left-doors-small in client and peer |
 | connectivity, info, liveliness | 4,895 | 8,246 | 654 | OL-8f (ws-conn-1216) |
 | admin space | 4,613 | 12,060 | 0 | - |
@@ -39,12 +39,14 @@ lane's rows reach their jobs by their design notes, not by body. The doors lane 
 now; the other rows it holds (left-doors-small, ADV-1 to ADV-3, ADV-B) wait on the coordinating
 session's ruling of who takes them.
 
-Register rows whose state no longer reads true, for the coordinating session:
+Register rows whose stated state no longer read true, set right in the commit after this note's:
 
-- `left-doors` says `branch`; its tip `73a05d3e2e` is on main.
-- `edge-DR1` to `edge-DR4`, `edge-DS1`, `edge-AV2`, `edge-AV3` say `branch` on `sz-edge-dr1c` and
-  `sz-edge-land`, which no clone and no remote holds; the code holds part of DR1's shape
-  (`GetFrom` in `crates/wz-capi-pico/src/get.rs`, from doors-l4's L4-10).
+- `left-doors` stated `branch`; its change landed in `73a05d3e2e` on main and nothing filed it, so a
+  pending record files it late.
+- `edge-DR1` to `edge-DR4`, `edge-DS1`, `edge-AV2`, `edge-AV3` stated `branch` on branches no clone
+  holds; each was landed and filed late on 2026-12-13 (`deploy/size-steps/landed.toml`), so their
+  rows state no status now. The figures of this note are the image after them: what section 3 reads
+  in the query, the declarations and the write is the rest they left.
 
 ## 2. Where zenoh-pico counts the same work
 
@@ -102,7 +104,8 @@ it was asked in `Getting` and its moved parts in `GetMoved` before the engine re
 
 Structure: one form, the engine's row. A kept query or reply is a count of its row; the reply's
 closure reads the row's fields; a get is one body that reads its options where they lie and hands the
-engine the moved parts once (edge-parity-2 DR1 and DR2's shape).
+engine the moved parts once. edge-DR1 and edge-DR2 (edge-parity-2 8.8, 8.9) landed a first piece
+of that shape; the bodies above are what they left.
 
 Bound: api **-6,062** (9,802 - 3,740). The line reading puts the cause at about -4,400: the kept copy
 -1,550, the marshal -600, the get's carriers -1,150, the hand to the closure -1,100.
@@ -175,15 +178,14 @@ Bound: api **-1,974**, client -553, peer -553.
 The write and the kept sample (`write_family` 1,248, `SendParts::of` and `fold` 1,021,
 `SampleParts::write_kept` 1,179, the sample's views 658 and five more: 5,335 / 4,442 / 4,442 whole)
 against zenoh-pico's 2,322 in api: bound about -3,000. D2 and D3 of left-doors-small design it for
-client and peer; edge-DR4 and edge-DS1 named it in api.
+client and peer; edge-DR4 and edge-DS1 landed a first piece of it.
 
 ## 4. What this note proposes
 
 - The api image joins D4 and D5, or a row of its own is made for each; the bodies are the same in
   the three images. The doors lane takes them or hands them on after the coordinating session's
   ruling.
-- Query, get and reply get a row: its design is edge-parity-2 DR1 and DR2, whose branches are gone.
-- `left-doors` and the `edge-*` rows of section 1 are filed as they stand.
+- Query, get and reply get a row of their own, after the landed edge-DR1 and edge-DR2.
 
 ## 5. What this note does not claim
 
