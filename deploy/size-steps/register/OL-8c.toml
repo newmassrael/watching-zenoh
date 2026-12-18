@@ -8,3 +8,5 @@ owner = "group-one"
 estimate = [9779, 9798]
 deletes = ["StepReads::take", "settle_groups", "GroupNotes::answer_owed", "note_member"]
 after = ["OL-6c"]
+# Read on the job multicast (docs/size/steps/group-one-face.md section 0.7): 29,505 B to 10,701,
+# G0's rows its steps; the row deletes no body of its own once the rest's line read names them.
