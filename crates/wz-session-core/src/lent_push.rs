@@ -664,10 +664,7 @@ fn lay_push(
             schema: schema.as_ref().map(Bounded::lent).into(),
         });
         let mut held_payload = None;
-        let payload = crate::byte_run::frame_run::<4294967295, { crate::byte_run::PUT_REST }>(
-            value,
-            &mut held_payload,
-        )?;
+        let payload = crate::byte_run::frame_run::<4294967295>(value, &mut held_payload)?;
         let message = MsgPutParts {
             header: PUT_HEADER,
             timestamp: timestamp().into(),

@@ -341,7 +341,7 @@ impl<'a> ResponseWriter<'a> {
             None
         };
         #[cfg(not(feature = "pubsub-attachment"))]
-        let attachment: Option<RunRef<'_>> = {
+        let attachment: Option<ReplyRun<'_>> = {
             let _ = attachment;
             None
         };
@@ -401,7 +401,7 @@ enum Arm<'r> {
 /// A Reply's body, each field within its bound and present only where the build writes it.
 struct ReplyBody<'r> {
     /// The Put's payload; none for a Del.
-    payload: Option<RunRef<'r>>,
+    payload: Option<ReplyRun<'r>>,
     /// The value's time and the identity of its clock.
     timestamp: Option<(u64, &'r [u8])>,
     /// The value's encoding, a Put's only.
@@ -409,7 +409,7 @@ struct ReplyBody<'r> {
     /// The source info's identity body.
     source_info: Option<&'r [u8]>,
     /// The attachment.
-    attachment: Option<RunRef<'r>>,
+    attachment: Option<ReplyRun<'r>>,
 }
 
 impl ReplyBody<'_> {
@@ -662,7 +662,7 @@ mod codec_parts {
             body: &PartsBody<'a>,
             encoding: Option<crate::reply_stage::ReplyEncoding<'a>>,
             timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
-            attachment: Option<RunRef<'a>>,
+            attachment: Option<ReplyRun<'a>>,
             write: impl FnOnce(&ResponseEnvelopeParts<'_>, ArmParts<'_>) -> R,
         ) -> Result<R, CodecError> {
             use wz_codecs::msg_del::MsgDelParts;
@@ -671,7 +671,7 @@ mod codec_parts {
             // The descriptor of a buffer of shared memory is the heap profile's to take: a reply of
             // this build goes out as the buffer's bytes, which is what a face that cannot map the
             // segment is owed.
-            let payload: Option<RunRef<'a>> = body.payload();
+            let payload: Option<ReplyRun<'a>> = body.payload();
             // Only the encoding (a Put's) and the attachment's extension id read it.
             #[cfg(any(feature = "pubsub-encoding", feature = "pubsub-attachment"))]
             let is_put = payload.is_some();
