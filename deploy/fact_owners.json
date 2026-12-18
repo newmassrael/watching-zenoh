@@ -1584,7 +1584,6 @@
     {"kind": "fields", "types": ["wz-capi-pico::get::QueryStated", "wz-session-mcu::get_mailbox::Row"]},
     {"kind": "fields", "types": ["wz-runtime-coop::owned_session::GatedActions", "wz-session-core::session_slot::SessionSlots"]},
     {"kind": "fields", "types": ["wz-runtime-tokio::session::queryable::OwnedQueryEvent", "wz-session-core::reply_hold::HeldReply"]},
-    {"kind": "fields", "types": ["wz-session-core::session_slot::SlotCell", "wz-session-mcu::slot_group::GroupState"]},
     {"kind": "name", "types": ["wz-app-frame::e2e_receiver::Plan", "wz-capi-coop::engine::plan::Plan", "wz-capi-pico::config::entries::Plan", "wz-capi-pico::process_pool::Plan", "wz-host-net::multicast::Plan", "wz-replay::Plan", "wz-runtime-posix::multicast::Plan", "wz-session-mcu::slot_getter::Plan"]},
     {"kind": "name", "types": ["wz-app-schema::proto_descriptor::Held", "wz-capi-c::log::handed::Held", "wz-capi-coop::engine::aggregation::Held", "wz-capi-coop::engine::direct::Held", "wz-capi-coop::engine::owed::Held", "wz-capi-core::column::Held", "wz-capi-core::drive::router_node::engine::Held", "wz-capi-pico-ext::instance_key::Held", "wz-capi-pico-ext::message_catalog::Held", "wz-capi-pico-ext::message_payload::Held", "wz-capi-pico-ext::transfer_endpoint::Held", "wz-capi-pico::instance_key::Held", "wz-capi-pico::log_sink::Held", "wz-capi-pico::memory_provider::Held", "wz-capi-pico::message_catalog::Held", "wz-capi-pico::message_payload::Held", "wz-capi-pico::process_pool::Held", "wz-capi-pico::transfer_endpoint::Held", "wz-capi-port::cancellation::Held", "wz-capture::field_values::Held", "wz-capture::selector_term::soundness::Held", "wz-ext-pubsub::advanced_subscriber::held::Held", "wz-ext-pubsub::group::host::Held", "wz-host-sync::once::Held", "wz-router-core::router_forward::egress::Held", "wz-router-core::router_forward::routing_spans::Held", "wz-router-core::router_forward::shed::Held", "wz-runtime-coop::app_link::Held", "wz-runtime-coop::kept::Held", "wz-runtime-posix::multicast::Held", "wz-runtime-tokio::advanced_subscriber::Held", "wz-runtime-tokio::sync::Held", "wz-session-core::byte_cells::Held", "wz-session-core::delivery_lane::copied::Held", "wz-session-core::face_table::Held", "wz-session-core::group_hold::Held", "wz-session-mcu::connect_manager::Held", "wz-tls-rustls::channel::Held"]},
     {"kind": "name", "types": ["wz-app-schema::transfer_endpoint::Owed", "wz-capi-coop::engine::owners::Owed", "wz-own::owed::Owed", "wz-router-core::gossip::rows::Owed", "wz-router-core::router_forward::local_publish::Owed", "wz-runtime-coop::held_gates::Owed", "wz-runtime-tokio::session::sample_round::Owed", "wz-session-core::session_tables::told::Owed"]},
@@ -1595,8 +1594,6 @@
     {"kind": "name", "types": ["wz-capi-c::keyexpr::DeclaredKeyexpr", "wz-capi-pico::keyexpr::DeclaredKeyexpr"]},
     {"kind": "name", "types": ["wz-capi-c::scout::HelloState", "wz-capi-pico::scout::HelloState"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::CoopSession", "wz-zenoh::api::session::coop_engine::CoopSession"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::Face", "wz-capi-coop::engine::owners::Face", "wz-runtime-tokio::accept_loop::Face", "wz-zenoh::api::info::Face"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::FaceUp", "wz-session-core::face_table::FaceUp"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::LinkSession", "wz-runtime-coop::session_drive::LinkSession"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::Session", "wz-runtime-tokio::session::Session", "wz-tls-mbedtls::channel::Session", "wz-tls-mbedtls::ffi::Session", "wz-tls-rustls::channel::Session", "wz-zenoh::api::session::Session"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::aggregation::Left", "wz-capi-coop::engine::direct::Left", "wz-capture::selection_json::Left", "wz-runtime-coop::executor::Left"]},
@@ -1604,7 +1601,6 @@
     {"kind": "name", "types": ["wz-capi-coop::engine::direct::PlacedActions", "wz-runtime-coop::transport::state::PlacedActions"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::group::GroupRow", "wz-capi-pico::session_groups::GroupRow"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::open::Lent", "wz-capi-pico-ext::lent::Lent", "wz-capi-pico::link_cause::Lent", "wz-capi-pico::publisher_record::Lent", "wz-capi-port::lent::Lent", "wz-capi-port::lodge::Lent", "wz-ext-pubsub::advanced_subscriber::state::Lent", "wz-host-sync::windows::Lent", "wz-link-lwip::tx_pool::Lent", "wz-runtime-tokio::stream_link::Lent", "wz-runtime-tokio::zero_copy::Lent", "wz-session-core::bounded::Lent", "wz-session-core::serde_format::Lent", "wz-session-core::transport_tx::link_place::Lent", "wz-session-mcu::group_drive::driver::Lent", "wz-tls-mbedtls::datagram::Lent"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::registry::RowHold", "wz-session-core::row_link::RowHold"]},
     {"kind": "name", "types": ["wz-capi-core::drive::SessionState", "wz-session-core::session_state::SessionState"]},
     {"kind": "name", "types": ["wz-capi-pico::advanced_block::Block", "wz-capi-pico::bytes::Block", "wz-capture::verdict_column::Block", "wz-heap::block::Block", "wz-heap::late_commit::recorded::Block", "wz-session-core::link::lanes::Block"]},
     {"kind": "name", "types": ["wz-capi-pico::bytes::ByteBuf", "wz-session-core::byte_cells::ByteBuf"]},
@@ -1616,8 +1612,6 @@
     {"kind": "name", "types": ["wz-capture::agg::KeyexprRow", "wz-session-core::session_tables::KeyexprRow"]},
     {"kind": "name", "types": ["wz-capture::link::LinkBody", "wz-runtime-coop::link_body::LinkBody"]},
     {"kind": "name", "types": ["wz-capture::transfer_ledger::Made", "wz-runtime-tokio::sync::Made", "wz-session-core::session_tables::own_key::Made"]},
-    {"kind": "name", "types": ["wz-router-core::gossip::rows::FaceRow", "wz-session-core::face_row::FaceRow"]},
-    {"kind": "name", "types": ["wz-runtime-coop::sync::FacePlace", "wz-session-core::face_table::FacePlace"]},
     {"kind": "name", "types": ["wz-runtime-tokio::session::subscriber::SubscriberRow", "wz-session-core::session_tables::SubscriberRow"]}
   ],
   "carried": []

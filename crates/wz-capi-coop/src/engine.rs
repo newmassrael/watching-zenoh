@@ -8814,7 +8814,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// The gates of the face's peer, which the row's receive judges each frame of the link by
     /// and every session placed in the row is lent: one for the row's life, ready again for each
     /// link placed in it (`Session::place_link_session`).
-    type Common = wz_session_core::peer_row::PeerCommon<direct::LinkWord>;
+    type Common = direct::RowCommon;
     type Words = direct::DirectWords<L, C, Abi>;
 
     fn drop_row(row: &mut PeerRow<Self>) {
