@@ -917,3 +917,86 @@ Frame's QoS entry and the Fragment's head, after which no image holds
 `ExtEntryWire::write_printed_in<ExtEntryParts>`;
 codec-tx-W the generated writers in place of the
 hand bodies, once SR30 is in the pin.
+
+## 14. The codec cell after codec-tx: where its bytes are
+
+### 14.1 The reading
+
+Main `3123ff3d5f`, the explain reports of the three cases (`scripts/size-explain.sh`, 2026-12-18),
+every symbol of the codec area put on the send side (the hand writers: `lent_layout`,
+`lent_push`, `lent_request`, `lent_response`, `lent_control`, `handshake_encode`, `frame_encode`
+and the runtime's run writers they call) or the receive side. zenoh-pico's area is split the same
+way: its `*_encode` and `_make_` bodies are the send side; its decoders and the bodies that copy,
+move, compare and clear the decoded messages are the receive side.
+
+| case | codec wz | pico | gap | send wz | send pico | send gap | receive wz | receive pico | receive gap |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `pico-api-coop-nostd` | 48,119 | 32,742 | +15,377 | 14,009 | 14,099 | -90 | 34,110 | 18,643 | +15,467 |
+| `pico-client-coop-nostd` | 32,272 | 31,574 | +698 | 7,009 | 14,023 | -7,014 | 25,263 | 17,551 | +7,712 |
+| `pico-peer-coop` | 34,663 | 31,684 | +2,979 | 7,896 | 14,023 | -6,127 | 26,767 | 17,661 | +9,106 |
+
+One generated writer is left in the images: the Scout's, `ScoutingScoutWire::encode_form`
+inlined into `scouting_host::scout_frame` (244 B in api and in the peer, none in the client),
+against zenoh-pico's `_z_scout_encode` 133 and `_z_s_msg_make_scout` 45. No other symbol of any
+area is a generated writer or holds one inlined. The other callers of the generated writers in the
+tree are the owned and heap paths (`owned_send`, the `encode_frame_with_*` family of
+`frame_encode`, `encoded_push`, `routed_push`, `compression`, the owned link-state OAM,
+`lent_push::literal_*_len` with a heap), `scout_responder`, the router's forward bound and the
+tests' oracles: none is in these images, so none is a byte of this cell.
+
+### 14.2 zenoh-pico, the same work (api)
+
+Send, by group: request 1,885, response 2,202, push 1,746, declare 2,525, transport 3,611, the
+shared field writers (`_z_msg_ext_encode`, `_z_slices_encode`, the zint and string writers) 1,543,
+the rest 587. Receive: the decoders, 11,595 B in 97 bodies (`_z_init_decode` 614, `_z_join_decode`
+420, `_z_declaration_decode` 346, `_z_network_message_decode` 320, `_z_query_decode_extensions`
+314, `_z_open_decode` 307, `_z_id_decode_as_slice` 306, `_z_oam_decode` 285, `_z_request_decode`
+280, `_z_push_body_decode` 268, ...), and 7,048 B that hold the decoded messages
+(`_z_n_msg_copy` 1,296, `_z_id_cmp` 390, `_z_id_len` 269, the copies, moves, steals and clears).
+
+### 14.3 wz, the area's bodies (api)
+
+Send, against the groups of 14.2: request 1,945 (+60), response 2,187 (-15), push 2,198 (+452),
+declare 2,750 (+225), transport 3,299 (-312), the layout's field writers 1,526 (-17), the rest
+104 (-483). The largest: `ResponseWriter::write_layout` 1,665, `RequestWriter::write_layout`
+1,529, `LentDeclaration::lay` 1,106, `lay_push` 999, `DeclarationFields::lay` 778,
+`handshake_encode::lay_chain` 659, `store_tx` 460.
+
+Receive, by origin: the generated readers 13,742 (`out/wz-codecs`), the SCE runtime's reader and
+chain 13,064 (`chain.rs` 4,541 and `reader.rs` 3,708 of the file table, less the 404 B of run
+writers on the send side), wz's hand readers about 5,180 (`inbound`, `network_message`,
+`network_message::pull`, `ext_view`, `ext_admit::chain`), no source line 2,127. The largest
+bodies: `pull::lend_view<DeclareView, ...>` 3,971 (the Declare's whole read, every declaration's
+reader inlined into it), `inbound::read_control` 2,414, `read_response` 1,891,
+`MsgPutView::read_into_with` 1,498, `read_request` 1,409, `read_push` 1,152,
+`ChainAdmit::admit` 1,149, `lend_view<InterestView, ...>` 1,091,
+`walk_chain_with<QueryExtensionsWalk, ...>` 1,058, `QueryExtEntryView::read_into` 1,047,
+`walk_chain_with<ExtEntryWalk, ...>` 1,002, `QueryView::read_with` 850.
+
+### 14.4 The cause
+
+The send side is closed: with codec-tx-S2 to S7c each message is written from its fields, as
+zenoh-pico writes it, and the api image's send bodies are at zenoh-pico's (-90); the client and
+the peer link only the writers their roles send, where zenoh-pico links every encoder. What is
+left of the cell is the receive side, +15,467 in api: the admission judged by the runtime's scan
+and again by hand, the kept entries restated per reader, and a chain walk monomorphized for each
+walk and hook (section 11.3, K1 to K3), read in the bodies of 14.3.
+
+### 14.5 The structure
+
+Send: the hand bodies stay in the shape codec-tx gave them until the generated writer writes a
+chain's known extensions from typed fields (SR30, step codec-tx-W), which replaces each body in
+its seam. Two groups are above zenoh-pico in api: push +452 and declare +225, each a body of one
+writer (`lay_push` and `write_publication`; `LentDeclaration::lay` and `NamedKeyexpr::name`).
+Receive: section 11.4's end state, one admission stated by the documents and judged once by the
+runtime, the readers reading the entries the view keeps, the record walk a generated variant read.
+
+### 14.6 Steps
+
+One send step is left with a body to delete from these images: the Scout written by hand from
+its fields (`scout_frame`'s header, version, cbyte with the zid's length and `I`, the zid), which
+deletes `ScoutingScoutWire::encode_form` from api and the peer; it is at most the 244 B of
+`scout_frame` less a hand body of zenoh-pico's 178, so it is measured before it is taken. The
+other generated writers' callers of 14.1 are in builds with a heap. The push's and the declare's
+excess in api (677 B together) is a diet of two hand bodies, measured before it is taken. The cell's gap is the
+receive side's, section 11.4's C9a and C9b (on SR11), C6 and C8, in that order.
