@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Docs: map the peer unicast job (+13,604 over pico) by work, body and owner (unicast-map.md); the large works are held by live lanes, the empty owners are the stopped WP-2 and the steps PR-2 and PF that have no branch.
+'''
+changes = '''
+docs/size/steps/unicast-map.md; deploy/size_register.toml [[document]] row.
+'''
+verification = '''
+Docs only. 14 static gates rc 0, pre-commit passed (lane).
+'''
+carry = '''
+WP-2 listen reassigned by the coordinator.
+'''
