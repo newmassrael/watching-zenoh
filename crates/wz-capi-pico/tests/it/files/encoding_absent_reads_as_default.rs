@@ -11,6 +11,11 @@
 //! (`vendor/zenoh-pico/src/api/api.c` @ `z_sample_encoding(const z_loaned_sample_t *sample) { return &sample->encoding; }`):
 //! never NULL, and equal to `z_encoding_loan_default()`. A program compares it without a check
 //! for NULL.
+//!
+//! A put through a publisher that states no encoding of its own carries the one the publisher was
+//! declared with, as zenoh-pico's publisher keeps it for every write
+//! (`vendor/zenoh-pico/src/net/primitives.c` @
+//! `publisher->_encoding = encoding == NULL ? _z_encoding_null() : _z_encoding_steal(encoding);`).
 
 // These ask with a querier, answer with a queryable and publish to a subscriber, the two sessions
 // driven by the program on its own time over the program's transport.
@@ -31,17 +36,19 @@ use std::sync::{Arc, Mutex};
 use wz_capi_pico::matching::z_matching_status_t;
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_query, z_closure_reply, z_closure_sample,
-    z_config_default, z_config_loan_mut, z_declare_querier, z_declare_queryable,
-    z_declare_subscriber, z_encoding_equals, z_encoding_from_str, z_encoding_loan_default,
-    z_encoding_move, z_encoding_to_string, z_loaned_encoding_t, z_loaned_query_t, z_loaned_reply_t,
-    z_loaned_sample_t, z_owned_config_t, z_owned_encoding_t, z_owned_querier_t,
-    z_owned_queryable_t, z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t,
-    z_querier_get, z_querier_get_matching_status, z_querier_get_options_default,
-    z_querier_get_options_t, z_querier_loan, z_querier_move, z_query_reply,
-    z_query_reply_options_default, z_query_reply_options_t, z_reply_is_ok, z_reply_ok,
-    z_sample_encoding, z_session_loan, z_undeclare_querier, z_undeclare_subscriber,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_config_default, z_config_loan_mut, z_declare_publisher, z_declare_querier,
+    z_declare_queryable, z_declare_subscriber, z_encoding_equals, z_encoding_from_str,
+    z_encoding_loan_default, z_encoding_move, z_encoding_to_string, z_loaned_encoding_t,
+    z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t, z_owned_config_t, z_owned_encoding_t,
+    z_owned_publisher_t, z_owned_querier_t, z_owned_queryable_t, z_owned_subscriber_t,
+    z_publisher_loan, z_publisher_move, z_publisher_options_default, z_publisher_options_t,
+    z_publisher_put, z_publisher_put_options_default, z_publisher_put_options_t, z_put,
+    z_put_options_default, z_put_options_t, z_querier_get, z_querier_get_matching_status,
+    z_querier_get_options_default, z_querier_get_options_t, z_querier_loan, z_querier_move,
+    z_query_reply, z_query_reply_options_default, z_query_reply_options_t, z_reply_is_ok,
+    z_reply_ok, z_sample_encoding, z_session_loan, z_undeclare_publisher, z_undeclare_querier,
+    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
+    zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 
 use crate::streams::Streams;
@@ -348,6 +355,122 @@ fn a_sample_with_no_encoding_after_one_with_an_encoding_reads_as_the_default() {
 
         z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
         world.close(publisher);
+        world.close(listener);
+    }
+}
+
+const PUBLISHED_KEY: &std::ffi::CStr = c"demo/encoding/absent/publisher";
+
+static PUBLISHED: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
+
+unsafe extern "C" fn on_published(sample: *const z_loaned_sample_t, _ctx: *mut c_void) {
+    let read = seen(z_sample_encoding(sample));
+    PUBLISHED.lock().unwrap().push(read);
+}
+
+/// How many samples the publisher's subscriber has.
+fn published() -> usize {
+    PUBLISHED.lock().unwrap().len()
+}
+
+/// A put through `publisher` that states no encoding: with null options where `null`, else with
+/// the default ones, which carry nothing.
+unsafe fn publisher_put(publisher: &z_owned_publisher_t, null: bool) {
+    let mut payload = std::mem::zeroed();
+    assert_eq!(
+        z_bytes_copy_from_str(&mut payload, c"sample".as_ptr()),
+        Z_OK
+    );
+    let mut options: z_publisher_put_options_t = std::mem::zeroed();
+    z_publisher_put_options_default(&mut options);
+    let options: *const z_publisher_put_options_t = if null { std::ptr::null() } else { &options };
+    assert_eq!(
+        z_publisher_put(
+            z_publisher_loan(publisher),
+            z_bytes_move(&mut payload),
+            options
+        ),
+        Z_OK
+    );
+}
+
+/// Every put through a publisher declared with an encoding that has a schema, which states no
+/// encoding of its own (null options, then the default ones), carries the declared encoding,
+/// schema and all. Turned red by such a put sent plain, which carries no encoding and reads as the
+/// default (`PublisherQos::plain_way` answering a way for a publisher declared with an encoding).
+#[test]
+fn a_publishers_put_that_states_no_encoding_carries_the_declared_one() {
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+
+    // SAFETY: fresh configs, sessions, a subscriber and a publisher of this frame, all released
+    // before it returns; each call is handed what the C API asks of it, as a C program hands it.
+    unsafe {
+        let listener = open(&world, &streams, Z_CONFIG_LISTEN_KEY);
+        let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            z_closure_sample(&mut closure, Some(on_published), None, std::ptr::null_mut()),
+            Z_OK
+        );
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut ke, PUBLISHED_KEY.as_ptr()),
+            Z_OK
+        );
+        assert_eq!(
+            z_declare_subscriber(
+                z_session_loan(&*listener),
+                &mut subscriber,
+                z_view_keyexpr_loan(&ke),
+                wz_capi_pico::z_closure_sample_move(&mut closure),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+
+        let dialer = open(&world, &streams, Z_CONFIG_CONNECT_KEY);
+        world.until("the dialer's link to come up", || {
+            world.faces_up(&dialer) > 0
+        });
+        let mut encoding: z_owned_encoding_t = std::mem::zeroed();
+        assert_eq!(z_encoding_from_str(&mut encoding, CARRIED.as_ptr()), Z_OK);
+        let mut options: z_publisher_options_t = std::mem::zeroed();
+        z_publisher_options_default(&mut options);
+        options.encoding = z_encoding_move(&mut encoding).cast();
+        let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_publisher(
+                z_session_loan(&*dialer),
+                &mut publisher,
+                z_view_keyexpr_loan(&ke),
+                &options,
+            ),
+            Z_OK
+        );
+        // Put until the subscriber's declaration has reached the publisher's write filter.
+        for _ in 0..250 {
+            if published() > 0 {
+                break;
+            }
+            publisher_put(&publisher, true);
+            world.for_ms(20);
+        }
+        assert!(published() > 0, "the subscriber never received a sample");
+        let before = published();
+        publisher_put(&publisher, false);
+        world.until("the put with the default options", || published() > before);
+
+        let samples = PUBLISHED.lock().unwrap().clone();
+        assert!(
+            samples.iter().all(|read| *read == carried_seen()),
+            "every put that states no encoding carries the declared one: {samples:?}"
+        );
+
+        z_undeclare_publisher(z_publisher_move(&mut publisher));
+        z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
+        world.close(dialer);
         world.close(listener);
     }
 }
