@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement S3-6 step 4 part 1 with a defect fix: the face writing paths compile only where a face writes (wz_face_writes), the up wires list is one cfg, and filter_scope compiles only where something reaches.
+'''
+changes = '''
+wz-capi-coop build.rs, engine.rs, engine/direct.rs, filter_scope.rs: cfgs wz_face_writes, wz_walks_up_wires, wz_reaches; a listener that writes nothing compiles again.
+'''
+verification = '''
+check rc 0 in five feature forms (two were red before the fix); clippy -D warnings rc 0 in three forms; named tests ran=3 passed in two forms; 17 static gates rc 0.
+'''
+carry = '''
+Size verdict and put opcount-pair by the coordinator; the rest of S3-6 folds into the one-owner design.
+'''
