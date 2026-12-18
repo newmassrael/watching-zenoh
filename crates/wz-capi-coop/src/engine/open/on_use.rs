@@ -92,7 +92,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "link-admission")]
     let admission = admission_rows(plan.links(), admit)?;
     #[cfg(wz_leaders)]
-    let claim_room = claim_room::<L, C, Abi>(plan.peers().sets())?;
+    let claim_room = claim_room::<L, C, Abi>(plan.face_sets())?;
     // The session's image, the one block the open takes, zeroed: the state of the session's own
     // values and its key budget, and the place its engine is written in. The state's owner and the
     // engine's claim each hold a count of the block, so a refusal below gives it back once its
@@ -149,7 +149,7 @@ pub(in crate::engine) fn lend_session<
     let tables = PlacedTables::counted(plan.session());
     // A row for each set the plan counts, each face's place made as its first link that names a
     // wait is placed (`LinkRooms::make`).
-    let room_places = RoomPlaces::counted(plan.peers().sets()).map_err(ArenaRefused::from)?;
+    let room_places = RoomPlaces::counted(plan.face_sets()).map_err(ArenaRefused::from)?;
     // The Requests the reader keeps take a place of their own too, held by their store.
     #[cfg(wz_owes_answers)]
     let kept = crate::arena::OwnHandle::taken(plan.session().kept_bytes())?;
@@ -188,7 +188,7 @@ pub(in crate::engine) fn lend_session<
     // What makes each face's row: the table of faces is written where the session keeps it below,
     // each of its places an allocation of its own made at its first face, the groups' members'
     // rows taken at the first member.
-    let sets = registry::Sets::counted(keys, &plan.peers(), resolve_limits(config));
+    let sets = registry::Sets::counted(keys, plan.peers(), resolve_limits(config));
     #[cfg(feature = "memory-rows")]
     let held = crate::held_memory::HeldMemory::of::<Abi>(
         state.block_bytes(),
@@ -249,7 +249,7 @@ pub(in crate::engine) fn lend_session<
         // The table is written where the session keeps it, never in this frame.
         sets.write_face_table(
             NonNull::new_unchecked(addr_of_mut!((*core).faces)),
-            plan.peers().sets(),
+            plan.face_sets(),
         );
         left_empty(addr_of_mut!((*core).departed));
         addr_of_mut!((*core).decl_watches).write(decl_watches);
@@ -304,7 +304,7 @@ pub(in crate::engine) fn lend_session<
     let dial_place = held.dial_place()?;
     #[cfg(any(feature = "listen", feature = "group"))]
     let faces = held.face_slots(
-        plan.peers().sets(),
+        plan.face_sets(),
         #[cfg(feature = "reassembly-router")]
         policy,
     )?;

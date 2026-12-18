@@ -22,7 +22,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use super::{FaceRow, RowHold};
-#[cfg(any(wz_face_spans, wz_on_use))]
+#[cfg(any(all(test, wz_face_spans), wz_on_use))]
 use crate::arena::FacePeers;
 #[cfg(all(test, wz_face_spans))]
 use wz_session_core::bounded::LendRefused;
@@ -103,18 +103,18 @@ impl SetSource {
 
     /// [`Self::reserved`] over the span at `at` of `laid`, which the plan the arena was reserved
     /// by laid out for the places and which the open judged, before it took the arena, holds a
-    /// place of `header` bytes for each set `peers` counts: every place is lent, none refused.
+    /// place of `header` bytes for each of the plan's `count` sets (`ArenaPlan::face_sets`):
+    /// every place is lent, none refused.
     #[cfg(wz_face_spans)]
     pub(super) fn laid(
         laid: &Laid,
         at: At,
         keys: KeySpace,
-        peers: &FacePeers,
+        count: usize,
         limits: SessionLimits,
         header: usize,
     ) -> Self {
         let stride = Arena::span(header).unwrap_or(0);
-        let count = peers.sets();
         Self {
             first: laid.span(at, stride.saturating_mul(count)),
             stride,

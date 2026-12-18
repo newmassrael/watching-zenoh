@@ -2227,7 +2227,7 @@ impl TransportRows {
 /// The rows of a session's state ([`ArenaPlan::session`]): the engine's record of its own
 /// declarations, the application's tables, its pending gets and what its faces' peers write and
 /// are owed, and the key arena every keyed row keeps its key in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionRows {
     /// The rows of the engine's record of the session's declarations.
     entities: EntityRows,
@@ -2235,6 +2235,9 @@ pub struct SessionRows {
     gets: GetTables,
     /// The tables of what each face's peer writes and is owed, and the rows of each.
     peers: FacePeers,
+    /// [`FacePeers::sets`] of `peers`, read once as they are laid out: the open and the lays
+    /// read the count at each of their sites, and reckon it again at none.
+    face_sets: usize,
     /// The queries held for the queryables' callbacks at once (`MAX_PENDING_FINALS`).
     held_queries: usize,
     /// The bytes of blocks of the key arena (`KEY_ARENA_BYTES`).
@@ -2288,6 +2291,7 @@ impl SessionRows {
             dial: false,
             pools: NO_POOL_ROWS,
         },
+        face_sets: FacePeers::sets_of(0, false),
         held_queries: 0,
         key_bytes: 0,
         #[cfg(wz_owes_answers)]
@@ -2992,12 +2996,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 NO_POOL_ROWS
             }
         };
-        self.session.peers = FacePeers {
+        let peers = FacePeers {
             rows,
             tables: faces,
             pools,
             dial: shape.dial_role(),
         };
+        self.session.face_sets = peers.sets();
+        self.session.peers = peers;
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a region of the dial role's face alone does.
         #[cfg(wz_face_spans)]
@@ -3178,8 +3184,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
 
     /// The tables of what each face's peer writes and is owed the arena lends, and the rows of
     /// each.
-    pub fn peers(&self) -> FacePeers {
-        self.session.peers
+    pub fn peers(&self) -> &FacePeers {
+        &self.session.peers
+    }
+
+    /// The sets of face tables the arena lends ([`FacePeers::sets`] of [`Self::peers`]), read
+    /// once as the plan laid the peers out.
+    pub fn face_sets(&self) -> usize {
+        self.session.face_sets
     }
 
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
@@ -3532,7 +3544,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_direct_faces(&mut self, bytes: usize) {
         if TAKES_FACES {
-            let at = self.put(ArenaPart::DirectFaces, self.session.peers.sets(), bytes);
+            let at = self.put(ArenaPart::DirectFaces, self.session.face_sets, bytes);
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 self.places.direct_faces_at = at;
@@ -3576,7 +3588,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(wz_face_spans)]
     pub(crate) const fn lay_face_rows(&mut self, bytes: usize) {
         let place_bytes = self.sized(Arena::span(bytes));
-        let at = self.put(ArenaPart::FaceRows, self.session.peers.sets(), place_bytes);
+        let at = self.put(ArenaPart::FaceRows, self.session.face_sets, place_bytes);
         self.session.face_rows_at = (at, self.laid_since(at));
     }
 

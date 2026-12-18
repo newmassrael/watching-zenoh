@@ -1458,6 +1458,45 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     assert_eq!(link_receive_buffers(&plan(&nothing)), 1);
 }
 
+/// The plan reads the sets of its faces' tables once, as it lays its peers out: the count the open
+/// reads at each of its sites is the peers' own, one for each face's tables and one more for the
+/// dial role's face of a session that dials nothing. Turned red by a plan that does not keep the
+/// count as it lays the peers out (a vacant plan's one set) or keeps another.
+#[cfg(feature = "listen")]
+#[test]
+fn the_plans_face_sets_are_its_peers_sets_read_once() {
+    let handshakes = caps::MAX_ACCEPT_PENDING.min(2);
+    let listener = |endpoints: Vec<String>| CoopConfig {
+        endpoints,
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        max_faces: 3,
+        accept_pending: handshakes,
+        ..client_config()
+    };
+    let plan = |config: &CoopConfig| {
+        ArenaPlan::of(config, &SessionLimits::defaults()).expect("lays an arena out")
+    };
+    let only = plan(&listener(Vec::new()));
+    let dialling = plan(&listener(vec!["tcp/127.0.0.1:7447".to_owned()]));
+    assert_eq!(
+        (only.peers().tables, only.peers().dial),
+        (3, false),
+        "CONTROL: a listener that dials nothing counts three faces' tables"
+    );
+    assert_eq!(
+        only.face_sets(),
+        3 + 1,
+        "and a set for the dial role's face"
+    );
+    assert_eq!(
+        dialling.face_sets(),
+        1 + 3,
+        "the dial role's face is the first table's"
+    );
+    assert_eq!(only.face_sets(), only.peers().sets());
+    assert_eq!(dialling.face_sets(), dialling.peers().sets());
+}
+
 /// Each face's peer tables are lent no stage: the answers to its peer's Interests and the
 /// engine's queryable's replies are written where they are made. Nor is the `Final`s' stage lent
 /// a row: a peer's queries owe theirs in the rows of the queryables' plane. `MAX_PENDING_REPLIES`

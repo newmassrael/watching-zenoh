@@ -84,7 +84,7 @@ use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf, TakenAhead};
 #[cfg(feature = "query")]
 use super::GetCall;
 use super::{OwnGetDelivery, SubscriberRow};
-#[cfg(wz_face_spans)]
+#[cfg(all(test, wz_face_spans))]
 use crate::arena::FacePeers;
 #[cfg(wz_group_senders)]
 use wz_session_core::multicast_peer_lost::MulticastPeerId;
@@ -257,18 +257,18 @@ impl Sets {
     }
 
     /// The sets' part of a region whose faces come and go over the places its plan laid out at `at`
-    /// of `laid`, which the open judged hold a place of `header` bytes for each set
-    /// ([`sets::SetSource::laid`]): nothing is refused.
+    /// of `laid`, which the open judged hold a place of `header` bytes for each of the plan's
+    /// `count` sets ([`sets::SetSource::laid`]): nothing is refused.
     #[cfg(wz_face_spans)]
     pub(super) fn laid(
         laid: &Laid,
         at: At,
         keys: KeySpace,
-        peers: &FacePeers,
+        count: usize,
         limits: SessionLimits,
         header: usize,
     ) -> Self {
-        Self::of(sets::SetSource::laid(laid, at, keys, peers, limits, header))
+        Self::of(sets::SetSource::laid(laid, at, keys, count, limits, header))
     }
 
     /// Write at `at` the session's table of its faces over the places these sets reserved, none

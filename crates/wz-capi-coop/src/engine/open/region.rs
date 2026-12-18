@@ -49,7 +49,7 @@ pub(in crate::engine) const fn image_block_layout<
 fn admit_face_rows(plan: &RegionPlan, place: usize) -> Result<(), ArenaRefused> {
     let left = plan.session().face_rows_at().1;
     match wz_session_core::bounded::Arena::span(place)
-        .and_then(|stride| stride.checked_mul(plan.peers().sets()))
+        .and_then(|stride| stride.checked_mul(plan.face_sets()))
     {
         Some(asked) if asked <= left => Ok(()),
         asked => Err(ArenaRefused::Lend(
@@ -146,7 +146,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "link-admission")]
     let admission = admission_rows(plan.links(), admit)?;
     #[cfg(wz_leaders)]
-    let claim_room = claim_room::<L, C, Abi>(plan.peers().sets())?;
+    let claim_room = claim_room::<L, C, Abi>(plan.face_sets())?;
     // The rows of each of the application's tables the open commits, and whether that leaves any of
     // them to commit later: a guarantee of every row is a block taken whole, as without it.
     #[cfg(wz_rows_late)]
@@ -221,7 +221,7 @@ pub(in crate::engine) fn lend_session<
     let face_rows = direct::FaceSlots::<L, C, Abi>::placed(
         &laid,
         plan.places().direct_faces_at(),
-        plan.peers().sets().max(1),
+        plan.face_sets(),
     );
     #[cfg(feature = "group")]
     let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::laid_rows(
@@ -300,7 +300,7 @@ pub(in crate::engine) fn lend_session<
     let tables = unsafe { StatePlaces::tables(region_places, plan.session()) };
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
-    let room_places = unsafe { StatePlaces::rooms(region_places, plan.peers().sets()) };
+    let room_places = unsafe { StatePlaces::rooms(region_places, plan.face_sets()) };
     // Each look takes a cell of the table the plan has room for it in, admitted before the take.
     #[cfg(feature = "lookup-walk")]
     let lookup = admitted_lookup(config, lookup);
@@ -351,7 +351,7 @@ pub(in crate::engine) fn lend_session<
             &laid,
             plan.session().face_rows_at().0,
             keys,
-            &plan.peers(),
+            plan.face_sets(),
             *resolve_limits(config),
             face_place,
         )
