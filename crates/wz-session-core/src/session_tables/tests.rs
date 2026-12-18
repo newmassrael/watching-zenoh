@@ -12195,6 +12195,35 @@ fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
     );
 }
 
+/// A facts word made of an entity's levels and the packed id of its encoding reads both back, its
+/// ABI's bits left clear; a word made with no encoding reads none, and a packed id past the bits
+/// the word keeps it in makes none. Turned red by a `FilterFacts::word_of` that lays the packed id
+/// where `FilterFacts::encoding` does not read it, over the levels, or into the ABI's bits.
+#[test]
+fn a_facts_word_reads_back_the_levels_and_the_encoding_it_is_made_of() {
+    use crate::publish_options::QosLevels;
+    let levels = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Block,
+        priority: crate::qos::Priority::from_wire(6),
+        is_express: true,
+        reliability: crate::sample::Reliability::BestEffort,
+        destination: crate::locality::Locality::Remote,
+    };
+    let widest = (1 << FilterFacts::ENCODING_BITS) - 1;
+    for encoding in [None, Some(0), Some(3), Some(widest)] {
+        let word = FilterFacts::word_of(levels, encoding).expect("a packed id within its bits");
+        let facts = FilterFacts::of(0, word);
+        assert_eq!(facts.levels(), levels, "{encoding:?}");
+        assert_eq!(facts.encoding(), encoding, "{encoding:?}");
+        assert_eq!(
+            word >> FilterFacts::KIND_AT,
+            0,
+            "{encoding:?}: the ABI's bits are clear"
+        );
+    }
+    assert_eq!(FilterFacts::word_of(levels, Some(widest + 1)), None);
+}
+
 /// A write filter's plain way is read off the levels its facts word keeps: the levels stated are
 /// kept in the word's low bits, the bits above them as the entity's ABI left them, and the facts a
 /// bare put is sent from are those the levels make; a general way keeps none. Turned red by a

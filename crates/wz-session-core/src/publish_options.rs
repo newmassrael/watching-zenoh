@@ -1112,6 +1112,20 @@ impl QosLevels {
         }
     }
 
+    /// The levels `opts` send a write with: the priority, congestion control and express flag of
+    /// their QoS byte, the default byte's where they carry none, their reliability and their
+    /// destination. What a door declaring an entity keeps of the options it was declared with.
+    pub fn of_options(opts: &PublishOptions<'_>) -> Self {
+        let qos = opts.qos.unwrap_or(QosLevel::DEFAULT);
+        Self {
+            congestion_control: qos.congestion(),
+            priority: qos.priority(),
+            is_express: qos.is_express(),
+            reliability: opts.reliability,
+            destination: opts.allowed_destination,
+        }
+    }
+
     /// The plain way a write of these levels that brings nothing of its own is sent: read off them
     /// as a put they are laid over ([`Self::apply`]) states it, with no put made to read it from.
     /// `None` in a build with no Push codec, as [`PlainPutParams::of_qos`] answers.
@@ -1392,9 +1406,10 @@ mod plain_put_tests {
     use super::*;
 
     /// The levels a write is sent with are read back off the bits they are kept in and off the
-    /// plain facts they make, and a plain Put that carries no QoS byte rides its own priority and
-    /// express flag. Turned red by a `QosLevels::of_plain` that reads the priority or the express
-    /// flag apart from the QoS byte it carries, or by bits that lose a level.
+    /// plain facts they make and off the options they are laid over, and a plain Put that carries
+    /// no QoS byte rides its own priority and express flag. Turned red by a `QosLevels::of_plain`
+    /// or a `QosLevels::of_options` that reads a level apart from the QoS byte it carries, or by
+    /// bits that lose a level.
     #[test]
     fn qos_levels_read_back_off_their_bits_and_their_plain_facts() {
         let levels = QosLevels {
@@ -1406,6 +1421,23 @@ mod plain_put_tests {
         };
         assert_eq!(QosLevels::of_bits(levels.to_bits()), levels, "bits");
         assert_eq!(levels.to_bits() & !QosLevels::MASK, 0, "within the mask");
+        // Options carry the levels laid over them; without the QoS byte only the reliability and
+        // the destination are laid, and the default byte's levels are read.
+        let mut opts = PublishOptions::put();
+        levels.apply(&mut opts);
+        #[cfg(feature = "pubsub-qos")]
+        assert_eq!(QosLevels::of_options(&opts), levels, "options");
+        assert_eq!(
+            QosLevels::of_options(&PublishOptions::put()),
+            QosLevels {
+                congestion_control: QosLevel::DEFAULT.congestion(),
+                priority: QosLevel::DEFAULT.priority(),
+                is_express: QosLevel::DEFAULT.is_express(),
+                reliability: PublishOptions::put().reliability,
+                destination: PublishOptions::put().allowed_destination,
+            },
+            "options with no QoS byte"
+        );
         // Without the QoS byte on the wire only the reliability and the destination are sent.
         #[cfg(all(feature = "codec-push", feature = "pubsub-qos"))]
         assert_eq!(

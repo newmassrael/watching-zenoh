@@ -1947,7 +1947,9 @@ const ADMITS_TARGETS: u32 = 1 << (u32::BITS - 4);
 /// The bit that says the publisher takes no matching listener, as a change of its settings last
 /// left it (`crate::publisher_settings`); a publisher is declared without it.
 const NO_MATCHING: u32 = 1 << (u32::BITS - 5);
-/// How many bits the encoding's packed id is kept in, the core's.
+/// How many bits the encoding's packed id is kept in, the core's, which its tests reach the widest
+/// id by.
+#[cfg(test)]
 const ENCODING_BITS: u32 = FilterFacts::ENCODING_BITS;
 // The publisher's own bits lie where the core leaves the word to the entity's kind.
 const _: () = assert!(NO_MATCHING >> FilterFacts::KIND_AT == 1);
@@ -2019,12 +2021,7 @@ impl PublisherBits {
     /// `ENCODING_BITS` it is kept in (an encoding id is 16 bits and its schema's mark one more,
     /// so none a C program can make is).
     fn of(levels: QosLevels, encoding: Option<u32>) -> Option<Self> {
-        let encoding = match encoding {
-            Some(packed_id) if packed_id >> ENCODING_BITS != 0 => return None,
-            Some(packed_id) => packed_id << ENCODING_AT | HAS_ENCODING,
-            None => 0,
-        };
-        Some(Self(levels.to_bits() | encoding))
+        FilterFacts::word_of(levels, encoding).map(Self)
     }
 
     /// The QoS the publisher sends with.

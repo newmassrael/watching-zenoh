@@ -3434,7 +3434,8 @@ mod tests {
     /// publisher is held back by no filter. CONTROL: one a subscriber of its own session wants,
     /// and one of a publisher that writes to its own session alone, are the general publish's.
     /// Turned red by a publisher that states no plain way or leaves its filter holding
-    /// (`publisher::plain_way`), or by a plain put that leaves the session's own subscriber out.
+    /// (`publisher::declare_publisher_stated`), or by a plain put that leaves the session's own
+    /// subscriber out.
     #[cfg(feature = "peer")]
     #[test]
     fn a_publishers_bare_put_goes_the_plain_way_with_no_subscriber_declared() {
@@ -3522,7 +3523,7 @@ mod tests {
     }
 
     /// A publisher of a session whose clock stamps what it publishes sends no plain put, which
-    /// carries no time. Turned red by `publisher::plain_way` reading no clock.
+    /// carries no time. Turned red by `publisher::declare_publisher_stated` reading no clock.
     #[cfg(all(feature = "peer", feature = "timestamping"))]
     #[test]
     fn a_stamping_sessions_publisher_sends_no_plain_put() {

@@ -1615,6 +1615,19 @@ impl FilterFacts {
         Self::of(0, 0)
     }
 
+    /// The word of an entity that writes with `levels`, declared with the encoding of packed id
+    /// `encoding` (`None` for none), the declaring ABI's bits clear: what the ABI stores
+    /// ([`Self::word`]). `None` for a packed id past the [`Self::ENCODING_BITS`] the word keeps it
+    /// in, which no encoding of a 16-bit id and its schema's mark is.
+    pub fn word_of(levels: QosLevels, encoding: Option<u32>) -> Option<u32> {
+        let encoding = match encoding {
+            Some(packed_id) if packed_id >> Self::ENCODING_BITS != 0 => return None,
+            Some(packed_id) => packed_id << Self::ENCODING_AT | Self::HAS_ENCODING,
+            None => 0,
+        };
+        Some(levels.to_bits() | encoding)
+    }
+
     /// The facts of the entity numbered `entity`, its word `word`.
     const fn of(entity: EntityId, word: u32) -> Self {
         Self {
