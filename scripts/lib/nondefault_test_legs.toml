@@ -2913,6 +2913,35 @@
 "wz-capi-coop:tests::plain_put:::511e2576 std" = ""
 "wz-capi-coop:tests::plain_put:::511e2576 threads" = ""
 
+# The plain put's tests in the client image's form of the engine (the features the release client
+# turns on, and `std` for the simulated world): the one thread on the dial role's one face
+# (`wz_one_link`), whose put is decided by its one leg's take.
+"wz-capi-coop:tests::plain_put:::ac59aa7f" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::ac59aa7f -default" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f c-library-form" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f host-pages" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f host-sys" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f push" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f request-put-del" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f std" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f tx-lend-only" = ""
+
+# The plain put's tests in the peer image's form of the engine (its features and `std`): one
+# thread that listens, each put fanned out in place (`wz_in_place`).
+"wz-capi-coop:tests::plain_put:::cd900643" = "wz-capi-coop|hook|tests::plain_put::|"
+"wz-capi-coop:tests::plain_put:::cd900643 -default" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 c-library-form" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 host-pages" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 host-sys" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 listen" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 lookup-walk" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 push" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 request-put-del" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 scout" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 scout-datagram" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 std" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 tx-lend-only" = ""
+
 # A put of a batch window that states a report (`link-report`), in the form of each face's own
 # send place: the put the window's open frame takes settles its entry by its send.
 "wz-capi-coop:tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent:6f65b504" = "wz-capi-coop|hook|tests::plain_put::a_put_joined_to_a_windows_frame_settles_its_report_as_sent|"
