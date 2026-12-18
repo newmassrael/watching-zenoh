@@ -5262,7 +5262,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(test)]
         self.takes.kept.fetch_add(1, Ordering::Relaxed);
-        let opts = facts.options(SampleKind::Put, || {
+        let opts = facts.options(SampleKind::Put, &|| {
             // SAFETY: the row keeps the schema while the filter stands, which it does while its
             // entity writes through it, as this put does.
             self.filter_schema(filter)

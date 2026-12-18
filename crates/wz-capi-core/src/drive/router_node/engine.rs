@@ -764,7 +764,7 @@ impl wz_capi_port::SessionApi for RouterState {
         let opts = match write {
             FilteredWrite::Options(opts) => opts,
             FilteredWrite::Bare(facts) => {
-                kept = facts.options(wz_session_core::sample::SampleKind::Put, || {
+                kept = facts.options(wz_session_core::sample::SampleKind::Put, &|| {
                     // SAFETY: the record keeps the schema while the filter stands, which it does
                     // while its entity writes through it, as this write does.
                     wz_capi_port::SessionApi::filter_schema(self, filter)

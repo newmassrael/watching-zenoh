@@ -1656,40 +1656,78 @@ impl FilterFacts {
     /// The packed id of the encoding the entity was declared with, as its word keeps it; `None`
     /// for none.
     pub fn encoding(&self) -> Option<u32> {
-        let word = self.word.load(core::sync::atomic::Ordering::Relaxed);
-        (word & Self::HAS_ENCODING != 0)
-            .then_some(word >> Self::ENCODING_AT & ((1 << Self::ENCODING_BITS) - 1))
+        Self::encoding_in(self.word.load(core::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The packed id of the encoding the facts word `word` keeps; `None` for none. What an ABI that
+    /// keeps the word with bits of its own above [`Self::KIND_AT`] reads it by, as they lie past
+    /// the id.
+    pub const fn encoding_in(word: u32) -> Option<u32> {
+        if word & Self::HAS_ENCODING != 0 {
+            Some(word >> Self::ENCODING_AT & ((1 << Self::ENCODING_BITS) - 1))
+        } else {
+            None
+        }
+    }
+
+    /// The encoding the facts word `word` keeps, with the schema `schema` reads, asked only for a
+    /// packed id that says it has one; `None` for none.
+    #[cfg(feature = "storage-profile")]
+    pub fn encoding_ref_in<'s>(
+        word: u32,
+        schema: &dyn Fn() -> Option<&'s [u8]>,
+    ) -> Option<crate::sample::EncodingRef<'s>> {
+        let packed_id = Self::encoding_in(word)?;
+        // The packed id's low bit says the encoding has a schema
+        // (`crate::sample::EncodingHint::packed_id`).
+        let schema = if packed_id & 1 == 1 { schema() } else { None };
+        Some(crate::sample::EncodingRef { packed_id, schema })
     }
 
     /// The options a write of kind `kind` of the entity is sent the general way with, as the word
-    /// keeps them: its QoS and destination ([`QosLevels::apply`]) and, for a put, the encoding it
-    /// was declared with and that encoding's schema, which `schema` reads only for a packed id that
-    /// says it has one. What an engine sends a write that brings nothing of its own by where it is
-    /// not plain on the node, and what a door's own options start from. A build that carries no
-    /// encoding in a publish (`pubsub-encoding`) sends none.
+    /// keeps them ([`Self::lay_word`]). What an engine sends a write that brings nothing of its own
+    /// by where it is not plain on the node, and what a door's own options start from.
     // Out of line: every door and every engine that sends a write of the facts reads them by it.
     #[cfg(feature = "alloc")]
     #[inline(never)]
     pub fn options<'s>(
         &self,
         kind: crate::sample::SampleKind,
-        schema: impl FnOnce() -> Option<&'s [u8]>,
+        schema: &dyn Fn() -> Option<&'s [u8]>,
     ) -> crate::publish_options::PublishOptions<'s> {
         let mut opts = crate::publish_options::PublishOptions::put().with_kind(kind);
-        self.levels().apply(&mut opts);
+        Self::lay_word(
+            self.word.load(core::sync::atomic::Ordering::Relaxed),
+            &mut opts,
+            schema,
+        );
+        opts
+    }
+
+    /// Lay what the facts word `word` keeps on `opts`: its QoS and destination over theirs
+    /// ([`QosLevels::apply`]) and, on a put that carries no encoding, the encoding it was declared
+    /// with and that encoding's schema ([`Self::encoding_ref_in`]). A delete carries none, as
+    /// zenoh-pico's `z_publisher_delete` hands its write none
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `&pub->_key, NULL, NULL, Z_SAMPLE_KIND_DELETE`). A build that
+    /// carries no encoding in a publish (`pubsub-encoding`) lays none.
+    // Out of line: the one body every ABI and every engine reads an entity's facts into options
+    // by, whatever reads its schema.
+    #[cfg(feature = "alloc")]
+    #[inline(never)]
+    pub fn lay_word<'s>(
+        word: u32,
+        opts: &mut crate::publish_options::PublishOptions<'s>,
+        schema: &dyn Fn() -> Option<&'s [u8]>,
+    ) {
+        QosLevels::of_bits(word).apply(opts);
         #[cfg(feature = "pubsub-encoding")]
-        if let Some(packed_id) = self
-            .encoding()
-            .filter(|_| kind == crate::sample::SampleKind::Put)
-        {
-            // The packed id's low bit says the encoding has a schema
-            // (`crate::sample::EncodingHint::packed_id`).
-            let schema = if packed_id & 1 == 1 { schema() } else { None };
-            opts.set_encoding_ref(crate::sample::EncodingRef { packed_id, schema });
+        if opts.kind == crate::sample::SampleKind::Put && opts.encoding.is_none() {
+            if let Some(encoding) = Self::encoding_ref_in(word, schema) {
+                opts.set_encoding_ref(encoding);
+            }
         }
         #[cfg(not(feature = "pubsub-encoding"))]
         let _ = schema;
-        opts
     }
 
     /// Keep `levels` in the word, its other bits as they are.

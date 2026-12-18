@@ -12318,7 +12318,7 @@ fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
             asked.set(asked.get() + 1);
             Some(schema)
         };
-        let put = facts.options(SampleKind::Put, read);
+        let put = facts.options(SampleKind::Put, &read);
         assert_eq!(put.kind, SampleKind::Put);
         assert_eq!(put.reliability, levels.reliability, "{packed_id}");
         assert_eq!(put.allowed_destination, levels.destination, "{packed_id}");
@@ -12330,11 +12330,57 @@ fn a_facts_options_are_the_levels_and_the_encoding_it_keeps() {
         assert_eq!(encoding.packed_id, packed_id);
         assert_eq!(encoding.schema, with_schema.then_some(schema));
         assert_eq!(asked.get(), usize::from(with_schema), "{packed_id}");
-        let del = facts.options(SampleKind::Del, || panic!("a delete reads no schema"));
+        let del = facts.options(SampleKind::Del, &|| panic!("a delete reads no schema"));
         assert_eq!(del.kind, SampleKind::Del);
         assert!(del.encoding.is_none(), "{packed_id}: a delete carries none");
         assert_eq!(del.reliability, levels.reliability, "{packed_id}");
     }
+}
+
+/// The facts word is laid on options a caller brings: its levels over theirs, its encoding only on
+/// a put that carries none, the caller's kept, and none on a delete. Turned red by a
+/// `FilterFacts::lay_word` that lays the encoding over the caller's or on a delete, or leaves the
+/// levels off.
+#[cfg(feature = "pubsub-encoding")]
+#[test]
+fn a_facts_word_is_laid_under_what_a_put_brings() {
+    use crate::publish_options::{PublishOptions, QosLevels};
+    use crate::sample::{EncodingRef, SampleKind};
+    let levels = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Block,
+        priority: crate::qos::Priority::from_wire(6),
+        is_express: true,
+        reliability: crate::sample::Reliability::BestEffort,
+        destination: crate::locality::Locality::Remote,
+    };
+    let word = FilterFacts::word_of(levels, Some(4)).unwrap();
+    let brought = EncodingRef {
+        packed_id: 8,
+        schema: None,
+    };
+    let mut carried = PublishOptions::put();
+    carried.set_encoding_ref(brought);
+    FilterFacts::lay_word(word, &mut carried, &|| {
+        panic!("a carried encoding reads no schema")
+    });
+    assert_eq!(carried.reliability, levels.reliability);
+    assert_eq!(carried.allowed_destination, levels.destination);
+    let kept = carried
+        .encoding
+        .as_ref()
+        .map(crate::publish_options::PublishEncoding::view);
+    assert_eq!(kept, Some(brought), "the caller's encoding is kept");
+    let mut bare = PublishOptions::put();
+    FilterFacts::lay_word(word, &mut bare, &|| None);
+    let laid = bare
+        .encoding
+        .as_ref()
+        .map(crate::publish_options::PublishEncoding::view);
+    assert_eq!(laid.map(|encoding| encoding.packed_id), Some(4));
+    let mut deleted = PublishOptions::put().with_kind(SampleKind::Del);
+    FilterFacts::lay_word(word, &mut deleted, &|| None);
+    assert!(deleted.encoding.is_none(), "a delete carries none");
+    assert_eq!(deleted.reliability, levels.reliability);
 }
 
 /// A write filter's plain way is read off the levels its facts word keeps: the levels stated are
