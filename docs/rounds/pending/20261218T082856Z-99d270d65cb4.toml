@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (measurement path): since 3b53546bee excluded wz-package-slot from the workspace, wz_config asks cargo metadata of that crate alone, and cargo then walks every ancestor directory for its workspace, reading Cargo.toml files outside the measured source (the driver tree and above). bx refuses the size actions for it, so every size verdict whose base or head is after 3b53546bee failed. The slot crate now states an empty [workspace], so cargo stops there; it stays excluded and unpatched behaviour is unchanged.
+'''
+changes = '''
+crates/wz-package-slot/Cargo.toml (empty [workspace], with its reason).
+'''
+verification = '''
+Lane: root cargo metadata --locked rc 0, Cargo.lock unchanged, strace shows no Cargo.toml read outside the tree; check and clippy -p wz-package-slot k=0; wz_config.py --check rc 0; 14 static gates rc 0.
+'''
+carry = '''
+Size verdicts of branches whose merge-base lies between 3b53546bee and this fix measure after a merge with main.
+'''
