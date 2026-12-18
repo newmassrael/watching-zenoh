@@ -2377,34 +2377,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Marked as a send's holder of the send lock between its faces' sends.
         let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
         let mut outcome = Ok(0);
-        let mut from = 0;
-        while let Some(at) = reached.next_from(from) {
-            from = at.saturating_add(1);
-            let step = |actions: &LinkHandle<C, SinkOf<L>>| {
-                let _sending =
-                    SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
-                #[cfg(all(test, feature = "std", feature = "push"))]
-                self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
-                leg.send_as(actions, FaceSend::Send)
-            };
-            let Some(sent) = self
-                .direct
-                .get(at)
-                .and_then(|face| self.lend_after_take(face, at, reached, step))
-            else {
-                continue;
-            };
-            #[cfg(all(test, feature = "push"))]
-            if sent.planned {
-                self.takes.planned.fetch_add(1, Ordering::Relaxed);
-            }
-            wait.made(sent.fate);
-            if sent.outcome.is_err() {
-                outcome = sent.outcome;
+        // A lane of one face, the most of them, reads its face off the set once; a lane of more is
+        // walked in the set's order.
+        if let Some(at) = reached.only() {
+            self.write_face(leg, at, reached, wait, &mut outcome);
+        } else {
+            let mut from = 0;
+            while let Some(at) = reached.next_from(from) {
+                from = at.saturating_add(1);
+                self.write_face(leg, at, reached, wait, &mut outcome);
             }
         }
         drop(held);
         outcome
+    }
+
+    /// The face at place `at` of a prepared put's lane `reached` written `leg` (`Self::write_lane`):
+    /// its place held as a take's leg holds it, the face marked as the send's, its one send waiting
+    /// for its link's room within the message's deadline. A failure is kept in `outcome`; a face
+    /// whose place holds no link by now, or one its take did not find, passes by.
+    #[cfg(all(wz_send_lock, wz_in_place))]
+    #[inline(always)]
+    fn write_face(
+        &self,
+        leg: &LinkLeg<'_>,
+        at: usize,
+        reached: &DroppedOn,
+        wait: &SendWait,
+        outcome: &mut Result<usize, FanoutError>,
+    ) {
+        let step = |actions: &LinkHandle<C, SinkOf<L>>| {
+            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+            #[cfg(all(test, feature = "std", feature = "push"))]
+            self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
+            leg.send_as(actions, FaceSend::Send)
+        };
+        let Some(sent) = self
+            .direct
+            .get(at)
+            .and_then(|face| self.lend_after_take(face, at, reached, step))
+        else {
+            return;
+        };
+        #[cfg(all(test, feature = "push"))]
+        if sent.planned {
+            self.takes.planned.fetch_add(1, Ordering::Relaxed);
+        }
+        wait.made(sent.fate);
+        if sent.outcome.is_err() {
+            *outcome = sent.outcome;
+        }
     }
 
     /// `put` sent to the session's groups as the take that last sent its filter's bare put to
