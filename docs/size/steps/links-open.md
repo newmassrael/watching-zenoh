@@ -136,9 +136,45 @@ zenoh-pico's client opens its link before it creates the transport that holds it
    saves a call's frame, tens of bytes, as `drv-K1` (`driver-links.md` § 7.4) found for the bind.
 
 Target per case after 1 and 2: OPEN over by about 3,700 / 3,300 / 3,500 (api / client / peer), estimates until `lo-1` and `lo-2` are measured.
-What is left is work zenoh-pico's preset does not do in this cell (the dial under way, the
-address walk of a host's names, the interface bound by device) or does in its session job
-(`_z_open_connect_locator`).
+### 5.1 Work the zenoh-pico preset's images carry that zenoh-pico does not do
+
+What is left after 1 and 2, read work by work. The client and the peer images are built without
+`policy-selection` (`cargo tree -e normal,build,features -i wz-session-core` of their features:
+only a dev-dependency names it), so every policy's domain there is its default alone, zenoh-pico's
+value; the api image names `config-policy`, whose doors select a policy after the build, so its
+domains hold every value.
+
+| work | wz B (client / peer / api) | zenoh-pico | what turns it on | off in the zenoh-pico preset | what changes when off | test |
+|---|---:|---|---|---|---|---|
+| a `udp/` dial's socket bound to the device the endpoint's `iface` names | 129 / 137 / 135: `dial_socket`'s `Device` arm (`udp_link.rs` line 684) 68 / 76 / 74, `bind_to_device` 61 | binds to the interface's address | policy `udp-interface-bind` = `device`, zenoh's and zenoh-c's own value | already off in the client's and the peer's domain; linked because the value rides in a field of the stack (`LinkShape::interface_bind`), which no build folds. `lo-4` reads it by the domain. Stays in api, whose documents may select it | nothing a program sees: a document stating `device` is refused by name in a build whose domain leaves it out, as before | `a_value_carried_outside_a_bound_is_the_builds_where_the_domain_is_one`; `udp_link::` 63 tests under a full domain |
+| a TCP socket left at the kernel's keep-alive | the `OsDefault` arm of `keep_alive`, a few bytes | sets `SO_KEEPALIVE` | policy `tcp-keepalive` = `os-default`, zenoh's | as above: `lo-4` | as above | `a_dial_and_a_listener_keep_alive_as_the_value_they_were_given`, its domain held full by the tests' `policy-selection` |
+| a host name resolved, its addresses walked | `dial::begin` 863, `dial::dial_step` 310 | does it: `getaddrinfo` in `_z_tcp_endpoint_init` (71 + 96 B) and `connect` over each `ai_next` in `_z_tcp_posix_open` | none: an endpoint that names a host is zenoh-pico's contract | no | | |
+| a dial's socket bound to the node's address, its port read back | 217 / 219 / 219: `dial_bind` 109 / 117 / 117, `unspecified_like` 25 / 19 / 19, `getsockname` in `open` (`net.rs` lines 1016 to 1022) 83 | binds nothing without `iface`; reads the ends only when a program asks (`_z_socket_get_endpoints`, 442 B, api) | none | no: the link's local end is read by the row's fit (`udp_link::datagram_fits`) and the link's facts | a design of its own: the local end read where it is asked for | |
+| a dial's connect bounded | `dial_within_for` 124 / 161 / 161, one `setsockopt` after `lo-1` | no bound (`SO_RCVTIMEO` does not bound a Linux connect) | the open's timeout, not a policy | no: a host that drops the SYN would hold the open for the kernel's minutes | | |
+| a stream dial left under way | 0 | | `dial-in-flight` | not built in the three images | | |
+
+`lo-4` (`links-open-e3-1218`) adds `PolicyValue::in_build`, the build's default where the domain is
+one value (a `const` block, as `Bound::get`'s), and reads `udp-interface-bind` and
+`tcp-keepalive` through it where the stack carries them. Target: 130 to 150 B in the client and
+the peer, 0 in api.
+
+The same leak is wider than this cell: a policy's value kept in a field of a runtime and not in a
+`Bound` links the code of every value in a build whose domain is one. Fields of a policy's type
+outside tests at `origin/main`: `MulticastLoopback` (`wz-capi-coop` `scout_port.rs`,
+`look_up.rs`, `scout/autoconnect.rs`), `SnResolution` and `Reconnect` (`engine.rs`),
+`SubscriberOverload` (`engine/path_tasks/dispatch.rs`), `HandshakeSieve` (`stream_link.rs`), and
+`bool`s a policy sets (`reads_dial_addresses`, `reads_through`). Each is a step of its cell read
+through `in_build`; none is measured here.
+
+### 5.2 The session job's walk
+
+zenoh-pico's walk over a session's locators is `_z_open_connect_locator` (1,353 / 1,353 / 1,385),
+`_z_open_locators` (407 / 407 / 410) and `_z_open_locators_peer` (330 / 427 / 427), in its session job; wz's is in the
+links job (`dial::begin`, `dial::dial_step`, `dial::held`) and in the engine
+(`Session::open_links`, `Session::dial_besides`). A family that reads the two as one work, for
+the register's coordinator to place: wz `wz_runtime_coop::dial::(begin|begin_in|begin_held|held|dial_step)`,
+`::open_links$`, `::dial_besides$`; zenoh-pico `^_z_open_connect_locator$`, `^_z_open_locators(_peer)?$`.
+Moved there, OPEN loses 1,245 B of wz (`dial::begin` 863, `dial_step` 310, `held` 72) in each image.
 
 ## 6. Steps
 
@@ -147,3 +183,4 @@ address walk of a host's names, the interface bound by device) or does in its se
 | `lo-1` | `links-open-e2-1218` (`749b6d5d58`) | `I33ac245a45ed5092bb400a8ae44afbe20a11674c` | 150 to 300 | pending |
 | `lo-2` | `links-open-e1-1218` (`9ec6618452`) | `I0445286c04748a1bdb491ae6bcf626a490318ea9` | 250 to 450 | pending |
 | `lo-3` | none | none | withdrawn | tens of bytes, by reading |
+| `lo-4` | `links-open-e3-1218` (`b21952f25d`) | `I9c3673e1bbaced2b426c61752091aceaeee085c4` | 130 to 150 (client, peer), 0 (api) | pending |
