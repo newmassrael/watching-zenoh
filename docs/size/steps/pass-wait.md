@@ -94,7 +94,7 @@ Each step deletes what it names and keeps every test green; the measured deltas 
   `Session::seat_wait`'s lock path (its `live` take, `hold_ports_while_handshaking` as the pass's
   read, the `counts_moved` bound, the `Timing::dues` and `until_due_us` reads, the `anew` branch,
   `group_receive_most_us` read under the lock), the `SeatTarget::Anew` arm in these images. Target
-  **R**: `seat_wait` to the kept seat's path, about a third of it, **M**.
+  **L** (section 8): the lock's path, about 1,620 of `seat_wait`'s 3,789 on api, and `Timing::dues`.
 - **PW-2b, the single-threaded forms** (`pico-client-coop-nostd`, `pico-peer-coop`). Their pass
   takes the lock to wait today, and the seat's own due would bring the let-go's reading of it
   (`quiet_dues`, `due_inputs`, `left_dues`) into images that link none of it now. It starts only
@@ -212,3 +212,42 @@ end takes the session's turn where its due came, a port was found or the scoutin
 build whose dials name their answers takes no lock for them.
 
 System calls: none changes; the marks are written by one walk of what the wait found.
+
+## 8. `seat_wait` by line, at `e05fe3eebb`
+
+The explain reports the main session ran for this note's bodies (pattern on `Session.*::seat_wait`,
+`Timing`'s due readers, `LinkSupervisor`'s seat writers, `faces::wait`'s gather and
+`hold_ports_while_handshaking`; the three cases at `e05fe3eebb`) give each body's bytes by the
+source line its line table names. `seat_wait` is the only one of the pattern's names that stands
+as a body in every case; the rest are inlined into it, but where named below. Its lines are sorted by
+the path they lie on (`direct.rs` at `e05fe3eebb`, `fn seat_wait` lines 10332 to 10548), the
+inlined callees by the path that calls them **L**:
+
+| bytes | api | client | peer |
+|---|---:|---:|---:|
+| `seat_wait`, the symbol | 3,789 | 976 | 1,999 |
+| the kept seat's path, its own lines (10342 to 10391) | 159 | 33 | 26 |
+| the lock's path, its own lines (10392 to 10548) | 475 | 153 | 132 |
+| the lock's path, inlined: `Timing::dues` 294, `seat_waits` 111, the groups' reads (`joins`, `group_receive_most_us`, the group's marks) about 320, `counts_moved`, `live`, `now_us`; in the single-threaded forms the head written anew (`put_session_waits` 216, `count_port` 126, `finish_wait` 101 in peer) | 860 | 118 | 505 |
+| both paths: the faces' half (`face_waits`, `gather`, `put`, `row_wait`), the seat's wait, the bounds | 1,621 | 532 | 1,018 |
+| no source line | 674 | 140 | 318 |
+| the lock's path, its no-line share by the lined bytes' proportion | about 290 | about 50 | about 120 |
+| **the lock's path in all** | **about 1,620** | **about 320** | **about 760** |
+
+Beside it, out of line, the api case links `Timing::dues` again (557), called by the lock path
+alone, and `hold_ports_while_handshaking` (130), which the accept calls too and stays. RD-1's
+readers (`left_dues` 462, `due_inputs` 83, `seat_moved` 109) and the seat's writers that the
+session's turn keeps (`seat_waits` 259, `put_session_waits` 464, `gather` 552, `finish_wait`
+219) are not counted here.
+
+What it gives the steps' targets:
+
+- **PW-2a** (api, and pdef and ship by the same form): the lock's path, about 1,620 in
+  `seat_wait`, and `Timing::dues`'s 557, go; what stays is the kept seat's path and both paths'
+  common part, about 2,170 with the no-line rest. The section 3 estimate (a third of
+  `seat_wait`) was low: the lock's path is about 43 % of it. Target: -1,900 to -2,200 on api, before
+  what PW-2a adds for the session's entries read off the seat (RD-1's kinds, read with no lock).
+- **PW-2b** (client and peer): there the lock's path is the only one, so what goes is not the path
+  but its take and its anew head: about 320 of 976 on the client and 760 of 1,999 on the peer would
+  go if the seat stood, against the seat's own writer and the let-go's due reading that the form
+  would link anew. That is the spike the step waits for; these are the bodies it is read against.
