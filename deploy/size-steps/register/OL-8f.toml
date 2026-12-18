@@ -10,3 +10,5 @@ deletes = ["tell_faces", "link_of_row"]
 after = ["OL-2a"]
 # Reassigned 2026-12-18 to rx-deliver-1218 by the coordinating session's decision, its lane having no
 # branch and no worktree.
+# By whole bodies the job's bound (1.13 times zenoh-pico's) is met after RXD-C1 to within about
+# 20 B (conn-one-reader.md section 6.1); the budget was read off the sessions area alone.

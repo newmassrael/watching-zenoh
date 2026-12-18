@@ -1,0 +1,11 @@
+title = "the periodic jobs' close one mark of the table"
+design = "docs/size/steps/open-close-one-image.md"
+section = "10.7"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd"]
+owner = "session-open-s1c-1216"
+# The client and the peer build no periodic jobs.
+estimate = [200, 260]
+deletes = ["PeriodicJobs::close's writes of every row"]
+after = ["OI-3"]
