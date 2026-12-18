@@ -11095,6 +11095,21 @@
       "carry_forward_bullets": [
         "E1 after the spike and the SCE answer."
       ]
+    },
+    "Round 6401": {
+      "decision_summary": "Defect fix: hold rustls below 0.23.48, the release that deprecates ring::default_provider, so the deny-warnings clippy of the TLS crates is green again; ring stays the provider as in upstream zenoh 1.10.2 TLS link.",
+      "changes_bullets": [
+        "Root Cargo.toml workspace dependency rustls >=0.23.40, <0.23.48; nine crates take it with workspace = true; Cargo.lock rustls 0.23.49 to 0.23.46."
+      ],
+      "verification_bullets": [
+        "clippy wz-host-test-support (tls-fixtures), wz-capi-pico, wz-tls-rustls rc 0 on rustls 0.23.46; cargo tree shows no aws-lc in the product graphs; static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "OPEN debt: rustls is held below 0.23.48 because every wz TLS and QUIC config builds on ring, as upstream does; paid when wz moves to a post-quantum provider with upstream and lifts the bound."
+      ]
     }
   },
   "inventory_entries": {
