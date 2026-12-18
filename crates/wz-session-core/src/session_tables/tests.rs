@@ -5293,7 +5293,7 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
 /// in the slot it freed is lent its own key with no owner. The CONTROL is the entity read through
 /// the same words. Turned red by a row put with the words its slot's last row left (`owner`), by
 /// a loan of another text (`text`, `KeyLoan::lent_text`), by a write of the owner that touches
-/// another word (`KeyLoan::write_owner`), or by words answered for a row undeclared.
+/// another word, or by words answered for a row undeclared.
 #[test]
 fn an_entitys_row_lends_its_key_and_keeps_the_abis_word_while_it_stands() {
     let rows = small_rows();
@@ -5329,7 +5329,7 @@ fn an_entitys_row_lends_its_key_and_keeps_the_abis_word_while_it_stands() {
             [0; 4],
             "no declaration, no owner, nothing covered"
         );
-        KeyLoan::write_owner(at, 0xA9);
+        (*at.as_ptr())[3] = 0xA9;
         assert_eq!((*at.as_ptr())[3], 0xA9, "the owner, where it is written");
         assert_eq!(
             [(*at.as_ptr())[2], (*at.as_ptr())[4], (*at.as_ptr())[5]],

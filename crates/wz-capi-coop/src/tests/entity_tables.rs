@@ -2144,7 +2144,7 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
                 "the key lent when declared"
             );
             assert_eq!(words[3], 0, "no owner yet");
-            wz_session_core::session_tables::KeyLoan::write_owner(at, 0x5A);
+            (*at.as_ptr())[3] = 0x5A;
         }
         assert_eq!(engine.entity_key_loan(row), Some(at), "at one address");
         // SAFETY: as above.

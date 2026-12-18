@@ -1556,7 +1556,7 @@ pub const KEY_LOAN_WORDS: usize = 6;
 /// it lies while the row stands: the key a door hands out a pointer to, laid out as [`LentKey`]
 /// says. The core writes it as the row is put ([`Self::lend`]), from the key the row keeps and
 /// the declaration the row holds, so the ABI keeps no copy of either; the ABI writes its one word
-/// of its own, the owner ([`Self::write_owner`]), which the core never reads. It stands at one
+/// of its own, the owner (the fourth word), which the core never reads. It stands at one
 /// address while the row does, since a row of the slot map never moves.
 #[repr(transparent)]
 pub struct KeyLoan(core::cell::UnsafeCell<[usize; KEY_LOAN_WORDS]>);
@@ -1636,16 +1636,6 @@ impl KeyLoan {
             let at = words.cast::<LentKey>().as_ptr();
             core::str::from_utf8_unchecked(core::slice::from_raw_parts((*at).text, (*at).len))
         }
-    }
-
-    /// Write `owner`, the ABI's own word of the loan at `words`, and nothing else of it.
-    ///
-    /// # Safety
-    /// `words` are a loan's ([`Self::words`]) that stands, and nothing else reaches them
-    /// meanwhile.
-    pub unsafe fn write_owner(words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>, owner: usize) {
-        // SAFETY: the caller's: the words are a loan's, laid out as a `LentKey` is.
-        unsafe { (*words.cast::<LentKey>().as_ptr()).owner = owner };
     }
 }
 
