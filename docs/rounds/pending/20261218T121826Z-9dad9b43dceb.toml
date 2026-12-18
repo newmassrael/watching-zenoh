@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement RD-1 design read again by line: P4 session_turn and B1 accept targets from the M3 reading.
+'''
+changes = '''
+docs RD-1 section 8.4.3 and peer-as-pico section 3.1 targets by line; found.row corrected to own.ports.row.
+'''
+verification = '''
+Docs only; 14 static gates rc 0; pre-commit pass.
+'''
+carry = '''
+M3b let-go due comparison; P4 spike after PW-3 lands; PF-2 on-use experiment.
+'''

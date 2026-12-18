@@ -119,9 +119,27 @@ else; `accept_one` takes one connection off it, refuses it past the bound as zen
 puts it in a row and begins its handshake; a port that fails is judged once, as the open judges
 it, where `listen-in-background` is off (the zenoh-pico preset), and its pacing is that policy's.
 
-The target **R**, api / peer: B1 900 to 1,500 / 800 to 1,400 (zenoh-pico's 1,165 / 924, plus the
-row's place and the life told `Taken`, which a blocking handshake does not need); taken back
-2,895 to 3,495 / 2,616 to 3,216, before `listen_row` (B5's) is counted. M3's lines replace these.
+M3's lines (`e05fe3eebb`, the explain of the same two cases with these bodies, each line given to
+the body it was written in) **L**, by step, api / peer; B1's bytes after it **R**:
+
+| step | wz's lines | api | peer | zenoh-pico's | B1 after, api / peer |
+|---|---|---:|---:|---|---|
+| take one connection | `accept_at` (out of line 401 / 410, inlined into `accept_links` 220 / 228), `next_accepted`, `ask_for`, the port's hold dropped | 766 | 734 | the task's call of `_z_tcp_accept` | 80 to 150 |
+| refuse past the bound | `place_for`, `faces_full`, `room_free`, the refusal's branch, `refuse_unplaced` 389, `hold_ports_while_handshaking` 130 | 831 | 688 | the peers counted, the socket closed | 200 to 350 |
+| the handshake begun | `take_link`, `drop_taken`, `row_for`, the row's place, the life told `Taken` | 411 | 348 | apart: `_z_unicast_handshake_listen`, blocking | 250 to 350 |
+| the peer kept | `take_face`, the face's id, `placed`, the places' table | 292 | 278 | apart: `_z_transport_peer_unicast_add` | 292 / 278, stays |
+| a port that fails | `listen_again`, `port_due_again`, `Ports::again`, the refusal's calls, `port_refused` 801 / 794, `Ports::settle` 255 / 255 | 1,206 | 1,195 | none | 0 to 60 |
+| the found port's wait | `FoundPorts::pass`, `FoundPorts::row` | 118 | 80 | the task's own turn | 40 to 80 |
+| the loop and its hold | `live`, the lock, `now_us`, the loop's own lines | 363 | 288 | the task | 100 to 200 |
+| no source line (the frames, the spills) | | 408 | 405 | | 150 to 300 |
+| **all** | | 4,395 | 4,016 | 1,165 / 924 | 1,112 to 1,782 / 1,098 to 1,768 |
+
+Taken back: 2,613 to 3,283 / 2,248 to 2,918, before `listen_row` (B5's) is counted. The lines take
+the **R** written before them (2,895 to 3,495 / 2,616 to 3,216) down by the peer kept, which is
+zenoh-pico's add of a peer and stays. Over half of what goes is the failing port's pacing (1,206 /
+1,195), which the zenoh-pico preset does not have. Apart from B1 and read with it: the stack's
+accept the step calls (`accept_at`'s closure, 681 / 681: `accept_in` 220, the stream's `accept`
+118, `stream_opening` 71, `learn_ends` 47) against `_z_tcp_accept` 284.
 
 ## 4. The estimate
 

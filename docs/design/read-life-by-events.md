@@ -650,24 +650,51 @@ So a stale seat no longer has the whole of the session's work read to rewrite it
 now no longer has the seat compared to serve it. Until PW-2a lands, the seat's entry is armed where
 `seat_moved` reads today, and moves with the seat's one writer when it lands.
 
-**The target**, **R**, by what each line does there, api / client / peer:
+**M3, the reading by line** (`e05fe3eebb`, the explain of `pico-api-coop-nostd` and
+`pico-peer-coop` with these bodies, each line given to the body it was written in) **L**, api /
+peer. `Timing::seat_moved` is out of line and was not asked; its bytes are its symbol's in the
+same run's report:
+
+| what the lines do | body | api | peer | in the table |
+|---|---|---:|---:|---|
+| the program's jobs run (`take_next_due`, `rearm`, `run_due_tickers`, `jobs_due_at`, the queue's `Vec`, the callback called and dropped) | `session_turn` | 1,087 | 0 | stays, the jobs' entry's body |
+| the ledger's work (`wake_standing_by`, the gets ended, `owes`, the matching read and told, the ledger settled) | `session_turn` | 240 | 163 | stays, the ledger's entry's body |
+| the lost tokens handed and the deliveries they make (`make_seat_calls`) | `session_turn` | 72 | 0 | stays, the tokens' entry's body |
+| the calls of `accept_links` and `dial_besides` | `session_turn` | 47 | 40 | stays, called by the ports' and the endpoints' entries |
+| the waits put back and told, the found port's row (`FoundPorts`, `port_row`, the rows' slots read) | `session_turn` | 324 | 333 | PW-3's lines, written there |
+| the dispatch: the flags read (`serve_session`'s `accepts`, `besides`, `lost_tokens`), `port_due_again`, `Ports::again`, the turn's own branches and its hold | `session_turn` | 217 | 173 | goes: the walk of the entries |
+| no source line (the frame, the spills) | `session_turn` | 375 | 77 | in part |
+| the due read whole (`left_dues` 111, `quiet_due_us` 103, the ledger's `holds` 77, `quiet_dues` 38, the rest the sources asked) | `Timing::left_dues` | 462 | - | goes |
+| the inputs copied at a let-go | `Timing::due_inputs` | 83 | - | goes |
+| the seat compared | `Timing::seat_moved` | 109 | - | goes: the seat's entry |
+| the rows' due walked (`walk_dues` 146, the rows' slots 86, `word_due_us` 45, the words loaded) | `Session::walk_dues` | 466 | 456 | folded into the pass's walk |
+
+Most of `session_turn` is the bodies the entries call, which stay; what the entries replace in it
+is its dispatch and part of its frame. The peer's dispatch (173) is about the size of the walk
+that replaces it, so the peer's part is the fold of `walk_dues`.
+
+**The target**, by those lines **L** and by what the table adds **R**, api / client / peer:
 
 | | api | client | peer |
 |---|---:|---:|---:|
-| now: `session_turn`, `left_dues`, `walk_dues` | 3,307 | 0 | 1,261 |
-| the ledger's work (the gets ended, the matching read, the standing by woken, the settle) | 814 | 0 | 335 |
-| the jobs' run (`take_next_due`, `rearm`, `run_due_tickers`), as now | 928 | 0 | 0 |
-| the turn's walk of the entries, each calling its body | 100 to 250 | 0 | 80 to 200 |
-| the head of the table written at an arm | 40 to 80 | 0 | 30 to 60 |
-| the arms, one line each where a duty is made (zenoh-pico's lease expiry is 30 B, 8.4.2) | 100 to 250 | 0 | 50 to 120 |
-| the rows' bound in the pass's walk | 30 to 60 | 0 | 30 to 60 |
-| **after** | 2,012 to 2,382 | 0 | 525 to 775 |
-| **taken back** | 925 to 1,295 | 0 | 486 to 736 |
+| now: the bodies of the M3 table | 3,482 | 0 | 1,242 |
+| stays: the jobs, the ledger, the tokens, the entries' calls **L** | 1,446 | 0 | 203 |
+| stays: PW-3's lines as they read now **L** | 324 | 0 | 333 |
+| the turn's frame **R** | 200 to 375 | 0 | 40 to 77 |
+| the turn's walk of the entries, each calling its body **R** | 100 to 250 | 0 | 80 to 200 |
+| the head of the table written at an arm **R** | 40 to 80 | 0 | 30 to 60 |
+| the arms, one line each where a duty is made: nine kinds in the api, three in the peer (zenoh-pico's lease expiry is 30 B, 8.4.2) **R** | 135 to 270 | 0 | 45 to 150 |
+| the rows' bound in the pass's walk **R** | 30 to 60 | 0 | 30 to 60 |
+| **after** | 2,275 to 2,805 | 0 | 761 to 1,083 |
+| **taken back** | 677 to 1,207 | 0 | 159 to 481 |
 
-The client has no P4 of its own (its bookkeeping is the look's, P2) and takes no step of it. Where
-`threads` and `listen` or `group` are on (the api), every hold of the session's lock that moved
-something also inlines the due's half of the let-go compare; those lines go too, and are read by M3
-before they are counted.
+The lines take the target down from the **R** written before them (925 to 1,295 / 486 to 736),
+which counted the frame and the peer's dispatch as going whole. Two parts are not in it yet, both
+api only, both asked as **M3b**: the let-go's compare of the due's inputs (`Timing::due_unmoved`,
+inlined into every hold's let-go, `CoreGuard::letting_go`; the out-of-line `CoreGuard` drop is 337
+in the api and 101 in the peer, which has no due, so at most 236 of it), and `Timing::dues` (557
+whole), whose call of `left_dues` becomes a read of the table's head. The client has no P4 of its
+own (its bookkeeping is the look's, P2) and takes no step of it.
 
 **What it deletes**: `Session::session_turn` (its dispatch becomes the walk of the entries),
 `Session::serve_session`, `Timing::left_dues`, `Timing::quiet_dues`, `Timing::quiet_due_us`,
@@ -678,14 +705,15 @@ written by the arms), `Session::walk_dues`.
 
 **The boundaries.** l3-readturn's PW-3 rewrites `session_turn`'s `back`, `told` and `FoundPorts`
 lines; the port's entry takes the place of `served.accepts` there, so its line becomes
-`entry came || found.row().is_some()`, and the seat (PW-2) arms its own entry where it writes the
+`entry came || own.ports.row().is_some()`, and the seat (PW-2) arms its own entry where it writes the
 seat. `PF-4`'s accept and `WP-1`'s besides are called by their entries and keep their own bodies'
 steps. `make_seat_calls` and the deliveries it makes stay where they are.
 
 **The steps.** (1) **M3**, the explain reading with `--bodies` of the api and the peer, by source
 line: wz `Session<.*>::(session_turn|serve_session|walk_dues|run_due_tickers|make_seat_calls|let_go_moved)$|Timing.*::(left_dues|quiet_dues|quiet_due_us|due_inputs|due_unmoved)`,
 zenoh-pico `_z_executor_get_next_fut|_z_executor_spawn|_zp_unicast_lease_task_fn|_z_pending_query_process_timeout_task_fn`;
-it replaces the **R** of the target by the lines' bytes. (2) The spike, the table and its arms in
+it replaced the **R** of the target by the lines' bytes (above); **M3b**, the same with
+`CoreGuard.*::drop$` and `Timing.*::dues`, reads the let-go's compare. (2) The spike, the table and its arms in
 the api and the peer, measured against its merge base in the four images (**M4**): it is the
 completion proof of 8.5 for P4, and no step lands before it reads at most 0 in every image with no
 RAM grown. (3) `walk_dues` folded into the pass's walk, with `PF-2`'s pass. The order with
