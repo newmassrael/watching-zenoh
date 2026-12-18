@@ -231,6 +231,12 @@ pub struct FacesWaited<'r> {
 }
 
 impl FacesWaited<'_> {
+    /// Whether a face was found holding input, which ended the gather: the read then waits for
+    /// nothing.
+    pub fn holds(&self) -> bool {
+        self.holds
+    }
+
     /// No wait after all: the buffer back in the room.
     pub fn none(self) -> IdleWait {
         if let Some(mut waits) = self.waits {

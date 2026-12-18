@@ -9715,8 +9715,9 @@ mod tests {
     /// The faces' half stops at a face that holds input, the read then waiting for nothing; an
     /// entry past the room's buffer, or a link in its own loop, leaves the wait a look; and the
     /// buffer goes back to the room whatever the wait comes to. Turned red by a gather that goes
-    /// on past held input or grows the buffer (`face_waits`), or a supervisor that drops what
-    /// the faces' half found (`head_wait`).
+    /// on past held input or grows the buffer (`face_waits`), one that does not answer the held
+    /// input it stopped at (`FacesWaited::holds`), or a supervisor that drops what the faces'
+    /// half found (`head_wait`).
     #[test]
     fn the_faces_half_stops_at_held_input_and_never_grows_its_buffer() {
         use crate::session_drive::{WaitOn, LOOK_US};
@@ -9759,6 +9760,16 @@ mod tests {
             "a link in its own loop"
         );
         assert!(room.holds_buffer(), "a sleep takes no buffer");
+        let gathered = face_waits(&mut room, [entry(one)]);
+        assert!(!gathered.holds(), "CONTROL: a face waited on holds nothing");
+        gathered.none();
+        let gathered = face_waits(&mut room, [FaceEntry::Holds, entry(one)]);
+        assert!(gathered.holds(), "held input told by the gather alone");
+        gathered.none();
+        assert!(
+            room.holds_buffer(),
+            "no wait made: the buffer back in the room"
+        );
         let made = wait(&mut room, &[FaceEntry::Holds, entry(one)]);
         assert!(matches!(made, IdleWait::None), "held input: no wait");
         assert!(room.holds_buffer(), "and the buffer back in the room");

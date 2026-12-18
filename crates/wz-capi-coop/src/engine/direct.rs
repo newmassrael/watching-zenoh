@@ -10327,17 +10327,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A face the router does not read now is passed over as a lent one is.
         #[cfg(feature = "router")]
         let lent = self.gated_rows(lent);
-        // A face found holding input answers the wait with nothing of the session taken.
-        if self.faces_hold_input(lent) {
-            if self.closed.load(Ordering::Acquire) {
-                return None;
-            }
-            #[cfg(test)]
-            self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
-            return Some((IdleWait::None, u64::MAX));
-        }
         if self.closed.load(Ordering::Acquire) {
             return None;
+        }
+        // The faces' half first, in the one walk of the rows a pass makes, with nothing of the
+        // session held: a face found holding input ends it, and the wait is none.
+        let mut faces = wz_runtime_coop::faces::face_waits(&mut own.room, self.face_entries(lent));
+        #[cfg(test)]
+        let holds = faces.holds() || self.takes.input_held.load(Ordering::Relaxed);
+        #[cfg(not(test))]
+        let holds = faces.holds();
+        if holds {
+            #[cfg(test)]
+            self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
+            return Some((faces.none(), u64::MAX));
         }
         let faces_due_us = self.pass_wait_due(lent);
         #[cfg(feature = "group")]
@@ -10358,7 +10361,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.seat_waits.fetch_add(1, Ordering::Relaxed);
             let left_us = wait_left_us(until_us, now_us, most_us).unwrap_or(0);
-            let faces = wz_runtime_coop::faces::face_waits(&mut own.room, self.face_entries(lent));
             let wait = wz_runtime_coop::faces::seat_wait(faces, &own.seat, lent, left_us, now_us);
             #[cfg(all(
                 test,
@@ -10377,7 +10379,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(test)]
         self.takes.pass_gathers.fetch_add(1, Ordering::Relaxed);
-        let mut held = self.live()?;
+        let Some(mut held) = self.live() else {
+            faces.none();
+            return None;
+        };
         // Input a group holds is read at once, so no deadline is gathered and the clock is not
         // read for a wait that would be none. What falls due meanwhile is served by the look at
         // the life that follows, which reads the clock whether or not the read waited.
@@ -10385,7 +10390,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if held.0.groups_hold_input(lent) {
             #[cfg(test)]
             self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
-            return Some((IdleWait::None, u64::MAX));
+            return Some((faces.none(), u64::MAX));
         }
         // Marked as a holder that holds no send, so a droppable publish that finds the session
         // held for the wait tries it again at once (`LinkRooms::for_held`).
@@ -10428,7 +10433,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     core.until_due_us(bound, dues.due_us)
                 };
                 *awaits = (us > 0).then_some(us);
-                return Some((IdleWait::None, u64::MAX));
+                return Some((faces.none(), u64::MAX));
             }
         }
         // The ports are held, where the handshakes under way ask it, before what is due is read,
@@ -10451,7 +10456,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // found there, so no link waits on the burst for its input to be read.
         #[cfg(feature = "group")]
         if dues.group_took {
-            return Some((IdleWait::None, u64::MAX));
+            return Some((faces.none(), u64::MAX));
         }
         let left_us = core.until_due_us(bound_us, dues.due_us);
         // The seat written, the wait is gathered with the lock let go, as at a pass that finds the
@@ -10461,9 +10466,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop((held, _waiting));
             #[cfg(not(feature = "listen"))]
             if left_us.min(own.seat.most_us()) == 0 {
-                return Some((IdleWait::None, u64::MAX));
+                return Some((faces.none(), u64::MAX));
             }
-            let faces = wz_runtime_coop::faces::face_waits(&mut own.room, self.face_entries(lent));
             let wait = wz_runtime_coop::faces::seat_wait(faces, &own.seat, lent, left_us, now_us);
             #[cfg(all(
                 test,
@@ -10480,7 +10484,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Written anew for this wait alone: the session's half is put in the wait's buffer after
         // the faces', under the lock, and its stack's timer is read against the same instant it
         // is written at, 0, so no clock is read for it.
-        let mut faces = wz_runtime_coop::faces::face_waits(&mut own.room, self.face_entries(lent));
         let mut head = SeatHead::new();
         core.seat_waits(
             SeatTarget::Anew {
@@ -12297,8 +12300,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a face the read may turn holds input its link already took from its stack, as the
     /// face's read last told it (`DirectFace::tell_facts`), read with nothing of the session
-    /// held, a face whose row is `lent` to another read's step passed over. A test may have every
-    /// read find it so (`Takes::input_held`).
+    /// held, a face whose row is `lent` to another read's step passed over: what a program reads
+    /// to know a step has work (`Self::holds_input`). A read's wait reads the same in the walk
+    /// that gathers its faces' half (`Self::seat_wait`). A test may have every read find it so
+    /// (`Takes::input_held`).
     #[inline(always)]
     fn faces_hold_input(&self, lent: impl RowsLent) -> bool {
         #[cfg(test)]
