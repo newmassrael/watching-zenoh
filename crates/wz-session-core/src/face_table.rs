@@ -162,18 +162,16 @@ impl PeerRanges {
         if at < self.links {
             return Some(PeerAt::Link(at));
         }
-        let group = at - self.links;
-        if group < self.groups {
-            Some(PeerAt::Group(group))
-        } else {
-            None
+        match at.checked_sub(self.links) {
+            Some(group) if group < self.groups => Some(PeerAt::Group(group)),
+            _ => None,
         }
     }
 
     /// The place of the table the `group`th place of the groups' range is: `None` past it.
     pub const fn group_place(&self, group: usize) -> Option<usize> {
         if group < self.groups {
-            Some(self.links + group)
+            self.links.checked_add(group)
         } else {
             None
         }
