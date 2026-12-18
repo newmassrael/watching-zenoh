@@ -95,15 +95,15 @@ use wz_runtime_coop::link_cells::FaceParts;
 use wz_runtime_coop::pump_rows::PumpRows;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_runtime_coop::pump_rows::RowMarks;
-use wz_runtime_coop::session_drive::InPlace;
 #[cfg(feature = "listen")]
-use wz_runtime_coop::session_drive::{LinkBody, PlacedBody};
+use wz_runtime_coop::session_drive::LinkBody;
+use wz_runtime_coop::session_drive::{BodyRoom, MadeAt, RoomHold};
 use wz_runtime_coop::session_runtime::CoopActions;
 use wz_runtime_coop::stream_link::DialPeer;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{
-    LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
+    LinkOf, LinkRecordOf, MadeBodyOf, OpenedAs, PlacedWire, PumpPlace, RowLink,
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(wz_push_runs)]
@@ -4698,6 +4698,34 @@ impl<V> RowRoom<V> {
     }
 }
 
+/// The room in a face's row its link's body lies in (`BodyRoom`), from the open that wrote it
+/// until the parts that read it go or the face's record lets it go unplaced.
+pub(super) struct RowBody<B>(BodyRoom<B>);
+
+// SAFETY: as `RowRoom`'s: the room holds a link only from the open that wrote it, under the
+// session's lock, to the drop of the parts made with it or the let-go of the unplaced link, and is
+// reached only through the references the placing made on the link, held under the holds a
+// counted cell's handles on it were held under (the face's read slot, its send place, the
+// session's lock), on one thread at a time.
+unsafe impl<B> Send for RowBody<B> {}
+// SAFETY: as `Send`.
+unsafe impl<B> Sync for RowBody<B> {}
+
+impl<B> RowBody<B> {
+    /// A room that holds no link.
+    fn new() -> Self {
+        Self(BodyRoom::new())
+    }
+}
+
+impl<B> core::ops::Deref for RowBody<B> {
+    type Target = BodyRoom<B>;
+
+    fn deref(&self) -> &BodyRoom<B> {
+        &self.0
+    }
+}
+
 /// The parts' hold of the session their link placed in the face's row: dropped there as the parts
 /// are, the actions first, on whichever thread drops them, and, with `threads`, the row's word
 /// that says they are placed (`DirectFace::actions_placed`) cleared after them, which a placement
@@ -4768,6 +4796,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
         // SAFETY: dropped once, here, after the actions that reached it; the gate retires before
         // the link goes.
         unsafe { ManuallyDrop::drop(&mut self.link) };
+        // SAFETY: the room holds the link the parts read, and every reference on it went: the
+        // actions, the pump and the records before this hold, the gate's place just above.
+        unsafe { row.body.let_go() };
         #[cfg(feature = "threads")]
         row.words.actions_placed.store(false, Ordering::Release);
     }
@@ -4829,7 +4860,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Wir
     fn link(&self) -> Option<LentLink<'_, LinkSessionOf<C, L>>> {
         Some(LentLink {
             session: self.tx.wire()?,
-            facts: self.link.as_ref()?.placed.link.facts(),
+            facts: {
+                let placed = &self.link.as_ref()?.placed;
+                // SAFETY: the row lies in the table for the engine's life (`DirectFace::init_at`),
+                // and its room holds the link's body while the parts that read it stand.
+                placed.link.facts(unsafe { &placed.row.as_ref().body })
+            },
         })
     }
 
@@ -6031,7 +6067,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// The acts of a face's row that reach the session itself, which only this module's reads take.
 trait SessionRowOwn<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
-    fn room_hold(&self) -> InPlace<L::Body>;
+    fn room_hold(&self) -> RoomHold<'_, L::Body>;
 
     #[cfg(wz_place_waits)]
     fn room_free(&self) -> bool;
@@ -6090,11 +6126,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// while the row holds no link: the read let go of the last one, and where a send on another
     /// thread may still hold its parts, a dial is begun only once they went (`Self::room_free`),
     /// so one under way answers into a free place.
-    fn room_hold(&self) -> InPlace<L::Body> {
-        // SAFETY: the place lies in the row, which is kept while the session is, and holds no link
-        // while a dial is begun or answered (above); the session's lock, which a dial is asked
+    fn room_hold(&self) -> RoomHold<'_, L::Body> {
+        // SAFETY: the room lies in the row, which is kept while the session is, and no parts read
+        // it while a dial is begun or answered (above); the session's lock, which a dial is asked
         // under, lets nothing else write it.
-        unsafe { InPlace::new(self.body.room()) }
+        unsafe { self.body.hold() }
     }
 
     /// Whether the row's place for a link holds none of its last link: the row's state says the
@@ -6363,7 +6399,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "router", wz_router_resource_snapshot))]
             addr_of_mut!((*at).words.last_reading).write(wz_host_sync::Mutex::new(None));
             addr_of_mut!((*at).session).write(RowRoom::empty());
-            addr_of_mut!((*at).body).write(RowRoom::empty());
+            addr_of_mut!((*at).body).write(RowBody::new());
             addr_of_mut!((*at).group).write(());
             // No link is placed yet: each placing readies the gates for its own link.
             addr_of_mut!((*at).common).write(RowCommon::new());
@@ -14263,7 +14299,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         row: RowPlacing<'_, '_, L, C, Abi>,
         state: &mut EngineState<L, C, Abi>,
-        opened: PlacedOf<FaceRec<C, L, Abi>>,
+        opened: MadeBodyOf<FaceRec<C, L, Abi>>,
         role: SessionRole,
         endpoint: Option<&DialEndpoint>,
     ) -> Result<(), TransportRefusal> {
@@ -14273,6 +14309,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_place_waits)]
             placing,
         } = row;
+        // SAFETY: the made link was written in the row's room (`DirectFace::room_hold`,
+        // `Self::row_for`); a refusal before the placing lets it go there.
+        let opened = unsafe { MadeAt::new(opened, &face.body) };
         // The made link's actions are written in the row's room, which the last link's left: the
         // caller let the last link's parts go under its hold of the place, and the actions with
         // them.
@@ -14565,7 +14604,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         core: &EngineState<L, C, Abi>,
         at: usize,
-    ) -> faces_added::RowFor<BodyRoom<L>> {
+    ) -> faces_added::RowFor<RoomAt<L>> {
         let Some(face) = self
             .make_row(core, at)
             .then(|| self.direct.get(at))
@@ -14579,7 +14618,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.rows_passed_over.fetch_add(1, Ordering::Relaxed);
             return faces_added::RowFor::Held;
         }
-        faces_added::RowFor::Free(face.body.room())
+        faces_added::RowFor::Free(NonNull::from(&*face.body))
     }
 
     /// Take the connections that wait on the ports the session listens on, the ports `found` marks
@@ -14632,10 +14671,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         None => return Ok(()),
                     },
                 };
-                // SAFETY: the row's place for a link is free (`faces_added::RowFor::Free`) and lies
+                // SAFETY: the row's room for a link is free (`faces_added::RowFor::Free`) and lies
                 // in the row, kept while the session is; the session's lock, held here, lets
                 // nothing else write it.
-                let mut hold = unsafe { InPlace::new(room) };
+                let room = unsafe { room.as_ref() };
+                // SAFETY: as above.
+                let mut hold = unsafe { room.hold() };
                 let Some(taken) = core
                     .engine
                     .transport
@@ -14656,8 +14697,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 match core.take_face(held, row) {
                     Ok(at) => (opened, endpoint, at),
-                    // The link goes with its owner, unread, out of the row it was written in.
-                    Err(_) => continue,
+                    // The link goes, unread, out of the row it was written in.
+                    Err(_) => {
+                        // SAFETY: the link lies in `room`, which nothing else reads.
+                        unsafe { opened.abandon(room) };
+                        continue;
+                    }
                 }
             };
             self.take_link(at, opened, endpoint);
@@ -14681,10 +14726,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         found: &mut PortsFound,
         untaken: faces_added::Untaken,
     ) -> Option<Result<(), TransportRefusal>> {
-        let mut frame = MaybeUninit::<L::Body>::uninit();
-        // SAFETY: the place is this frame's, written by nothing else, and the link the accept
-        // writes in it goes before the frame does, at the end of this call.
-        let mut hold = unsafe { InPlace::new(NonNull::from(&mut frame)) };
+        let frame = BodyRoom::<L::Body>::new();
+        // SAFETY: the room is this frame's, read and written by nothing else.
+        let mut hold = unsafe { frame.hold() };
         let (opened, _, _) = match core
             .engine
             .transport
@@ -14697,8 +14741,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && core.engine.policy.link_refusal()
                 == wz_session_core::policy::LinkRefusal::CloseWithReason
         {
-            refuse_with_reason(&opened);
+            refuse_with_reason(&frame);
         }
+        // SAFETY: the link lies in the frame's room, read by nothing past the refusal.
+        unsafe { opened.abandon(&frame) };
         Some(Ok(()))
     }
 
@@ -14715,13 +14761,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn take_link(
         &self,
         at: usize,
-        opened: PlacedOf<FaceRec<C, L, Abi>>,
+        opened: MadeBodyOf<FaceRec<C, L, Abi>>,
         endpoint: Option<DialEndpoint>,
     ) {
         let Some(face) = self.direct.get(at) else {
             self.drop_taken(at);
             return;
         };
+        // SAFETY: the accept wrote the link in the room of the row at `at` (`Self::row_for`).
+        let opened = unsafe { MadeAt::new(opened, &face.body) };
         let mut held = face.hold_slot();
         let slot = &mut held.0;
         // Declared before the session's lock, so the place is let go of after it.
@@ -14741,7 +14789,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             DialEndpoint::Port(row) => Some(row),
             _ => None,
         });
-        place.link = Link::Made((opened, MadeLink::Taken(port)));
+        place.link = Link::Made((opened.into_made(), MadeLink::Taken(port)));
         // Held from here on, so the walk reaches the row whose placing is left to its place.
         self.direct.hold_face(at, true);
         let input = self.begin_handshake(
@@ -18189,13 +18237,11 @@ mod hold_tests {
 /// in place of its answer. What the peer sent first is read away before, so that the link ends
 /// with the Close readable and not with the reset a socket closed over unread bytes answers with.
 #[cfg(feature = "listen")]
-fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
-    opened: &PlacedBody<B, N>,
-) {
+fn refuse_with_reason<B: LinkBody<LinkCount>>(opened: &BodyRoom<B>) {
     use wz_session_core::link::BoxedLinkDriver as _;
     use wz_session_core::tx_buf::TxBuf as _;
     // SAFETY: the pump is read in this call alone, while `opened` holds the link.
-    let pump = unsafe { opened.pump() };
+    let pump = unsafe { opened.pump::<LinkCount>() };
     // A peer that dials writes its first message and waits: a few reads take what it sent.
     const READS: usize = 4;
     for _ in 0..READS {
@@ -18214,7 +18260,8 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
     {
         return;
     }
-    let _ = opened.sink().tx_last(
+    // SAFETY: as the pump's.
+    let _ = unsafe { opened.sink::<LinkCount>() }.tx_last(
         close.as_slice(),
         wz_session_core::reliability::Reliability::Reliable,
         true,

@@ -2617,109 +2617,227 @@ impl<B: LinkBody<N>, N: crate::link_cells::CountKind> MadeHold<B, N> for InCell 
     }
 }
 
-/// A link written in a place its holder keeps itself (a face's row), owned where it lies: the
-/// link is dropped in that place when this goes, and read through references made over the place
-/// that count nothing ([`LinkBody::pump_at`]).
+/// The room a link's body is written in where its holder keeps it (a face's send place), and the
+/// owner of what is written there: an open writes the body through a hold of the room
+/// ([`Self::hold`]), and the body stays until the room lets it go ([`Self::let_go`]), as the
+/// parts that read it go or as the link made in it is abandoned unplaced ([`MadeBody::abandon`]),
+/// or, of a body still written, as the room itself goes. What a read of the body makes of it (its
+/// pump, its sink) are references over the room that count nothing.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub struct PlacedBody<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::link_cells::OneTask>
-{
-    at: NonNull<B>,
-    of: core::marker::PhantomData<(B, fn() -> N)>,
+pub struct BodyRoom<B> {
+    room: core::cell::UnsafeCell<MaybeUninit<B>>,
+    written: crate::atomic::AtomicBool,
 }
 
-// SAFETY: the value owns the body it names as a field would, and nothing else reaches the place
-// while it does.
+// SAFETY: the body is written by an open under the holder's lock while no parts read the room, read
+// through references over it by the holders of the place its parts lie in, and let go of by one of
+// those holders as the parts go, or under the holder's lock while no parts read it; each of those
+// holds is one thread's at a time, and the body is a value that may move to another thread as a
+// whole.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-unsafe impl<B: LinkBody<N> + Send, N: crate::link_cells::CountKind> Send for PlacedBody<B, N> {}
-// SAFETY: as `Send`: a shared borrow reaches the body as a shared borrow of a field would.
+unsafe impl<B: Send> Send for BodyRoom<B> {}
+// SAFETY: as `Send`: what a shared borrow of the room reaches of the body is reached under one of
+// those holds.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-unsafe impl<B: LinkBody<N> + Sync, N: crate::link_cells::CountKind> Sync for PlacedBody<B, N> {}
+unsafe impl<B: Send> Sync for BodyRoom<B> {}
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<B: LinkBody<N>, N: crate::link_cells::CountKind> PlacedBody<B, N> {
-    /// The owner of the body at `at`.
-    ///
-    /// # Safety
-    /// `at` holds a whole body nothing else owns, which stays where it lies while the answer
-    /// lives.
-    pub unsafe fn new(at: NonNull<B>) -> Self {
+impl<B> BodyRoom<B> {
+    /// A room that holds no body.
+    pub const fn new() -> Self {
         Self {
-            at,
-            of: core::marker::PhantomData,
+            room: core::cell::UnsafeCell::new(MaybeUninit::uninit()),
+            written: crate::atomic::AtomicBool::new(false),
         }
     }
 
-    /// Where the body lies.
-    pub fn at(&self) -> NonNull<B> {
-        self.at
+    /// Whether the room holds a body.
+    pub fn written(&self) -> bool {
+        self.written.load(crate::atomic::Ordering::Acquire)
+    }
+
+    /// The hold an open writes its link's body through ([`MadeHold`]). A body still written, of a
+    /// link made in the room and let go of unplaced with no [`MadeBody::abandon`], goes first.
+    ///
+    /// # Safety
+    /// No parts read the room while the hold lives, and nothing else writes it.
+    pub unsafe fn hold(&self) -> RoomHold<'_, B> {
+        // SAFETY: the caller's contract: no read of the room is under way.
+        unsafe { self.let_go() };
+        RoomHold(self)
+    }
+
+    /// Where the body lies, written or not.
+    fn at(&self) -> NonNull<B> {
+        // SAFETY: a cell's pointer is never null.
+        unsafe { NonNull::new_unchecked(self.room.get().cast()) }
+    }
+
+    /// Let go of the body the room holds, if it holds one.
+    ///
+    /// # Safety
+    /// Nothing reads the body after: the parts that read it went, and every reference made over it.
+    pub unsafe fn let_go(&self) {
+        if self.written.swap(false, crate::atomic::Ordering::AcqRel) {
+            // SAFETY: the body is whole, and owned by the room alone; the flag lets it go once.
+            unsafe { core::ptr::drop_in_place(self.at().as_ptr()) }
+        }
     }
 
     /// What the session's actions send through.
-    pub fn sink(&self) -> &<B::Pump as SharedPump<N>>::Sink {
-        // SAFETY: the body lies at `at` while this owns it, and the borrow is this one's.
-        unsafe { B::sink_at(self.at).as_ref() }
+    ///
+    /// # Safety
+    /// The room holds a body, which stays while the borrow lives.
+    pub unsafe fn sink<N: crate::link_cells::CountKind>(&self) -> &<B::Pump as SharedPump<N>>::Sink
+    where
+        B: LinkBody<N>,
+    {
+        debug_assert!(self.written(), "a sink is read off a written body");
+        // SAFETY: the caller's contract.
+        unsafe { B::sink_at(self.at()).as_ref() }
     }
 
     /// The pump that reads the body, a reference on it that counts nothing.
     ///
     /// # Safety
-    /// The pump and every copy of it are read only while this lives.
-    pub unsafe fn pump(&self) -> B::Pump {
+    /// The room holds a body, and the pump and every copy of it are read only while it does.
+    pub unsafe fn pump<N: crate::link_cells::CountKind>(&self) -> B::Pump
+    where
+        B: LinkBody<N>,
+    {
+        debug_assert!(self.written(), "a pump is made of a written body");
         // SAFETY: the caller's contract.
-        unsafe { B::pump_at(self.at) }
+        unsafe { B::pump_at(self.at()) }
     }
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<B: LinkBody<N>, N: crate::link_cells::CountKind> core::ops::Deref for PlacedBody<B, N> {
-    type Target = <B::Pump as SharedPump<N>>::Sink;
-
-    fn deref(&self) -> &Self::Target {
-        self.sink()
+impl<B> Default for BodyRoom<B> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<B: LinkBody<N>, N: crate::link_cells::CountKind> Drop for PlacedBody<B, N> {
+impl<B> Drop for BodyRoom<B> {
     fn drop(&mut self) {
-        // SAFETY: the body is whole and owned by this alone (`Self::new`), and dropped once.
-        unsafe { core::ptr::drop_in_place(self.at.as_ptr()) }
+        // SAFETY: the room goes, and every read of it with it.
+        unsafe { self.let_go() }
     }
 }
 
-/// The place a holder keeps a link in itself (a face's row) as a [`MadeHold`]: an open writes it,
-/// and the link written is owned by a [`PlacedBody`] over it.
+/// A room's hold an open writes its link's body through ([`BodyRoom::hold`]): the link written is
+/// marked by a [`MadeBody`], and owned by the room.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub struct InPlace<B>(NonNull<MaybeUninit<B>>);
+pub struct RoomHold<'r, B>(&'r BodyRoom<B>);
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<B> InPlace<B> {
-    /// The hold of the place at `at`.
-    ///
-    /// # Safety
-    /// `at` holds no link, nothing else reaches it while an open is handed this hold, and it
-    /// stays where it lies while an owner of a link written there lives.
-    pub unsafe fn new(at: NonNull<MaybeUninit<B>>) -> Self {
-        Self(at)
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<B: LinkBody<N>, N: crate::link_cells::CountKind> MadeHold<B, N> for InPlace<B> {
-    type Made = PlacedBody<B, N>;
+impl<B: LinkBody<N>, N: crate::link_cells::CountKind> MadeHold<B, N> for RoomHold<'_, B> {
+    type Made = MadeBody<B>;
 
     fn open<T>(
         &mut self,
         _: &N::Cells,
         open: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<(bool, T), LinkOpenError>,
     ) -> Result<(Option<Self::Made>, T), LinkOpenError> {
-        // SAFETY: the place is this hold's to write (`Self::new`).
-        let (written, value) = open(unsafe { self.0.as_mut() })?;
-        // SAFETY: `true` is the place written whole, which nothing else owns.
+        // SAFETY: the room holds no body (`BodyRoom::hold`), and nothing else reaches it while
+        // the hold lives.
+        let (written, value) = open(unsafe { &mut *self.0.room.get() })?;
+        if written {
+            self.0.written.store(true, crate::atomic::Ordering::Release);
+        }
         Ok((
-            written.then(|| unsafe { PlacedBody::new(self.0.cast()) }),
+            written.then_some(MadeBody(core::marker::PhantomData)),
             value,
         ))
+    }
+}
+
+/// That a link's body is written in its holder's room ([`BodyRoom`]) and not placed yet: kept by
+/// the holder's record of the link, and ended only by the placing that consumes it
+/// ([`Self::placed`]) or by [`Self::abandon`], which lets the body go. Holds nothing, and no
+/// pointer to the room.
+#[must_use = "a made link is placed or abandoned, which lets its body go"]
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct MadeBody<B>(core::marker::PhantomData<fn() -> B>);
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B> MadeBody<B> {
+    /// The made link placed: the room's body is read by the parts made of it from here, and let go
+    /// of as they go.
+    pub fn placed(self) {
+        core::mem::forget(self);
+    }
+
+    /// The made link let go of unplaced: `room`, the room it was written in, lets the body go.
+    ///
+    /// # Safety
+    /// `room` is the room this link was written in, and nothing reads its body.
+    pub unsafe fn abandon(self, room: &BodyRoom<B>) {
+        core::mem::forget(self);
+        // SAFETY: the caller's contract.
+        unsafe { room.let_go() }
+    }
+}
+
+/// A made link held in a frame with the room it lies in ([`MadeBody`], [`BodyRoom`]): let go of with
+/// the frame unless handed on to its placing ([`Self::placed`]), so each way a frame leaves before
+/// the placing lets the link go.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub struct MadeAt<'r, B> {
+    room: &'r BodyRoom<B>,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<'r, B> MadeAt<'r, B> {
+    /// `made`, held with `room`.
+    ///
+    /// # Safety
+    /// `room` is the room `made` was written in.
+    pub unsafe fn new(made: MadeBody<B>, room: &'r BodyRoom<B>) -> Self {
+        made.placed();
+        Self { room }
+    }
+
+    /// The room the link lies in.
+    pub fn room(&self) -> &'r BodyRoom<B> {
+        self.room
+    }
+
+    /// The made link handed on to its placing: the room's body is read by the parts made of it
+    /// from here, and let go of as they go.
+    pub fn placed(self) {
+        core::mem::forget(self);
+    }
+
+    /// The made link handed on to its holder's record of it, which lets it go through the room
+    /// it names ([`MadeBody::abandon`]) or places it.
+    pub fn into_made(self) -> MadeBody<B> {
+        core::mem::forget(self);
+        MadeBody(core::marker::PhantomData)
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B> Drop for MadeAt<'_, B> {
+    fn drop(&mut self) {
+        // SAFETY: the room holds the link this held, unplaced, which nothing reads.
+        unsafe { self.room.let_go() }
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<B> Drop for MadeBody<B> {
+    fn drop(&mut self) {
+        // A mark dropped is a path that let its link go with neither end: the room keeps the body
+        // until its next write or its own drop, which a debug build finds here.
+        #[cfg(all(debug_assertions, feature = "std"))]
+        {
+            extern crate std;
+            if !std::thread::panicking() {
+                panic!("a made link is placed or abandoned, never dropped");
+            }
+        }
     }
 }
 
@@ -7916,6 +8034,138 @@ mod lend_tests {
         assert_eq!(cell.0.get(), 1, "a handle on a link in a cell");
         assert_eq!(lent(&Plain(true)), (true, 1));
         assert_eq!(lent(&Plain(false)), (false, 0));
+    }
+}
+
+/// The room a holder keeps a link's body in owns it: the body goes as the room lets it go, at once
+/// for a link abandoned unplaced, at the room's own end for one placed, at the next write for one
+/// whose mark was lost, and as a frame that held it unplaced goes.
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+mod body_room_tests {
+    use super::{BodyRoom, MadeAt, MadeBody, MadeHold, SessionDatagramLink};
+    use crate::link_cells::OneTask;
+    use alloc::rc::Rc;
+    use core::cell::Cell;
+    use wz_session_core::link::{BoxedLinkDriver, CloseWait, LinkSendOutcome};
+    use wz_session_core::reliability::Reliability;
+
+    /// A link that counts its drops.
+    struct Counted(Rc<Cell<u32>>);
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    impl SessionDatagramLink for Counted {
+        fn service(&self) {}
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
+        }
+    }
+
+    impl BoxedLinkDriver for Counted {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+        fn open_blocking(&self) {}
+        fn close(&self, _: CloseWait) {}
+    }
+
+    /// A link written in `room` through its hold, as an open writes it.
+    fn written(room: &BodyRoom<Counted>, drops: &Rc<Cell<u32>>) -> MadeBody<Counted> {
+        // SAFETY: no parts read the room in these tests.
+        let mut hold = unsafe { room.hold() };
+        let (made, ()) = MadeHold::<Counted, OneTask>::open(&mut hold, &None, |place| {
+            place.place()?.write(Counted(Rc::clone(drops)));
+            Ok((true, ()))
+        })
+        .expect("the open writes its place");
+        made.expect("a written place marks its link made")
+    }
+
+    /// An abandoned link goes at once, and once. Turned red by an abandon that leaves the body to
+    /// the room's end, or by a room that drops it again as it goes.
+    #[test]
+    fn an_abandoned_link_goes_at_once() {
+        let drops = Rc::new(Cell::new(0));
+        let room = BodyRoom::new();
+        let made = written(&room, &drops);
+        assert!(room.written(), "CONTROL: the open wrote the room");
+        assert_eq!(drops.get(), 0);
+        // SAFETY: `made` was written in `room`, which nothing reads.
+        unsafe { made.abandon(&room) };
+        assert_eq!(drops.get(), 1, "the abandon lets the body go");
+        assert!(!room.written());
+        drop(room);
+        assert_eq!(drops.get(), 1, "the room's end drops nothing more");
+    }
+
+    /// A placed link stays in the room until the room lets it go. Turned red by a placing that
+    /// drops the body, or by a room whose end leaves it.
+    #[test]
+    fn a_placed_link_goes_with_its_room() {
+        let drops = Rc::new(Cell::new(0));
+        let room = BodyRoom::new();
+        written(&room, &drops).placed();
+        assert_eq!(drops.get(), 0, "a placed link stays");
+        drop(room);
+        assert_eq!(drops.get(), 1, "the room's end lets it go");
+    }
+
+    /// A frame that holds a made link lets it go as it goes, unless it handed it on. Turned red by
+    /// a frame whose drop leaves the body, or by one that drops a link it handed on.
+    #[test]
+    fn a_frame_lets_its_unplaced_link_go() {
+        let drops = Rc::new(Cell::new(0));
+        let room = BodyRoom::new();
+        // SAFETY: the link was written in `room`.
+        drop(unsafe { MadeAt::new(written(&room, &drops), &room) });
+        assert_eq!(
+            drops.get(),
+            1,
+            "a frame left before the placing lets the link go"
+        );
+        // SAFETY: as above.
+        unsafe { MadeAt::new(written(&room, &drops), &room) }.placed();
+        assert_eq!(drops.get(), 1, "a link handed on stays");
+        // SAFETY: as above.
+        let made = unsafe { MadeAt::new(written(&room, &drops), &room) }.into_made();
+        assert_eq!(
+            drops.get(),
+            2,
+            "the next write let the placed link's body go first"
+        );
+        // SAFETY: `made` was written in `room`, which nothing reads.
+        unsafe { made.abandon(&room) };
+        assert_eq!(drops.get(), 3);
+    }
+
+    /// A body whose mark was lost goes at the room's next write, so the room never holds two.
+    /// Turned red by a write over a written room that leaves the last body unreleased.
+    #[test]
+    fn a_lost_mark_body_goes_at_the_next_write() {
+        let drops = Rc::new(Cell::new(0));
+        let room = BodyRoom::new();
+        core::mem::forget(written(&room, &drops));
+        assert_eq!(drops.get(), 0);
+        let made = written(&room, &drops);
+        assert_eq!(drops.get(), 1, "the stale body went before the write");
+        // SAFETY: `made` was written in `room`, which nothing reads.
+        unsafe { made.abandon(&room) };
+        assert_eq!(drops.get(), 2);
+    }
+
+    /// A debug build finds a made link dropped with neither end. Turned red by a mark whose drop
+    /// says nothing.
+    #[cfg(all(debug_assertions, feature = "std"))]
+    #[test]
+    #[should_panic(expected = "a made link is placed or abandoned, never dropped")]
+    fn a_dropped_mark_is_found() {
+        let drops = Rc::new(Cell::new(0));
+        let room = BodyRoom::new();
+        drop(written(&room, &drops));
     }
 }
 

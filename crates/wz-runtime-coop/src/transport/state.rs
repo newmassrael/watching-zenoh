@@ -61,9 +61,9 @@ use crate::reassembly_rx::{
 #[cfg(feature = "group")]
 use crate::session_drive::LinkWait;
 use crate::session_drive::{
-    place_record_with_router, DynLink, LinkBody, LinkReadiness, LinkRecord, MadeHold, PlacedBody,
-    PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
-    WaitOn,
+    place_record_with_router, BodyRoom, DynLink, LinkBody, LinkReadiness, LinkRecord, MadeAt,
+    MadeBody, MadeHold, PumpFields, SessionDatagramLink, SessionDriveConfig, SessionLinks,
+    SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, SessionEntropy, SessionHandle};
 use crate::stream_link::DialPeer;
@@ -155,8 +155,15 @@ pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     _pinned: core::marker::PhantomPinned,
 }
 
-/// A link over the network of `T` written in the place its owner keeps it in, owned there.
-pub type PlacedOf<T> = PlacedBody<BodyOf<T>, CountOf<T>>;
+/// That a link over the network of `T` is written in its owner's room ([`BodyRoom`]) and not
+/// placed yet ([`MadeBody`]).
+pub type MadeBodyOf<T> = MadeBody<BodyOf<T>>;
+
+/// A made link over the network of `T` held in a frame with its room ([`MadeAt`]).
+pub type MadeAtOf<'r, T> = MadeAt<'r, BodyOf<T>>;
+
+/// The room a link over the network of `T` is written in, in its owner's row.
+pub type BodyRoomOf<T> = BodyRoom<BodyOf<T>>;
 
 /// How the handles on the parts of a link over the transport of `T` are counted: as the lock kind
 /// of the values its session is lent counts them (`LockKind::LinkCount`).
@@ -473,6 +480,7 @@ struct RowLend<'g, T: TransportFaces> {
     promises: Option<wz_session_core::promise_word::PromiseLend>,
     session: NonNull<RowSessionOf<T>>,
     gate: &'g RowGate<DueWordOf<T>>,
+    body: &'g BodyRoomOf<T>,
 }
 
 /// The actions a link's making placed ([`TransportState::place_actions`]): the handle on them and
@@ -632,13 +640,13 @@ pub struct PlacedWire<
 /// A link over the transport of `T` its owner keeps in its row ([`RowLink`]).
 pub type HeldOf<T> = RowLink<BodyOf<T>, CountOf<T>, DueWordOf<T>>;
 
-/// A link placed in its owner's row, owned where the owner keeps it ([`PlacedBody`]), with its
+/// A link placed in its owner's row, its body owned by the row's room ([`BodyRoom`]), with its
 /// gate's place on it. Its drop retires the gate, while the gate still holds this link, before
-/// the link is dropped where it lies, so no handle on the row resolves to its bytes after; the
-/// owner lets it go only once every reference on the link its parts and its read held went.
+/// the room lets the link's bytes go, so no handle on the row resolves to them after; the owner
+/// lets it go only once every reference on the link its parts and its read held went.
 pub struct RowLink<B: LinkBody<N>, N: CountKind, W: WordCell> {
     place: RowPlace<<B::Pump as SharedPump<N>>::Sink, W>,
-    body: PlacedBody<B, N>,
+    of: core::marker::PhantomData<fn() -> B>,
 }
 
 impl<B: LinkBody<N>, N: CountKind, W: WordCell> RowLink<B, N, W> {
@@ -652,12 +660,13 @@ impl<B: LinkBody<N>, N: CountKind, W: WordCell> RowLink<B, N, W> {
     /// link the row holds, so the place keeps no handle of its own on them. The session's pump
     /// steps the same reference ([`TransportState::place_wire`]), and the session's calls
     /// (`LinkCalls`) have no place to put anything between them.
-    pub fn facts(&self) -> &dyn LinkReadiness {
-        // SAFETY: the pump is read here alone, while this owns the body it reads.
-        let link = <B::Pump as SharedPump<N>>::share(unsafe { self.body.pump() });
+    pub fn facts<'a>(&'a self, body: &'a BodyRoom<B>) -> &'a dyn LinkReadiness {
+        // SAFETY: `body` is the room this link's body lies in, which holds it while this lives;
+        // the pump is read here alone.
+        let link = <B::Pump as SharedPump<N>>::share(unsafe { body.pump::<N>() });
         let facts = <<B::Pump as SharedPump<N>>::Link as DynLink>::ref_into_facts(link);
-        // SAFETY: the link lies in the body this owns, which stays where it lies until this
-        // drops, so it outlives the borrow of `self`.
+        // SAFETY: the link lies in the room's body, which stays where it lies while this does, so
+        // it outlives both borrows.
         unsafe { &*CellRef::as_ptr(&facts) }
     }
 }
@@ -749,7 +758,6 @@ impl<T: TransportFaces> TransportState<T> {
     #[inline(always)]
     fn place_actions(
         &self,
-        sink: PlacedOf<T>,
         (params, made_in): (SessionInitParams, MadeIn),
         clock: LinkTime<T>,
         (role, dial_role): (SessionRole, bool),
@@ -761,17 +769,21 @@ impl<T: TransportFaces> TransportState<T> {
             promises,
             session,
             gate,
+            body,
         } = row;
+        // SAFETY: the room holds the link's body (`PumpPlace::body`), which stays while the room
+        // keeps it, longer than the actions and the gate's place made over it here.
+        let sink = unsafe { body.sink::<CountOf<T>>() };
         // The link counts what it promises in its row's word before any send can ask it.
         #[cfg(wz_room_promises)]
         if let Some(word) = promises {
-            wz_session_core::link::BoxedLinkDriver::lend_promises(&*sink, word);
+            wz_session_core::link::BoxedLinkDriver::lend_promises(sink, word);
         }
         // SAFETY: the gate lies in the owner's row, which stays where it lies longer than
         // any link it holds; the link lies in the cell the hold keeps, whose drop retires
         // the gate before the bytes go, and which the owner lets go of only with every hold
         // of the link let go of (`PlacedWire::held`).
-        let place = unsafe { gate.place(NonNull::from(&*sink)) };
+        let place = unsafe { gate.place(NonNull::from(sink)) };
         let at = session.as_ptr();
         // SAFETY: the row's place is aligned for a whole session's value and holds nothing
         // (`PumpPlace::session`), so the actions and their halves are written whole there; the
@@ -785,7 +797,10 @@ impl<T: TransportFaces> TransportState<T> {
         };
         let placed = PlacedActions {
             actions: handle,
-            held: RowLink { place, body: sink },
+            held: RowLink {
+                place,
+                of: core::marker::PhantomData,
+            },
         };
         // Every link has its row, the policy off included: the dial role's is refused by the
         // links the admission holds rows of, whichever way they went.
@@ -1119,7 +1134,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn place_wire<'p, K>(
         &self,
         calls: &mut K,
-        opened: PlacedOf<T>,
+        opened: MadeAtOf<'p, T>,
         opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
         place: PumpPlace<'p, T>,
@@ -1142,13 +1157,18 @@ impl<T: TransportFaces> TransportState<T> {
             promises,
             session,
             gate,
+            body: opened.room(),
         };
         let mut written = RowWritten(None);
-        let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
+        // Held after what was written in the row: a refusal below lets the link go after the
+        // link's hold, whose retire reads the gate, and before the session written over it.
+        let made = opened;
+        let built = self.build_wire(calls, opened_as, making, row, &mut written)?;
         let record = self
             .place_link(place, built.fields, stage)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
         written.keep();
+        made.placed();
         Ok(PlacedWire {
             session: built.session,
             input_wait: built.input_wait,
@@ -1166,7 +1186,6 @@ impl<T: TransportFaces> TransportState<T> {
     fn build_wire<K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>(
         &self,
         calls: &mut K,
-        opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
         row: RowLend<'_, T>,
@@ -1185,10 +1204,9 @@ impl<T: TransportFaces> TransportState<T> {
             feature = "session-extqos"
         )))]
         let _ = endpoint;
-        // SAFETY: the pump goes to its owner's row, and the link's owner to the hold beside it,
-        // which outlives every read of the pump (`PlacedWire::held`).
-        let pump = unsafe { opened.pump() };
-        let sink = opened;
+        // SAFETY: the room holds the link's body (`PumpPlace::body`); the pump goes to its owner's
+        // row, read only while the room keeps the body (`PlacedWire::held`).
+        let pump = unsafe { row.body.pump::<CountOf<T>>() };
         let WireMaking {
             params,
             made_in,
@@ -1257,13 +1275,8 @@ impl<T: TransportFaces> TransportState<T> {
         };
         // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
         // whose retire reads the gate, and both before what was written in the row goes.
-        let PlacedActions { held, actions } = self.place_actions(
-            sink,
-            (params, made_in),
-            clock.clone(),
-            (role, dial_role),
-            row,
-        );
+        let PlacedActions { held, actions } =
+            self.place_actions((params, made_in), clock.clone(), (role, dial_role), row);
         // The rule a second link to the node, gone the other way, is judged by, where the endpoint
         // states one, is read back by the supervisor as the link reaches its node.
         #[cfg(feature = "link-settings")]

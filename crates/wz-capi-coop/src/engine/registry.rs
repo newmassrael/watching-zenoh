@@ -1120,6 +1120,16 @@ unsafe impl<Rec: PeerParts> wz_session_core::face_table::PlaceStore<FacePlace<Re
         // SAFETY: as above.
         Some(unsafe { core::ptr::NonNull::new_unchecked(PeerRow::locked_at(row.as_ptr())) })
     }
+
+    unsafe fn drop_place(&self, at: usize, place: core::ptr::NonNull<FacePlace<Rec>>) {
+        // SAFETY: as `Self::made`; the caller's contract: `place` is `self.made(at)`, whole.
+        match unsafe { self.rows.made(at) } {
+            // SAFETY: `place` is that row's locked part.
+            Some(row) => unsafe { wz_session_core::peer_row::drop_locked(place, row) },
+            // SAFETY: the caller's contract.
+            None => unsafe { core::ptr::drop_in_place(place.as_ptr()) },
+        }
+    }
 }
 
 // SAFETY: each place is the locked part of the row made at it (`Self::made`), which stays where it

@@ -103,6 +103,18 @@ pub unsafe trait PlaceStore<Pl> {
 
     /// Place `at`, if it was made: `None` past the places, or before its first use.
     fn made(&self, at: usize) -> Option<NonNull<Pl>>;
+
+    /// Drop the value at `place`, place `at`'s, where it lies: what the table does as a face
+    /// goes. Provided as the value's own drop, for a store whose places hold nothing a drop of
+    /// the value alone cannot let go of.
+    ///
+    /// # Safety
+    /// `place` is `self.made(at)` and holds a whole value nothing reaches after.
+    unsafe fn drop_place(&self, at: usize, place: NonNull<Pl>) {
+        let _ = at;
+        // SAFETY: the caller's contract.
+        unsafe { core::ptr::drop_in_place(place.as_ptr()) }
+    }
 }
 
 /// The store of a range that has no places: a table's groups' range where the build joins no group.
@@ -463,13 +475,13 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
                 if let Some(place) = self.store.made(link) {
                     // SAFETY: the place held a whole value, whose kind was set until now, and
                     // nothing reaches it after this.
-                    unsafe { core::ptr::drop_in_place(place.as_ptr()) };
+                    unsafe { self.store.drop_place(link, place) };
                 }
             }
             Some(PeerAt::Group(group)) => {
                 if let Some(place) = self.groups.made(group) {
                     // SAFETY: as a link's.
-                    unsafe { core::ptr::drop_in_place(place.as_ptr()) };
+                    unsafe { self.groups.drop_place(group, place) };
                 }
             }
             None => {}

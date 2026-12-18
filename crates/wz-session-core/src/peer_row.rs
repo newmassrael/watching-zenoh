@@ -415,6 +415,16 @@ pub trait PeerParts: 'static {
         Self: Sized,
     {
     }
+
+    /// Let go of `made`, a link made for the face of `row` and never placed, as the face's link
+    /// is put in its place or the face goes: where the link lies in the row, the row lets it go.
+    /// Provided as the value's own drop, for a made link that owns itself.
+    fn let_go_made(made: Self::Made, row: &PeerRow<Self>)
+    where
+        Self: Sized,
+    {
+        let _ = (made, row);
+    }
 }
 
 /// What a face holds for its link: nothing, a dial under way, or the link a dial made or a port
@@ -617,6 +627,35 @@ unsafe impl<K: PeerParts> crate::face_table::PlaceStore<PeerLocked<K>> for RowPl
         // SAFETY: the row lies in the store's allocation (`Self::row`), aligned for a row.
         Some(unsafe { NonNull::new_unchecked(PeerRow::locked_at(row.as_ptr())) })
     }
+
+    unsafe fn drop_place(&self, at: usize, place: NonNull<PeerLocked<K>>) {
+        match self.row(at) {
+            // SAFETY: the caller's contract; `place` is that row's locked part (`Self::made`).
+            Some(row) => unsafe { drop_locked(place, row) },
+            // SAFETY: the caller's contract.
+            None => unsafe { core::ptr::drop_in_place(place.as_ptr()) },
+        }
+    }
+}
+
+/// Drop the locked part at `place` of `row` where it lies, a made link it holds let go of
+/// through the row first ([`PeerParts::let_go_made`]): what a store of rows' places drops a face's
+/// value by ([`RowStore`]).
+///
+/// # Safety
+/// `place` is `row`'s locked part ([`PeerRow::locked_at`]), whole, and nothing reaches it after.
+#[cfg(feature = "session-unicast")]
+pub unsafe fn drop_locked<K: PeerParts>(place: NonNull<PeerLocked<K>>, row: NonNull<PeerRow<K>>) {
+    // SAFETY: the caller's contract: the locked part is whole and this call's alone, and lies in
+    // the row's cell, which a shared borrow of the row does not read.
+    let (locked, row) = unsafe { (&mut *place.as_ptr(), row.as_ref()) };
+    if matches!(locked.link, LinkStage::Made(_)) {
+        if let LinkStage::Made(made) = core::mem::replace(&mut locked.link, LinkStage::Idle) {
+            K::let_go_made(made, row);
+        }
+    }
+    // SAFETY: the caller's contract.
+    unsafe { core::ptr::drop_in_place(place.as_ptr()) }
 }
 
 /// A store of places each of which is the locked part of a row ([`PeerRow::locked_at`]): what a
@@ -962,6 +1001,61 @@ mod tests {
             told_before,
             "the locked part is the table's to drop"
         );
+    }
+
+    /// A row whose made link is a number its row keeps as it is let go of.
+    struct Kept;
+
+    impl PeerParts for Kept {
+        type Row = ();
+        type Told = ();
+        type Placed = u8;
+        type Made = u16;
+        type Dial = ();
+        type Replay = ();
+        type Facts = ();
+        type Ingress = ();
+        type Lost = ();
+        type Slot = ();
+        type Words = ();
+        type Site = ();
+        type Session = ();
+        type Body = core::cell::Cell<u16>;
+        type Group = ();
+        type Common = ();
+
+        fn let_go_made(made: u16, row: &PeerRow<Self>) {
+            row.body.set(made);
+        }
+    }
+
+    /// A row's locked part dropped through its row lets the made link it holds go through the
+    /// row, and a placed link by its own drop. Turned red by a `drop_locked` that drops a made
+    /// link with the part, or hands the row a link that is not made.
+    #[test]
+    fn a_dropped_face_lets_its_made_link_go_through_its_row() {
+        for (link, kept) in [(LinkStage::Made(5), 5), (LinkStage::Placed(3), 0)] {
+            let mut row = PeerRow::<Kept> {
+                locked: UnsafeCell::new(MaybeUninit::uninit()),
+                slot: (),
+                words: (),
+                site: (),
+                session: (),
+                body: core::cell::Cell::new(0),
+                group: (),
+                common: (),
+            };
+            // SAFETY: the row is this test's alone; its locked part is written whole through the
+            // place, given its link, and dropped once through its row.
+            unsafe {
+                let at = PeerRow::locked_at(core::ptr::addr_of_mut!(row));
+                PeerLocked::write_face(at, 7, TIMES, LinkRole::Taken, 0);
+                PeerLocked::write_parts(at, true);
+                (*at).link = link;
+                drop_locked(NonNull::new_unchecked(at), NonNull::from(&row));
+            }
+            assert_eq!(row.body.get(), kept);
+        }
     }
 
     /// What the two ranges' told parts drop, counted apart from the test above's.
