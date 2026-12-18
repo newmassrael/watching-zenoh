@@ -3635,7 +3635,6 @@ impl Sim {
     /// [`Self::stand_in`] whose session advertises `lease_ms`: an acceptor that keeps its own lease
     /// under `link-lease` = `dialler-adopts` paces its keep-alives by it, so a session of a shorter
     /// lease hears a silent router in time only from a router of a lease no longer than its own.
-    #[cfg(all(feature = "push", feature = "query"))]
     pub(super) fn stand_in_leasing(&self, lease_ms: u64, catch_all: CatchAll) -> StandIn {
         self.stand_in_of(
             STAND_IN_AT,

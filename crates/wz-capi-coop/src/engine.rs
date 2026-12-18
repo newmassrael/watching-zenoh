@@ -15350,7 +15350,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// addresses its own scouting asks by, whose Scouts the group carries back to it with no zid
     /// to tell them by, as zenoh's autoconnect sends them. Empty once that scouting ended. A
     /// session that answers no Scout, or is closed, has nothing to pass over.
-    #[cfg(feature = "scout-answer")]
+    #[cfg(all(feature = "scout-answer", feature = "scout-autoconnect"))]
     pub(crate) fn answer_none_from(&self, askers: &[core::net::SocketAddr]) {
         if let Some(mut core) = self.live() {
             if let Some(answer) = core.0.engine.scout_answer.as_mut() {

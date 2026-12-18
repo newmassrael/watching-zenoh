@@ -158,6 +158,19 @@ pub use wz_runtime_coop as runtime_coop;
 #[cfg(feature = "runtime-coop-host")]
 pub use wz_capi_coop as capi_coop;
 
+#[cfg(all(test, feature = "runtime-coop-host", feature = "scouting-autoconnect"))]
+mod coop_autoconnect_tests {
+    /// `scouting-autoconnect` carries the cooperative engine's autoconnect: the peer's dial of
+    /// what its scouting finds is reached through the engine the catalog names. Turned red by a
+    /// `scouting-autoconnect` that hands the engine nothing.
+    #[test]
+    fn the_catalogs_autoconnect_is_the_cooperative_engines() {
+        let reached: fn(&crate::capi_coop::scout::autoconnect::Connecting) -> bool =
+            crate::capi_coop::scout::autoconnect::Connecting::has_reached;
+        let _ = reached;
+    }
+}
+
 // R311y28 — platform-freertos: the FreeRTOS COOPERATIVE SINGLE-TASK profile
 // re-export. This is the ONE platform-* feature that gates real code, and the
 // reason is a target_os limitation: a bare-metal deploy and a FreeRTOS deploy

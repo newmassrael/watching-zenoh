@@ -10131,6 +10131,111 @@
       "carry_forward_bullets": [
         "move the cfg to endpoint-retry-times with the rule-17 split."
       ]
+    },
+    "Round 6337": {
+      "decision_summary": "Documentation: the six-part proof for G0-o4 (the group's halves handed to their place instead of returned by value): the deletable bytes are at most -932 in api (certain -352), against a wide shape change through four layers, so G0-o4 folds into step 3's remainder instead of a step of its own. The larger open cell is settle_groups + join_group (5,796 B vs pico 1,031 B), designed next.",
+      "changes_bullets": [
+        "docs/size/steps/group-one-face.md 2.4.1."
+      ],
+      "verification_bullets": [
+        "Lane: size_register, prose_dep_graph, reason_citation, gate_provenance and row_table gates rc 0 on ed9717e763 (main merged)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "settle_groups and join_group line table (explain queued)."
+      ]
+    },
+    "Round 6338": {
+      "decision_summary": "Defect fix: in the shipped facade form runtime-coop-host + scouting-responder (scout-answer without scout-autoconnect), answer_none_from and pass_over were dead code; their cfgs now match their callers. The same leg's lib test failed to compile since 1c72366bde (ChainRules::Pico renamed PICO).",
+      "changes_bullets": [
+        "crates/wz-capi-coop scout cfgs; tests/scout_autoconnect.rs:121."
+      ],
+      "verification_bullets": [
+        "Lane: clippy wz-capi-coop scout-answer, scout-autoconnect+threads, both+threads rc 0; tests::scout_autoconnect 2 passed; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "facade scouting-autoconnect forwards nothing to the coop engine (assigned)."
+      ]
+    },
+    "Round 6339": {
+      "decision_summary": "Defect fix: the wz facade feature scouting-autoconnect forwarded nothing to the cooperative engine, so a build naming it on runtime-coop-host had no autoconnect. It now forwards wz-capi-coop?/scout-autoconnect.",
+      "changes_bullets": [
+        "crates/wz/Cargo.toml feature forward; lib.rs coop_autoconnect_tests (type-level: names Connecting::has_reached, a missing forward fails to compile)."
+      ],
+      "verification_bullets": [
+        "Lane: test wz(runtime-coop-host,scouting-autoconnect) 1 passed; clippy wz(runtime-coop-host,scouting-autoconnect,scouting-responder) rc 0; 14 static gates rc 0. Behaviour over sockets is covered by capi-coop tests::scout_autoconnect."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6340": {
+      "decision_summary": "Defect fix: 66df27e308 left the listen-in-background Apart branch of port_refused calling self.port_moved() while ports.edit() still borrowed self (E0499), so wz-runtime-coop did not compile in that form and the capi-pico it leg and the capi-c default form broke. The Apart branch now counts by fields like the Held branch; the count is the same.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop faces.rs port_refused Apart branch."
+      ],
+      "verification_bullets": [
+        "Lane: check -p wz-runtime-coop --features listen-in-background --all-targets rc 0; clippy same form -D warnings rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6341": {
+      "decision_summary": "Defect fix (test): 117cb9bf94 moved the held-publish-drop default to every-face (pico's value); the listen test behind_a_wait_on read the build default without stating the policy, so under the send-lock form (reader-never-waits) it expected held-faces behaviour. The code is right (every-face drops a droppable put behind one face on every face and reports HeldConduit, as pico's transport lock does). The test now opens with the policy stated and runs both values.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/listen.rs only."
+      ],
+      "verification_bullets": [
+        "Lane: the test in both forms (send-lock and in-place) 1 passed each; clippy wz-capi-coop both forms rc 0; 17 static gates rc 0. Bisected over the DAG (7 steps)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6342": {
+      "decision_summary": "Defect fix (tests): the capi-pico it leg (-default form) and its lib test did not compile. pico_defaults_on_the_wire.rs wire readers (zint, after_extensions, wire_expr, keys_told, no_sample) were added without the cfg of their only users, the liveliness tests (f6c3751ba0); encoding.rs hold (cfg test) lost its last non-query user in c8fcc2f912. Readers are gathered under one liveliness cfg; hold is cfg(all(test, feature = \"query\")).",
+      "changes_bullets": [
+        "crates/wz-capi-pico tests/it/files/pico_defaults_on_the_wire.rs, src/encoding.rs (test-only). Image bytes 0."
+      ],
+      "verification_bullets": [
+        "Lane: check --tests leg form k=0; clippy --all-targets leg form, leg+liveliness,config-policy, default k=0; it pico_defaults_on_the_wire 4 passed (ran=4); 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6343": {
+      "decision_summary": "Defect fix (tests): two direct_receive reds on main, both from tests left behind by landed changes, not RXU. keep-alive: under link-lease=dialler-adopts the acceptor keeps alive at its own 10 s lease; 589092c0dd fixed one test for this and missed this one (600 ms session lease, quiet router); it now stands in leasing at LEASE_MS. Interest: c2517ff2f1 (a router sends no Interest to a client, as zenoh does) made the test, which asked from a router stand-in, wait for nothing; it now asks from a stand-in announcing itself as a client.",
+      "changes_bullets": [
+        "crates/wz-capi-coop tests only (direct_receive stand-ins)."
+      ],
+      "verification_bullets": [
+        "Lane: both tests in default and listen forms ran 2 green (seed 0x5eed0001); clippy wz-capi-coop default and listen rc 0; 14 static gates rc 0. Attributed by bisect over main first-parent and the landing merge."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "leg 74c98ed0 compile failure tests/queryable.rs:1475 (assigned)."
+      ]
     }
   },
   "inventory_entries": {

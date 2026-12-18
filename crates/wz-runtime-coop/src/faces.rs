@@ -4434,7 +4434,7 @@ impl<
             #[cfg(feature = "listen-in-background")]
             _ => {
                 Self::keep_apart(ports.rows(), row, pace, at_us);
-                self.port_moved();
+                count_port(&mut self.moves, &mut self.ports_moves);
             }
             #[cfg(not(feature = "listen-in-background"))]
             _ => {}
