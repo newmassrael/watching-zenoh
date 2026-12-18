@@ -11816,6 +11816,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ended = true;
                 }
             }
+            // The endpoints besides the one the dial role's face settled on are dialled by the
+            // look that found that face up or held, under the hold it has, as zenoh-pico adds
+            // its peers once its first transport stands: no turn of the session's own entry
+            // is owed for them. A dial makes a free place's row and asks no read slot, so the
+            // dial role's slot held here holds back none of them.
+            #[cfg(feature = "listen")]
+            if dials && !ended && self.begins_dials() {
+                if let Some((settled, retry)) = core.besides_dialled() {
+                    for row in
+                        (0..core.engine.transport.endpoints.dials()).filter(|row| *row != settled)
+                    {
+                        let _ = self.dial_face(core, faces_added::Beside::Row { row, retry });
+                    }
+                }
+            }
             // A life standing by is not at rest: it dials again once no other face holds its
             // node, which only a look at it reads.
             #[cfg(any(feature = "listen", feature = "group"))]
