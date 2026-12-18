@@ -200,6 +200,63 @@ measure reads only the shared lines above. The job reads the group whole, so OL-
 read of this note: each G0 row's cover by body against zenoh-pico's body, and what is left past
 them.
 
+### 0.7 OL-8c, the job to its bound: what each G0 row covers
+
+OL-8c (`docs/size/win-design/sessions-one-layer.md` section 4) is the job `multicast` brought to
+1.13 times zenoh-pico's, 10,701 B (the ledger's target 10,626), from 29,505 at `7fa31a59d7`:
+18,804 B owed. The steps are G0's rows. The table puts each job of section 0.2 against its target
+in section 0.4 and the rows on record against what each job has to lose. The job's bytes are
+section 0.2's reading (`f007cdd60b`, 31,227 B). The job has lost 1,722 B since then, and the
+line read of each body at main replaces that column before a row is restated.
+
+| job | wz (0.2) | zenoh-pico (0.1) | target (0.4) | to lose | rows on record (estimate, or measured in `api`) | left past the rows |
+|---|---:|---:|---:|---:|---|---:|
+| choreography | 7,027 | 0 | 0 | 7,027 | landed: G0-d -128, G0-e +0, G0-f1 +368, G0-f6 -480; open: G0-f 2,000 to 3,000, G0-lt 300 to 700 | 3,087 to 4,487 |
+| receive | 6,606 | 4,427 | 4,900 | 1,706 | G0-g 600 to 1,100 | 606 to 1,106 |
+| told | 4,744 | 0 | 600 | 4,144 | G0-L 500 to 1,000 | 3,144 to 3,644 |
+| open | 8,276 | 3,999 | 4,500 | 3,776 | landed: G0-o2, G0-o3 (walks 2 and 3); open: G0-o, probes (a), (c) and (d) about 1,677, (b) at most 1,048 (section 2.4.2) | 1,051 to 2,099 |
+| tx | 1,102 | 744 | 900 | 202 | none | 202 |
+| the job's bytes in no body above | 3,472 | 300 | 300 | 3,172 | none | 3,172 |
+| | 31,227 | 9,470 | 11,200 | 20,027 | | 11,262 to 14,710 |
+
+The 11,200 B target already sits above the bound (10,701) by 499. Section 0.4 counted only the
+five jobs' bodies (27,755 B) and left out the job's other 3,472. The table finds four gaps:
+
+1. **The choreography goes whole, and its rows cover half of it.** G0-f's estimate (2,000 to
+   3,000) counts the bodies it names (`Session::group_step`, `step_group`,
+   `perform_link_duties`, `GroupFace::due_us`). The rest of the choreography has no row:
+   `group_life` 786, `GroupPump::seat` 776, `Telling::read_row`'s group arm, the group arms of
+   `look`, `look_input` and `link_wait` 660, `leave_group` 244 and its row bodies
+   (`leave_group_rows`, `leave_group_row`, `let_group_go`), and `GroupTable::over` 230. That
+   rest is G0-f's by its own target ("the faces' walks hold no group arm"), so G0-f is restated
+   to the whole job, about 6,800 B.
+2. **Three landed steps left the bodies they delete standing.** At `12a568595d`
+   `Groups::make_group_face` (G0-d), `Session::group_after` and `Session::group_last` (G0-e) and
+   `GroupPlace::stop` (G0-f1) still stand beside the paths that replaced them. The
+   replacement is not complete while they stand (the verdict of a structural replacement: no old
+   path beside the new). Each goes in the step that takes its last caller: G0-f for the step's
+   paths.
+3. **G0-L kept its first estimate when three rows were folded into it.** G0-a, G0-b and G0-c
+   (3,600 to 4,900 together) went into G0-L, whose estimate stayed at 500 to 1,000. The told job
+   loses 4,144 under its target. Its bodies are `tell_group`, `Replays::tell_groups_declared`,
+   `DirectSink::retract_member`, `StageReplies::offer`, `MulticastReplySink`,
+   `GroupTx::publish`, `GroupDeclare::parts`, `next_group_member`,
+   `multicast_tx_declaration`, `tell_member` and the group arm of `get_on`, each a second
+   writer of what `_z_send_n_msg` writes once. G0-L is restated to 3,600 to 4,100.
+4. **3,472 B of the job are in no row.** They are the job's lines inside bodies that 0.2 did not
+   name (zenoh-pico's are 300). The line read names them. Each goes to the row whose body
+   inlines it, or to a row of its own.
+
+With the rows restated (G0-f to the whole choreography, G0-L to the told job, the open to its
+probes, and the rest named), the job lands at about 11,200 B. Getting from there to the bound,
+499 B, is the receive's: the handler's target of 4,900 against zenoh-pico's 4,427 is the one
+target above zenoh-pico's own body.
+
+OL-8c then deletes no body of its own. Its row is folded into G0-f, G0-g, G0-L, G0-lt and G0-o,
+and into the row the rest's read names. It is the measure they are judged by: the job `multicast`
+at 10,701 B or less in `api`, every body of the "goes" column of 0.4 gone with none standing
+beside what replaced it, and no image's RAM grown.
+
 ## 1. The cell this replacement is judged by
 
 The cell is the register's: case `pico-api-coop-nostd`, family `multicast`

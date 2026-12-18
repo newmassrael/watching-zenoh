@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement OL-8c and G0 design: the multicast job brought to its bound by row, what each G0 row covers and what remains.
+'''
+changes = '''
+docs group-one-face.md section 0.7; register G0-f [6000,6500], G0-L [3600,4100], OL-8c note.
+'''
+verification = '''
+Docs only; 15 static gates rc 0.
+'''
+carry = '''
+Delete the old bodies G0-d, G0-e, G0-f1 left standing; fold OL-8c; owner of the 3,472 B outside every body.
+'''

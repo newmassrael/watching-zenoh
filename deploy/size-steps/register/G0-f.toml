@@ -5,7 +5,10 @@ status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group-one"
-estimate = [2000, 3000]
+# Restated by section 0.7: the choreography goes whole (7,027 B of the job at f007cdd60b, 240
+# lost by the landed steps), the lends' part G0-lt's; the bodies G0-d, G0-e and G0-f1 left
+# standing go with their last callers here.
+estimate = [6000, 6500]
 deletes = ["Session::group_step", "Session::step_group", "perform_link_duties", "GroupFace::due_us"]
 after = ["G0-e", "G0-f1"]
 # Read at the chain's tip with G0-f1 to G0-f5, walk 2 of G0-o and the three switches, against

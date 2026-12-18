@@ -5,6 +5,8 @@ status = "not-started"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group-one"
-estimate = [500, 1000]
+# Restated by section 0.7: G0-a, G0-b and G0-c were folded into this row with 3,600 to 4,900;
+# the told job loses 4,144 B to its target of 600.
+estimate = [3600, 4100]
 deletes = ["group::tell_group", "Replays::tell_groups", "Replays::tell_groups_declared", "Legs::tell_group"]
 after = ["G0-g"]
