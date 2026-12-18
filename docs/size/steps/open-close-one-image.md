@@ -1494,8 +1494,9 @@ to four cells of the heap, each by its own path (section 10.4, part 1):
 
 Read by line at OI-10's tip (f440d10fa5; `assemble` 5,091 in the api, 2,747 in the client,
 3,832 in the peer). The gives: `let_go_state` drops one `Vec` of the state through
-`drop_part` (`alloc::raw_vec`, api 31, client 24, peer 24), read as the wait room's until the spike's
-measure says otherwise; the entropy
+`drop_part` (`alloc::raw_vec`, api 31, client 24, peer 24), which the spike left as it was, so it is
+another `Vec`'s; the wait room's give lay in the session's drop glue (`drop_in_place` of
+`Session`), which the spike shrank (part 5); the entropy
 cell's give lies in its handle's drop, not read by line in these three. None of the four
 has a body of its own in the api or the pdef image at the merge base (by their symbols): each is
 inlined at its taker and its giver.
@@ -1524,8 +1525,22 @@ region's lend makes the room over that span (`PlaceRows::wait_room_from`), and t
 `WaitRows`, rows it does not own, in place of a `Vec`: no take, no refusal, no give. An open
 whose tables take their memory on use keeps its rows in a `wz_heap::Block` the reader holds
 beside the room. The rows move from the heap to the image, (2 + groups' rows + faces + ports)
-entries of a `LinkWait` each on the arena's 16-byte span; their bytes against the merge base:
-**M**.
+entries of a `LinkWait` each on the arena's 16-byte span.
+
+Read by line at the spike (5be356eeae) against OI-10's tip (f440d10fa5), the two differing by the
+spike alone, the images' function bytes by the explain's line table:
+
+| image | `assemble` | `drop_in_place` of `Session` | `let_go_state` | image's wz total |
+|---|---:|---:|---:|---:|
+| api | 5,091 to 4,662 (-429) | 677 to 625 (-52) | 847 (0) | 486,633 to 485,657 (-976) |
+| client | 2,747 to 2,819 (+72) | 248 to 220 (-28) | 225 (0) | 194,073 to 193,396 (-677) |
+| peer | 3,832 to 3,771 (-61) | 543 to 521 (-22) | 321 (0) | 240,843 to 240,226 (-617) |
+
+A body of the face table the explain matched at OI-10's tip (client 265, peer 317) is no body of
+its own at the spike, and the client's `assemble` grew; where those bytes went is not read yet.
+The rest of each image shrank where the read gathered into a `Vec` (`IdleWait::wait` among them:
+peer -132, client -32). pdef and ship, and
+RAM: **M** (the size verdict).
 
 **6. The completion proof.** Starts only when, in every image, (b) the new path less (a) the
 bodies deleted is at most 0, and RAM does not grow (the cells leave the heap for the image, so the
