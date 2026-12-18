@@ -855,11 +855,22 @@ unsafe fn keep_sample(dst: *mut u8, src: *const c_void) -> ZResult {
     // Refused room for the bytes, the place goes back with nothing in it.
     match slot.try_fill_in_place(|at| KeptSample::write_at(at, marshal, cell_payload(cell))) {
         Ok(kept) => {
-            dst.cast::<SampleCell>().write((*kept).marshal.cell());
+            lay_kept_sample(dst, kept.cast());
             crate::result::Z_OK
         }
         Err(no_room) => no_room.code(),
     }
+}
+
+/// Write at `dst` the owned cell of the kept sample `handle` names: its handle and the view of its
+/// payload, read off the kept sample, so a holder that keeps the handle alone (a placed channel's
+/// place) lays the owned sample out again where it hands it over.
+///
+/// # Safety
+/// `dst` is a nulled owned sample; `handle` a live kept sample's.
+pub(crate) unsafe fn lay_kept_sample(dst: *mut u8, handle: *mut c_void) {
+    dst.cast::<SampleCell>()
+        .write((*handle.cast::<KeptSample>()).marshal.cell());
 }
 
 /// How the sample cell `cell` holds the marshal it names: an owned sample's owns its kept sample,

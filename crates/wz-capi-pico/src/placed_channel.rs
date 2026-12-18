@@ -8,9 +8,11 @@
 //! A door wz has and zenoh-pico does not, so each is `zext_*`, declared in `zext.h`, behind the
 //! `placed-channels` capability. zenoh-pico's own channels (`crate::handlers`) take their handler
 //! cell, their counter block, their places and a cell per element from the heap; these take none:
-//! the channel's state and its places lie in the program's storage, each place an owned element
-//! (`z_owned_sample_t` and its siblings) kept by the copy `z_*_take_from_loaned` makes, which the
-//! cooperative engine takes from its object pools.
+//! the channel's state and its places lie in the program's storage, each place the handle of an
+//! element kept by the copy `z_*_take_from_loaned` makes, which the cooperative engine takes from
+//! its object pools. A place holds the handle alone: the rest of an owned element (a sample's
+//! payload view) is read off what the handle names, so a receive lays the owned element out again
+//! in the program's `z_owned_sample_t` and its siblings, and a place is one word on every target.
 //!
 //! # Who holds the storage
 //!
@@ -29,9 +31,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::lent::{Lent, Unfit};
 use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
 
-use crate::abi::{
-    closure_make, element_copy_into, obj_drop, obj_null, take_block, KeepCopy, TypeFacts,
-};
+use crate::abi::{closure_make, element_copy_into, obj_drop, obj_null, KeepCopy, TypeFacts};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK, Z_RES_CHANNEL_CLOSED,
@@ -172,14 +172,22 @@ impl Kind {
         }
     }
 
-    /// The bytes of one owned element, the size of one place.
-    fn size(self) -> usize {
-        match self {
-            Self::Sample => size_of::<crate::pubsub::z_owned_sample_t>(),
-            #[cfg(feature = "queryable")]
-            Self::Query => size_of::<crate::query::z_owned_query_t>(),
-            #[cfg(feature = "query")]
-            Self::Reply => size_of::<crate::get::z_owned_reply_t>(),
+    /// Lay out at `dst`, a nulled owned element of this kind, the owned element of the kept one
+    /// `handle` names, as the copy that kept it wrote it.
+    ///
+    /// # Safety
+    /// `dst` is a nulled owned element of this kind; `handle` a live kept element's, which `dst`
+    /// owns from then on.
+    unsafe fn lay(self, dst: *mut u8, handle: *mut c_void) {
+        // SAFETY: the caller's.
+        unsafe {
+            match self {
+                Self::Sample => crate::pubsub::lay_kept_sample(dst, handle),
+                #[cfg(feature = "queryable")]
+                Self::Query => dst.cast::<*mut c_void>().write(handle),
+                #[cfg(feature = "query")]
+                Self::Reply => dst.cast::<*mut c_void>().write(handle),
+            }
         }
     }
 
@@ -231,19 +239,19 @@ impl Kind {
         }
     }
 
-    /// The payload bytes of the owned element held at `place`.
+    /// The payload bytes of the owned element at `owned`.
     ///
     /// # Safety
-    /// `place` holds an owned element of this kind.
-    unsafe fn held_bytes(self, place: *const u8) -> usize {
+    /// `owned` is an owned element of this kind.
+    unsafe fn held_bytes(self, owned: *const u8) -> usize {
         // SAFETY: the caller's; the loan is the element the owned one keeps.
         unsafe {
             let lent: *const c_void = match self {
-                Self::Sample => crate::pubsub::z_sample_loan(place.cast()).cast(),
+                Self::Sample => crate::pubsub::z_sample_loan(owned.cast()).cast(),
                 #[cfg(feature = "queryable")]
-                Self::Query => crate::query::z_query_loan(place.cast()).cast(),
+                Self::Query => crate::query::z_query_loan(owned.cast()).cast(),
                 #[cfg(feature = "query")]
-                Self::Reply => crate::get::z_reply_loan(place.cast()).cast(),
+                Self::Reply => crate::get::z_reply_loan(owned.cast()).cast(),
             };
             self.payload_bytes(lent)
         }
@@ -298,6 +306,9 @@ const ELEMENT_BYTES: usize = larger(
     size_of::<crate::pubsub::z_owned_sample_t>(),
     larger(QUERY_BYTES, REPLY_BYTES),
 );
+
+/// The bytes of one place: the handle of the element it holds.
+const PLACE: usize = size_of::<*mut c_void>();
 
 /// One owned element of any kind, held on the stack of a put on its way into a place or out of
 /// one, so the copy is made and an evicted element dropped with the channel's lock let go.
@@ -412,15 +423,31 @@ impl Placed {
     }
 }
 
-/// The place `index` of `size` bytes in the storage at `base`.
+/// The place `index` in the storage at `base`, which holds an element's handle.
 ///
 /// # Safety
 /// `base` is a channel's storage, of the bytes its shape takes, and `index` is under its capacity.
-unsafe fn slot(base: *mut c_void, index: usize, size: usize) -> *mut u8 {
+unsafe fn slot(base: *mut c_void, index: usize) -> *mut *mut c_void {
     // SAFETY: the caller's; the place lies inside the storage, whose bytes `shape` checked.
     unsafe {
         base.cast::<u8>()
-            .add(SLOTS_AT.wrapping_add(index.wrapping_mul(size)))
+            .add(SLOTS_AT.wrapping_add(index.wrapping_mul(PLACE)))
+            .cast()
+    }
+}
+
+/// The element held at place `index` moved out, laid out as an owned element of `kind` at `out`,
+/// and its payload bytes; the place is free after.
+///
+/// # Safety
+/// As [`slot`], the place holding an element of `kind`; `out` is a writable owned element of
+/// `kind`, nulled before.
+unsafe fn move_out(base: *mut c_void, index: usize, out: *mut u8, kind: Kind) -> usize {
+    // SAFETY: the caller's.
+    unsafe {
+        let handle = slot(base, index).replace(ptr::null_mut());
+        kind.lay(out, handle);
+        kind.held_bytes(out)
     }
 }
 
@@ -438,7 +465,7 @@ struct Shape {
 ///
 /// # Safety
 /// `options` is null or a sized options struct the program wrote.
-unsafe fn shape(options: *const zext_channel_options_t, kind: Kind) -> Result<Shape, ZResult> {
+unsafe fn shape(options: *const zext_channel_options_t) -> Result<Shape, ZResult> {
     // SAFETY: the caller's.
     let options = unsafe { read_in(options)? };
     if options.reserved != [0; 7] {
@@ -450,7 +477,7 @@ unsafe fn shape(options: *const zext_channel_options_t, kind: Kind) -> Result<Sh
     }
     let bytes = options
         .capacity
-        .checked_mul(kind.size())
+        .checked_mul(PLACE)
         .and_then(|places| places.checked_add(SLOTS_AT))
         .filter(|bytes| isize::try_from(*bytes).is_ok())
         .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
@@ -462,23 +489,20 @@ unsafe fn shape(options: *const zext_channel_options_t, kind: Kind) -> Result<Sh
     })
 }
 
-/// The body of every `zext_channel_*_storage_size` door.
+/// The body of every `zext_channel_*_storage_size` door; a place is one handle of any kind, so
+/// every kind answers the same bytes.
 ///
 /// # Safety
 /// As [`shape`]; `out` is null or writable.
 #[inline(never)]
-unsafe fn storage_size(
-    options: *const zext_channel_options_t,
-    out: *mut usize,
-    kind: Kind,
-) -> ZResult {
+unsafe fn storage_size(options: *const zext_channel_options_t, out: *mut usize) -> ZResult {
     if out.is_null() {
         return Z_ERR_NULL;
     }
     // SAFETY: the caller's.
     unsafe {
         out.write(0);
-        match shape(options, kind) {
+        match shape(options) {
             Ok(shape) => {
                 out.write(shape.bytes);
                 Z_OK
@@ -518,7 +542,7 @@ unsafe fn new_in(
         let Some(lent) = Lent::new(storage, len) else {
             return Z_ERR_NULL;
         };
-        let shape = match shape(options, kind) {
+        let shape = match shape(options) {
             Ok(shape) => shape,
             Err(code) => return code,
         };
@@ -594,7 +618,6 @@ unsafe fn put(element: *const c_void, base: *mut c_void) {
         state.not_kept = state.not_kept.saturating_add(1);
         return;
     }
-    let size = kind.size();
     // A ring drops its oldest, one at a time with the lock let go for each drop, until the newest
     // fits: under a byte bound one newcomer may take the room of several.
     loop {
@@ -605,8 +628,9 @@ unsafe fn put(element: *const c_void, base: *mut c_void) {
                 Step::Lost
             } else if placed.fits(&state, bytes) {
                 let tail = placed.place_after(state.head, state.len);
-                // SAFETY: the tail is a free place of the storage; the copy moves into it whole.
-                unsafe { take_block(slot(base, tail, size), copy.at(), size) };
+                // SAFETY: the tail is a free place of the storage; it takes the copy's handle, the
+                // one owner of the copy from then on.
+                unsafe { slot(base, tail).write(copy.at().cast::<*mut c_void>().read()) };
                 state.len = state.len.saturating_add(1);
                 state.taken = state.taken.saturating_add(1);
                 state.most_held = state.most_held.max(state.len);
@@ -617,11 +641,12 @@ unsafe fn put(element: *const c_void, base: *mut c_void) {
                 state.refused = state.refused.saturating_add(1);
                 Step::Lost
             } else {
-                // SAFETY: the head is a held place of the storage, and the spare holds one element.
+                // SAFETY: the head is a held place of the storage, and the spare, nulled, takes the
+                // one element it holds.
                 unsafe {
-                    let head = slot(base, state.head, size);
-                    state.held_bytes = state.held_bytes.saturating_sub(kind.held_bytes(head));
-                    take_block(evicted.at(), head, size);
+                    obj_null(evicted.at(), kind.facts());
+                    let bytes = move_out(base, state.head, evicted.at(), kind);
+                    state.held_bytes = state.held_bytes.saturating_sub(bytes);
                 }
                 state.head = placed.place_after(state.head, 1);
                 state.len = state.len.saturating_sub(1);
@@ -738,15 +763,14 @@ unsafe fn handle_drop(handle: *mut *mut c_void) {
 /// # Safety
 /// Those places hold elements of `kind` that nothing else reaches.
 unsafe fn drop_held(base: *mut c_void, placed: &Placed, head: usize, len: usize, kind: Kind) {
-    let size = kind.size();
     for step in 0..len {
-        // SAFETY: the caller's.
+        let mut held = Spare::new();
+        // SAFETY: the caller's; the spare, nulled, takes the element and drops it once.
         unsafe {
-            obj_drop(
-                slot(base, placed.place_after(head, step), size),
-                kind.facts(),
-            )
-        };
+            obj_null(held.at(), kind.facts());
+            move_out(base, placed.place_after(head, step), held.at(), kind);
+            obj_drop(held.at(), kind.facts());
+        }
     }
 }
 
@@ -816,13 +840,9 @@ unsafe fn take_held(
     kind: Kind,
 ) -> Option<ZResult> {
     if state.len > 0 {
-        let size = kind.size();
         // SAFETY: the head is a held place; `out` is the caller's, nulled before.
-        unsafe {
-            let head = slot(base, state.head, size);
-            state.held_bytes = state.held_bytes.saturating_sub(kind.held_bytes(head));
-            take_block(out, head, size);
-        }
+        let bytes = unsafe { move_out(base, state.head, out, kind) };
+        state.held_bytes = state.held_bytes.saturating_sub(bytes);
         state.head = placed.place_after(state.head, 1);
         state.len = state.len.saturating_sub(1);
         return Some(Z_OK);
@@ -1035,7 +1055,7 @@ macro_rules! channel_doors {
             out: *mut usize,
         ) -> ZResult {
             // SAFETY: the caller's.
-            guarded(|| unsafe { storage_size(options, out, $kind) })
+            guarded(|| unsafe { storage_size(options, out) })
         }
 
         /// A channel laid out over `storage`, its callback and its handle written: the closure
@@ -1308,10 +1328,7 @@ mod tests {
                 zext_channel_sample_storage_size(&options(4, ZEXT_CHANNEL_FULL_REFUSE), &mut bytes),
                 Z_OK
             );
-            assert_eq!(
-                bytes,
-                SLOTS_AT + 4 * size_of::<crate::pubsub::z_owned_sample_t>()
-            );
+            assert_eq!(bytes, SLOTS_AT + 4 * size_of::<*mut c_void>());
             for refused in [options(0, ZEXT_CHANNEL_FULL_REFUSE), options(4, 7)] {
                 bytes = usize::MAX;
                 assert_eq!(
@@ -1710,13 +1727,17 @@ mod tests {
             let lent = seen.lent.get();
             assert!(!lent.is_null(), "CONTROL: the tap saw the lent sample");
             let placed = &*base.cast::<Placed>();
-            let size = Kind::Sample.size();
             let in_place = {
                 let state = placed.state.lock();
                 assert_eq!(state.len, 1, "CONTROL: the sample is held");
-                payload_at(crate::pubsub::z_sample_loan(
-                    slot(base, state.head, size).cast(),
-                ))
+                // A view of the place's element, laid out as a receive lays it, never dropped: the
+                // place still owns it.
+                let mut view: crate::pubsub::z_owned_sample_t = core::mem::zeroed();
+                crate::pubsub::lay_kept_sample(
+                    ptr::from_mut(&mut view).cast(),
+                    slot(base, state.head).read(),
+                );
+                payload_at(crate::pubsub::z_sample_loan(&view))
             };
             let mut out: crate::pubsub::z_owned_sample_t = core::mem::zeroed();
             assert_eq!(
