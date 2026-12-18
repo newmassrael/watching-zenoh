@@ -480,20 +480,12 @@ pub(crate) struct DeclaredKeyexpr {
     row: Option<wz_session_core::session_tables::KeyexprHandle>,
 }
 
-/// A key as a program's owned struct holds it: the key's words and the struct's one word past them,
-/// which holds nothing of the key and is written zero with it, so every word of a struct a key was
-/// put in is written, and a program that copies or compares the struct whole reads no word left
-/// unwritten. Written by [`owned_keyexpr_at`] alone.
-#[repr(C)]
-struct OwnedWords {
-    key: DeclaredKeyexpr,
-    spare: usize,
-}
-
+// A program's owned struct is the key's five words and one word past them, the second of its
+// `_pad`, which holds nothing of the key and is written zero with it ([`owned_keyexpr_at`]).
 const _: () = assert!(
-    core::mem::size_of::<OwnedWords>() == core::mem::size_of::<z_owned_keyexpr_t>()
-        && core::mem::align_of::<OwnedWords>() == core::mem::align_of::<z_owned_keyexpr_t>()
-        && core::mem::offset_of!(OwnedWords, spare) == core::mem::size_of::<[usize; 5]>()
+    core::mem::size_of::<z_owned_keyexpr_t>() == core::mem::size_of::<[usize; 6]>()
+        && core::mem::align_of::<z_owned_keyexpr_t>() == core::mem::align_of::<usize>()
+        && core::mem::offset_of!(z_owned_keyexpr_t, _pad) == core::mem::size_of::<[usize; 4]>()
         && core::mem::size_of::<DeclaredKeyexpr>() == core::mem::size_of::<[usize; 5]>()
         && core::mem::offset_of!(DeclaredKeyexpr, text)
             == core::mem::offset_of!(z_owned_keyexpr_t, _start)
@@ -1477,7 +1469,8 @@ pub const Z_KEYEXPR_INTERSECTION_LEVEL_EQUALS: z_keyexpr_intersection_level_t = 
 
 /// Write `key` where the program holds it, `dst`, replacing whatever `dst` held: its first five
 /// words are the key ([`DeclaredKeyexpr`]), which the program owns from here on, and its sixth is
-/// written zero ([`OwnedWords`]); with `proof`, what its
+/// written zero, so a program that copies or compares the struct whole reads no word left
+/// unwritten; with `proof`, what its
 /// constructor proved of the text ([`proof_of_canon`]), `0` for nothing, in the low bits of slot 2.
 /// A key's wire form is asked of the key ([`wire_key_of`]), which is the only place that can tell
 /// a whole-key declaration from a prefix one.
@@ -1485,12 +1478,13 @@ pub const Z_KEYEXPR_INTERSECTION_LEVEL_EQUALS: z_keyexpr_intersection_level_t = 
 /// # Safety
 /// `dst` is valid and writable, and holds no live key (null, or one let go of).
 unsafe fn owned_keyexpr_at(dst: *mut z_owned_keyexpr_t, key: DeclaredKeyexpr, proof: usize) {
-    let at = dst.cast::<OwnedWords>();
+    let at = dst.cast::<DeclaredKeyexpr>();
     // SAFETY: the caller's: the struct is laid out as a key and its one word past it (the
-    // assertion beside `OwnedWords`), and holds nothing to let go of.
+    // assertions beside `DeclaredKeyexpr`), and holds nothing to let go of.
     unsafe {
-        at.write(OwnedWords { key, spare: 0 });
-        (*at).key.marks |= proof;
+        at.write(key);
+        (*at).marks |= proof;
+        core::ptr::addr_of_mut!((*dst)._pad[1]).write(0);
     }
 }
 
@@ -3629,7 +3623,7 @@ mod arena_key_tests {
     /// text, of a text canonized, a copy, a concatenation, a join, a declaration), and a door
     /// refused leaves the null key, whose words are all written. So a program that copies or
     /// compares the struct whole reads no word left unwritten. Turned red by the writer putting the
-    /// key alone (`at.write(key)` in place of `OwnedWords`), which leaves the word the struct held.
+    /// key alone (no write of `_pad[1]`), which leaves the word the struct held.
     #[test]
     fn every_owned_key_writes_the_word_past_the_key() {
         const SPARE: usize = 5;
