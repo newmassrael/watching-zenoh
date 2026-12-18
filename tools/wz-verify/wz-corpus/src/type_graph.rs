@@ -189,7 +189,9 @@ struct CrateFacts {
 
 type ModKey = (String, Vec<String>);
 
-/// What a resolution has asked already, so a cycle of imports ends.
+/// What a resolution is asking while it asks it, so a cycle of imports ends: each question
+/// leaves the set when it is answered, so the same question asked again by another way is
+/// answered again.
 type Asked = HashSet<(String, Vec<String>, String)>;
 
 /// The types of the crates read and the module tree each lies in.
@@ -600,9 +602,22 @@ impl TypeGraph {
     /// The types a name of the module names: its own, what a `use` of it binds, what a glob of
     /// it brings.
     fn lookup(&self, krate: &str, module: &[String], name: &str, asked: &mut Asked) -> Vec<DefId> {
-        if !asked.insert((krate.to_string(), module.to_vec(), name.to_string())) {
+        let key = (krate.to_string(), module.to_vec(), name.to_string());
+        if !asked.insert(key.clone()) {
             return Vec::new();
         }
+        let found = self.lookup_within(krate, module, name, asked);
+        asked.remove(&key);
+        found
+    }
+
+    fn lookup_within(
+        &self,
+        krate: &str,
+        module: &[String],
+        name: &str,
+        asked: &mut Asked,
+    ) -> Vec<DefId> {
         let Some(here) = self.modules.get(&(krate.to_string(), module.to_vec())) else {
             return Vec::new();
         };
@@ -683,9 +698,22 @@ impl TypeGraph {
         name: &str,
         asked: &mut Asked,
     ) -> Option<ModKey> {
-        if !asked.insert((krate.to_string(), module.to_vec(), format!("mod {name}"))) {
+        let key = (krate.to_string(), module.to_vec(), format!("mod {name}"));
+        if !asked.insert(key.clone()) {
             return None;
         }
+        let found = self.child_within(krate, module, name, asked);
+        asked.remove(&key);
+        found
+    }
+
+    fn child_within(
+        &self,
+        krate: &str,
+        module: &[String],
+        name: &str,
+        asked: &mut Asked,
+    ) -> Option<ModKey> {
         let here = self.modules.get(&(krate.to_string(), module.to_vec()))?;
         if here.children.contains(name) {
             let mut child = module.to_vec();
@@ -1273,7 +1301,7 @@ mod tests {
     #[test]
     fn a_path_resolves_through_uses_globs_super_and_a_renamed_dependency() {
         let g = with(&[
-            ("crates/a/src/lib.rs", "mod peer;\nmod face;\npub use peer::Peer as Again;\n"),
+            ("crates/a/src/lib.rs", "mod peer;\nmod face;\nmod glob;\npub use peer::Peer as Again;\n"),
             ("crates/a/src/peer.rs", "pub struct Peer { n: u8 }\npub mod inner { pub struct Deep; }\n"),
             (
                 "crates/a/src/face.rs",
@@ -1283,7 +1311,14 @@ mod tests {
             ),
             ("crates/b/src/lib.rs", "pub mod rows;\n"),
             ("crates/b/src/rows.rs", "pub struct Row { v: u32 }\n"),
+            (
+                "crates/a/src/glob.rs",
+                "use bee::rows::*;\npub struct Through { r: Row }\n",
+            ),
         ]);
+        // A glob of a dependency's module, whose first segment is asked as a child of the module
+        // and then as a crate, finds the module the second time.
+        assert_eq!(held(&g, "a::glob::Through"), ["r b::rows::Row Value"]);
         assert_eq!(
             held(&g, "a::face::Face"),
             [
