@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Test only: pins the bytes each group holder takes (64-bit test, 32-bit const assert enforced by a Layer G check of the coop group form for thumbv7em), the arena rows of a session's group, and the endpoint a session reads its group by, before the group's holders are folded into one.
+'''
+changes = '''
+crates/wz-capi-coop tests group_held and arena, engine/group.rs GROUP_HELD_BYTES and a cfg(target_os = "none") const assert; two hook legs in scripts/lib/nondefault_test_legs.toml; lane_forms.toml coop-group-image row and run-ci.sh Layer G step G.20.
+'''
+verification = '''
+bx on the commit: group_held leg (app-transport group form) ran 1 passed; arena holders leg and R2 leg ran 1 passed each; cargo check thumbv7em-none-eabihf -p wz-capi-coop --no-default-features --features group passed; deterministic_test_layer_gate, nondefault_feature_legs_gate and row_table --check rc 0; 14 static gates rc 0; clippy -D warnings both forms rc 0.
+'''
+carry = '''
+G.20 runs in the nightly cross-mcu job (Layer G), not on a push.
+'''
