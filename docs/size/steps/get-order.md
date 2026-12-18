@@ -83,14 +83,24 @@ What goes, whole:
 
 | case | now | target | zenoh-pico | how it is read |
 |---|---:|---:|---:|---|
-| api, the doors (`order_get`, the reader, the tables, the shells) | about 4,450 | at most 2,200: the options' typed reads about 650, the session and the key 560, the closure and the call 350, the querier 170, the frame about 300 | 1,095 | the explain's line table of each step |
-| api, the core's issue glue (`issue_get`, its closure, `issue_on`) | 1,025 | at most 400 | 268 | as above |
+| api, the doors (`order_get`, the reader, the tables, the shells) | about 4,450 | 1,095, plus only the lines of the table below | 1,095 | the explain's line table of each step |
+| api, the core's issue glue (`issue_get`, its closure, `issue_on`) | 1,025 | 268, plus only the lines of the table below | 268 | as above |
 | pdef | read at `GO-1` | the api figures' share | | the size verdict |
 | nostd, client, peer | 0 | 0 | | not linked |
 | RAM | | not grown: the querier's kept slots are no larger than `GetShape` | | the querier's row |
 
-The rest above zenoh-pico is the work wz does that it does not: the key's gate and canon form,
-the set of links, the write filter's scope, the told end.
+The replacement is finished at zenoh-pico's figures. A byte above them is allowed only for work wz
+does beyond zenoh-pico, each named in this table with its lines and its bytes in the explain of
+the step that leaves it; a line not in it is a debt of this replacement. Section 6's estimates are
+the steps' own and are not targets.
+
+| work beyond zenoh-pico | where | bytes |
+|---|---|---:|
+| the liveliness snapshot asked through the same door (zenoh-pico's `z_liveliness_get` is a door of its own, not in its 1,095) | the liveliness arm of `order_get` | read at `GO-1` |
+| the cancellation token and the told end of a get (`get_end.rs`) | the token's take and the end's callback | read at `GO-1` |
+| the key's gate and its canon form in a dialect | `declared_form`, `in_canon_form` (171, shared with the put) | read at `GO-1`, `GO-2` |
+| the set of links a get is asked on, and the session's refusal of a set | `EntityLinks`, `refuses_links` | read at `GO-1`, `GO-2` |
+| the querier's write filter's scope over the links | `order.filter` in the issue | read at `GO-2` |
 
 ## 6. Steps
 
