@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the arena tests read SessionArena::start, which existed only under all(test, std), so the lib tests failed to build without std (queryable form); the same OI step made a_row_past_what_the_list_states_is_refused red in every form without runtime-plan (span(u32::MAX) rounds to 2^32). start is cfg(test); a bridge builds the arena tests without std; the test control is the largest aligned row a 32-bit sum holds.
+'''
+changes = '''
+crates/wz-capi-coop/src/arena.rs, engine cfgs of arena_mut and ReachEngine::clear, bridge wz-capi-coop:arena::tests (-default queryable).
+'''
+verification = '''
+Lane: arena::tests 24 passed without default features (queryable); the refused-row test passed in the default form; clippy wz-capi-coop --all-targets default and queryable rc 0; 16 static gates rc 0. Image unchanged (test cfg only).
+'''
+carry = '''
+none
+'''
