@@ -1,0 +1,9 @@
+title = "a chain's count is read from its table, and one body lets the pieces past a count go"
+design = "docs/size/steps/byte-writer-loop.md"
+section = "6"
+status = "not-started"
+families = ["doors"]
+cases = ["*"]
+owner = "doors-struct-1218"
+estimate = [500, 800]
+after = ["BW-1"]
