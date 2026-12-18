@@ -537,7 +537,8 @@ the look's form alone (8.4, at most 880 B).
 So the carry (P3) is not the read's main replacement in any case. W1 as written takes back at most
 880 B of P2; the read's main replacement is P2 and P4 together: the life's inputs told by the pass's
 lines and the session's own work as timed entries, each body one of zenoh-pico's (the read task,
-the lease and keep-alive tasks, the accept task). W1 folds into it as its first step.
+the lease and keep-alive tasks, the accept task), the register's row `RD-1`. W1 folds into it as
+its first step.
 `session_turn` is named by three rows (`WP-1` 9,000 to 15,000, `OL-8b` 3,354 to 3,764, and W1's
 before 8): its bytes are counted once here, in P4.
 
