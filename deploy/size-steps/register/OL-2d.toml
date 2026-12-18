@@ -2,8 +2,11 @@ title = "one relation: the engine's row view out"
 design = "docs/size/win-design/sessions-one-layer.md"
 section = "4"
 status = "not-started"
-families = ["declare", "query", "matching", "publish-tx"]
+families = ["connectivity", "declare", "query", "matching"]
 cases = ["*"]
 owner = "rx-deliver-1218"
 estimate = [5000, 7000]
 after = ["OL-2a"]
+# DELIVER's part (pinned, deliveries) is 0: neither is a view of the core's tables, and the core
+# holds no second copy of either (docs/size/steps/deliver-one-hand-out.md section 4). What is left
+# (registry, reach, hold, column, ledger, filter_scope) is CONN's, read by its own note.
