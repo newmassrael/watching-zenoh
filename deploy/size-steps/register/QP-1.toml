@@ -1,11 +1,16 @@
 title = "a get the core's order, written once by its door from its options"
 design = "docs/size/steps/query-path.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "qp1-1218"
+change = "I046bac1afba1ba82b9dcc34d0efd0daad19f6362"
 families = ["doors", "query"]
 cases = ["pico-api-coop-nostd"]
 owner = "door-query"
-# Written with GQ-1 on one branch: the door writes GetOrder and the core's issue reads the key, the
-# session and the request's parts once. Its experiment is z_get alone on the new path (design 5.2).
+# One change: every get door (z_get, its substring twin, zext_get, both querier doors, both
+# liveliness doors) writes GetOrder in one body, order_get, its options read by one reader
+# (GetMoved::of, which reads the shape too); the engine's issue reads the session's life, a driven
+# session with no link and the key's canon form; a put hands the engine its key's form, written by
+# the same cold body (in_canon_form). GetShape::of stays, shared with the querier's declaration.
 estimate = [3400, 4000]
-deletes = ["Getting::ask", "session_get", "canonized_then", "GetMoved::of", "GetShape::of", "GetSource", "GetFor", "fan_get_told", "GetAsk"]
+deletes = ["get_family", "Getting::ask", "session_get", "canonized_then of session_get", "canonized_then of send_on_session", "querier::get_through", "liveliness::get_tokens", "GetSource", "GetFor", "Asks", "IssueGet", "fan_get_told"]
