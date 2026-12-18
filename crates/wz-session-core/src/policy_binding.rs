@@ -502,6 +502,19 @@ pub trait PolicyValue: Copy + Eq + 'static {
 
     /// The value's position in [`Self::ALL`].
     fn index(self) -> usize;
+
+    /// `self` as the build can hold it: the build's default where its domain is one value, and
+    /// `self` otherwise. For a value a runtime carries outside a [`Bound`] (a field of a stack, an
+    /// argument): the `const` block decides the branch when the build is compiled, as
+    /// [`Bound::get`]'s does, so the code a holder runs for a value the domain leaves out is not
+    /// linked. A value outside the domain never reaches a holder ([`Bound::select`] refuses it).
+    fn in_build(self) -> Self {
+        if const { Self::DOMAIN.is_singleton() } {
+            Self::DEFAULT
+        } else {
+            self
+        }
+    }
 }
 
 /// Whether the build's default of `P`, at `default_index` of [`PolicyValue::ALL`], is inside the
@@ -1275,6 +1288,17 @@ mod tests {
         // A position past the last value, and one past the bits a domain has, are not in it.
         assert!(!domain.contains_index(3));
         assert!(!domain.contains_index(MAX_VALUES + 8));
+    }
+
+    /// A value carried outside a `Bound` is the build's default where the domain is one value,
+    /// whatever was carried, and itself otherwise. Turned red by `PolicyValue::in_build` handing
+    /// back what it was given, which links a holder's code for every value.
+    #[test]
+    fn a_value_carried_outside_a_bound_is_the_builds_where_the_domain_is_one() {
+        assert_eq!(Pinned::Off.in_build(), Pinned::On);
+        assert_eq!(Pinned::On.in_build(), Pinned::On);
+        assert_eq!(Mode::High.in_build(), Mode::High);
+        assert_eq!(Mode::Low.in_build(), Mode::Low);
     }
 
     #[test]

@@ -170,6 +170,7 @@ impl ScoutAnswer {
 
     /// Pass over every Scout from `askers` from now on, in place of those passed over before: the
     /// addresses the session's own scouting asks by.
+    #[cfg(feature = "scout-autoconnect")]
     pub(crate) fn pass_over(&mut self, askers: &[SocketAddr]) {
         self.own.clear();
         self.own.extend_from_slice(askers);

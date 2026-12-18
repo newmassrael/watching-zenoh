@@ -4864,6 +4864,45 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
         .all(|row| !row.basis().contains("ADVANCED_CACHE_BYTES")));
 }
 
+/// The reader's seat holds the session's own entries of a read's wait
+/// (`crate::engine::seat_wait_room`): its wake, each port it listens on, and, where the stack's
+/// dials name their answers, the dial of each face it may hold; none for a session that joins a
+/// group, whose wait is gathered under its lock. Turned red by a room that leaves the wake out,
+/// counts no port, names a dial where the stack names none, or keeps a seat beside a group.
+#[cfg(all(feature = "threads", feature = "listen"))]
+#[test]
+fn the_seat_holds_the_sessions_own_entries_and_none_beside_a_group() {
+    use crate::engine::seat_wait_room;
+    assert_eq!(seat_wait_room(&client_config(), false), 1, "the wake alone");
+    let listener = || CoopConfig {
+        listen: vec!["tcp/127.0.0.1:0".to_owned(), "tcp/127.0.0.1:0".to_owned()],
+        max_faces: 4,
+        ..client_config()
+    };
+    assert_eq!(
+        seat_wait_room(&listener(), false),
+        3,
+        "the wake and each port"
+    );
+    assert_eq!(
+        seat_wait_room(&listener(), true),
+        3 + crate::arena::faces_beside(4, 0) + 1,
+        "and the dial of each face the session may hold"
+    );
+    #[cfg(feature = "group")]
+    assert_eq!(
+        seat_wait_room(
+            &CoopConfig {
+                groups: vec![group_join(1_024)],
+                ..listener()
+            },
+            true
+        ),
+        0,
+        "no seat beside a group"
+    );
+}
+
 /// The plan of an open of a config reads the counts the open reserves by and the config's shape
 /// over the links it opens on, a stream's or a datagram's alone, of the config and nothing else;
 /// a config whose links' handles are past the address space is refused by the plan, before

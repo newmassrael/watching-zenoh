@@ -1063,6 +1063,13 @@
 "wz-capi-coop:aggregation:::a72a5f06 listen" = ""
 "wz-capi-coop:aggregation:::a72a5f06 open-plan" = ""
 
+# The arena's tests in a build with no standard library and none of the defaults, where the
+# tables lie in the session's arena: the one leg that compiles the crate's own tests without
+# `std`, so a test that reads a part of the arena only a `std` build keeps is seen to fail.
+"wz-capi-coop:arena::tests:::50cb5bfc" = "wz-capi-coop|hook|arena::tests::|"
+"wz-capi-coop:arena::tests:::50cb5bfc -default" = ""
+"wz-capi-coop:arena::tests:::50cb5bfc queryable" = ""
+
 # The ABI's place for the advanced caches of a session, laid out by the plan of the bytes the
 # session gives them, in a build that counts them (`arena::tests::`, `advanced`).
 "wz-capi-coop:arena::tests::the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them:8ddc8707" = "wz-capi-coop|hook|arena::tests::the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them|"

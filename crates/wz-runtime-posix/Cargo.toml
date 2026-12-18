@@ -99,6 +99,10 @@ features = [
 # any object it takes, reached or not.
 [dev-dependencies]
 critical-section = { version = "1", features = ["std"] }
+# The tests open sockets at every value of a policy (`tcp-keepalive`), which `policy-selection`
+# keeps in its domain for the test build; a build without it holds the build's value alone
+# (`PolicyValue::in_build`).
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection"] }
 # The network a group test enters for itself (`enter_network`): the group tests of `multicast` need
 # a multicast route, which a network of their own gives them wherever they run.
 wz-codegen-build = { path = "../wz-codegen-build" }

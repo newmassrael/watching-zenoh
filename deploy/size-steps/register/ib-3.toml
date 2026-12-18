@@ -1,0 +1,7 @@
+title = "a link's, a handshake's and a group's branches on a policy read by the build's domain"
+design = "docs/size/steps/in-build.md"
+section = "5.3"
+status = "not-started"
+families = ["links", "multicast", "open-close"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
+owner = "driver-links"

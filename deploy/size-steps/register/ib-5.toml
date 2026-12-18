@@ -1,0 +1,7 @@
+title = "the delivery's, replies' and queries' branches on a policy read by the build's domain"
+design = "docs/size/steps/in-build.md"
+section = "5.5"
+status = "not-started"
+families = ["publish-tx", "query", "inbound", "lease"]
+cases = ["pico-client-coop-nostd", "pico-peer-coop"]
+owner = "driver-links"
