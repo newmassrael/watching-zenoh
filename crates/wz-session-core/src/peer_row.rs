@@ -32,8 +32,6 @@ pub trait PeerParts: 'static {
     type Made: 'static;
     /// A dial under way of the face's link.
     type Dial: 'static;
-    /// A link made for the face and not placed yet, as the engine holds it beside the stage.
-    type Opened: 'static;
     /// Where the telling of the session's declarations to the link's peer stands.
     type Replay: 'static;
     /// What the link said of its peer when it came up, while it is up.
@@ -97,8 +95,6 @@ pub struct PeerRow<K: PeerParts> {
     pub facts: K::Facts,
     /// The rate limits of the session's ingress rules as the face's link runs them.
     pub ingress: K::Ingress,
-    /// A link made for the face and not placed yet, as the engine holds it.
-    pub opened: K::Opened,
     /// What the face's links lost in the lives that ended.
     pub lost: K::Lost,
 }
@@ -107,8 +103,11 @@ impl<K: PeerParts> PeerRow<K> {
     /// The session's half of the row at `at`: what a maker of the set writes before the face's
     /// number and life are, and a region's walk reaches before the face is made.
     pub fn row_at(at: *mut Self) -> *mut K::Row {
-        // SAFETY: a field's place is computed from the row's without a read of either.
-        unsafe { addr_of_mut!((*at).row) }
+        // An offset from the row's address, not a place reached through it: a pointer to no row
+        // yet stays a pointer, and nothing is read.
+        at.cast::<u8>()
+            .wrapping_add(core::mem::offset_of!(Self, row))
+            .cast()
     }
 
     /// Write the number and the life of the face the row at `at` is made for: `id`, and a life
@@ -138,6 +137,56 @@ impl<K: PeerParts> PeerRow<K> {
             );
         }
     }
+
+    /// Write every part of the row at `at` beside its session's half, its number and its life:
+    /// nothing told of the face yet, no link and no dial, and what the engine keeps of the link
+    /// as it keeps it of none; held as a face by `held`.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it, and nothing else reaches the
+    /// parts written; what they held is overwritten without being dropped.
+    // Out of line: one body for every place a session makes, whichever role it is made for.
+    #[inline(never)]
+    pub unsafe fn write_parts(at: *mut Self, held: bool)
+    where
+        K::Told: Default,
+        K::Replay: Default,
+        K::Facts: Default,
+        K::Ingress: Default,
+        K::Lost: Default,
+    {
+        // A part added to the row and not written here or by its makers above would be read
+        // uninitialised: this names every field with no `..`, so adding one does not compile
+        // until it is named, and so written, here.
+        let _every_part_is_written = |row: &Self| {
+            let Self {
+                id: _,
+                life: _,
+                row: _,
+                told: _,
+                up: _,
+                held: _,
+                dial: _,
+                link: _,
+                replay: _,
+                facts: _,
+                ingress: _,
+                lost: _,
+            } = row;
+        };
+        // SAFETY: the caller's contract; each part is written once through a pointer to it.
+        unsafe {
+            addr_of_mut!((*at).told).write(K::Told::default());
+            addr_of_mut!((*at).up).write(FaceUp::default());
+            addr_of_mut!((*at).held).write(held);
+            addr_of_mut!((*at).dial).write(None);
+            addr_of_mut!((*at).link).write(LinkStage::Idle);
+            addr_of_mut!((*at).replay).write(K::Replay::default());
+            addr_of_mut!((*at).facts).write(K::Facts::default());
+            addr_of_mut!((*at).ingress).write(K::Ingress::default());
+            addr_of_mut!((*at).lost).write(K::Lost::default());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -154,7 +203,6 @@ mod tests {
         type Placed = u8;
         type Made = u16;
         type Dial = ();
-        type Opened = ();
         type Replay = ();
         type Facts = ();
         type Ingress = ();
@@ -190,6 +238,31 @@ mod tests {
         assert_eq!(id, 7);
         assert_eq!(phase, LinkPhase::Idle);
         assert_eq!(role, LinkRole::Taken);
+    }
+
+    /// A row's parts beside its face are written as a place is taken: held as the maker says, no
+    /// link, no dial, and the engine's parts as they are of no link. Turned red by a
+    /// `write_parts` that wrote `held` as anything but what it was handed, or left a link or a
+    /// dial in the row.
+    #[test]
+    fn a_rows_parts_are_written_holding_no_link_and_no_dial() {
+        for held in [false, true] {
+            let mut row = MaybeUninit::<PeerRow<Bare>>::uninit();
+            let at = row.as_mut_ptr();
+            // SAFETY: the row is this test's alone and aligned; only its parts are written and
+            // read, each through a pointer to it, and nothing of the row is dropped.
+            let (written, idle, dial) = unsafe {
+                PeerRow::write_parts(at, held);
+                (
+                    *addr_of_mut!((*at).held),
+                    matches!(*addr_of_mut!((*at).link), LinkStage::Idle),
+                    (*addr_of_mut!((*at).dial)).is_none(),
+                )
+            };
+            assert_eq!(written, held);
+            assert!(idle, "no link");
+            assert!(dial, "no dial");
+        }
     }
 
     /// The stage keeps what the row holds of a link only once it is placed. Turned red by a

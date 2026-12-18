@@ -23,12 +23,6 @@ use wz_session_core::link::SessionRuntime;
 use wz_session_core::link_admission::LinkAdmission;
 #[cfg(feature = "link-settings")]
 use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
-#[cfg(any(
-    feature = "transport-qos",
-    feature = "transport-lowlatency",
-    feature = "transport-compression",
-    feature = "transport-shm"
-))]
 use wz_session_core::peer_row::PeerRow;
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
@@ -39,6 +33,12 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "key-wire-forms")]
 use wz_session_core::shared_key_ids::LinkKeyForms;
+#[cfg(any(
+    feature = "transport-qos",
+    feature = "transport-lowlatency",
+    feature = "transport-compression",
+    feature = "transport-shm"
+))]
 use wz_session_core::transport_mode::SessionOffer;
 
 use super::LinkCalls;

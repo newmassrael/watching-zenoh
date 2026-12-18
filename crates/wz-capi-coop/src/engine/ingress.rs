@@ -110,8 +110,7 @@ impl IngressRules {
         else {
             return true;
         };
-        at.up
-            .ingress_rate
+        at.ingress
             .get_or_insert_with(|| rate.build_chain(InterceptorFlow::Ingress))
             .admit(context, facts)
             .is_admitted()

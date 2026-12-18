@@ -320,7 +320,6 @@ fn counted<W: LinkCounts, M>(link: &Link<W, M>) -> Option<BuildMessageReading> {
 pub trait PeerLink<N: CountKind = OneTask>:
     PeerParts<
         Placed: LinkCounts + PlacedWire,
-        Opened: Default,
         Replay: Default,
         Facts: Default,
         Ingress: Default,
@@ -363,6 +362,14 @@ pub trait PeerLink<N: CountKind = OneTask>:
         false
     }
 
+    /// What a look at the face of `row` reads of the departure of its lost link
+    /// ([`wz_session_core::link_life::UnicastLink::read_departure`]): the input that dials the
+    /// dial role's face again.
+    #[cfg(feature = "connectivity")]
+    fn read_departure(row: &PeerRow<Self>) -> LinkInput {
+        row.life.read_departure(|| Self::owes_departure(&row.told))
+    }
+
     /// What the face keeps of its link while it is established: a face whose link the session's
     /// sends go through. A row whose established link the sends do not go through, one that
     /// carries another row's face, answers `None`; the provided answer is every established
@@ -396,13 +403,6 @@ where
     K::Placed: PlacedWire,
 {
     established(row).map(PlacedWire::wire)
-}
-
-/// What a look at the face of `row` reads of the departure of its lost link
-/// ([`wz_session_core::link_life::UnicastLink::read_departure`]): the input that dials the dial role's face again.
-#[cfg(feature = "connectivity")]
-fn read_departure<K: PeerLink<N>, N: CountKind>(row: &PeerRow<K>) -> LinkInput {
-    row.life.read_departure(|| K::owes_departure(&row.told))
 }
 
 /// What a face's row keeps of its placed link ([`PeerParts::Placed`]), read as the link's wire:
@@ -3262,7 +3262,6 @@ fn clear<K: PeerLink<N>, N: CountKind>(row: &mut PeerRow<K>) -> bool {
     row.replay = Default::default();
     row.facts = Default::default();
     row.ingress = Default::default();
-    row.opened = Default::default();
     row.lost = Default::default();
     true
 }
@@ -4578,7 +4577,7 @@ impl<
             Some(read) => read,
             #[cfg(feature = "connectivity")]
             None => LinkRead {
-                input: read_departure::<K, N>(place),
+                input: K::read_departure(place),
                 over: false,
             },
             #[cfg(not(feature = "connectivity"))]
@@ -5323,25 +5322,22 @@ mod tests {
         Row = (),
         Told = (),
         Dial = Dial<Answer>,
-        Opened = (),
         Replay = (),
         Facts = (),
         Ingress = (),
     >
     {
         /// The face's number, its link, its life and what its links lost.
-        fn seed(
-            self,
-        ) -> (
-            FaceId,
-            Link<Self::Placed, Self::Made>,
-            UnicastLink,
-            Self::Lost,
-        );
+        fn seed(self) -> Seeded<Self>;
 
         /// Make the face `self` in `row`, which holds it from then.
         fn seed_into(self, row: &mut PeerRow<Self>) {
-            let (id, link, life, lost) = self.seed();
+            let Seeded {
+                id,
+                link,
+                life,
+                lost,
+            } = self.seed();
             row.id = id;
             row.life = FaceLife::from(life);
             row.link = link;
@@ -5350,15 +5346,33 @@ mod tests {
         }
     }
 
+    /// What a test's face is made of in its row (`Seed::seed`).
+    struct Seeded<S: PeerParts> {
+        id: FaceId,
+        link: Link<S::Placed, S::Made>,
+        life: UnicastLink,
+        lost: S::Lost,
+    }
+
     /// Write at `at` a test's row holding `face`, or none.
     ///
     /// # Safety
     /// `at` is aligned and valid for writes of a row, and reached by nothing else.
     unsafe fn write_row<F: Seed>(at: *mut PeerRow<F>, face: Option<F>) {
         let held = face.is_some();
-        let (id, link, life, lost) = match face {
+        let Seeded {
+            id,
+            link,
+            life,
+            lost,
+        } = match face {
             Some(face) => face.seed(),
-            None => (0, Link::Idle, idle_life(), F::Lost::default()),
+            None => Seeded {
+                id: 0,
+                link: Link::Idle,
+                life: idle_life(),
+                lost: F::Lost::default(),
+            },
         };
         // SAFETY: the caller's contract; each field is written once through a pointer to it.
         unsafe {
@@ -5373,7 +5387,6 @@ mod tests {
             core::ptr::addr_of_mut!((*at).replay).write(());
             core::ptr::addr_of_mut!((*at).facts).write(());
             core::ptr::addr_of_mut!((*at).ingress).write(());
-            core::ptr::addr_of_mut!((*at).opened).write(());
             core::ptr::addr_of_mut!((*at).lost).write(lost);
         }
     }
@@ -6127,7 +6140,6 @@ mod tests {
         type Placed = TestWire;
         type Made = core::convert::Infallible;
         type Dial = Dial<Answer>;
-        type Opened = ();
         type Replay = ();
         type Facts = ();
         type Ingress = ();
@@ -6142,8 +6154,13 @@ mod tests {
     }
 
     impl Seed for TestFace {
-        fn seed(self) -> (FaceId, Link<TestWire>, UnicastLink, ()) {
-            (self.id, self.link, self.life, ())
+        fn seed(self) -> Seeded<Self> {
+            Seeded {
+                id: self.id,
+                link: self.link,
+                life: self.life,
+                lost: (),
+            }
         }
     }
 
@@ -7808,7 +7825,6 @@ mod tests {
         type Placed = ApartWire;
         type Made = core::convert::Infallible;
         type Dial = Dial<Answer>;
-        type Opened = ();
         type Replay = ();
         type Facts = ();
         type Ingress = ();
@@ -7823,8 +7839,13 @@ mod tests {
     }
 
     impl Seed for ApartFace {
-        fn seed(self) -> (FaceId, Link<ApartWire>, UnicastLink, ()) {
-            (self.id, self.link, self.life, ())
+        fn seed(self) -> Seeded<Self> {
+            Seeded {
+                id: self.id,
+                link: self.link,
+                life: self.life,
+                lost: (),
+            }
         }
     }
 
@@ -8075,7 +8096,6 @@ mod tests {
         type Placed = DrainWire;
         type Made = core::convert::Infallible;
         type Dial = Dial<Answer>;
-        type Opened = ();
         type Replay = ();
         type Facts = ();
         type Ingress = ();
@@ -8090,8 +8110,13 @@ mod tests {
     }
 
     impl Seed for DrainFace {
-        fn seed(self) -> (FaceId, Link<DrainWire>, UnicastLink, ()) {
-            (self.id, self.link, self.life, ())
+        fn seed(self) -> Seeded<Self> {
+            Seeded {
+                id: self.id,
+                link: self.link,
+                life: self.life,
+                lost: (),
+            }
         }
     }
 
@@ -10193,7 +10218,6 @@ mod tests {
         type Placed = PlacedLink<SiteFaceRow>;
         type Made = core::convert::Infallible;
         type Dial = Dial<Answer>;
-        type Opened = ();
         type Replay = ();
         type Facts = ();
         type Ingress = ();
@@ -10210,8 +10234,13 @@ mod tests {
 
     #[cfg(any(unix, windows))]
     impl Seed for SiteFace {
-        fn seed(self) -> (FaceId, Link<PlacedLink<SiteFaceRow>>, UnicastLink, ()) {
-            (self.id, self.link, self.life, ())
+        fn seed(self) -> Seeded<Self> {
+            Seeded {
+                id: self.id,
+                link: self.link,
+                life: self.life,
+                lost: (),
+            }
         }
     }
 
@@ -10471,7 +10500,6 @@ mod tests {
         type Placed = TestWire;
         type Made = core::convert::Infallible;
         type Dial = Dial<Answer>;
-        type Opened = ();
         type Replay = ();
         type Facts = ();
         type Ingress = ();
@@ -10492,8 +10520,13 @@ mod tests {
 
     #[cfg(feature = "lifetime-counts")]
     impl Seed for LossFace {
-        fn seed(self) -> (FaceId, TestLink, UnicastLink, u64) {
-            (self.face.id, self.face.link, self.face.life, self.lost)
+        fn seed(self) -> Seeded<Self> {
+            Seeded {
+                id: self.face.id,
+                link: self.face.link,
+                life: self.face.life,
+                lost: self.lost,
+            }
         }
     }
 
@@ -10793,7 +10826,6 @@ mod tests {
         type Placed = TestWire;
         type Made = OpenedLink<OwnedHeapLink>;
         type Dial = Dial<Answer>;
-        type Opened = ();
         type Replay = ();
         type Facts = ();
         type Ingress = ();
@@ -10810,15 +10842,13 @@ mod tests {
     }
 
     impl Seed for Keeping {
-        fn seed(
-            self,
-        ) -> (
-            FaceId,
-            Link<TestWire, OpenedLink<OwnedHeapLink>>,
-            UnicastLink,
-            (),
-        ) {
-            (self.face.id, self.link, self.face.life, ())
+        fn seed(self) -> Seeded<Self> {
+            Seeded {
+                id: self.face.id,
+                link: self.link,
+                life: self.face.life,
+                lost: (),
+            }
         }
     }
 

@@ -3187,9 +3187,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> impl Iterator<Item = usize> + 'r {
         core.faces
             .placed()
-            .filter(|(at, place)| {
-                leg_goes_to(reached, *at, || place.face.up_wire(place.row).is_some())
-            })
+            .filter(|(at, place)| leg_goes_to(reached, *at, || FaceRec::up_wire(place).is_some()))
             .map(|(at, _)| at)
     }
 

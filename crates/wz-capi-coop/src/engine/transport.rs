@@ -12,12 +12,12 @@ use wz_capi_port::EngineCallbacks;
 /// The transport's part of the engine's state (`EngineHalf::transport`): the session's links and what their handshakes and
 /// receives are handed, over this engine's faces and groups.
 pub(super) type TransportState<L, C, Abi> =
-    wz_runtime_coop::transport::TransportState<Face<C, L, Abi>>;
+    wz_runtime_coop::transport::TransportState<FaceRec<C, L, Abi>>;
 
 /// A face of this engine names the transport's types: its clock, its network and the group a
 /// session joins (`group`).
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> TransportFaces
-    for Face<C, L, Abi>
+    for FaceRec<C, L, Abi>
 {
     type Clock = C;
     type Lock = SessionLock;

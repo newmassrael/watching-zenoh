@@ -2223,7 +2223,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut held) = self.live() else {
             return Vec::new();
         };
-        let Some(place) = held.0.faces.place_mut(face.row()) else {
+        let Some(place) = held.0.faces.face_mut(face.row()) else {
             return Vec::new();
         };
         place
