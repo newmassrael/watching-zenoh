@@ -14590,16 +14590,17 @@ struct Asked<'k> {
 impl<'k> Asked<'k> {
     /// The ask as the tables take it.
     fn ask(&self) -> own_key::DeclareOrder<'k> {
-        own_key::DeclareOrder {
-            key: self.key,
-            stated: self.stated,
-            longest: crate::limit_binding::Quota::UNBOUNDED,
-            given: self.given,
-            given_own: self.given_own,
-            given_hands: self.given_hands,
-            links: self.links,
-            restricted: self.restricted,
-        }
+        let mut order = own_key::DeclareOrder::new(
+            self.key,
+            self.stated,
+            crate::limit_binding::Quota::UNBOUNDED,
+            self.given,
+            self.given_own,
+            self.given_hands,
+            self.restricted,
+        );
+        order.links = self.links;
+        order
     }
 }
 
@@ -14773,15 +14774,16 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
     use crate::session_tables::own_key::{
         HeldDeclaration, KeyStated, OwnPrefix, RefusedAt, Unnamed,
     };
-    let order = |key, stated, longest| own_key::DeclareOrder {
-        key,
-        stated,
-        longest,
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
-        links: RowLinks::ANY,
-        restricted: false,
+    let order = |key, stated, longest| {
+        own_key::DeclareOrder::new(
+            key,
+            stated,
+            longest,
+            KeyexprRef::default(),
+            KeyexprRef::default(),
+            false,
+            false,
+        )
     };
     let unnamed = own_stated(OwnPrefix::Whole, None, false);
     let named = own_stated(
@@ -14823,6 +14825,37 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
             "a key the caller declared is not measured: {why:?}"
         );
     }
+}
+
+/// An order cuts its key once, where it is made, and a write filter's Interest names the rest
+/// off that cut: past the filter's own declaration where the key is within the session's bound,
+/// the whole key where the cut refused it, an order the key step refuses before any Interest is
+/// asked. Turned red by a rest read off another cut than the order's (`DeclareOrder::new`,
+/// `DeclareOrder::rest`).
+#[test]
+fn an_orders_interest_names_the_rest_off_the_cut_it_was_made_with() {
+    use crate::limit_binding::Quota;
+    use crate::session_tables::own_key::OwnPrefix;
+    use crate::wire_key::KeyText;
+    let named = |key, longest| {
+        let order = own_key::DeclareOrder::new(
+            key,
+            own_stated(OwnPrefix::NonWild, None, false),
+            longest,
+            KeyexprRef::default(),
+            KeyexprRef::default(),
+            false,
+            false,
+        );
+        let name = order.interest_name(Some(KeyexprRef::by_id(7)), InterestName::whole(key));
+        (name.mapping_id, name.suffix.map(KeyText::as_str))
+    };
+    assert_eq!(named("demo/a/**", Quota::UNBOUNDED), (7, Some("/**")));
+    assert_eq!(
+        named("demo/a/**", Quota::at_most(4)),
+        (7, Some("demo/a/**")),
+        "a key past the bound has no cut: its rest is the whole key"
+    );
 }
 
 /// An entity that declares nothing of its key cuts it before its first byte: the step names the

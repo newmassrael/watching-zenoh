@@ -295,8 +295,8 @@ fn measured(longest: Quota, key: &str) -> Result<(), RegisterError> {
 /// How a declaration's key is named, as its caller states it: by the caller's declaration, or by
 /// the entity's own, as zenoh-pico's declaration of an entity declares its key first
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
-/// `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`). What the key step reads of
-/// the key is read where it runs ([`DeclareOrder::cut`]).
+/// `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`). The key is cut once, where
+/// its order is made ([`DeclareOrder::new`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStated {
     /// By the declaration the caller named it by, which goes on the wire with its first entity,
@@ -321,12 +321,15 @@ pub enum KeyStated {
 #[derive(Clone, Copy, Debug)]
 pub struct DeclareOrder<'k> {
     /// The entity's key.
-    pub key: &'k str,
+    key: &'k str,
     /// How the key is named.
-    pub stated: KeyStated,
-    /// The longest key the session holds: a key the entity's own declaration names past it is
-    /// refused at the key, before anything is declared.
-    pub longest: Quota,
+    stated: KeyStated,
+    /// The part of the key the entity's own declaration covers ([`OwnCut::of`]), `None` for a
+    /// key the caller named, whose declaration measured it; refused for a key longer than the
+    /// session holds. Made once by [`Self::new`] for every reader of the order (the door's
+    /// refusals, the key step, the retraction, the Interest's name): a cut made at each reader
+    /// is compiled into each.
+    cut: Result<Option<OwnCut<'k>>, RegisterError>,
     /// The declaration the key the caller handed names, the id `0` for none.
     pub given: KeyexprRef,
     /// What that key states as the entity's own declaration, and whether it hands the row its
@@ -340,16 +343,39 @@ pub struct DeclareOrder<'k> {
 }
 
 impl<'k> DeclareOrder<'k> {
-    /// The part of the key the entity's own declaration covers ([`OwnCut::of`]), `None` for a
-    /// key the caller named, whose declaration measured it; refused for a key longer than the
-    /// session holds.
-    fn cut(&self) -> Result<Option<OwnCut<'k>>, RegisterError> {
-        match self.stated {
+    /// The order of an entity on `key`, named as `stated` says, the session holding keys up to
+    /// `longest`: the key the caller handed names `given`, states `given_own` as the entity's own
+    /// declaration and hands the row its hold where `given_hands`; limited to a set where
+    /// `restricted`, on every link until the take sets [`Self::links`]. The key is cut here, once.
+    #[inline]
+    pub fn new(
+        key: &'k str,
+        stated: KeyStated,
+        longest: Quota,
+        given: KeyexprRef,
+        given_own: KeyexprRef,
+        given_hands: bool,
+        restricted: bool,
+    ) -> Self {
+        let cut = match stated {
             KeyStated::Given { .. } => Ok(None),
-            KeyStated::Own { cut, held, .. } => {
-                OwnCut::of(self.longest, self.key, cut, held).map(Some)
-            }
+            KeyStated::Own { cut, held, .. } => OwnCut::of(longest, key, cut, held).map(Some),
+        };
+        Self {
+            key,
+            stated,
+            cut,
+            given,
+            given_own,
+            given_hands,
+            links: RowLinks::ANY,
+            restricted,
         }
+    }
+
+    /// The entity's key.
+    pub fn key(&self) -> &'k str {
+        self.key
     }
 
     /// `why`, a refusal before the key step, at the step the key step answers it at: a key the
@@ -357,7 +383,7 @@ impl<'k> DeclareOrder<'k> {
     /// build keeps no row of at the entity; any other at the key where the step would declare
     /// one, and at the entity where the key is the caller's or named already.
     pub fn refused(&self, why: Unnamed) -> RefusedAt {
-        match self.cut() {
+        match self.cut {
             Err(long) => RefusedAt::Key(Unnamed::Table(long)),
             Ok(Some(OwnCut { named: None, .. })) if !matches!(why, Unnamed::NotBuilt) => {
                 RefusedAt::Key(why)
@@ -366,11 +392,12 @@ impl<'k> DeclareOrder<'k> {
         }
     }
 
-    /// The key past the entity's own declaration.
+    /// The key past the entity's own declaration: the whole key where the caller named it, and
+    /// where the cut refused it, an order the key step refuses before anything reads its rest.
     fn rest(&self) -> &'k str {
-        match self.stated {
-            KeyStated::Own { cut, .. } => cut.split(self.key).1,
-            KeyStated::Given { .. } => self.key,
+        match self.cut {
+            Ok(Some(cut)) => cut.rest,
+            Ok(None) | Err(_) => self.key,
         }
     }
 
@@ -690,7 +717,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         usable: impl KeyIdRule,
     ) -> Result<(), RefusedAt> {
         let cut = order
-            .cut()
+            .cut
             .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
         if let (
             Some(OwnCut {
