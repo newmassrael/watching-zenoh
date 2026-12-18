@@ -809,6 +809,67 @@ G0-f's first estimate did not count (section 0.7).
 Each probe that measures a loss is a step of G0-f in that order. One that does not names what it
 added.
 
+### 2.8 G0-s: a group's session opened at its join, one design with G0-o
+
+Section 2.7's three probes leave the frame's largest part where it is. A group's row turns as
+look, step, look, where a link's row turns as step, look. The first look is there to seat a
+join's session that the transport answered after the join returned (`GroupPump::seat`, called
+by `group_after`). The send part is then placed after it (`group_last`), and the place is held
+for it before the lock (`group_first`). Only one transport answers a join later: a program's
+(`wz_runtime_coop::app_link`, feature `app-link`, `GroupOpen::UnderWay` while the program has
+not said). Every stack's socket answers at the call that joined
+(`GroupReceive::opening`'s provided answer `GroupOpen::Joined`,
+`wz-runtime-coop/src/group_transport.rs`). The life already reads an answer under way as a dial
+pending (`join_answer`, `LinkInput::DialPending`). A rejoin is already the life's redial, the
+group's dial being its join (`look_input`'s group arm). So the two-phase join, written then
+seated at a look, serves one transport and costs every image.
+
+zenoh-pico opens a group in one pass of its open, with no seat
+(`src/transport/multicast/transport.c` @ `z_result_t _z_multicast_open_peer(`, section 2.4):
+
+| zenoh-pico | B | what it does |
+|---|---:|---|
+| `_z_listen_udp_multicast`, `_z_open_udp_multicast` | 2,029 | the two sockets, joined in the call |
+| `_z_multicast_transport_create` | 593 | the transport made at once, its peers empty |
+| `_z_multicast_open_peer` | 438 | the first JOIN |
+| the link, the keys, the checks, the close, the wrappers | 1,450 | as section 2.4 |
+| | 4,510 | |
+
+wz's open and seat, each body whole at `7fa31a59d7` (its job share is the line read the size
+ledger is asked for, `group_life|group_turn|group_step|::seat|group_after|group_last|leave_group`):
+
+| wz body | B | what it does | becomes |
+|---|---:|---|---|
+| `TransportState::open_group` | 4,320 | the two sockets and the receive half | G0-o (section 2.4.2) |
+| `Session::settle_groups` | 3,256 | the open's walk of the groups, the retry, the first turn of each row (`first_group_steps`) | G0-o; the first turn goes with the seat |
+| `GroupFaces::join_group` | 2,620 | the session written in the row's place unopened, the halves, the parameters | the join opens the session it writes where the transport answered |
+| `parse_group_locator` | 1,343 | the endpoint's keys | G0-o walk 1 and WS-2a |
+| `GroupPump::seat` | 1,042 | the session opened at a look once the transport answered, the records made beside it | built with `app-link` alone; elsewhere the join opens it |
+| `group_life`'s `group_first`, `group_after`, `group_last` | in its 3,202 | the place held for the seat, the seat, the send part placed after it | the send part placed by the join under the open's lock; the look's seat arm built with `app-link` alone |
+| `group_turn`, `group_look`, `group_step` | 750 | the look before the step | `row_turn`'s order, step then look (section 2.7, probe 2) |
+| `leave_group_rows`, `leave_group_row`, `let_group_go` | 731 | the stop step, the pump let go | the link row's close (section 2.7, probe 3) |
+
+**Target.** The open job holds zenoh-pico's shape: the sockets, the transport made and its
+session opened in one pass of the join, the first JOIN, at the open job's target of 4,500 B
+(section 0.4). The choreography job reaches 0: no seat, no second turn order, no second close.
+A program's transport keeps its later answer as a pending dial whose answer opens the session
+through the same body the join calls.
+
+**Steps, each landable and held by `wz-capi-coop`'s group tests.**
+
+1. **G0-s1, the join opens its session.** Where the transport answers at the join
+   (`GroupOpen::Joined`), `join_group` opens the session it wrote (`GroupPlace::open`) and
+   its caller places the send part. The look's seat (`GroupPump::seat`, `group_after`'s
+   seat, `group_last`'s placing, `group_first`'s hold for it) is built with `app-link` alone.
+2. **G0-s2, the row's one turn.** With no seat owed before a step, a group's row turns by
+   `row_turn` (step, then look); `group_turn` and `group_look` go, and `group_step` is
+   `walk`'s arm.
+3. **G0-s3, the leave as a close.** Section 2.7, probe 3.
+4. **G0-o's walks** (section 2.4.2, probes (a) to (e)) on the open as G0-s1 leaves it.
+
+Before G0-s1 the line read gives the bytes of each part named "in its 3,202" above. Each step's
+measure goes on its register row.
+
 ## 3. The withdrawn steps, judged again under G0
 
 - GKN-4 (the group's transmit state a `TxRoute` over a `LinkBody`): its five reasons (the
