@@ -1,11 +1,14 @@
 title = "a reply the core's answer, written once by its door"
 design = "docs/size/steps/query-path.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "qp2-1218"
+change = "Ibb0b5a5e2af2eb6e7051a9156c33249bcb4dadfd"
 families = ["doors", "query"]
 cases = ["pico-api-coop-nostd"]
 owner = "reds-1215"
 # Written with GQ-6: each reply door reads its options and its moved parts into QueryAnswer.
+# send_reply stays as the three doors' one body, as zenoh-pico's _z_send_reply is theirs.
 estimate = [600, 1100]
-deletes = ["take_reply", "send_reply", "answer_of"]
+deletes = ["take_reply", "answer_of", "PendingReply", "ReplyMetaOwned", "SendParts::take_attachment", "SendParts::take_encoding"]
 after = ["QP-1"]
