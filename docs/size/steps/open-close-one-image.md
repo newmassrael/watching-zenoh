@@ -1241,8 +1241,9 @@ Section 3's five parts, read against what is left of each:
 3. **The close's periodic jobs are marked row by row.** `PeriodicJobs::close` writes `stopped`
    and `due_ms` into every row of the table, a loop the compiler lays out row after row in the api
    image: 286 B of `periodic_jobs` inlined into `Session::close` **L**. One mark of the table,
-   read by its readers of a row (`start`, the due, `take_closed`), answers each as the marks of
-   every row do; the rows' walk still takes each waiting job under the lock (6.3). The client and
+   its count of rows at none (`is_closed`), read by the due, by a job taken for its run and by a
+   run's end (`next_due_ms`, `take_next_due`, `rearm`), answers each as the marks of every row
+   did; the rows' walk still takes each waiting job under the lock (6.3). The client and
    the peer build no periodic jobs. Step OI-9.
 4. **The open's body** (`assemble`): its api bytes by the source its lines name are `engine.rs`
    2,099 (client 1,161), `engine/open/region.rs`, the lend inlined, 1,236 (615), `arena.rs` 482
