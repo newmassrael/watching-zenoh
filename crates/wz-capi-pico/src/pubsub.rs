@@ -1961,9 +1961,10 @@ impl PublisherQos {
         self.levels.destination
     }
 
-    /// The plain way a put of the publisher that brings nothing of its own is sent, its QoS laid
-    /// over a bare put, which its write filter's row keeps from the declaration; none for a
-    /// publisher `addressed` to one node, as the plain way writes to every face.
+    /// The plain way a put of the publisher that brings nothing of its own is sent, which its
+    /// write filter's row keeps from the declaration: read off the declared levels as a put they
+    /// are laid over ([`QosLevels::apply`]) states it, with no put made to read it from. None for
+    /// a publisher `addressed` to one node, as the plain way writes to every face.
     #[inline(always)]
     fn plain_way(
         &self,
@@ -1972,9 +1973,16 @@ impl PublisherQos {
         if addressed {
             return None;
         }
-        let mut bare = put_options();
-        self.apply(&mut bare);
-        bare.plain_put_params()
+        let levels = self.levels;
+        wz_session_core::publish_options::PlainPutParams::of_qos(
+            levels.destination,
+            levels.reliability == Reliability::Reliable,
+            Some(wz_session_core::sample::QosLevel::from_parts(
+                levels.priority,
+                levels.congestion_control,
+                levels.is_express,
+            )),
+        )
     }
 
     /// These, of a publisher addressed to one node: its writes reach none of the session's own
@@ -2025,25 +2033,6 @@ impl PublisherQos {
         self.encoding
             .as_ref()
             .and_then(|encoding| encoding.view().schema)
-    }
-
-    /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
-    /// carried, and its encoding when the call carried none. The call's attachment and encoding
-    /// stay where they are and are not copied; the publisher's encoding is lent for the publish, so
-    /// a put copies none of it.
-    ///
-    /// The QoS are laid by the one body a session's put and delete lay theirs with
-    /// ([`QosLevels::apply`]); the encoding's gap is filled here, at the caller, where it was read
-    /// inside the call before. Out of line: the publisher's put and delete reach it, and each
-    /// copy inlined carried the encoding's read of its own.
-    #[inline(never)]
-    fn apply<'a>(&'a self, opts: &mut PublishOptions<'a>) {
-        self.levels.apply(opts);
-        if opts.encoding.is_none() {
-            if let Some(encoding) = &self.encoding {
-                opts.set_encoding_ref(encoding.view());
-            }
-        }
     }
 }
 
@@ -4245,56 +4234,27 @@ mod put_options_tests {
         assert_eq!(way(&best_effort), Some(false), "the declared reliability");
     }
 
-    /// A publisher's QoS is laid over what the call carries; the call's attachment and encoding are
-    /// kept as they came, and the publisher's encoding fills in only where the call names none.
+    /// The plain way a publisher keeps from its declaration is the one a put its levels are laid
+    /// over states, for every level the levels' bits can say, addressed to no node. Turned red by
+    /// `PublisherQos::plain_way` reading a level apart from `QosLevels::apply`, such as its
+    /// congestion control left out of the QoS byte or its reliability inverted.
     #[test]
-    fn a_publishers_qos_is_laid_over_the_options_the_call_moves_in() {
+    fn a_publishers_plain_way_is_the_one_a_put_of_its_levels_states() {
         use super::{put_options, PublisherQos, QosLevels};
-        use wz_session_core::reliability::Reliability;
-        use wz_session_core::sample::EncodingHint;
-        let declared = PublisherQos {
-            encoding: Some(
-                crate::encoding::hold(wz_session_core::sample::EncodingRef {
-                    packed_id: 2,
-                    schema: None,
-                })
-                .expect("a slot for the declared encoding"),
-            ),
-            levels: QosLevels {
-                reliability: Reliability::BestEffort,
-                ..PublisherQos::pico_default().levels
-            },
-        };
-        let mut sent = put_options()
-            .with_attachment(&[7, 8])
-            .with_encoding(EncodingHint {
-                packed_id: 4,
-                schema: None,
-            });
-        declared.apply(&mut sent);
-        assert_eq!(sent.attachment, Some(&[7u8, 8][..]));
-        assert_eq!(
-            sent.encoding
-                .as_ref()
-                .map(|encoding| encoding.view().packed_id),
-            Some(4),
-            "the call's encoding is kept"
-        );
-        assert_eq!(
-            sent.reliability,
-            Reliability::BestEffort,
-            "the publisher's QoS is laid over the call's"
-        );
-        let mut bare = put_options();
-        declared.apply(&mut bare);
-        assert_eq!(
-            bare.encoding
-                .as_ref()
-                .map(|encoding| encoding.view().packed_id),
-            Some(2),
-            "the publisher's encoding fills the gap"
-        );
-        assert_eq!(bare.attachment, None);
+        for bits in 0..1u32 << 9 {
+            let levels = QosLevels::of_bits(bits);
+            let mut stated = put_options();
+            levels.apply(&mut stated);
+            let declared = PublisherQos {
+                encoding: None,
+                levels,
+            };
+            assert_eq!(
+                declared.plain_way(false),
+                stated.plain_put_params(),
+                "{levels:?}"
+            );
+        }
     }
 
     /// A publisher for one node reaches none of the session's own subscribers: its destination is

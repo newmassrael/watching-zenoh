@@ -910,17 +910,10 @@ impl<'a> PublishOptions<'a> {
             {
                 return None;
             }
-            let meta = self.push_metadata();
-            if !meta.is_plain_apart_from_qos() {
+            if !self.push_metadata().is_plain_apart_from_qos() {
                 return None;
             }
-            Some(PlainPutParams {
-                destination: self.allowed_destination,
-                qos: meta.qos,
-                reliable: self.reliable_bool(),
-                express: meta.is_express(),
-                priority: self.priority_band(),
-            })
+            PlainPutParams::of_qos(self.allowed_destination, self.reliable_bool(), self.qos)
         }
         #[cfg(not(feature = "codec-push"))]
         {
@@ -1004,6 +997,32 @@ pub struct PlainPutParams {
 }
 
 impl PlainPutParams {
+    /// The plain way of a Put that states nothing but where it may go, whether it is reliable and
+    /// its QoS byte `qos` (`None` for a Put that sets none): what
+    /// [`PublishOptions::plain_put_params`] answers for such a Put, for a holder that keeps these
+    /// facts rather than options, such as a declared publisher. `None` in a build with no Push
+    /// codec ([`SENDS_PLAIN_PUTS`]).
+    pub fn of_qos(destination: Locality, reliable: bool, qos: Option<QosLevel>) -> Option<Self> {
+        #[cfg(feature = "codec-push")]
+        {
+            let wire = gated_qos(qos);
+            Some(Self {
+                destination,
+                qos: wire,
+                reliable,
+                express: wire.is_some_and(|wire| wire.is_express()),
+                // The conduit is read off the byte the Put states even where the build composes
+                // no QoS byte onto the wire, as `PublishOptions::priority_band` reads it.
+                priority: qos.map_or(Priority::DEFAULT, |qos| qos.priority()),
+            })
+        }
+        #[cfg(not(feature = "codec-push"))]
+        {
+            let _ = (destination, reliable, qos);
+            None
+        }
+    }
+
     /// Options that make this plain Put, for a holder that sends it the general way: a put with
     /// each fact laid over it, of which [`PublishOptions::plain_put_params`] answers these facts
     /// again. A Put that carries no QoS byte and rides another conduit than the default's (a
@@ -1587,6 +1606,43 @@ mod plain_put_tests {
             "an unset priority is the default"
         );
         assert_eq!(qos.congestion(), CongestionControl::Drop);
+    }
+
+    /// A plain way read off a Put's destination, reliability and QoS byte is the one its options
+    /// state, for every QoS byte the three setters make and for none. Turned red by a fact
+    /// `PlainPutParams::of_qos` reads apart from `PublishOptions::plain_put_params`, such as the
+    /// express flag or the conduit taken from another byte than the one stated.
+    #[test]
+    fn a_plain_way_read_off_its_qos_is_the_one_its_options_state() {
+        let bytes = [
+            None,
+            Some(QosLevel::DEFAULT),
+            Some(QosLevel::from_parts(
+                Priority::RealTime,
+                crate::qos::CongestionControl::Block,
+                true,
+            )),
+            Some(QosLevel::from_parts(
+                Priority::Background,
+                crate::qos::CongestionControl::Drop,
+                false,
+            )),
+        ];
+        for destination in [Locality::Any, Locality::Remote, Locality::SessionLocal] {
+            for reliability in [Reliability::Reliable, Reliability::BestEffort] {
+                for qos in bytes {
+                    let mut options = PublishOptions::put()
+                        .with_locality(destination)
+                        .with_reliability(reliability);
+                    options.qos = qos;
+                    assert_eq!(
+                        PlainPutParams::of_qos(destination, options.reliable_bool(), qos),
+                        options.plain_put_params(),
+                        "{destination:?} {reliability:?} {qos:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
