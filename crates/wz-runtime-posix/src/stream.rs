@@ -87,7 +87,7 @@ fn size_buffers(fd: c_int, buffers: StreamBuffers) -> Result<(), PosixNetError> 
 /// a peer that vanished without closing is found below the lease too; `os-default` leaves the
 /// kernel's setting, as zenoh's TCP link does. Every TCP socket of this host takes it here.
 fn keep_alive(fd: c_int, keepalive: TcpKeepalive) -> Result<(), PosixNetError> {
-    match keepalive {
+    match keepalive.in_build() {
         TcpKeepalive::On => {
             set_flag(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE).map_err(PosixNetError::KeepAlive)
         }

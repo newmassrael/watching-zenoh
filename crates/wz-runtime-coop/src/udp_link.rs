@@ -52,6 +52,7 @@ use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::link::LostCause;
 use wz_session_core::policy::UdpInterfaceBind;
+use wz_session_core::policy_binding::PolicyValue;
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::runtime_cell::FlagCell;
 
@@ -696,7 +697,7 @@ pub fn dial_socket<S: DatagramSocket>(
     binding: UdpInterfaceBind,
 ) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
     let at = dial_bind(local, peer);
-    let bound = match (endpoint_interface(endpoint), binding) {
+    let bound = match (endpoint_interface(endpoint), binding.in_build()) {
         (None, _) => S::bind(net, at),
         (Some(iface), UdpInterfaceBind::Device) => {
             S::bind(net, at).and_then(|socket| socket.bind_to_device(iface).map(|()| socket))
@@ -727,7 +728,9 @@ pub fn listen_socket<S: DatagramSocket>(
     binding: UdpInterfaceBind,
 ) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
     let socket = S::bind(net, at).map_err(bind_refused::<S>)?;
-    if let (Some(iface), UdpInterfaceBind::Device) = (endpoint_interface(endpoint), binding) {
+    if let (Some(iface), UdpInterfaceBind::Device) =
+        (endpoint_interface(endpoint), binding.in_build())
+    {
         socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
     }
     Ok(socket)
