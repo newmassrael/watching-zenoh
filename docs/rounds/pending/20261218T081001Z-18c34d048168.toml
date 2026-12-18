@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (tests): the capi-pico it leg (-default form) and its lib test did not compile. pico_defaults_on_the_wire.rs wire readers (zint, after_extensions, wire_expr, keys_told, no_sample) were added without the cfg of their only users, the liveliness tests (f6c3751ba0); encoding.rs hold (cfg test) lost its last non-query user in c8fcc2f912. Readers are gathered under one liveliness cfg; hold is cfg(all(test, feature = "query")).
+'''
+changes = '''
+crates/wz-capi-pico tests/it/files/pico_defaults_on_the_wire.rs, src/encoding.rs (test-only). Image bytes 0.
+'''
+verification = '''
+Lane: check --tests leg form k=0; clippy --all-targets leg form, leg+liveliness,config-policy, default k=0; it pico_defaults_on_the_wire 4 passed (ran=4); 14 static gates rc 0.
+'''
+carry = '''
+none
+'''
