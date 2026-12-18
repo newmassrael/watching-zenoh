@@ -35,14 +35,16 @@
 //! (`BORROWS`) hold nothing, they are views of what another keeps; `&mut`, a raw pointer and
 //! every other wrapper pass what they wrap on, as fact_owner_gate reads rows.
 //!
-//! A generic type of the workspace holds what each user's argument gives a parameter, as its own
-//! fields use the parameter (a fixpoint over every type: `Room<V>(UnsafeCell<V>)` holds a
-//! `Room<Peer>`'s `Peer` by value, `Slots<T>([T; 4])` in a collection), and so does a parameter
-//! used through an associated type of it (`P::Row`, `P::Told<K>`), as the impl of the trait for
-//! the user's argument gives that type; a parameter left out is its default. The user's field
-//! holds the generic type. A row store of the caller's (`SlotMap`) is the exception: what it
-//! keeps, the field that names it keeps, as a `Vec` is read. An alias holds what its type holds,
-//! and an impl's associated type is an alias no path names (`<Rows as Parts>::Row`).
+//! A generic type of the workspace passes what each user's argument gives a parameter on as its
+//! own fields use the parameter (a fixpoint over every type), and so does a parameter used through
+//! an associated type of it (`P::Row`, `P::Told<K>`), as the impl of the trait for the user's
+//! argument gives that type; a parameter left out is its default. What a generic type keeps by
+//! value, as a wrapper does (`Room<V>(UnsafeCell<V>)`), the user's field holds; what it keeps in
+//! a collection of its own (`Slots<T>([T; 4])`, `SessionTables<F>` of `F::Subscriber` rows), the
+//! generic type holds, and the user's field holds the generic type. A row store of the caller's
+//! (`SlotMap`) is read as a `Vec` is: what it keeps, the field that names it keeps. An alias
+//! holds what its type holds, and an impl's associated type is an alias no path names
+//! (`<Rows as Parts>::Row`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -739,9 +741,9 @@ impl TypeGraph {
 
     /// What every field of every type holds, each type once for each field and mode, and what
     /// each generic type holds of the arguments its users give it (a holding of no field). A
-    /// parameter's argument is held by the type whose own field names the parameter, unless that
-    /// type is one of `stores` (a row store: what it keeps, its user keeps) or an alias, when its
-    /// user holds it in its place.
+    /// parameter's argument kept in a collection of a type's own is held by that type, unless it is
+    /// one of `stores` (a row store: what it keeps, its user keeps) or an alias; one kept by value
+    /// (a wrapper's) and every other is held by the field that gives it.
     pub fn holdings(&self, stores: &BTreeSet<DefId>) -> Vec<Vec<Holding>> {
         let mut walker = Walker {
             graph: self,
@@ -1068,6 +1070,17 @@ impl Walker<'_> {
         .then_some(def)
     }
 
+    /// The type that holds what an argument gives a parameter `def`'s fields name as `mode`:
+    /// `def`, where it keeps it in a collection of its own and is no row store; none where it
+    /// keeps one by value, as a wrapper, whose user holds what it wraps.
+    fn collects(&self, def: DefId, mode: Mode) -> Option<DefId> {
+        if mode == Mode::Collection {
+            self.holds_for(def)
+        } else {
+            None
+        }
+    }
+
     fn hold(&mut self, held: DefId, mode: Mode, to: Option<DefId>) {
         match to {
             Some(holder) => self.out.merged.push((holder, held, mode)),
@@ -1104,7 +1117,7 @@ impl Walker<'_> {
                             args: assoc.args.clone(),
                             at,
                         });
-                        let holder = to.or_else(|| self.holds_for(at));
+                        let holder = to.or_else(|| self.collects(at, mode));
                         self.out.uses.push((
                             index,
                             Use {
@@ -1197,7 +1210,7 @@ impl Walker<'_> {
         };
         if let Some(index) = self.own_param(at, segments) {
             if segments.len() == 1 && self.owner == at {
-                let holder = to.or_else(|| self.holds_for(at));
+                let holder = to.or_else(|| self.collects(at, mode));
                 self.out.uses.push((
                     index,
                     Use {
@@ -1229,6 +1242,9 @@ impl Walker<'_> {
                             Some(holder) => (used.mode, Some(holder)),
                             None => (mode.and(used.mode), to),
                         };
+                        // The argument is written in the type that names the associated type,
+                        // which holds it where the associated type keeps it in a collection.
+                        let next_to = next_to.or_else(|| self.collects(projection.at, next_mode));
                         self.walk(projection.at, arg, next_mode, next_to);
                     }
                 }
@@ -1347,20 +1363,22 @@ mod tests {
             held(&g, "a::Face"),
             [
                 "a a::Room Value",
+                "a a::Peer Value",
                 "b a::Slots Value",
                 "c a::Seen Value",
                 "e a::Peer Collection",
                 "f a::Kept Value",
+                "f a::Peer Value",
                 "g a::Peer Value",
             ]
         );
-        assert_eq!(held(&g, "a::Room"), ["* a::Peer Value"]);
+        assert_eq!(held(&g, "a::Room"), Vec::<String>::new());
         assert_eq!(held(&g, "a::Slots"), ["* a::Peer Collection"]);
-        assert_eq!(held(&g, "a::Kept"), ["* a::Peer Value"]);
+        assert_eq!(held(&g, "a::Kept"), Vec::<String>::new());
         assert_eq!(held(&g, "a::Seen"), Vec::<String>::new());
         // A row store keeps what its user keeps: the field that names it holds its rows.
         assert_eq!(
-            held_with(&g, "a::Face", &["a::Slots"])[1..3],
+            held_with(&g, "a::Face", &["a::Slots"])[2..4],
             ["b a::Slots Value", "b a::Peer Collection"]
         );
         assert_eq!(
@@ -1414,15 +1432,14 @@ mod tests {
              pub struct Outer<Q: Parts> { inner: Tables<Q> }\n\
              pub struct Top { o: Outer<Rows> }\n",
         )]);
-        assert_eq!(held(&g, "a::Session"), ["t a::Tables Value"]);
-        assert_eq!(held(&g, "a::Other"), ["t a::Tables Value"]);
-        assert_eq!(held(&g, "a::Top"), ["o a::Outer Value"]);
+        let session = ["t a::Tables Value", "t a::Peer Value"];
+        assert_eq!(held(&g, "a::Session"), session);
+        assert_eq!(held(&g, "a::Other"), session);
+        assert_eq!(held(&g, "a::Top"), ["o a::Outer Value", "o a::Peer Value"]);
         assert_eq!(held(&g, "a::Outer"), ["inner a::Tables Value"]);
-        // The table is the type whose fields name the associated types, whoever passes it.
-        assert_eq!(
-            held(&g, "a::Tables"),
-            ["* a::Peer Collection", "* a::Peer Value"]
-        );
+        // The table is the type whose fields keep the associated types in a collection, whoever
+        // passes it; what it keeps by value, its user's field holds.
+        assert_eq!(held(&g, "a::Tables"), ["* a::Peer Collection"]);
         let holdings = g.holdings(&BTreeSet::new());
         let seeds: BTreeSet<usize> = [id(&g, "a::Peer")].into_iter().collect();
         let found: Vec<String> = g
@@ -1432,14 +1449,7 @@ mod tests {
             .collect();
         assert_eq!(
             found,
-            [
-                "a::Peer",
-                "a::Tables",
-                "a::Session",
-                "a::Other",
-                "a::Outer",
-                "a::Top"
-            ]
+            ["a::Peer", "a::Tables", "a::Session", "a::Other", "a::Top"]
         );
     }
 
