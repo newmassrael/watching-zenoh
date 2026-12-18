@@ -7267,6 +7267,13 @@ mod in_place {
             fn end_records(&mut self) {
                 self.ended.push(self.keys.len());
             }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
         }
 
         /// The transport messages it was told of, and the member each lent record came from.
