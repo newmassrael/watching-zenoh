@@ -6333,7 +6333,7 @@ impl SharedSession {
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
         // in chunks that are only ever added (`Chunked`), so a row stays where it was put.
-        Some(unsafe { KeyHold::taken(declared.id, declared.handle, declared.count()) })
+        Some(unsafe { KeyHold::taken(declared.handle, declared.count()) })
     }
 
     /// Let go of one holder of the declaration in row `row` ([`Self::acquire_keyexpr`]),
@@ -9863,7 +9863,8 @@ mod matching_aggregate_tests {
             .declare_write_filter(
                 FilterPlane::Subscribers,
                 key.to_owned(),
-                &WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
+                // SAFETY: the hold was taken of `shared`, which stands for the read.
+                &WireKey::aliased_tail(unsafe { hold.mapping_id() }, 0).at_row(Some(row)),
                 None,
                 Locality::Remote,
             )
@@ -9873,9 +9874,11 @@ mod matching_aggregate_tests {
         let text = unsafe { core::slice::from_raw_parts(lent.start, lent.len) };
         assert_eq!(text, key.as_bytes());
         let own = lent.own.expect("lent with the declaration the entry holds");
+        // SAFETY: the hold was taken of `shared`, which stands for the read.
+        let mapping = unsafe { hold.mapping_id() };
         assert_eq!(
             (own.row, own.mapping, own.prefix_len),
-            (row, hold.mapping_id(), key.len())
+            (row, mapping, key.len())
         );
         shared.undeclare_write_filter(filter);
         assert_eq!(holds(&shared), Some(1), "the entry gave its hold back");
@@ -9908,7 +9911,8 @@ mod matching_aggregate_tests {
         } = wz_capi_port::SessionApi::declare_entity_on_wire(
             &shared,
             key,
-            WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
+            // SAFETY: the hold was taken of `shared`, which stands for the read.
+            WireKey::aliased_tail(unsafe { hold.mapping_id() }, 0).at_row(Some(row)),
             None,
             wz_capi_port::EntityOrder::queryable(
                 Locality::Any,
@@ -9928,9 +9932,11 @@ mod matching_aggregate_tests {
         let text = unsafe { core::slice::from_raw_parts(lent.start, lent.len) };
         assert_eq!(text, key.as_bytes());
         let own = lent.own.expect("lent with the declaration the entry holds");
+        // SAFETY: the hold was taken of `shared`, which stands for the read.
+        let mapping = unsafe { hold.mapping_id() };
         assert_eq!(
             (own.row, own.mapping, own.prefix_len),
-            (row, hold.mapping_id(), key.len())
+            (row, mapping, key.len())
         );
         wz_capi_port::SessionApi::undeclare_entity(&shared, entity);
         assert!(!kept(&shared), "gone with its entry");
@@ -9962,7 +9968,8 @@ mod matching_aggregate_tests {
             usize::from(KeyexprHolds::MAX),
             "CONTROL: the count holds its bound"
         );
-        let id = holds[0].mapping_id();
+        // SAFETY: the hold was taken of `shared`, which stands for the read.
+        let id = unsafe { holds[0].mapping_id() };
         let row = holds[0].row().expect("a hold names its row");
         let declare = |shared: &SharedSession| {
             wz_capi_port::SessionApi::declare_entity_on_wire(
@@ -10324,7 +10331,8 @@ mod matching_aggregate_tests {
                     false,
                     Locality::Any,
                     LinkRestriction::Any,
-                    Some(RetractionKey::declared(hold.mapping_id(), "/q")),
+                    // SAFETY: the hold was taken of `shared`, which stands for the read.
+                    Some(RetractionKey::declared(unsafe { hold.mapping_id() }, "/q")),
                     sink,
                 )
                 .map(|declared| declared.id),
@@ -11122,7 +11130,8 @@ mod matching_aggregate_tests {
             "and one declaration, not two"
         );
 
-        let id = first.mapping_id();
+        // SAFETY: the hold was taken of `shared`, which stands for the read.
+        let id = unsafe { first.mapping_id() };
         let put = |shared: &SharedSession| {
             let delivered = shared
                 .publish_aliased_all(
@@ -11170,8 +11179,9 @@ mod matching_aggregate_tests {
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let old = shared
             .acquire_keyexpr("wz/held/old".to_owned())
-            .expect("the first id is not exhausted")
-            .mapping_id();
+            .expect("the first id is not exhausted");
+        // SAFETY: the hold was taken of `shared`, which stands for the read.
+        let old = unsafe { old.mapping_id() };
         let sub = shared
             .port_subscriber_on_links(
                 "wz/held/old/x".to_owned(),
@@ -11193,7 +11203,8 @@ mod matching_aggregate_tests {
                 let hold = shared
                     .acquire_keyexpr("wz/held/new".to_owned())
                     .expect("an id is free");
-                if hold.mapping_id() == old {
+                // SAFETY: the hold was taken of `shared`, which stands for the read.
+                if unsafe { hold.mapping_id() } == old {
                     return Some(hold);
                 }
                 hold.release(&shared);
@@ -12170,10 +12181,13 @@ mod face_up_order_tests {
         let every = shared
             .acquire_keyexpr("wz/link/key".to_owned())
             .expect("the id space has room");
-        let (set_id, every_id) = (
-            u64::from(on_set.mapping_id()),
-            u64::from(every.mapping_id()),
-        );
+        // SAFETY: the hold was taken of `shared`, which stands for the read.
+        let (set_id, every_id) = unsafe {
+            (
+                u64::from(on_set.mapping_id()),
+                u64::from(every.mapping_id()),
+            )
+        };
         assert_ne!(set_id, every_id, "the key on a set is a declaration apart");
         assert_eq!(
             keyexprs_since(&near, near_before).0,
@@ -13928,7 +13942,8 @@ mod face_up_order_tests {
         let hold = shared
             .acquire_keyexpr("wz/alias".to_owned())
             .expect("a session with room declares");
-        let mapping = hold.mapping_id();
+        // SAFETY: the hold was taken of `shared`, which stands for the read.
+        let mapping = unsafe { hold.mapping_id() };
         let ask = |wire: &WireKey| {
             let before = pair.resp_driver.snapshot().sends.len();
             let mut mint = || -> ReplyCallback { Box::new(|_view: &ReplyRef<'_>| {}) };

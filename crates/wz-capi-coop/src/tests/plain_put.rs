@@ -213,7 +213,7 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
         let hold = engine
             .acquire_keyexpr("demo/x")
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let filter = filter_named(&*engine, "demo/x", &wire);
         let params = PublishOptions::put()
             .plain_put_params()
@@ -496,7 +496,7 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
         let hold = engine
             .acquire_keyexpr("demo/x")
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let filter = filter_named(&*engine, "demo/x", &wire);
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -574,7 +574,7 @@ fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
         let hold = engine
             .acquire_keyexpr("demo/y")
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let filter = filter_named(&*engine, "demo/y", &wire);
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -683,7 +683,7 @@ pub(super) fn way_with(
     let hold = engine
         .acquire_keyexpr(key)
         .expect("a session with ids left declares");
-    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+    let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
     let filter = filter_named(engine, key, &wire);
     opens(filter);
     engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
@@ -845,7 +845,7 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
         let (taken, ready) = (takes(&engine), prepared(&engine));
         bare_puts(3);
@@ -1046,7 +1046,7 @@ fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
         let hold = engine
             .acquire_keyexpr("demo/x")
             .expect("a session with ids left declares");
-        let wire = WireKey::aliased_whole(hold.mapping_id()).at_row(hold.row());
+        let wire = WireKey::aliased_whole(crate::tests::held_mapping(&hold)).at_row(hold.row());
         let filter = filter_named(&*engine, "demo/x", &wire);
         let params = PublishOptions::put()
             .plain_put_params()
@@ -1399,7 +1399,7 @@ fn a_put_looks_its_write_filters_row_up_once() {
             );
         }
 
-        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         let before = filter_rows(&engine);
         assert!(engine
             .publish_on_wire_all("demo/x", &wire, b"v", &options)

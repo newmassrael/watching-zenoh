@@ -816,7 +816,7 @@ fn the_session_declares_no_key_expression_under_an_id_of_the_dictionary() {
         let sim = Sim::new(seed);
         let held = Arc::new(KeyIds::new([(1, "lab/one"), (2, "lab/two")]).expect("valid"));
         let (with, _) = listener(&sim, Some(held), KeyWireForm::Shared);
-        let id = |hold: wz_capi_port::KeyHold| hold.mapping_id();
+        let id = |hold: wz_capi_port::KeyHold| crate::tests::held_mapping(&hold);
         assert_eq!(with.acquire_keyexpr("lab/x").map(id), Ok(3));
         assert_eq!(with.acquire_keyexpr("lab/y").map(id), Ok(4));
         let (without, _) = listener(&sim, None, KeyWireForm::Declared);
@@ -906,7 +906,11 @@ fn keyexprs_told_under(sim: &Sim, form: KeyWireForm) -> ([u64; 2], Vec<u64>, Vec
     let outside = engine
         .acquire_keyexpr("lab/mark")
         .expect("a session with ids left declares");
-    let ids = [held.mapping_id(), outside.mapping_id()].map(u64::from);
+    let ids = [
+        crate::tests::held_mapping(&held),
+        crate::tests::held_mapping(&outside),
+    ]
+    .map(u64::from);
     // The two go on one link in the order they were held, so the second's arrival is the first's.
     sim.reads_until(&engine, "the peer to be declared the key outside", || {
         router.seen(|seen| seen.keyexprs.contains(&ids[1]))
@@ -968,10 +972,11 @@ fn interest_keys_under(
 ) -> (ExprId, Vec<InterestKey>) {
     let router = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
     let engine = open_keyed(sim, sim.config(), ids, policy_of(form)).expect("the session opens");
-    let declared = engine
-        .acquire_keyexpr(ASKED)
-        .expect("a session with ids left declares")
-        .mapping_id();
+    let declared = crate::tests::held_mapping(
+        &engine
+            .acquire_keyexpr(ASKED)
+            .expect("a session with ids left declares"),
+    );
     ask(&engine, declared);
     sim.reads_until(&engine, "the peer to see the Interest", || {
         router.seen(|seen| seen.interest_keys.len()) == 1
@@ -1059,7 +1064,7 @@ fn subscriber_named_by(
     let held = engine
         .acquire_keyexpr(ASKED)
         .expect("a session with ids left declares");
-    let declared = held.mapping_id();
+    let declared = crate::tests::held_mapping(&held);
     let row = engine
         .declare_entity_on_wire(
             ASKED,
@@ -1248,7 +1253,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             let hold = listener
                 .acquire_keyexpr("lab/p")
                 .expect("a session with ids left declares");
-            let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+            let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
             // Declared on the key's own declaration, which the filter's row names its puts by.
             let filter = listener
                 .declare_write_filter(

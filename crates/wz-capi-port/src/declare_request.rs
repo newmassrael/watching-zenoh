@@ -578,7 +578,8 @@ fn take<'k, E: SessionApi + ?Sized>(
         |prefix| -> Result<KeyexprRef, Refusal> {
             let hold = engine.acquire_keyexpr_on_links(prefix, links)?;
             let declaration = KeyexprRef {
-                id: hold.mapping_id(),
+                // SAFETY: the hold was taken of `engine`, which stands for the call.
+                id: unsafe { hold.mapping_id() },
                 row: hold.row(),
             };
             taken = Some(hold);

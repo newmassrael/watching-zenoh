@@ -4261,9 +4261,10 @@ mod arena_key_tests {
         let again = engine
             .acquire_keyexpr("demo/hand/pub")
             .expect("room for a declaration");
+        // SAFETY: the hold was taken of `engine`, which stands for the read.
+        let again_id = unsafe { again.mapping_id() };
         assert_ne!(
-            again.mapping_id(),
-            own.mapping,
+            again_id, own.mapping,
             "the declaration went with the filter"
         );
         again.release(crate::session::EngineHold::as_ref(&engine));
@@ -4366,9 +4367,10 @@ mod arena_key_tests {
         let again = engine
             .acquire_keyexpr("demo/hand")
             .expect("room for a declaration");
+        // SAFETY: the hold was taken of `engine`, which stands for the read.
+        let again_id = unsafe { again.mapping_id() };
         assert_ne!(
-            again.mapping_id(),
-            own.mapping,
+            again_id, own.mapping,
             "the declaration went with the subscriber"
         );
         again.release(crate::session::EngineHold::as_ref(&engine));
