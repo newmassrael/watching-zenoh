@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Structural replacement l3-W2, design (docs only): PW-2 split into 2a (threads images, after RD-1 entries) and 2b (single-threaded, after a spike), PW-3 delete list and marks, group receive keeps one receive per datagram.
+'''
+changes = '''
+docs/size/steps/pass-wait.md sections 3, 5, 6, 7: steps, order, the three cases the due word merges, syscall table per group case, PW-3 marks table.
+'''
+verification = '''
+Lane: 15 static gates rc 0 including size_register_gate --check; docs only.
+'''
+carry = '''
+PW-3 code next, before RD-1 moves session_turn.
+'''
