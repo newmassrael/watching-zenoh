@@ -772,6 +772,9 @@ nights from running: on 2026-12-07 247 landings and push runs of 40 to 170 minut
 idle for none of the working day. A night is due `PERIOD_H` (24 h) after the last, so with the bound
 the nights are at most 36 h apart, the same order as the one-a-day schedule they replaced, and an
 asked run (a release candidate, a culprit search's step) waits behind push runs at most half a day.
+A change run waits as long at most from the oldest landing not judged yet, not from the newest, whose
+wait each landing started again: on a day of landings it then never ran (read in the dispatcher's
+rule on 2026-12-14, not in a run's log).
 A shorter bound puts a night ahead of the push runs on an ordinary busy day, which is the starvation
 this ends; a longer one lets a night and a candidate's verdict slip past a day. It is one constant,
 moved here when either measurement moves.
