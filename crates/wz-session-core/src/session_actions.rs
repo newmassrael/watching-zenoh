@@ -13857,7 +13857,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
-    /// [`Self::dispatch_interest`] for an interest a lend-only session writes from its parts
+    /// [`Self::dispatch_interest`] for an interest a lend-only session writes in place
     /// ([`crate::lent_control`]), into the slot its link lends: the same routing, with `qos` the
     /// `ext_qos` the interest carries, which the owned dispatch reads off the owned message. Always
     /// reliable, as every interest sender passes it. One encoder for every interest the session
@@ -13869,7 +13869,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     fn dispatch_interest_lent(
         &self,
-        interest: &wz_codecs::interest::InterestParts<'_>,
+        interest: &crate::lent_control::LentInterest<'_>,
         qos: crate::sample::QosLevel,
     ) -> Result<(), SendWireError> {
         let encode = crate::lent_control::InterestOf(interest);
@@ -13878,7 +13878,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
-                crate::interest_build::asked_once(interest.header),
+                crate::interest_build::asked_once(interest.header()),
                 crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&encode)),
                 &encode,
             ),
@@ -17020,7 +17020,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             {
                 self.send_owned_interest(interest_id, ask, keyexpr_mapping_id, keyexpr_suffix)
             }
-            // A lend-only session writes it from its parts.
+            // A lend-only session writes it in place.
             #[cfg(feature = "tx-lend-only")]
             {
                 // A namespace decorates the key, which is done to the owned interest.
@@ -17034,8 +17034,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     );
                 }
                 let form = self.interest_form();
-                // The interest's parts lend the suffix where it is held here.
-                let suffix = keyexpr_suffix.map(sce_forge_runtime::codec::FrameText::new);
+                // The interest lends the suffix where it is held here.
                 let mut interest = crate::lent_control::interest_or_final(
                     interest_id,
                     ask.wire_kinds(form.keyexprs),
@@ -17043,7 +17042,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ask.future,
                     ask.aggregate,
                     keyexpr_mapping_id,
-                    suffix.as_ref(),
+                    keyexpr_suffix,
                 )?;
                 let mut qos = crate::sample::QosLevel::DEFAULT;
                 if ask.carries_qos(form.qos) {

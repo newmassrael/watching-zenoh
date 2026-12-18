@@ -5,8 +5,8 @@
 //! (fixed-memory step S9d), and an owned mirror of it costs it something.
 //!
 //! A declaration is written by its one writer (`lent_control::LentDeclaration`) into a buffer
-//! the caller made before, and an Interest or a `ResponseFinal` is the codec's BORROWED view
-//! over the caller's `&str`, with its one-entry extension chain inline, encoded into a buffer the
+//! the caller made before, and an Interest or a `ResponseFinal` is written from its fields, its
+//! key the caller's `&str`, into a buffer the
 //! caller holds (here, an array on the stack, which is what the slot a link lends is). This file
 //! counts the heap over the whole of that, for every message the module writes: the writer, and
 //! the write into the buffer. Beside it, the same message as an owned mirror (a peer's
@@ -32,7 +32,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use sce_forge_runtime::codec::{FrameText, SliceSink};
+use sce_forge_runtime::codec::SliceSink;
 use wz_session_core::interest_build::{self as owned_interest, InterestKinds};
 use wz_session_core::lent_control as lent;
 use wz_session_core::response_final_build::build_response_final;
@@ -342,8 +342,6 @@ fn every_declaration_the_one_writer_writes_costs_the_heap_nothing() {
 fn every_interest_writer_costs_the_heap_nothing_and_its_builder_costs_it_something() {
     let mut wrong: Vec<String> = Vec::new();
     let key = "demo/control/key";
-    // An interest's parts lend the key where it is held.
-    let key_text = FrameText::new(key);
     compare(
         &mut wrong,
         "interest subscribers",
@@ -354,7 +352,7 @@ fn every_interest_writer_costs_the_heap_nothing_and_its_builder_costs_it_somethi
             true,
             false,
             0,
-            Some(&key_text)
+            Some(key)
         )
         .unwrap()),
         owned_window!(
@@ -372,7 +370,7 @@ fn every_interest_writer_costs_the_heap_nothing_and_its_builder_costs_it_somethi
                 false,
                 true,
                 0,
-                Some(&key_text)
+                Some(key)
             )
             .unwrap()
         )),
