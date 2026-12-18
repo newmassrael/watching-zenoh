@@ -10446,6 +10446,21 @@
       "carry_forward_bullets": [
         "Size of the extra branch (tens of bytes expected) is read with the next verdict."
       ]
+    },
+    "Round 6358": {
+      "decision_summary": "Structural replacement get-issue, steps GI-1 and GI-4 (GI-2, GI-3 withdrawn on line costs).",
+      "changes_bullets": [
+        "A get begun under a cancelling token ends by Session::cancel_get after the lock is released (unbegun and cancel_get_in deleted); where the group is the session's only transport the get reads the group row at its fixed place with one settle pass and no row walk. Lock order and owe-then-write unchanged."
+      ],
+      "verification_bullets": [
+        "Lane: coop group::asked 7 passed in three forms, token 7 and cancelled_before 1 passed, pico app_transport 13 passed, clippy coop four forms rc 0, 14 static gates and size_register rc 0. The model-feature test a_two_member_group_carries_a_put_and_a_get hangs on the base too (main defect, owned separately)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The cell keeps its 3,300 target; the open gap is designed as GI-5 from the GI-4 line table."
+      ]
     }
   },
   "inventory_entries": {
