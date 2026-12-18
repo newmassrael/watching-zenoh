@@ -5789,6 +5789,21 @@ layer_c0_test_discipline() {
     # fixture tree.
     _runci_leg fact_owner_gate.selftest -- bash scripts/wz-verify.sh fact_owner_gate --selftest
     _runci_leg fact_owner_gate --after fact_owner_gate.selftest -- bash scripts/wz-verify.sh fact_owner_gate --check
+    # One fact is stated in one place (deploy/ssot_census.toml): a type in two crates, a struct
+    # copied field by field into another, a constant or table of codes twice, a hand copy of what
+    # a generator writes, a declared default restated as a literal. Each kind's items are held to
+    # its section both ways and its red totals exactly, so a copy added fails and a copy removed
+    # lowers the number in the same commit. The selftests drive each rule over fixtures.
+    _runci_leg ssot_type_twin_gate.selftest -- bash scripts/wz-verify.sh ssot_type_twin_gate --selftest
+    _runci_leg ssot_type_twin_gate --after ssot_type_twin_gate.selftest -- bash scripts/wz-verify.sh ssot_type_twin_gate --no-new
+    _runci_leg ssot_second_form_gate.selftest -- bash scripts/wz-verify.sh ssot_second_form_gate --selftest
+    _runci_leg ssot_second_form_gate --after ssot_second_form_gate.selftest -- bash scripts/wz-verify.sh ssot_second_form_gate --no-new
+    _runci_leg ssot_value_table_gate.selftest -- bash scripts/wz-verify.sh ssot_value_table_gate --selftest
+    _runci_leg ssot_value_table_gate --after ssot_value_table_gate.selftest -- bash scripts/wz-verify.sh ssot_value_table_gate --no-new
+    _runci_leg ssot_generated_twin_gate.selftest -- bash scripts/wz-verify.sh ssot_generated_twin_gate --selftest
+    _runci_leg ssot_generated_twin_gate --after ssot_generated_twin_gate.selftest -- bash scripts/wz-verify.sh ssot_generated_twin_gate --no-new
+    _runci_leg ssot_config_default_gate.selftest -- bash scripts/wz-verify.sh ssot_config_default_gate --selftest
+    _runci_leg ssot_config_default_gate --after ssot_config_default_gate.selftest -- bash scripts/wz-verify.sh ssot_config_default_gate --no-new
     # A `mod NAME;` whose file opens with inner docs carries no outer doc: rustdoc reads the two as
     # one text and resolves its links in the parent's scope, where the module's own names are not,
     # the findings Layers C1bz and C1bzr count after a build and report with no source location.
