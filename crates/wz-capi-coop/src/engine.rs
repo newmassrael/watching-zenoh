@@ -25668,6 +25668,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe { CoopTables::<Abi>::key_held(count) }
     }
 
+    /// How many bytes of a key the declaration `count` counts covers: its row's key's length,
+    /// read at the row's head with no lock of the session
+    /// ([`KeyexprCount::covers`](wz_session_core::session_tables::KeyexprCount::covers)).
+    ///
+    /// # Safety
+    /// `count` is the count of a row of a session of this engine's type, whose tables are of its
+    /// policy, and the memory the row lies in stands while it is read.
+    pub unsafe fn key_covers(count: &wz_session_core::session_tables::KeyexprCount) -> usize {
+        // SAFETY: the caller's; a row of this policy keeps its key's length as its `KeyLen`.
+        unsafe { count.covers::<<RowPolicy as wz_session_core::bounded::Storage>::KeyLen>() }
+    }
+
     /// The session's [`wz_capi_port::KeyHolds::release_keyexpr`].
     #[inline(never)]
     pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) {

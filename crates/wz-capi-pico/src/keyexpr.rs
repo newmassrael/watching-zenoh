@@ -428,17 +428,11 @@ struct Declaration {
     row: Option<wz_session_core::session_tables::KeyexprHandle>,
     /// The address of the row's count, `0` for a hold that holds nothing.
     head: usize,
-    /// How many bytes of the key the declaration covers — pico's `_prefix_len`.
-    covers: usize,
 }
 
 impl Declaration {
     /// The hold of a key that names no declaration.
-    const NONE: Self = Self {
-        row: None,
-        head: 0,
-        covers: 0,
-    };
+    const NONE: Self = Self { row: None, head: 0 };
 
     /// Give the hold back to `engine`, the engine the key that keeps it holds, once: at the row's
     /// count, or to the session when it is the last. A hold with no engine went with its session.
@@ -450,6 +444,18 @@ impl Declaration {
             hold.release(engine);
         }
     }
+}
+
+/// How many bytes of a key the declaration whose count lies at `head` covers — pico's
+/// `_prefix_len` —: its row's key's length, read at the count; `0` for none.
+fn covers_at(head: usize) -> usize {
+    if head == 0 {
+        return 0;
+    }
+    // SAFETY: a non-zero address a key keeps is the count of the row of the declaration it holds,
+    // or its entity's row holds, of a session of this build's engine type, which lies where it is
+    // while the key is lent, in memory the key's engine keeps.
+    unsafe { Engine::key_covers(&*(head as *const wz_session_core::session_tables::KeyexprCount)) }
 }
 
 /// The code a key the session kept no room for is refused with, as zenoh-pico refuses what its heap
@@ -481,7 +487,7 @@ fn refusal_of(why: KeyNotHeld) -> Option<ZResult> {
 /// | 0, 1 | the text, start and length ([`HeldKey`]): the declaration's row's key for a key it covers whole, else a block of the session's key arena or a copy of its own |
 /// | 2    | the address of the declaration's count, `0` for none, the proof marks in its low bits ([`PROVEN`]) once the key lies where a program holds it |
 /// | 3    | the engine the text lies in, null for a copy of its own |
-/// | 4    | how many bytes of the key the declaration covers, `0` for none |
+/// | 4    | unread: the bytes the declaration covers are its row's key's length, read at its count ([`covers_at`]) |
 /// | 5    | the row of the declaration, none for a hold that holds nothing |
 ///
 /// A loan of it is the key itself ([`declared_of`]): slots 0 to 3 are the loan's, and slot 3, the
@@ -493,7 +499,7 @@ pub(crate) struct DeclaredKeyexpr {
     text: HeldKey,
     marks: usize,
     engine: Option<crate::session::EngineHold>,
-    covers: usize,
+    unread: usize,
     row: Option<wz_session_core::session_tables::KeyexprHandle>,
 }
 
@@ -517,7 +523,7 @@ const _: () = assert!(
         // (`wz_session_core::session_tables::KeyLoan`).
         && core::mem::offset_of!(DeclaredKeyexpr, marks) == core::mem::size_of::<[usize; 2]>()
         && core::mem::offset_of!(DeclaredKeyexpr, engine) == core::mem::size_of::<[usize; 3]>()
-        && core::mem::offset_of!(DeclaredKeyexpr, covers) == core::mem::size_of::<[usize; 4]>()
+        && core::mem::offset_of!(DeclaredKeyexpr, unread) == core::mem::size_of::<[usize; 4]>()
         && core::mem::offset_of!(DeclaredKeyexpr, row) == core::mem::size_of::<[usize; 5]>()
 );
 
@@ -534,7 +540,7 @@ impl DeclaredKeyexpr {
         literal: &str,
     ) -> Result<Self, ZResult> {
         let (text, engine) = match (held.row, engine) {
-            (Some(_), Some(engine)) if held.covers == literal.len() => {
+            (Some(_), Some(engine)) if covers_at(held.head) == literal.len() => {
                 // SAFETY: a hold that names its row names the row's count, of a session of this
                 // build's engine type which `engine` keeps; the key made here keeps that hold and
                 // the engine with the text, and never hands the text to an arena or frees it
@@ -579,7 +585,7 @@ impl DeclaredKeyexpr {
             text,
             marks: held.head,
             engine,
-            covers: held.covers,
+            unread: 0,
             row: held.row,
         })
     }
@@ -588,7 +594,7 @@ impl DeclaredKeyexpr {
     /// the row and is let go of by no one here: a key its declaration covers whole, whose hold
     /// names the row.
     fn reads_its_row(&self) -> bool {
-        self.row.is_some() && self.covers == self.text.as_str().len()
+        self.row.is_some() && self.covers() == self.text.as_str().len()
     }
 
     /// `literal` kept with what `from` lends ([`Self::keeping`]): its engine, and one more hold of
@@ -614,8 +620,9 @@ impl DeclaredKeyexpr {
     /// Whether `literal` begins with the bytes of this key its declaration covers, as a key made
     /// of this one must to be named by the same declaration.
     fn begins(&self, literal: &str) -> bool {
-        let head = literal.as_bytes().get(..self.covers);
-        head.is_some() && head == self.literal().as_bytes().get(..self.covers)
+        let covers = self.covers();
+        let head = literal.as_bytes().get(..covers);
+        head.is_some() && head == self.literal().as_bytes().get(..covers)
     }
 
     /// One more hold of this key's declaration, for a key made of it, taken at its row's count
@@ -641,7 +648,6 @@ impl DeclaredKeyexpr {
             Ok(()) => Ok(Declaration {
                 row: Some(row),
                 head,
-                covers: self.covers,
             }),
             Err(RowHoldRefused::Full) => Err(crate::result::Z_ERR_OVERFLOW),
             Err(RowHoldRefused::Released) => Ok(Declaration::NONE),
@@ -658,6 +664,12 @@ impl DeclaredKeyexpr {
     /// proof marks.
     pub(crate) fn row_address(&self) -> usize {
         self.marks & !PROVEN
+    }
+
+    /// How many bytes of the key its declaration covers — pico's `_prefix_len` —, `0` for none
+    /// ([`covers_at`]).
+    fn covers(&self) -> usize {
+        covers_at(self.row_address())
     }
 
     /// The facts of the declaration the key holds, read at its count: `None` for a key that holds
@@ -699,7 +711,7 @@ impl DeclaredKeyexpr {
     /// Whether the key declares a prefix of itself on `shared`, by ADDRESS, whether or not its
     /// hold holds anything still.
     fn declared_on(&self, shared: &Engine) -> bool {
-        self.covers != 0
+        self.row_address() != 0
             && self.engine.as_ref().is_some_and(|engine| {
                 core::ptr::addr_eq(
                     crate::session::EngineHold::as_ptr(engine),
@@ -712,7 +724,7 @@ impl DeclaredKeyexpr {
     /// `_z_declared_keyexpr_is_fully_optimized` reads a key: a declaration made of it shares that
     /// declaration and sends nothing.
     pub(crate) fn declared_whole_on(&self, shared: &Engine) -> bool {
-        self.declared_on(shared) && self.covers == self.literal().len()
+        self.declared_on(shared) && self.covers() == self.literal().len()
     }
 
     /// This key's declaration on `engine` as a declaring request names the caller's
@@ -730,7 +742,7 @@ impl DeclaredKeyexpr {
                     id: facts.id(),
                     row: self.row,
                 },
-                prefix_len: self.covers,
+                prefix_len: self.covers(),
             })
     }
 
@@ -760,7 +772,7 @@ impl DeclaredKeyexpr {
     fn wire_on(&self, len: usize, shared: &Engine, links: RowLinks) -> WireKey {
         match self
             .declared_for(shared, links)
-            .zip(len.checked_sub(self.covers))
+            .zip(len.checked_sub(self.covers()))
         {
             Some((facts, rest)) => WireKey::aliased_tail(facts.id(), rest).at_row(self.row),
             None => WireKey::literal(),
@@ -806,7 +818,7 @@ impl DeclaredKeyexpr {
         // `_z_declared_keyexpr_is_fully_optimized` arm).
         if let Some(existing) = existing {
             if existing.declared_on(crate::session::EngineHold::as_ref(shared))
-                && existing.covers == literal.len()
+                && existing.covers() == literal.len()
                 && existing.facts().is_some_and(|facts| facts.links() == kept)
             {
                 return existing.share();
@@ -824,11 +836,7 @@ impl DeclaredKeyexpr {
                     crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
                 })?
                 .into_parts();
-            Declaration {
-                row,
-                head,
-                covers: literal.len(),
-            }
+            Declaration { row, head }
         };
         Self::keeping(Some(shared), held, literal)
     }
@@ -858,7 +866,6 @@ impl DeclaredKeyexpr {
         Declaration {
             row: self.row,
             head: self.row_address(),
-            covers: self.covers,
         }
         .give_back(engine);
         if at_row {
@@ -1361,7 +1368,7 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
         let Some(key) = key else {
             return Z_EINVAL;
         };
-        if key.covers == 0 {
+        if key.row_address() == 0 {
             return Z_EINVAL;
         }
         if zs.is_null() {
@@ -3461,7 +3468,7 @@ mod bound_tests {
             let made = owned_key(&key);
             assert_eq!(made.literal(), "demo/**");
             assert_eq!(
-                (made.covers, made.row_address()),
+                (made.covers(), made.row_address()),
                 (0, 0),
                 "a literal names no declaration"
             );
@@ -4215,7 +4222,7 @@ mod arena_key_tests {
         let start = DeclaredKeyexpr::declare(&engine, "demo/part", None).expect("declared");
         let key = DeclaredKeyexpr::made_of(Some(&start), "demo/part/**").expect("extended");
         drop(start);
-        assert_eq!(key.covers, "demo/part".len());
+        assert_eq!(key.covers(), "demo/part".len());
         // SAFETY: the declaration's row stands while `key` holds it, to the end of the test.
         let count = unsafe { &*(key.row_address() as *const KeyexprCount) };
         let holds = count.holds();
@@ -4265,7 +4272,7 @@ mod arena_key_tests {
             .facts()
             .expect("the record holds its own declaration")
             .id();
-        assert_eq!(lent.covers, "demo/hand/pub".len(), "the whole key");
+        assert_eq!(lent.covers(), "demo/hand/pub".len(), "the whole key");
         // SAFETY: the declaration's row stands while the record holds it, which it does until the
         // filter is undeclared below, after the last read of the count.
         let count = unsafe { &*(lent.row_address() as *const KeyexprCount) };
@@ -4372,7 +4379,7 @@ mod arena_key_tests {
             .facts()
             .expect("the record holds its own declaration")
             .id();
-        assert_eq!(lent.covers, "demo/hand".len(), "the key's non-wild start");
+        assert_eq!(lent.covers(), "demo/hand".len(), "the key's non-wild start");
         // SAFETY: the declaration's row stands while the record holds it, which it does until the
         // subscriber is undeclared below, after the last read of the count.
         let count = unsafe { &*(lent.row_address() as *const KeyexprCount) };
