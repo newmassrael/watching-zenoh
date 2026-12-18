@@ -11035,6 +11035,21 @@
       "carry_forward_bullets": [
         "C1mc long model searches run at night; a red there that is a standing clock with a correct run is this change to adjust."
       ]
+    },
+    "Round 6397": {
+      "decision_summary": "Defect fix: lane_digest red on main; wz_package named the ship rule as a default argument, so plan modes that build nothing reached a whole-environment read and lost their key.",
+      "changes_bullets": [
+        "wz_package library_ship_rule calls ship_remap in its body; build_normalization reads CARGO_HOME, HOME, USERPROFILE by name; pico_windows_package passes None."
+      ],
+      "verification_bullets": [
+        "lane_digest selftest 522 with two new cases red on the old code; build_normalization 99, wz_package and pico_windows_package selftests; 15 static gates; coordinator lane_digest --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
