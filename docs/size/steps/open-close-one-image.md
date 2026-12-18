@@ -1408,3 +1408,20 @@ body apart is neutral in that form. The making half is therefore not a closure b
 takes one value: the judging half borrows its inputs, so a refusal drops nothing it holds, and
 answers either its refusal, through one exit, or a single `Judged` value that holds what it made;
 the making half takes that value alone and refuses nothing (step OI-10d).
+
+**OI-10a to OI-10c as first built, read.** Against their merge-base the three came to api +16, RAM
+0 (pdef and nostd unread), by the api image's symbols:
+
+| body | before | after | delta |
+|---|---:|---:|---:|
+| the texts' walks: `write_into` and `write_text`, then also `admit` and `admit_text` | 683 | 895 | +212 |
+| the pools: `lend_peer_pools` out of line, then `lay_peer_pools` with it inlined | 489 | 638 | +149 |
+| `Session::assemble` (the lend inlined) | 5,383 | 5,152 | -231 |
+| drop glue of the image's claim and the open's places, and the rest | | | -114 |
+
+The refusals and their drops went as estimated (-231 in `assemble`, -74 of drop glue), but two
+bodies were built twice. The admission walked both roles' lists, each over its views and then its
+strings, in a loop of its own beside the write's (`admit` 458 against `write_into`'s 259 after),
+and `lay_peer_pools` counted the pools' bytes again (`PeerPoolRows::arena_bytes`) that the plan had
+counted. So the admission and the write now hand one out-of-line walk (`OpenEndpoints::walk`) a
+visit each, and `lay_peer_pools` takes the plan's bytes, checking them only by a debug assertion.
