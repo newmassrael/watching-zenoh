@@ -1465,7 +1465,7 @@ impl<T> Drop for Chunked<T> {
         for (page, rows) in self.pages.iter().enumerate() {
             if let Some(layout) = Self::page_layout(page).filter(|layout| layout.size() != 0) {
                 // SAFETY: the page was taken with this layout and is given back once.
-                unsafe { crate::on_use::give_block(rows.cast::<u8>(), layout) };
+                unsafe { wz_heap::give_block(rows.cast::<u8>(), layout) };
             }
         }
     }
@@ -1499,7 +1499,7 @@ impl<T> RowColumn<T> for Chunked<T> {
         let rows = if layout.size() == 0 {
             NonNull::dangling()
         } else {
-            let Some(rows) = crate::on_use::take_block(layout, false) else {
+            let Some(rows) = wz_heap::take_block(layout, false) else {
                 return false;
             };
             rows.cast()
