@@ -481,6 +481,22 @@ impl Block {
         self.room().saturating_sub(WORD).wrapping_div(PIECE)
     }
 
+    /// Let a table's pieces past its first `keep` go, once, its count left at `keep`. Out of
+    /// line: a table's last holder, a writer cut back and an append refused all end here.
+    ///
+    /// # Safety
+    /// The block is a table whose pieces are this holder's to let go (its one holder, or its last),
+    /// and `keep` is at most its count.
+    #[inline(never)]
+    unsafe fn let_go_past(&self, keep: usize) {
+        let held = self.count_word().read();
+        self.count_word().write(keep);
+        core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
+            self.pieces_at().add(keep),
+            held.wrapping_sub(keep),
+        ));
+    }
+
     /// Where the contents start.
     fn contents(&self) -> *mut u8 {
         // SAFETY: the contents follow the head inside the block.
@@ -561,12 +577,7 @@ impl Drop for Block {
             unsafe { core::ptr::drop_in_place(self.contents().cast::<Alias>()) };
         } else if self.is_table() {
             // SAFETY: the last holder of a table lets the pieces its count word names go once.
-            unsafe {
-                core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
-                    self.pieces_at(),
-                    self.count_word().read(),
-                ));
-            }
+            unsafe { self.let_go_past(0) };
         }
         // SAFETY: the block was taken with `bytes` bytes and no holder is left.
         unsafe { give_back_block(self.head.cast::<u8>(), bytes) };
@@ -650,6 +661,75 @@ const MOST_PIECES: usize = wz_session_core::caps::PAYLOAD_CHAIN_PIECES;
 // or the block would be. A block is `Send` and `Sync` on its own.
 unsafe impl Send for ByteBuf {}
 unsafe impl Sync for ByteBuf {}
+
+/// What one walk of a payload's pieces reads ([`ByteBuf::read`]): it passes `skip` pieces, or
+/// `skip` bytes, then copies up to `max` bytes to `out` piece after piece, or, with no `out`,
+/// finds the piece it starts in (`whole`) or the `max` bytes it starts at where they lie in one
+/// piece. Each reader of more than one piece is one of these, read by one body.
+struct Reading {
+    /// The pieces (`whole`) or the bytes still to pass before the reading starts.
+    skip: usize,
+    /// Whether `skip` counts pieces, and what is found is the whole piece the reading starts in.
+    whole: bool,
+    /// Where the bytes are copied to; null for a reading that finds them where they lie.
+    out: *mut u8,
+    /// The most bytes copied, or the bytes found in one piece.
+    max: usize,
+    /// The bytes copied so far.
+    copied: usize,
+    /// The bytes found where they lie, as their start and length.
+    found: Option<(*const u8, usize)>,
+}
+
+impl Reading {
+    fn new(skip: usize, whole: bool, out: *mut u8, max: usize) -> Self {
+        Self {
+            skip,
+            whole,
+            out,
+            max,
+            copied: 0,
+            found: None,
+        }
+    }
+
+    /// Read one piece; `false` once the reading is done. Out of line: a chain's pieces and a lent
+    /// chain's slices are both read here.
+    #[inline(never)]
+    fn step(&mut self, bytes: &[u8]) -> bool {
+        let passed = if self.whole { 1 } else { bytes.len() };
+        if self.skip >= passed {
+            self.skip = self.skip.wrapping_sub(passed);
+            return true;
+        }
+        let here = if self.whole {
+            bytes
+        } else {
+            bytes.get(self.skip..).unwrap_or_default()
+        };
+        self.skip = 0;
+        if self.out.is_null() {
+            let found = if self.whole {
+                Some(here)
+            } else {
+                here.get(..self.max)
+            };
+            self.found = found.map(|run| (run.as_ptr(), run.len()));
+            return false;
+        }
+        // `copied` never passes `max`: each run is cut to what is left of it.
+        let run = here
+            .get(..self.max.wrapping_sub(self.copied))
+            .unwrap_or(here);
+        // SAFETY: the copier's (`ByteBuf::copy_to`): `out` has room for `max` bytes, apart from
+        // the payload's.
+        unsafe {
+            core::ptr::copy_nonoverlapping(run.as_ptr(), self.out.add(self.copied), run.len());
+        }
+        self.copied = self.copied.wrapping_add(run.len());
+        self.copied < self.max
+    }
+}
 
 impl core::fmt::Debug for ByteBuf {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -854,18 +934,18 @@ impl ByteBuf {
         })
     }
 
-    /// Hand `f` the bytes of each piece in order, until it answers `false`: a chain's, a lent
+    /// Read the payload's pieces in order with `reading`, until it is done: a chain's, a lent
     /// chain's slices along its lender's chunks, or the one piece; none for an empty payload. The one
-    /// walk of the pieces every reader of more than one reads them by.
+    /// walk of the pieces every reader of more than one reads them by, each reader a `Reading`.
     #[inline(never)]
-    fn walk(&self, f: &mut dyn FnMut(&[u8]) -> bool) {
+    fn read(&self, reading: &mut Reading) {
         if let Some(run) = self.run() {
             let mut going = true;
-            run.each(&mut |slice| going = going && f(slice));
+            run.each(&mut |slice| going = going && reading.step(slice));
             return;
         }
         for piece in self.piece_bufs() {
-            if !f(piece.one()) {
+            if !reading.step(piece.one()) {
                 return;
             }
         }
@@ -899,7 +979,7 @@ impl ByteBuf {
             Some(table) => unsafe {
                 core::slice::from_raw_parts(table.pieces_at(), table.count_word().read())
             },
-            // A lent chain's pieces lie along its lender's chunks, which `Self::walk` reads.
+            // A lent chain's pieces lie along its lender's chunks, which `Self::read` reads.
             None if self.size() == 0 || self.run().is_some() => &[],
             None => core::slice::from_ref(self),
         }
@@ -910,31 +990,29 @@ impl ByteBuf {
         self.size()
     }
 
-    /// How many pieces the payload is made of: none for an empty one.
+    /// How many pieces the payload is made of: none for an empty one. A table's count, or those
+    /// of a lent chain counted along its lender's chunks.
     pub(crate) fn pieces(&self) -> usize {
-        let mut count = 0usize;
-        self.walk(&mut |_| {
-            count = count.wrapping_add(1);
-            true
-        });
-        count
+        match self.run() {
+            Some(run) => {
+                let mut count = 0usize;
+                run.each(&mut |_| count = count.wrapping_add(1));
+                count
+            }
+            None => self.piece_bufs().len(),
+        }
     }
 
     /// The bytes of piece `idx`, or `None` past the last: what `z_bytes_slice_iterator_next`
     /// yields.
     pub(crate) fn piece(&self, idx: usize) -> Option<&[u8]> {
-        let (mut before, mut found) = (idx, None);
-        self.walk(&mut |bytes| {
-            if before == 0 {
-                found = Some((bytes.as_ptr(), bytes.len()));
-                return false;
-            }
-            before = before.wrapping_sub(1);
-            true
-        });
+        let mut reading = Reading::new(idx, true, core::ptr::null_mut(), 0);
+        self.read(&mut reading);
         // SAFETY: the bytes of one of the payload's pieces, which live as long as it: in a block it
         // holds, or in its lender's, which outlive it.
-        found.map(|(at, len)| unsafe { core::slice::from_raw_parts(at, len) })
+        reading
+            .found
+            .map(|(at, len)| unsafe { core::slice::from_raw_parts(at, len) })
     }
 
     /// The bytes in one slice where they lie in one piece, or in none; `None` for a chain of more,
@@ -964,22 +1042,9 @@ impl ByteBuf {
     /// `out` is valid for writes of `max` bytes and lies apart from the payload's bytes.
     #[inline(never)]
     pub(crate) unsafe fn copy_to(&self, at: usize, out: *mut u8, max: usize) -> usize {
-        let (mut skip, mut copied) = (at, 0usize);
-        self.walk(&mut |bytes| {
-            let Some(here) = bytes.get(skip..) else {
-                // A piece that ends before `skip` is shorter than it.
-                skip = skip.wrapping_sub(bytes.len());
-                return true;
-            };
-            skip = 0;
-            // `copied` never passes `max`: each run is cut to what is left of it.
-            let run = here.get(..max.wrapping_sub(copied)).unwrap_or(here);
-            // SAFETY: the caller's: `out` has room for `max` bytes, apart from the payload's.
-            unsafe { core::ptr::copy_nonoverlapping(run.as_ptr(), out.add(copied), run.len()) };
-            copied = copied.wrapping_add(run.len());
-            copied < max
-        });
-        copied
+        let mut reading = Reading::new(at, false, out, max);
+        self.read(&mut reading);
+        reading.copied
     }
 
     /// The `len` bytes at `at` in a block of their own, as a payload of one piece: as many of them
@@ -1003,20 +1068,9 @@ impl ByteBuf {
         if len == 0 {
             return Ok(Joined::Lies(&[]));
         }
-        let (mut skip, mut lies) = (at, None);
-        self.walk(&mut |bytes| {
-            if skip < bytes.len() {
-                lies = skip
-                    .checked_add(len)
-                    .and_then(|end| bytes.get(skip..end))
-                    .map(|run| (run.as_ptr(), run.len()));
-                return false;
-            }
-            // `skip` is at or past the end of this piece.
-            skip = skip.wrapping_sub(bytes.len());
-            true
-        });
-        match lies {
+        let mut reading = Reading::new(at, false, core::ptr::null_mut(), len);
+        self.read(&mut reading);
+        match reading.found {
             // SAFETY: bytes of one of the payload's pieces, which live as long as it.
             Some((start, len)) => Ok(Joined::Lies(unsafe {
                 core::slice::from_raw_parts(start, len)
@@ -1081,7 +1135,7 @@ impl ByteBuf {
             .table()
             .is_some_and(|table| table.is_unique() && table.capacity() >= want);
         if !ready {
-            let (have, size) = (self.pieces(), self.size());
+            let (have, size) = (self.piece_bufs().len(), self.size());
             let table = Block::table_for(want.max(have.saturating_mul(2).min(MOST_PIECES)))
                 .or_else(|| Block::table_for(want))
                 .ok_or(NoRoom)?;
@@ -1091,10 +1145,10 @@ impl ByteBuf {
                 // count it is left with keeps none of them, so letting it go lets none go.
                 Some(old) if old.is_unique() => unsafe {
                     core::ptr::copy_nonoverlapping(old.pieces_at(), at, have);
-                    count.write(old.count_word().read());
+                    count.write(have);
                     old.count_word().write(0);
                 },
-                Some(old) => {
+                Some(_) => {
                     for (k, piece) in self.piece_bufs().iter().enumerate() {
                         let share = piece.try_clone()?;
                         // SAFETY: the new table, of this one holder, has room for every piece; the
@@ -1104,8 +1158,6 @@ impl ByteBuf {
                             count.write(k.wrapping_add(1));
                         }
                     }
-                    // SAFETY: the shared table's count word, read, and the new one's, written.
-                    unsafe { count.write(old.count_word().read()) };
                 }
                 None if have != 0 => {
                     // SAFETY: the new table, of this one holder, has room for the one piece.
@@ -1298,11 +1350,11 @@ impl ChainWriter {
         match self.chain.table() {
             // A table another holder shares was not written.
             Some(table) if table.is_unique() => {
-                let (at, count) = (table.pieces_at(), table.count_word());
+                let at = table.pieces_at();
                 // SAFETY: the pieces the table's count names, of this one writer; those past the
                 // first `size` bytes are let go once and the count no longer names them.
                 unsafe {
-                    let held = count.read();
+                    let held = table.count_word().read();
                     let (mut kept, mut sum) = (0usize, 0usize);
                     while kept < held && sum < size {
                         sum = sum.saturating_add((*at.add(kept)).size());
@@ -1310,11 +1362,7 @@ impl ChainWriter {
                     }
                     let end = &mut *at.add(kept.saturating_sub(1));
                     end.extent = end.extent.wrapping_sub(sum.wrapping_sub(size));
-                    core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
-                        at.add(kept),
-                        held.wrapping_sub(kept),
-                    ));
-                    count.write(kept);
+                    table.let_go_past(kept);
                 }
                 self.chain.extent = size | CHAIN;
             }
@@ -1340,21 +1388,18 @@ impl ChainWriter {
         self.last().map_or(0, ByteBuf::size)
     }
 
-    /// Whether the writer may write into the room of its last piece: the one it opened, of a block
-    /// no other holder reads, whose bytes start it.
-    fn owns_last(&self) -> bool {
-        self.room != CLOSED
+    /// The room of the last piece the writer may write into: its room where that piece is the one
+    /// it opened, of a block no other holder reads, whose bytes start it; none elsewhere. Out of
+    /// line: each write asks it at each piece, and a widening of the last piece.
+    #[inline(never)]
+    fn own_room(&self) -> usize {
+        let owned = self.room != CLOSED
             && self.last().is_some_and(|last| {
                 last.block
                     .as_ref()
                     .is_some_and(|block| block.is_unique() && block_start(block) == last.start)
-            })
-    }
-
-    /// The room of the last piece the writer may write into: none where it does not own it
-    /// ([`Self::owns_last`]).
-    fn own_room(&self) -> usize {
-        if self.owns_last() {
+            });
+        if owned {
             self.room
         } else {
             0
@@ -1464,7 +1509,7 @@ impl ChainWriter {
         if brought.is_empty() {
             return Ok(());
         }
-        let had = self.chain.pieces();
+        let had = self.chain.piece_bufs().len();
         let size = self.chain.size().checked_add(other.size()).ok_or(NoRoom)?;
         let want = had
             .checked_add(brought.len())
@@ -1474,27 +1519,20 @@ impl ChainWriter {
         let (at, count) = (table.pieces_at(), table.count_word());
         let mut n = had;
         for piece in brought {
-            match piece.try_clone() {
-                // SAFETY: the table is this holder's alone, with room for `want` pieces.
-                Ok(share) => unsafe {
-                    at.add(n).write(share);
-                    n = n.wrapping_add(1);
-                },
-                Err(no_room) => {
-                    // SAFETY: the shares written after the payload's own pieces, let go once; the
-                    // count still names the payload's own alone.
-                    unsafe {
-                        core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
-                            at.add(had),
-                            n.wrapping_sub(had),
-                        ));
-                    }
-                    return Err(no_room);
-                }
+            let Ok(share) = piece.try_clone() else {
+                // SAFETY: the table is this holder's alone; the shares past the writer's own
+                // pieces are let go once.
+                unsafe { table.let_go_past(had) };
+                return Err(NoRoom);
+            };
+            // SAFETY: the table is this holder's alone, with room for `want` pieces; the count
+            // names each share once it is written.
+            unsafe {
+                at.add(n).write(share);
+                n = n.wrapping_add(1);
+                count.write(n);
             }
         }
-        // SAFETY: every piece up to `want` written above.
-        unsafe { count.write(want) };
         self.chain.extent = size | CHAIN;
         self.room = CLOSED;
         Ok(())
@@ -1838,8 +1876,9 @@ pub unsafe extern "C" fn z_slice_take_from_loaned(
 /// Put the payload `made` in the words of `dst`. `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null,
 /// when there was no room for its bytes.
 ///
-/// One body out of line: every door that hands a payload back stores it this way, and each copy
-/// inlined held its own placing of the payload and its own refusal.
+/// One body out of line: every door that hands a payload, a slice or a string back stores it this
+/// way, an owned slice and an owned string laid out as an owned payload is (asserted below), and
+/// each copy inlined held its own placing of the payload and its own refusal.
 #[inline(never)]
 unsafe fn store_bytes(dst: *mut z_owned_bytes_t, made: Result<ByteBuf, NoRoom>) -> ZResult {
     match made {
@@ -1871,24 +1910,22 @@ pub(crate) unsafe fn bytes_copy_from_parts(dst: *mut z_owned_bytes_t, parts: &[&
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there was no room for its bytes.
 #[inline(always)]
 unsafe fn store_slice(dst: *mut z_owned_slice_t, made: Result<ByteBuf, NoRoom>) -> ZResult {
-    store_kept(dst, made.and_then(ByteBuf::kept))
+    store_bytes(dst.cast(), made.and_then(ByteBuf::kept))
 }
 
-/// Put the payload `made`, already of the form a slice or a string keeps (`ByteBuf::kept`,
-/// `ByteBuf::text_of`), in the words of the owned slice or string at `dst` (one layout). `Z_OK`;
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there was no room for its bytes. Out of line:
-/// every door that hands a slice or a string back stores it this way.
-#[inline(never)]
-unsafe fn store_kept(dst: *mut z_owned_slice_t, made: Result<ByteBuf, NoRoom>) -> ZResult {
-    *dst = z_owned_slice_t::null_value();
-    match made {
-        Ok(run) => {
-            dst.cast::<ByteBuf>().write(run);
-            Z_OK
-        }
-        Err(no_room) => no_room.code(),
-    }
-}
+// An owned slice and an owned string are stored by the body that stores an owned payload
+// (`store_bytes`): each is as large and as aligned as an owned payload, and its fourth word, the
+// payload's borrow tag, lies where the payload's does, so the null value written there first
+// clears it as it clears the payload's.
+const _: () = {
+    use core::mem;
+    assert!(mem::size_of::<z_owned_slice_t>() == mem::size_of::<z_owned_bytes_t>());
+    assert!(mem::align_of::<z_owned_slice_t>() == mem::align_of::<z_owned_bytes_t>());
+    assert!(mem::offset_of!(z_owned_slice_t, _pad) == mem::offset_of!(z_owned_bytes_t, _pad));
+    assert!(mem::size_of::<z_owned_string_t>() == mem::size_of::<z_owned_bytes_t>());
+    assert!(mem::align_of::<z_owned_string_t>() == mem::align_of::<z_owned_bytes_t>());
+    assert!(mem::offset_of!(z_owned_string_t, _pad) == mem::offset_of!(z_owned_bytes_t, _pad));
+};
 
 /// Whether the owned slice or string at `obj` holds a block, read in its block word whatever its
 /// view says.
@@ -1952,7 +1989,7 @@ unsafe fn copy_run(
     } else {
         ByteBuf::copy_of(bytes)
     };
-    let rc = store_kept(dst, made);
+    let rc = store_bytes(dst.cast(), made);
     if rc == Z_OK && take {
         (*src)._start = core::ptr::null();
         (*src)._len = 0;
@@ -2029,11 +2066,11 @@ pub(crate) unsafe fn store_joined_string(dst: *mut z_owned_string_t, parts: &[&[
     store_string(dst, ByteBuf::text_of(parts))
 }
 
-/// Put the string `made` in `dst` ([`store_kept`], whose words an owned string lays out as an
-/// owned slice does).
+/// Put the string `made` in `dst` ([`store_bytes`], whose words an owned string lays out as an
+/// owned payload does).
 #[inline(always)]
 unsafe fn store_string(dst: *mut z_owned_string_t, made: Result<ByteBuf, NoRoom>) -> ZResult {
-    store_kept(dst.cast(), made)
+    store_bytes(dst.cast(), made)
 }
 
 /// What [`slice_from`] makes: a payload, a slice or a string that holds its bytes, or a view of a
@@ -2182,19 +2219,31 @@ unsafe fn slice_from(
         } else {
             core::slice::from_raw_parts(data, len)
         };
-        match (mode.makes, mode.copies) {
-            (Makes::Bytes, true) => store_bytes(out.cast(), ByteBuf::copy_of(bytes)),
-            (Makes::Bytes, false) => store_aliased_payload(out.cast(), data, len, release),
-            (Makes::Slice, true) => store_kept(out.cast(), ByteBuf::copy_of(bytes)),
-            (Makes::String, true) => store_kept(out.cast(), ByteBuf::text_of(&[bytes])),
-            (made @ (Makes::Slice | Makes::String), false) => {
-                // A slice's deleter is owed on every path, so its release is made before any
-                // refusal; a string's only once the string is made.
-                let release = match made {
+        // A payload, a slice and a string are each stored by one body (`store_bytes`); a copy
+        // and an alias are already of the form a slice or a string keeps, one piece from the start
+        // of a block of its own.
+        let made = match (mode.makes, mode.copies) {
+            (Makes::String, true) => ByteBuf::text_of(&[bytes]),
+            (Makes::Bytes | Makes::Slice, true) => ByteBuf::copy_of(bytes),
+            (makes @ (Makes::Bytes | Makes::Slice | Makes::String), false) => {
+                // A payload's and a slice's deleter is owed on every path, so its release is made
+                // before any refusal; a string's only once the string is made.
+                let release = match makes {
                     Makes::String => Release::new(deleter, data as *mut c_void, context),
                     _ => release,
                 };
-                store_slice(out.cast(), ByteBuf::aliased(data, len, release))
+                // A null source here is an empty one: a refused null was answered above.
+                let (start, len) = match NonNull::new(data.cast_mut()) {
+                    Some(start) => (start, len),
+                    None => (NonNull::dangling(), 0),
+                };
+                // Bytes that no deleter releases take no block (`ByteBuf::standing`); a slice's
+                // view reads its extent as a length, so only a payload stands.
+                if matches!(makes, Makes::Bytes) && release.owes_nothing() {
+                    Ok(ByteBuf::standing(start, len))
+                } else {
+                    ByteBuf::aliased(start.as_ptr(), len, release)
+                }
             }
             (Makes::SliceView | Makes::StringView, _) => {
                 // A slice's view and a string's are one layout of a start and a length.
@@ -2203,9 +2252,10 @@ unsafe fn slice_from(
                     _len: len,
                     _pad: [0usize; 2],
                 };
-                Z_OK
+                return Z_OK;
             }
-        }
+        };
+        store_bytes(out.cast(), made)
     })
 }
 
@@ -2251,37 +2301,6 @@ pub unsafe extern "C" fn z_bytes_copy_from_str(
         core::ptr::null_mut(),
         SliceMode::BYTES_COPY_STR,
     )
-}
-
-/// Fill `bytes` with a payload that DESCRIBES the caller's `len` bytes at
-/// `data` and hands `release` to the last holder (pico's
-/// `_z_slice_from_buf_custom_deleter` behind every `z_bytes_from_*` that takes a
-/// buffer).
-///
-/// A null `data` is an empty payload, as the copying constructors treat it. Bytes that no deleter
-/// releases take no block ([`ByteBuf::standing`]). With no room for the record of any other,
-/// `release` runs at once and `bytes` is left null. [`slice_from`]'s, whose doors are every
-/// door that describes the caller's bytes as a payload.
-///
-/// # Safety
-/// `bytes` must be valid and writable; `data` must be null or point at `len` readable bytes
-/// that stay valid and unchanged until `release` has run.
-unsafe fn store_aliased_payload(
-    bytes: *mut z_owned_bytes_t,
-    data: *const u8,
-    len: usize,
-    release: Release,
-) -> ZResult {
-    let (start, len) = match NonNull::new(data.cast_mut()) {
-        Some(start) => (start, len),
-        None => (NonNull::dangling(), 0),
-    };
-    let made = if release.owes_nothing() {
-        Ok(ByteBuf::standing(start, len))
-    } else {
-        ByteBuf::aliased(start.as_ptr(), len, release)
-    };
-    store_bytes(bytes, made)
 }
 
 /// [`crate::platform::z_bytes_from_buf`]'s body: the payload describes the caller's buffer and
@@ -3155,6 +3174,8 @@ mod block_tests {
     }
 
     std::thread_local! {
+        /// How many blocks this thread's own blocks have taken ([`own_block`]).
+        static OWN_TAKEN: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         /// Where this thread's payload blocks come from ([`blocks_refused`], [`blocks_of_its_own`]).
         pub(super) static BLOCKS: core::cell::Cell<Blocks> = const {
             core::cell::Cell::new(Blocks::Pools)
@@ -3186,6 +3207,7 @@ mod block_tests {
     pub(super) fn own_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
         let size = crate::process_pool::payload_block_of(bytes)?;
         let layout = std::alloc::Layout::from_size_align(size, 16).ok()?;
+        OWN_TAKEN.set(OWN_TAKEN.get() + 1);
         // SAFETY: a layout of at least one alignment's bytes.
         NonNull::new(unsafe { std::alloc::alloc(layout) }).map(|at| (at, size))
     }
@@ -3422,7 +3444,7 @@ mod block_tests {
     /// and neither does its clone, and neither counts itself: both read the caller's bytes where
     /// they lie, and a writer it is appended to holds them as a piece of its own that reads them
     /// where they lie, after the writer's bytes or alone. CONTROL: the same bytes with a deleter
-    /// are a block's. Turned red by `store_aliased_payload` taking a block for them, by a clone
+    /// are a block's. Turned red by `slice_from` taking a block for them, by a clone
     /// that copies them, or by a chain's readers reading the bit they stand by as [`CHAIN`].
     #[test]
     fn a_payload_no_deleter_releases_holds_no_block_of_a_pool() {
@@ -3898,6 +3920,96 @@ mod block_tests {
         assert_eq!(kept, after, "only the last piece is copied");
     }
 
+    /// Past the most pieces, a writer whose last piece was cut short lays it into a block of twice
+    /// its cut each time it fills it, where zenoh-pico's writer, whose slices have no limit, opens
+    /// another (`vendor/zenoh-pico/src/collections/bytes.c` @
+    /// `_z_slice_t s = _z_slice_make(writer->cache->len * 2);`) and copies none. The cost is held:
+    /// from a piece of one byte to the largest room, the bytes copied are fewer than twice the
+    /// largest room and the blocks taken one per doubling. Turned red by a widening that copies or
+    /// takes more, or one that opens a piece past the most.
+    #[test]
+    fn a_last_piece_widened_past_the_most_pieces_copies_less_than_twice_the_largest_room() {
+        blocks_of_its_own(|| {
+            let mut writer = ChainWriter::new();
+            for k in 0..MOST_PIECES - 1 {
+                writer
+                    .append(&ByteBuf::copy_of(&[(k % 251) as u8]).expect("room"))
+                    .expect("room");
+            }
+            writer.write_all(b"a").expect("room");
+            assert_eq!(
+                (writer.pieces(), writer.last_len(), writer.room),
+                (MOST_PIECES, 1, 0),
+                "CONTROL: a last piece of one byte, its cut"
+            );
+            let (start, mut taken, mut copied) = (OWN_TAKEN.get(), OWN_TAKEN.get(), 0usize);
+            while writer.last_len() < LARGEST_ROOM {
+                let len = writer.last_len();
+                writer.write_all(b"b").expect("room");
+                if OWN_TAKEN.get() != taken {
+                    copied += len;
+                    taken = OWN_TAKEN.get();
+                }
+                assert_eq!(writer.pieces(), MOST_PIECES, "no piece past the most");
+            }
+            let doublings = (usize::BITS - LARGEST_ROOM.leading_zeros()) as usize;
+            assert!(copied < 2 * LARGEST_ROOM, "copied {copied}");
+            assert!(taken - start <= doublings, "{} blocks taken", taken - start);
+            assert_eq!(writer.len(), MOST_PIECES - 1 + LARGEST_ROOM);
+        });
+    }
+
+    /// An append refused for a piece it cannot copy, after it has shared the pieces before it,
+    /// lets those shares go and leaves the writer as it was: its length, its room, its pieces and
+    /// its bytes, and the shared piece's block held by its payload alone again. Turned red by a
+    /// refusal that keeps a share it wrote, or one that lets a piece of the writer's own go.
+    #[test]
+    fn an_append_refused_halfway_lets_its_shares_go() {
+        let mut writer = ChainWriter::new();
+        writer.write_all(b"ab").expect("room");
+        writer.write_all(b"c").expect("room");
+        writer.chain.own_table(4).expect("room");
+        let (extent, room, pieces, before) = (
+            writer.extent,
+            writer.room,
+            writer.pieces(),
+            bytes_of(&writer),
+        );
+        let mut chain = ByteBuf::copy_of(b"de").expect("room");
+        let table = chain.own_table(2).expect("room");
+        // SAFETY: the chain's table, of this one holder, has room for a second piece; the lent
+        // bytes are static.
+        unsafe {
+            table.pieces_at().add(1).write(ByteBuf::lent(b"fg"));
+            table.count_word().write(2);
+        }
+        chain.extent = 4 | CHAIN;
+        let first = |chain: &ByteBuf| chain.piece_bufs().first().map_or(0, ByteBuf::holders);
+        assert_eq!(
+            first(&chain),
+            1,
+            "CONTROL: the first piece held by the chain alone"
+        );
+        assert_eq!(
+            blocks_refused(|| writer.append(&chain)),
+            Err(NoRoom),
+            "no block for the lent piece's copy"
+        );
+        assert_eq!(
+            (
+                writer.extent,
+                writer.room,
+                writer.pieces(),
+                bytes_of(&writer)
+            ),
+            (extent, room, pieces, before)
+        );
+        assert_eq!(first(&chain), 1, "the share let go");
+        drop(chain);
+        writer.write_all(b"d").expect("room");
+        assert_eq!(walk(writer.finish()), [b"ab".to_vec(), b"cd".to_vec()]);
+    }
+
     /// A push within the room reserved puts the value while there is room and refuses it, the items
     /// as they were, once there is none, where a growing push would have taken more. Turned red by a
     /// `push_within` that grows the items.
@@ -3959,6 +4071,43 @@ mod block_tests {
             assert_eq!(writer.piece(k), Some(&part[..]), "piece {k}");
         }
         assert_eq!(writer.piece(MOST_PIECES), None);
+    }
+
+    /// One reading reads a chain for each reader: a piece by its index and none past the last,
+    /// bytes copied from a start at a piece's end, and bytes found where they lie when one piece
+    /// holds them and joined when they cross pieces. Turned red by a reading that counts a start at
+    /// a piece's end in that piece, or finds bytes in a piece that holds only part of them.
+    #[test]
+    fn one_reading_reads_each_readers_bytes_at_the_pieces_edges() {
+        let mut writer = ChainWriter::new();
+        for part in [&b"ab"[..], b"cde", b"f"] {
+            writer
+                .append(&ByteBuf::copy_of(part).expect("room"))
+                .expect("room");
+        }
+        let chain = writer.finish();
+        assert_eq!(
+            (chain.piece(0), chain.piece(2), chain.piece(3)),
+            (Some(&b"ab"[..]), Some(&b"f"[..]), None)
+        );
+        let mut out = [0u8; 4];
+        // SAFETY: `out` has room for four bytes, apart from the chain's.
+        let copied = unsafe { chain.copy_to(2, out.as_mut_ptr(), 4) };
+        assert_eq!(
+            (copied, &out[..]),
+            (4, &b"cdef"[..]),
+            "a start at a piece's end"
+        );
+        // SAFETY: a copy of no byte writes none.
+        assert_eq!(unsafe { chain.copy_to(0, core::ptr::null_mut(), 0) }, 0);
+        match chain.joined(2, 3).expect("room") {
+            Joined::Lies(bytes) => assert_eq!(bytes, b"cde"),
+            Joined::Copied(_) => panic!("cde lies in one piece"),
+        }
+        match chain.joined(3, 3).expect("room") {
+            Joined::Copied(copy) => assert_eq!(copy.as_slice(), b"def"),
+            Joined::Lies(_) => panic!("def crosses two pieces"),
+        }
     }
 
     /// A copy out of a chain reads across its pieces from any offset, as many bytes as asked and
@@ -4670,6 +4819,43 @@ mod slice_from_tests {
             z_slice_drop(z_slice_move(&mut slice));
             z_string_drop(z_string_move(&mut string));
             assert_eq!(runs.load(Ordering::SeqCst), 4, "each released once");
+        }
+    }
+
+    /// A slice and a string that take the caller's buffer with no deleter still describe it as
+    /// an alias, so their views read its length, while a payload of such bytes stands with no
+    /// block. Turned red by a slice or a string standing as a payload does, whose extent carries
+    /// the standing flag its view reads as a length.
+    #[test]
+    fn a_buffer_taken_with_no_deleter_stands_only_as_a_payload() {
+        // SAFETY: as above; the buffer outlives every value that describes it.
+        unsafe {
+            let source = *b"abc\0";
+            let at = source.as_ptr().cast_mut();
+            let mut slice = z_owned_slice_t::null_value();
+            let mut string = z_owned_string_t::null_value();
+            let mut bytes = z_owned_bytes_t::null_value();
+            let none = core::ptr::null_mut();
+            assert_eq!(z_slice_from_buf(&mut slice, at, 3, None, none), Z_OK);
+            assert_eq!(z_string_from_str(&mut string, at.cast(), None, none), Z_OK);
+            assert_eq!(
+                crate::platform::z_bytes_from_static_buf(&mut bytes, at, 3),
+                Z_OK
+            );
+            assert_eq!(z_slice_len(z_slice_loan(&slice)), 3);
+            assert_eq!(z_slice_data(z_slice_loan(&slice)), at.cast_const());
+            assert_eq!(z_string_len(z_string_loan(&string)), 3);
+            assert!(holds_block(&slice), "a slice holds its alias");
+            assert!(
+                holds_block(core::ptr::from_ref(&string).cast()),
+                "as a string does"
+            );
+            assert_eq!(payload_of(&bytes), b"abc");
+            let held = &*core::ptr::from_ref(&bytes).cast::<ByteBuf>();
+            assert!(held.block.is_none(), "a payload of them stands");
+            z_slice_drop(z_slice_move(&mut slice));
+            z_string_drop(z_string_move(&mut string));
+            z_bytes_drop(z_bytes_move(&mut bytes));
         }
     }
 
