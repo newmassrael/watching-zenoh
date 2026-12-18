@@ -104,7 +104,7 @@ Rows at the gate's tip (on lopen-4 and origin/main): 90 branches in 83 rows.
 | ib-4 | declarations, keys, interests (5.4) | branch ib4-1218 | measured |
 | ib-5 | delivery, replies, queries, replay (5.5) | branch ib5-1218 | measured |
 | ib-5b | a path's lane answer held to the domain (5.5b) | branch ib6-1218 | measured |
-| 6 | crates outside the pico images | not started | none in a case |
+| 6 | crates outside the pico images (5.6) | branch ib7-1218 | none in a case |
 
 The target, per case, is that a build whose domain is one value links no body of any other value.
 For client and peer, that is the sum of those bodies. No body was read by bytes before a step,
@@ -208,3 +208,18 @@ refuses an answer the domain leaves out (`PathRefused::OverloadOutsideDomain`, w
 path door answers `ZEXT_ERR_POLICY_OFF`, as a link's crossing), and `copied.rs::admit_with` (2)
 and `link_settings.rs::states_dispatch_lane` read it by the domain. Their kept rows leave the
 table: 24 kept.
+
+### 5.6 Step 6: crates outside the pico images
+
+The eight branches of wz-capi-c (`offload.rs::spawn`, `overload_value`), wz-node-time
+(`event_log.rs::full_policy`, `node_clock.rs::over_source_bounded`), wz-router-core
+(`held_declared_key`, `tables_cell.rs::new`), wz-runtime-zephyr (`keep_alive`) and
+wz-session-lwip (`keeps_alive`) read their value by the domain. The keepalive tests of zephyr and
+lwIP read a value the domain leaves out as the build's, as the fold does. No case of the size
+ledger links these crates, so the step moves no image.
+
+What is left in `sites` (7 rows) is wz-runtime-tokio's, wz-capi-core's and the tokio test
+support's, which leave with the tokio engine. The 24 kept rows are by kind: a refusal or a domain
+check itself (2), a fact the core reports (6), a fixed form zenoh's builders write (2), zenoh's
+own naming or consolidation column (3), a generic package seam whose build caller folds (3), a
+group's own option beside the session's (1), and a rule its tests read for every value (7).
