@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix (red on main): wz-runtime-posix with interface-rule did not compile: resolve's rule arm filled 3 of Plan's 6 fields (E0063) and a test named the removed LinkPlan (E0433), from deeb59f9eb and b0f1d8c1c3 crossing. resolve_into assigns the fields.
+'''
+changes = '''
+crates/wz-runtime-posix resolve and its test.
+'''
+verification = '''
+Lane: clippy posix host-multicast and +interface-rule,multicast-locator-keys rc 0; multicast::tests 39 passed, interface-rule form 41 passed.
+'''
+carry = '''
+none
+'''
