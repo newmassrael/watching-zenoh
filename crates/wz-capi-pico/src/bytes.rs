@@ -1901,6 +1901,9 @@ unsafe fn store_bytes(dst: *mut z_owned_bytes_t, made: Result<ByteBuf, NoRoom>) 
 ///
 /// # Safety
 /// `dst` is valid and writable as an owned payload, slice or string.
+// Out of line: each door that refuses one ends in it, as a call rather than a copy of the value.
+#[cold]
+#[inline(never)]
 unsafe fn refuse_owned(dst: *mut z_owned_bytes_t) -> ZResult {
     *dst = z_owned_bytes_t::null_value();
     Z_ERR_NULL
@@ -1997,13 +2000,10 @@ unsafe fn copy_run(
     // A slice of no bytes, one that starts nowhere among them, is copied empty, as zenoh-pico copies it
     // whatever its start (`vendor/zenoh-pico/src/collections/slice.c` @
     // `assert(src->len == 0 || src->start != NULL);`); one that counts bytes at no start is refused.
-    if src.is_null() || ((*src)._start.is_null() && (*src)._len != 0) {
-        return refuse_owned(dst.cast());
-    }
-    let bytes: &[u8] = if (*src)._len == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts((*src)._start, (*src)._len)
+    let bytes: &[u8] = match src.as_ref() {
+        Some(view) if !view._start.is_null() => core::slice::from_raw_parts(view._start, view._len),
+        Some(view) if view._len == 0 => &[],
+        _ => return refuse_owned(dst.cast()),
     };
     let made = if terminated {
         ByteBuf::text_of(&[bytes])
@@ -2233,7 +2233,8 @@ unsafe fn slice_from(
                 Makes::SliceView | Makes::StringView => Z_ERR_NULL,
             };
         }
-        let bytes: &[u8] = if data.is_null() || len == 0 {
+        // A null source left here counts no bytes.
+        let bytes: &[u8] = if data.is_null() {
             &[]
         } else {
             core::slice::from_raw_parts(data, len)
