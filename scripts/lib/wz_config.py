@@ -9957,6 +9957,14 @@ def resolved_package_slot(kconf) -> str:
     return sym.str_value if sym is not None else ""
 
 
+def resolved_patches(kconf) -> list[str]:
+    """The cargo patches a resolved configuration names, none where it names none: the package's
+    crate in the place of the slot (`package_slot_args`). Every cargo run of the configuration's
+    build takes them, whichever crate it builds, since a crate whose graph reaches the slot and is
+    built without them links the slot of the tree, not the package's."""
+    return package_slot_args(resolved_package_slot(kconf))
+
+
 def resolved_session_profiles(kconf) -> str:
     """The file of session profiles a resolved configuration names: empty where it names none, or
     where its tree has no such symbol (an image's own Kconfig)."""
@@ -9973,7 +9981,7 @@ def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
     that took the arguments alone would build the configuration's capabilities at the host defaults
     of every build constant."""
     features = resolved_features(decl, abi, kconf)
-    return (cargo_args_of(features).split() + package_slot_args(resolved_package_slot(kconf)),
+    return (cargo_args_of(features).split() + resolved_patches(kconf),
             resolved_limit_env(decl, kconf) + resolved_policy_env(decl, kconf, abi, features)
             + session_profiles_env(resolved_session_profiles(kconf)))
 
