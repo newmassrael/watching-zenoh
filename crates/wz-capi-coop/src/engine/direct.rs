@@ -5329,7 +5329,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     DirectFace<L, C, Abi>
 {
     /// The row's place for its link as the holder a dial writes its link in (`MadeHold`), the
-    /// link it makes owned by the face's record until it is placed (`Face::opened`). Asked only
+    /// link it makes owned by the face's link until it is placed (`Link::Made`). Asked only
     /// while the row holds no link: the read let go of the last one, and where a send on another
     /// thread may still hold its parts, a dial is begun only once they went (`Self::room_free`),
     /// so one under way answers into a free place.
@@ -12022,8 +12022,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 brought_up = core::mem::take(&mut place.up.brought_up);
                 #[cfg(any(feature = "listen", feature = "group"))]
                 {
-                    rests = place.face.opened.is_none()
-                        && !matches!(place.face.link, Link::Dialing(_))
+                    rests = !matches!(place.face.link, Link::Dialing(_) | Link::Made(_))
                         && matches!(place.row.life.phase(), LinkPhase::Idle | LinkPhase::Closed);
                 }
                 #[cfg(feature = "listen")]
@@ -13503,7 +13502,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && core
                 .faces
                 .face(face.at())
-                .is_some_and(|record| record.opened.is_some())
+                .is_some_and(|record| matches!(record.link, Link::Made(_)))
         {
             return self.begin_handshake(face, core, slot, placing);
         }
@@ -13644,7 +13643,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => return self.leave_placing(face),
             }
         };
-        // The face's place found once: its record holds the made link, its row names the endpoint
+        // The face's place found once: its link holds the made link, its row names the endpoint
         // the life stands at.
         let place = state
             .engine
@@ -13654,8 +13653,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(place) = place else {
             return LinkInput::HandshakeRefused(Refused::Endpoint);
         };
-        let Some((opened, made)) = place.face.opened.take() else {
-            return LinkInput::HandshakeRefused(Refused::Endpoint);
+        let (opened, made) = match core::mem::replace(&mut place.face.link, Link::Idle) {
+            Link::Made(made) => made,
+            held => {
+                place.face.link = held;
+                return LinkInput::HandshakeRefused(Refused::Endpoint);
+            }
         };
         // The endpoint is the one the life's row names unless the dial named one apart: the life
         // stands at the dial that made the link until its handshake is told begun. A taken link's
@@ -14318,7 +14321,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             DialEndpoint::Port(row) => Some(row),
             _ => None,
         });
-        place.face.opened = Some((opened, MadeLink::Taken(port)));
+        place.face.link = Link::Made((opened, MadeLink::Taken(port)));
         // Held from here on, so the walk reaches the row whose placing is left to its place.
         self.direct.hold_face(at, true);
         let input = self.begin_handshake(

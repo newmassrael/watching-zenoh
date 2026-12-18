@@ -300,7 +300,7 @@ pub trait LinkCounts {
 /// `lifetime-counts` — what the link placed at a face, as `link` holds it, has counted so far,
 /// while it holds one that keeps a count.
 #[cfg(feature = "lifetime-counts")]
-fn totaled<W: LinkCounts, D>(link: &Link<W, D>) -> Option<LinkTotals> {
+fn totaled<W: LinkCounts, D, M>(link: &Link<W, D, M>) -> Option<LinkTotals> {
     link.placed().and_then(LinkCounts::link_totals)
 }
 
@@ -308,7 +308,7 @@ fn totaled<W: LinkCounts, D>(link: &Link<W, D>) -> Option<LinkTotals> {
 /// it holds one: a link counts from the moment it is put in, its handshake included, until it is
 /// let go of.
 #[cfg(feature = "resource-snapshot")]
-fn counted<W: LinkCounts, D>(link: &Link<W, D>) -> Option<BuildMessageReading> {
+fn counted<W: LinkCounts, D, M>(link: &Link<W, D, M>) -> Option<BuildMessageReading> {
     link.placed().map(LinkCounts::message_reading)
 }
 
@@ -341,10 +341,10 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     fn id(&self, row: &Self::Row) -> Option<FaceId>;
 
     /// The face's link.
-    fn link(&self) -> &Link<Self::Placed, Self::Dial>;
+    fn link(&self) -> &Link<Self::Placed, Self::Dial, Self::Held>;
 
     /// The face's link, to replace.
-    fn link_mut(&mut self) -> &mut Link<Self::Placed, Self::Dial>;
+    fn link_mut(&mut self) -> &mut Link<Self::Placed, Self::Dial, Self::Held>;
 
     /// The life of the face's link, in its row `row`: where it stands, the one state of it the
     /// session keeps.
@@ -354,19 +354,21 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// a setting beside the life's moves, which moves no count of them.
     fn end_retry(&mut self, row: &mut Self::Row);
 
-    /// What owns a link the face's dial made, as the face holds it for its handshake: its two
+    /// What owns a link the face's dial made, as the face is handed it for its handshake: its two
     /// handles where the link lies in a cell of its own ([`OpenedLink`]), or what owns it in a
     /// place of the session's (`MadeHold::Made`).
     type Made;
 
-    /// Hold `made`, the link the face's dial made, for its handshake: made to the endpoint
-    /// `named` names apart, or to the session's own its life dials where it names none.
-    fn hold_made(&mut self, made: Self::Made, named: DialNamed);
+    /// What the face's link holds of a link made for it whose handshake is not begun
+    /// ([`Link::Made`]): the link and what the record keeps of its endpoint. A record that keeps
+    /// no made link names `Infallible`.
+    type Held;
 
-    /// Whether the face holds a link its dial made ([`Self::hold_made`]) whose handshake is not
-    /// begun: one made as its dial began reads as the dial made at the face's next read
-    /// ([`LinkSupervisor::read_face`]).
-    fn holds_made(&self) -> bool;
+    /// Hold `made`, the link the face's dial made, for its handshake, as the face's link
+    /// ([`Link::Made`]): made to the endpoint `named` names apart, or to the session's own its
+    /// life dials where it names none. A face whose link holds it reads as the dial made at its
+    /// next read while its life still dials ([`LinkSupervisor::read_face`]).
+    fn hold_made(&mut self, made: Self::Made, named: DialNamed);
 
     /// `link-loss-count` — what the face's link lost in its life ([`LinkLoss`]), handed as the
     /// face lets the link go ([`LinkSupervisor::put_link`], [`LinkSupervisor::put_dial`]): a
@@ -2386,17 +2388,21 @@ impl<R: SiteRow> LendsSession for SiteWire<'_, R> {
 /// apart from the face, in the row of the dials its place of the faces' table holds ([`DialRow`]):
 /// a face has one dial at most, and its link is no larger than a handle on a link's place
 /// whatever it holds.
-pub enum Link<W, D> {
+pub enum Link<W, D, M = core::convert::Infallible> {
     /// No link: not dialled yet, between two dials, waiting to dial again, or standing by.
     Idle,
     /// A dial under way, in its place's row, asked at each move of the face ([`Dial::answer`]).
     Dialing(DialRow<D>),
+    /// A link made for the face whose handshake is not begun, as the record holds it
+    /// ([`FaceRecord::hold_made`]): the face's one owner of the link from its dial's answer to its
+    /// placing, let go of with any link put in its place. No send goes through it.
+    Made(M),
     /// A link in its handshake or established, as the record keeps it: the session's sends go
     /// through it once it is up.
     Placed(W),
 }
 
-impl<W, D> Link<W, D> {
+impl<W, D, M> Link<W, D, M> {
     /// What the record keeps of the link while it is in its handshake or up.
     pub fn placed(&self) -> Option<&W> {
         match self {
@@ -4591,7 +4597,7 @@ impl<
         &mut self,
         faces: &mut P,
         at: usize,
-        link: Link<F::Placed, L::Dial>,
+        link: Link<F::Placed, L::Dial, F::Held>,
     ) {
         if let Some(place) = self.relink(faces, at, link) {
             Dial::let_go_in(place.dials);
@@ -4624,7 +4630,7 @@ impl<
         &mut self,
         faces: &'a mut P,
         at: usize,
-        link: Link<F::Placed, L::Dial>,
+        link: Link<F::Placed, L::Dial, F::Held>,
     ) -> Option<PlaceMut<'a, F, L::Dial, N>> {
         self.regenerated();
         self.moved();
@@ -4635,7 +4641,11 @@ impl<
 
     /// Write `link` in `place`, in place of the one it held, which is let go of.
     #[inline(always)]
-    fn link_in(&mut self, place: &mut PlaceMut<'_, F, L::Dial, N>, link: Link<F::Placed, L::Dial>) {
+    fn link_in(
+        &mut self,
+        place: &mut PlaceMut<'_, F, L::Dial, N>,
+        link: Link<F::Placed, L::Dial, F::Held>,
+    ) {
         #[cfg(feature = "resource-snapshot")]
         if let Some(gone) = counted(place.face.link()) {
             self.receive_ledger.retire(&gone);
@@ -4908,7 +4918,7 @@ impl<
             let dialing = face
                 .life(face_row)
                 .is_some_and(|life| matches!(life.phase(), LinkPhase::Dialing { .. }));
-            if dialing && face.holds_made() {
+            if dialing && matches!(face.link(), Link::Made(_)) {
                 return FaceRead {
                     role,
                     input: LinkInput::DialMade,
@@ -5441,7 +5451,6 @@ impl<
         &mut self,
         faces: &mut P,
         drain: CloseDrain<'_, W>,
-        mut each: impl FnMut(&mut F),
     ) {
         self.regenerated();
         self.port_moved();
@@ -5449,7 +5458,11 @@ impl<
         self.ports.edit().rows().clear();
         for (_, place) in faces.placed_mut() {
             let PlaceMut { face, .. } = place;
-            each(face);
+            // A link made for the face and never placed has no peer to tell: it goes with the
+            // dial that made it.
+            if matches!(face.link(), Link::Made(_)) {
+                *face.link_mut() = Link::Idle;
+            }
             if P::closes_side_by_side() {
                 if let Some(wire) = face.link().wire() {
                     wire.tell_close();
@@ -5917,7 +5930,7 @@ mod tests {
             self.links.drop_face(&mut self.table, at)
         }
 
-        fn put_link(&mut self, at: usize, link: Link<F::Placed, L::Dial>) {
+        fn put_link(&mut self, at: usize, link: Link<F::Placed, L::Dial, F::Held>) {
             self.links.put_link(&mut self.table, at, link);
         }
 
@@ -6055,25 +6068,25 @@ mod tests {
         /// The end as a session's reader ends its faces, on a stack whose waits find nothing and a
         /// clock that stands: a test whose links owe at their close drains them through
         /// [`Self::end_faces_draining`].
-        fn end_faces(&mut self, _: &mut (), each: impl FnMut(&mut F)) {
+        fn end_faces(&mut self, _: &mut ()) {
             let drain = CloseDrain {
                 waits: &crate::session_drive::NoWaits,
                 sleep_us: &mut |_| {},
             };
-            self.end(drain, each);
+            self.end(drain);
         }
 
         /// [`Self::end_faces`], draining the links' closes with `drain`.
         fn end_faces_draining<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) {
-            self.end(drain, |_| {});
+            self.end(drain);
         }
 
         /// The end as an engine makes it: every peer told and the closes drained, then each
         /// face's life closed, its link let go of and its place with it but the dial role's.
         /// These tests place links without driving the faces' lives through them, so each face
         /// is let go of whatever its life answers the close.
-        fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>, each: impl FnMut(&mut F)) {
-            self.links.tell_end(&mut self.table, drain, each);
+        fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) {
+            self.links.tell_end(&mut self.table, drain);
             for at in 0..FacePlaces::<F>::places(&self.table) {
                 if let Some(PlaceMut { face, .. }) = FacePlaces::<F>::place_mut(&mut self.table, at)
                 {
@@ -6489,11 +6502,9 @@ mod tests {
 
         type Made = OpenedLink<Self::Pump>;
 
-        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
+        type Held = core::convert::Infallible;
 
-        fn holds_made(&self) -> bool {
-            false
-        }
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
     }
 
     /// A link that reads nothing, holding input or not.
@@ -8180,11 +8191,9 @@ mod tests {
 
         type Made = OpenedLink<Self::Pump>;
 
-        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
+        type Held = core::convert::Infallible;
 
-        fn holds_made(&self) -> bool {
-            false
-        }
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
     }
 
     /// A face whose link is held as a handle of the record's own kind, not as the link's parts,
@@ -8213,7 +8222,7 @@ mod tests {
         let read = faces.read_face(&(), 0, 0);
         assert!(read.input == LinkInput::Ended, "the handle's end read");
         assert_eq!(aborted.get(), 0, "CONTROL: nothing ended the link yet");
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut ());
         assert_eq!(aborted.get(), 1, "the handle ended the link");
     }
 
@@ -8245,7 +8254,7 @@ mod tests {
             (0, 0),
             "CONTROL: the link stands before the end"
         );
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut ());
         assert_eq!(ended.load(Ordering::SeqCst), 1, "the link was ended once");
         assert_eq!(aborted.get(), 1, "and aborted after");
     }
@@ -8457,11 +8466,9 @@ mod tests {
 
         type Made = OpenedLink<Self::Pump>;
 
-        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
+        type Held = core::convert::Infallible;
 
-        fn holds_made(&self) -> bool {
-            false
-        }
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
     }
 
     /// The waits of a stack each of whose waits finds room, each counted a tick of the close's
@@ -8863,7 +8870,7 @@ mod tests {
         assert!(faces.owes_write(), "the link's write owed read");
         faces.put_link(0, Link::Placed(apart(false)));
         assert!(!faces.owes_write(), "a link that owes nothing again");
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut ());
     }
 
     /// The owner of what a confined face's place holds in the tests below: one test's thread.
@@ -10584,11 +10591,9 @@ mod tests {
 
         type Made = OpenedLink<Self::Pump>;
 
-        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
+        type Held = core::convert::Infallible;
 
-        fn holds_made(&self) -> bool {
-            false
-        }
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
     }
 
     /// A link placed again at a face's place is read through the row it was placed from, and the
@@ -10618,7 +10623,7 @@ mod tests {
         faces.put_link(0, Link::Idle);
         let first_reads = first.reads.get();
         faces.put_link(0, placed_from(second));
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut ());
         assert!(second_end.aborted.get(), "the link placed again is ended");
         assert!(
             !first_end.aborted.get(),
@@ -10728,7 +10733,7 @@ mod tests {
             "so its link is not retired beside being held"
         );
 
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut ());
         assert!(faces.faces().all(|face| face.link().placed().is_none()));
         assert_eq!(
             faces.message_reading().messages,
@@ -10823,7 +10828,7 @@ mod tests {
             "so its link is not retired beside being held"
         );
 
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut ());
         assert_eq!(
             faces.link_totals(),
             counted_totals(10),
@@ -10876,11 +10881,9 @@ mod tests {
 
         type Made = OpenedLink<Self::Pump>;
 
-        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
+        type Held = core::convert::Infallible;
 
-        fn holds_made(&self) -> bool {
-            false
-        }
+        fn hold_made(&mut self, _: Self::Made, _: DialNamed) {}
 
         fn life_lost(&mut self, loss: LinkLoss) {
             self.lost += loss.messages_this_life;
@@ -10975,7 +10978,7 @@ mod tests {
         moved(&faces, "a face placed");
         assert_eq!(faces.drop_face(&(), 1), Some(1));
         moved(&faces, "a face dropped");
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut ());
         moved(&faces, "the links ended");
     }
 
@@ -11170,11 +11173,11 @@ mod tests {
         Begun::alone(DialStart::Made(opened))
     }
 
-    /// A test face that keeps the link its dial made, as a session's record keeps it for its
-    /// handshake.
+    /// A test face that keeps the link its dial made in its link, as a session's record keeps it
+    /// for its handshake.
     struct Keeping {
         face: TestFace,
-        made: Option<OpenedLink<OwnedHeapLink>>,
+        link: Link<TestWire, Answer, OpenedLink<OwnedHeapLink>>,
     }
 
     impl FaceRecord for Keeping {
@@ -11188,12 +11191,12 @@ mod tests {
             self.face.id(row)
         }
 
-        fn link(&self) -> &TestLink {
-            self.face.link()
+        fn link(&self) -> &Link<TestWire, Answer, OpenedLink<OwnedHeapLink>> {
+            &self.link
         }
 
-        fn link_mut(&mut self) -> &mut TestLink {
-            self.face.link_mut()
+        fn link_mut(&mut self) -> &mut Link<TestWire, Answer, OpenedLink<OwnedHeapLink>> {
+            &mut self.link
         }
 
         fn life<'a>(&'a self, row: &'a ()) -> Option<&'a UnicastLink> {
@@ -11206,12 +11209,10 @@ mod tests {
 
         type Made = OpenedLink<Self::Pump>;
 
-        fn hold_made(&mut self, made: Self::Made, _: DialNamed) {
-            self.made = Some(made);
-        }
+        type Held = OpenedLink<Self::Pump>;
 
-        fn holds_made(&self) -> bool {
-            self.made.is_some()
+        fn hold_made(&mut self, made: Self::Made, _: DialNamed) {
+            self.link = Link::Made(made);
         }
     }
 
@@ -11228,8 +11229,16 @@ mod tests {
             link: Link::Idle,
             life: life_in(&[LinkInput::Open]),
         };
-        let made = None;
-        Supervised::new(Net, Keeping { face, made }, 2, 2).expect("the heap holds two waits")
+        Supervised::new(
+            Net,
+            Keeping {
+                face,
+                link: Link::Idle,
+            },
+            2,
+            2,
+        )
+        .expect("the heap holds two waits")
     }
 
     /// A link the stack made as its dial began is held by its face in place of the dial it held.
@@ -11259,8 +11268,10 @@ mod tests {
             "the dial it held is let go of"
         );
         let face = faces.face(0).expect("the dial role's face");
-        assert!(matches!(face.face.link, Link::Idle));
-        assert!(face.made.is_some(), "the face holds the link it was handed");
+        assert!(
+            matches!(face.link, Link::Made(_)),
+            "the face's link holds the link it was handed"
+        );
         assert_eq!(gone.get(), 0);
 
         let mut faces = keeping();
@@ -11275,7 +11286,9 @@ mod tests {
             LinkInput::DialPending,
             "made at the face's next read"
         );
-        assert!(faces.face(0).is_some_and(FaceRecord::holds_made));
+        assert!(faces
+            .face(0)
+            .is_some_and(|face| matches!(face.link, Link::Made(_))));
         assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::DialMade);
 
         let under_way = Begun::alone(DialStart::UnderWay(Answer(None, None)));
@@ -11293,6 +11306,46 @@ mod tests {
         );
         assert_eq!(input, LinkInput::DialPending, "past the table");
         assert_eq!(lost.get(), 1, "the link made for no face is let go of");
+    }
+
+    /// A link made for a face and never placed is let go of with the link put in its place, and
+    /// at the session's end, which tells its peer nothing. Turned red by a made link kept beside
+    /// the link that replaced it (`LinkSupervisor::put_link`) or past the end
+    /// (`LinkSupervisor::tell_end`).
+    #[test]
+    fn a_made_link_goes_with_the_link_put_in_its_place_and_with_the_end() {
+        let gone = Rc::new(Cell::new(0));
+        let mut faces = keeping();
+        let input = faces.links.ask_dial(
+            &mut faces.table,
+            0,
+            made_at_once(&gone),
+            &faces.texts,
+            &mut InCell,
+        );
+        assert_eq!(input, LinkInput::DialMade);
+        faces.put_link(0, Link::Idle);
+        assert_eq!(gone.get(), 1, "let go of with the link put in its place");
+
+        let mut faces = keeping();
+        let input = faces.links.ask_dial(
+            &mut faces.table,
+            0,
+            made_at_once(&gone),
+            &faces.texts,
+            &mut InCell,
+        );
+        assert_eq!(input, LinkInput::DialMade);
+        assert_eq!(gone.get(), 1, "held until the end");
+        let drain = CloseDrain {
+            waits: &crate::session_drive::NoWaits,
+            sleep_us: &mut |_| {},
+        };
+        faces.links.tell_end(&mut faces.table, drain);
+        assert_eq!(gone.get(), 2, "let go of at the end");
+        assert!(faces
+            .face(0)
+            .is_some_and(|face| matches!(face.link, Link::Idle)));
     }
 
     /// The dial role's face whose link was lost reads the departure of that link told once its
@@ -14341,7 +14394,7 @@ mod tests {
         let open = Rc::new(Cell::new(PortOpen::Listening));
         let (mut faces, _asked) = late_port(&open);
         assert!(faces.listens(), "CONTROL: the port is held");
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut ());
         assert!(!faces.listens(), "the port went with the links");
         assert!(faces.accept_at(0).is_none(), "no port is asked");
 
@@ -14354,7 +14407,7 @@ mod tests {
             );
             assert!(faces.links.port_refused(1, |_| Some((pace, 100))));
             assert!(faces.listens(), "CONTROL: a port kept to listen on again");
-            faces.end_faces(&mut (), |_| {});
+            faces.end_faces(&mut ());
             assert!(!faces.listens(), "the port kept apart went too");
             assert_eq!(faces.links.ports_again_at(), None);
         }
@@ -14505,7 +14558,7 @@ mod tests {
         {
             assert!(faces.links.port_refused(1, |_| Some((pace, 500))));
             assert_eq!(faces.links.ports_again_at(), Some(500), "a port kept apart");
-            faces.end_faces(&mut (), |_| {});
+            faces.end_faces(&mut ());
             assert_eq!(faces.links.ports_again_at(), None, "the rows cleared");
         }
     }
@@ -14940,9 +14993,7 @@ mod tests {
             link: Link::Placed(wire(&local, opening, false, false)),
         };
         assert!(faces.place_face(1, other).is_ok());
-        let mut shown = 0;
-        faces.end_faces(&mut (), |_| shown += 1);
-        assert_eq!(shown, 2);
+        faces.end_faces(&mut ());
         assert_eq!(up_ended.get(), 1, "an established peer is told");
         assert_eq!(opening_ended.get(), 0, "a handshake under way is not");
         assert_eq!(faces.held(), 1);
@@ -14951,7 +15002,7 @@ mod tests {
         assert!(matches!(dial(&faces).link, Link::Idle));
 
         faces.put_dial(0, dialing(None));
-        faces.end_faces(&mut (), |_| {});
+        faces.end_faces(&mut ());
         assert!(
             faces.face_dial(0).is_none(),
             "the dial role's dial goes as its face is ended"
@@ -15629,7 +15680,7 @@ mod tests {
                         });
                     });
                     taken.park();
-                    faces.end_faces(&mut (), |_| {});
+                    faces.end_faces(&mut ());
                     assert!(end.aborted.get(), "the link aborted at once, with no lend");
                     assert_eq!(
                         ended.load(Ordering::SeqCst),

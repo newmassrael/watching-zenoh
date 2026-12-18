@@ -8512,17 +8512,15 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> SessionParts
 /// the session's declarations to that link's peer stands (`replay`). Its row of the session core
 /// lies in the session's table of faces at the same place (`registry::FaceTable`).
 struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
-    link: Link<FacePlaced<C, L, Abi>, L::Dial>,
+    /// The face's link through its whole life: the dial under way, the link made for the face
+    /// and not placed yet (its last dial's until its handshake is begun, or one taken off a port
+    /// whose placing was left to the face's place, `Session::leave_placing`), and the placed link.
+    link: RecordLink<C, L, Abi>,
     /// The callbacks of the engine the face is a record of, whose query plane a group's records
     /// reach (`TransportFaces::Group`).
     abi: core::marker::PhantomData<fn() -> Abi>,
     /// What the face's life and its telling keep of the face beside its link (`FaceUp`).
     up: FaceUp,
-    /// The link made for the face and not placed yet: its last dial's until its handshake is
-    /// begun, or one taken off a port whose placing was left to the face's place
-    /// (`Session::leave_placing`), with what the record keeps of its endpoint (`MadeLink`). Let go
-    /// of with the face's links (`Ending::end_links`) or with the record.
-    opened: Option<(PlacedBody<L::Body, LinkCount>, MadeLink)>,
     /// The messages the face's links lost in the lives that ended (`FaceRecord::life_lost`): a
     /// face that dials again holds the link of each life in turn, each counting its own from zero
     /// (`link-facts`).
@@ -8530,13 +8528,24 @@ struct Face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbac
     lost_earlier: u64,
 }
 
+/// A face's link as its record holds it (`Face::link`): a made link not placed yet is held with
+/// what the record keeps of its endpoint (`MadeLink`).
+type RecordLink<C, L, Abi> = Link<
+    FacePlaced<C, L, Abi>,
+    <L as SessionLinks<LinkCount>>::Dial,
+    (
+        PlacedBody<<L as SessionLinks<LinkCount>>::Body, LinkCount>,
+        MadeLink,
+    ),
+>;
+
 /// A face row's place for its link's body (`direct::DirectFace::body`), as a dial or an accept
 /// writes the link in it.
 #[cfg(feature = "listen")]
 type BodyRoom<L> = core::ptr::NonNull<core::mem::MaybeUninit<<L as SessionLinks<LinkCount>>::Body>>;
 
 /// What a face's record keeps of the endpoint of a link made for the face and not placed yet
-/// (`Face::opened`), and so which role its session is placed in (`Session::begin_handshake`).
+/// (`Link::Made`), and so which role its session is placed in (`Session::begin_handshake`).
 /// A build without `listen` takes no link off a port, and keeps nothing.
 // The record keeps the room of the dial's variant whichever it holds, so the taken variant costs
 // no room of its own (the assert below), and boxing the dial's would take the heap the engine never
@@ -8595,7 +8604,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// Nothing else reaches `place`.
     unsafe fn build_in(
         place: &mut core::mem::MaybeUninit<Self>,
-        link: Link<FacePlaced<C, L, Abi>, L::Dial>,
+        link: RecordLink<C, L, Abi>,
     ) -> &mut Self {
         let at = place.as_mut_ptr();
         // A field added to the face and not written below would be read uninitialised. This names
@@ -8606,7 +8615,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
                 link: _,
                 abi: _,
                 up: _,
-                opened: _,
                 #[cfg(feature = "link-facts")]
                     lost_earlier: _,
             } = face;
@@ -8618,16 +8626,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
             core::ptr::addr_of_mut!((*at).link).write(link);
             core::ptr::addr_of_mut!((*at).abi).write(core::marker::PhantomData);
             core::ptr::addr_of_mut!((*at).up).write(FaceUp::new());
-            core::ptr::addr_of_mut!((*at).opened).write(None);
             #[cfg(feature = "link-facts")]
             core::ptr::addr_of_mut!((*at).lost_earlier).write(0);
             &mut *at
         }
-    }
-
-    /// Let go of the link the face's last dial made.
-    fn let_go_opened(&mut self) {
-        self.opened = None;
     }
 
     /// What the face's link said of its peer when it came up, while the link is up and its
@@ -8877,11 +8879,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
             .filter(|_| self.up.facts.get().is_some())
     }
 
-    fn link(&self) -> &Link<FacePlaced<C, L, Abi>, L::Dial> {
+    fn link(&self) -> &RecordLink<C, L, Abi> {
         &self.link
     }
 
-    fn link_mut(&mut self) -> &mut Link<FacePlaced<C, L, Abi>, L::Dial> {
+    fn link_mut(&mut self) -> &mut RecordLink<C, L, Abi> {
         &mut self.link
     }
 
@@ -8897,13 +8899,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// The link lies in the face's row, where its dial wrote it (`direct::DirectFace::body`).
     type Made = PlacedBody<L::Body, LinkCount>;
 
-    /// The made link waits in the record for its handshake.
-    fn hold_made(&mut self, made: Self::Made, named: DialNamed) {
-        self.opened = Some((made, MadeLink::Dialled(named)));
-    }
+    type Held = (PlacedBody<L::Body, LinkCount>, MadeLink);
 
-    fn holds_made(&self) -> bool {
-        self.opened.is_some()
+    /// The made link waits in the face's link for its handshake.
+    fn hold_made(&mut self, made: Self::Made, named: DialNamed) {
+        self.link = Link::Made((made, MadeLink::Dialled(named)));
     }
 
     /// A departure is held only where the session's watchers of its faces are told them.
@@ -8979,7 +8979,7 @@ impl<C: ClockSource + 'static, L: CoopLinks, Abi: EngineCallbacks> Face<C, L, Ab
     /// [`VacantPlace::fill`]: wz_runtime_coop::faces::VacantPlace::fill
     unsafe fn make_in(
         place: &mut core::mem::MaybeUninit<Self>,
-        link: Link<FacePlaced<C, L, Abi>, L::Dial>,
+        link: RecordLink<C, L, Abi>,
     ) -> &mut Self {
         // SAFETY: the caller's contract.
         unsafe { Self::build_in(place, link) }
@@ -14162,13 +14162,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
             waits: engine.rooms.waits(),
             sleep_us: &mut sleep_us,
         };
-        engine
-            .transport
-            .links
-            .tell_end(&mut self.faces, drain, |face| {
-                // The link a dial made and no handshake took goes with the dial.
-                face.let_go_opened();
-            });
+        engine.transport.links.tell_end(&mut self.faces, drain);
     }
 }
 
