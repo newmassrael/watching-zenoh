@@ -77,17 +77,19 @@ tree).
 ### 2.1 Switches
 
 - A capability `listen-set` (Kconfig `WZ_CAP_LISTEN_SET`, bool, default off,
-  `implies = ["peer", "config-document"]`, `abis = ["pico"]`, `upstream_off = ["zenoh-pico"]`,
-  `upstream_on = ["zenoh", "zenoh-c"]`). It is input-gated in the sense of
+  `implies = ["peer", "config-document"]`, `abis = ["core", "pico"]`, `upstream_off = ["zenoh-pico"]`;
+  no `upstream_on`, as zenoh's and zenoh-c's sessions bind every endpoint with no switch). It is input-gated in the sense of
   `docs/design/behaviour-capabilities-as-policies.md` section 2.3: it acts only on a document that
   states a second listen address, which zenoh-pico refuses, so a program written for zenoh-pico
   sees nothing new and no policy is needed. It implies `config-document` because the document is
   its one door (section 2.2). The engine crates carry a feature of the same name for the budget of
-  section 2.4; the zenoh-c ABI does not turn it on, and keeps the one budget zenoh's manager has.
+  section 2.4 (`wz-runtime-coop`, `wz-capi-coop`, and `wz-session-core`, which holds the entries'
+  shares, `listen_shares::ListenShares`, a fact of the endpoints' rows the transport owns); the
+  zenoh-c ABI does not turn it on, and keeps the one budget zenoh's manager has.
 - A limit `MAX_LISTENS` (Kconfig `WZ_LIMIT_MAX_LISTENS`, `kind = "bound"`, `open_count = true`,
   `scope = "session"`, bound at the open in every build, default 1, as `MAX_SESSION_GROUPS`): the most local addresses a session listens on, counted
   over every entry of section 2.2, so an entry of three addresses takes three. Its `[limit.pico]`
-  is `bound = 1` (the refusal of section 1), its `[limit.upstream]` `zenoh = "none"`. A build
+  is `bound = "same"` (the preset's build value, 1: the refusal of section 1), its `[limit.upstream]` `zenoh = "none"`. A build
   asserts `MAX_LISTENS <= MAX_ADMIN_LOCATORS`: every address is a port row of the engine's table
   (`ENDPOINT_TEXT_ROWS`) and a locator of the admin space. Without `listen-set` the open refuses
   more than one listen address whatever the limit says, as today.
@@ -192,10 +194,10 @@ session's transport is that group; beside unicast locators each group is a row o
 - An entry that states one has a pool of its own, which the links taken on its addresses count
   against and no other: a handshake on another entry neither holds its ports nor frees room in
   them. Its links do not count against the session's pool.
-- A taken face's life keeps the row of the port it was taken on (the row a taken life leaves
-  unread today, `link_life.rs:1437-1442`), so a pool's count is a walk of the faces in their
-  handshake, made only when some entry states a pool; with none the session's count is the
-  census it is today (`lives.handshakes()`).
+- A taken face keeps the row of the port it was taken on (`Face::taken_on`, in a build with
+  `listen-set`), so a pool's count is a walk of the faces in their handshake, made only when some
+  entry states a pool; with none the session's count is the census it is today
+  (`lives.handshakes()`).
 - The hold is per port: a port is held while its pool is full (and every port of a client, as
   today); under `accept-pending-close` no port is held and a link taken on a port whose pool is full
   is closed unread, as today for the session's one pool.
@@ -210,7 +212,11 @@ session's transport is that group; beside unicast locators each group is a row o
   (`zenoh/src/net/runtime/orchestrator.rs` @
   `zenoh_config::get_retry_config(guard, Some(endpoint), true)`): one refused under
   `exit_on_failure` refuses the open with its code; otherwise it is passed over and the others go
-  on. The session listens when at least one address is admitted.
+  on. The session listens when at least one address is admitted. The engine is handed the
+  addresses kept, in the list's order, and each one's share renamed to its row among them
+  (`ListenShares::kept`): an entry whose first address was passed over is named by its next.
+- The listen list is the listen key's own values (`KeyValues::own`): a value of another key of its
+  bucket, which zenoh-pico's open reads as a second listen locator, is no address of it.
 - A link that closes frees its face and no other; a port the network refuses after the open is
   retried apart at its row's pace under `listen-in-background`, without touching the other rows.
 
@@ -287,7 +293,15 @@ Sessions (the in-process world and a loopback twin):
     session lists two peers. One peer closes; the other keeps exchanging.
 12. A `tcp/` and a `udp/` address (`udp-listen`), a peer on each, as 11; and an entry of two
     `udp/` addresses with a peer on each.
-13. The admin locators and the Hello name every address.
+13. The admin locators and the Hello name every address (`wz-capi-coop`, their one reading,
+    `crate::advertised`).
+
+Where they are: 1 to 5 in `crates/wz-capi-pico/src/config_policy/tests/listen_entries.rs` and
+`config_members.rs`; 6 in `session.rs` (`listen_set_open_tests`), with the readers'
+(`tls_config.rs`, `link_settings.rs`, `device_requires.rs`, `app_transport.rs`); 7 to 10 and
+13 in `crates/wz-capi-coop/src/tests/listen_entries.rs`; 11 and 12 in
+`crates/wz-capi-pico/tests/it/files/listen_set_peers.rs`, 11 in the simulated world and 12 over
+the host's sockets.
 
 The zenoh-c ABI keeps `crates/wz-capi-c/tests/it/files/listen_set.rs` as its own proof.
 
