@@ -328,8 +328,8 @@ the rest as api's.
 
 The lease row. The reading of 2026-12-15 holds the peer's lease cells at sessions 1,079 against
 zenoh-pico's 57 and transport 1,244 against 948. The register gate's own cells on today's explain
-(`size_register_gate.rows_of`, each body's type arguments left out) are sessions 918 against 57,
-transport 1,668 against 813 and driver 166 against 344, by body:
+(`size_register_gate.rows_of`, each body's type arguments left out) are sessions 888 against 57,
+transport 1,659 against 813 and driver 150 against 344, by body:
 
 | body | sessions | transport | driver | under WW-E |
 |---|---:|---:|---:|---|
@@ -342,16 +342,14 @@ transport 1,668 against 813 and driver 166 against 344, by body:
 | `SessionLinkActions::send_keep_alive` | 6 | 119 | | stays: the chart's action |
 | `DueWord::write` | 107 | | | stays (7.3) |
 | `settle_ledger`, `SessionTimers::lower` | 36 | 6 | | stays |
-| `release_link`, `release_entity_handle`, `release_handle` | 30 | 9 | 16 | no lease's: the pattern `lease` finds `release` |
 | zenoh-pico | 57 | 813 | 344 | |
-| wz | 918 | 1,668 | 166 | |
+| wz | 888 | 1,659 | 150 | |
 
-Targets of the row once WW-E is finished: sessions 918 to 472 to 586, against zenoh-pico's 57;
-transport 1,668 to 523 to 597, and with the chart's `DueSlots` where the table reads it in this
-area (its name finds `due`, 150 to 300) 673 to 897, against 813; driver 166 to 116 to 157. What
+Targets of the row once WW-E is finished: sessions 888 to 442 to 556, against zenoh-pico's 57;
+transport 1,659 to 514 to 588, and with the chart's `DueSlots` where the table reads it in this
+area (its name finds `due`, 150 to 300) 664 to 888, against 813; driver 150 to 100 to 141. What
 stays over zenoh-pico in sessions is not a body WW-E deletes: the engine's walk of the due words,
-the door and the due word's write, each another step's. The pattern `lease` also finds `release`,
-so the row counts `release_link` and two handle releases (55 B) that are no lease's.
+the door and the due word's write, each another step's.
 
 ### 7.7 The steps, read against the pin
 
