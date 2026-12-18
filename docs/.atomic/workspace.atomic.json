@@ -8872,6 +8872,23 @@
       "carry_forward_bullets": [
         "DT-4 spike."
       ]
+    },
+    "Round 6255": {
+      "decision_summary": "Reading: the transport area's map by owner, and link-set lifetime read to its completion proof, which caps a structure at api -174.",
+      "changes_bullets": [
+        "New note link-set-life.md: transport shares by owning row, the send-entry plumbing, and bodies no row owns.",
+        "PR-2 owner preset-wire, estimate 14 to 174, deletes lose_link and let_go_links; peers-one-row 6.3 line."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; docs and register only.",
+        "Kind: reading, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None in this lane."
+      ]
     }
   },
   "inventory_entries": {

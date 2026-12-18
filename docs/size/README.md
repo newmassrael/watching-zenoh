@@ -15,7 +15,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 488,822 B against zenoh-pico 300,900 B (1.62); at 1.0 wz is 300,900 B, 187,922 B less.
 
-Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 138,938 to 224,365 B.
+Over zenoh-pico in its losing cells: 241,489 B. The steps still to land that name this case estimate 137,252 to 222,539 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -97,7 +97,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 182,415 B against zenoh-pico 171,429 B (1.06); at 1.0 wz is 171,429 B, 10,986 B less.
 
-Over zenoh-pico in its losing cells: 63,432 B. The steps still to land that name this case estimate 63,800 to 107,289 B.
+Over zenoh-pico in its losing cells: 63,432 B. The steps still to land that name this case estimate 62,114 to 105,463 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -167,7 +167,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 189,178 B against zenoh-pico 171,429 B (1.10); at 1.0 wz is 171,429 B, 17,749 B less.
 
-Over zenoh-pico in its losing cells: 73,014 B. The steps still to land that name this case estimate 53,556 to 84,933 B.
+Over zenoh-pico in its losing cells: 73,014 B. The steps still to land that name this case estimate 51,870 to 83,107 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -237,7 +237,7 @@ Read at `59a1f16e3d` on 2026-12-15, zenoh-pico `6a881c21dad1`.
 
 The image: wz 231,300 B against zenoh-pico 180,071 B (1.28); at 1.0 wz is 180,071 B, 51,229 B less.
 
-Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name this case estimate 74,736 to 126,703 B.
+Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name this case estimate 73,050 to 124,877 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -541,7 +541,7 @@ Over zenoh-pico in its losing cells: 95,632 B. The steps still to land that name
 | OL-8i: SCOUT to its bound: the scout's step | not-started | scouting | pico-api-coop-nostd | 77 to 675 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | preset-scout |
 | OL-8j: REST to its bound: the small bodies of no job | not-started | rest | pico-api-coop-nostd | 1,758 to 1,790 | - | - | - | - | - | [win-design/sessions-one-layer.md 4](win-design/sessions-one-layer.md) | ws-conn-1216 |
 | PR-1: one walk of the faces: each walk one step out of line, its filter inside it | not-started | peers | * | 150 to 500 | - | - | - | - | - | [steps/peers-one-row.md 6.1](steps/peers-one-row.md) | sz-get-1215 |
-| PR-2: a face ended by the one end of its row, the faces ended by one walk that tells, drains and ends | not-started | peers | * | 1,700 to 2,000 | - | - | - | - | - | [steps/peers-one-row.md 6.3](steps/peers-one-row.md) | sz-get-1215 |
+| PR-2: a face ended by the one end of its row, the faces ended by one walk that tells, drains and ends | not-started | peers | * | 14 to 174 | - | - | - | - | - | [steps/link-set-life.md 6.2](steps/link-set-life.md) | preset-wire |
 | S2-R1: the replay's declarations sent through the core's one send | not-started | interest-replay | * | 0 to 450 | - | - | - | - | - | [steps/s2-one-declaration-writer.md 8](steps/s2-one-declaration-writer.md) | size-request-sendchange-1215 |
 | S3-5b: a put's face sent by one body of the session core, and the bodies section 4 lists deleted | not-started `put-one-walk-1214` | publish-tx, transport, links | * | 1,236 to 1,688 | - | - | - | - | - | [steps/s3-5-one-walk-of-a-put.md 4](steps/s3-5-one-walk-of-a-put.md) | a731 |
 | S4-liveliness: the driver's liveliness bodies above zenoh-pico's, walked by body past irb-R1 | not-started | liveliness | pico-api-coop-nostd | - | - | - | - | - | - | [readings/inlined-runtime-bytes.md 6](readings/inlined-runtime-bytes.md) | s4-layerwalk |
