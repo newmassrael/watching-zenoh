@@ -17678,6 +17678,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.link_polls.get()
     }
 
+    /// Whether a read of the session waits on its wake now (`direct::RowWake::reader_waits`):
+    /// what a test that has a put meet a waiting read waits for, rather than a time it guesses
+    /// the read takes to reach its wait.
+    #[cfg(all(test, wz_tx_coalesce))]
+    pub(crate) fn a_read_waits_on_the_wake(&self) -> bool {
+        self.readers_waiting.load(Ordering::Acquire) > 0
+    }
+
     /// How often the faces' tables were handed out to a write since the open
     /// (`MatchingRead::written`): what a test of the bookkeeping a received sample owes counts,
     /// and one of what a peer's declaration moves. Read under the lock, uncounted as a take.

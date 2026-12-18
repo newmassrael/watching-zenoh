@@ -11584,6 +11584,21 @@
       "carry_forward_bullets": [
         "the new nondefault test legs run first in their lanes after this landing"
       ]
+    },
+    "Round 6433": {
+      "decision_summary": "Defect fix (test timing): three woken tests slept 300 ms and assumed the other thread had reached its wait; under load the read arrived late, the put sent its own frame and the thread assertion went red. Each now waits until the state it assumes is read: the session's waiting readers, or the read's input polls.",
+      "changes_bullets": [
+        "crates/wz-capi-coop: woken tests wait on state instead of sleeping; a cfg(test, wz_tx_coalesce) accessor Session::a_read_waits_on_the_wake."
+      ],
+      "verification_bullets": [
+        "Cause reproduced with an injected 400 ms read start: the old test failed on the reported assertion every run, the new one passed. The three tests by exact name in the group,app-transport form: ran 3 passed 3; clippy --all-targets -D warnings rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
