@@ -348,7 +348,8 @@ impl<'k> DeclareOrder<'k> {
     /// `longest`: the key the caller handed names `given`, states `given_own` as the entity's own
     /// declaration and hands the row its hold where `given_hands`; limited to a set where
     /// `restricted`, on every link until the take sets [`Self::links`]. The key is cut here, once.
-    #[inline]
+    // Out of line: the engine's declaration and its canon form of the key make it.
+    #[inline(never)]
     pub fn new(
         key: &'k str,
         stated: KeyStated,
@@ -799,6 +800,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// What the peers are told of the session's own declaration `declared`: a new one on the
     /// wire as it is made, one held once more again where the session's
     /// `redeclared-key-announce` says `again`.
+    // Out of line: the program's key and an entity's own key are told by it.
+    #[inline(never)]
     fn tell_own(&self, declared: &KeyexprDeclared, told: &mut KeyTold) {
         let on_wire = self.keyexpr(declared.handle).is_some_and(|row| row.told());
         told.rows[0] = (declared.new && on_wire).then_some(declared.handle);

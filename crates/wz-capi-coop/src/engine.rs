@@ -19783,32 +19783,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(Declared<EntityRow>, Made<'static>), DeclareRefusal> {
         // What the key step is asked: the take below adds to it the links as the session's table
         // of sets holds them, and the tables read it where it lies.
-        let order = |wire: &WireKey| {
-            DeclareOrder::new(
-                key,
-                stated,
-                self.longest_key,
-                wire.declared(),
-                wire.own_declared(),
-                wire.hands_own(),
-                links.is_restricted(),
-            )
+        let wire = match &row {
+            RowOrder::Entity(_, wire) => wire,
+            RowOrder::Filter(_, wire) => *wire,
         };
+        let mut ask = DeclareOrder::new(
+            key,
+            stated,
+            self.longest_key,
+            wire.declared(),
+            wire.own_declared(),
+            wire.hands_own(),
+            links.is_restricted(),
+        );
         // An entity's ask lies here for the take: the tables take it into the row, and what they
         // refuse is let go of past the lock.
         let mut place: Option<BuiltAsk<Abi>>;
-        let (mut ask, entity) = match row {
+        let entity = match row {
             RowOrder::Entity(door, wire) => {
-                let ask = order(&wire);
                 place = built_ask(door, wire);
-                let entity = if place.is_some() {
+                if place.is_some() {
                     Some(RowAsk::Listener(&mut place))
                 } else {
                     None
-                };
-                (ask, entity)
+                }
             }
-            RowOrder::Filter(filter, wire) => (order(wire), filter),
+            RowOrder::Filter(filter, _) => filter,
         };
         // A kind this build keeps no row of, which another crate of the build turned on in the
         // port, is refused at the entity, a key the session cannot hold at the key first, as the

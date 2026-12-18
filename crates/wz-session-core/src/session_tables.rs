@@ -5147,6 +5147,8 @@ struct KeyexprPlace<'a, P: Storage> {
 impl<P: Storage> KeyexprPlace<'_, P> {
     /// Write the declaration's row with its first hold, its id spent: what it is declared as, and
     /// where its count lies, which an entity's row written with it names it by.
+    // Out of line: the program's key, an entity's own key and a key declared on links write it.
+    #[inline(never)]
     fn put(self) -> (KeyexprDeclared, FoundDeclaration) {
         let Self {
             vacant,
@@ -6292,6 +6294,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Hold the declaration `found`, numbered `id`, once more, as a judgement found it
     /// ([`KeyJudged::Again`]): revived from `Retired` with its first hold where `revive`, which
     /// the peers hold still under its id, else one more hold, for which the judgement found room.
+    // Out of line: the same three declarations of a key hold one again by it.
+    #[inline(never)]
     fn hold_again(&mut self, found: FoundDeclaration, id: ExprId, revive: bool) -> KeyexprDeclared {
         let handle = found.handle;
         if revive {
