@@ -8974,6 +8974,23 @@
       "carry_forward_bullets": [
         "S4 push and S5 declare; SR30 replaces the hand writers."
       ]
+    },
+    "Round 6261": {
+      "decision_summary": "Structural replacement step RXD-C1: a face's row is read by one body and a face's link by one body, not by a copy per kind of read.",
+      "changes_bullets": [
+        "read_row and face_link_at are one out-of-line body each; four inlined copies leave.",
+        "Note conn-one-reader.md; rows RXD-C1, OL-2b and OL-2d to this lane; sessions map CONN corrected."
+      ],
+      "verification_bullets": [
+        "capi-coop connectivity check and clippy rc0; static gates rc0.",
+        "Kind: structural replacement step (RXD-C1); api -288, nostd 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "REMOTE and DELIVER notes."
+      ]
     }
   },
   "inventory_entries": {
