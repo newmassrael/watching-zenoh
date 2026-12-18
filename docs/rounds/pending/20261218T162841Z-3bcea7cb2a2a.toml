@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix in the gate tools: fact_owner_gate missed the holders of an entity's state because it counted row collections only, did not follow field types, left session-core and layers L2/L3 out and judged ownership by module prefix. It now reads holders from the type graph (one reader in wz-corpus) and lists, per entity, every type that holds its record by value; --check refuses a new holder, --entities reports each entity RED until its holders are its owner set.
+'''
+changes = '''
+tools/wz-verify/wz-corpus/src/type_graph.rs (new) and shapes.rs; tools/wz-verify/wz-verify/src/gates/fact_owner_gate.rs (Entities section); deploy/fact_owners.json entities and duplicates keys.
+'''
+verification = '''
+On the tip: wz-verify fact_owner_gate --check rc 0; --entities rc 1 (RED, 0 of 10 entities in one place; holders link 33, decl 31, session 21, interest 15, publisher 9, scout 7, query 6, group 5, sub 4; value 12 forms; 38 duplicate groups); wz-corpus tests 12 passed; fact_owner_gate tests 8 passed 3 ignored with 42 selftest cases; clippy -D warnings rc 0 on both crates; 14 static gates rc 0. The pico citations it adds are written path @ needle.
+'''
+carry = '''
+Owners of link and group (a placeholder type), scout and value are set by their structural replacement rows as they land.
+'''
