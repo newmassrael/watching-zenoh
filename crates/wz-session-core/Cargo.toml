@@ -1291,14 +1291,6 @@ limits-zenoh = []
 # link's life walks its endpoints in it.
 link-dial-walk = []
 
-# `group-role`: a face's link life of a multicast group's row (`LinkRole::Group`): a group lost once
-# joined backs off to the redial before it is joined again (`link.dropped` in
-# `sources/session/unicast_link.scxml`), where the dial role's lost link is dialled again at once.
-# A group's join and the first step of its session are the life's dial and handshake, so it needs
-# `link-dial-walk`. The cooperative engine's `group` turns it on; a build without groups compiles
-# the machine without the event.
-group-role = ["link-dial-walk"]
-
 # chunk-5 (SessionLinkActions struct move) — the handshake-role gates the
 # migrated `SessionFsmUnicastActionsTrait` impl carries on its wire-emit
 # actions: `session-unicast-open` gates the Initiator-side dial

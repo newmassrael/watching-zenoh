@@ -8173,13 +8173,6 @@
 "wz-session-core:link_life:::ee56a85f face-departures" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast" = ""
 
-# A group's row's link life (`group-role`): a group lost once joined waits out the redial, one
-# whose end warrants no join again rests, a refused join keeps the open's pace and one the stack
-# does not answer is given up at the open's timeout (`link_life::tests::a_group_`).
-"wz-session-core:link_life::tests::a_group_:fc086958" = "wz-session-core|hook|link_life::tests::a_group_|"
-"wz-session-core:link_life::tests::a_group_:fc086958 group-role" = ""
-"wz-session-core:link_life::tests::a_group_:fc086958 session-unicast" = ""
-
 # The node at the far end of a message's link, carried by the views (`link-peer`): each view's
 # module of its tests (`link_peer_tests::`, in the sample, query and reply records and the held
 # reply), which only that feature compiles.

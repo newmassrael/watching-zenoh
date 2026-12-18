@@ -1444,7 +1444,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // (`Self::declared_as`): the walk of what a face is owed and that reader share this one body.
     // Elsewhere the walk is its one caller, which inlines it.
     #[cfg_attr(
-        any(feature = "group-role", feature = "interest-answer"),
+        any(feature = "session-multicast", feature = "interest-answer"),
         inline(never)
     )]
     fn entity_as<'t, X: OwedAs<'t>>(
