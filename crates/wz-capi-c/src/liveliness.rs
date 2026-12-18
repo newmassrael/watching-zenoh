@@ -412,8 +412,7 @@ pub(crate) unsafe fn declare_subscriber_on(
         }) else {
             return Z_ENULL;
         };
-        let ke = ke.to_owned();
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
             return Z_EINVAL;
         }
         // A NULL options pointer is upstream's "defaults", not an error.
@@ -438,7 +437,7 @@ pub(crate) unsafe fn declare_subscriber_on(
         let sink = LivelinessSink::per_key(make_liveliness_callback(Arc::new(cclosure)));
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
-            &ke,
+            ke,
             WireKey::literal(),
             links,
             None,
@@ -448,15 +447,12 @@ pub(crate) unsafe fn declare_subscriber_on(
             Err(Refusal::Closed) => return crate::result::Z_ESESSION_CLOSED,
             Err(_) => return Z_EUNAVAILABLE,
         };
-        let handle = state_handle(
-            SubscriberHolder {
-                engine,
-                row,
-                #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-                zid: held.zid(),
-            },
-            ke,
-        );
+        let handle = state_handle(SubscriberHolder {
+            engine,
+            row,
+            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+            zid: held.zid(),
+        });
         // SAFETY: the caller's contract; the slot was gravestoned above.
         unsafe { *subscriber = z_owned_subscriber_t::from_handle(handle) };
         Z_OK

@@ -549,9 +549,9 @@ struct AdvPubState {
     /// The identity of the session the publisher is declared on, which its samples and its token
     /// name.
     zid: [u8; 16],
-    /// R311y568 — the keyexpr this publisher was declared under, so
+    /// The key this publisher was declared under, lent where the publisher's block keeps it, so
     /// [`ze_advanced_publisher_keyexpr`] can answer.
-    keyexpr: crate::keyexpr::DeclaredKeyexpr,
+    keyexpr: crate::abi::z_loaned_keyexpr_t,
 }
 
 impl AdvPubState {
@@ -913,7 +913,6 @@ unsafe fn declare_advanced_publisher(
     };
     #[cfg(not(feature = "link-history-gate"))]
     let _ = link_history;
-    let declared = ke.clone();
     // The publisher's source identity is the zid its session's handshake carries. A
     // declaration the session refuses is refused with upstream's code
     // (`declaration_refused`, which answers a refused link gate by its own codes): its
@@ -924,15 +923,16 @@ unsafe fn declare_advanced_publisher(
         Ok(advanced) => advanced,
         Err(error) => return declaration_refused(&error),
     };
-    let mut boxed = Box::new(AdvPubState {
+    // The block keeps its key in a buffer of its own, which stays where it is while the block
+    // moves and goes with it.
+    let keyexpr = crate::abi::z_loaned_keyexpr_t::alias(advanced.keyexpr());
+    let state = Box::new(AdvPubState {
         publisher: advanced,
         zid: held.zid(),
-        keyexpr: crate::keyexpr::DeclaredKeyexpr::new(declared),
+        keyexpr,
     });
-    // Bind AFTER boxing — the state is at its final address only here.
-    boxed.keyexpr.bind();
     // SAFETY: `publisher` was checked non-null above.
-    unsafe { (*publisher).handle = Box::into_raw(boxed) as Handle };
+    unsafe { (*publisher).handle = Box::into_raw(state) as Handle };
     Z_OK
 }
 
@@ -1056,7 +1056,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_keyexpr(
     guard_val(std::ptr::null(), || {
         // SAFETY: the caller's contract, delegated.
         match unsafe { adv_pub_state(publisher) } {
-            Some(state) => state.keyexpr.as_loaned(),
+            Some(state) => crate::keyexpr::lent_key_at(&state.keyexpr, true),
             None => std::ptr::null(),
         }
     })
@@ -1415,9 +1415,9 @@ struct AdvSubState {
     /// The miss listeners the C side declares AFTER declaring this — see the
     /// module note on ordering.
     miss: MissSlot,
-    /// R311y568 — the keyexpr this subscriber was declared under, so
-    /// [`ze_advanced_subscriber_keyexpr`] can answer.
-    keyexpr: crate::keyexpr::DeclaredKeyexpr,
+    /// The key this subscriber was declared under, lent where the engine's record of its
+    /// subscription keeps it, so [`ze_advanced_subscriber_keyexpr`] can answer.
+    keyexpr: crate::abi::z_loaned_keyexpr_t,
 }
 
 /// Read the state behind a loaned advanced subscriber.
@@ -1661,7 +1661,7 @@ unsafe fn declare_subscriber_state(
         let inner = crate::sub::make_subscriber_callback(cclosure);
         EngineSubscriber::declare_with_miss_listener(
             &engine,
-            ke.clone(),
+            ke,
             opts,
             // A delivery reads as `&SampleRef<'_>`, lent, held or walked, so the two planes share
             // one marshal.
@@ -1676,16 +1676,25 @@ unsafe fn declare_subscriber_state(
         HostError::IdsExhausted => Z_EUNAVAILABLE,
         _ => Z_EGENERIC,
     })?;
-    let mut boxed = Box::new(AdvSubState {
+    let keyexpr = lent_subscriber_key(&subscriber);
+    Ok(Box::new(AdvSubState {
         engine,
         zid: held.zid(),
         subscriber,
         miss,
-        keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
-    });
-    // Bind AFTER boxing — the state is at its final address only here.
-    boxed.keyexpr.bind();
-    Ok(boxed)
+        keyexpr,
+    }))
+}
+
+/// The key `subscriber` subscribes to, lent where the engine's record of its subscription keeps
+/// it, which stays where it is while the subscription stands; the gravestone for none.
+fn lent_subscriber_key(
+    subscriber: &EngineSubscriber<EngineHold>,
+) -> crate::abi::z_loaned_keyexpr_t {
+    match subscriber.keyexpr() {
+        "" => crate::abi::z_loaned_keyexpr_t::null_value(),
+        key => crate::abi::z_loaned_keyexpr_t::alias(key),
+    }
 }
 
 /// Zero an owned advanced subscriber (zenoh-c
@@ -1757,7 +1766,9 @@ pub unsafe extern "C" fn ze_advanced_subscriber_keyexpr(
     guard_val(std::ptr::null(), || {
         // SAFETY: the caller's contract, delegated.
         match unsafe { adv_sub_state(subscriber) } {
-            Some(state) => state.keyexpr.as_loaned(),
+            Some(state) => {
+                crate::keyexpr::lent_key_at(&state.keyexpr, !state.subscriber.keyexpr().is_empty())
+            }
             None => std::ptr::null(),
         }
     })
@@ -2137,14 +2148,11 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
             Err(Refusal::NoEntityId) => return Z_EUNAVAILABLE,
             Err(_) => return Z_EGENERIC,
         };
-        let handle = state_handle(
-            SubscriberHolder {
-                engine: state.engine.clone(),
-                row,
-                zid: state.zid,
-            },
-            ke,
-        );
+        let handle = state_handle(SubscriberHolder {
+            engine: state.engine.clone(),
+            row,
+            zid: state.zid,
+        });
         // SAFETY: `liveliness_subscriber` was checked non-null above.
         unsafe { *liveliness_subscriber = z_owned_subscriber_t::from_handle(handle) };
         Z_OK
@@ -2410,9 +2418,9 @@ mod tests {
             zid: [0x11; 16],
             subscriber,
             miss: Arc::new(ListenerSet::new()),
-            keyexpr: crate::keyexpr::DeclaredKeyexpr::new("demo/data".to_owned()),
+            keyexpr: crate::abi::z_loaned_keyexpr_t::null_value(),
         });
-        state.keyexpr.bind();
+        state.keyexpr = lent_subscriber_key(&state.subscriber);
         let miss = state.miss.clone();
         let mut owned = ze_owned_advanced_subscriber_t::null_value();
         owned.handle = Box::into_raw(state) as Handle;
@@ -2523,9 +2531,9 @@ mod tests {
             zid: [0x12; 16],
             subscriber,
             miss: Arc::new(ListenerSet::new()),
-            keyexpr: crate::keyexpr::DeclaredKeyexpr::new("demo/detect".to_owned()),
+            keyexpr: crate::abi::z_loaned_keyexpr_t::null_value(),
         });
-        state.keyexpr.bind();
+        state.keyexpr = lent_subscriber_key(&state.subscriber);
         let mut owned = ze_owned_advanced_subscriber_t::null_value();
         owned.handle = Box::into_raw(state) as Handle;
         let loaned = &owned as *const ze_owned_advanced_subscriber_t

@@ -194,12 +194,14 @@ pub(crate) struct QuerierState {
     /// The session's engine, the registry's, held counted so that the querier can be used and
     /// dropped after the session handle has been let go of.
     pub(crate) engine: crate::session::EngineHold,
-    /// The question this querier asks every face for the queryables of its key, held for its
-    /// life and let go when it is dropped; `None` for a querier that asks its own session alone.
-    interest: Option<wz_capi_port::FilterId>,
-    /// R311y568 — the declared keyexpr AND the loaned view `z_querier_keyexpr`
-    /// hands back, in one holder so the accessor and the wire cannot disagree.
-    pub(crate) keyexpr: crate::keyexpr::DeclaredKeyexpr,
+    /// The querier's record in the session, a write filter on the queryables of its key, held for
+    /// its life and let go when it is dropped: it keeps the querier's key and, for a querier that
+    /// asks the peers, the question it asks every face, as zenoh's session records every querier
+    /// and asks only for one whose gets leave it.
+    filter: wz_capi_port::FilterId,
+    /// The key `z_querier_keyexpr` hands back, lent where the filter's record keeps it
+    /// ([`crate::keyexpr::lent_key`]), the one the querier's gets ask on.
+    keyexpr: crate::abi::z_loaned_keyexpr_t,
     /// The per-declaration options every `z_querier_get` starts from.
     base: QueryOptions,
     /// A background matching listener, held so it is undeclared when the
@@ -219,10 +221,8 @@ pub(crate) struct QuerierState {
 impl Drop for QuerierState {
     fn drop(&mut self) {
         // The last querier asking on its key retracts the question on every face; one that still
-        // has company sends nothing.
-        if let Some(id) = self.interest.take() {
-            self.engine.undeclare_write_filter(id);
-        }
+        // has company, and one that asked nobody, sends nothing.
+        self.engine.undeclare_write_filter(self.filter);
     }
 }
 
@@ -248,6 +248,18 @@ impl QuerierState {
         matching_plane(&self.base)
     }
 
+    /// The querier's key, where its filter's record keeps it; empty once its session's close let
+    /// the record go.
+    fn key(&self) -> &str {
+        let Some(words) = wz_capi_port::SessionApi::filter_key_loan(&*self.engine, self.filter)
+        else {
+            return "";
+        };
+        // SAFETY: the engine lent the key in the record's words as it made it, which keep the
+        // text at one address while the record stands, as it does while the querier does.
+        unsafe { wz_session_core::session_tables::KeyLoan::lent_text(words) }
+    }
+
     /// Attach a matching listener, replacing (and so undeclaring) any previous.
     fn attach_matching(&self, hold: MatchingHold) {
         let mut slot = self.matching.lock();
@@ -262,10 +274,10 @@ impl QuerierState {
         crate::matching::MatchSubject {
             engine: self.engine.clone(),
             plane: self.plane(),
-            key: self.keyexpr.literal(),
+            key: self.key(),
             locality: self.destination(),
             #[cfg(feature = "os-host")]
-            filter: self.interest,
+            filter: Some(self.filter),
         }
     }
 }
@@ -346,8 +358,7 @@ pub(crate) unsafe fn declare_querier_stated(
         }) else {
             return Z_ENULL;
         };
-        let ke = ke.to_owned();
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
             return Z_EINVAL;
         }
 
@@ -370,36 +381,40 @@ pub(crate) unsafe fn declare_querier_stated(
             return Z_EGENERIC;
         }
         let base = stated.apply(base);
-        // A querier that asks the peers asks them for the queryables of its key, once for the
-        // future and for what stands now, and holds the question for its life, as zenoh's
-        // declaration sends its Interest (same function); one that asks its own session alone
-        // asks nobody.
-        let interest = if base.allowed_destination.allows_remote() {
-            let asked = engine.declare_write_filter(
-                matching_plane(&base),
-                &ke,
-                &wz_capi_port::WireKey::literal(),
-                Some(wz_session_core::declare_form::InterestAsk {
-                    mapping_id: 0,
-                    suffix: Some(ke.as_str()),
-                    aggregate: false,
-                }),
-                base.allowed_destination,
-                None,
-            );
-            match asked {
-                Ok(declared) => Some(declared.id),
-                // No entity id left to ask by: a querier that cannot ask could never be told what
-                // matches it.
-                Err(_) => return Z_EGENERIC,
-            }
-        } else {
-            None
+        // Every querier is recorded in the session, which keeps its key, as zenoh's session records
+        // each one (`zenoh/src/api/session.rs` @
+        // `let declared_querier = state.register_querier(id, &key_expr, destination);`). One that
+        // asks the peers asks them for the queryables of its key, once for the future and for what
+        // stands now, and holds the question for its life, as zenoh's declaration sends its
+        // Interest (same function); one that asks its own session alone asks nobody.
+        let ask = base.allowed_destination.allows_remote().then_some(
+            wz_session_core::declare_form::InterestAsk {
+                mapping_id: 0,
+                suffix: Some(ke),
+                aggregate: false,
+            },
+        );
+        let filter = match engine.declare_write_filter(
+            matching_plane(&base),
+            ke,
+            &wz_capi_port::WireKey::literal(),
+            ask,
+            base.allowed_destination,
+            None,
+        ) {
+            Ok(declared) => declared.id,
+            // No entity id left to number it by: a querier that cannot be recorded could never be
+            // told what matches it.
+            Err(_) => return Z_EGENERIC,
+        };
+        // SAFETY: the record stands while the querier does, which retracts it as it goes.
+        let keyexpr = unsafe {
+            crate::keyexpr::lent_key(wz_capi_port::SessionApi::filter_key_loan(&*engine, filter))
         };
         let declared = QuerierState {
             engine,
-            interest,
-            keyexpr: crate::keyexpr::DeclaredKeyexpr::new(ke),
+            filter,
+            keyexpr,
             base,
             matching: Mutex::new(None),
             #[cfg(all(
@@ -414,15 +429,12 @@ pub(crate) unsafe fn declare_querier_stated(
     })
 }
 
-/// Hand `declared` out through `querier`, boxed, with its key bound where the box keeps it.
+/// Hand `declared` out through `querier`, boxed.
 ///
 /// # Safety
 /// `querier` must be valid and writable.
 unsafe fn hand_out(querier: *mut z_owned_querier_t, declared: QuerierState) {
-    let mut boxed = Box::new(declared);
-    // Bind AFTER boxing — the state is at its final address only here.
-    boxed.keyexpr.bind();
-    let handle = Box::into_raw(boxed) as Handle;
+    let handle = Box::into_raw(Box::new(declared)) as Handle;
     // SAFETY: the caller's contract.
     unsafe { *querier = z_owned_querier_t::from_handle(handle) };
 }
@@ -525,7 +537,10 @@ pub unsafe extern "C" fn z_querier_keyexpr(
     guard_val(std::ptr::null(), || {
         // SAFETY: the caller's contract, delegated.
         match unsafe { querier_handle(querier) } {
-            Some(held) => held.keyexpr.as_loaned(),
+            Some(held) => crate::keyexpr::lent_key_at(
+                &held.keyexpr,
+                wz_capi_port::SessionApi::filter_key_loan(&*held.engine, held.filter).is_some(),
+            ),
             None => std::ptr::null(),
         }
     })
@@ -651,7 +666,7 @@ unsafe fn querier_get_with_selector(
         let (opts, value) = promoted_value(state.promotion.as_ref(), opts, value);
         issue_get(
             state.engine.as_ref(),
-            state.keyexpr.literal().to_owned(),
+            state.key().to_owned(),
             params,
             opts,
             value,
@@ -993,37 +1008,46 @@ mod engine_tests {
         }
     }
 
-    /// A querier that asks the peers holds a question of them for the queryables of its key, and
-    /// lets it go when it is undeclared; one that asks its own session alone asks nobody.
+    /// Every querier is recorded in its session, whatever it asks: the record keeps its key, which
+    /// `z_querier_keyexpr` lends where the record keeps it, and goes when the querier is
+    /// undeclared. A querier that asks its own session alone is recorded too, as zenoh's session
+    /// records every querier.
+    ///
+    /// Turned red by a querier that asks its own session alone and is recorded nowhere (no record
+    /// to lend from), by an accessor that answers a copy of its own (another address), or by a
+    /// record left past the querier.
     #[test]
-    fn a_querier_to_the_peers_asks_them_for_its_life() {
+    fn every_querier_is_recorded_and_lends_its_key_from_the_record() {
         // SAFETY: a session and queriers this test declares, loaned for each call.
         unsafe {
             let session = open();
             let engine = session_handle(z_session_loan(&session))
                 .expect("an open session")
                 .engine();
-            for (destination, asks) in [
-                (crate::publisher::ZC_LOCALITY_ANY, true),
-                (crate::publisher::ZC_LOCALITY_REMOTE, true),
-                (crate::publisher::ZC_LOCALITY_SESSION_LOCAL, false),
+            for destination in [
+                crate::publisher::ZC_LOCALITY_ANY,
+                crate::publisher::ZC_LOCALITY_REMOTE,
+                crate::publisher::ZC_LOCALITY_SESSION_LOCAL,
             ] {
                 let mut querier: z_owned_querier_t = std::mem::zeroed();
                 assert_eq!(declare(&session, &mut querier, destination), Z_OK);
-                let interest = querier_handle(z_querier_loan(&querier))
+                let filter = querier_handle(z_querier_loan(&querier))
                     .expect("a declared querier")
-                    .interest;
-                assert_eq!(interest.is_some(), asks, "destination {destination}");
-                if let Some(id) = interest {
-                    assert!(engine.filter_key_loan(id).is_some(), "held while it stands");
-                }
+                    .filter;
+                let words = engine
+                    .filter_key_loan(filter)
+                    .expect("recorded while it stands");
+                let lent = z_querier_keyexpr(z_querier_loan(&querier));
+                assert_eq!(
+                    crate::keyexpr::keyexpr_str(lent).map(str::as_ptr),
+                    Some(wz_session_core::session_tables::KeyLoan::lent_text(words).as_ptr()),
+                    "destination {destination}: the key lies in the record"
+                );
                 undeclare(&mut querier);
-                if let Some(id) = interest {
-                    assert!(
-                        engine.filter_key_loan(id).is_none(),
-                        "the question went with the querier"
-                    );
-                }
+                assert!(
+                    engine.filter_key_loan(filter).is_none(),
+                    "destination {destination}: the record went with the querier"
+                );
             }
             close(session);
         }
