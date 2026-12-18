@@ -10705,6 +10705,51 @@
       "carry_forward_bullets": [
         "model STUCK watchdog that fails when only host time moves (driver-links)."
       ]
+    },
+    "Round 6375": {
+      "decision_summary": "Structural replacement OL-6c design: completion proof table, group owners in sessions are transport work in pico; the step is ledger owner rules, image 0.",
+      "changes_bullets": [
+        "docs/size/steps/group-one-face.md section 0.6, sessions-one-layer.md section 4 one sentence, register OL-6c estimate and note."
+      ],
+      "verification_bullets": [
+        "Docs only; 15 static gates including size_register rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "OL-6c rule commit with rebased rows; OL-8c job multicast debt 18,804 B through the G0 rows."
+      ]
+    },
+    "Round 6376": {
+      "decision_summary": "Structural replacement PF-2 design: completion proof table, a store for every take of the pool.",
+      "changes_bullets": [
+        "docs/size/steps/peer-as-pico.md section 6."
+      ],
+      "verification_bullets": [
+        "Docs only; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Experiment pico-peer-coop-on-use against pico-peer-coop decides step 1."
+      ]
+    },
+    "Round 6377": {
+      "decision_summary": "Structural replacement ADV-2 and ADV-1 filed late: their changes landed unfiled (1d9dc53e53, bc4f6310a4).",
+      "changes_bullets": [
+        "deploy/size-steps/pending ADV-1 and ADV-2 records; register ADV-1, ADV-2 change named, ADV-2 deletes the full section 4.1 list."
+      ],
+      "verification_bullets": [
+        "Docs only; 14 static gates rc 0; pre-commit and validate-workspace pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Measure the advanced owners of the doors area against the 12-17 reading."
+      ]
     }
   },
   "inventory_entries": {
