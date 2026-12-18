@@ -10236,6 +10236,51 @@
       "carry_forward_bullets": [
         "leg 74c98ed0 compile failure tests/queryable.rs:1475 (assigned)."
       ]
+    },
+    "Round 6344": {
+      "decision_summary": "Design note (structural replacement C2', wz side): one chain walker that generated reads and the hand reader both call. Contract: ChainHook::walk(reader, &'static ChainSiteRule, &mut Kept) -> u32; ChainAdmit split into rank (before the read) and judge (after) and shared; kept entries read straight into their slot. Lists the bodies the replacement deletes and the SCE and wz work.",
+      "changes_bullets": [
+        "docs/size/steps/one-chain-walker.md (new)."
+      ],
+      "verification_bullets": [
+        "Lane: 14 static gates rc 0. Docs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Steps wait for the SCE answer on C2'."
+      ]
+    },
+    "Round 6345": {
+      "decision_summary": "Defect fix (tests): four capi-pico it reds on main follow intended contract changes. noncanon_keys_refused (3): 97708f8784 made the sending doors send the canon form and refuse a text with no form (empty chunk, trailing /) with Z_EINVAL; the test now states per text whether it has a form and expects the sending doors to follow that. c_get_completes_promptly: 479b3153e7 keeps a lost face's Final owed until the deadline unless get-legs-by-face is built (as pico); renamed c_get_completes_once_when_the_face_dies_mid_flight, within 1 s with get-legs-by-face, in [30 s, 31 s) otherwise, one completion each.",
+      "changes_bullets": [
+        "crates/wz-capi-pico tests/it only. Image 0."
+      ],
+      "verification_bullets": [
+        "Lane: docF form get_completion+noncanon 13 passed; +get-legs-by-face get_completion 7 passed; clippy --all-targets two forms rc 0; 14 static gates rc 0. Bisected first-parent (9 steps)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "outbound-key-canon+config-policy leg waits for the E0499 fix (item 2865)."
+      ]
+    },
+    "Round 6346": {
+      "decision_summary": "Defect fix (test): the lwIP never-read test kept the premise that a link ends itself at its own lease; 60dcf52f99 (each link its own transmit ring) removed the link lease, and the session's lease of the peer ends the link. Renamed a_peer_that_never_reads_leaves_the_link_owing_and_standing: the link owes a frame and stands, a full ring answers Dropped(NoTxSlot) at once, lost() is None, spent < 1000 ms.",
+      "changes_bullets": [
+        "crates/wz-session-lwip test only. No code."
+      ],
+      "verification_bullets": [
+        "Lane: bisect 60dcf52f99^ pass / 60dcf52f99 fail; test wz-session-lwip(tcp) 1 passed; clippy rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
