@@ -26,7 +26,7 @@ use wz_codecs::vle::zint_len;
 
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{body_eid, ext_identity, EXT_ENC_Z64};
-use crate::lent_layout::Layout;
+use crate::lent_layout::{chained, len_of, Layout};
 use crate::query_mode::TARGET_EXT_ID;
 use crate::query_parts::{GetParts, QueryParts};
 use crate::request_routing_context::TIMEOUT_EXT_ID;
@@ -46,9 +46,6 @@ const TIMEOUT_HEADER: u8 = ext_identity(TIMEOUT_EXT_ID, false, EXT_ENC_Z64);
 
 /// The bit of a Request's header a key's suffix follows by.
 const FLAG_N: u8 = 0x20;
-
-/// The bit of a message's header, or of an extension's, that another extension follows by.
-const FLAG_Z: u8 = 0x80;
 
 /// The bits of a Query's header a consolidation and parameters follow by.
 const QUERY_FLAG_C: u8 = 0x20;
@@ -172,7 +169,7 @@ impl<'a> RequestWriter<'a> {
         out.vle(u64::from(rid));
         out.vle(u64::from(key.id()));
         if let Some(suffix) = suffix {
-            zbuf(out, suffix.as_bytes());
+            out.zbuf(suffix.as_bytes());
         }
         for (ext, value) in zints.into_iter().flatten() {
             left = left.saturating_sub(1);
@@ -183,7 +180,7 @@ impl<'a> RequestWriter<'a> {
         #[cfg(feature = "pubsub-ts-stack")]
         if let Some(stack) = stack {
             out.byte(crate::ts_stack::TS_STACK_EXT_HEADER);
-            zbuf(out, stack);
+            out.zbuf(stack);
         }
 
         let mut left = usize::from(carried.value.is_some())
@@ -224,41 +221,21 @@ impl<'a> RequestWriter<'a> {
             );
             out.vle(id);
             if let Some(schema) = encoding.schema {
-                zbuf(out, schema);
+                out.zbuf(schema);
             }
             out.bytes(payload);
         }
         if let Some(identity) = &identity {
             left = left.saturating_sub(1);
             out.byte(chained(body_eid::SOURCE_INFO, left));
-            zbuf(out, identity.value());
+            out.zbuf(identity.value());
         }
         if let Some(attachment) = carried.attachment {
             out.byte(body_eid::QUERY_ATTACHMENT);
-            zbuf(out, attachment);
+            out.zbuf(attachment);
         }
         Ok(())
     }
-}
-
-/// `header`, marked as followed by another extension where `more` of them are left.
-const fn chained(header: u8, more: usize) -> u8 {
-    if more == 0 {
-        header
-    } else {
-        header | FLAG_Z
-    }
-}
-
-/// `bytes` as a length and the bytes, the form of a ZBuf body, a key suffix and a schema.
-fn zbuf(out: &mut Layout<'_>, bytes: &[u8]) {
-    out.vle(len_of(bytes.len()));
-    out.bytes(bytes);
-}
-
-/// A length as the VLE that writes it.
-fn len_of(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX)
 }
 
 /// The envelope's extensions, in the owned builder's order: the QoS unless it is the default, the

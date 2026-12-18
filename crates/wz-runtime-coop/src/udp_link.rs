@@ -202,6 +202,23 @@ pub trait DatagramSocket: Sized {
         Ok(())
     }
 
+    /// Whether a dial connects its socket to the peer it dials ([`Self::connect`]), as zenoh's
+    /// UDP link does (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @
+    /// `socket.connect(dst_addr).await.map_err(|e| {`): the stack then hands the link only its
+    /// peer's datagrams, and a link over such a socket judges no source of its own. A socket of a
+    /// type that connects reaches a link only through the dial ([`dial_socket`]); a listener's
+    /// links share a socket that does not. A constant, so a link over a socket that connects
+    /// compiles no judgement of a source. The provided answer is no.
+    const CONNECTS: bool = false;
+
+    /// Connect this socket, bound by a dial, to `peer`, so it sends to `peer` and takes
+    /// datagrams from `peer` alone ([`Self::CONNECTS`]). Asked only of a socket whose type
+    /// connects; the provided form connects nothing.
+    fn connect(&self, peer: SocketAddr) -> Result<(), Self::Error> {
+        let _ = peer;
+        Ok(())
+    }
+
     /// The address and port this socket is bound to.
     fn local(&self) -> SocketAddr;
 
@@ -668,8 +685,9 @@ pub fn endpoint_interface(endpoint: &str) -> Option<&str> {
 /// link it does not carry, and on a stack whose zenoh-pico port passes the NIC over
 /// ([`DatagramSocket::PASSES_OVER_INTERFACE`]) where it names none; under `device`, as zenoh's,
 /// where it names none and then to the NIC itself ([`DatagramSocket::bind_to_device`]). A failed
-/// bind is the stack's refusal ([`bind_refused`]). Every `udp/` dial of a stack binds its socket
-/// here.
+/// bind is the stack's refusal ([`bind_refused`]). On a stack whose sockets connect
+/// ([`DatagramSocket::CONNECTS`]) the socket is connected to `peer` then, and a failed connect
+/// is refused as a failed bind is. Every `udp/` dial of a stack binds its socket here.
 pub fn dial_socket<S: DatagramSocket>(
     net: &S::Net,
     local: IpAddr,
@@ -687,7 +705,11 @@ pub fn dial_socket<S: DatagramSocket>(
         (Some(iface), UdpInterfaceBind::Address) => S::bind_on_interface(net, at, iface)
             .ok_or(wz_session_core::transport_refusal::LinkOpenError::Unsupported)?,
     };
-    bound.map_err(bind_refused::<S>)
+    let socket = bound.map_err(bind_refused::<S>)?;
+    if S::CONNECTS {
+        socket.connect(peer).map_err(bind_refused::<S>)?;
+    }
+    Ok(socket)
 }
 
 /// The socket of a listener on `at`, of `endpoint`, the text listened on: bound to `at`, and,
@@ -3391,6 +3413,121 @@ mod tests {
         }
     }
 
+    /// A socket of a stack whose dial connects it to its peer where `CONNECTS` says so, and
+    /// otherwise as [`Loop`] alone: what it was connected to is kept in its [`LoopState`].
+    #[derive(Default)]
+    struct Connecting<const CONNECTS: bool>(Loop);
+
+    impl<const CONNECTS: bool> DatagramSocket for Connecting<CONNECTS> {
+        type Error = Refused;
+        type Carried = crate::erased_socket::Present;
+
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Waits = crate::session_drive::NoWaits;
+
+        type Net = ();
+
+        const CONNECTS: bool = CONNECTS;
+
+        fn bind(net: &(), at: SocketAddr) -> Result<Self, Refused> {
+            Loop::bind(net, at).map(Self)
+        }
+
+        fn connect(&self, peer: SocketAddr) -> Result<(), Refused> {
+            if self.0.refuses_connect {
+                return Err(Refused::Failed);
+            }
+            self.0.connected.set(Some(peer));
+            Ok(())
+        }
+
+        fn local(&self) -> SocketAddr {
+            self.0.local()
+        }
+
+        fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Refused> {
+            self.0.send_to(to, bytes)
+        }
+
+        fn wait_readable(&self, timeout_ms: c_int) {
+            self.0.wait_readable(timeout_ms);
+        }
+
+        fn times_out(&self) -> bool {
+            self.0.times_out()
+        }
+
+        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            self.0.recv_waiting(buf)
+        }
+
+        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            self.0.try_recv(buf)
+        }
+    }
+
+    /// A dial over a stack whose sockets connect connects its socket to the peer it dials, and a
+    /// connect the stack refuses refuses the dial as a failed bind is refused, tried again; a dial
+    /// over a stack that does not connect (the CONTROL) asks no connect. Turned red by a dial that
+    /// leaves the socket unconnected, connects it to another end, or hands up a socket whose
+    /// connect failed.
+    #[test]
+    fn a_dial_over_a_stack_that_connects_connects_its_socket_to_the_peer() {
+        use wz_session_core::transport_refusal::LinkOpenError;
+        let node = IpAddr::from([10, 0, 0, 2]);
+        let address = UdpInterfaceBind::Address;
+        let connected =
+            dial_socket::<Connecting<true>>(&(), node, PEER, "udp/10.0.0.1:7447", address)
+                .expect("connected");
+        assert_eq!(connected.0.connected.get(), Some(PEER));
+        assert_eq!(connected.local(), LOCAL);
+        let unconnected =
+            dial_socket::<Connecting<false>>(&(), node, PEER, "udp/10.0.0.1:7447", address)
+                .expect("CONTROL");
+        assert_eq!(unconnected.0.connected.get(), None, "CONTROL");
+        let refused = Connecting::<true>(Loop::from(LoopState {
+            refuses_connect: true,
+            ..LoopState::default()
+        }));
+        assert_eq!(
+            refused.connect(PEER).err(),
+            Some(Refused::Failed),
+            "the refusal the dial meets"
+        );
+        assert_eq!(
+            bind_refused::<Connecting<true>>(Refused::Failed),
+            LinkOpenError::Exhausted
+        );
+    }
+
+    /// A link over a socket the dial connected takes what the socket hands it whatever source it
+    /// names and counts no stray, as the stack has dropped every other source; a link over a
+    /// socket that does not connect (the CONTROL) passes over the stranger's datagram and counts
+    /// it. Turned red by a link over a connected socket that still judges a source, or by one
+    /// over an unconnected socket that does not.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_over_a_connected_socket_judges_no_source() {
+        use crate::erased_socket::OneDatagram;
+        use crate::stream_link::StreamFlow;
+        let connected = StreamFlow::<OneDatagram<Connecting<true>>>::initiator(
+            Connecting::<true>::default(),
+            PEER,
+        );
+        queued_at(&connected.held::<Connecting<true>>().0, b"any", STRANGER);
+        assert_eq!(received(&connected).as_deref(), Some(&b"any"[..]));
+        assert_eq!(connected.foreign().strays, 0);
+
+        let judged = StreamFlow::<OneDatagram<Connecting<false>>>::initiator(
+            Connecting::<false>::default(),
+            PEER,
+        );
+        queued_at(&judged.held::<Connecting<false>>().0, b"stray", STRANGER);
+        queued_at(&judged.held::<Connecting<false>>().0, b"peer", PEER);
+        assert_eq!(received(&judged).as_deref(), Some(&b"peer"[..]), "CONTROL");
+        assert_eq!(judged.foreign().strays, 1, "CONTROL");
+    }
+
     /// A datagram the test queues for the driver to receive: its bytes and its source.
     type Datagram = (Vec<u8>, SocketAddr);
     /// A datagram the driver sent: where it went and its bytes.
@@ -3417,6 +3554,9 @@ mod tests {
         local: Option<SocketAddr>,
         /// Whether the socket was bound to the loopback device (`bind_to_device`).
         on_device: Cell<bool>,
+        /// The peer a dial connected the socket to (`Connecting`), and whether it refuses to.
+        connected: Cell<Option<SocketAddr>>,
+        refuses_connect: bool,
         /// What every send is refused with while set.
         refusing: Cell<Option<Refused>>,
         /// Whether the socket holds its caller (`hold_for`), and each hold it was asked for.

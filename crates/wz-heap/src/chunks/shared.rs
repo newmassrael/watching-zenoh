@@ -609,13 +609,29 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
                     .add(Self::RECORD)
                     .write_bytes(0, count.wrapping_mul(core::mem::size_of::<K>()));
             }
-            core::ptr::addr_of_mut!((*record).size).write(size as u32);
-            core::ptr::addr_of_mut!((*record).count).write(count as u32);
         }
-        Some(Self {
+        // SAFETY: as above; the span's links and list are zero, written above or so given.
+        Some(unsafe { Self::shape_zeroed(base, size as u32, count as u32) })
+    }
+
+    /// The class of `count` chunks of `size` bytes over the zeroed span at `base`, every chunk
+    /// free: its shape written and nothing else, as [`Self::lay`] over a zeroed span writes it,
+    /// with none of its tests, for a span whose owner laid it out under them once.
+    ///
+    /// # Safety
+    /// As [`Self::lay`]'s over a span said zeroed, and the shape is one [`Self::span`] answers
+    /// and `base` is on [`CHUNK_ALIGN`].
+    pub unsafe fn shape_zeroed(base: NonNull<u8>, size: u32, count: u32) -> Self {
+        let record = base.cast::<Record<H>>().as_ptr();
+        // SAFETY: the caller's: the record's bytes are the span's first and its alone.
+        unsafe {
+            core::ptr::addr_of_mut!((*record).size).write(size);
+            core::ptr::addr_of_mut!((*record).count).write(count);
+        }
+        Self {
             record: base,
             head: PhantomData,
-        })
+        }
     }
 
     /// The class whose record lies at `record`, laid by [`Self::lay`].

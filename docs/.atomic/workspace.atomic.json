@@ -8889,6 +8889,192 @@
       "carry_forward_bullets": [
         "None in this lane."
       ]
+    },
+    "Round 6256": {
+      "decision_summary": "Reading: the sessions area's bodies by job against zenoh-pico, with each job's owning rows and the jobs no row names.",
+      "changes_bullets": [
+        "New note sessions-map.md: 22 jobs, wz and pico bytes, owners, and cause hypotheses for CONN, DELIVER, REMOTE.",
+        "size_register document row for the note."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; docs only.",
+        "Kind: reading, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "CONN, DELIVER and REMOTE get a structural lane."
+      ]
+    },
+    "Round 6257": {
+      "decision_summary": "Structural replacement step OI-Z Z1: an open lays only its shape; the plan places the runtime's span once and the checks that repeated it are deleted.",
+      "changes_bullets": [
+        "Deleted Placer bodies, TransportRows::lent_from, PicoPlaces::lent_from, the runtime closure and the lend_exhausted refusal.",
+        "laid_runtime and PlaceRow::lend are one body each; note 8.2, rows OI-Z and OI-Z2, OI-R1 folded."
+      ],
+      "verification_bullets": [
+        "Named tests pass in five crates; clippy rc0 per crate and form; static gates rc0.",
+        "Kind: structural replacement step (OI-Z Z1); nostd -880, api -384, pdef 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Z2 lend_peer_pools; OI-R2 offsets."
+      ]
+    },
+    "Round 6258": {
+      "decision_summary": "Defect fix: payload block tests no longer hold the process pool's blocks, so tests running beside them cannot run out of room.",
+      "changes_bullets": [
+        "A refused block is refused on the test's own thread; the largest-room test takes its own heap blocks.",
+        "Test-only changes in bytes.rs and process_pool.rs."
+      ],
+      "verification_bullets": [
+        "20 runs with different thread counts, each ran=53 passed=53; clippy rc0; static gates rc0.",
+        "Kind: defect fix (flake), image bytes 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6259": {
+      "decision_summary": "Structural replacement step G0-f6: a group's row steps by one walk of its own reads; the hold is let go before what it read is handed out.",
+      "changes_bullets": [
+        "Deleted the group arms of LinkRx FaceRx, RxCall and its calls, HeldLend and its lend bodies, GroupPump::session_step.",
+        "Note sections 0.5 and 2.6 with the probe and the measurement; register G0-f6."
+      ],
+      "verification_bullets": [
+        "capi-coop clippy rc0 in three forms; group tests 125, engine::group 36, host_group 10 passed; static gates rc0.",
+        "Kind: structural replacement step (G0-f6); api -480, pdef -480, nostd 0, row RAM -8 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G0-g: the member table as the face's peer."
+      ]
+    },
+    "Round 6260": {
+      "decision_summary": "Structural replacement step codec-tx S3: a reply is written from its fields in zenoh-pico's order, as the request now is.",
+      "changes_bullets": [
+        "ResponseWriter::write_layout writes the response envelope, Reply and Err from the description.",
+        "Deleted with_envelope and the Response and Reply envelope and printed writers; the parts path is test-only."
+      ],
+      "verification_bullets": [
+        "clippy --all-targets rc0 in five session-core forms; lent_ 126 passed; api image check rc0; static gates rc0.",
+        "Kind: structural replacement step (codec-tx S3); api -1112, nostd 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S4 push and S5 declare; SR30 replaces the hand writers."
+      ]
+    },
+    "Round 6261": {
+      "decision_summary": "Structural replacement step RXD-C1: a face's row is read by one body and a face's link by one body, not by a copy per kind of read.",
+      "changes_bullets": [
+        "read_row and face_link_at are one out-of-line body each; four inlined copies leave.",
+        "Note conn-one-reader.md; rows RXD-C1, OL-2b and OL-2d to this lane; sessions map CONN corrected."
+      ],
+      "verification_bullets": [
+        "capi-coop connectivity check and clippy rc0; static gates rc0.",
+        "Kind: structural replacement step (RXD-C1); api -288, nostd 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "REMOTE and DELIVER notes."
+      ]
+    },
+    "Round 6262": {
+      "decision_summary": "Structural replacement step DT-4: a declaration's order makes its key cut once and every reader reads it there.",
+      "changes_bullets": [
+        "Deleted DeclareOrder::cut and four inlined copies of the cut.",
+        "Notes: undeclare and door declarations read by line; OL-2a and OL-3e move to this lane."
+      ],
+      "verification_bullets": [
+        "session-core 4 and capi-coop 1 named tests passed; clippy rc0 in three forms; static gates rc0.",
+        "Kind: structural replacement step (DT-4); nostd -288, api -352, pdef -480, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "DT-5: Made written in the caller's slot."
+      ]
+    },
+    "Round 6263": {
+      "decision_summary": "Defect fix: a test constant read by unbound tests is defined in every feature form, so the session core's tests build without alloc.",
+      "changes_bullets": [
+        "ASKED_AT loses its storage-profile cfg; tests added on 12-17 read it unbound."
+      ],
+      "verification_bullets": [
+        "The named test passes with --no-default-features and by default; clippy rc0 in both forms.",
+        "Kind: defect fix, tests only, image bytes 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6264": {
+      "decision_summary": "Structural replacement edge-PX1 complete: a dialled datagram link connects its socket and admits without judging a source; K1 is closed by reading.",
+      "changes_bullets": [
+        "DatagramSocket gains CONNECTS and connect; posix connects on Linux and Android and reads a refusal as a lost datagram.",
+        "driver-links.md 7.3 to 7.6; edge-PX1 on its branch; drv-K1 withdrawn; one upstream-parity row."
+      ],
+      "verification_bullets": [
+        "coop connect tests 6 passed; posix loopback test 1 passed; clippy rc0; static gates rc0.",
+        "Kind: structural replacement (edge-PX1 complete); nostd -352, pdef -304, api -384, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None in this replacement."
+      ]
+    },
+    "Round 6265": {
+      "decision_summary": "Structural replacement WW-ROW R4 closed: the link calls lose their gate, so a row's facts are by structure the link its pump runs.",
+      "changes_bullets": [
+        "LinkCalls loses Gate, Link, gate and gated_link.",
+        "Note 6.2 and WW-ROW-R4 row: R4 closed on its third word, measured +80 B api."
+      ],
+      "verification_bullets": [
+        "clippy rc0 in seven forms; check rc0 after the merge; static gates rc0.",
+        "Kind: structural replacement step (WW-ROW R4 close); api 0, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AC-3 as its own row; WW-ROW section 7."
+      ]
+    },
+    "Round 6266": {
+      "decision_summary": "Reading: remote declarations already live in one relation with the kind a value; what is left is width, and three behaviours outside pico's contract.",
+      "changes_bullets": [
+        "New note remote-one-relation.md; RXD-R1 row; WP-3 and OL-2b withdrawn.",
+        "conn-one-reader.md 5 corrected to the measured -288; sessions map pointer."
+      ],
+      "verification_bullets": [
+        "Static gates rc0; docs and register only.",
+        "Kind: reading, no image change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Three behaviour switches off in pico presets; RXD-R1 spike."
+      ]
     }
   },
   "inventory_entries": {

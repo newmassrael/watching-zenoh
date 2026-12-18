@@ -818,3 +818,27 @@ unmeasured = "read with TB-1 to TB-4 and ADV-B in one reading, the explain repor
 [[landed]]
 step = "codec-tx-S2"
 change = "Ia8738c91a6dbd5fd3ac5f2129485479d22652918"
+
+[[landed]]
+step = "OI-Z"
+change = "I02159efdf1b65da3a6cda89158eaa93c17993afe"
+
+[[landed]]
+step = "G0-f6"
+change = "I8356815f9cb26150836f873ebf2f4d4ba5cf6aed"
+
+[[landed]]
+step = "codec-tx-S3"
+change = "I2de9bd4c4b204f3c99cca86809fc8e2611d960cd"
+
+[[landed]]
+step = "RXD-C1"
+change = "I6f3b25cf87a4926ca62dcd1bf323a201d4e868de"
+
+[[landed]]
+step = "DT-4"
+change = "I8f7046e71e755ebf0c21b53ddd793e3737033ba1"
+
+[[landed]]
+step = "edge-PX1"
+change = "I3523b91c8a89b7757c7c0301035fb737258d48ba"

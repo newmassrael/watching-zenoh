@@ -161,9 +161,6 @@ use wz_runtime_coop::faces::{
 // The rows of the session's ports, lent by the open or taken on use.
 #[cfg(feature = "listen")]
 use wz_runtime_coop::faces::ListenRows;
-use wz_runtime_core::error::SpawnRefusal;
-// A link is its own gate, read by a reference on it (`LinkCalls::Gate`).
-use wz_runtime_coop::link_cells::CellRef;
 #[cfg(feature = "reassembly-router")]
 use wz_runtime_coop::reassembly_rx::session_reassembly;
 use wz_runtime_coop::reassembly_rx::ChainStore;
@@ -182,6 +179,7 @@ use wz_runtime_coop::transport::{LinkCalls, TransportFaces, WireMaking};
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
+use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -10918,8 +10916,8 @@ fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> boo
 }
 
 /// The bytes of each link's driver's cell a session lays out: the one part of a link a cell
-/// holds, whatever the clock and the sink. The link is its own gate (`LinkCalls::gate`), placed in
-/// no cell, and its actions lie in the face's row (`direct::RowRoom`).
+/// holds, whatever the clock and the sink. The link is read by the pump's reference on it, which
+/// takes no cell, and its actions lie in the face's row (`direct::RowRoom`).
 #[cfg(not(wz_on_use))]
 pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> usize {
     links.link_cell_bytes()
@@ -11129,15 +11127,32 @@ impl RuntimeTables {
     };
 
     /// The runtime these tables are reserved for, placed in `place`, the span of the session's
-    /// arena the open lent it ([`Self::placed_bytes`]), with the session's local set: nothing of
-    /// them is of the heap. `None` for a span short of it.
+    /// arena its plan laid out for it ([`Self::placed_bytes`]), with the session's local set:
+    /// nothing of them is of the heap, and nothing is tested or refused, the plan having laid the
+    /// span out once. Out of line, one body, so its layout folds to the constant of its rows.
+    ///
+    /// # Safety
+    /// `place` is the span a plan laid out of [`Self::placed_bytes`], which is not `None`, at an
+    /// arena's alignment, as `CoopRuntime::placed_laid` asks.
     #[cfg(not(wz_on_use))]
-    pub(crate) fn runtime<C: ClockSource>(
+    #[inline(never)]
+    pub(crate) unsafe fn laid_runtime<C: ClockSource>(
         self,
         clock: C,
         place: RuntimePlace,
-    ) -> Option<(CoopRuntime<C>, CoopLocalSet<C>)> {
-        CoopRuntime::placed(clock, Self::ROWS, place)
+    ) -> (CoopRuntime<C>, CoopLocalSet<C>) {
+        const {
+            assert!(
+                match CoopRuntime::<C>::placed_layout(Self::ROWS) {
+                    Some(layout) => layout.align() <= wz_session_core::bounded::ARENA_ALIGN,
+                    None => true,
+                },
+                "a runtime's span starts on an arena's alignment"
+            )
+        };
+        // SAFETY: the caller's: the span holds the runtime's layout, on an arena's alignment,
+        // which is at least the layout's (asserted above).
+        unsafe { CoopRuntime::placed_laid(clock, Self::ROWS, place) }
     }
 
     /// The runtime of a session whose tables take their memory on use, and its local set, of the
@@ -11321,13 +11336,11 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
     }
 }
 
-/// Each record is handed out as it is read, so nothing holds the link back: the link is its own
-/// gate, read as the stack's links are, by a reference on it, and takes no cell of the gates.
+/// Each record is handed out as it is read, so nothing holds the link back: the link is read as the
+/// stack's links are, by the pump's reference on it.
 impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: EngineCallbacks>
     LinkCalls<C, SessionLock, L, D> for LinkMaking<'_, Abi>
 {
-    type Gate = CellRef<L, LinkCount>;
-    type Link = L;
     type Dispatch = direct::LinkRecords<C, D, Abi>;
     type Session = LinkSession<C, D>;
 
@@ -11340,23 +11353,10 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
         self.tell_made(actions, key_form);
     }
 
-    fn gate(
-        &self,
-        pump: CellRef<L, LinkCount>,
-        _actions: &LinkHandle<C, D>,
-    ) -> CellRef<L, LinkCount> {
-        pump
-    }
-
-    fn gated_link(gate: &CellRef<L, LinkCount>) -> CellRef<L, LinkCount> {
-        *gate
-    }
-
     fn wire_parts(
         &self,
         _face: FaceId,
         actions: LinkHandle<C, D>,
-        _gate: &Self::Gate,
     ) -> (Self::Dispatch, LinkSession<C, D>) {
         self.link_parts(actions)
     }
@@ -19653,16 +19653,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: &WireKey,
         links: EntityLinks,
     ) -> DeclareOrder<'k> {
-        DeclareOrder {
+        DeclareOrder::new(
             key,
             stated,
-            longest: self.longest_key,
-            given: wire.declared(),
-            given_own: wire.own_declared(),
-            given_hands: wire.hands_own(),
-            links: RowLinks::ANY,
-            restricted: links.is_restricted(),
-        }
+            self.longest_key,
+            wire.declared(),
+            wire.own_declared(),
+            wire.hands_own(),
+            links.is_restricted(),
+        )
     }
 
     /// Declare the entity `order` names on `keyexpr`, of any kind, its key named on the wire and in
@@ -19836,7 +19835,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .map(|(plane, name)| group::FilterAsk {
                         id: u64::from(declared.id),
                         plane,
-                        keyexpr: ask.key,
+                        keyexpr: ask.key(),
                         names: (
                             name.mapping_id,
                             name.suffix.map(wz_session_core::wire_key::KeyText::as_str),
@@ -19947,7 +19946,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let (Some((origin, kind)), false) = (stepped.listener.and_then(hosted_as), untold_holder)
         {
             let (row, id) = made;
-            self.host_in_router(row, id, ask.key, origin, kind);
+            self.host_in_router(row, id, ask.key(), origin, kind);
         }
         #[cfg(feature = "router")]
         if let Some(filter) = made.0.handle() {
@@ -19969,7 +19968,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(token_id) = own_token {
             self.hand_own_token(LivelinessSample {
                 kind: LivelinessSampleKind::Put,
-                keyexpr: ask.key,
+                keyexpr: ask.key(),
                 token_id,
             });
         }

@@ -1,0 +1,15 @@
+title = "each table of the open made at its offset by its shape alone, the runtime untested in its span"
+design = "docs/size/steps/open-close-one-image.md"
+section = "8.2"
+status = "branch"
+branch = "oiz-s-1218"
+change = "I02159efdf1b65da3a6cda89158eaa93c17993afe"
+families = ["open-close"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd", "pico-peer-coop"]
+owner = "session-open-s1c-1216"
+# (a) of section 8.2 (2), client and api; the experiment's verdict against its merge base read
+# nostd -839, api -359 without the probe's 55 B, pdef 0, RAM 0, the offsets' rodata (nostd +32,
+# api +528) OI-R2's; ship not read, its base does not build.
+estimate = [1400, 2700]
+deletes = ["Placer::place", "Placer::place_rows", "Placer::cells_record", "Placer::short", "Placer::shortfall", "Placer::whole", "Placer::vacant", "SessionArena::placer", "TransportRows::lent_from", "PicoPlaces::lent_from", "LentOnceRows::placed", "lend_session::{closure}"]
+after = ["OI-1"]

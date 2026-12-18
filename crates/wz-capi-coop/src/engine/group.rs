@@ -37,14 +37,12 @@ use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
-use wz_session_core::bounded::{BoundedVec, KeyBacking};
 #[cfg(not(wz_on_use))]
-use wz_session_core::bounded::{Lent, Placer, UnmadeTable};
+use wz_session_core::bounded::{At, Laid, Lent, UnmadeTable};
+use wz_session_core::bounded::{BoundedVec, KeyBacking};
 use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
-use wz_session_core::face_read::FaceRx;
-#[cfg(test)]
 use wz_session_core::face_read::{FaceRead, ReadInput};
 use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
@@ -514,12 +512,10 @@ impl<
         Abi: EngineCallbacks,
     > GroupTable<K, C, G, Abi>
 {
-    /// The rows of `rows` groups, placed by `lend` in the open's one pass over the plan's rows,
-    /// none made: a table short of the arena is the pass's, which hands a table of no row here and
-    /// refuses the open once.
+    /// The rows of `rows` groups at `at` of `laid`, where the plan laid them out, none made.
     #[cfg(not(wz_on_use))]
-    pub(super) fn lent_rows(lend: &mut Placer<'_>, rows: usize) -> LentGroupRows<K, C, G, Abi> {
-        LentGroupRows(lend.unmade(rows))
+    pub(super) fn laid_rows(laid: &Laid, at: At, rows: usize) -> LentGroupRows<K, C, G, Abi> {
+        LentGroupRows(laid.unmade(at, rows))
     }
 
     /// The table over the rows `lent` holds, `rows` of them made where each lies.
@@ -3156,37 +3152,6 @@ struct RunRow<'r> {
     keep_alives: Option<u32>,
 }
 
-/// A hold of a group's row's send place lent to the begin of a walk of the row, which makes the
-/// step's own sends through it: the cell the walk's maker holds it in, from the lend to its take or
-/// to the walk's end, whichever comes first, and nothing between two walks. Its type is the maker's
-/// (`direct::GroupRowHold`), named again by the take.
-struct HeldLend(Option<core::ptr::NonNull<()>>);
-
-impl HeldLend {
-    /// Lend the hold `held` holds, if any, to the walk about to be made.
-    fn lend<H>(&mut self, held: &Cell<Option<H>>) {
-        self.0 = Some(core::ptr::NonNull::from(held).cast());
-    }
-
-    /// Take the lend back, the walk it was made for over.
-    fn end(&mut self) {
-        self.0 = None;
-    }
-
-    /// The hold lent, taken out of its cell once: `None` where none is lent, the lend was taken
-    /// already, or its cell held none.
-    ///
-    /// # Safety
-    ///
-    /// `H` is the type of the hold the lent cell holds, and the cell lives until the lend is taken
-    /// back ([`Self::end`]).
-    unsafe fn take<H>(&mut self) -> Option<H> {
-        let lent = self.0.take()?;
-        // SAFETY: by the caller, the cell holds an `Option<H>` and lives.
-        unsafe { lent.cast::<Cell<Option<H>>>().as_ref() }.take()
-    }
-}
-
 /// Run `f` on the chains a step of the group's session stages its members' messages in: `reasm`,
 /// the Router of the group's face (`reassembly-router`, its policy on), or else the members' own
 /// buffers in the group's row `slot`.
@@ -3542,25 +3507,26 @@ impl<T: GroupTransport> GroupPlace<T> {
         Some(now_ms)
     }
 
-    /// One call `call` of a face's receive on the reads of the step [`Self::walk_begins`] began,
-    /// made anew for the call (`wz_session_core::group_step::StepReads`): over the member table,
+    /// The walk of the reads of the step [`Self::walk_begins`] began at `now_ms`, into `hand`,
+    /// made once for the walk (`wz_session_core::group_step::StepReads`): over the member table,
     /// the session's transport, `host`, which what the step sends of its own leaves through
     /// ([`RowSends`], told once those sends are made, before anything the step reads is handed
     /// out), the members' chains in `chains`, the group's counters and `clock`, which a run of
-    /// waits reads. What the step keeps between two calls lies in the session's step. `None`,
-    /// with nothing called, where the place holds no session or its member table is gone.
-    fn reads<C: ClockSource + 'static, X, H, Q>(
+    /// waits reads, as a link's walk walks its receive (`FaceRead::walk`). The datagrams it read;
+    /// `None`, with nothing walked, where the place holds no session or its member table is gone.
+    fn walk<C: ClockSource + 'static, X, H, E>(
         &mut self,
         clock: GroupClock<'_, C>,
         host: &mut H,
         chains: &mut X,
         run: RunRow<'_>,
-        call: Q,
-    ) -> Option<Q::Out>
+        now_ms: u64,
+        hand: &mut E,
+    ) -> Option<usize>
     where
         X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
-        Q: RxCall,
+        E: EventSink,
     {
         let (Some(transport), Some(step)) = (self.transport.as_mut(), self.step.as_mut()) else {
             return None;
@@ -3591,8 +3557,9 @@ impl<T: GroupTransport> GroupPlace<T> {
             host,
             chains,
         };
-        let mut reads = step.reads(run.params, &mut parts, stats, Some(&clock));
-        Some(call.call(&mut reads))
+        let mut read = FaceRead::over(step.reads(run.params, &mut parts, stats, Some(&clock)));
+        read.walk(ReadInput::Due, now_ms, hand);
+        Some(read.taken())
     }
 
     /// End the walk of the step [`Self::walk_begins`] began, its reads made: where the session
@@ -3637,80 +3604,9 @@ impl<T: GroupTransport> GroupPlace<T> {
             return (true, 0);
         };
         let units = self
-            .reads(clock, host, chains, run, Walk(now_ms, hand))
+            .walk(clock, host, chains, run, now_ms, hand)
             .unwrap_or(0);
         (self.walk_ends(chains, run), units)
-    }
-}
-
-/// One call of a face's receive (`FaceRx`) as a group's row makes it on the reads of the
-/// group's step, which are made anew for each call (`GroupPump::reads`): the call's own
-/// arguments, apart from the receive it is made on.
-pub(super) trait RxCall {
-    /// What the call answers.
-    type Out;
-
-    /// The call, made on `rx`.
-    fn call<R: FaceRx>(self, rx: &mut R) -> Self::Out;
-}
-
-/// `FaceRx::begin` at its reading, into its hand.
-pub(super) struct Begin<'h, E>(pub(super) u64, pub(super) &'h mut E);
-
-impl<E: EventSink> RxCall for Begin<'_, E> {
-    type Out = ();
-
-    fn call<R: FaceRx>(self, rx: &mut R) {
-        rx.begin(self.0, self.1);
-    }
-}
-
-/// `FaceRx::take_held` at its reading, into its hand.
-pub(super) struct TakeHeld<'h, E>(pub(super) u64, pub(super) &'h mut E);
-
-impl<E: EventSink> RxCall for TakeHeld<'_, E> {
-    type Out = bool;
-
-    fn call<R: FaceRx>(self, rx: &mut R) -> bool {
-        rx.take_held(self.0, self.1)
-    }
-}
-
-/// `FaceRx::serve` at its reading, into its hand.
-pub(super) struct Serve<'h, E>(pub(super) u64, pub(super) &'h mut E);
-
-impl<E: EventSink> RxCall for Serve<'_, E> {
-    type Out = bool;
-
-    fn call<R: FaceRx>(self, rx: &mut R) -> bool {
-        rx.serve(self.0, self.1)
-    }
-}
-
-/// `FaceRx::end`, with its hand.
-pub(super) struct End<'h, E>(pub(super) &'h mut E);
-
-impl<E: EventSink> RxCall for End<'_, E> {
-    type Out = ();
-
-    fn call<R: FaceRx>(self, rx: &mut R) {
-        rx.end(self.0);
-    }
-}
-
-/// A whole walk of the receive at its reading, where its time came, into its hand: the datagrams
-/// it read.
-#[cfg(test)]
-struct Walk<'h, E>(u64, &'h mut E);
-
-#[cfg(test)]
-impl<E: EventSink> RxCall for Walk<'_, E> {
-    type Out = usize;
-
-    fn call<R: FaceRx>(self, rx: &mut R) -> usize {
-        let mut read = FaceRead::over(rx);
-        read.walk(ReadInput::Due, self.0, self.1);
-        read.taken()
     }
 }
 
@@ -3969,8 +3865,6 @@ pub(super) struct GroupPump<
 > {
     /// What the row holds for the group's life, whatever join it is at.
     row: GroupRowPart<K, C, G, Abi>,
-    /// The hold of the row's send place lent the begin of the walk under way (`Self::lend_held`).
-    lent: HeldLend,
     /// What the last step of the session came to while no look at the row read it yet
     /// (`Self::stepped`): whether the session ended at it. The look after the step reads it, as a
     /// face's look reads the end its pump left in the read slot.
@@ -4074,11 +3968,7 @@ impl<
     /// each join's session lies in the row's place, the one place the group's joins take, and the
     /// slot opens it there once the stack said whether it joined (`Self::seat`).
     fn new(row: GroupRowPart<K, C, G, Abi>) -> Self {
-        Self {
-            row,
-            lent: HeldLend(None),
-            stepped: None,
-        }
+        Self { row, stepped: None }
     }
 
     /// Where the stack's join stands for the join whose session the place holds unopened
@@ -4295,12 +4185,6 @@ impl<
         }
     }
 
-    /// The step of the group's session, which keeps where its walk stands between the calls of
-    /// the row's receive: `None` while the place holds no session.
-    pub(super) fn session_step(&self) -> Option<&SessionStep> {
-        self.place().step.as_ref()
-    }
-
     /// Begin the walk of a step of the group's session at the read's reading `now_us` of the
     /// session's clock, its reads one run up to `deadline_us`, `most` datagrams after each wait
     /// (`GroupPlace::walk_begins`), its members' chains in `reasm`, the Router of the group's face
@@ -4328,18 +4212,19 @@ impl<
         )
     }
 
-    /// One call `call` of the row's receive on the reads of the step [`Self::walk_begins`] began,
-    /// made anew for the call out of what the slot holds handles on (`GroupPlace::reads`), the
-    /// members' chains in `reasm` as there. What the step sends of its own leaves through `held`,
-    /// the hold of the group's row's send place the walk's begin is lent (`Self::take_lent`),
-    /// let go of once those sends are made; with none, the step sends nothing. `None`, with
-    /// nothing called, where the place holds no session.
-    pub(super) fn reads<H: HeldRow, Q: RxCall>(
+    /// The walk of the step [`Self::walk_begins`] began, at `now_ms`, into `hand`, its reads
+    /// made once out of what the slot holds handles on (`GroupPlace::walk`), the members' chains in
+    /// `reasm` as there. What the step sends of its own leaves through `held`, the hold of the
+    /// group's row's send place its maker took, let go of once those sends are made, before
+    /// anything the step reads is handed out; with none, the step sends nothing. The datagrams it
+    /// read; `None`, with nothing walked, where the place holds no session.
+    pub(super) fn walk<H: HeldRow, E: EventSink>(
         &mut self,
         #[cfg(feature = "reassembly-router")] reasm: Option<&mut SessionReassembly>,
         held: Option<H>,
-        call: Q,
-    ) -> Option<Q::Out> {
+        now_ms: u64,
+        hand: &mut E,
+    ) -> Option<usize> {
         let clock = self.clock();
         let mut place = self.row.place;
         // SAFETY: as `Self::walk_begins`'.
@@ -4354,7 +4239,7 @@ impl<
             slot,
             #[cfg(feature = "reassembly-router")]
             reasm,
-            |chains| place.reads(clock, &mut host, chains, run, call),
+            |chains| place.walk(clock, &mut host, chains, run, now_ms, hand),
         )
     }
 
@@ -4384,29 +4269,6 @@ impl<
         }
         self.note_step(ended);
         ended
-    }
-
-    /// Lend the begin of the walk about to be made of the group's row the hold of the row's send
-    /// place `held` holds, which its own sends leave through (`Self::take_lent`): taken back once
-    /// the walk is over (`Self::end_lend`), whether its begin took the hold or not.
-    pub(super) fn lend_held<H>(&mut self, held: &Cell<Option<H>>) {
-        self.lent.lend(held);
-    }
-
-    /// Take back the lend [`Self::lend_held`] made, the walk it was made for over.
-    pub(super) fn end_lend(&mut self) {
-        self.lent.end();
-    }
-
-    /// The hold [`Self::lend_held`] lent the walk under way, taken once, by its begin: `None`
-    /// where none was lent, it was taken already, or the lend held none.
-    ///
-    /// # Safety
-    ///
-    /// As [`HeldLend::take`]'s.
-    pub(super) unsafe fn take_lent<H>(&mut self) -> Option<H> {
-        // SAFETY: by the caller.
-        unsafe { self.lent.take() }
     }
 }
 
@@ -4943,36 +4805,6 @@ mod row_cells_tests {
         row.drove();
         assert!(!row.owes_drive(), "the step sent it");
         assert!(row.owe_drive(), "the next frame asks again");
-    }
-}
-
-#[cfg(test)]
-mod held_lend_tests {
-    use super::*;
-
-    /// A hold lent to a walk is taken once, by the first take, out of the cell it lies in, and
-    /// none after; a lend taken back, or one of an empty cell, gives none. Turned red by a take
-    /// that leaves the hold in its cell or the lend standing (a second take answering it), or an
-    /// end that leaves the lend (the take after it answering the cell's hold).
-    #[test]
-    fn a_lent_hold_is_taken_once_and_none_after_the_lend_ends() {
-        // SAFETY: every cell lent holds a `u32` and lives through the test.
-        let take = |lend: &mut HeldLend| unsafe { lend.take::<u32>() };
-        let mut lend = HeldLend(None);
-        assert_eq!(take(&mut lend), None, "CONTROL: nothing lent");
-        let held = Cell::new(Some(7_u32));
-        lend.lend(&held);
-        assert_eq!(take(&mut lend), Some(7));
-        assert_eq!(held.take(), None, "taken out of its cell");
-        held.set(Some(8));
-        assert_eq!(take(&mut lend), None, "taken once");
-        lend.lend(&held);
-        lend.end();
-        assert_eq!(take(&mut lend), None, "a lend taken back");
-        assert_eq!(held.get(), Some(8), "the cell keeps what was not taken");
-        let empty = Cell::new(None::<u32>);
-        lend.lend(&empty);
-        assert_eq!(take(&mut lend), None, "an empty cell");
     }
 }
 
@@ -5904,6 +5736,87 @@ mod place_tests {
         );
     }
 
+    /// A step's walk lets the hold of the row's send place its own sends leave through go once
+    /// those sends are made, before the first datagram it reads is handed out: its reads are made
+    /// once for the whole walk, the hold handed to them with it (`GroupPlace::walk`). The CONTROL is
+    /// the beacon of the first step, written before the hold is let go. Turned red by a walk that
+    /// hands a member's arrival out while the hold stands (`GroupHost::sent` after the first
+    /// record), or one that lets the hold go before its own sends.
+    #[test]
+    fn a_steps_walk_lets_its_hold_go_before_it_hands_out_what_it_read() {
+        type Order = Rc<RefCell<alloc::vec::Vec<&'static str>>>;
+        struct Ordered(Order);
+
+        impl<L: wz_session_core::group_step::GroupLink + ?Sized> GroupHost<L> for Ordered {
+            fn offer_held<R: MulticastStatsRecorder + ?Sized>(&mut self, _: &mut L, _: &R) -> bool {
+                false
+            }
+
+            fn write_own<R: MulticastStatsRecorder + ?Sized>(
+                &mut self,
+                link: &mut L,
+                sends: OwnSends<'_>,
+                stats: &R,
+            ) -> bool {
+                self.0.borrow_mut().push("own");
+                Beacon.write_own(link, sends, stats)
+            }
+
+            fn sent(&mut self) {
+                self.0.borrow_mut().push("sent");
+            }
+        }
+
+        struct Seen(Order);
+
+        impl EventSink for Seen {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
+                    self.0.borrow_mut().push("arrived");
+                }
+            }
+        }
+
+        let shell = Shell::new();
+        let join = member_beacon(&shell);
+        let members = member_place();
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let shared = join_cells();
+        let mut group = Placed::empty();
+        build(
+            &mut group,
+            Seed {
+                table: core::ptr::NonNull::from(members),
+                ..seed(&wire, &shared)
+            },
+        );
+        wire.borrow_mut()
+            .inbound
+            .push_back((join, SocketAddr::from(([127, 0, 0, 1], 7447))));
+        let order = Order::default();
+        let Placed { place, row } = &mut group;
+        let (ended, units) = place.step(
+            GroupClock {
+                source: &Frozen,
+                epoch: &shell.clock,
+            },
+            core::num::NonZeroUsize::MIN,
+            0,
+            0,
+            &mut Ordered(Rc::clone(&order)),
+            &mut *shell.router.borrow_mut(),
+            &mut SinkHand(&mut Seen(Rc::clone(&order))),
+            row.run(),
+        );
+        assert!(!ended, "the session runs on");
+        assert_eq!(units, 1, "the member's JOIN is read");
+        assert_eq!(
+            *order.borrow(),
+            ["own", "sent", "arrived"],
+            "the beacon, the hold let go, then the arrival"
+        );
+    }
+
     /// The due the session in `place` holds, in milliseconds on its clock: `None` while it is to
     /// be read anew, or the place holds no session.
     fn held_due(place: &GroupPlace<Socket>) -> Option<u64> {
@@ -6723,10 +6636,10 @@ mod place_tests {
             let bytes = bytes.saturating_add(256);
             let region: &'static mut [Block] =
                 alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
-            // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
-            // leaked, so nothing else uses it and it outlives every table lent from it.
+            // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` zero bytes, and
+            // is leaked, so nothing else uses it and it outlives every table lent from it.
             let mut arena =
-                unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+                unsafe { Arena::over_zeroed(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
             #[cfg(not(feature = "grow-with-peers"))]
             let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(
                 arena
@@ -6737,9 +6650,12 @@ mod place_tests {
             #[cfg(feature = "grow-with-peers")]
             let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
                 .expect("the allocator has the chain table's count");
-            let mut lend = Placer::over(&mut arena);
-            let rows = Table::lent_rows(&mut lend, 2);
-            lend.whole().expect("the arena holds both rows");
+            let at = wz_session_core::bounded::At::laid(arena.high_water())
+                .expect("CONTROL: the chain table's span ends on a span's alignment");
+            // SAFETY: the rows lie past the chain table, the one span lent of the arena, and
+            // inside it, as `bytes` counts them.
+            let laid = unsafe { Laid::over(&arena) };
+            let rows = Table::laid_rows(&laid, at, 2);
             Table::over(rows, 2, &chains, member_keys())
         };
         #[cfg(wz_on_use)]
@@ -6798,39 +6714,6 @@ mod place_tests {
             group_place(2).and_then(|at| table.key_at(at)).is_none(),
             "no key at a place past the config's groups"
         );
-    }
-
-    /// A table of groups over rows the open's lend refused makes no row: the lend hands a table of
-    /// no row and answers its refusal once, at its end. Turned red by a lend that hands rows past
-    /// what the arena holds (`GroupTable::lent_rows`), or a table that makes a row past the rows
-    /// lent (`GroupTable::filled`).
-    #[cfg(not(wz_on_use))]
-    #[test]
-    fn a_table_of_groups_over_rows_the_lend_refused_makes_none() {
-        type Table = GroupTable<
-            dyn wz_session_core::link::BoxedLinkDriver,
-            Frozen,
-            wz_runtime_coop::group_transport::NoGroup,
-            wz_capi_port::PortCallbacks,
-        >;
-        let mut arena = wz_session_core::bounded::Arena::empty();
-        let mut lend = Placer::over(&mut arena);
-        let rows = Table::lent_rows(&mut lend, 2);
-        #[cfg(not(feature = "grow-with-peers"))]
-        let cells = lend.byte_cells_of::<crate::arena::LinkCellFlag>(16, 1);
-        assert!(
-            lend.whole().is_err(),
-            "an arena of no bytes holds no group's row"
-        );
-        #[cfg(not(feature = "grow-with-peers"))]
-        let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(cells, 1);
-        #[cfg(feature = "grow-with-peers")]
-        let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
-            .expect("the allocator has the chain table's count");
-        let table = Table::over(rows, 2, &chains, member_keys());
-        assert!(table.slot(0).is_none(), "no row made over rows not lent");
-        assert!(table.key(0).is_none(), "no key of a row not made");
-        assert_eq!(table.joins().count(), 0);
     }
 
     /// What a test's join is: the group's first place, no waits, nothing its endpoint states.
