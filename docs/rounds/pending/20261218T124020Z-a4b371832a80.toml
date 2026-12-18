@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Defect fix: the model watchdog counted moving points as progress, so a run whose threads repeated short waits outside the model hung; a run whose model clock stands still for the stuck bound now fails.
+'''
+changes = '''
+wz-host-sync search watchdog keyed on the model clock alone; tests model_outside red and control.
+'''
+verification = '''
+model_outside 3, model_locks 27, capi-pico app_transport_doors 16 pass; clippy wz-host-sync model; a probe with the R2b fix reverted fails at 60 s instead of hanging.
+'''
+carry = '''
+C1mc long model searches run at night; a red there that is a standing clock with a correct run is this change to adjust.
+'''
