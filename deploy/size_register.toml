@@ -167,8 +167,8 @@ about = "locators, endpoints and addresses as text"
 id = "lease"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["due", "lease", "keep_alive", "keepalive", "Timers", "timeout", "settle_ledger"]
-pico = ["lease", "keep_alive", "_zp_unicast_failed_result", "_z_send_keep_alive", "peer_is_expired"]
+wz = ["due", "(?<![A-Za-z])lease", "keep_alive", "keepalive", "Timers", "timeout", "settle_ledger"]
+pico = ["(?<![A-Za-z])lease", "keep_alive", "_zp_unicast_failed_result", "_z_send_keep_alive", "peer_is_expired"]
 about = "keep-alives, leases and the session's dues"
 
 [[family]]
