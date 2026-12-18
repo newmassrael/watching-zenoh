@@ -2762,6 +2762,7 @@ mod key_from_tests {
         const EMPTY_CHUNK: ZResult = -4;
         const DOLLAR_AFTER_DOLLAR_OR_STAR: ZResult = -6;
         const SHARP_OR_QMARK: ZResult = -7;
+        const UNBOUND_DOLLAR: ZResult = -8;
         for (text, code) in [
             (b"a/$*".as_slice(), LONE_DOLLAR_STAR),
             (b"**/$*", LONE_DOLLAR_STAR),
@@ -2775,6 +2776,10 @@ mod key_from_tests {
             (b"*/**", Z_OK),
             (b"a/**/bc/*", Z_OK),
             (b"a/\xff", Z_OK),
+            // Where zenoh-pico's walk is defective, upstream zenoh's answer (`canon_status`).
+            (b"a/#", SHARP_OR_QMARK),
+            (b"demo/$/test", UNBOUND_DOLLAR),
+            (b"**/a/*", Z_OK),
         ] {
             // SAFETY: the bytes of a literal, read where they lie.
             let got = unsafe { z_keyexpr_is_canon(text.as_ptr().cast(), text.len()) };

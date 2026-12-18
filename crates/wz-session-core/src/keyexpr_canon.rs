@@ -258,12 +258,20 @@ pub enum CanonStop {
 /// any, as zenoh-pico reads them, each judged as the canon pass judges it; nothing is bounded or
 /// written. `Ok` exactly where [`is_canon`] holds in the pico dialect, for a text of any length.
 ///
-/// Two steps of zenoh-pico's walk are not taken, as the canon pass takes neither: a chunk of one
-/// byte other than `*` is judged as any other chunk is, where zenoh-pico passes it unread
+/// Two steps of zenoh-pico's walk are not taken: they are zenoh-pico defects, and upstream zenoh
+/// 1.10.2 answers as this walk and the canon pass do. A chunk of one byte other than `*` is judged
+/// as any other chunk is, where zenoh-pico passes it unread
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
-/// `chunk_start = _z_cptr_char_offset(chunk_end, 1);`), so `a/#` is refused; and such a chunk
-/// ends a wild run as any literal chunk does, where zenoh-pico's walk keeps the run open across
-/// it, so `**/a/*` is in canon form.
+/// `chunk_start = _z_cptr_char_offset(chunk_end, 1);`), so `a/#` is refused, as upstream refuses
+/// a `#` in any chunk (line 873 at 1.10.2,
+/// `commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
+/// `b'#' | b'?' => return Err(SharpOrQMark.into_err(value)),`) and a lone `$` chunk in its tests
+/// (line 1159, `commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
+/// `#[test_case("demo/$/test", UnboundDollar; "Contain unbounded dollar")]`). And such a chunk ends
+/// a wild run as any literal chunk does, where zenoh-pico's walk keeps the run open across it, so
+/// `**/a/*` is in canon form, as upstream judges a `**` chunk against the chunk right after it
+/// alone (line 829, `commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
+/// `Some(&b'/') if matches!(bytes.get(i + 3), Some(b'*')) => {`).
 pub fn canon_status(text: &[u8]) -> Result<(), CanonStop> {
     let mut after_double = false;
     for chunk in text.split(|&byte| byte == b'/') {
@@ -1365,9 +1373,9 @@ mod tests {
 
     /// [`canon_status`] stops where zenoh-pico's walk stops, at the first chunk that needs a
     /// rewrite or is refused, so a refusal later in the text is not answered before a rewrite
-    /// earlier in it; it is `Ok` exactly where the pico dialect's [`is_canon`] holds; and of
-    /// zenoh-pico's walk it does not take the two steps the canon pass does not take, so a chunk
-    /// of one byte is judged and ends a wild run. Turned red by a rewrite answered as a refusal,
+    /// earlier in it; it is `Ok` exactly where the pico dialect's [`is_canon`] holds; and it
+    /// answers as upstream zenoh where zenoh-pico's walk is defective, so a chunk of one byte is
+    /// judged (`a/#`, `a/$`) and ends a wild run (`**/a/*`). Turned red by a rewrite answered as a refusal,
     /// by the chunks read in another order, or by a status that disagrees with the canon pass.
     #[test]
     fn canon_status_stops_where_picos_walk_stops() {
