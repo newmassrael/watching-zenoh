@@ -1,0 +1,12 @@
+title = "one chain walker an image: the hook's walk, the shared admission, a read into the slot"
+design = "docs/size/steps/one-chain-walker.md"
+section = "5"
+status = "not-started"
+families = ["codec"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "reds-1215"
+# The wz side of codec-rx-C2: taken once SCE's runtime has the hook's walk (the request C2'); the
+# hand walker and the runtime's are measured on the same chains and the smaller stays.
+estimate = [2300, 3500]
+deletes = ["by_hand::walk_chain or walk_chain_with over ExtEntryWalk, the larger", "push_ext and read_known of the hand reads", "the Noted judges of msg_put and query"]
+after = ["codec-rx-C2"]
