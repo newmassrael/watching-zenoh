@@ -205,6 +205,10 @@
 
 # `listen-host-names` joins with its OFF_AXIS row: its site is inside a `pub mod`, nested.
 "axis_reachable wz-runtime-coop listen-host-names" = ""
+
+# `listen-in-background` joins with its OFF_AXIS row: methods of `LinkSupervisor` in
+# `pub mod faces` (the pace of a port refused after the open).
+"axis_reachable wz-runtime-coop listen-in-background" = ""
 "axis_reachable wz-runtime-coop queryable" = ""
 "axis_reachable wz-runtime-coop quic" = ""
 
@@ -1204,6 +1208,7 @@
 # (`locator_text::read_listen_host`, inside a `pub mod`), selected by `wz-capi-coop`'s
 # feature of the same name, which the zenoh crate's engine turns on.
 "off_axis wz-runtime-coop listen-host-names" = ""
+"off_axis wz-runtime-coop listen-in-background" = ""
 "off_axis wz-runtime-coop queryable" = ""
 
 # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,
