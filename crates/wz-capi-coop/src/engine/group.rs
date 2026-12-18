@@ -1524,16 +1524,22 @@ const fn wake_by(_deadline_us: u64) -> JoinStep {
 /// timeout is given up and one whose session did not go past its first step by then is stopped,
 /// and a join that came to nothing before any was up is tried again at the pace of the open's
 /// listen retry while it lasts.
+///
+/// The one holder of the group's join state: the life across the joins and what the join held now
+/// owes and has read (its stack's answer, its end, its asks), so a join's face is a handle on the
+/// row alone (`GroupFace`). Its phase is held as its stand and the time it waits on apart.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct JoinLife {
-    phase: JoinPhase,
-    /// Whether a join of the group was up.
-    joined_once: bool,
-    /// Whether the session goes on without the group where no join of it came up by the end of
-    /// the retry (`Groups::judge_group`).
-    rests_unreached: bool,
-    /// Whether the end of the join that is up warrants no join again (`Groups::read_group_end`).
-    rests_lost: bool,
+    /// The time the stand waits on: the deadline of `Asked` and `Joined`, the end of
+    /// `Waiting`'s wait; `0` for the others.
+    at_us: u64,
+    stand: Stand,
+    /// Where the stack's answer stands for the join the group row's pump column holds unbuilt, as
+    /// the holder of that column last read it (`GroupPump::waiting`): `None` once its session is
+    /// built there. Kept here because the face is read where the column is not.
+    waiting: Option<GroupOpen>,
+    /// The life's marks (`Self::JOINED_ONCE` and the rest), one bit each.
+    marks: u8,
     /// The pace of the retry of a join refused before any was up, counted from the open.
     #[cfg(feature = "group-join-retry")]
     pace: RetryPace,
@@ -1542,13 +1548,48 @@ pub(super) struct JoinLife {
     rounds: u32,
 }
 
+/// Where a join stands in its group's life: the shape of [`JoinPhase`] with its time held apart
+/// (`JoinLife::at_us`), so the life's marks lie beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stand {
+    Idle,
+    Asking,
+    Asked,
+    Joined,
+    Up,
+    Waiting,
+    Rested,
+    Ended,
+}
+
 impl JoinLife {
+    /// A join of the group was up.
+    const JOINED_ONCE: u8 = 1;
+    /// The session goes on without the group where no join of it came up by the end of the retry
+    /// (`Groups::judge_group`).
+    const RESTS_UNREACHED: u8 = 1 << 1;
+    /// The end of the join that is up warrants no join again (`Groups::read_group_end`).
+    const RESTS_LOST: u8 = 1 << 2;
+    /// The look at the group's row being made follows a step of the join's session that ran on, as
+    /// the look noted it (`GroupFace::note_look`) before the life was brought anything.
+    const RAN_ON: u8 = 1 << 3;
+    /// The end the read that stepped the join's session left was read (`GroupFace::take_outcome`),
+    /// or the join was given up before the stack answered it (`GroupFace::give_up`).
+    const END_READ: u8 = 1 << 4;
+    /// The join is still to ask the group for its members' keyexprs
+    /// (`GroupFace::owes_keyexpr_ask`).
+    const KEYEXPR_ASK_OWED: u8 = 1 << 5;
+    /// The join, a join of the group again, is still to ask the group for the tokens of the
+    /// session's liveliness subscribers (`GroupFace::take_liveliness_ask`).
+    #[cfg(feature = "liveliness")]
+    const LIVELINESS_ASK_OWED: u8 = 1 << 6;
+
     /// A group's life before its open.
     const NEW: Self = Self {
-        phase: JoinPhase::Idle,
-        joined_once: false,
-        rests_unreached: false,
-        rests_lost: false,
+        at_us: 0,
+        stand: Stand::Idle,
+        waiting: None,
+        marks: 0,
         #[cfg(feature = "group-join-retry")]
         pace: RetryPace::from(OpenRetry::Once, PaceRule::PICO, 0),
         #[cfg(feature = "link-times")]
@@ -1557,13 +1598,76 @@ impl JoinLife {
 
     /// Where the group's join stands.
     pub(super) const fn phase(&self) -> JoinPhase {
-        self.phase
+        match self.stand {
+            Stand::Idle => JoinPhase::Idle,
+            Stand::Asking => JoinPhase::Asking,
+            Stand::Asked => JoinPhase::Asked {
+                deadline_us: self.at_us,
+            },
+            Stand::Joined => JoinPhase::Joined {
+                deadline_us: self.at_us,
+            },
+            Stand::Up => JoinPhase::Up,
+            Stand::Waiting => JoinPhase::Waiting {
+                until_us: self.at_us,
+            },
+            Stand::Rested => JoinPhase::Rested,
+            Stand::Ended => JoinPhase::Ended,
+        }
+    }
+
+    /// The join moves to `phase`.
+    fn set_phase(&mut self, phase: JoinPhase) {
+        (self.stand, self.at_us) = match phase {
+            JoinPhase::Idle => (Stand::Idle, 0),
+            JoinPhase::Asking => (Stand::Asking, 0),
+            JoinPhase::Asked { deadline_us } => (Stand::Asked, deadline_us),
+            JoinPhase::Joined { deadline_us } => (Stand::Joined, deadline_us),
+            JoinPhase::Up => (Stand::Up, 0),
+            JoinPhase::Waiting { until_us } => (Stand::Waiting, until_us),
+            JoinPhase::Rested => (Stand::Rested, 0),
+            JoinPhase::Ended => (Stand::Ended, 0),
+        };
+    }
+
+    /// Whether the life holds `mark`.
+    const fn marked(&self, mark: u8) -> bool {
+        self.marks & mark != 0
+    }
+
+    /// Set `mark` where `on`, and clear it otherwise.
+    fn mark(&mut self, mark: u8, on: bool) {
+        if on {
+            self.marks |= mark;
+        } else {
+            self.marks &= !mark;
+        }
+    }
+
+    /// Clear `mark`: whether the life held it.
+    fn take_mark(&mut self, mark: u8) -> bool {
+        let held = self.marked(mark);
+        self.mark(mark, false);
+        held
+    }
+
+    /// A join is held in the group's row now: nothing of it read yet, and what it owes the group
+    /// to ask, its members' keyexprs where `keyexpr_ask` and the tokens of the session's liveliness
+    /// subscribers where `liveliness_ask`.
+    fn seat(&mut self, keyexpr_ask: bool, liveliness_ask: bool) {
+        self.waiting = None;
+        self.mark(Self::RAN_ON | Self::END_READ, false);
+        self.mark(Self::KEYEXPR_ASK_OWED, keyexpr_ask);
+        #[cfg(feature = "liveliness")]
+        self.mark(Self::LIVELINESS_ASK_OWED, liveliness_ask);
+        #[cfg(not(feature = "liveliness"))]
+        let _ = liveliness_ask;
     }
 
     /// Whether `read` brings the life something to move it apart from its time: its open, an end
     /// to read, a late answer of the stack's, or a first step the join's session went past.
     fn brings(&self, read: &JoinRead) -> bool {
-        match self.phase {
+        match self.phase() {
             JoinPhase::Idle => true,
             _ if read.ended => true,
             JoinPhase::Joined { .. } if read.ran_on && read.waiting.is_none() => true,
@@ -1579,7 +1683,7 @@ impl JoinLife {
             stop: false,
             up: false,
         };
-        moved.step = match self.phase {
+        moved.step = match self.phase() {
             JoinPhase::Idle => {
                 #[cfg(feature = "group-join-retry")]
                 {
@@ -1602,8 +1706,8 @@ impl JoinLife {
                 if read.ended {
                     self.walk_on(times, now_us)
                 } else if read.ran_on && read.waiting.is_none() {
-                    self.phase = JoinPhase::Up;
-                    self.joined_once = true;
+                    self.set_phase(JoinPhase::Up);
+                    self.mark(Self::JOINED_ONCE, true);
                     #[cfg(feature = "link-times")]
                     {
                         self.rounds = 0;
@@ -1637,13 +1741,13 @@ impl JoinLife {
             }
             Some(GroupOpen::UnderWay) => {
                 let deadline_us = self.deadline_from(times, now_us);
-                self.phase = JoinPhase::Asked { deadline_us };
+                self.set_phase(JoinPhase::Asked { deadline_us });
                 wake_by(deadline_us)
             }
             Some(GroupOpen::Refused) => self.walk_on(times, now_us),
-            None if self.phase == JoinPhase::Asking => self.walk_on(times, now_us),
+            None if self.stand == Stand::Asking => self.walk_on(times, now_us),
             None => {
-                self.phase = JoinPhase::Asking;
+                self.set_phase(JoinPhase::Asking);
                 JoinStep::Join
             }
         }
@@ -1651,7 +1755,7 @@ impl JoinLife {
 
     /// The join is made: its session's first step is waited for until `deadline_us`.
     fn joined(&mut self, deadline_us: u64) -> JoinStep {
-        self.phase = JoinPhase::Joined { deadline_us };
+        self.set_phase(JoinPhase::Joined { deadline_us });
         wake_by(deadline_us)
     }
 
@@ -1660,7 +1764,7 @@ impl JoinLife {
     /// else by the open's timeout, and by the bound the group's endpoint states over both.
     #[cfg(feature = "group-join-retry")]
     fn deadline_from(&self, times: &JoinTimes, now_us: u64) -> u64 {
-        let bound_us = if self.joined_once && times.attempt_us != 0 {
+        let bound_us = if self.marked(Self::JOINED_ONCE) && times.attempt_us != 0 {
             times.attempt_us
         } else {
             times.open_us
@@ -1683,7 +1787,8 @@ impl JoinLife {
     /// and the session ends where it joins nothing again.
     fn walk_on(&mut self, times: &JoinTimes, now_us: u64) -> JoinStep {
         let round = self.end_round(times);
-        if !self.joined_once {
+        let joined_once = self.marked(Self::JOINED_ONCE);
+        if !joined_once {
             #[cfg(feature = "group-join-retry")]
             if let Some(wait_us) = self
                 .pace
@@ -1691,15 +1796,15 @@ impl JoinLife {
             {
                 return self.wait(now_us, wait_us);
             }
-            if self.rests_unreached {
-                self.phase = JoinPhase::Rested;
+            if self.marked(Self::RESTS_UNREACHED) {
+                self.set_phase(JoinPhase::Rested);
                 return JoinStep::Rest;
             }
         }
         match times.redial_us {
-            Some(us) if self.joined_once => self.wait(now_us, round.unwrap_or(us)),
+            Some(us) if joined_once => self.wait(now_us, round.unwrap_or(us)),
             _ => {
-                self.phase = JoinPhase::Ended;
+                self.set_phase(JoinPhase::Ended);
                 JoinStep::End
             }
         }
@@ -1709,12 +1814,12 @@ impl JoinLife {
     /// goes on without the group where it joins nothing again or the end warrants no join again.
     fn lost(&mut self, times: &JoinTimes, now_us: u64) -> JoinStep {
         match times.redial_us {
-            Some(us) if !self.rests_lost => {
+            Some(us) if !self.marked(Self::RESTS_LOST) => {
                 let round = self.end_round(times);
                 self.wait(now_us, round.unwrap_or(us))
             }
             _ => {
-                self.phase = JoinPhase::Rested;
+                self.set_phase(JoinPhase::Rested);
                 JoinStep::Rest
             }
         }
@@ -1723,7 +1828,7 @@ impl JoinLife {
     /// Joined again `wait_us` after `now_us`.
     fn wait(&mut self, now_us: u64, wait_us: u64) -> JoinStep {
         let until_us = now_us.saturating_add(wait_us);
-        self.phase = JoinPhase::Waiting { until_us };
+        self.set_phase(JoinPhase::Waiting { until_us });
         JoinStep::Wake(Some(until_us))
     }
 
@@ -1757,27 +1862,9 @@ pub(super) struct GroupFace<
     /// join's session is stepped over and its face reads under the session's lock. What the join
     /// is (its face, its declarations, its row of the config's groups, its waits) is read there
     /// ([`JoinFacts`]), not kept here.
+    /// What the join has read and owes is the row's too, in its life (`JoinLife`), the one holder
+    /// of the group's join state.
     slot: SlotRef<K, C, G, Abi>,
-    /// Whether the end the read that stepped the group's session left was read
-    /// ([`Self::take_outcome`]), or the join was given up before the stack answered it
-    /// ([`Self::give_up`]).
-    end_read: bool,
-    /// Whether the look at the group's row being made follows a step of the join's session that
-    /// ran on, as the look noted it ([`Self::note_look`]) before its life was brought anything.
-    ran_on: bool,
-    /// Where the stack's join stands while the group row's pump column holds this join unbuilt, as
-    /// the holder of that column last read it (`GroupPump::waiting`, `Self::note_waiting`):
-    /// `None` once its session is built there. Kept here because the face is read where the
-    /// column is not (`Self::joined`, `Self::due_us`).
-    waiting: Option<GroupOpen>,
-    /// Whether this join is still to ask the group for its members' keyexprs
-    /// ([`Self::owes_keyexpr_ask`]).
-    keyexpr_ask_owed: Cell<bool>,
-    /// Whether this join, a join of the group again, is still to ask the group for the tokens of
-    /// the session's liveliness subscribers, which the read's turn asks once it holds the group's
-    /// row's send place (`Groups::ask_group`).
-    #[cfg(feature = "liveliness")]
-    liveliness_ask_owed: Cell<bool>,
 }
 
 /// What a join of a group runs on, as its caller has it (`GroupFaces::join_group`): the open's join
@@ -1917,9 +2004,6 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 (&kept, true)
             }
         };
-        // A join again owes the group the tokens of the liveliness subscribers alone.
-        #[cfg(not(feature = "liveliness"))]
-        let _ = again;
         // The origin the group's conduits start at, where its endpoint states it (`link-settings`).
         #[cfg(feature = "link-settings")]
         let initial_sn = plan.stated().initial_sn();
@@ -2097,19 +2181,15 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         if let Some(on) = room {
             self.engine.rooms.hold(face.at(), on);
         }
+        // The join's state is its row's life's: nothing of the join read yet, and the asks it owes,
+        // the members' keyexprs where the group is told them and, a join again, the tokens of the
+        // liveliness subscribers alone.
+        let life = &slot.slot().life;
+        let mut seated = life.get();
+        seated.seat(declarations.declares_keyexprs(), again);
+        life.set(seated);
         // Written in the row whole, with no copy of the join in a frame on its way there.
-        self.engine.groups.hold(
-            row,
-            GroupFace {
-                slot,
-                end_read: false,
-                ran_on: false,
-                waiting: None,
-                keyexpr_ask_owed: Cell::new(declarations.declares_keyexprs()),
-                #[cfg(feature = "liveliness")]
-                liveliness_ask_owed: Cell::new(again),
-            },
-        );
+        self.engine.groups.hold(row, GroupFace { slot });
         Ok(())
     }
 
@@ -2583,7 +2663,7 @@ impl<
     /// Whether the group's session finished, while its end is still to be read: `None` once it
     /// was.
     fn finished(&self) -> Option<bool> {
-        (!self.end_read).then(|| self.cells().end_written())
+        (!self.life().get().marked(JoinLife::END_READ)).then(|| self.cells().end_written())
     }
 
     /// How the group's session ended, read once: `None` while it runs, and after it was read.
@@ -2593,20 +2673,20 @@ impl<
         if !self.finished()? {
             return None;
         }
-        self.end_read = true;
+        self.with_life(|life| life.mark(JoinLife::END_READ, true));
         self.cells().take_end()
     }
 
     /// Where the join the group row's pump column holds unbuilt stands, as its receive said when
     /// last read; joined once its session was built.
     fn seat_opening(&self) -> GroupOpen {
-        self.waiting.unwrap_or(GroupOpen::Joined)
+        self.life().get().waiting.unwrap_or(GroupOpen::Joined)
     }
 
     /// Note where the join the group row's pump column holds unbuilt stands (`GroupPump::waiting`),
     /// read by the holder of that column: `None` where it holds none.
     pub(super) fn note_waiting(&mut self, waiting: Option<GroupOpen>) {
-        self.waiting = waiting;
+        self.with_life(|life| life.waiting = waiting);
     }
 
     /// Note what a look at the group's row read of its pump column before its life is brought
@@ -2614,8 +2694,10 @@ impl<
     /// [`Self::note_waiting`]), and whether the look follows a step of the session that ran on
     /// (`ran_on`).
     pub(super) fn note_look(&mut self, waiting: Option<GroupOpen>, ran_on: bool) {
-        self.waiting = waiting;
-        self.ran_on = ran_on;
+        self.with_life(|life| {
+            life.waiting = waiting;
+            life.mark(JoinLife::RAN_ON, ran_on);
+        });
     }
 
     /// The life of the group's joins, kept in the group's row across them.
@@ -2623,17 +2705,26 @@ impl<
         &self.slot.slot().life
     }
 
+    /// `change` made to the group's life, and what it returns.
+    fn with_life<R>(&self, change: impl FnOnce(&mut JoinLife) -> R) -> R {
+        let mut life = self.life().get();
+        let answer = change(&mut life);
+        self.life().set(life);
+        answer
+    }
+
     /// What a look at the group's row reads of the group for its life: as the look noted it
     /// ([`Self::note_look`]) and as the join stands now. The end and the step that ran on are read
     /// by a look before it reads the end; a life not opened reads neither.
     pub(super) fn join_read(&self) -> JoinRead {
         let finished = self.finished();
-        let opened = self.life().get().phase() != JoinPhase::Idle;
+        let life = self.life().get();
+        let opened = life.phase() != JoinPhase::Idle;
         JoinRead {
-            waiting: self.waiting,
+            waiting: life.waiting,
             finished,
             ended: opened && finished == Some(true),
-            ran_on: self.ran_on && finished == Some(false),
+            ran_on: life.marked(JoinLife::RAN_ON) && finished == Some(false),
         }
     }
 
@@ -2645,10 +2736,7 @@ impl<
 
     /// Move the group's life on `read` at `now_us`, its times `times` ([`JoinLife::look`]).
     pub(super) fn look_life(&self, read: JoinRead, times: &JoinTimes, now_us: u64) -> JoinMove {
-        let mut life = self.life().get();
-        let moved = life.look(read, times, now_us);
-        self.life().set(life);
-        moved
+        self.with_life(|life| life.look(read, times, now_us))
     }
 
     /// Where the group's join stands in the group's life.
@@ -2659,32 +2747,32 @@ impl<
     /// Have the session go on without the group where `rests`, or end with it otherwise, should
     /// no join of it come up by the end of the retry.
     pub(super) fn rest_when_unreached(&self, rests: bool) {
-        let mut life = self.life().get();
-        life.rests_unreached = rests;
-        self.life().set(life);
+        self.with_life(|life| life.mark(JoinLife::RESTS_UNREACHED, rests));
     }
 
     /// The end of the join that is up warrants no join again: the session goes on without the
     /// group once the end is told to its life. Nothing for a join that was not up, which already
     /// ended as a refusal.
     pub(super) fn rest_when_lost(&self) {
-        let mut life = self.life().get();
-        if life.phase == JoinPhase::Up {
-            life.rests_lost = true;
-            self.life().set(life);
-        }
+        self.with_life(|life| {
+            if life.stand == Stand::Up {
+                life.mark(JoinLife::RESTS_LOST, true);
+            }
+        });
     }
 
     /// Give up the join the stack did not answer by the deadline of the group's life
     /// (`GroupPump::give_up`): no answer and no end of it is read.
     pub(super) fn give_up(&mut self) {
-        self.waiting = None;
-        self.end_read = true;
+        self.with_life(|life| {
+            life.waiting = None;
+            life.mark(JoinLife::END_READ, true);
+        });
     }
 
     /// Whether a join of the group was up.
     pub(super) fn was_joined(&self) -> bool {
-        self.life().get().joined_once
+        self.life().get().marked(JoinLife::JOINED_ONCE)
     }
 
     /// Whether the session passed the group over: its life at rest, it is joined again no more and
@@ -2848,25 +2936,28 @@ impl<
     /// not be open yet, and every member drops a frame of a session whose JOIN it has not heard,
     /// so an ask made then would be spent and reach no one.
     pub(super) fn owes_keyexpr_ask(&self) -> bool {
-        self.counts().announced() && self.keyexpr_ask_owed.replace(false) && !self.has_ended()
+        self.counts().announced()
+            && self.with_life(|life| life.take_mark(JoinLife::KEYEXPR_ASK_OWED))
+            && !self.has_ended()
     }
 
     /// Whether the join owed the group the asks of the session's liveliness subscribers, which
     /// the caller now asks: owed no more.
     #[cfg(feature = "liveliness")]
     pub(super) fn take_liveliness_ask(&self) -> bool {
-        self.liveliness_ask_owed.replace(false)
+        self.with_life(|life| life.take_mark(JoinLife::LIVELINESS_ASK_OWED))
     }
 
     /// Whether the join owes the group an ask the read's turn makes through the row's send place:
     /// its members' keyexprs once its first JOIN has left, or the tokens of the session's
     /// liveliness subscribers. Read under the session's lock, owing nothing it reads.
     pub(super) fn owes_asks(&self) -> bool {
+        let life = self.life().get();
         #[cfg(feature = "liveliness")]
-        if self.liveliness_ask_owed.get() {
+        if life.marked(JoinLife::LIVELINESS_ASK_OWED) {
             return true;
         }
-        self.keyexpr_ask_owed.get() && self.counts().announced() && !self.has_ended()
+        life.marked(JoinLife::KEYEXPR_ASK_OWED) && self.counts().announced() && !self.has_ended()
     }
 
     /// Ask the group for its members' keyexprs, the ones held now, by `interest_id`, as
@@ -7501,7 +7592,7 @@ mod join_life_tests {
             moved,
             "up once a step ran on"
         );
-        assert!(life.joined_once, "CONTROL: a join was up");
+        assert!(life.marked(JoinLife::JOINED_ONCE), "CONTROL: a join was up");
         assert_eq!(
             life.look(ENDED, &TIMES, 100),
             step(JoinStep::Wake(Some(5_100))),
@@ -7568,7 +7659,7 @@ mod join_life_tests {
         for rests in [true, false] {
             let end = if rests { JoinStep::Rest } else { JoinStep::End };
             let mut life = JoinLife::NEW;
-            life.rests_unreached = rests;
+            life.mark(JoinLife::RESTS_UNREACHED, rests);
             assert_eq!(
                 life.look(answered(Some(GroupOpen::UnderWay)), &TIMES, 0),
                 step(JoinStep::Wake(Some(1_000))),
@@ -7582,7 +7673,7 @@ mod join_life_tests {
                 "rests {rests}: the join given up"
             );
             let mut life = JoinLife::NEW;
-            life.rests_unreached = rests;
+            life.mark(JoinLife::RESTS_UNREACHED, rests);
             let _ = life.look(answered(Some(GroupOpen::Joined)), &TIMES, 0);
             let mut moved = step(end);
             moved.stop = true;
@@ -7651,7 +7742,7 @@ mod join_life_tests {
         );
         for rests in [true, false] {
             let mut life = JoinLife::NEW;
-            life.rests_unreached = rests;
+            life.mark(JoinLife::RESTS_UNREACHED, rests);
             assert_eq!(
                 life.look(answered(Some(GroupOpen::Refused)), &TIMES, 0),
                 step(if rests { JoinStep::Rest } else { JoinStep::End }),
@@ -7667,7 +7758,7 @@ mod join_life_tests {
     fn a_lost_group_rests_where_it_joins_nothing_again() {
         let mut life = up();
         let mut life_no_redial = life;
-        life.rests_lost = true;
+        life.mark(JoinLife::RESTS_LOST, true);
         assert_eq!(life.look(ENDED, &TIMES, 100), step(JoinStep::Rest));
         let mut times = TIMES;
         times.redial_us = None;
@@ -7676,6 +7767,68 @@ mod join_life_tests {
             step(JoinStep::Rest)
         );
         assert_eq!(life_no_redial.phase(), JoinPhase::Rested);
+    }
+
+    /// A join seated in the row clears what the join before it read and owed and takes its own
+    /// asks, and keeps the life across it: the life's phase, and whether a join was up. Turned red
+    /// by a seat that leaves the join before's end read (`JoinLife::seat` keeping `END_READ`),
+    /// its answer or its step that ran on, or one that clears a mark of the life's.
+    #[test]
+    fn a_join_seated_reads_nothing_of_the_join_before_and_keeps_the_life() {
+        let mut life = up();
+        life.waiting = Some(GroupOpen::Refused);
+        life.mark(
+            JoinLife::RAN_ON | JoinLife::END_READ | JoinLife::RESTS_LOST,
+            true,
+        );
+        let phase = life.phase();
+        life.seat(true, false);
+        assert_eq!(life.waiting, None, "no answer of the join before");
+        assert!(!life.marked(JoinLife::RAN_ON), "no step of the join before");
+        assert!(!life.marked(JoinLife::END_READ), "no end read");
+        assert!(
+            life.marked(JoinLife::KEYEXPR_ASK_OWED),
+            "its own keyexpr ask"
+        );
+        assert!(life.marked(JoinLife::JOINED_ONCE), "CONTROL: a join was up");
+        assert!(
+            life.marked(JoinLife::RESTS_LOST),
+            "CONTROL: the life's own mark"
+        );
+        assert_eq!(life.phase(), phase, "CONTROL: the phase kept");
+        assert!(
+            life.take_mark(JoinLife::KEYEXPR_ASK_OWED),
+            "the ask taken once"
+        );
+        assert!(!life.marked(JoinLife::KEYEXPR_ASK_OWED), "and owed no more");
+    }
+
+    /// The life holds every phase with its time, its marks beside it, in 16 bytes on a 64-bit host
+    /// where the build has no retry: its time, and its stand, answer, marks and rounds beside it. Turned red by a phase read back other than set
+    /// (`JoinLife::set_phase`, `JoinLife::phase`), or a life that grows past them.
+    #[test]
+    fn a_life_holds_each_phase_and_its_time_in_its_bytes() {
+        for phase in [
+            JoinPhase::Idle,
+            JoinPhase::Asking,
+            JoinPhase::Asked { deadline_us: 7 },
+            JoinPhase::Joined { deadline_us: 8 },
+            JoinPhase::Up,
+            JoinPhase::Waiting { until_us: 9 },
+            JoinPhase::Rested,
+            JoinPhase::Ended,
+        ] {
+            let mut life = JoinLife::NEW;
+            life.mark(JoinLife::JOINED_ONCE, true);
+            life.set_phase(phase);
+            assert_eq!(life.phase(), phase);
+            assert!(
+                life.marked(JoinLife::JOINED_ONCE),
+                "{phase:?}: the mark kept"
+            );
+        }
+        #[cfg(all(not(feature = "group-join-retry"), target_pointer_width = "64"))]
+        assert_eq!(core::mem::size_of::<JoinLife>(), 16);
     }
 
     /// What brings the life something apart from its time: its open, an end, a late answer, a

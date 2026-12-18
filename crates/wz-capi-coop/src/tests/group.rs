@@ -4052,8 +4052,8 @@ mod alive {
     /// liveliness subscriber asks of it, as a new link is asked, by the turn of the group's row
     /// that steps the join again; the open's join asked once, at the subscriber's declaration, and
     /// the read that finds the link lost asks nothing. CONTROL: the Interest at the declaration and
-    /// the join again. Turned red by a join again that owes the group no ask (the
-    /// `liveliness_ask_owed` that `GroupFaces::join_group` writes, false for a join again).
+    /// the join again. Turned red by a join again that owes the group no ask (the life's
+    /// `LIVELINESS_ASK_OWED` that `GroupFaces::join_group` seats, false for a join again).
     #[test]
     fn a_group_joined_again_is_asked_again_for_a_liveliness_subscribers_tokens() {
         const KEY: &str = "demo/alive/again/**";
