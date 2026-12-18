@@ -2978,9 +2978,7 @@ pub enum PushPromise {
 
 /// The Push of `value` in the form `form` on the key of `named` (its mapping id and suffix): the
 /// writer its send hands the dispatch, what is written into the slot its link lends and what its
-/// length is measured over. A Put written from its publisher's head is laid whole into the room
-/// the buffer it is written to has left ([`crate::lent_push::PutHead::write_to`]); every other
-/// form is written.
+/// length is measured over.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 struct PushWire<'a> {
     named: (crate::wire_id::ExprId, Option<&'a str>),
@@ -2997,7 +2995,7 @@ impl crate::tx_buf::WireWrite for PushWire<'_> {
     ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let (mapping_id, suffix) = self.named;
         match self.form {
-            PushForm::Head(head) => head.write_to(sink, self.value),
+            PushForm::Head(head) => head.write(sink, self.value),
             PushForm::Plain => {
                 crate::lent_push::write_plain_put(sink, mapping_id, suffix, self.value, self.qos)
             }

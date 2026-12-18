@@ -4840,14 +4840,13 @@ mod lent_frame_refusal {
         }
     }
 
-    /// Puts written from their publisher's head, laid whole into the frame they open and into the
-    /// frame a window holds open, make the frames the same puts written from their parts make,
-    /// byte for byte, on each channel, a put past what the open frame has left among them. Turned
-    /// red by a lay that writes another byte than the write, writes past the bytes before it, keeps
-    /// more or less than the put, or lays a put its room does not hold.
+    /// Puts written from their publisher's head, into the frame they open and into the frame a
+    /// window holds open, make the frames the same puts written from their parts make, byte for
+    /// byte, on each channel, a put past what the open frame has left among them. Turned red by a
+    /// head that writes another byte than the parts, or a put that leaves another frame.
     #[cfg(all(feature = "transport-batching", not(feature = "transport-stats")))]
     #[test]
-    fn a_put_laid_from_its_head_makes_the_frames_its_parts_make() {
+    fn a_put_written_from_its_head_makes_the_frames_its_parts_make() {
         let id = crate::wire_key::MappedId::new(7).expect("not zero");
         let key = crate::named_key::NamedKey::under(
             "home/head",
@@ -4892,7 +4891,7 @@ mod lent_frame_refusal {
             let sent = link.sent.lock().expect("the sends");
             sent.clone()
         };
-        let laid = |actions: &Actions, reliable: bool, value: &'static [u8]| {
+        let headed = |actions: &Actions, reliable: bool, value: &'static [u8]| {
             let parts = super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
                 value: crate::byte_run::RunRef::of(value),
@@ -4925,7 +4924,7 @@ mod lent_frame_refusal {
                     "CONTROL: the window's puts share frames"
                 );
             }
-            assert_eq!(frames(windowed, &laid), parts, "in a window {windowed}");
+            assert_eq!(frames(windowed, &headed), parts, "in a window {windowed}");
         }
     }
 
@@ -16594,11 +16593,9 @@ mod ring_lend {
             .expect("a declaration's head")
     }
 
-    /// A Put of [`head`], laid whole into the room its sink's buffer has left where `lays`
-    /// (`PutHead::write_to`), written from the head where not.
+    /// A Put of [`head`] carrying `value`.
     struct Put<'a> {
         value: &'a [u8],
-        lays: bool,
     }
 
     impl crate::tx_buf::WireWrite for Put<'_> {
@@ -16606,28 +16603,16 @@ mod ring_lend {
             &self,
             sink: &mut crate::tx_buf::TxSink<'_>,
         ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-            let value = crate::byte_run::RunRef::of(self.value);
-            if self.lays {
-                head().write_to(sink, &value)
-            } else {
-                head().write(sink, &value)
-            }
+            head().write(sink, &crate::byte_run::RunRef::of(self.value))
         }
     }
 
-    /// The Put of [`head`] carrying `value`, pushed on `reliable`'s channel, laid where `lays`:
-    /// whether it was pushed.
-    fn pushed(group: &GroupTx<PlainRuntime>, reliable: bool, value: &[u8], lays: bool) -> bool {
-        push_of(group, reliable, value, lays) == Some(crate::tx_deadline::PushOutcome::Pushed)
-    }
-
-    /// What the push of the Put of [`head`] carrying `value` on `reliable`'s channel, laid where
-    /// `lays`, came to where its frame was written.
+    /// What the push of the Put of [`head`] carrying `value` on `reliable`'s channel came to
+    /// where its frame was written.
     fn push_of(
         group: &GroupTx<PlainRuntime>,
         reliable: bool,
         value: &[u8],
-        lays: bool,
     ) -> Option<crate::tx_deadline::PushOutcome> {
         use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
         let pushed = group.route().push(
@@ -16646,7 +16631,7 @@ mod ring_lend {
                 max_reassembly_bytes: usize::MAX,
                 deadline: crate::tx_deadline::DeadlineAsk::new(false, &tx_queue()),
             },
-            &Put { value, lays },
+            &Put { value },
         );
         match pushed {
             Pushed::Written(Ok(outcome)) => Some(outcome),
@@ -16654,56 +16639,48 @@ mod ring_lend {
         }
     }
 
-    /// A put laid whole into the record its link lends, behind the header of the frame it opens,
-    /// is the frame a write of it makes, byte for byte, on each channel, whatever came before it
-    /// on the conduit, and leaves in the call that sends it: each frame counted as one written in
-    /// its link's record, none kept on the link and none given back. Turned red by a lay at another
-    /// place than the header's end, of another byte, number or length than the write, or by a
-    /// frame laid and not handed over.
+    /// A put written into the record its link lends, behind the header of the frame it opens,
+    /// leaves in the call that sends it, on each channel, whatever came before it on the conduit:
+    /// each frame counted as one written in its link's record, none kept on the link and none
+    /// given back. Turned red by a frame written and not handed over, kept or given back.
     #[test]
-    fn a_put_laid_in_its_links_record_is_the_frame_a_write_of_it_makes() {
+    fn a_put_in_its_links_record_leaves_in_the_call_that_sends_it() {
         let values: [(bool, &[u8]); 4] = [
             (true, b"first"),
             (false, b"other"),
             (true, b""),
             (true, b"longest of them"),
         ];
-        let frames = |lays: [bool; 4]| {
-            let link = Ring::new(LinkRoom::Free);
-            let group = group(&link);
-            for ((reliable, value), lays) in values.into_iter().zip(lays) {
-                assert!(
-                    pushed(&group, reliable, value, lays),
-                    "the put of {value:?}, laid {lays}"
-                );
-            }
-            let route = group.route();
-            assert!(!route.own.batch_slots[0].holds(TxSlot(3)), "none is kept");
-            assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
-            let counted = route.tx.conduits.with_conduit(Priority::DEFAULT, |batch| {
-                batch.place.lend().frame_counts().slot_frames
-            });
-            assert_eq!(counted, 4, "each frame is counted");
-            link.committed()
-        };
-        let written = frames([false; 4]);
-        assert_eq!(written.len(), 4, "CONTROL: each push is a frame of its own");
-        assert_eq!(frames([true; 4]), written, "every put laid");
-        assert_eq!(frames([true, false, false, true]), written);
-        assert_eq!(frames([false, true, true, false]), written);
+        let link = Ring::new(LinkRoom::Free);
+        let group = group(&link);
+        for (reliable, value) in values {
+            assert_eq!(
+                push_of(&group, reliable, value),
+                Some(crate::tx_deadline::PushOutcome::Pushed),
+                "the put of {value:?}"
+            );
+        }
+        let route = group.route();
+        assert!(!route.own.batch_slots[0].holds(TxSlot(3)), "none is kept");
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 0, "none is given back");
+        let counted = route.tx.conduits.with_conduit(Priority::DEFAULT, |batch| {
+            batch.place.lend().frame_counts().slot_frames
+        });
+        assert_eq!(counted, 4, "each frame is counted");
+        assert_eq!(link.committed().len(), 4, "each push is a frame of its own");
     }
 
-    /// A put laid in its link's record whose link fails its frame is answered lost, as a write of
-    /// it is, its number taken, and the next one that leaves is answered sent. Turned red by a laid
-    /// put answered sent whatever its link made of it.
+    /// A put written in its link's record whose link fails its frame is answered lost, its number
+    /// taken, and the next one that leaves is answered sent. Turned red by a put answered sent
+    /// whatever its link made of it.
     #[test]
-    fn a_put_laid_answers_what_its_link_made_of_it() {
+    fn a_put_in_its_links_record_answers_what_its_link_made_of_it() {
         use crate::tx_deadline::PushOutcome;
         let link = Ring::new(LinkRoom::Free);
         let group = group(&link);
         for (fails, answered) in [(true, PushOutcome::Lost), (false, PushOutcome::Pushed)] {
             link.fails.store(fails, Ordering::SeqCst);
-            assert_eq!(push_of(&group, true, b"v", true), Some(answered));
+            assert_eq!(push_of(&group, true, b"v"), Some(answered));
         }
         assert_eq!(
             group.next_sn(Priority::DEFAULT, true),

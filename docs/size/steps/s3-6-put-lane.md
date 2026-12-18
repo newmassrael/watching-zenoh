@@ -212,7 +212,7 @@ nothing it reads moved since the put before it.
 | `send_put`, `put_by`, `dispatch_asked` | the form, the key rewriting, the QoS, the size, the room ask | |
 | `dispatch_network_message_in` | the deferral, the drop flag, the priority clamp, the gate and the limits, the reassembly bound, the deadline, the Control barrier, the take | |
 | `TxRoute::push`, `TxRoute::write` | the conduit tried, the sender marked inside it, the windows read, the place framed by the limits again | conduit CAS, mark set and clear |
-| `PlaceState::push_within`, `PlaceState::join`, `PutHead::write_to` | the room, the frame joined, the head and the payload laid in the batch's rest | |
+| `PlaceState::push_within`, `PlaceState::join`, `PutHead::write` | the room, the frame joined, the head and the payload written in the batch's rest | |
 | after the push, `SiteSend`'s drop | the count, the window read again, the link's owed write told, the next holder carried, the let-go | `tell_written`, a `SeqCst` fence |
 
 Six read-modify-writes and a full fence where zenoh-pico's put takes one mutex, and every row above

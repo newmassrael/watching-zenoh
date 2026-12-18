@@ -29,10 +29,10 @@ decided, and what it stands on moves an epoch the hit reads.
 | step | what | saves | put after |
 |---|---|---|---|
 | P1 | a payload no deleter releases holds no block: its own words say its bytes stand, so none is taken or given back, and its clone reads on where they lie | 350 | 1,950 |
-| P2 | a prepared put of the caller's window is laid into the frame its face's link holds open by the one body every put takes (`PlaceState::join`, `PutHead::write_to`): head, payload length, payload, laid in the bytes the frame has left; it asks its link's room as any send does, the step apart that joined it before is gone | not measured again | |
+| P2 | a prepared put of the caller's window is written into the frame its face's link holds open by the one body every put takes (`PlaceState::join`, `PutHead::write`): head, payload length, payload, in the bytes the frame has left, asking its link nothing a frame's opening asks; the step apart that joined it before is gone | not measured again | |
 | P3 | the prepared put is asked for first, before the put's way, answer and passes are laid out; in the form of each face's own place | 150 | 910 |
 | P5 | outside a window: the frame's header and the head written into the slot in one walk (`push_whole` with the head), no encoder called through a pointer | 450 of an unbatched put's 2,780 | |
-| P6 | outside a window, on a link at rest, over links that lend their one ring record: the frame's header is written and the put laid behind it into what the link lends, by the one body every put takes (`PlaceState::push_within`, `PutHead::write_to`), and handed over in the call; the step apart is gone | not measured again | |
+| P6 | outside a window, on a link at rest, over links that lend their one ring record: the frame's header is written and the put written behind it into what the link lends, by the one body every put takes (`PlaceState::push_within`, `PutHead::write`), and handed over in the call; the step apart is gone | not measured again | |
 
 P2 is safe because an open frame is the general path's own answer to every question it skips: the
 link was up, the limits settled, the room there. What can move since, the send gate, a congestion
