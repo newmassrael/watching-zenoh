@@ -28,6 +28,7 @@
 "doc_rows.py" = "4976"
 "each_feature.py" = "5132"
 "engine_swap_perf_gate.py" = "4974"
+"entity_image_gate.py" = "6418"
 "failed_lane_evidence_gate.py" = "5006"
 "fetch_ref_gate.py" = "5170"
 "form_coverage_gate.py" = "5464"

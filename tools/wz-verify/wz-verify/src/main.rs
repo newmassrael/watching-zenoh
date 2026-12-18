@@ -30,6 +30,7 @@ mod gate;
 mod gates;
 mod parity;
 mod pylib;
+mod ssot;
 mod text;
 
 use std::io::Write;

@@ -387,9 +387,11 @@ fn a_group_endpoint_read_as_no_group_is_refused_by_its_reason() {
     SessionDrive::close(&*member);
 }
 
-/// [`GROUP`] with a key no group reads after it, `len` bytes in all.
+/// [`GROUP`] with a key every rule reads after it, `len` bytes in all: the text a group keeps
+/// is what its reading read (`parse_group_locator`), so a key the build's rule stops at would
+/// leave the kept text short. A group's socket is opened with no `tout`.
 fn padded(len: usize) -> String {
-    format!("{GROUP};pad={}", "1".repeat(len - GROUP.len() - 5))
+    format!("{GROUP};tout={}", "1".repeat(len - GROUP.len() - 6))
 }
 
 /// A group whose endpoint is one byte past `MAX_GROUP_ENDPOINT_LEN` is refused by that name before
@@ -568,9 +570,9 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
         config
     };
     let network = Arc::new(Network::default());
-    // [`GROUP`]'s port under another endpoint: the same endpoint again is a join of the same
-    // group, which the links do not refuse.
-    let mut retried = with(&group_on(7448), &format!("{GROUP};pad=2"));
+    // [`GROUP`]'s port under another endpoint, by a key every rule reads: the same endpoint
+    // again is a join of the same group, which the links do not refuse.
+    let mut retried = with(&group_on(7448), &format!("{GROUP};tout=2"));
     // Past what the assertion below admits, so a refusal tried again is red, not a hang.
     retried.persistence.listen = OpenRetry::For { ms: 10_000 };
     let started = Instant::now();

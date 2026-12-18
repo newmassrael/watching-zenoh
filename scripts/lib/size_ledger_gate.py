@@ -340,8 +340,9 @@ tables print the head of each list; the whole lists go to `size-ledger/explain-<
 under the cost gate's target directory, with every source file of each side, its owner and how the
 owner was read, and the report it replaces is kept beside it as `explain-<case>.previous.json`, so
 two measurements diff. Its header names what was measured (`measured`, `measured_source`): the
-commit and the tree of the checkout, and whether a tracked file differed from them, so a report is
-read again from the tree it names and not from the date beside it.
+commit and the tree of the checkout, its code tree (`code_tree`: the tree less readings and prose,
+which a reading committed beside the code leaves as it was), and whether a tracked file differed
+from them, so a report is read again from the tree it names and not from the date beside it.
 The wz side of each area, and the whole wz library, are also split by who wrote their source: a
 file under `out/` of the checkout is GENERATED (SCE's generator wrote it), one under `vendor/sce/`
 is the SCE RUNTIME the generated code calls, any other file (wz's crates, the standard library,
@@ -3446,18 +3447,47 @@ def head_commit() -> str | None:
     return head if done.returncode == 0 and COMMIT_ID.fullmatch(head) else None
 
 
+#: What a reading's code tree leaves out (`code_tree`): the paths that hold readings, records and
+#: prose, which no build reads, so committing a reading beside the code it was read from does not
+#: change what it names.
+CODE_TREE_EXCLUDED = ("docs/", "deploy/size-steps/", "deploy/entity_image.toml", "deploy/size_register.toml")
+CODE_TREE_EXCLUDED_SUFFIXES = (".md",)
+
+
+def code_tree(root: pathlib.Path = ROOT, rev: str = "HEAD") -> str | None:
+    """The sha256 of what a build of 'rev' is made of: every entry of its tree (mode, kind, object
+    and path; a submodule's commit among them) but those under CODE_TREE_EXCLUDED and the files
+    CODE_TREE_EXCLUDED_SUFFIXES end, in git's order; None where git does not say. The measurement
+    writes it (`measured_source`) and entity_image_gate.py asks it of the tree it judges, one
+    function for both."""
+    done = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "-z", "--full-tree", rev],
+                          capture_output=True)
+    if done.returncode != 0:
+        return None
+    digest = hashlib.sha256()
+    for entry in done.stdout.split(b"\0"):
+        path = entry.partition(b"\t")[2].decode("utf-8", "surrogateescape")
+        if not entry or path.startswith(CODE_TREE_EXCLUDED) or path.endswith(CODE_TREE_EXCLUDED_SUFFIXES):
+            continue
+        digest.update(entry + b"\0")
+    return digest.hexdigest()
+
+
 def measured_source(root: pathlib.Path = ROOT) -> dict[str, object]:
     """What a reading of the checkout at `root` was measured from: its HEAD commit, that commit's
-    tree, and whether a tracked file (a submodule's commit among them) differs from it, so the
-    tree does not stand for what was built (None for each that git does not say)."""
+    tree, the code tree of it (`code_tree`), and whether a tracked file (a submodule's commit among
+    them) differs from it, so the tree does not stand for what was built (None for each that git
+    does not say)."""
     def said(*words: str) -> str | None:
         done = subprocess.run(["git", "-C", str(root), *words], capture_output=True, text=True)
         return done.stdout.strip() if done.returncode == 0 else None
 
     commit, tree = said("rev-parse", "--verify", "HEAD^{commit}"), said("rev-parse", "--verify", "HEAD^{tree}")
     status = said("status", "--porcelain", "--untracked-files=no")
-    return {"commit": commit if commit and COMMIT_ID.fullmatch(commit) else None,
+    known = commit is not None and COMMIT_ID.fullmatch(commit) is not None
+    return {"commit": commit if known else None,
             "tree": tree if tree and COMMIT_ID.fullmatch(tree) else None,
+            "code_tree": code_tree(root) if known else None,
             "changed": None if status is None else status != ""}
 
 
@@ -8194,7 +8224,24 @@ def cmd_selftest() -> int:
            measured_here["commit"] == head_commit()
            and COMMIT_ID.fullmatch(str(measured_here["tree"])) is not None
            and isinstance(measured_here["changed"], bool)
-           and measured_lost == {"commit": None, "tree": None, "changed": None})
+           and measured_here["code_tree"] == code_tree()
+           and measured_lost == {"commit": None, "tree": None, "code_tree": None, "changed": None})
+    with tempfile.TemporaryDirectory() as held:
+        def commit_file(path: str, text: str) -> str | None:
+            (pathlib.Path(held) / path).parent.mkdir(parents=True, exist_ok=True)
+            (pathlib.Path(held) / path).write_text(text, encoding="utf-8")
+            for words in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                                          "core.hooksPath=/dev/null", "commit", "-q", "-m", path]):
+                subprocess.run(["git", "-C", held, *words], capture_output=True)
+            return code_tree(pathlib.Path(held))
+        subprocess.run(["git", "-C", held, "init", "-q"], capture_output=True)
+        first = commit_file("crates/a.rs", "fn a() {}\n")
+        prose = [commit_file(p, "x\n") for p in ("docs/n.md", "deploy/size-steps/readings/c.toml",
+                                                "deploy/entity_image.toml", "README.md")]
+        moved = commit_file("crates/a.rs", "fn b() {}\n")
+    # Red if a reading or a document committed beside the code moves the code tree, or code does not.
+    expect("the code tree is the same over a commit of readings and prose, and moves with code",
+           first is not None and prose == [first] * 4 and moved not in (None, first))
 
     # The heap boundary (module doc, "The heap boundary").
     expect("a compile of the reference reads as its flags, less zenoh-pico's defines, include "

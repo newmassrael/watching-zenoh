@@ -41,6 +41,7 @@ mod pico_additional_split_wire;
 mod pico_bytes_alias_twice_and_diff;
 mod pico_c_examples_on_wz_capi_dropin;
 mod pico_cancellation_token_twice_and_diff;
+mod pico_cells_twice_and_diff;
 mod pico_connectivity_diff;
 mod pico_declared_keyexpr_census_witness;
 mod pico_dials_a_wz_listener;
