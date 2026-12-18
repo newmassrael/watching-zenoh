@@ -2154,8 +2154,10 @@ impl SliceMode {
     const SLICE_VIEW: Self = Self::row(Makes::SliceView, false, false, NullSource::Refused, false);
     /// `z_string_copy_from_substr`.
     const STRING_COPY: Self = Self::row(Makes::String, true, false, NullSource::Counted, false);
-    /// `z_string_copy_from_str`: a null source is an empty string.
-    const STRING_COPY_STR: Self = Self::row(Makes::String, true, true, NullSource::Counted, false);
+    /// `z_string_copy_from_str`: a null text is refused, as zenoh-pico measures it with `strlen`
+    /// (`vendor/zenoh-pico/src/collections/string.c` @
+    /// `s._slice = _z_slice_copy_from_buf((uint8_t *)value, strlen(value));`).
+    const STRING_COPY_STR: Self = Self::row(Makes::String, true, true, NullSource::Refused, false);
     /// `z_string_from_str`: the string describes the source, its deleter owed once it is made.
     const STRING_TAKE_STR: Self = Self::row(Makes::String, false, true, NullSource::Refused, false);
     /// `z_view_string_from_substr`.
@@ -4974,8 +4976,8 @@ mod slice_from_tests {
 
     /// What each constructor answers for a null source and for no place to write in, as its
     /// export answered as a body of its own: a payload copied from a null buffer is empty, a
-    /// string copied from a null text is empty, a slice or a string copied from a null buffer of
-    /// some length is refused, every other null source is refused; a payload or a slice that
+    /// slice or a string copied from a null buffer of some length is refused, every other null
+    /// source, a string copied from a null text among them, is refused; a payload or a slice that
     /// takes a buffer runs its deleter when refused, and a string does not; a payload described
     /// over a null buffer is empty. Turned red by one mode's rule read as another's, such as
     /// `SliceMode::BYTES_STATIC` refusing a null source.
@@ -5010,9 +5012,8 @@ mod slice_from_tests {
             let mut string = z_owned_string_t::null_value();
             assert_eq!(z_string_copy_from_substr(&mut string, text, 3), Z_ERR_NULL);
             assert!(string.handle.is_null(), "a refused string is left null");
-            assert_eq!(z_string_copy_from_str(&mut string, text), Z_OK);
-            assert_eq!(string_of(&string), b"", "an empty string");
-            z_string_drop(z_string_move(&mut string));
+            assert_eq!(z_string_copy_from_str(&mut string, text), Z_ERR_NULL);
+            assert!(string.handle.is_null(), "a refused string is left null");
             let mut view_string = core::mem::MaybeUninit::<z_view_string_t>::uninit();
             assert_eq!(
                 z_view_string_from_substr(view_string.as_mut_ptr(), text, 0),
@@ -5064,6 +5065,34 @@ mod slice_from_tests {
                 z_bytes_copy_from_buf(core::ptr::null_mut(), at, 3),
                 Z_ERR_NULL,
                 "no place to write in"
+            );
+        }
+    }
+
+    /// A string copied from a null text is refused with `Z_ERR_NULL` and left null, as zenoh-pico
+    /// measures the text with `strlen`; the CONTROL, a text of no bytes, is copied empty. Turned
+    /// red by `SliceMode::STRING_COPY_STR` reading a null text as one of no length (`Z_OK`).
+    #[test]
+    fn a_string_copied_from_a_null_text_is_refused_and_left_null() {
+        // SAFETY: values this test owns, each dropped once; the refused one is never read as live.
+        unsafe {
+            let mut string = z_owned_string_t::null_value();
+            assert_eq!(
+                z_string_copy_from_str(&mut string, c"".as_ptr()),
+                Z_OK,
+                "CONTROL"
+            );
+            assert_eq!(string_of(&string), b"");
+            z_string_drop(z_string_move(&mut string));
+            let mut refused = core::mem::MaybeUninit::<z_owned_string_t>::uninit();
+            core::ptr::write_bytes(refused.as_mut_ptr(), 0xa5, 1);
+            assert_eq!(
+                z_string_copy_from_str(refused.as_mut_ptr(), core::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert!(
+                (*refused.as_ptr()).handle.is_null(),
+                "a refused string is left null"
             );
         }
     }
