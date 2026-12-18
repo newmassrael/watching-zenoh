@@ -509,7 +509,9 @@ out values, every owned type's gravestone, moved-from and dropped states, and th
 one-byte values of strings, slices and payloads. A value only a session makes (a reply error's live
 states) is unmade and says so, as is a length past its buffer (`LENGTH_OF`, the first of the roles
 of 3.2): neither library owns that memory, so such a cell is an exemption row, never a comparison.
-An unmade cell must read alike on the two arms.
+A loaned-write argument of the class aliased is the mutable loan of the object another argument
+of its type holds, so the call reads and writes one object through both; a function with no such
+other argument has that class unmade. An unmade cell must read alike on the two arms.
 
 `--compare REFERENCE WZ` judges the two records by each cell's row: `compared` holds them equal,
 `stronger` holds wz's to the guarantee of 4.3 (no signal, the code of the class from the oracle's

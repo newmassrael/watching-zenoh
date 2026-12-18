@@ -839,6 +839,19 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
     return f"the family {family} is not made yet"
 
 
+def _aliased(at: int, params: list[str], made: dict[int, Made]) -> Made | str:
+    """Parameter 'at' of the class aliased (design, 3.1): the mutable loan of the object another
+    parameter of the same type holds, so the call reads and writes one object through both."""
+    stem_m = _STEM.fullmatch(params[at - 1])
+    stem = stem_m.group(2) if stem_m else ""
+    for other, got in sorted(made.items()):
+        other_m = _STEM.fullmatch(params[other - 1])
+        if other != at and got.base and other_m and other_m.group(2) == stem:
+            # No base of its own: a returned pointer is placed against the object it aliases.
+            return Made([], f"z_{stem}_loan_mut({got.base})")
+    return f"no other parameter holds a {stem or 'value'} to alias"
+
+
 def _family(spelling: str, families: dict[str, tuple[re.Pattern[str], tuple[str, ...]]]) -> str:
     return next(name for name, (pattern, _) in families.items() if pattern.fullmatch(spelling))
 
@@ -853,15 +866,21 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     params = parameters(fn, proto) or []
     at, _, cls = cell.partition(" ")
     varied = int(at)
-    # A length is made after the buffer it is the length of.
-    order = sorted(range(1, len(params) + 1), key=lambda i: ((fn, i) in LENGTH_OF, i))
+    # A length is made after the buffer it is the length of, and an aliased argument after the
+    # one it aliases.
+    aliased = varied if cls == "aliased" else None
+    order = sorted(range(1, len(params) + 1), key=lambda i: ((fn, i) in LENGTH_OF or i == aliased, i))
     made: dict[int, Made] = {}
     buffers: dict[int, int] = {}
     used = []
     for i in order:
         spelling = params[i - 1]
         family = _family(spelling, families)
-        if i == varied:
+        if i == aliased:
+            got = _aliased(i, params, made)
+            if isinstance(got, str):
+                return [f'{_P}_say({key}, "unmade", "{got}");']
+        elif i == varied:
             got = make(fn, i, spelling, family, cls, key, buffers)
             if isinstance(got, str):
                 return [f'{_P}_say({key}, "unmade", "{got}");']
@@ -1330,9 +1349,11 @@ def selftest() -> int:
 
 
 #: The functions whose program the runner's selftest writes from the tree: one of each kind of
-#: parameter the runner makes, and one whose live values only a session makes.
+#: parameter the runner makes, one whose live values only a session makes, and one whose argument
+#: aliases another.
 _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
-                     "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf")
+                     "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf",
+                     "z_reply_err_take_from_loaned")
 
 
 def _runner_selftest() -> list[str]:
@@ -1396,6 +1417,8 @@ def _runner_selftest() -> list[str]:
          "a value only a session makes is unmade, and says why"),
         ('"z_reply_err_loan 1 gravestone", "ret", "inside-arg1"', "a returned pointer is placed against the arguments"),
         ('z_bytes_empty(&o1)', "the empty payload is made for the contiguous view"),
+        ('z_reply_err_take_from_loaned(&a1, z_reply_err_loan_mut(&a1))',
+         "an aliased argument is the loan of the object the other argument of its type holds"),
         ('"z_entity_global_id_new 1 valid", "a1.untouched"', "an out value is read for being untouched"),
         ('"z_string_copy_from_str 1 gravestone", "a1.check"', "an owned target's check is recorded"),
         ("pid_t child = fork();", "each cell runs in a child"),
