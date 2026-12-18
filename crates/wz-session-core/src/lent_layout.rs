@@ -148,7 +148,7 @@ impl<'w> Layout<'w> {
     /// `run` as its length and its slices, wherever they lie: a payload, an attachment, a
     /// schema of a reply, which a cache may keep across chunks.
     #[cfg(feature = "codec-response")]
-    pub(crate) fn zbuf_run(&mut self, run: &crate::byte_run::RunRef<'_>) {
+    pub(crate) fn zbuf_run(&mut self, run: &crate::byte_run::ReplyRun<'_>) {
         self.vle(len_of(run.len()));
         run.each(&mut |slice| self.bytes(slice));
     }

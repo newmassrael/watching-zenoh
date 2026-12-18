@@ -431,7 +431,7 @@ impl ReplyMarshal {
 /// [`EncodingHint`]. One conversion, used by both the Put and the Err arm, so the
 /// two cannot decode the same wire pair differently.
 fn encoding_hint_from_wire(
-    wire: Option<(u32, Option<wz_session_core::byte_run::RunRef<'_>>)>,
+    wire: Option<(u32, Option<wz_session_core::byte_run::ReplyRun<'_>>)>,
 ) -> Option<wz_session_core::sample::EncodingHint> {
     let (id, schema) = wire?;
     Some(wz_session_core::encoding_hint::hint_from_schema_bytes(
@@ -2014,7 +2014,7 @@ mod tests {
     ) -> ReplyRef<'static> {
         ReplyRef {
             encoding: encoding
-                .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::RunRef::of))),
+                .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::ReplyRun::of))),
             timestamp: Some(wz_session_core::reply_stage::TimestampParts {
                 time: 0x99,
                 zid: &[0x05, 0x06],
