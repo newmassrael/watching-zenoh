@@ -136,9 +136,10 @@ pub(in crate::engine) fn lend_session<
     // The room of the looks of a session that looks its node up, judged the same way.
     #[cfg(feature = "lookup-walk")]
     crate::look_up::admit(config.look_ask(), plan.lookup_room_bytes())?;
-    // The places of the faces' table, judged the same way: this engine's place for each set.
+    // The blocks of the faces' table, judged the same way: this engine's place and the face's read
+    // slot for each set.
     #[cfg(wz_face_spans)]
-    let face_place = core::mem::size_of::<registry::FacePlace<FaceRec<C, L, Abi>>>();
+    let face_place = Session::<L, C, Abi>::FACE_ROW_BYTES;
     #[cfg(wz_face_spans)]
     admit_face_rows(plan, face_place)?;
     // What the open takes of the heap by the plan's counts alone, before its image: they read
@@ -213,16 +214,9 @@ pub(in crate::engine) fn lend_session<
     // Where the plan laid out no table of its own for the looks, each takes a transmit slot.
     #[cfg(all(feature = "lookup-walk", wz_links_lent))]
     let lookup = lookup.or(Some(transport.links.tables.tx()));
-    // The rows of the faces and of the groups, the plan's count of each, none made: the lend makes
-    // each where it lies once the chain buffers its Routers are made over are written. They hold
-    // no value and drop none, so a refusal before then owes nothing for them.
-    // The first row is the dial role's, which every table holds (`PumpRows::dial`).
-    #[cfg(any(feature = "listen", feature = "group"))]
-    let face_rows = direct::FaceSlots::<L, C, Abi>::placed(
-        &laid,
-        plan.places().direct_faces_at(),
-        plan.face_sets(),
-    );
+    // The rows of the groups, the plan's count, none made: the lend makes each where it lies once
+    // the chain buffers its Routers are made over are written. They hold no value and drop none,
+    // so a refusal before then owes nothing for them.
     #[cfg(feature = "group")]
     let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::laid_rows(
         &laid,
@@ -359,6 +353,12 @@ pub(in crate::engine) fn lend_session<
             face_place,
         )
     };
+    // The faces' read slots, one in each place's block, none made: made as the groups' rows are
+    // (above); the first row is the dial role's, which every table holds (`PumpRows::dial`).
+    // SAFETY: the blocks are the places just lent, each of `face_place` bytes, zero until a face
+    // takes the place; the arena outlives the table, and the place's part is the face table's.
+    #[cfg(wz_face_spans)]
+    let face_rows = unsafe { direct::placed_face_rows::<L, C, Abi>(sets.places_at()) };
     // The rows of the queues of the links over a program's transport, where the plan laid them
     // out: written by nothing until a link takes a row.
     #[cfg(feature = "app-transport")]
@@ -482,7 +482,7 @@ pub(in crate::engine) fn lend_session<
     let chains = unsafe { &*addr_of_mut!((*core).engine.face_chains) };
     // The read slots and send places of the faces, the dial role's first, each with a Router of
     // its own over the session's chain buffers (`direct::with_dial_row`).
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_face_spans)]
     let faces = direct::with_dial_row::<L, C, Abi>(
         face_rows,
         #[cfg(feature = "reassembly-router")]

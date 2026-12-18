@@ -10972,11 +10972,6 @@ pub(crate) struct OpenHolds {
     /// allocation of its own.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) admission: usize,
-    /// The read slot and send place of one face (`direct`), a row of the faces' table where the
-    /// arena holds it: a session whose tables take their memory on use makes each face's at its
-    /// place's first face.
-    #[cfg(not(wz_on_use))]
-    pub(crate) direct_face: usize,
     /// The row of one group the session joins (`group`), a row of the table of groups where the
     /// arena holds it: a session whose tables take their memory on use takes the table of the
     /// allocator at its open.
@@ -10987,10 +10982,11 @@ pub(crate) struct OpenHolds {
     /// memory on use takes them of the allocator at its first port.
     #[cfg(all(feature = "listen", not(wz_on_use)))]
     pub(crate) port_rows: usize,
-    /// The place of one face of the session's table of faces, the face's row, its told column and
-    /// the engine's record of it, a row of the table where the arena lends it
-    /// (`ArenaPlan::lay_face_rows`): a session of its dial role's face alone keeps its one place in
-    /// its region, and one whose tables take their memory on use takes each of the allocator.
+    /// The block of one face of the session's table of faces, the face's row, its told column and
+    /// the engine's record of it, then the face's read slot and send place (`direct`), a row of
+    /// the table where the arena lends it (`ArenaPlan::lay_face_rows`): a session of its dial
+    /// role's face alone keeps its one place in its region and its one read slot inline in the
+    /// engine's place, and one whose tables take their memory on use takes each of the allocator.
     #[cfg(wz_face_spans)]
     pub(crate) face_row: usize,
     /// Whether the session's links keep a table of their queues, whose rows the arena then holds
@@ -11081,12 +11077,10 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     }
     #[cfg(not(wz_on_use))]
     plan.lay_runtime(holds.runtime);
-    // The admission and the faces' read slots of a session whose tables take their memory on use
-    // lie in allocations of their own and take no place of the arena.
+    // The admission of a session whose tables take their memory on use lies in an allocation of
+    // its own and takes no place of the arena.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(holds.admission);
-    #[cfg(not(wz_on_use))]
-    plan.lay_direct_faces(holds.direct_face);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -15130,8 +15124,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             runtime,
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
             admission: core::mem::size_of::<Admission<C>>(),
-            #[cfg(not(wz_on_use))]
-            direct_face: Self::DIRECT_FACE_BYTES,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(all(feature = "listen", not(wz_on_use)))]

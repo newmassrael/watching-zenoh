@@ -271,6 +271,13 @@ impl Sets {
         Self::of(sets::SetSource::laid(laid, at, keys, count, limits, header))
     }
 
+    /// Where the places lie, the first, the bytes from one place's block to the next and how many:
+    /// what the faces' read slots lie in beside the places (`direct::FaceSlots`).
+    #[cfg(wz_face_spans)]
+    pub(super) fn places_at(&self) -> (NonNull<u8>, usize, usize) {
+        self.source.places_at()
+    }
+
     /// Write at `at` the session's table of its faces over the places these sets reserved, none
     /// held, these sets building each face's set as the face takes a place: written where it lies,
     /// never in a frame.

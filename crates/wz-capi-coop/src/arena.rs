@@ -421,7 +421,6 @@ pub enum ArenaPart {
     LinkPortDatagramSlots,
     UdpPortPeers,
     UdpPortQueue,
-    DirectFaces,
     GroupRows,
     PortRows,
     LinkRooms,
@@ -511,7 +510,6 @@ impl ArenaPart {
             Self::LinkPortDatagramSlots => (c"link port datagram slots", c"UDP_PORT_SLOTS"),
             Self::UdpPortPeers => (c"udp port peers", LINK_BASIS),
             Self::UdpPortQueue => (c"udp port queue", c"UDP_PORT_SLOTS"),
-            Self::DirectFaces => (c"direct faces", c"MAX_FACES"),
             Self::GroupRows => (c"group rows", c"MAX_TASKS"),
             Self::PortRows => (c"port rows", c"MAX_ADMIN_LOCATORS"),
             Self::LinkRooms => (c"link rooms", c""),
@@ -565,11 +563,6 @@ const LINK_ROWS: usize = 3 * cfg!(wz_links_lent) as usize;
 /// or chains grow (`grow-with-peers`), whose chains each take a buffer of their own at their first
 /// fragment.
 const REASSEMBLY_ROWS: usize = !(cfg!(wz_on_use) || cfg!(feature = "grow-with-peers")) as usize;
-/// The read slots and send places of the faces, where each face is read where it lies
-/// (`crate::engine::direct`) and the session has places past the dial role's (`TAKES_FACES`): a
-/// build of the dial role's face alone has none, its one row lying inline in the engine's place. A session whose tables take their
-/// memory on use makes each such face at its place's first face, in an allocation of its own.
-const DIRECT_FACE_ROWS: usize = (TAKES_FACES && !cfg!(wz_on_use)) as usize;
 /// The receive buffers of the groups the session may join (`group`): none where
 /// the tables take their memory on use, whose groups take their own as they are joined.
 const GROUP_RX_ROWS: usize = cfg!(all(feature = "group", not(wz_on_use))) as usize;
@@ -666,7 +659,6 @@ pub(crate) const fn build_keeps(kind: EntityKind) -> bool {
 pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + LINK_ROWS
     + REASSEMBLY_ROWS
-    + DIRECT_FACE_ROWS
     + GROUP_RX_ROWS
     + GROUP_ROW_ROWS
     + PORT_TABLE_ROWS
@@ -2434,9 +2426,6 @@ pub struct PlaceRows {
     /// Where it laid the link admission's place out.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     admission_at: At,
-    /// Where it laid the faces' read slots and send places out.
-    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
-    direct_faces_at: At,
 }
 
 impl PlaceRows {
@@ -2457,8 +2446,6 @@ impl PlaceRows {
         runtime_at: At::START,
         #[cfg(all(feature = "link-admission", not(wz_on_use)))]
         admission_at: At::START,
-        #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
-        direct_faces_at: At::START,
     };
 
     /// Where the plan laid the ABI's places out.
@@ -2505,12 +2492,6 @@ impl PlaceRows {
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) const fn admission_at(&self) -> At {
         self.admission_at
-    }
-
-    /// Where the plan laid the faces' read slots and send places out.
-    #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
-    pub(crate) const fn direct_faces_at(&self) -> At {
-        self.direct_faces_at
     }
 
     /// The table each look takes its place from, made in `laid` where the plan laid it out: a
@@ -3584,25 +3565,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if bytes != 0 && self.runtime_bytes == 0 {
             self.runtime_bytes = bytes;
             self.places.runtime_at = self.put(ArenaPart::RuntimeState, 1, bytes);
-        }
-    }
-
-    /// Lay out the table of the faces' read slots and send places where it is lent, a row of
-    /// `bytes` for each place of the face table, the dial role's first: a session with places past
-    /// the dial role's (`TAKES_FACES`), each a link's a port gave or an attach dialled, or a
-    /// group's, whose row holds the group's session. Elsewhere the table is the dial role's one row,
-    /// inline in the engine's place, and nothing is laid out. Laid out once, at the open, the plan
-    /// not settled.
-    #[cfg(not(wz_on_use))]
-    pub(crate) const fn lay_direct_faces(&mut self, bytes: usize) {
-        if TAKES_FACES {
-            let at = self.put(ArenaPart::DirectFaces, self.session.face_sets, bytes);
-            #[cfg(any(feature = "listen", feature = "group"))]
-            {
-                self.places.direct_faces_at = at;
-            }
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            let _ = at;
         }
     }
 
